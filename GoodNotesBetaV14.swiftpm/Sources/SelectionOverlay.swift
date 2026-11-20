@@ -87,7 +87,7 @@ final class SelectionOverlay: UIView {
             ctx.move(to: corners[0])
             for p in corners.dropFirst() { ctx.addLine(to: p) }
             ctx.closePath(); ctx.strokePath()
-            if let rotate = rotationHandle() {
+            if !manipulating, let rotate = rotationHandle() {
                 let top = CGPoint(x: (corners[0].x + corners[1].x) / 2,
                                   y: (corners[0].y + corners[1].y) / 2)
                 ctx.move(to: top); ctx.addLine(to: rotate); ctx.strokePath()
@@ -99,7 +99,16 @@ final class SelectionOverlay: UIView {
             drawHandle(at: handles[index], in: ctx)
         }
         if resizeMode, let rotate = rotationHandle(), !manipulating || activeHandle == -1 {
-            drawHandle(at: rotate, in: ctx)
+            let circle = CGRect(x: rotate.x - 12, y: rotate.y - 12, width: 24, height: 24)
+            ctx.setFillColor(inkColor.cgColor)
+            ctx.fillEllipse(in: circle)
+            ctx.setStrokeColor(UIColor.white.cgColor)
+            ctx.setLineWidth(1.7)
+            ctx.strokeEllipse(in: circle)
+            UIImage(systemName: "rotate.right", withConfiguration:
+                UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))?
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+                .draw(in: circle.insetBy(dx: 5, dy: 5))
         }
         ctx.restoreGState()
     }

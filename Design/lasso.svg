@@ -2,8 +2,8 @@
   <defs>
     <linearGradient id="loop" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#79b98c"/><stop offset="1" stop-color="#21533b"/></linearGradient>
   </defs>
-  <path d="M14 29 C10 19 18 10 31 9 C46 8 55 18 53 32 C51 46 39 54 27 51 C15 49 10 41 14 29Z" fill="#d9edda" fill-opacity=".19" stroke="#21533b" stroke-opacity=".15" stroke-width="6"/>
-  <path d="M14 29 C10 19 18 10 31 9 C46 8 55 18 53 32 C51 46 39 54 27 51 C15 49 10 41 14 29Z" fill="none" stroke="url(#loop)" stroke-width="2.7" stroke-linecap="round" stroke-dasharray="7 4"/>
+  <path d="M12 28 C12 17 20 10 30 11 C41 6 53 17 51 28 C56 41 41 53 30 50 C17 53 9 42 12 28Z" fill="#d9edda" fill-opacity=".19" stroke="#21533b" stroke-opacity=".15" stroke-width="6"/>
+  <path d="M12 28 C12 17 20 10 30 11 C41 6 53 17 51 28 C56 41 41 53 30 50 C17 53 9 42 12 28Z" fill="none" stroke="url(#loop)" stroke-width="2.7" stroke-linecap="round" stroke-dasharray="7 4"/>
   <circle cx="15" cy="29" r="3.6" fill="#f8fff7" stroke="#24563c" stroke-width="1.7"/>
   <path d="M31 27 L32 50 L38.4 44.3 L42.7 54 L47.5 51.8 L43 42 L51 40 Z" fill="#152c22" opacity=".16" transform="translate(1.4 1.4)"/>
   <path d="M31 27 L32 50 L38.4 44.3 L42.7 54 L47.5 51.8 L43 42 L51 40 Z" fill="#fffef7" stroke="#193d2b" stroke-width="2.5" stroke-linejoin="round"/>
