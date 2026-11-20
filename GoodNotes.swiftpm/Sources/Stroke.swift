@@ -35,6 +35,11 @@ struct NotebookPage: Codable {
 // Kept separate from the view so erasing can split a stroke rather than delete
 // every line that happens to intersect the eraser.
 enum InkGeometry {
+    // Radius measured in page-width units, so the eraser footprint is round
+    // on a 148:210 page instead of an ellipse in screen coordinates.
+    static let eraserRadius: CGFloat = 0.028
+    static let pageAspect: CGFloat = 210 / 148
+
     static func distance(_ point: CGPoint, to a: CGPoint, _ b: CGPoint) -> CGFloat {
         let dx = b.x - a.x, dy = b.y - a.y
         let lengthSquared = dx * dx + dy * dy
@@ -43,14 +48,17 @@ enum InkGeometry {
         return hypot(point.x - a.x - t * dx, point.y - a.y - t * dy)
     }
 
-    static func erase(_ strokes: [InkStroke], at point: CGPoint, radius: CGFloat) -> [InkStroke] {
+    static func erase(_ strokes: [InkStroke], at point: CGPoint, radius: CGFloat = eraserRadius) -> [InkStroke] {
+        let physicalPoint = CGPoint(x: point.x, y: point.y * pageAspect)
         var result: [InkStroke] = []
         for stroke in strokes {
             var fragment: [StrokeSample] = []
             for (index, sample) in stroke.samples.enumerated() {
-                let p = sample.point
-                let near = hypot(point.x - p.x, point.y - p.y) <= radius
-                let crossing = index > 0 && distance(point, to: stroke.samples[index - 1].point, p) <= radius
+                let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * pageAspect)
+                let near = hypot(physicalPoint.x - p.x, physicalPoint.y - p.y) <= radius
+                let previous = index > 0 ? stroke.samples[index - 1].point : .zero
+                let physicalPrevious = CGPoint(x: previous.x, y: previous.y * pageAspect)
+                let crossing = index > 0 && distance(physicalPoint, to: physicalPrevious, p) <= radius
                 if near || crossing {
                     if !fragment.isEmpty {
                         result.append(InkStroke(samples: fragment))
