@@ -22,6 +22,6 @@
 
 | 11 | `GoodNotesBetaV11.swiftpm` | [#15](https://github.com/merta-studios/GoodNotes/pull/15) | Überarbeitetes Undo-Scrubbing, Dock-Layout, Formklassifizierung und Auswahl-/Lasso-Werkzeuge. |
 
-| 12 | `GoodNotesBetaV12.swiftpm` | wird nach PR-Erstellung ergänzt | Swift-Kompilierfehler durch Dezimalzahl ohne führende Null in der 45°-Rotationseinrastung behoben. |
+| 12 | `GoodNotesBetaV12.swiftpm` | [#16](https://github.com/merta-studios/GoodNotes/pull/16) | Swift-Kompilierfehler durch Dezimalzahl ohne führende Null in der 45°-Rotationseinrastung behoben. |
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.
