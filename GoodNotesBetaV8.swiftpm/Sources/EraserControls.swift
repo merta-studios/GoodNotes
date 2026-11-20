@@ -1,10 +1,12 @@
 import UIKit
 
-// The icon is always original: only the button SURFACE changes color.
+// The image is never dimmed: only the button SURFACE changes color.
 // UIButton's default image darkening is explicitly disabled for every control.
 class AccessoryButton: UIButton {
     var isPencilHovered = false { didSet { if oldValue != isPencilHovered { refreshSurface() } } }
     var isSelectedMode = false { didSet { if oldValue != isSelectedMode { refreshSurface() } } }
+    var restingColor: UIColor = .clear { didSet { refreshSurface() } }
+    var wasPressedByPencil = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -21,10 +23,15 @@ class AccessoryButton: UIButton {
         if isHighlighted != oldValue { refreshSurface() }
     } }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
     private func refreshSurface() {
-        let color: UIColor = isHighlighted ? UIColor(white: 0.62, alpha: 1) :
-            isSelectedMode ? UIColor(red: 0.14, green: 0.35, blue: 0.24, alpha: 1) :
-            isPencilHovered ? UIColor(white: 0.89, alpha: 1) : .clear
+        let color: UIColor = isHighlighted ? AppTheme.pressed :
+            isSelectedMode ? AppTheme.selected :
+            isPencilHovered ? AppTheme.hover : restingColor
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.backgroundColor = color
@@ -40,14 +47,15 @@ final class EraserModeButton: AccessoryButton {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        restingColor = AppTheme.modeRest
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
-        text.font = .systemFont(ofSize: 11, weight: .semibold)
-        text.textColor = UIColor(red: 0.12, green: 0.28, blue: 0.20, alpha: 1)
+        text.font = AppTheme.futuraDemi(11)
+        text.textColor = AppTheme.ink
         text.adjustsFontSizeToFitWidth = true
         text.minimumScaleFactor = 0.7
         chevron.text = "⌄"
-        chevron.font = .systemFont(ofSize: 20, weight: .medium)
+        chevron.font = AppTheme.futuraDemi(20)
         chevron.textAlignment = .center
         chevron.textColor = text.textColor
         [glyph, text, chevron].forEach { addSubview($0) }
@@ -81,7 +89,7 @@ final class EraserModeChoice: AccessoryButton {
         super.init(frame: .zero)
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
-        caption.font = .systemFont(ofSize: 14, weight: .semibold)
+        caption.font = AppTheme.futuraDemi(14)
         caption.textAlignment = .center
         caption.text = mode.title
         [glyph, caption].forEach { addSubview($0) }
@@ -94,9 +102,9 @@ final class EraserModeChoice: AccessoryButton {
     func setSelected(_ selected: Bool) {
         isSelectedMode = selected
         let image = UIImage(named: mode.iconName, in: .module, compatibleWith: nil)
-        glyph.image = image?.withRenderingMode(.alwaysTemplate)
-        glyph.tintColor = selected ? .white : UIColor(red: 0.12, green: 0.30, blue: 0.20, alpha: 1)
-        caption.textColor = selected ? .white : UIColor(red: 0.12, green: 0.30, blue: 0.20, alpha: 1)
+        // Keep each mode's original multi-color drawing, even on a selected tile.
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+        caption.textColor = selected ? .white : AppTheme.ink
         accessibilityTraits = selected ? [.button, .selected] : .button
     }
 
@@ -114,6 +122,7 @@ final class EraserSizeButton: UIButton {
     let diameter: CGFloat
     var isSelectedSize = false { didSet { setNeedsDisplay() } }
     var isPencilHovered = false { didSet { setNeedsDisplay() } }
+    var wasPressedByPencil = false
 
     init(index: Int, diameter: CGFloat) {
         self.index = index
@@ -123,9 +132,17 @@ final class EraserSizeButton: UIButton {
         adjustsImageWhenHighlighted = false
         adjustsImageWhenDisabled = false
         accessibilityLabel = ["Kleiner Radierer", "Mittlerer Radierer", "Großer Radierer"][index]
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in view.setNeedsDisplay()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(index:diameter:)") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
 
     override var isHighlighted: Bool { didSet { setNeedsDisplay() } }
 
@@ -138,12 +155,12 @@ final class EraserSizeButton: UIButton {
         ctx.saveGState()
         ctx.addEllipse(in: circle)
         ctx.clip()
-        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.setFillColor(AppTheme.checkerWhite.resolvedColor(with: traitCollection).cgColor)
         ctx.fill(circle)
         let step: CGFloat = 7
         for row in 0..<Int(ceil(circle.height / step)) {
             for col in 0..<Int(ceil(circle.width / step)) where (row + col).isMultiple(of: 2) {
-                ctx.setFillColor(UIColor(white: 0.78, alpha: 0.6).cgColor)
+                ctx.setFillColor(AppTheme.checkerGray.resolvedColor(with: traitCollection).cgColor)
                 ctx.fill(CGRect(x: circle.minX + CGFloat(col) * step,
                                 y: circle.minY + CGFloat(row) * step,
                                 width: step, height: step))
@@ -154,7 +171,8 @@ final class EraserSizeButton: UIButton {
             ctx.fill(circle)
         }
         ctx.restoreGState()
-        ctx.setStrokeColor((isSelectedSize ? UIColor.systemBlue : UIColor(white: 0.50, alpha: 1)).cgColor)
+        ctx.setStrokeColor((isSelectedSize ? UIColor.systemBlue : AppTheme.muted)
+            .resolvedColor(with: traitCollection).cgColor)
         ctx.setLineWidth(isSelectedSize ? 3.5 : 3)
         ctx.strokeEllipse(in: circle.insetBy(dx: 2, dy: 2))
     }
@@ -170,7 +188,10 @@ final class AccessoryBubble: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        shape.fillColor = UIColor.white.cgColor
+        applyTheme()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in view.applyTheme()
+        }
         shape.shadowColor = UIColor.black.cgColor
         shape.shadowOpacity = 0.18
         shape.shadowRadius = 15
@@ -179,6 +200,10 @@ final class AccessoryBubble: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    private func applyTheme() {
+        shape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -199,31 +224,62 @@ final class AccessoryBubble: UIView {
     }
 }
 
-// Blur-backed white glass with Apple's SF xmark, the only requested system icon.
+// On iPadOS 26 use Apple's interactive Liquid Glass effect. Older iPads get
+// adaptive system material with the same circular specular edge and depth.
 final class GlassCloseButton: UIButton {
-    private let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialLight))
+    private let glass = UIVisualEffectView()
+    private let highlight = CAShapeLayer()
+    var wasPressedByPencil = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        glass.effect = UIBlurEffect(style: .systemMaterial)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let effect = UIGlassEffect(style: .regular)
+            effect.isInteractive = true
+            glass.effect = effect
+        }
+        #endif
         glass.isUserInteractionEnabled = false
-        glass.layer.cornerRadius = 22
         glass.clipsToBounds = true
-        glass.layer.borderColor = UIColor.white.withAlphaComponent(0.92).cgColor
-        glass.layer.borderWidth = 1.5
         insertSubview(glass, at: 0)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.19
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+        layer.shadowRadius = 8
+        highlight.fillColor = UIColor.clear.cgColor
+        highlight.strokeColor = UIColor.white.withAlphaComponent(0.75).cgColor
+        highlight.lineWidth = 1.6
+        layer.addSublayer(highlight)
         setImage(UIImage(systemName: "xmark", withConfiguration:
             UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        tintColor = UIColor(red: 0.16, green: 0.30, blue: 0.23, alpha: 1)
+        tintColor = AppTheme.ink
         adjustsImageWhenHighlighted = false
         accessibilityLabel = "Fenster schließen"
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override var isHighlighted: Bool { didSet {
+        UIView.animate(withDuration: 0.13) {
+            self.transform = self.isHighlighted
+                ? CGAffineTransform(scaleX: 0.93, y: 0.93) : .identity
+        }
+    } }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         glass.frame = bounds
         glass.layer.cornerRadius = bounds.width / 2
+        layer.shadowPath = UIBezierPath(ovalIn: bounds).cgPath
+        highlight.frame = bounds
+        highlight.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1)).cgPath
     }
 }
 

@@ -1,10 +1,10 @@
-"""V7 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
+"""V8 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
 from math import hypot, sin, pi
 from pathlib import Path
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / 'GoodNotesBetaV7.swiftpm'
+project = root / 'GoodNotesBetaV8.swiftpm'
 view = (project / 'Sources/NotebookView.swift').read_text()
 ui = (project / 'Sources/EraserControls.swift').read_text()
 model = (project / 'Sources/Stroke.swift').read_text()
@@ -58,7 +58,7 @@ assert 'dismiss.cancelsTouchesInView = false' in view
 assert 'popover.pointsUp = below' in view and 'openPopover = nil' in view
 assert 'Kommt bald.' in view and 'Radierertyp' in view
 assert 'EraserMode.allCases.map' in view
-assert 'isSelectedMode ? UIColor(red: 0.14' in ui
+assert 'isSelectedMode ? AppTheme.selected' in ui
 assert 'UIImage(systemName: "xmark"' in ui
 
 # The app icon was replaced, the source sketch removed; three original
@@ -75,4 +75,42 @@ for name, png in [('EraserStandard', 'eraser-standard'),
 app = (assets / 'AppIcon.appiconset/AppIcon.png').read_bytes()
 assert struct.unpack('>II', app[16:24]) == (1024, 1024)
 assert not (root / 'Design/BarCornerReference.jpeg').exists()
-print('OK: shallow-line fit, eraser modes/sizes, persistence, undimmed controls, popovers, icons')
+# V8: compact layout and actual diameters relative to the 34 pt dock.
+bar_height = 34
+rings = [31, 39, 57]
+visible = [d - 2 for d in rings]
+assert visible[0] < bar_height < visible[1] < visible[2]
+assert visible[1] - bar_height <= 4 and visible[2] - bar_height >= 20
+mode_width, control_width = 90, 30
+first_x = 6 + mode_width + 8 + control_width + 8
+cursor = first_x
+for size in rings:
+    cursor += size + 4
+assert cursor - 4 <= 288 and 288 < 320
+assert 'x += button.diameter + 4' in view
+assert 'insertSubview(floatingBar, belowSubview: barContainer)' in view
+assert 'insertSubview(previous, belowSubview: barContainer)' in view
+assert 'snapshotView(afterScreenUpdates: false)' in view
+assert 'floatingBar.layer.presentation()?.position' in view
+assert 'outgoingBar?.removeFromSuperview()' in view
+assert 'withDuration: 0.26' in view
+assert 'if openPopover == kind' in view
+assert 'source.convert(source.bounds, to: self).contains(point)' in view
+assert 'popoverTitle.textAlignment = .center' in view
+assert 'AppTheme.futuraDemi' in view and 'AppTheme.futuraDemi' in ui
+assert 'buttonFeedback' in view and view.count('wasPencil:') >= 8
+assert 'wasPressedByPencil' in ui and 'wasPressedByPencil' in view
+assert 'restingColor = AppTheme.modeRest' in ui
+assert 'UIGlassEffect(style: .regular)' in ui and 'UIBlurEffect(style: .systemMaterial)' in ui
+theme = (project / 'Sources/AppTheme.swift').read_text()
+assert 'static let modeRest = UIColor { traits in' in theme
+assert 'traits.userInterfaceStyle == .dark' in theme
+assert all(token in theme for token in ('static let surface', 'static let ink',
+                                    'static let hover', 'static let pressed'))
+assert 'AppTheme.surface' in view and 'AppTheme.surface' in ui
+assert 'UIColor.white.setFill() // The sheet remains white' in view
+assert 'AppTheme.checkerWhite' in ui and 'AppTheme.checkerGray' in ui
+assert 'withRenderingMode(.alwaysOriginal)' in ui  # Colorful mode drawings stay colorful.
+for name in ('eraser-standard', 'eraser-precision', 'eraser-stroke'):
+    assert '<linearGradient' in (root / 'Design' / f'{name}.svg').read_text()
+print('OK: V8 mode sizing, dark palette, Futura, toggles, actual glass fallback, haptics and layered dock')

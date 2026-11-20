@@ -1,5 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <path d="M5 46c12-30 20 7 35-20 5-8 11-9 19-6" fill="none" stroke="#285d40" stroke-width="6" stroke-linecap="round" stroke-dasharray="9 5"/>
-  <path d="m20 38 14-14 13 13-14 14H21l-8-8Z" fill="#a8cfaa" stroke="#285d40" stroke-width="3" stroke-linejoin="round"/>
-  <path d="M13 56h38" stroke="#285d40" stroke-width="3" stroke-linecap="round"/>
+  <defs><linearGradient id="disc" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#d3b4ff"/><stop offset="1" stop-color="#6c56bd"/></linearGradient></defs>
+  <path d="M5 46c10-25 21 6 34-14 7-11 12-14 20-8" fill="none" stroke="#ff9b79" stroke-width="4" stroke-linecap="round" stroke-dasharray="6 4"/>
+  <path d="M18 40 35 19l18 15-17 21H23Z" fill="#312d65" stroke="#261c54" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M20 39 36 21l15 13-16 19H24Z" fill="url(#disc)"/>
+  <path d="m25 40 16-16" stroke="#f8e5ff" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M12 55h40" stroke="#f39b81" stroke-width="3" stroke-linecap="round"/>
+  <path d="M11 14v8m-4-4h8M52 8v8m-4-4h8" stroke="#f3bf72" stroke-width="2" stroke-linecap="round"/>
 </svg>
