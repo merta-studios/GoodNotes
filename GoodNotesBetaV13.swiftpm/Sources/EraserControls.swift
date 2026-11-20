@@ -6,6 +6,9 @@ class AccessoryButton: UIButton {
     var isPencilHovered = false { didSet { if oldValue != isPencilHovered { refreshSurface() } } }
     var isSelectedMode = false { didSet { if oldValue != isSelectedMode { refreshSurface() } } }
     var restingColor: UIColor = .clear { didSet { refreshSurface() } }
+    var restingTransform: CGAffineTransform = .identity {
+        didSet { if restingTransform != oldValue { refreshSurface() } }
+    }
     var wasPressedByPencil = false
 
     override init(frame: CGRect) {
@@ -35,7 +38,8 @@ class AccessoryButton: UIButton {
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.backgroundColor = color
-            self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+            self.transform = self.restingTransform.scaledBy(
+                x: self.isHighlighted ? 0.94 : 1, y: self.isHighlighted ? 0.94 : 1)
         }
     }
 }
@@ -330,29 +334,13 @@ final class PencilSwitch: UISwitch {
     }
 }
 
-// A normal tap stays a UIButton tap; a drag only begins after UIKit's pan
-// threshold, so touching Undo no longer flashes an unwanted history rail.
-final class HistoryScrubRecognizer: UIPanGestureRecognizer {
+// A genuine long press arms the scrub. The rail appears only once the held
+// finger/Pencil moves DOWN; ordinary taps still go straight to UIButton.
+final class HistoryScrubRecognizer: UILongPressGestureRecognizer {
     var wasPressedByPencil = false
-    private var pressedAt: TimeInterval = 0
-    private var origin: CGPoint = .zero
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
-        if let touch = touches.first {
-            pressedAt = touch.timestamp
-            origin = touch.location(in: view)
-        }
         super.touchesBegan(touches, with: event)
-    }
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        if let touch = touches.first, touch.timestamp - pressedAt < 0.25 {
-            let point = touch.location(in: view)
-            if hypot(point.x - origin.x, point.y - origin.y) > 8 {
-                state = .failed // Dragging immediately is not a history scrub.
-                return
-            }
-        }
-        super.touchesMoved(touches, with: event)
     }
 }
 
@@ -435,7 +423,7 @@ final class LassoModeChoice: AccessoryButton {
                               in: .module, compatibleWith: nil)?.withRenderingMode(.alwaysOriginal)
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
-        caption.text = mode == .freehand ? "Lasso" : "Rechteck"
+        caption.text = mode == .freehand ? "Lasso" : "Box"
         caption.font = AppTheme.futuraDemi(15)
         caption.textAlignment = .center
         caption.isUserInteractionEnabled = false

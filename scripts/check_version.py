@@ -22,6 +22,13 @@ assert f'bundleVersion: "{number}"' in manifest, "Bundle version differs from VE
 assert f'bundleIdentifier: "de.mertastudios.goodnotes.betav{number}"' in manifest
 assert f"struct {name}App: App" in (project / "Sources" / f"{name}App.swift").read_text()
 assert f"**Aktuelle Version: {number}**" in (root / "VERSIONS.md").read_text()
+extra_plist = re.search(r'additionalInfoPlistContentFilePath: "([^"]+)"', manifest)
+if extra_plist:
+    import plistlib
+    path = project / extra_plist.group(1)
+    assert path.is_file(), f"Missing app privacy manifest: {path}"
+    assert plistlib.loads(path.read_bytes()).get("NSPhotoLibraryAddUsageDescription"), (
+        "The photo-save button requires a user-facing add-to-Photos usage description")
 for contents in (project / "Resources").rglob("Contents.json"):
     for image in json.loads(contents.read_text()).get("images", []):
         assert (contents.parent / image["filename"]).is_file(), f"Missing asset: {contents}"

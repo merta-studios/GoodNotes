@@ -1,16 +1,16 @@
-"""V12 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
+"""V13 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
 from math import hypot, sin, pi
 from pathlib import Path
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / 'GoodNotesBetaV12.swiftpm'
+project = root / 'GoodNotesBetaV13.swiftpm'
 view = (project / 'Sources/NotebookView.swift').read_text()
 ui = (project / 'Sources/EraserControls.swift').read_text()
 model = (project / 'Sources/Stroke.swift').read_text()
 recognition = (project / 'Sources/ShapeRecognition.swift').read_text()
 
-# The V12 endpoint-window chord makes both the mean and worst deviation
+# The V13 endpoint-window chord makes both the mean and worst deviation
 # insensitive to a shaky tip. Gentle bows are lines, real arcs remain curves.
 page_width = 700
 for bow, expected_line in [(0.025, True), (0.08, True), (0.10, True),
@@ -50,9 +50,10 @@ assert 'if index > 0' in model and 'distance(center, to: segmentStart, current)'
 for key in ['selectedTool', 'eraserMode', 'eraserSize', 'dockEdge',
             'protectFineliner', 'autoDeselectEraser']:
     assert f'goodnotes.{key}' in view
-for key in ['lassoMode', 'lassoIncludePen', 'pencilRotationEnabled']:
+for key in ['lassoMode', 'lassoIncludePen', 'pencilRotationEnabled',
+            'closeLassoWhileDrawing', 'lassoColor']:
     assert f'goodnotes.{key}' in view
-assert view.count('UserDefaults.standard.set(') == 9  # Six V10 choices + three lasso choices.
+assert view.count('UserDefaults.standard.set(') == 11  # Six base + five lasso choices.
 assert 'UserDefaults.standard.set(page' not in view
 assert 'UIEditMenuInteraction(delegate: self)' in view
 assert 'UIEditMenuConfiguration(identifier: nil' in view
@@ -100,7 +101,7 @@ for name, png in [('EraserStandard', 'eraser-standard'),
 app = (assets / 'AppIcon.appiconset/AppIcon.png').read_bytes()
 assert struct.unpack('>II', app[16:24]) == (1024, 1024)
 assert not (root / 'Design/BarCornerReference.jpeg').exists()
-# V12 retains the larger rings and 46pt dock.
+# V13 retains the larger rings and 46pt dock.
 bar_height = 46
 rings = [28, 50, 80]
 visible = [d - 2 for d in rings]
@@ -224,20 +225,52 @@ assert 'segmentsCross(a, b, boundary[index]' in selection
 assert 'touch.type == .pencil' in view and 'lassoTouch = touch' in view
 assert 'guard tool != .lasso else { return }' in view
 assert 'lassoMode == .rectangle' in view and 'selectedIDs(in: page.strokes' in view
-assert 'barrelRotationActive' in view and 'CGFloat.pi / 9' in view
-assert 'selectionFeedback.selectionChanged(at: touch.location(in: self))' in view
+assert 'barrelRotationActive' in view and 'abs(accumulatedRoll) >= .pi / 3' in view
+assert 'lastLineSnap != sector' in view and 'canvasFeedback.alignmentOccurred' in view
 assert 'page.strokes += copies' in view and 'copy.id = UUID()' in view
 assert 'commitSelectionMutation(before)' in view and 'reconcileSelectionAfterHistory()' in view
 assert 'selectionBar.resizing = noResize' in view
 assert 'for button in [lassoButton, penButton, eraserButton]' in theme
 assert 'rotationHandle()' in overlay and 'resizeHandles()' in overlay
-assert 'SelectionAction.cut' in actions
-assert '(.front, "square.3.layers.3d.top.filled", "Vorne")' in actions
-assert 'touch.timestamp - pressedAt < 0.25' in ui
+assert 'case duplicate, delete, resize, menu, cut, front, back, copy, paste, screenshot' in actions
+assert 'for action in [SelectionAction.copy, .duplicate, .resize, .menu]' in actions
+assert 'if action == .copy || action == .duplicate' in actions
+assert 'item(.front, "Vorne", "square.3.layers.3d.top.filled")' in view
+assert 'HistoryScrubRecognizer: UILongPressGestureRecognizer' in ui
+assert 'scrub.minimumPressDuration = 0.28' in view
 for asset in ['Lasso', 'LassoRectangle']:
     assert (assets / f'{asset}.imageset').is_dir()
 for svg in ['lasso.svg', 'lasso-rectangle.svg']:
     assert (root / 'Design' / svg).is_file()
-assert 'if abs(angle - CGFloat(nearest) * .pi / 4) < 0.12 {' in view
+assert 'let snapped = CGFloat(sector) * .pi / 4' in view
 assert 'if abs(angle - CGFloat(nearest) * .pi / 4) < .12 {' not in view
-print('OK: V12 source/geometry contracts, preferences, native paste, selection and undo')
+assert 'selectionOverlay.clipRect = pageFrame.intersection(canvasRect)' in view
+assert 'insertSubview(selectionOverlay, at: 0)' in view
+assert 'insertSubview(selectionBar, aboveSubview: selectionOverlay)' in view
+assert 'selectionOverlay.directShape = selectionDirectShape != nil' in view
+assert 'visibleResizeHandleIndices()' in overlay
+assert 'ctx.clip(to: clipRect)' in overlay
+assert 'ctx.setStrokeColor(inkColor.withAlphaComponent(0.55).cgColor)' in overlay
+assert 'selectionPath.count == 4' in view or 'frame.count == 4' in view
+assert 'let insidePath = selectionPath.count >= 3' in view
+assert 'UIView.animate(withDuration: 0.10' in view
+assert 'UIEditMenuInteraction(delegate: self)' in view and 'SelectionMenu' not in actions
+assert 'item(.screenshot, "Bildschirmfoto", "camera.viewfinder")' in view
+assert 'selectionOverlay.closeWhileDrawing = lassoMode == .rectangle || closeLassoWhileDrawing' in view
+assert 'UIColorPickerViewController()' in view
+assert 'if openPopover == .lassoAdvanced { closePopover() }' in view
+assert 'selectionBar.layer.removeAllAnimations()' in view
+assert 'restingTransform.scaledBy(' in ui
+assert 'return CGPoint(x: center.x + (transformRotation ? 0 : delta.x)' in view
+assert 'if handle >= 4' in view and 'scaleX = (hiU - loU) / width' in view
+assert 'shape.start = target' in view and 'shape.end = target' in view
+for name, file in [('Lasso', 'lasso'), ('LassoRectangle', 'lasso-rectangle')]:
+    image = (assets / f'{name}.imageset' / f'{file}.png').read_bytes()
+    assert struct.unpack('>II', image[16:24]) == (192, 192)
+    assert 'fill="#fffef7"' in (root / 'Design' / f'{file}.svg').read_text()
+assert 'NSPhotoLibraryAddUsageDescription' in (project / 'Info.plist').read_text()
+assert 'additionalInfoPlistContentFilePath: "Info.plist"' in (project / 'Package.swift').read_text()
+screenshot = (project / 'Sources/SelectionScreenshotViewController.swift').read_text()
+assert 'PHPhotoLibrary.requestAuthorization(for: .addOnly)' in screenshot
+assert 'UIActivityViewController(activityItems: [image]' in screenshot
+print('OK: V13 selection, undo, paper capture and preferences source contracts')

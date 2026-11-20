@@ -1,0 +1,114 @@
+import UIKit
+
+// Pass-through overlay: all selection geometry is in normalized paper coordinates.
+// It is clipped to the paper and lives below the toolbars and their popovers.
+final class SelectionOverlay: UIView {
+    var paper: CGRect = .zero { didSet { setNeedsDisplay() } }
+    var clipRect: CGRect = .zero { didSet { setNeedsDisplay() } }
+    var lasso: [CGPoint] = [] { didSet { setNeedsDisplay() } }
+    var selectedPath: [CGPoint] = [] { didSet { setNeedsDisplay() } }
+    var closeWhileDrawing = false { didSet { setNeedsDisplay() } }
+    var shapeHandles: [CGPoint] = [] { didSet { setNeedsDisplay() } }
+    var directShape = false { didSet { setNeedsDisplay() } }
+    var resizeMode = false { didSet { setNeedsDisplay() } }
+    var manipulating = false { didSet { setNeedsDisplay() } }
+    var activeHandle: Int? { didSet { setNeedsDisplay() } }
+    var inkColor: UIColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1) {
+        didSet { setNeedsDisplay() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func screen(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: paper.minX + p.x * paper.width, y: paper.minY + p.y * paper.height)
+    }
+    func screen(_ r: CGRect) -> CGRect {
+        CGRect(x: paper.minX + r.minX * paper.width,
+               y: paper.minY + r.minY * paper.height,
+               width: r.width * paper.width, height: r.height * paper.height)
+    }
+
+    // The four corners remain ordered even after rotation; side grips follow
+    // the actual edges, rather than the axis-aligned bounds of the ink.
+    func resizeHandles() -> [CGPoint] {
+        guard resizeMode, selectedPath.count == 4 else { return [] }
+        let c = selectedPath.map(screen)
+        func middle(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
+            CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        }
+        return c + [middle(c[0], c[1]), middle(c[2], c[3]),
+                    middle(c[3], c[0]), middle(c[1], c[2])]
+    }
+
+    func visibleResizeHandleIndices() -> [Int] {
+        let p = resizeHandles()
+        guard p.count == 8 else { return [] }
+        var indices = [0, 1, 2, 3]
+        if hypot(p[1].x - p[0].x, p[1].y - p[0].y) > 86 { indices += [4, 5] }
+        if hypot(p[3].x - p[0].x, p[3].y - p[0].y) > 86 { indices += [6, 7] }
+        return indices
+    }
+
+    func rotationHandle() -> CGPoint? {
+        guard resizeMode, selectedPath.count == 4 else { return nil }
+        let corners = selectedPath.map(screen)
+        let mid = CGPoint(x: (corners[0].x + corners[1].x) / 2,
+                          y: (corners[0].y + corners[1].y) / 2)
+        let dx = corners[1].x - corners[0].x, dy = corners[1].y - corners[0].y
+        let length = max(1, hypot(dx, dy))
+        return CGPoint(x: mid.x + dy * 38 / length, y: mid.y - dx * 38 / length)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), !paper.isEmpty else { return }
+        ctx.saveGState()
+        ctx.clip(to: clipRect)
+        let route = lasso.isEmpty ? selectedPath : lasso
+        if !resizeMode && !directShape && route.count >= 2 {
+            ctx.setStrokeColor(inkColor.cgColor)
+            ctx.setLineWidth(2.2)
+            ctx.setLineDash(phase: 0, lengths: [7, 5])
+            ctx.move(to: screen(route[0]))
+            for p in route.dropFirst() { ctx.addLine(to: screen(p)) }
+            if lasso.isEmpty || closeWhileDrawing { ctx.addLine(to: screen(route[0])) }
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
+        if resizeMode && selectedPath.count == 4 {
+            let corners = selectedPath.map(screen)
+            ctx.setStrokeColor(inkColor.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.move(to: corners[0])
+            for p in corners.dropFirst() { ctx.addLine(to: p) }
+            ctx.closePath(); ctx.strokePath()
+            if let rotate = rotationHandle() {
+                let top = CGPoint(x: (corners[0].x + corners[1].x) / 2,
+                                  y: (corners[0].y + corners[1].y) / 2)
+                ctx.move(to: top); ctx.addLine(to: rotate); ctx.strokePath()
+            }
+        }
+        let handles = resizeMode ? resizeHandles() : shapeHandles.map(screen)
+        let visibleIndices = resizeMode ? visibleResizeHandleIndices() : Array(handles.indices)
+        for index in visibleIndices where !manipulating || index == activeHandle {
+            drawHandle(at: handles[index], in: ctx)
+        }
+        if resizeMode, let rotate = rotationHandle(), !manipulating || activeHandle == -1 {
+            drawHandle(at: rotate, in: ctx)
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawHandle(at p: CGPoint, in ctx: CGContext) {
+        ctx.setFillColor(inkColor.cgColor)
+        ctx.fillEllipse(in: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14))
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(1.7)
+        ctx.strokeEllipse(in: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14))
+    }
+}
