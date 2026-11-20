@@ -20,6 +20,6 @@
 
 | 10 | `GoodNotesBetaV10.swiftpm` | [#14](https://github.com/merta-studios/GoodNotes/pull/14) | Präzises geometrisches Radieren, geschützte Stifte, erweiterte Einstellungen, rücknehmbare Seitenleerung, Dockpräferenzen, Undo-Zeitleiste und vorbereitete Pencil-Squeeze-Leiste. |
 
-| 11 | `GoodNotesBetaV11.swiftpm` | wird nach PR-Erstellung ergänzt | Überarbeitetes Undo-Scrubbing, Dock-Layout, Formklassifizierung und Auswahl-/Lasso-Werkzeuge. |
+| 11 | `GoodNotesBetaV11.swiftpm` | [#15](https://github.com/merta-studios/GoodNotes/pull/15) | Überarbeitetes Undo-Scrubbing, Dock-Layout, Formklassifizierung und Auswahl-/Lasso-Werkzeuge. |
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.
