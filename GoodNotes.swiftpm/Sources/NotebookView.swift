@@ -9,6 +9,8 @@ final class NotebookView: UIView {
     private let upperShape = CAShapeLayer()
     private let lowerShape = CAShapeLayer()
     private let selectedTile = UIView()
+    private let penHoverFrame = UIView()
+    private let eraserHoverFrame = UIView()
     private let penButton = ToolButton(type: .custom)
     private let eraserButton = ToolButton(type: .custom)
     private let hoverOverlay = PencilHoverOverlay(frame: .zero)
@@ -38,6 +40,9 @@ final class NotebookView: UIView {
 
     private var page = NotebookPage()
     private var tool: DrawingTool = .fineliner
+    // Keep the last drawing tool separately so later tools can join the toolbar.
+    private var lastNonEraserTool: DrawingTool = .fineliner
+    private var queuedTool: (tool: DrawingTool, pencil: Bool)?
     private var pageSize: CGSize = .zero
     private var canvasRect: CGRect = .zero
     private var zoom: CGFloat = 1
@@ -81,6 +86,17 @@ final class NotebookView: UIView {
         selectedTile.backgroundColor = .white
         selectedTile.layer.cornerRadius = 13
         selectedTile.isUserInteractionEnabled = false
+        for plate in [penHoverFrame, eraserHoverFrame] {
+            plate.backgroundColor = UIColor(white: 0.05, alpha: 0.27)
+            plate.layer.cornerRadius = 17
+            plate.alpha = 0
+            plate.isUserInteractionEnabled = false
+            lowerBar.addSubview(plate) // Dark translucent frame stays BEHIND the white tile.
+        }
+        penButton.hoverFrame = penHoverFrame
+        eraserButton.hoverFrame = eraserHoverFrame
+        penButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+        eraserButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
         lowerBar.addSubview(selectedTile)
         lowerBar.addSubview(penButton)
         lowerBar.addSubview(eraserButton)
@@ -97,6 +113,13 @@ final class NotebookView: UIView {
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         addGestureRecognizer(hover)
+        if #available(iOS 17.5, *) {
+            addInteraction(UIPencilInteraction(delegate: self))
+        } else {
+            let pencilInteraction = UIPencilInteraction()
+            pencilInteraction.delegate = self
+            addInteraction(pencilInteraction)
+        }
         legacyFeedback.prepare()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (view: Self, _: UITraitCollection) in
@@ -129,25 +152,37 @@ final class NotebookView: UIView {
         button.layer.cornerRadius = 13
         button.accessibilityLabel = label
         button.accessibilityHint = "Zeichenwerkzeug auswählen"
-        // touchDown reports the change while the Pencil still contacts the view.
-        button.addTarget(self, action: action, for: .touchDown)
+        // Commit only on successful release inside the button; dragging away
+        // or cancelling must leave the white selection on its previous tool.
+        button.addTarget(self, action: action, for: .touchUpInside)
     }
 
     @objc private func selectPen(_ sender: ToolButton) { select(.fineliner, from: sender) }
     @objc private func selectEraser(_ sender: ToolButton) { select(.eraser, from: sender) }
 
-    private func select(_ newTool: DrawingTool, from button: ToolButton) {
+    private func select(_ newTool: DrawingTool, from button: ToolButton? = nil,
+                        pencilGesture: Bool = false) {
+        let fromPencil = pencilGesture || button?.wasPressedByPencil == true
+        if activePencil != nil {
+            // Don't merge a pen stroke with erasing if a double tap arrives mid-stroke.
+            // A second double tap can cancel the pending change before lift.
+            queuedTool = newTool == tool ? nil : (newTool, fromPencil)
+            return
+        }
         guard tool != newTool else { return }
+        if newTool != .eraser { lastNonEraserTool = newTool }
         tool = newTool
         refreshSelection()
-        UIView.animate(withDuration: 0.18, delay: 0,
+        let target = newTool == .eraser ? eraserButton : penButton
+        UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.selectedTile.frame = button.frame
+            self.selectedTile.frame = target.frame
         }
+        updateSelectedTilePress()
         updateHoverCursor()
-        let location = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self)
+        let location = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: self)
         if #available(iOS 17.5, *) {
-            if button.wasPressedByPencil {
+            if fromPencil {
                 // The selected tool snaps into its slot visually; canvas alignment
                 // feedback at that exact slot is routed to Pencil Pro when supported.
                 canvasFeedback.prepare()
@@ -162,6 +197,26 @@ final class NotebookView: UIView {
         }
     }
 
+    private func togglePencilTool() {
+        // The system-wide "Off" choice must remain off. The two supported
+        // switch actions have identical behavior with one drawing tool. No
+        // color palette exists yet, so tool toggling is a safe fallback there.
+        guard UIPencilInteraction.preferredTapAction != .ignore else { return }
+        let currentlySelected = queuedTool?.tool ?? tool
+        select(currentlySelected == .eraser ? lastNonEraserTool : .eraser,
+               pencilGesture: true)
+    }
+
+    private func updateSelectedTilePress() {
+        let selectedButton = tool == .eraser ? eraserButton : penButton
+        let transform = selectedButton.isHighlighted
+            ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.selectedTile.transform = transform
+        }
+    }
+
     private func refreshSelection() {
         for (button, isSelected) in [(penButton, tool == .fineliner),
                                      (eraserButton, tool == .eraser)] {
@@ -170,20 +225,21 @@ final class NotebookView: UIView {
         }
     }
 
-    // The side corners extend DOWN past the flat bottom instead of cutting inward.
-    // The bars reach x=0 and x=width throughout their full height.
+    // A shallow, tangent-continuous outward round on each side. Both curves
+    // begin vertically at the screen edge and end horizontally at the flat
+    // bottom; no overshooting control points or stretched triangular tails.
     private func outwardBarPath(width: CGFloat, height: CGFloat, flare: CGFloat) -> UIBezierPath {
         let path = UIBezierPath()
         path.move(to: .zero)
         path.addLine(to: CGPoint(x: width, y: 0))
-        path.addLine(to: CGPoint(x: width, y: height + flare * 0.5))
+        path.addLine(to: CGPoint(x: width, y: height))
         path.addCurve(to: CGPoint(x: width - 2 * flare, y: height),
-                      controlPoint1: CGPoint(x: width, y: height + flare * 1.8),
+                      controlPoint1: CGPoint(x: width, y: height + flare),
                       controlPoint2: CGPoint(x: width - flare, y: height))
         path.addLine(to: CGPoint(x: 2 * flare, y: height))
-        path.addCurve(to: CGPoint(x: 0, y: height + flare * 0.5),
+        path.addCurve(to: CGPoint(x: 0, y: height),
                       controlPoint1: CGPoint(x: flare, y: height),
-                      controlPoint2: CGPoint(x: 0, y: height + flare * 1.8))
+                      controlPoint2: CGPoint(x: 0, y: height + flare))
         path.close()
         return path
     }
@@ -208,6 +264,8 @@ final class NotebookView: UIView {
                                  width: buttonSize, height: buttonSize)
         eraserButton.frame = CGRect(x: start + buttonSize + gap, y: (barHeight - buttonSize) / 2,
                                     width: buttonSize, height: buttonSize)
+        penHoverFrame.frame = penButton.frame.insetBy(dx: -4, dy: -4)
+        eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: -4, dy: -4)
         selectedTile.frame = tool == .fineliner ? penButton.frame : eraserButton.frame
 
         hoverOverlay.frame = bounds
@@ -310,7 +368,20 @@ final class NotebookView: UIView {
                             azimuth: Double(touch.azimuthAngle(in: self)))
     }
 
+    private func trackPencilPose(_ touch: UITouch) {
+        hoverOverlay.location = touch.location(in: self)
+        hoverOverlay.azimuth = touch.azimuthAngle(in: self)
+        hoverOverlay.altitude = touch.altitudeAngle
+        if #available(iOS 17.5, *) {
+            hoverOverlay.roll = touch.rollAngle
+            if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
+        }
+    }
+
     private func drawPencil(_ touch: UITouch, event: UIEvent?) {
+        // Hover gestures pause on contact; UITouch supplies the Pencil pose
+        // while writing or erasing, including when the tip leaves the page.
+        trackPencilPose(touch)
         let updates = event?.coalescedTouches(for: touch) ?? [touch]
         for update in updates where containsPage(update.location(in: self)) {
             let point = normalized(update.location(in: self))
@@ -339,7 +410,7 @@ final class NotebookView: UIView {
             }
         }
         setNeedsDisplay()
-        if tool == .eraser { updateHoverCursor() }
+        updateHoverCursor() // The topmost Pencil shadow follows contact, too.
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -411,18 +482,21 @@ final class NotebookView: UIView {
                 if tool == .fineliner, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
                 activePencil = nil
                 lastEraserPoint = nil
-                updateHoverCursor()
                 // Hover recognition may pause during contact. Show a provisional
                 // cursor immediately after lift, then expire it if hover does not resume.
                 if hasSeenPencilHover {
                     hoverActive = true
                     hoverOverlay.location = touch.location(in: self)
-                    updateHoverCursor()
                     hoverExpiry?.invalidate()
                     hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: false) { [weak self] _ in
                         self?.hoverActive = false
                         self?.updateHoverCursor()
                     }
+                }
+                updateHoverCursor() // Never fade the shadow between touch and hover.
+                if let queued = queuedTool {
+                    queuedTool = nil
+                    select(queued.tool, pencilGesture: queued.pencil)
                 }
             }
             fingers.removeValue(forKey: touch)
@@ -554,7 +628,7 @@ final class NotebookView: UIView {
 
         // A zero roll is valid on Pro and also reported by other Pencils; a
         // nonzero value is our evidence of roll-capable hardware.
-        let showShadow = hoverActive && activePencil == nil && observedPencilRoll
+        let showShadow = observedPencilRoll && (hoverActive || activePencil != nil)
         if showShadow {
             hoverOverlay.showShadow = true
             hoverOverlay.setNeedsDisplay()
@@ -574,11 +648,31 @@ final class NotebookView: UIView {
     }
 }
 
-// UIButton owns contact highlighting; the Pencil hover recognizer owns hover.
-// Neither state is baked into an icon image or appears/disappears abruptly.
+extension NotebookView: UIPencilInteractionDelegate {
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction,
+                           didReceiveTap tap: UIPencilInteraction.Tap) {
+        togglePencilTool()
+    }
+
+    // Keep double tap working on iPadOS 17.0–17.4 without calling a deprecated
+    // API on newer versions. UIKit uses the new callback when available.
+    @available(iOS, introduced: 12.1, deprecated: 17.5)
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        if #available(iOS 17.5, *) { return }
+        togglePencilTool()
+    }
+}
+
+// The translucent gray frame is a SIBLING behind the selection tile. A
+// selected button therefore remains white on hover; gray appears around it.
 private final class ToolButton: UIButton {
+    weak var hoverFrame: UIView?
+    var onPressedChange: (() -> Void)?
     var wasPressedByPencil = false
-    var isSelectedTool = false { didSet { updateAppearance() } }
+    var isSelectedTool = false { didSet {
+        if isSelectedTool != oldValue { updateAppearance() }
+    } }
     var isPencilHovered = false { didSet {
         if isPencilHovered != oldValue { updateAppearance() }
     } }
@@ -593,17 +687,16 @@ private final class ToolButton: UIButton {
     }
 
     private func updateAppearance() {
-        let color: UIColor
-        if isHighlighted || isPencilHovered {
-            color = isSelectedTool ? UIColor(white: 0.86, alpha: 1)
-                                   : UIColor(white: 0.78, alpha: 0.88)
-        } else {
-            color = UIColor(white: 0.78, alpha: 0) // White selection tile lives behind this button.
-        }
-        UIView.animate(withDuration: 0.24, delay: 0,
+        let pressed = isHighlighted
+        let visible = pressed || isPencilHovered
+        let scale = pressed ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.backgroundColor = color
+            self.transform = scale
+            self.hoverFrame?.transform = scale
+            self.hoverFrame?.alpha = visible ? 1 : 0
         }
+        onPressedChange?()
     }
 }
 
@@ -666,29 +759,35 @@ private final class PencilHoverOverlay: UIView {
         let normal = CGVector(dx: -direction.dy, dy: direction.dx)
         let tilt = pow(max(0, min(1, 1 - altitude / (.pi / 2))), 1.5)
         let scale: CGFloat = 2.25
-        let length = (76 + 92 * tilt) * scale
-        let halfWidth = (8 + 4 * tilt + 1.5 * abs(sin(roll))) * scale
+        // At full sideways tilt the shaft and its fade are 1.5× longer.
+        let length = (76 + 92 * tilt) * scale * (1 + 0.5 * tilt)
+        let halfWidth = (8 + 4 * tilt + 1.5 * abs(sin(roll))) * scale * 0.85
         func p(_ forward: CGFloat, _ side: CGFloat) -> CGPoint {
             CGPoint(x: location.x + direction.dx * forward + normal.dx * side,
                     y: location.y + direction.dy * forward + normal.dy * side)
         }
         let path = UIBezierPath()
-        // Rounded nib. The paired cubic shoulders meet the straight shaft
-        // horizontally, without sharp triangle-to-rectangle vertices.
+        // A genuine triangular tip: almost straight, widening sides, with
+        // small radii at the nib and BOTH shoulders into the rectangular body.
+        let shoulderSlope = (halfWidth - 5) / 45
         path.move(to: p(2, 0))
-        path.addQuadCurve(to: p(10, -5), controlPoint: p(2, -5))
-        path.addCurve(to: p(64, -halfWidth),
-                      controlPoint1: p(29, -5), controlPoint2: p(43, -halfWidth))
+        path.addQuadCurve(to: p(7, -3), controlPoint: p(2, -3.5))
+        path.addLine(to: p(52, -halfWidth + 2))
+        path.addCurve(to: p(61, -halfWidth),
+                      controlPoint1: p(55, -halfWidth + 2 - 3 * shoulderSlope),
+                      controlPoint2: p(57, -halfWidth))
         path.addLine(to: p(length - halfWidth * 0.7, -halfWidth))
         path.addQuadCurve(to: p(length, -halfWidth * 0.3),
                           controlPoint: p(length, -halfWidth))
         path.addLine(to: p(length, halfWidth * 0.3))
         path.addQuadCurve(to: p(length - halfWidth * 0.7, halfWidth),
                           controlPoint: p(length, halfWidth))
-        path.addLine(to: p(64, halfWidth))
-        path.addCurve(to: p(10, 5),
-                      controlPoint1: p(43, halfWidth), controlPoint2: p(29, 5))
-        path.addQuadCurve(to: p(2, 0), controlPoint: p(2, 5))
+        path.addLine(to: p(61, halfWidth))
+        path.addCurve(to: p(52, halfWidth - 2),
+                      controlPoint1: p(57, halfWidth),
+                      controlPoint2: p(55, halfWidth - 2 + 3 * shoulderSlope))
+        path.addLine(to: p(7, 3))
+        path.addQuadCurve(to: p(2, 0), controlPoint: p(2, 3.5))
         path.close()
         ctx.saveGState()
         ctx.addPath(path.cgPath)
