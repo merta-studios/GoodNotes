@@ -15,9 +15,29 @@ final class NotebookView: UIView {
     private let popover = AccessoryBubble(frame: .zero)
     private let popoverTitle = UILabel()
     private let popoverClose = GlassCloseButton(frame: .zero)
-    private let comingSoon = UILabel()
+    private let filterHeading = UILabel()
+    private let filterLabel = UILabel()
+    private let filterSwitch = PencilSwitch()
+    private let filterHint = UILabel()
+    private let settingsDivider = UIView()
+    private let clearPageButton = AccessoryButton(frame: .zero)
+    private let autoLabel = UILabel()
+    private let autoSwitch = PencilSwitch()
+    private let resetEraserButton = AccessoryButton(frame: .zero)
+    private let squeezeRing = EmptyRadialBar(frame: .zero)
+    private var squeezeTimer: Timer?
+    private let undoTimeline = UndoTimelineView(frame: .zero)
+    private var scrubStart: CGPoint = .zero
+    private var scrubCount = 0
+    private var scrubOriginal: [InkStroke]?
+    private var scrubIsPencil = false
+    private var scrubDidMove = false
     private let modeChoices = EraserMode.allCases.map { EraserModeChoice(mode: $0) }
     private enum PopoverKind: Equatable { case modes, controls }
+    private var settingsItems: [UIView] {
+        [filterHeading, filterLabel, filterSwitch, filterHint, settingsDivider,
+         clearPageButton, autoLabel, autoSwitch, resetEraserButton]
+    }
     private var openPopover: PopoverKind?
     private let historyBar = UIView()
     private let undoButton = HistoryButton(type: .custom)
@@ -66,6 +86,9 @@ final class NotebookView: UIView {
         static let tool = "goodnotes.selectedTool"
         static let eraserMode = "goodnotes.eraserMode"
         static let eraserSize = "goodnotes.eraserSize"
+        static let dock = "goodnotes.dockEdge"
+        static let protectPen = "goodnotes.protectFineliner"
+        static let autoDeselect = "goodnotes.autoDeselectEraser"
     }
     private var tool: DrawingTool = DrawingTool(rawValue:
         UserDefaults.standard.string(forKey: PreferenceKey.tool) ?? "") ?? .fineliner
@@ -75,6 +98,9 @@ final class NotebookView: UIView {
         let saved = UserDefaults.standard.object(forKey: PreferenceKey.eraserSize) as? Int ?? 1
         return (0...2).contains(saved) ? saved : 1
     }()
+    private var protectFineliner = UserDefaults.standard.bool(forKey: PreferenceKey.protectPen)
+    private var autoDeselectEraser = UserDefaults.standard.bool(forKey: PreferenceKey.autoDeselect)
+    private var floatingHidden = false // Transient: intentionally NEVER persisted.
     // Painted ring diameters are 26/48/78. Ink follows the EXACT same ratios;
     // even the middle size is 40% larger on the paper than before.
     private let eraserSizeFactors: [CGFloat] = [1.4 * 26 / 48, 1.4, 1.4 * 78 / 48]
@@ -112,7 +138,8 @@ final class NotebookView: UIView {
     private var lastSnapAnchor: CGPoint?
     private var angleSnapDirection: Int?
     private let shapeFeedback = UIImpactFeedbackGenerator(style: .medium)
-    private var floatingDock: DockEdge = .top
+    private var floatingDock: DockEdge = DockEdge(rawValue:
+        UserDefaults.standard.string(forKey: PreferenceKey.dock) ?? "") ?? .top
     private var lastPreviewDock: DockEdge = .top
     private var canvasLayoutSize: CGSize = .zero
     private var canvasLayoutStatusInset: CGFloat = -1
@@ -121,7 +148,7 @@ final class NotebookView: UIView {
     private var outgoingBar: UIView?
     private let floatingIcon = UIImageView()
 
-    private enum DockEdge { case top, left, right, bottom }
+    private enum DockEdge: String { case top, left, right, bottom }
     private var barHeight: CGFloat { 46 } // Same height as the second green bar.
     private var upperGreenBaseHeight: CGFloat { 38.4 } // Keep bar 1 unchanged.
     private var secondBarHeight: CGFloat { 46 } // Larger toolbar and tool targets.
@@ -161,7 +188,7 @@ final class NotebookView: UIView {
             .withRenderingMode(.alwaysOriginal)
         controlsButton.setImage(controlImage, for: .normal)
         controlsButton.imageView?.contentMode = .scaleAspectFit
-        controlsButton.accessibilityLabel = "Radierer-Kontrollen"
+        controlsButton.accessibilityLabel = "Erweiterte Einstellungen"
         controlsButton.addTarget(self, action: #selector(openControls), for: .touchUpInside)
         floatingBar.addSubview(controlsButton)
         for sizeButton in sizeButtons {
@@ -192,6 +219,13 @@ final class NotebookView: UIView {
         historyBar.addSubview(undoButton)
         historyBar.addSubview(redoButton)
         updateHistoryButtons()
+        let scrub = HistoryScrubRecognizer(target: self, action: #selector(scrubUndo(_:)))
+        scrub.minimumPressDuration = 0
+        scrub.allowableMovement = .greatestFiniteMagnitude
+        undoButton.addGestureRecognizer(scrub)
+        undoTimeline.isUserInteractionEnabled = false
+        undoTimeline.isHidden = true
+        addSubview(undoTimeline)
         configurePopover()
         let dismiss = OutsidePopoverTouch(target: nil, action: nil)
         dismiss.cancelsTouchesInView = false
@@ -294,6 +328,7 @@ final class NotebookView: UIView {
     deinit {
         spring?.invalidate()
         hoverExpiry?.invalidate()
+        squeezeTimer?.invalidate()
         holdTimer?.invalidate()
     }
 
@@ -305,6 +340,8 @@ final class NotebookView: UIView {
         // Keep the original colored pen/eraser/control artwork in BOTH modes.
         // Only monochrome history glyphs are tinted for contrast.
         sizeButtons.forEach { $0.setNeedsDisplay() }
+        squeezeRing.setNeedsDisplay()
+        undoTimeline.setNeedsDisplay()
     }
 
     // UIKit chooses whether a Pencil Pro actually produces tactile feedback.
@@ -343,6 +380,7 @@ final class NotebookView: UIView {
 
     private func select(_ newTool: DrawingTool, from button: ToolButton? = nil,
                         pencilGesture: Bool = false) {
+        guard scrubOriginal == nil else { return }
         let fromPencil = pencilGesture || button?.wasPressedByPencil == true
         if activePencil != nil {
             // Don't merge a pen stroke with erasing if a double tap arrives mid-stroke.
@@ -351,10 +389,15 @@ final class NotebookView: UIView {
             return
         }
         if tool == newTool {
-            if let button { buttonFeedback(button, wasPencil: fromPencil) }
+            if let button {
+                buttonFeedback(button, wasPencil: fromPencil)
+                setFloatingHidden(!floatingHidden)
+            }
             return
         }
         if newTool != .eraser { lastNonEraserTool = newTool }
+        // A new tool always restores the dock, but its visibility is NOT saved.
+        if floatingHidden { floatingHidden = false; floatingBar.isHidden = false }
         closePopover()
         // If the user switches again mid-flight, start from the actually
         // visible presentation position; never accumulate stale snapshots.
@@ -423,16 +466,116 @@ final class NotebookView: UIView {
         popover.addSubview(popoverTitle)
         popoverClose.addTarget(self, action: #selector(closePopoverButton), for: .touchUpInside)
         popover.addSubview(popoverClose)
-        comingSoon.text = "Kommt bald."
-        comingSoon.textColor = AppTheme.muted
-        comingSoon.font = AppTheme.futuraDemi(19)
-        comingSoon.textAlignment = .center
-        popover.addSubview(comingSoon)
         for choice in modeChoices {
             choice.addTarget(self, action: #selector(selectEraserMode(_:)), for: .touchUpInside)
             popover.addSubview(choice)
         }
         addSubview(popover)
+        configureSettings()
+        squeezeRing.isHidden = true
+        addSubview(squeezeRing)
+    }
+
+    private func configureSettings() {
+        func label(_ label: UILabel, text: String, size: CGFloat, muted: Bool = false) {
+            label.text = text
+            label.font = AppTheme.futuraDemi(size)
+            label.textColor = muted ? AppTheme.muted : AppTheme.ink
+            popover.addSubview(label)
+        }
+        label(filterHeading, text: "Filter", size: 17)
+        label(filterLabel, text: "Stift", size: 15)
+        label(filterHint, text: "Weitere Filter kommen bald.", size: 12, muted: true)
+        label(autoLabel, text: "Automatisch abwählen", size: 15)
+        settingsDivider.backgroundColor = AppTheme.border
+        popover.addSubview(settingsDivider)
+        for toggle in [filterSwitch, autoSwitch] {
+            toggle.onTintColor = .systemGreen
+            popover.addSubview(toggle)
+        }
+        filterSwitch.isOn = protectFineliner
+        autoSwitch.isOn = autoDeselectEraser
+        filterSwitch.accessibilityLabel = "Stift vor Radierer schützen"
+        autoSwitch.accessibilityLabel = "Radierer nach dem Radieren abwählen"
+        filterSwitch.addTarget(self, action: #selector(changePenFilter(_:)), for: .valueChanged)
+        autoSwitch.addTarget(self, action: #selector(changeAutoDeselect(_:)), for: .valueChanged)
+        for (button, title, action) in [
+            (clearPageButton, "Seite leeren", #selector(confirmClearPage(_:))),
+            (resetEraserButton, "Radierereinstellungen zurücksetzen", #selector(confirmResetEraser(_:)))
+        ] {
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = AppTheme.futuraDemi(14)
+            button.setTitleColor(.systemRed, for: .normal)
+            button.contentHorizontalAlignment = .left
+            button.accessibilityLabel = title
+            button.addTarget(self, action: action, for: .touchUpInside)
+            popover.addSubview(button)
+        }
+    }
+
+    @objc private func changePenFilter(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        protectFineliner = sender.isOn
+        UserDefaults.standard.set(protectFineliner, forKey: PreferenceKey.protectPen)
+    }
+
+    @objc private func changeAutoDeselect(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        autoDeselectEraser = sender.isOn
+        UserDefaults.standard.set(autoDeselectEraser, forKey: PreferenceKey.autoDeselect)
+    }
+
+    private func confirm(_ title: String, detail: String, action: @escaping () -> Void) {
+        guard let presenter = window?.rootViewController else { return }
+        let alert = UIAlertController(title: title, message: detail, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: title, style: .destructive) { _ in action() })
+        presenter.present(alert, animated: true)
+    }
+
+    @objc private func confirmClearPage(_ sender: AccessoryButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        guard activePencil == nil else { return }
+        confirm("Seite leeren", detail: "Alle Striche dieser Seite entfernen? Dies kann rückgängig gemacht werden.") { [weak self] in
+            guard let self, !self.page.strokes.isEmpty else { return }
+            let before = self.page.strokes
+            self.page.strokes.removeAll()
+            self.undoStack.append(HistoryEntry(before: before, after: []))
+            if self.undoStack.count > 30 { self.undoStack.removeFirst() }
+            self.redoStack.removeAll()
+            self.updateHistoryButtons()
+            self.setNeedsDisplay()
+            self.updateHoverCursor()
+            self.closePopover()
+        }
+    }
+
+    @objc private func confirmResetEraser(_ sender: AccessoryButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        guard activePencil == nil else { return }
+        confirm("Radierereinstellungen zurücksetzen", detail:
+            "Radierertyp, Größe, Filter, automatisches Abwählen und Dockposition zurücksetzen? Striche bleiben erhalten.") { [weak self] in
+            guard let self else { return }
+            self.eraserMode = .standard
+            self.eraserSizeIndex = 1
+            self.protectFineliner = false
+            self.autoDeselectEraser = false
+            self.floatingDock = .top
+            self.lastPreviewDock = .top
+            for key in [PreferenceKey.eraserMode, PreferenceKey.eraserSize,
+                        PreferenceKey.protectPen, PreferenceKey.autoDeselect, PreferenceKey.dock] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            self.modeButton.display(.standard)
+            self.modeChoices.forEach { $0.setSelected($0.mode == .standard) }
+            self.sizeButtons.forEach { $0.isSelectedSize = $0.index == 1 }
+            self.filterSwitch.isOn = false
+            self.autoSwitch.isOn = false
+            self.configureFloating(square: false, edge: .top)
+            self.floatingBar.center = self.floatingHidden ? self.offscreenCenter(for: .top) : self.dockCenter(.top)
+            self.updateHoverCursor()
+            self.closePopover()
+        }
     }
 
     @objc private func openModes(_ sender: EraserModeButton) {
@@ -457,8 +600,9 @@ final class NotebookView: UIView {
         if openPopover != nil { closePopover(animated: false) }
         openPopover = kind
         popover.isHidden = false
-        popoverTitle.text = kind == .modes ? "Radierertyp" : "Kontrollen"
-        comingSoon.isHidden = kind != .controls
+        popoverTitle.text = kind == .modes ? "Radierertyp" : "Erweiterte Einstellungen"
+        popoverTitle.font = AppTheme.futuraDemi(kind == .modes ? 20 : 16)
+        for item in settingsItems { item.isHidden = kind != .controls }
         for choice in modeChoices {
             choice.isHidden = kind != .modes
             choice.setSelected(choice.mode == eraserMode)
@@ -481,8 +625,8 @@ final class NotebookView: UIView {
         guard let kind = openPopover else { return }
         let source = kind == .modes ? modeButton : controlsButton
         let anchor = source.convert(source.bounds, to: self)
-        let width: CGFloat = kind == .modes ? 410 : 300
-        let height: CGFloat = kind == .modes ? 218 : 166
+        let width: CGFloat = kind == .modes ? 410 : 358
+        let height: CGFloat = kind == .modes ? 218 : 353
         // Center the WINDOW directly under its own opener; clamp only when
         // the viewport cannot physically fit a centered window (side docks).
         let left = min(max(12, anchor.midX - width / 2), bounds.maxX - width - 12)
@@ -505,8 +649,20 @@ final class NotebookView: UIView {
                                       y: contentTop + 70, width: cardWidth, height: 112)
             }
         } else {
-            comingSoon.frame = CGRect(x: 20, y: contentTop + 79,
-                                      width: width - 40, height: 34)
+            let left: CGFloat = 24
+            let right: CGFloat = width - 75
+            filterHeading.frame = CGRect(x: left, y: contentTop + 68, width: 180, height: 25)
+            filterLabel.frame = CGRect(x: left, y: contentTop + 103, width: 220, height: 31)
+            filterSwitch.frame = CGRect(x: right, y: contentTop + 101, width: 51, height: 31)
+            filterHint.frame = CGRect(x: left, y: contentTop + 148, width: width - 48, height: 23)
+            settingsDivider.frame = CGRect(x: left, y: contentTop + 194,
+                                           width: width - 48, height: 1)
+            clearPageButton.frame = CGRect(x: left, y: contentTop + 207,
+                                           width: width - 48, height: 30)
+            autoLabel.frame = CGRect(x: left, y: contentTop + 250, width: 245, height: 29)
+            autoSwitch.frame = CGRect(x: right, y: contentTop + 246, width: 51, height: 31)
+            resetEraserButton.frame = CGRect(x: left, y: contentTop + 296,
+                                             width: width - 48, height: 30)
         }
         if animated {
             UIView.animate(withDuration: 0.20, delay: 0,
@@ -584,8 +740,8 @@ final class NotebookView: UIView {
         // Freeze the visual state while a Pencil stroke is in progress:
         // disable interaction, but do not fade or newly light either button.
         if idle {
-            undoButton.showsUnavailableGlow = undoStack.isEmpty
-            redoButton.showsUnavailableGlow = redoStack.isEmpty
+            undoButton.showsUnavailable = undoStack.isEmpty
+            redoButton.showsUnavailable = redoStack.isEmpty
         }
         undoButton.isEnabled = !undoStack.isEmpty && idle
         redoButton.isEnabled = !redoStack.isEmpty && idle
@@ -601,15 +757,89 @@ final class NotebookView: UIView {
         updateHistoryButtons()
     }
 
-    @objc private func undoAction(_ sender: HistoryButton) {
-        guard activePencil == nil, let entry = undoStack.popLast() else { return }
-        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
-        page.strokes = entry.before
-        redoStack.append(entry)
-        if redoStack.count > 30 { redoStack.removeFirst() }
+    private var availableScrubSteps: Int {
+        let top = historyBar.frame.maxY + 5
+        let room = max(0, bounds.height - safeAreaInsets.bottom - top - 32)
+        return min(undoStack.count, Int(room / 24))
+    }
+
+    private func layoutUndoTimeline() {
+        let top = historyBar.frame.maxY + 5
+        let count = min(availableScrubSteps, max(1, scrubCount))
+        undoTimeline.frame = CGRect(x: max(4, historyBar.frame.minX + undoButton.center.x - 35),
+                                    y: top, width: 70, height: 20 + CGFloat(count) * 24)
+        undoTimeline.steps = count
+        undoTimeline.selectedSteps = scrubCount
+    }
+
+    @objc private func scrubUndo(_ gesture: HistoryScrubRecognizer) {
+        switch gesture.state {
+        case .began:
+            guard activePencil == nil, !undoStack.isEmpty else { return }
+            closePopover()
+            scrubStart = gesture.location(in: self)
+            scrubOriginal = page.strokes
+            scrubIsPencil = gesture.wasPressedByPencil
+            scrubDidMove = false
+            scrubCount = 0
+            undoTimeline.isHidden = false
+            layoutUndoTimeline()
+            if scrubIsPencil, #available(iOS 17.5, *) { canvasFeedback.prepare() }
+        case .changed:
+            guard let original = scrubOriginal else { return }
+            let position = gesture.location(in: self)
+            if hypot(position.x - scrubStart.x, position.y - scrubStart.y) > 7 {
+                scrubDidMove = true
+            }
+            let count = min(availableScrubSteps,
+                            max(0, Int(((position.y - scrubStart.y) / 24).rounded())))
+            guard count != scrubCount else { return }
+            let previousCount = scrubCount
+            scrubCount = count
+            // Live, reversible PREVIEW: history stacks are only mutated on lift.
+            page.strokes = count == 0 ? original : undoStack[undoStack.count - count].before
+            setNeedsDisplay()
+            layoutUndoTimeline()
+            if scrubIsPencil, #available(iOS 17.5, *) {
+                let direction = count > previousCount ? 1 : -1
+                for step in stride(from: previousCount + direction, through: count, by: direction)
+                    where step > 0 {
+                    canvasFeedback.alignmentOccurred(at: CGPoint(x: undoTimeline.frame.midX,
+                        y: undoTimeline.frame.minY + CGFloat(step) * 24))
+                    canvasFeedback.prepare()
+                }
+            }
+        case .ended, .cancelled, .failed:
+            guard let original = scrubOriginal else { return }
+            let steps = gesture.state == .ended ?
+                (scrubDidMove ? scrubCount : 1) : 0
+            page.strokes = original
+            scrubOriginal = nil
+            undoTimeline.isHidden = true
+            scrubCount = 0
+            if steps > 0 { performUndo(steps: steps) }
+            else { setNeedsDisplay() }
+        default: break
+        }
+    }
+
+    private func performUndo(steps: Int) {
+        guard activePencil == nil else { return }
+        for _ in 0..<min(steps, undoStack.count) {
+            let entry = undoStack.removeLast()
+            page.strokes = entry.before
+            redoStack.append(entry)
+            if redoStack.count > 30 { redoStack.removeFirst() }
+        }
         updateHistoryButtons()
         setNeedsDisplay()
         updateHoverCursor()
+    }
+
+    @objc private func undoAction(_ sender: HistoryButton) {
+        guard activePencil == nil, !undoStack.isEmpty else { return }
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        performUndo(steps: 1)
     }
 
     @objc private func redoAction(_ sender: HistoryButton) {
@@ -681,6 +911,20 @@ final class NotebookView: UIView {
         }
     }
 
+    private func setFloatingHidden(_ hidden: Bool) {
+        guard floatingHidden != hidden else { return }
+        floatingHidden = hidden
+        if hidden { closePopover() } else { floatingBar.isHidden = false }
+        floatingBar.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.floatingBar.center = hidden ? self.offscreenCenter(for: self.floatingDock) :
+                self.dockCenter(self.floatingDock)
+        } completion: { _ in
+            if self.floatingHidden { self.floatingBar.isHidden = true }
+        }
+    }
+
     private func dockAngle(_ edge: DockEdge) -> CGFloat {
         switch edge {
         case .top: return 0
@@ -705,18 +949,28 @@ final class NotebookView: UIView {
         floatingIcon.frame = floatingBar.bounds.insetBy(dx: 7, dy: 7)
         if showEraserControls {
             let h = floatingBar.bounds.height
-            let modeHeight = h - 4
-            modeButton.frame = CGRect(x: 6, y: 2, width: 3 * modeHeight, height: modeHeight)
-            controlsButton.frame = CGRect(x: modeButton.frame.maxX + 8, y: 2,
-                                          width: modeHeight, height: modeHeight)
+            let side = edge == .left || edge == .right
+            let angle = dockAngle(edge)
+            let slot = h - 10 // 5pt clear above/below the gray mode surface.
+            modeButton.compact = side
+            let startX: CGFloat = side ?
+                (floatingBar.bounds.width - (2 * slot + 28 + 50 + 80 + 16 + 8)) / 2 : 6
+            modeButton.frame = CGRect(x: startX, y: 5, width: side ? slot : 3 * slot, height: slot)
+            controlsButton.frame = CGRect(x: modeButton.frame.maxX + 8, y: 5,
+                                          width: slot, height: slot)
             var x = controlsButton.frame.maxX + 8
             for button in sizeButtons {
-                // Middle ring barely protrudes; largest protrudes substantially.
                 button.frame = CGRect(x: x, y: (h - button.diameter) / 2,
                                       width: button.diameter, height: button.diameter)
                 x += button.diameter + 4
             }
+            // Rotate the BAR into the dock, never its controls or lettering.
+            // Square controls remain upright and follow one another vertically.
+            modeButton.transform = CGAffineTransform(rotationAngle: -angle)
+            controlsButton.transform = CGAffineTransform(rotationAngle: -angle)
+            sizeButtons.forEach { $0.transform = CGAffineTransform(rotationAngle: -angle) }
         }
+        floatingIcon.transform = CGAffineTransform(rotationAngle: square ? 0 : -dockAngle(edge))
         floatingBar.transform = CGAffineTransform(rotationAngle: square ? 0 : dockAngle(edge))
     }
 
@@ -778,6 +1032,7 @@ final class NotebookView: UIView {
             floatingDock = panGesture.state == .ended
                 ? (dockingRegion(at: point) ?? lastPreviewDock) : lastPreviewDock
             let destination = dockCenter(floatingDock)
+            UserDefaults.standard.set(floatingDock.rawValue, forKey: PreferenceKey.dock)
             configureFloating(square: false, edge: floatingDock)
             UIView.animate(withDuration: 0.32, delay: 0,
                            usingSpringWithDamping: 0.83, initialSpringVelocity: 0,
@@ -831,12 +1086,13 @@ final class NotebookView: UIView {
                                   width: historyButtonSize, height: historyButtonSize)
         if !draggingFloating {
             configureFloating(square: false, edge: floatingDock)
-            floatingBar.center = dockCenter(floatingDock)
+            floatingBar.center = floatingHidden ? offscreenCenter(for: floatingDock) : dockCenter(floatingDock)
         }
         if openPopover != nil { positionPopover(animated: false) }
         refreshFloatingIcon()
         hoverOverlay.frame = bounds
         previewOverlay.frame = bounds
+        if !undoTimeline.isHidden { layoutUndoTimeline() }
         // Never recompute/recenter the page because the accessory has moved.
         // Only a real viewport/safe-area change may alter the paper geometry.
         if canvasLayoutSize != bounds.size || canvasLayoutStatusInset != statusInset ||
@@ -924,13 +1180,16 @@ final class NotebookView: UIView {
                 CGPoint(x: frame.minX + CGFloat(sample.x) * frame.width,
                         y: frame.minY + CGFloat(sample.y) * frame.height)
             }
-            let points = stroke.shape == nil ? smoothStroke(rawPoints) : rawPoints
+            let points = stroke.shape == nil && !stroke.wasPrecisionClipped ?
+                smoothStroke(rawPoints) : rawPoints
             guard let first = points.first else { continue }
             if points.count == 1 {
                 let radius = inkWidth / 2
                 ctx.fillEllipse(in: CGRect(x: first.x - radius, y: first.y - radius,
                                            width: radius * 2, height: radius * 2))
-            } else if stroke.shape != nil {
+            } else if stroke.shape != nil || stroke.wasPrecisionClipped {
+                // A precision-cut segment must not curve back inside its
+                // analytically clipped circular boundary during rendering.
                 ctx.beginPath()
                 ctx.move(to: first)
                 for point in points.dropFirst() { ctx.addLine(to: point) }
@@ -1078,12 +1337,20 @@ final class NotebookView: UIView {
     }
 
     private func eraseAt(_ point: CGPoint) {
-        if eraserMode == .stroke {
-            page.strokes = InkGeometry.eraseWholeStrokes(page.strokes, at: point,
-                                                         radius: eraserRadiusInPage)
-        } else {
-            page.strokes = InkGeometry.erase(page.strokes, at: point,
-                                             radius: eraserRadiusInPage)
+        page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
+            // A checked filter PROTECTS its tool, regardless of eraser mode.
+            if protectFineliner && stroke.tool == .fineliner { return [stroke] }
+            switch eraserMode {
+            case .stroke:
+                return InkGeometry.eraseWholeStrokes([stroke], at: point, radius: eraserRadiusInPage)
+            case .precision:
+                // Include half the painted line width, so no ink pixels spill
+                // into the exact circular eraser footprint at the new edge.
+                let paintedRadius = eraserRadiusInPage + inkWidth / (2 * max(1, pageFrame.width))
+                return InkGeometry.erasePrecision([stroke], at: point, radius: paintedRadius)
+            case .standard:
+                return InkGeometry.erase([stroke], at: point, radius: eraserRadiusInPage)
+            }
         }
     }
 
@@ -1204,7 +1471,8 @@ final class NotebookView: UIView {
         stopSpring()
         for touch in touches {
             if touch.type == .pencil {
-                guard activePencil == nil, containsPage(touch.location(in: self)) else { continue }
+                guard activePencil == nil, scrubOriginal == nil,
+                      containsPage(touch.location(in: self)) else { continue }
                 holdTimer?.invalidate()
                 pendingHistoryBefore = page.strokes
                 heldShape = nil
@@ -1313,6 +1581,8 @@ final class NotebookView: UIView {
                 if let queued = queuedTool {
                     queuedTool = nil
                     select(queued.tool, pencilGesture: queued.pencil)
+                } else if tool == .eraser && autoDeselectEraser && !cancelled {
+                    select(lastNonEraserTool)
                 }
             }
             fingers.removeValue(forKey: touch)
@@ -1515,6 +1785,24 @@ final class NotebookView: UIView {
 extension NotebookView: UIPencilInteractionDelegate {
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction,
+                           didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        // Respect the system setting: only the contextual palette action is
+        // ours. A discrete squeeze arrives at .ended without a .began phase.
+        guard UIPencilInteraction.preferredSqueezeAction == .showContextualPalette,
+              squeeze.phase == .ended else { return }
+        let position = squeeze.hoverPose?.location ??
+            (hoverActive ? hoverOverlay.location : CGPoint(x: bounds.midX, y: bounds.midY))
+        let x = min(max(76, position.x), bounds.width - 76)
+        let y = min(max(76, position.y), bounds.height - 76)
+        squeezeRing.frame = CGRect(x: x - 74, y: y - 74, width: 148, height: 148)
+        squeezeRing.isHidden = false
+        squeezeTimer?.invalidate()
+        squeezeTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+            self?.squeezeRing.isHidden = true
+        }
+    }
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction,
                            didReceiveTap tap: UIPencilInteraction.Tap) {
         togglePencilTool()
     }
@@ -1532,8 +1820,8 @@ extension NotebookView: UIPencilInteractionDelegate {
 // This button never changes the drawing tool or intercepts dock gestures.
 private final class HistoryButton: UIButton {
     var wasPressedByPencil = false
-    var showsUnavailableGlow = false { didSet {
-        if showsUnavailableGlow != oldValue { updateAppearance() }
+    var showsUnavailable = false { didSet {
+        if showsUnavailable != oldValue { updateAppearance() }
     } }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
@@ -1553,15 +1841,11 @@ private final class HistoryButton: UIButton {
     } }
 
     func updateAppearance() {
-        let glow = showsUnavailableGlow && !isHighlighted
         let color: UIColor = isHighlighted ? AppTheme.pressed :
-            glow ? AppTheme.unavailableGlow :
             isPencilHovered && isEnabled ? AppTheme.hover : .clear
-        tintColor = glow ? AppTheme.unavailableGlowInk : AppTheme.ink
-        layer.shadowColor = AppTheme.unavailableGlow.resolvedColor(with: traitCollection).cgColor
-        layer.shadowOpacity = glow ? 0.85 : 0
-        layer.shadowRadius = glow ? 10 : 0
-        layer.shadowOffset = .zero
+        // A disabled icon is NEUTRAL GRAY, without a green fill or glow.
+        // While drawing, showsUnavailable is frozen by updateHistoryButtons().
+        tintColor = showsUnavailable ? AppTheme.unavailableInk : AppTheme.ink
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.backgroundColor = color

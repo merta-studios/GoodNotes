@@ -44,6 +44,7 @@ final class EraserModeButton: AccessoryButton {
     private let glyph = UIImageView()
     private let text = UILabel()
     private let chevron = UIImageView()
+    var compact = false { didSet { text.isHidden = compact; setNeedsLayout() } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -74,10 +75,17 @@ final class EraserModeButton: AccessoryButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        glyph.frame = CGRect(x: 6, y: 5, width: 26, height: bounds.height - 10)
-        chevron.frame = CGRect(x: bounds.width - 22, y: (bounds.height - 15) / 2,
-                               width: 16, height: 15)
-        text.frame = CGRect(x: 35, y: 0, width: max(1, bounds.width - 61), height: bounds.height)
+        if compact {
+            // Side docks: icon above a real system chevron, both upright.
+            glyph.frame = CGRect(x: (bounds.width - 21) / 2, y: 2, width: 21, height: 21)
+            chevron.frame = CGRect(x: (bounds.width - 13) / 2, y: bounds.height - 14,
+                                   width: 13, height: 11)
+        } else {
+            glyph.frame = CGRect(x: 6, y: 5, width: 26, height: bounds.height - 10)
+            chevron.frame = CGRect(x: bounds.width - 22, y: (bounds.height - 15) / 2,
+                                   width: 16, height: 15)
+            text.frame = CGRect(x: 35, y: 0, width: max(1, bounds.width - 61), height: bounds.height)
+        }
     }
 }
 
@@ -263,7 +271,7 @@ final class GlassCloseButton: UIButton {
         configureLegacy(image: image)
         #endif
         accessibilityLabel = "Fenster schließen"
-        adjustsImageWhenHighlighted = false
+        // Do not override Apple's pressed, hover or pointer animations.
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -291,5 +299,77 @@ final class OutsidePopoverTouch: UIGestureRecognizer {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         for touch in touches { outsideTouch?(touch.location(in: view)) }
         state = .failed
+    }
+}
+
+// Standard UIKit switch visuals, with Pencil origin retained for feedback.
+final class PencilSwitch: UISwitch {
+    var wasPressedByPencil = false
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+}
+
+// Hold begins immediately; the button remains the accessibility action, while
+// the recognizer owns a finger/Pencil drag well outside its small bounds.
+final class HistoryScrubRecognizer: UILongPressGestureRecognizer {
+    var wasPressedByPencil = false
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+}
+
+final class UndoTimelineView: UIView {
+    var steps = 0 { didSet { setNeedsDisplay() } }
+    var selectedSteps = 0 { didSet { setNeedsDisplay() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let panel = UIBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), cornerRadius: 15)
+        ctx.setFillColor(AppTheme.surface.resolvedColor(with: traitCollection).cgColor)
+        ctx.addPath(panel.cgPath); ctx.fillPath()
+        ctx.setStrokeColor(AppTheme.border.resolvedColor(with: traitCollection).cgColor)
+        ctx.setLineWidth(1); ctx.addPath(panel.cgPath); ctx.strokePath()
+        for step in 1...max(1, steps) where step <= steps {
+            let y = CGFloat(step) * 24 + 4
+            let selected = step <= selectedSteps
+            ctx.setStrokeColor((selected ? UIColor.systemBlue : AppTheme.muted)
+                .resolvedColor(with: traitCollection).cgColor)
+            ctx.setLineWidth(selected ? 3 : 2)
+            ctx.move(to: CGPoint(x: 18, y: y))
+            ctx.addLine(to: CGPoint(x: bounds.width - 18, y: y))
+            ctx.strokePath()
+        }
+    }
+}
+
+// An intentionally empty, noninteractive radial shell for Pencil Pro squeeze.
+// No invented menu actions are exposed before the radial UX is defined.
+final class EmptyRadialBar: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    override func draw(_ rect: CGRect) {
+        let outer = UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2))
+        outer.append(UIBezierPath(ovalIn: bounds.insetBy(dx: 38, dy: 38)))
+        outer.usesEvenOddFillRule = true
+        AppTheme.surface.setFill()
+        outer.fill()
+        AppTheme.border.setStroke()
+        UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).stroke()
+        UIBezierPath(ovalIn: bounds.insetBy(dx: 38, dy: 38)).stroke()
     }
 }
