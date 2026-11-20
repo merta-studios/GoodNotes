@@ -1374,7 +1374,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         }
         if rotate {
             let nearest = Int((angle / (.pi / 4)).rounded())
-            if abs(angle - CGFloat(nearest) * .pi / 4) < .12 {
+            if abs(angle - CGFloat(nearest) * .pi / 4) < 0.12 {
                 angle = CGFloat(nearest) * .pi / 4
                 if lastRotationSnap != nearest {
                     lastRotationSnap = nearest

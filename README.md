@@ -1,9 +1,9 @@
-# GoodNotesBetaV11 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV12 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV11.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV11.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV12.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV12.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playgrounds und iPadOS 17 oder neuer. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
@@ -38,8 +38,12 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Die Auswahlbar bietet Duplizieren, Löschen, Größenänderung und weitere Aktionen (Ausschneiden, Reihenfolge, Kopieren, Einsetzen). Kopien erhalten eigene IDs, Bearbeitungen lassen sich rückgängig machen. Im Größenmodus gibt es Eck-, optionale Seiten- und Rotationsgriffe; beim Verschieben mit Pencil Pro kann eine bewusst gestartete Barrel-Roll zugleich rotieren, mit 45°-Rasten. Antippen erkannter Formen wählt deren blaue Formgriffe. Halten ohne Zeichnen zeigt ein **natives** Einsetzen-Menü; die Kopie bleibt innerhalb der laufenden App.
 - Die Undo-Bar wächst erst bei Halten **und** Herunterziehen maximal zu einer Schrittleiste; kurzer Druck macht direkt Undo. Seitliche Radierer-Docks sind kürzer; Popover-Pfeile folgen der Dockkante. Geschlossene Ovale werden nur bei erkennbarer Elongation von Kreisen unterschieden; zwei eingerastet verbundene Linien können eine editierbare Polyline bilden. Die weiße Werkzeugauswahl bleibt im Dark Mode weiß.
 
+## Neu in Version 12
+
+- Die Einrastschwelle der Auswahlrotation wird als gültiges Swift-Literal `0.12` geschrieben.
+
 ## Beispieldatei und Datenmodell
 
-`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV11.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
+`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV12.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
 
-Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v11.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV11.swiftpm/Resources/`.
+Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v12.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV12.swiftpm/Resources/`.

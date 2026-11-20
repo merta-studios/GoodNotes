@@ -1,16 +1,16 @@
-"""V11 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
+"""V12 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
 from math import hypot, sin, pi
 from pathlib import Path
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / 'GoodNotesBetaV11.swiftpm'
+project = root / 'GoodNotesBetaV12.swiftpm'
 view = (project / 'Sources/NotebookView.swift').read_text()
 ui = (project / 'Sources/EraserControls.swift').read_text()
 model = (project / 'Sources/Stroke.swift').read_text()
 recognition = (project / 'Sources/ShapeRecognition.swift').read_text()
 
-# The V11 endpoint-window chord makes both the mean and worst deviation
+# The V12 endpoint-window chord makes both the mean and worst deviation
 # insensitive to a shaky tip. Gentle bows are lines, real arcs remain curves.
 page_width = 700
 for bow, expected_line in [(0.025, True), (0.08, True), (0.10, True),
@@ -100,7 +100,7 @@ for name, png in [('EraserStandard', 'eraser-standard'),
 app = (assets / 'AppIcon.appiconset/AppIcon.png').read_bytes()
 assert struct.unpack('>II', app[16:24]) == (1024, 1024)
 assert not (root / 'Design/BarCornerReference.jpeg').exists()
-# V11 retains the larger rings and 46pt dock.
+# V12 retains the larger rings and 46pt dock.
 bar_height = 46
 rings = [28, 50, 80]
 visible = [d - 2 for d in rings]
@@ -238,4 +238,6 @@ for asset in ['Lasso', 'LassoRectangle']:
     assert (assets / f'{asset}.imageset').is_dir()
 for svg in ['lasso.svg', 'lasso-rectangle.svg']:
     assert (root / 'Design' / svg).is_file()
-print('OK: V11 source/geometry contracts, preferences, native paste, selection and undo')
+assert 'if abs(angle - CGFloat(nearest) * .pi / 4) < 0.12 {' in view
+assert 'if abs(angle - CGFloat(nearest) * .pi / 4) < .12 {' not in view
+print('OK: V12 source/geometry contracts, preferences, native paste, selection and undo')
