@@ -25,6 +25,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     private var customColor = UIColor.black
     private var dragIndex: Int?
     private var dragged = false
+    private var gridLayoutWidth: CGFloat = -1
 
     init(family: PenFamily, store: PenSettingsStore, addingFromDock: Bool = false) {
         self.family = family
@@ -101,7 +102,10 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         picker?.view.frame = CGRect(x: 0, y: 0, width: custom.bounds.width, height: 360)
         eyedropper.frame = CGRect(x: 7, y: 360, width: 105, height: 35)
         addPreset.frame = CGRect(x: 120, y: 360, width: custom.bounds.width - 127, height: 35)
-        layoutGrid()
+        if abs(gridLayoutWidth - grid.bounds.width) > 1 {
+            gridLayoutWidth = grid.bounds.width
+            layoutGrid()
+        }
     }
     private func refresh() {
         guard isViewLoaded else { return }
@@ -154,13 +158,18 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         let gap = (width - CGFloat(columns) * 39) / CGFloat(columns - 1)
         for (index, hex) in state.presets.enumerated() {
             let row = index / columns, col = index % columns
-            let swatch = AccessoryButton(frame: CGRect(x: CGFloat(col) * (39 + gap),
+            let swatch = PenSwatchButton(frame: CGRect(x: CGFloat(col) * (39 + gap),
                 y: CGFloat(row) * 55 + 8, width: 39, height: 39))
             swatch.tag = index
-            swatch.restingColor = PenPalette.color(hex)
-            swatch.layer.cornerRadius = 19.5
-            swatch.layer.borderWidth = 1
-            swatch.layer.borderColor = UIColor.black.withAlphaComponent(0.12).cgColor
+            swatch.highlightsSurface = false
+            let dot = UIView(frame: CGRect(x: 8, y: 8, width: 23, height: 23))
+            dot.isUserInteractionEnabled = false
+            dot.backgroundColor = PenPalette.color(hex)
+            dot.layer.cornerRadius = family == .tape ? 5 : 11.5
+            dot.layer.borderWidth = 0.8
+            dot.layer.borderColor = UIColor.black.withAlphaComponent(0.12).cgColor
+            swatch.addSubview(dot)
+            swatch.dot = dot
             swatch.accessibilityLabel = "Voreinstellung \(index + 1)"
             swatch.addTarget(self, action: #selector(choosePreset(_:)), for: .touchUpInside)
             if !addingFromDock {
@@ -172,13 +181,20 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         }
         if !addingFromDock && state.presets.count < 24 {
             let index = state.presets.count
-            let button = AccessoryButton(frame: CGRect(x: CGFloat(index % columns) * (39 + gap),
+            let button = PenSwatchButton(frame: CGRect(x: CGFloat(index % columns) * (39 + gap),
                 y: CGFloat(index / columns) * 55 + 8, width: 39, height: 39))
-            button.setImage(UIImage(systemName: "plus"), for: .normal)
-            button.tintColor = AppTheme.muted
-            button.layer.borderWidth = 1.5
-            button.layer.borderColor = AppTheme.muted.cgColor
-            button.layer.cornerRadius = 19.5
+            button.highlightsSurface = false
+            let ring = CAShapeLayer()
+            ring.path = UIBezierPath(roundedRect: CGRect(x: 8, y: 8, width: 23, height: 23),
+                                    cornerRadius: 11.5).cgPath
+            ring.strokeColor = UIColor.systemGray3.cgColor
+            ring.fillColor = UIColor.clear.cgColor
+            ring.lineDashPattern = [3, 2]
+            ring.lineWidth = 1.4
+            button.layer.addSublayer(ring)
+            button.setImage(UIImage(systemName: "plus", withConfiguration:
+                UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)), for: .normal)
+            button.tintColor = .systemGray3
             button.accessibilityLabel = "Farbe zu Voreinstellungen hinzufügen"
             button.addTarget(self, action: #selector(openPresetCreator), for: .touchUpInside)
             grid.addSubview(button)
@@ -234,22 +250,38 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
                     o.presets.swapAt(current, target)
                     o.paletteIsOriginal = false
                 }
+                // Keep the active gesture on its original button: rebuilding
+                // the entire grid here cancelled dragging after one swap.
+                let buttons = grid.subviews.compactMap { $0 as? AccessoryButton }
+                if let other = buttons.first(where: { $0.tag == target }) {
+                    let former = button.frame
+                    let destination = other.frame
+                    UIView.animate(withDuration: 0.16) { other.frame = former }
+                    button.frame = destination
+                    other.tag = current
+                    button.tag = target
+                }
                 dragIndex = target
                 dragged = true
                 UISelectionFeedbackGenerator().selectionChanged()
-                layoutGrid()
             }
         case .ended:
             if !dragged, let index = dragIndex {
-                confirm("Farbe entfernen") { [weak self] in
-                    guard let self else { return }
+                let menu = UIAlertController(title: "Farbe", message: nil,
+                                             preferredStyle: .actionSheet)
+                menu.addAction(UIAlertAction(title: "Farbe entfernen", style: .destructive) { [weak self] _ in
+                    guard let self, self.store.options(self.family).presets.indices.contains(index) else { return }
                     self.store.edit(self.family) { o in
                         o.presets.remove(at: index)
                         o.paletteIsOriginal = false
                     }
                     self.onChange?(); self.refresh()
-                }
-            } else { onChange?() }
+                })
+                menu.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+                menu.popoverPresentationController?.sourceView = button
+                menu.popoverPresentationController?.sourceRect = button.bounds
+                present(menu, animated: true)
+            } else { onChange?(); refresh() }
             dragIndex = nil
         default: dragIndex = nil
         }

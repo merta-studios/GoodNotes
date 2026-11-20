@@ -7,6 +7,9 @@ class AccessoryButton: UIButton {
     var isPencilHovered = false { didSet { if oldValue != isPencilHovered { refreshSurface(animated: true) } } }
     var isSelectedMode = false { didSet { if oldValue != isSelectedMode { refreshSurface() } } }
     var restingColor: UIColor = .clear { didSet { refreshSurface() } }
+    var highlightsSurface = true { didSet { refreshSurface() } }
+    var selectedSurfaceColor: UIColor? { didSet { refreshSurface() } }
+    var pressedSurfaceColor: UIColor? { didSet { refreshSurface() } }
     var restingTransform: CGAffineTransform = .identity {
         didSet { if restingTransform != oldValue { refreshSurface() } }
     }
@@ -17,6 +20,16 @@ class AccessoryButton: UIButton {
         layer.cornerRadius = 10
         clipsToBounds = true
         accessibilityTraits = .button
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(trackOwnHover(_:)))
+        addGestureRecognizer(hover)
+    }
+
+    @objc private func trackOwnHover(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed: isPencilHovered = gesture.altitudeAngle > 0
+        case .ended, .cancelled, .failed: isPencilHovered = false
+        default: break
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -31,8 +44,9 @@ class AccessoryButton: UIButton {
     }
 
     private func refreshSurface(animated: Bool = false) {
-        let color: UIColor = isHighlighted ? AppTheme.pressed :
-            isSelectedMode ? AppTheme.selected :
+        let color: UIColor = !highlightsSurface ? restingColor :
+            isHighlighted ? (pressedSurfaceColor ?? AppTheme.pressed) :
+            isSelectedMode ? (selectedSurfaceColor ?? AppTheme.selected) :
             isPencilHovered ? AppTheme.hover : restingColor
         let transform = restingTransform.scaledBy(
             x: isHighlighted ? 0.94 : 1, y: isHighlighted ? 0.94 : 1)
@@ -57,7 +71,7 @@ class AccessoryButton: UIButton {
 // size when a toolbar button changes selection state.
 final class FittedIconButton: AccessoryButton {
     private let glyph = UIImageView()
-    var iconSize: CGFloat = 25 { didSet { setNeedsLayout() } }
+    var iconSize: CGFloat = 30 { didSet { setNeedsLayout() } }
     var iconTrailingSpace: CGFloat = 0 { didSet { setNeedsLayout() } }
 
     override init(frame: CGRect) {
@@ -487,7 +501,7 @@ final class LassoModeChoice: AccessoryButton {
 // A white pulse never moves Bar 2's white tool-selection tile.
 final class PreparedBarButton: AccessoryButton {
     private let glyph = UIImageView()
-    var iconSize: CGFloat = 25 { didSet { setNeedsLayout() } }
+    var iconSize: CGFloat = 30 { didSet { setNeedsLayout() } }
     func setArtwork(_ image: UIImage?) {
         glyph.image = image?.withRenderingMode(.alwaysOriginal)
     }

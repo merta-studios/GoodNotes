@@ -17,9 +17,12 @@ final class PenSettingsViewController: UIViewController {
     private let back = GlassBackButton(frame: .zero)
     private let optionsButton = GlassBackButton(frame: .zero)
     private let pageWindow = UIView()
-    private let scroll = UIScrollView()
-    private let stack = UIStackView()
+    private var scroll = UIScrollView()
+    private var stack = UIStackView()
     private var contentHeight: CGFloat = 0
+    private weak var previewView: PenWavePreview?
+    private var adjustingSlider = false
+    private var sliderRefreshTask: DispatchWorkItem?
 
     init(family: PenFamily, section: Section, store: PenSettingsStore) {
         self.family = family
@@ -92,9 +95,10 @@ final class PenSettingsViewController: UIViewController {
         preview.family = family
         preview.kind = options.activeKind
         preview.color = PenPalette.color(options.colors[options.activeColor])
-        preview.backgroundColor = AppTheme.hover.withAlphaComponent(0.33)
-        preview.layer.cornerRadius = 12
-        append(preview, height: family == .tape ? 78 : 60)
+        preview.backgroundColor = .clear
+        preview.widthMM = options.sizes[options.activeSize]
+        previewView = preview
+        append(preview, height: family == .tape ? 46 : 34)
     }
     private func types(_ options: PenFamilyOptions) {
         let kinds: [(String, String, String)] = family == .main ? [
@@ -127,19 +131,23 @@ final class PenSettingsViewController: UIViewController {
             button.addSubview(label)
             NSLayoutConstraint.activate([
                 glyph.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                glyph.topAnchor.constraint(equalTo: button.topAnchor, constant: 9),
-                glyph.widthAnchor.constraint(equalToConstant: 36),
-                glyph.heightAnchor.constraint(equalToConstant: 39),
+                glyph.topAnchor.constraint(equalTo: button.topAnchor, constant: 4),
+                glyph.widthAnchor.constraint(equalToConstant: 53),
+                glyph.heightAnchor.constraint(equalToConstant: 45),
                 label.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 4),
                 label.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4),
                 label.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -7)
             ])
             button.addAction(UIAction { [weak self] _ in
-                self?.edit { $0.activeKind = kind }
+                guard let self else { return }
+                self.transitionContent(forward: true) {
+                    self.store.edit(self.family) { $0.activeKind = kind }
+                    self.onChange?()
+                }
             }, for: .touchUpInside)
             row.addArrangedSubview(button)
         }
-        append(row, height: 92)
+        append(row, height: 89)
     }
     private func slider(_ label: String, value: Double, range: ClosedRange<Double>,
                         steps: Int = 0, enabled: Bool = true,
@@ -147,12 +155,15 @@ final class PenSettingsViewController: UIViewController {
         let row = UIView()
         row.alpha = enabled ? 1 : 0.42
         let caption = UILabel(frame: CGRect(x: 8, y: 0, width: 326, height: 25))
-        let measurement: String
-        if label == "Druckempfindlichkeit" { measurement = "Stufe \(Int(value) + 1) von 5" }
-        else if label == "Rundung der Spitze" { measurement = "Stufe \(Int(value) + 1) von 4" }
-        else if range.upperBound == 100 { measurement = "\(Int(value))%" }
-        else { measurement = String(format: "%.2f mm", value) }
-        caption.text = label + "  " + measurement
+        func updateCaption(_ value: Double) {
+            let measurement: String
+            if label == "Druckempfindlichkeit" { measurement = "Stufe \(Int(value) + 1) von 5" }
+            else if label == "Rundung der Spitze" { measurement = "Stufe \(Int(value) + 1) von 4" }
+            else if range.upperBound == 100 { measurement = "\(Int(value))%" }
+            else { measurement = String(format: "%.2f mm", value) }
+            caption.text = label + "  " + measurement
+        }
+        updateCaption(value)
         caption.font = AppTheme.futuraDemi(14)
         caption.textColor = AppTheme.ink
         row.addSubview(caption)
@@ -162,11 +173,23 @@ final class PenSettingsViewController: UIViewController {
         control.value = Float(value)
         control.isEnabled = enabled
         control.accessibilityLabel = label
-        control.addAction(UIAction { _ in
+        control.addAction(UIAction { [weak self] _ in
             let raw = Double(control.value)
             let result = steps > 0 ? (raw * Double(steps) / range.upperBound).rounded() *
                 range.upperBound / Double(steps) : raw
+            self?.adjustingSlider = true
             action(result)
+            updateCaption(result)
+            // No rebuild while dragging: replacing the slider under the
+            // Pencil caused flicker and lost tracking on every value change.
+            self?.sliderRefreshTask?.cancel()
+            let task = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.adjustingSlider = false
+                self.onChange?()
+            }
+            self?.sliderRefreshTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: task)
         }, for: .valueChanged)
         row.addSubview(control)
         append(row, height: 62)
@@ -215,8 +238,13 @@ final class PenSettingsViewController: UIViewController {
     }
     private func edit(_ change: (inout PenFamilyOptions) -> Void) {
         store.edit(family, change)
-        onChange?()
-        rebuild()
+        if adjustingSlider {
+            let options = store.options(family)
+            previewView?.widthMM = options.sizes[options.activeSize]
+        } else {
+            onChange?()
+            rebuild()
+        }
     }
     private func confirm(_ title: String, action: @escaping () -> Void) {
         let alert = UIAlertController(title: title, message: "Das kann nicht rückgängig gemacht werden!",
@@ -366,26 +394,38 @@ final class PenSettingsViewController: UIViewController {
         }
     }
     @objc private func closePanel() { dismiss(animated: true) }
-    private func transitionPage(to next: Bool) {
-        guard details != next else { return }
+    private func transitionContent(forward: Bool, change: () -> Void) {
         view.layoutIfNeeded()
-        let old = scroll.snapshotView(afterScreenUpdates: false)
-        old?.frame = pageWindow.bounds
-        if let old { pageWindow.addSubview(old) }
-        details = next
+        let old = scroll
+        let replacement = UIScrollView()
+        replacement.alwaysBounceVertical = true
+        let newStack = UIStackView()
+        newStack.axis = .vertical
+        newStack.spacing = 10
+        replacement.addSubview(newStack)
+        pageWindow.addSubview(replacement)
+        scroll = replacement
+        stack = newStack
+        change()
         rebuild()
         view.layoutIfNeeded()
         let distance = pageWindow.bounds.width
-        scroll.transform = CGAffineTransform(translationX: next ? distance : -distance, y: 0)
+        replacement.transform = CGAffineTransform(translationX: forward ? distance : -distance, y: 0)
         view.isUserInteractionEnabled = false
-        UIView.animate(withDuration: 0.40, delay: 0,
+        // Both pages remain real UIKit views while sliding. A snapshot would
+        // rasterize Futura labels and make them visibly pixelated in motion.
+        UIView.animate(withDuration: 0.34, delay: 0,
                        options: [.curveEaseInOut, .beginFromCurrentState]) {
-            old?.transform = CGAffineTransform(translationX: next ? -distance : distance, y: 0)
-            self.scroll.transform = .identity
+            old.transform = CGAffineTransform(translationX: forward ? -distance : distance, y: 0)
+            replacement.transform = .identity
         } completion: { _ in
-            old?.removeFromSuperview()
+            old.removeFromSuperview()
             self.view.isUserInteractionEnabled = true
         }
+    }
+    private func transitionPage(to next: Bool) {
+        guard details != next else { return }
+        transitionContent(forward: next) { details = next }
     }
     @objc private func showDetails() { transitionPage(to: true) }
     @objc private func backPage() { transitionPage(to: false) }
@@ -395,29 +435,32 @@ private final class PenWavePreview: UIView {
     var family: PenFamily = .main { didSet { setNeedsDisplay() } }
     var kind = "ballpoint" { didSet { setNeedsDisplay() } }
     var color: UIColor = .black { didSet { setNeedsDisplay() } }
+    var widthMM: Double = 0.9 { didSet { setNeedsDisplay() } }
     override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        ctx.setLineCap(.round)
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 25 else { return }
+        let y = bounds.midY
+        let width = max(2.5, min(17, CGFloat(widthMM) * 4.0))
+        ctx.saveGState()
         ctx.setStrokeColor(color.cgColor)
+        ctx.setFillColor(color.cgColor)
         if family == .tape {
-            let sample = "Hide Content     Hide"
-            (sample as NSString).draw(in: bounds.insetBy(dx: 14, dy: 16), withAttributes: [
-                .font: AppTheme.futuraDemi(19), .foregroundColor: AppTheme.ink])
-            ctx.setLineWidth(15)
-            ctx.move(to: CGPoint(x: 118, y: bounds.midY))
-            ctx.addLine(to: CGPoint(x: 221, y: bounds.midY))
-            ctx.strokePath()
-            return
+            ("Hide Content" as NSString).draw(at: CGPoint(x: 12, y: y - 11), withAttributes: [
+                .font: AppTheme.futuraDemi(14), .foregroundColor: AppTheme.ink])
+            ctx.setAlpha(0.68)
+            ctx.setLineWidth(max(12, width))
+            ctx.setLineCap(.butt)
+        } else if family == .marker {
+            ctx.setAlpha(0.52)
+            ctx.setLineWidth(kind == "rounded" ? max(8, width) : max(6, width * 0.72))
+            ctx.setLineCap(kind == "rounded" ? .butt : .round)
+        } else {
+            ctx.setLineWidth(family == .pencil ? max(2, width * 0.6) : width)
+            ctx.setLineCap(kind == "fountain" ? .butt : .round)
         }
-        let start: CGFloat = 12
-        for i in 0..<90 {
-            let x = start + CGFloat(i) * (bounds.width - 2 * start) / 90
-            let y = bounds.midY + sin(CGFloat(i) * 0.17) * 15
-            ctx.setLineWidth(family == .marker ? 12 : kind == "brush" ? 2 + CGFloat(i % 21) / 6 :
-                             kind == "fountain" ? 1 + CGFloat(i % 18) / 8 : 2.5)
-            ctx.move(to: CGPoint(x: x, y: y))
-            ctx.addLine(to: CGPoint(x: x + 3, y: y + 1))
-            ctx.strokePath()
-        }
+        // A continuous stroke, never a sequence of tilted short dashes.
+        ctx.move(to: CGPoint(x: family == .tape ? 128 : 8, y: y))
+        ctx.addLine(to: CGPoint(x: bounds.maxX - 8, y: y))
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 }

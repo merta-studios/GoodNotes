@@ -398,7 +398,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             }
         }
         homeButton.setArtwork(UIImage(named: "Home", in: .module, compatibleWith: nil))
-        homeButton.iconSize = 19 // Original white art, not a tinted configuration image.
+        homeButton.iconSize = 22 // Original white art, not a tinted configuration image.
         homeButton.accessibilityLabel = "Startseite (noch ohne Funktion)"
         homeButton.onActivation = { [weak self] view, pencil in
             guard let self else { return }
@@ -610,7 +610,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         // If the user switches again mid-flight, start from the actually
         // visible presentation position; never accumulate stale snapshots.
         let visibleCenter = floatingBar.layer.presentation()?.position ?? floatingBar.center
-        let previous = tool == .lasso ? nil : floatingBar.snapshotView(afterScreenUpdates: false)
+        let penToPen = tool != .lasso && tool != .eraser &&
+            newTool != .lasso && newTool != .eraser
+        let previous = tool == .lasso || penToPen ? nil :
+            floatingBar.snapshotView(afterScreenUpdates: false)
         floatingBar.layer.removeAllAnimations()
         outgoingBar?.layer.removeAllAnimations()
         outgoingBar?.removeFromSuperview()
@@ -658,7 +661,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             self.lassoChevron.isHidden = self.tool != .lasso
         }
         refreshFloatingIcon()
-        if !draggingFloating && newTool != .lasso {
+        if !draggingFloating && newTool != .lasso && !penToPen {
             floatingBar.center = offscreenCenter(for: floatingDock)
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.curveEaseInOut, .allowUserInteraction]) {
@@ -2627,7 +2630,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     private func drawCachedInk(in ctx: CGContext, frame: CGRect) {
         // Eraser, lasso history previews and transforms mutate the page while
         // moving: render those live rather than caching transient geometry.
+        // Never upscale a low-resolution bitmap: handwriting and fine lines
+        // must remain sharp at high zoom, even if that means drawing live.
         if scrubOriginal != nil || transformTouch != nil ||
+           max(frame.width, frame.height) * (window?.screen.scale ?? 2) > 4096 ||
            (activePencil != nil && tool == .eraser) {
             drawInk(in: ctx, frame: frame)
             return
@@ -2640,8 +2646,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             if size.width > 0 && size.height > 0 {
                 let format = UIGraphicsImageRendererFormat()
                 format.opaque = false
-                format.scale = min(window?.screen.scale ?? 2,
-                                   2200 / max(size.width, size.height))
+                format.scale = window?.screen.scale ?? 2
                 let localFrame = CGRect(origin: .zero, size: size)
                 for layer in 0...2 {
                     let strokes = page.strokes.prefix(stableCount).filter { inkLayer(for: $0) == layer }
@@ -2670,6 +2675,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 if tool == .drawShape, let shape = previewShape {
                     var preview = current
                     preview.setShape(shape)
+                    renderInk(current, in: ctx, frame: frame, preview: false)
                     renderInk(preview, in: ctx, frame: frame, preview: true)
                 } else { renderInk(current, in: ctx, frame: frame, preview: false) }
             }
@@ -2701,6 +2707,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                    activePencil != nil, let shape = previewShape {
                     var preview = stroke
                     preview.setShape(shape)
+                    renderInk(stroke, in: ctx, frame: frame, preview: false)
                     renderInk(preview, in: ctx, frame: frame, preview: true)
                 } else { renderInk(stroke, in: ctx, frame: frame, preview: false) }
             }
@@ -2720,7 +2727,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         }
         let points = appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 ?
             [rawPoints[0], rawPoints[rawPoints.count - 1]] :
-            (stroke.shape == nil && !stroke.wasPrecisionClipped ? smoothStroke(rawPoints) : rawPoints)
+            (stroke.shape == nil && !stroke.wasPrecisionClipped &&
+             stroke.tool != .highlighter && stroke.tool != .tape ? smoothStroke(rawPoints) : rawPoints)
         guard let first = points.first else { return }
         ctx.saveGState()
         let alpha: CGFloat = preview ? 0.5 :
@@ -2739,30 +2747,62 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             // A tap is a real mark, including the marker/pencil: strokePath on
             // a move-only path draws nothing. Keep the dot in Undo history.
             let diameter = stroke.tool == .tape ? max(7, width) : width
-            ctx.fillEllipse(in: CGRect(x: first.x - diameter / 2,
-                                       y: first.y - diameter / 2,
-                                       width: diameter, height: diameter))
+            if stroke.tool == .tape ||
+               (stroke.tool == .highlighter && appearance.kind == "rounded") {
+                let dot = CGRect(x: first.x - diameter / 2, y: first.y - diameter * 0.27,
+                                 width: diameter, height: diameter * 0.54)
+                ctx.addPath(UIBezierPath(roundedRect: dot, cornerRadius: diameter * 0.10).cgPath)
+                ctx.fillPath()
+            } else {
+                ctx.fillEllipse(in: CGRect(x: first.x - diameter / 2,
+                                           y: first.y - diameter / 2,
+                                           width: diameter, height: diameter))
+            }
             ctx.restoreGState()
             return
         }
         if stroke.tool == .highlighter { ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
-        if (stroke.tool == .highlighter && appearance.kind == "rounded") ||
-           (stroke.tool == .tape && appearance.reactToRotation && !appearance.straightTape) {
-            let nib = max(4, width)
-            // A continuous core prevents holes where samples are spaced apart.
-            ctx.setLineWidth(nib * 0.38)
+        if stroke.tool == .tape {
+            // A single translucent ribbon instead of one overlapping stamp per
+            // sample: no quadratic redraw and no scalloped, opaque tape edge.
+            let band = max(7, width)
+            ctx.setLineWidth(band)
+            ctx.setLineCap(.butt)
             ctx.beginPath()
             ctx.move(to: first)
             for point in points.dropFirst() { ctx.addLine(to: point) }
             ctx.strokePath()
+            ctx.setAlpha(alpha * 0.30)
+            ctx.setStrokeColor(UIColor.white.cgColor)
+            ctx.setLineWidth(max(0.8, band * 0.13))
+            ctx.beginPath()
+            ctx.move(to: first)
+            for point in points.dropFirst() { ctx.addLine(to: point) }
+            ctx.strokePath()
+        } else if stroke.tool == .highlighter && appearance.kind == "rounded" {
+            // The rectangular nib is visibly wide, flat and gently rounded,
+            // not a round marker. Stamps are distance-limited instead of one
+            // expensive UIKit path per Pencil sample.
+            let nib = max(6, width)
+            ctx.setLineCap(.butt)
+            ctx.setLineWidth(nib * 0.45)
+            ctx.beginPath()
+            ctx.move(to: first)
+            for point in points.dropFirst() { ctx.addLine(to: point) }
+            ctx.strokePath()
+            var lastStamp = CGPoint(x: -.greatestFiniteMagnitude, y: 0)
+            let stamp = UIBezierPath(roundedRect: CGRect(x: -nib / 2, y: -nib * 0.22,
+                width: nib, height: nib * 0.44), cornerRadius: nib * 0.10).cgPath
             for (index, point) in points.enumerated() {
+                if index != 0 && index != points.count - 1 &&
+                   hypot(point.x - lastStamp.x, point.y - lastStamp.y) < nib * 0.28 { continue }
+                lastStamp = point
                 ctx.saveGState()
                 ctx.translateBy(x: point.x, y: point.y)
-                let angle = appearance.reactToRotation && stroke.samples.indices.contains(index) ?
-                    CGFloat(stroke.samples[index].roll) : 0
-                ctx.rotate(by: angle)
-                ctx.addPath(UIBezierPath(roundedRect: CGRect(x: -nib/2, y: -nib/5,
-                    width: nib, height: nib*0.4), cornerRadius: nib*0.12).cgPath)
+                if appearance.reactToRotation && stroke.samples.indices.contains(index) {
+                    ctx.rotate(by: CGFloat(stroke.samples[index].roll))
+                }
+                ctx.addPath(stamp)
                 ctx.fillPath()
                 ctx.restoreGState()
             }
@@ -2776,7 +2816,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 let tilt = stroke.samples.indices.contains(index) ?
                     CGFloat(stroke.samples[index].altitude) : 1
                 let nibFactor = stroke.tool == .pencil ?
-                    (0.30 + pressure * 0.62 + (1 - min(1, tilt / 1.57)) * 0.45) :
+                    (0.52 + pressure * 0.25 + (1 - min(1, tilt / 1.57)) * 0.18) :
                     appearance.kind == "brush" ? 0.4 + pressure * sensitivity * 2.1 :
                     0.65 + pressure * sensitivity * 1.15
                 let roll = stroke.samples.indices.contains(index) ?
@@ -2797,7 +2837,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 if paint {
                     ctx.move(to: points[index - 1]); ctx.addLine(to: points[index]); ctx.strokePath()
                 }
-                if stroke.tool == .pencil && index % 3 == 0 {
+                if stroke.tool == .pencil && index % 7 == 0 {
                     ctx.setAlpha(alpha * 0.27)
                     ctx.setLineWidth(max(0.4, width * 0.42))
                     let jitter = CGFloat(sin(Double(index) * 7.17)) * width * 0.3
@@ -3770,8 +3810,8 @@ private final class HistoryButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        glyph.frame = CGRect(x: (bounds.width - 21) / 2,
-                             y: (bounds.height - 21) / 2, width: 21, height: 21)
+        glyph.frame = CGRect(x: (bounds.width - 27) / 2,
+                             y: (bounds.height - 27) / 2, width: 27, height: 27)
         layer.shadowPath = UIBezierPath(roundedRect: bounds,
             cornerRadius: 11).cgPath
     }
@@ -3791,8 +3831,8 @@ private final class ToolButton: UIButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         let available = max(0, bounds.width - iconTrailingSpace)
-        glyph.frame = CGRect(x: (available - 24) / 2,
-                             y: (bounds.height - 24) / 2, width: 24, height: 24)
+        glyph.frame = CGRect(x: (available - 29) / 2,
+                             y: (bounds.height - 29) / 2, width: 29, height: 29)
     }
     weak var hoverFrame: UIView?
     var onPressedChange: (() -> Void)?
