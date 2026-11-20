@@ -1,9 +1,9 @@
-# GoodNotesBetaV15 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV16 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV15.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV15.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV16.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV16.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playgrounds und iPadOS 17 oder neuer. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
@@ -63,8 +63,13 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Auswahlhalten öffnet kein Menü mehr, die Undo-Griff-Ecken sind gerundet und der Griff rastet zwischen Separatoren ein. Duplizieren/Einsetzen öffnet den Größenmodus. Dekorative Buttons in Bar 1/2 bleiben trotz Hover/Klick-Feedback ohne Navigation. Screenshots erscheinen als quadratisches Fenster vor gedimmtem Hintergrund.
 - **Wichtig:** Die statischen Quellcode- und Geometrieprüfungen ersetzen weder einen UIKit-Build noch einen Test mit iPad und Apple Pencil. Diese Hardwareprüfungen stehen noch aus.
 
+## Neu in Version 16
+
+- UIKit-Delegate-Signatur beim Schließen des Bearbeitungsmenüs korrigiert. Die veralteten `UIButton`-Bildzustands- und Insets-Eigenschaften wurden entfernt: Eigene farbige Werkzeugbilder und Einrückungen verwenden nun `UIButton.Configuration`, beschriftete Einstellungsaktionen eigene Labels. Der Breiten-Ausdruck und komplexe Teilstücke der Stiftleiste wurden für den Swift-Typprüfer vereinfacht.
+- Einstellungen werden unter dem bisherigen V15-Präferenzschlüssel weitergelesen; bestehende Stiftprofile bleiben erhalten. **Noch ausstehend:** tatsächlicher Swift-Playgrounds-Build sowie Sicht-/Pencil-/Hover-Tests auf einem iPad.
+
 ## Beispieldatei und Datenmodell
 
-`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV15.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
+`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV16.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
 
-Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v15.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV15.swiftpm/Resources/`.
+Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v16.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV16.swiftpm/Resources/`.

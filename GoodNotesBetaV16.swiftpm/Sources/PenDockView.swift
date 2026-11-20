@@ -53,16 +53,27 @@ final class PenDockView: UIView {
         family = newFamily
         state = options
         for (kind, button) in familyButtons {
-            let icon = kind == .main ? (mainKind == "fountain" ? "Fountain" :
-                        mainKind == "brush" ? "Brush" : "Ballpoint") : kind.icon
-            button.setImage(UIImage(named: icon, in: .module, compatibleWith: nil)?
-                .withRenderingMode(.alwaysOriginal), for: .normal)
+            let icon: String
+            if kind == .main {
+                switch mainKind {
+                case "fountain": icon = "Fountain"
+                case "brush": icon = "Brush"
+                default: icon = "Ballpoint"
+                }
+            } else {
+                icon = kind.icon
+            }
+            let isActive = kind == newFamily
+            let asset = UIImage(named: icon, in: .module, compatibleWith: nil)
+            var configuration = button.configuration ?? .plain()
+            configuration.image = asset?.withRenderingMode(.alwaysOriginal)
+            configuration.contentInsets = isActive ?
+                NSDirectionalEdgeInsets(top: 5, leading: 2, bottom: 5, trailing: 17) :
+                NSDirectionalEdgeInsets(top: 5, leading: 5, bottom: 5, trailing: 5)
+            button.configuration = configuration
             button.imageView?.contentMode = .scaleAspectFit
-            button.isSelectedMode = kind == newFamily
-            button.imageEdgeInsets = kind == newFamily ?
-                UIEdgeInsets(top: 5, left: 2, bottom: 5, right: 17) :
-                UIEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
-            button.accessibilityLabel = kind.title + (kind == newFamily ? ", ausgewählt" : "")
+            button.isSelectedMode = isActive
+            button.accessibilityLabel = kind.title + (isActive ? ", ausgewählt" : "")
         }
         for (index, button) in sizes.enumerated() {
             button.isSelectedMode = state.activeSize == index
@@ -75,7 +86,11 @@ final class PenDockView: UIView {
 
     // Width caps the visible swatches at 7.5 but allows horizontal scrolling.
     func preferredWidth() -> CGFloat {
-        5 * 43 + 5 + 3 * 41 + 9 + CGFloat(min(7.5, Double(state.colors.count + 1))) * 37 + 12
+        let toolWidth: CGFloat = 5 * 43 + 5
+        let sizeWidth: CGFloat = 3 * 41 + 9
+        let visibleColors = min(CGFloat(7.5), CGFloat(state.colors.count + 1))
+        let paletteWidth: CGFloat = visibleColors * 37 + 12
+        return toolWidth + sizeWidth + paletteWidth
     }
 
     override func layoutSubviews() {
@@ -111,15 +126,21 @@ final class PenDockView: UIView {
         colorsScroll.contentSize = CGSize(width: CGFloat(swatches.count) * 37, height: 40)
     }
 
+    private var interactiveButtons: [AccessoryButton] {
+        var buttons = familyButtons.map { $0.1 }
+        buttons.append(contentsOf: sizes)
+        buttons.append(contentsOf: swatches)
+        return buttons
+    }
+
     func setOrientation(_ angle: CGFloat) {
         orientation = angle
-        for button in familyButtons.map({ $0.1 }) + sizes + swatches {
-            button.restingTransform = CGAffineTransform(rotationAngle: angle)
-        }
+        let transform = CGAffineTransform(rotationAngle: angle)
+        for button in interactiveButtons { button.restingTransform = transform }
     }
 
     func hover(at point: CGPoint, active: Bool) {
-        for button in familyButtons.map({ $0.1 }) + sizes + swatches {
+        for button in interactiveButtons {
             let p = button.convert(point, from: self)
             button.isPencilHovered = active && !button.isHidden && button.bounds.contains(p)
         }
@@ -148,7 +169,9 @@ final class PenDockView: UIView {
             button.restingColor = PenPalette.color(hex)
             button.layer.cornerRadius = family == .tape ? 10 : 17
             button.layer.borderWidth = index == state.activeColor ? 2.5 : 0.8
-            button.layer.borderColor = (index == state.activeColor ? UIColor.systemGray : UIColor.black.withAlphaComponent(0.2)).cgColor
+            let borderColor: UIColor = index == state.activeColor ?
+                .systemGray : UIColor.black.withAlphaComponent(0.2)
+            button.layer.borderColor = borderColor.cgColor
             button.layer.shadowColor = UIColor.black.cgColor
             button.layer.shadowOffset = CGSize(width: 0, height: -2)
             button.layer.shadowOpacity = 0.16
@@ -157,7 +180,8 @@ final class PenDockView: UIView {
             button.accessibilityLabel = "Farbe \(index + 1)"
             if index == state.activeColor {
                 let arrow = UIImageView(image: UIImage(systemName: "chevron.down"))
-                arrow.tintColor = (hex == "FFFFFF" || hex == "E3E2DD" || family.usesPastels) ? .black : .white
+                let isLight = hex == "FFFFFF" || hex == "E3E2DD" || family.usesPastels
+                arrow.tintColor = isLight ? .black : .white
                 arrow.frame = CGRect(x: 10, y: 11, width: 14, height: 12)
                 arrow.isUserInteractionEnabled = false
                 button.addSubview(arrow)
@@ -193,11 +217,16 @@ final class PenDockView: UIView {
             let color = PenPalette.color(state.colors[state.activeColor])
             ctx.setFillColor(color.cgColor)
             let mm = state.sizes[index]
-            let thickness = max(2, min(15, CGFloat(mm / family.sizeRange.upperBound) * 14))
+            let fraction = CGFloat(mm / family.sizeRange.upperBound)
+            let thickness = max(CGFloat(2), min(CGFloat(15), fraction * 14))
             let rect = CGRect(x: 3, y: 14 - thickness / 2, width: 22, height: thickness)
             if family == .marker { ctx.fillEllipse(in: rect) }
             else if family == .tape { ctx.fill(rect) }
-            else { ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: thickness / 2).cgPath); ctx.fillPath() }
+            else {
+                let path = UIBezierPath(roundedRect: rect, cornerRadius: thickness / 2)
+                ctx.addPath(path.cgPath)
+                ctx.fillPath()
+            }
         }.withRenderingMode(.alwaysOriginal)
     }
 

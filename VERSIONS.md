@@ -1,6 +1,6 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 15** (`VERSION` ist maßgeblich).
+**Aktuelle Version: 16** (`VERSION` ist maßgeblich).
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
@@ -29,5 +29,6 @@
 | 14 | `GoodNotesBetaV14.swiftpm` | [#18](https://github.com/merta-studios/GoodNotes/pull/18) | Lasso-/Undo-Interaktion, Auswahl, Zoom und Papier-Trägheit sowie vorbereitete Navigation in Bars 1 und 2. |
 
 | 15 | `GoodNotesBetaV15.swiftpm` | [#19](https://github.com/merta-studios/GoodNotes/pull/19) | Neue Stiftfamilien, Bar-3-Paletten und Interaktionskorrekturen. |
+| 16 | `GoodNotesBetaV16.swiftpm` | [#20](https://github.com/merta-studios/GoodNotes/pull/20) | Swift-Playgrounds-Korrekturen: Menükallback, UIKit-Button-Konfigurationen und vereinfachte Typprüfung. |
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.

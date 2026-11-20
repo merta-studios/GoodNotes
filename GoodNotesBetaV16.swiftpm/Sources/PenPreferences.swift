@@ -163,6 +163,7 @@ struct PenFamilyOptions: Codable, Equatable {
 }
 
 final class PenSettingsStore {
+    // Keep the V15 key: upgrading the app must not wipe existing profiles.
     private let key = "goodnotes.penSettingsV15"
     private(set) var values: [String: PenFamilyOptions]
     init() {

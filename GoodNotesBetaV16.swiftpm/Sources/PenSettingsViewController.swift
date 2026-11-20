@@ -181,11 +181,19 @@ final class PenSettingsViewController: UIViewController {
         button.restingColor = AppTheme.hover.withAlphaComponent(0.22)
         button.isEnabled = enabled
         button.alpha = enabled ? 1 : 0.42
-        button.setTitle(title + (chevron ? "  ›" : ""), for: .normal)
-        button.setTitleColor(destructive ? .systemRed : AppTheme.ink, for: .normal)
-        button.titleLabel?.font = AppTheme.futuraDemi(14)
-        button.contentHorizontalAlignment = .left
-        button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        let caption = UILabel()
+        caption.text = title + (chevron ? "  ›" : "")
+        caption.textColor = destructive ? .systemRed : AppTheme.ink
+        caption.font = AppTheme.futuraDemi(14)
+        caption.isUserInteractionEnabled = false
+        caption.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(caption)
+        NSLayoutConstraint.activate([
+            caption.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 12),
+            caption.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -12),
+            caption.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+        ])
+        button.accessibilityLabel = caption.text
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         append(button, height: 39)
     }

@@ -388,10 +388,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 lowerBar.addSubview(button) // Visual feedback only; no command.
             }
         }
-        homeButton.setImage(UIImage(named: "Home", in: .module, compatibleWith: nil)?
-            .withRenderingMode(.alwaysOriginal), for: .normal)
+        var homeConfiguration = UIButton.Configuration.plain()
+        homeConfiguration.image = UIImage(named: "Home", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
+        homeConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4,
+                                                                    bottom: 4, trailing: 4)
+        homeButton.configuration = homeConfiguration
         homeButton.accessibilityLabel = "Startseite (noch ohne Funktion)"
-        homeButton.imageEdgeInsets = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
         homeButton.onActivation = { [weak self] view, pencil in
             guard let self else { return }
             if pencil { self.buttonFeedback(view, wasPencil: true) }
@@ -406,7 +409,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         barContainer.extraButtons = bar2Left + bar2Right + [homeButton]
         configure(lassoButton, image: "Lasso", label: "Lasso", action: #selector(selectLasso))
         updateLassoIcon()
-        lassoButton.imageEdgeInsets = UIEdgeInsets(top: 3, left: 0, bottom: 3, right: 14)
+        setLassoIconInsets(selected: false)
         lassoChevron.contentMode = .scaleAspectFit
         lassoChevron.tintColor = AppTheme.muted
         lassoChevron.isUserInteractionEnabled = false
@@ -558,11 +561,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     }
 
     private func configure(_ button: ToolButton, image: String, label: String, action: Selector) {
-        button.setImage(UIImage(named: image, in: .module, compatibleWith: nil)?
-            .withRenderingMode(.alwaysOriginal), for: .normal)
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(named: image, in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 3,
+                                                                bottom: 3, trailing: 3)
+        button.configuration = configuration
         button.imageView?.contentMode = .scaleAspectFit
-        button.adjustsImageWhenHighlighted = false
-        button.adjustsImageWhenDisabled = false
         // The icon asset uses alwaysOriginal; ToolButton animates its own
         // background for highlight and hover without deprecated UIButton APIs.
         button.layer.cornerRadius = 10
@@ -947,9 +952,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         updateLassoIcon()
     }
     private func updateLassoIcon() {
-        lassoButton.setImage(UIImage(named: lassoMode == .freehand ? "Lasso" : "LassoRectangle",
-                                   in: .module, compatibleWith: nil)?.withRenderingMode(.alwaysOriginal),
-                             for: .normal)
+        var configuration = lassoButton.configuration ?? .plain()
+        configuration.image = UIImage(named: lassoMode == .freehand ? "Lasso" : "LassoRectangle",
+                                      in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
+        lassoButton.configuration = configuration
+    }
+
+    private func setLassoIconInsets(selected: Bool) {
+        var configuration = lassoButton.configuration ?? .plain()
+        configuration.contentInsets = selected ?
+            NSDirectionalEdgeInsets(top: 3, leading: 1, bottom: 3, trailing: 15) :
+            NSDirectionalEdgeInsets(top: 3, leading: 3, bottom: 3, trailing: 3)
+        lassoButton.configuration = configuration
     }
     @objc private func changeLassoFilter(_ sender: PencilSwitch) {
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
@@ -1294,13 +1309,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
 
     private func configureHistoryButton(_ button: HistoryButton, image: String,
                                         label: String, action: Selector) {
-        button.setImage(UIImage(named: image, in: .module, compatibleWith: nil)?
-            .withRenderingMode(.alwaysTemplate), for: .normal)
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(named: image, in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysTemplate)
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 5,
+                                                                bottom: 5, trailing: 5)
+        button.configuration = configuration
         button.tintColor = AppTheme.ink
         button.imageView?.contentMode = .scaleAspectFit
-        button.contentEdgeInsets = UIEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
-        button.adjustsImageWhenHighlighted = false
-        button.adjustsImageWhenDisabled = false
         button.accessibilityLabel = label
         button.addTarget(self, action: action, for: .touchUpInside)
     }
@@ -2155,7 +2171,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction,
                              willDismissMenuFor configuration: UIEditMenuConfiguration,
-                             animator: UIEditMenuInteractionAnimating?) {
+                             animator: any UIEditMenuInteractionAnimating) {
         pasteMenuVisible = false
         selectionMenuRequested = false
     }
@@ -2173,9 +2189,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
 
     private func refreshSelection() {
         if !animatingLassoWidth { lassoChevron.isHidden = tool != .lasso }
-        lassoButton.imageEdgeInsets = tool == .lasso ?
-            UIEdgeInsets(top: 3, left: 1, bottom: 3, right: 15) :
-            UIEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
+        setLassoIconInsets(selected: tool == .lasso)
         setNeedsLayout()
         for (button, isSelected) in [(lassoButton, tool == .lasso),
                                      (penButton, tool != .lasso && tool != .eraser),

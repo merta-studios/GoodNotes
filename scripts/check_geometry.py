@@ -1,4 +1,4 @@
-"""Numerical V15 layout regression checks (not an iOS/Swift compiler).
+"""Numerical V16 layout regression checks (not an iOS/Swift compiler).
 
 Run from the repository root: python3 scripts/check_geometry.py
 These assert the reference geometry and source contracts; visual/device
@@ -8,9 +8,9 @@ from pathlib import Path
 from math import cos, sin, pi, hypot
 
 root = Path(__file__).resolve().parent.parent
-view = (root / "GoodNotesBetaV15.swiftpm/Sources/NotebookView.swift").read_text()
-model = (root / "GoodNotesBetaV15.swiftpm/Sources/Stroke.swift").read_text()
-fit = (root / "GoodNotesBetaV15.swiftpm/Sources/ShapeRecognition.swift").read_text()
+view = (root / "GoodNotesBetaV16.swiftpm/Sources/NotebookView.swift").read_text()
+model = (root / "GoodNotesBetaV16.swiftpm/Sources/Stroke.swift").read_text()
+fit = (root / "GoodNotesBetaV16.swiftpm/Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
