@@ -27,8 +27,8 @@ struct InkStroke: Codable, Identifiable {
 
 struct NotebookPage: Codable {
     // A5 is 148 × 210 mm. Coordinates in samples are normalized to this page.
-    let widthMillimeters: Double = 148
-    let heightMillimeters: Double = 210
+    var widthMillimeters: Double = 148
+    var heightMillimeters: Double = 210
     var strokes: [InkStroke] = []
 }
 
