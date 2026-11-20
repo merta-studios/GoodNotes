@@ -51,9 +51,9 @@ enum ShapeRecognition {
     private static func rectangle(_ points: [CGPoint], candidates: [CGPoint],
                                   size: CGFloat, pageWidth: CGFloat, end: CGPoint) -> InkShape? {
         var bestError = CGFloat.greatestFiniteMagnitude
-        var bestCorners: [CGPoint] = []
-        // Try directions of the simplified edges. For each, fit an oriented
-        // bounding rectangle and measure every sample's distance to its sides.
+        var fitted: [CGPoint] = []
+        // Evaluate orientations for recognition, but the emitted shape has
+        // screen-horizontal/vertical edges (never a rotated rectangle).
         for i in 1..<candidates.count {
             let dx = candidates[i].x - candidates[i - 1].x
             let dy = candidates[i].y - candidates[i - 1].y
@@ -69,36 +69,55 @@ enum ShapeRecognition {
                 loU = min(loU, u); hiU = max(hiU, u)
                 loV = min(loV, v); hiV = max(hiV, v)
             }
-            if min(hiU - loU, hiV - loV) < size * 0.13 { continue }
+            let spanU = hiU - loU, spanV = hiV - loV
+            if min(spanU, spanV) < size * 0.13 { continue }
+            let edgeTolerance = max(5 / pageWidth, size * 0.045)
+            var counts = [Int](repeating: 0, count: 4)
             var error: CGFloat = 0
             for p in points {
                 let u = p.x * ux + p.y * uy
                 let v = p.x * vx + p.y * vy
-                let edgeU = min(abs(u - loU), abs(u - hiU))
-                let edgeV = min(abs(v - loV), abs(v - hiV))
-                error += min(edgeU, edgeV)
+                let lowU = abs(u - loU), highU = abs(u - hiU)
+                let lowV = abs(v - loV), highV = abs(v - hiV)
+                error += min(min(lowU, highU), min(lowV, highV))
+                // Mid-sections must be populated on ALL four edges. A
+                // triangle touches three sides at most; its missing fourth
+                // side must not be invented as a random rectangle corner.
+                if lowV < edgeTolerance && u > loU + spanU * 0.2 && u < hiU - spanU * 0.2 { counts[0] += 1 }
+                if highV < edgeTolerance && u > loU + spanU * 0.2 && u < hiU - spanU * 0.2 { counts[1] += 1 }
+                if lowU < edgeTolerance && v > loV + spanV * 0.2 && v < hiV - spanV * 0.2 { counts[2] += 1 }
+                if highU < edgeTolerance && v > loV + spanV * 0.2 && v < hiV - spanV * 0.2 { counts[3] += 1 }
             }
+            let minimumSupport = max(2, points.count / 24)
+            if counts.contains(where: { $0 < minimumSupport }) { continue }
             error /= CGFloat(points.count)
             if error < bestError {
                 bestError = error
                 let cornersUV = [CGPoint(x: loU, y: loV), CGPoint(x: hiU, y: loV),
                                  CGPoint(x: hiU, y: hiV), CGPoint(x: loU, y: hiV)]
-                bestCorners = cornersUV.map { uv in
-                    pagePoint(CGPoint(x: uv.x * ux + uv.y * vx,
-                                      y: uv.x * uy + uv.y * vy))
+                fitted = cornersUV.map { uv in
+                    CGPoint(x: uv.x * ux + uv.y * vx,
+                            y: uv.x * uy + uv.y * vy)
                 }
             }
         }
-        guard bestCorners.count == 4,
+        guard fitted.count == 4,
               bestError < max(6 / pageWidth, size * 0.055) else { return nil }
+        let minX = fitted.map(\.x).min()!, maxX = fitted.map(\.x).max()!
+        let minY = fitted.map(\.y).min()!, maxY = fitted.map(\.y).max()!
+        // Fitted corners define the bounding box; snap it to absolute 0°.
+        let corners = [pagePoint(CGPoint(x: minX, y: minY)),
+                       pagePoint(CGPoint(x: maxX, y: minY)),
+                       pagePoint(CGPoint(x: maxX, y: maxY)),
+                       pagePoint(CGPoint(x: minX, y: maxY))]
         let physicalEnd = physical(end)
         var handle = 0, nearest = CGFloat.greatestFiniteMagnitude
         for i in 0..<4 {
-            let d = distance(physical(bestCorners[i]), physicalEnd)
+            let d = distance(physical(corners[i]), physicalEnd)
             if d < nearest { nearest = d; handle = i }
         }
-        return InkShape(kind: .rectangle, start: bestCorners[(handle + 2) % 4],
-                        end: bestCorners[handle], corners: bestCorners, draggedCorner: handle)
+        return InkShape(kind: .rectangle, start: corners[(handle + 2) % 4],
+                        end: corners[handle], corners: corners, draggedCorner: handle)
     }
 
     private static func quadratic(_ points: [CGPoint]) -> (middle: CGPoint, error: CGFloat) {
@@ -195,7 +214,11 @@ enum ShapeRecognition {
             lineError += abs(px * dy - py * dx) / baseline
         }
         lineError /= CGFloat(points.count)
-        if lineError < size * 0.055 { return InkShape(kind: .line, start: start, end: end) }
+        // Mean error must be genuinely tiny; the old 5.5% threshold
+        // flattened broad, intentionally drawn arcs into straight lines.
+        if lineError < max(1.5 / pageWidth, size * 0.018) {
+            return InkShape(kind: .line, start: start, end: end)
+        }
         let simplified = simplify(points, tolerance: tolerance)
         var hasSharpTurn = false
         var previousTurn = 0
@@ -209,7 +232,7 @@ enum ShapeRecognition {
                 let dot = ax * bx + ay * by
                 let angle = atan2(cross, dot)
                 if abs(angle) > 0.6 { hasSharpTurn = true }
-                if abs(angle) > 0.26 {
+                if abs(angle) > 0.55 {
                     let direction = angle > 0 ? 1 : -1
                     if previousTurn != 0 && direction != previousTurn { changesDirection = true }
                     previousTurn = direction
@@ -217,8 +240,10 @@ enum ShapeRecognition {
             }
         }
         let fit = quadratic(points)
-        if !hasSharpTurn && !changesDirection && simplified.count <= 5 &&
-           fit.error < max(3.5 / pageWidth, size * 0.045) {
+        let sharpSingleCorner = hasSharpTurn && simplified.count <= 4 &&
+            fit.error > 3 / pageWidth
+        if !changesDirection && !sharpSingleCorner && simplified.count <= 18 &&
+           fit.error < max(5 / pageWidth, size * 0.08) {
             return InkShape(kind: .curve, start: start, end: end, middle: fit.middle)
         }
         return InkShape(kind: .polyline, start: start, end: end,

@@ -1,4 +1,4 @@
-"""Numerical V5 layout regression checks (not an iOS/Swift compiler).
+"""Numerical V6 layout regression checks (not an iOS/Swift compiler).
 
 Run from the repository root: python3 scripts/check_geometry.py
 These assert the reference geometry and source contracts; visual/device
@@ -8,9 +8,9 @@ from pathlib import Path
 from math import cos, sin, pi, hypot
 
 root = Path(__file__).resolve().parent.parent
-view = (root / "GoodNotesBetaV5.swiftpm/Sources/NotebookView.swift").read_text()
-model = (root / "GoodNotesBetaV5.swiftpm/Sources/Stroke.swift").read_text()
-fit = (root / "GoodNotesBetaV5.swiftpm/Sources/ShapeRecognition.swift").read_text()
+view = (root / "GoodNotesBetaV6.swiftpm/Sources/NotebookView.swift").read_text()
+model = (root / "GoodNotesBetaV6.swiftpm/Sources/Stroke.swift").read_text()
+fit = (root / "GoodNotesBetaV6.swiftpm/Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
@@ -18,7 +18,7 @@ assert view.count("path.addArc(withCenter:") == 2
 assert view.count("clockwise: false") == 2
 assert "startAngle: 0, endAngle: -.pi / 2" in view
 assert "startAngle: -.pi / 2, endAngle: -.pi" in view
-for w, h, r in [(768, 76.4, 30), (1366, 38.4, 30)]:
+for w, h, r in [(768, 76.4, 30), (1366, 46, 30)]:
     right = (w-r, h+r)
     left = (r, h+r)
     path_right = [(right[0]+r*cos(-pi/2*t), right[1]+r*sin(-pi/2*t))
@@ -47,29 +47,46 @@ for tilt in (0, .25, .5, .75, 1):
 assert "ctx.clip(to: frame)" in view and "ctx.restoreGState()" in view
 assert "canvasLayoutSize != bounds.size" in view
 assert "lastPreviewDock = region" in view
-assert "abs(point.x - bottom.x) <= halfSpan" in view
-assert "abs(point.y - bounds.midY) <= halfSpan" in view
+assert "abs(point.x - bottom.x) <= horizontalHalfSpan" in view
+assert "abs(point.y - bounds.midY) <= sideHalfSpan" in view
+assert "horizontalHalfSpan = dockSize.width / 2 + 70" in view
 assert "case .polyline:" in model and "static func simplify(" in fit
 assert "resizedRectangle(template, to: corner)" in view
-assert "shape.corners[(i + 1) % 4] = newA" in view
-assert "shape.corners[(i + 3) % 4] = newB" in view
+assert "shape.corners = corners" in view
+assert "shape.start = opposite" in view
+assert "max(opposite.x, target.x)" in view
+assert "snappedLineEnd(from: template.start, toward: candidate)" in view
+assert "if tool == .fineliner { reportSnap(strokeStartSnap) }" not in view
+assert "counts.contains(where: { $0 < minimumSupport })" in fit
+assert "sharpSingleCorner" in fit
+assert "lineError < max(1.5 / pageWidth, size * 0.018)" in fit
+assert "recordCompletedGesture()" in view
+assert "if undoStack.count > 30" in view and "if redoStack.count > 30" in view
+assert "historyWidth = 2 * barHeight" in view
+assert "pencilOnAccessory || overControls" in view
+assert "if !hit { result.append(stroke); continue }" in model
 assert "canvasFeedback.alignmentOccurred(at: location)" in view
 assert (root / "Design/BarCornerReference.jpeg").is_file()
 
-# The two projected adjacent corners and the dragged corner must preserve a
-# right angle even when the rectangle was drawn at a rotated orientation.
-a = pi/5
-u = (cos(a), sin(a))
-v = (-sin(a), cos(a))
-for dx, dy in [(60, 90), (115, 30), (20, 140)]:
-    side_u = max(.01, dx*u[0] + dy*u[1])
-    side_v = max(.01, dx*v[0] + dy*v[1])
-    adjacent_a = (u[0]*side_u, u[1]*side_u)
-    adjacent_b = (v[0]*side_v, v[1]*side_v)
-    moved = (adjacent_a[0]+adjacent_b[0], adjacent_a[1]+adjacent_b[1])
-    assert abs(adjacent_a[0]*adjacent_b[0]+adjacent_a[1]*adjacent_b[1]) < 1e-8
-    assert hypot(moved[0]-adjacent_a[0]-adjacent_b[0],
-                 moved[1]-adjacent_a[1]-adjacent_b[1]) < 1e-8
+# The diagonal can cross the fixed opposite corner in all quadrants;
+# regardless of direction every edge remains screen-axis aligned.
+for ox, oy in [(0, 0), (.42, .71)]:
+    for tx, ty in [(-.15, -.2), (.1, -.2), (-.15, .2), (.1, .2)]:
+        tx += ox; ty += oy
+        left, right = min(ox, tx), max(ox, tx)
+        top, bottom = min(oy, ty), max(oy, ty)
+        corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+        assert all(corners[i][1] == corners[(i+1)%4][1] or
+                   corners[i][0] == corners[(i+1)%4][0] for i in range(4))
+        assert (tx, ty) in corners and (ox, oy) in corners
+
+# Angular quantization maintains physical length and snaps to 45° multiples.
+for angle in [i*pi/4 + pi/100 for i in range(-4, 5)]:
+    dx, dy = cos(angle), sin(angle)
+    nearest = round(__import__('math').atan2(dy,dx)/(pi/4))
+    target = (cos(nearest*pi/4), sin(nearest*pi/4))
+    assert abs(hypot(*target)-1) < 1e-10
+    assert abs(target[0]*dy-target[1]*dx) < .04
 
 # Reference RDP invariant: a six-turn zigzag must not collapse to a single
 # quadratic segment. This mirrors the tolerance condition in Swift.
@@ -92,4 +109,4 @@ while stack:
         if hypot(px-ax-t*(bx-ax),py-ay-t*(by-ay)) > 2.5:
             keep.add(idx);stack.extend([(start,idx),(idx,end)])
 assert len(keep) >= 5
-print("OK: bar arcs, shadow fillets, docks, canvas, clipping, rectangular resize, RDP and snapping")
+print("OK: bar arcs, shadow fillets, docks, canvas, clipping, axis-aligned bidirectional resize, 45° snapping, history and RDP")

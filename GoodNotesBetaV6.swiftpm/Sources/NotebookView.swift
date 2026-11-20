@@ -7,6 +7,9 @@ final class NotebookView: UIView {
     private let lowerBar = UIView()
     private let barContainer = UIView()
     private let floatingBar = UIView()
+    private let historyBar = UIView()
+    private let undoButton = HistoryButton(type: .custom)
+    private let redoButton = HistoryButton(type: .custom)
     private let upperShape = CAShapeLayer()
     private let lowerShape = CAShapeLayer()
     private let selectedTile = UIView()
@@ -40,6 +43,13 @@ final class NotebookView: UIView {
     }
 
     private var page = NotebookPage()
+    private struct HistoryEntry {
+        let before: [InkStroke]
+        let after: [InkStroke]
+    }
+    private var undoStack: [HistoryEntry] = []
+    private var redoStack: [HistoryEntry] = []
+    private var pendingHistoryBefore: [InkStroke]?
     private var tool: DrawingTool = .fineliner
     // Keep the last drawing tool separately so later tools can join the toolbar.
     private var lastNonEraserTool: DrawingTool = .fineliner
@@ -67,11 +77,13 @@ final class NotebookView: UIView {
     private var shadowTargetVisible = false
     private var hoverExpiry: Timer?
     private var shadowContact = false
+    private var pencilOnAccessory = false
     private var holdTimer: Timer?
     private var holdPoint: CGPoint = .zero
     private var heldShape: InkShape?
     private var strokeStartSnap: CGPoint?
     private var lastSnapAnchor: CGPoint?
+    private var angleSnapDirection: Int?
     private let shapeFeedback = UIImpactFeedbackGenerator(style: .medium)
     private var floatingDock: DockEdge = .top
     private var lastPreviewDock: DockEdge = .top
@@ -82,7 +94,8 @@ final class NotebookView: UIView {
     private let floatingIcon = UIImageView()
 
     private enum DockEdge { case top, left, right, bottom }
-    private var barHeight: CGFloat { 38.4 } // 80% of V2's 48-point bars.
+    private var barHeight: CGFloat { 38.4 } // Accessory height, kept from V5.
+    private var secondBarHeight: CGFloat { 46 } // Larger toolbar and tool targets.
     private var dockSize: CGSize { CGSize(width: bounds.width * 0.30, height: barHeight) }
 
     override init(frame: CGRect) {
@@ -114,6 +127,19 @@ final class NotebookView: UIView {
                                      NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         floatingBar.addGestureRecognizer(dockPan)
         addSubview(floatingBar)
+        historyBar.backgroundColor = .white
+        historyBar.layer.borderColor = floatingBar.layer.borderColor
+        historyBar.layer.borderWidth = 1
+        historyBar.layer.cornerRadius = 8
+        historyBar.isAccessibilityElement = false
+        addSubview(historyBar)
+        configureHistoryButton(undoButton, image: "Undo", label: "Rückgängig",
+                               action: #selector(undoAction))
+        configureHistoryButton(redoButton, image: "Redo", label: "Wiederholen",
+                               action: #selector(redoAction))
+        historyBar.addSubview(undoButton)
+        historyBar.addSubview(redoButton)
+        updateHistoryButtons()
         // The upper bar's real circular corners reveal the light green bar underneath.
         barContainer.addSubview(lowerBar)
         barContainer.addSubview(upperBar)
@@ -158,6 +184,14 @@ final class NotebookView: UIView {
         pose.onPose = { [weak self] touch, contacting in
             guard let self else { return }
             self.shadowContact = contacting
+            let location = touch.location(in: self)
+            if contacting && !self.pencilOnAccessory &&
+                self.floatingBar.frame.contains(location) {
+                self.pencilOnAccessory = true
+                self.hoverActive = false
+                self.hoverExpiry?.invalidate()
+            }
+            if !contacting { self.pencilOnAccessory = false }
             self.trackPencilPose(touch)
             self.updateHoverCursor()
         }
@@ -248,6 +282,50 @@ final class NotebookView: UIView {
         }
     }
 
+    private func configureHistoryButton(_ button: HistoryButton, image: String,
+                                        label: String, action: Selector) {
+        button.setImage(UIImage(named: image, in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal), for: .normal)
+        button.imageView?.contentMode = .scaleAspectFit
+        button.accessibilityLabel = label
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    private func updateHistoryButtons() {
+        undoButton.isEnabled = !undoStack.isEmpty && activePencil == nil
+        redoButton.isEnabled = !redoStack.isEmpty && activePencil == nil
+    }
+
+    private func recordCompletedGesture() {
+        guard let before = pendingHistoryBefore else { return }
+        pendingHistoryBefore = nil
+        guard before != page.strokes else { return }
+        undoStack.append(HistoryEntry(before: before, after: page.strokes))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll() // A new stroke invalidates the redo branch.
+        updateHistoryButtons()
+    }
+
+    @objc private func undoAction() {
+        guard activePencil == nil, let entry = undoStack.popLast() else { return }
+        page.strokes = entry.before
+        redoStack.append(entry)
+        if redoStack.count > 30 { redoStack.removeFirst() }
+        updateHistoryButtons()
+        setNeedsDisplay()
+        updateHoverCursor()
+    }
+
+    @objc private func redoAction() {
+        guard activePencil == nil, let entry = redoStack.popLast() else { return }
+        page.strokes = entry.after
+        undoStack.append(entry)
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        updateHistoryButtons()
+        setNeedsDisplay()
+        updateHoverCursor()
+    }
+
     private func togglePencilTool() {
         // The system-wide "Off" choice must remain off. The two supported
         // switch actions have identical behavior with one drawing tool. No
@@ -295,10 +373,10 @@ final class NotebookView: UIView {
     }
 
     private func dockCenter(_ edge: DockEdge) -> CGPoint {
-        let top = 2 * barHeight + max(38, max(safeAreaInsets.top,
+        let top = barHeight + secondBarHeight + max(38, max(safeAreaInsets.top,
                                                 window?.safeAreaInsets.top ?? 0) + 6)
         switch edge {
-        case .top: return CGPoint(x: bounds.midX, y: top + 18 + barHeight / 2)
+        case .top: return CGPoint(x: bounds.midX, y: top + 8 + barHeight / 2)
         case .bottom: return CGPoint(x: bounds.midX,
                                      y: bounds.maxY - safeAreaInsets.bottom - barHeight / 2 - 12)
         case .left: return CGPoint(x: barHeight / 2 + 12, y: bounds.midY)
@@ -334,15 +412,16 @@ final class NotebookView: UIView {
 
     private func dockingRegion(at point: CGPoint) -> DockEdge? {
         let top = dockCenter(.top)
-        let halfSpan = dockSize.width / 2 + 40
+        let sideHalfSpan = dockSize.width / 2 + 40
+        let horizontalHalfSpan = dockSize.width / 2 + 70
         // All four dock zones have BOTH a proximity and a transverse limit.
         // A taller top zone makes deliberate upward docking easier.
-        if point.y <= top.y + 105 && abs(point.x - top.x) <= halfSpan { return .top }
-        if point.x <= 72 && abs(point.y - bounds.midY) <= halfSpan { return .left }
-        if point.x >= bounds.maxX - 72 && abs(point.y - bounds.midY) <= halfSpan { return .right }
+        if point.y <= top.y + 105 && abs(point.x - top.x) <= horizontalHalfSpan { return .top }
+        if point.x <= 72 && abs(point.y - bounds.midY) <= sideHalfSpan { return .left }
+        if point.x >= bounds.maxX - 72 && abs(point.y - bounds.midY) <= sideHalfSpan { return .right }
         let bottom = dockCenter(.bottom)
         if point.y >= bounds.maxY - safeAreaInsets.bottom - 72 &&
-           abs(point.x - bottom.x) <= halfSpan { return .bottom }
+           abs(point.x - bottom.x) <= horizontalHalfSpan { return .bottom }
         return nil
     }
 
@@ -388,30 +467,40 @@ final class NotebookView: UIView {
         let radius: CGFloat = 30 // Near one full bar height, as in the sketch.
         let statusInset = max(38, max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0) + 6)
         let upperHeight = barHeight + statusInset
-        let toolbarHeight = upperHeight + barHeight
+        let toolbarHeight = upperHeight + secondBarHeight
         barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width,
                                     height: toolbarHeight + radius)
         upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width,
                                 height: upperHeight + radius)
         lowerBar.frame = CGRect(x: 0, y: upperHeight,
-                                width: bounds.width, height: barHeight + radius)
+                                width: bounds.width, height: secondBarHeight + radius)
         upperShape.frame = upperBar.bounds
         lowerShape.frame = lowerBar.bounds
         upperShape.path = outwardBarPath(width: bounds.width, height: upperHeight,
                                          radius: radius).cgPath
-        lowerShape.path = outwardBarPath(width: bounds.width, height: barHeight,
+        lowerShape.path = outwardBarPath(width: bounds.width, height: secondBarHeight,
                                          radius: radius).cgPath
-        let buttonSize: CGFloat = 30.4
-        let gap: CGFloat = 14
+        let buttonSize: CGFloat = 36
+        let gap: CGFloat = 12
         let start = (bounds.width - (2 * buttonSize + gap)) / 2
-        penButton.frame = CGRect(x: start, y: (barHeight - buttonSize) / 2,
+        penButton.frame = CGRect(x: start, y: (secondBarHeight - buttonSize) / 2,
                                  width: buttonSize, height: buttonSize)
         eraserButton.frame = CGRect(x: start + buttonSize + gap,
-                                    y: (barHeight - buttonSize) / 2,
+                                    y: (secondBarHeight - buttonSize) / 2,
                                     width: buttonSize, height: buttonSize)
         penHoverFrame.frame = penButton.frame.insetBy(dx: -3, dy: -3)
         eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: -3, dy: -3)
         selectedTile.frame = tool == .fineliner ? penButton.frame : eraserButton.frame
+        // Fixed 2:1 sibling of the movable bar; never receives the dock pan.
+        let historyWidth = 2 * barHeight
+        historyBar.frame = CGRect(x: 12, y: dockCenter(.top).y - barHeight / 2,
+                                  width: historyWidth, height: barHeight)
+        let historyButtonSize: CGFloat = 31
+        undoButton.frame = CGRect(x: 4, y: (barHeight - historyButtonSize) / 2,
+                                  width: historyButtonSize, height: historyButtonSize)
+        redoButton.frame = CGRect(x: historyWidth - historyButtonSize - 4,
+                                  y: (barHeight - historyButtonSize) / 2,
+                                  width: historyButtonSize, height: historyButtonSize)
         if !draggingFloating {
             configureFloating(square: false, edge: floatingDock)
             floatingBar.center = dockCenter(floatingDock)
@@ -601,38 +690,62 @@ final class NotebookView: UIView {
         }
     }
 
-    // Fix the opposite corner while projecting the dragged diagonal onto
-    // the two perpendicular rectangle axes. Both adjacent corners follow;
-    // a nearly rectangular hand sketch cannot become a random quadrilateral.
+    // Rectangle axes are screen axes. The opposite corner stays fixed while
+    // the Pencil can cross either axis, including into the reverse quadrant.
     private func resizedRectangle(_ template: InkShape, to target: CGPoint) -> InkShape {
         var shape = template
-        let i = template.draggedCorner
-        guard template.corners.count == 4, (0..<4).contains(i) else {
+        let handle = template.draggedCorner
+        guard template.corners.count == 4, (0..<4).contains(handle) else {
             shape.end = target
             return shape
         }
-        let opposite = template.corners[(i + 2) % 4]
-        let a = template.corners[(i + 1) % 4]
-        let b = template.corners[(i + 3) % 4]
-        let aspect = InkGeometry.pageAspect
-        let ax = a.x - opposite.x, ay = (a.y - opposite.y) * aspect
-        let bx = b.x - opposite.x, by = (b.y - opposite.y) * aspect
-        let lenA = max(0.0001, hypot(ax, ay)), lenB = max(0.0001, hypot(bx, by))
-        let ux = ax / lenA, uy = ay / lenA
-        let vx = bx / lenB, vy = by / lenB
-        let dx = target.x - opposite.x, dy = (target.y - opposite.y) * aspect
-        let sideA = max(0.01, dx * ux + dy * uy)
-        let sideB = max(0.01, dx * vx + dy * vy)
-        let newA = CGPoint(x: opposite.x + ux * sideA,
-                           y: opposite.y + uy * sideA / aspect)
-        let newB = CGPoint(x: opposite.x + vx * sideB,
-                           y: opposite.y + vy * sideB / aspect)
-        shape.corners[(i + 1) % 4] = newA
-        shape.corners[(i + 3) % 4] = newB
-        shape.corners[i] = CGPoint(x: newA.x + newB.x - opposite.x,
-                                   y: newA.y + newB.y - opposite.y)
-        shape.end = shape.corners[i]
+        let opposite = template.corners[(handle + 2) % 4]
+        let left = min(opposite.x, target.x), right = max(opposite.x, target.x)
+        let top = min(opposite.y, target.y), bottom = max(opposite.y, target.y)
+        let corners = [CGPoint(x: left, y: top), CGPoint(x: right, y: top),
+                       CGPoint(x: right, y: bottom), CGPoint(x: left, y: bottom)]
+        shape.corners = corners
+        let targetHandle = (target.x >= opposite.x ? 1 : 0) +
+                           (target.y >= opposite.y ? 2 : 0)
+        // Clockwise corner indices: top-left 0, top-right 1,
+        // bottom-right 2, bottom-left 3.
+        shape.draggedCorner = [0, 1, 3, 2][targetHandle]
+        shape.start = opposite
+        shape.end = corners[shape.draggedCorner]
         return shape
+    }
+
+    private func snappedLineEnd(from start: CGPoint, toward target: CGPoint) -> CGPoint {
+        let dx = target.x - start.x
+        let dy = (target.y - start.y) * InkGeometry.pageAspect
+        let length = hypot(dx, dy)
+        guard length * pageFrame.width > 18 else {
+            angleSnapDirection = nil
+            return target
+        }
+        let angle = atan2(dy, dx)
+        let eighthTurn = CGFloat.pi / 4
+        let direction = Int((angle / eighthTurn).rounded())
+        let snappedAngle = CGFloat(direction) * eighthTurn
+        let angularDistance = abs(atan2(sin(angle - snappedAngle), cos(angle - snappedAngle)))
+        guard angularDistance < .pi / 30 else {
+            angleSnapDirection = nil
+            return target
+        }
+        if angleSnapDirection != direction {
+            angleSnapDirection = direction
+            let location = CGPoint(x: pageFrame.minX + target.x * pageFrame.width,
+                                   y: pageFrame.minY + target.y * pageFrame.height)
+            if #available(iOS 17.5, *) {
+                canvasFeedback.alignmentOccurred(at: location)
+                canvasFeedback.prepare()
+            } else {
+                shapeFeedback.impactOccurred()
+                shapeFeedback.prepare()
+            }
+        }
+        return CGPoint(x: start.x + length * cos(snappedAngle),
+                       y: start.y + length * sin(snappedAngle) / InkGeometry.pageAspect)
     }
 
     private func drawPencil(_ touch: UITouch, event: UIEvent?) {
@@ -653,8 +766,10 @@ final class NotebookView: UIView {
                     var shape = template
                     switch template.kind {
                     case .line:
-                        shape.end = anchor ?? CGPoint(x: template.end.x + delta.x,
-                                                      y: template.end.y + delta.y)
+                        let candidate = CGPoint(x: template.end.x + delta.x,
+                                                y: template.end.y + delta.y)
+                        if anchor != nil { angleSnapDirection = nil }
+                        shape.end = anchor ?? snappedLineEnd(from: template.start, toward: candidate)
                     case .curve:
                         shape.end = anchor ?? CGPoint(x: template.end.x + delta.x,
                                                       y: template.end.y + delta.y)
@@ -753,13 +868,16 @@ final class NotebookView: UIView {
             if touch.type == .pencil {
                 guard activePencil == nil, containsPage(touch.location(in: self)) else { continue }
                 holdTimer?.invalidate()
+                pendingHistoryBefore = page.strokes
                 heldShape = nil
                 lastSnapAnchor = nil
                 strokeStartSnap = tool == .fineliner
                     ? nearestShapeAnchor(to: normalized(touch.location(in: self)),
                                          excludingCurrent: false) : nil
-                if tool == .fineliner { reportSnap(strokeStartSnap) }
+                // Joining a new stroke at an old endpoint is silent; only
+                // dragging an endpoint INTO an anchor gives snap feedback.
                 activePencil = touch
+                updateHistoryButtons()
                 strokeStart = touch.timestamp
                 lastEraserPoint = nil
                 if tool == .fineliner {
@@ -830,8 +948,17 @@ final class NotebookView: UIView {
                 heldShape = nil
                 strokeStartSnap = nil
                 lastSnapAnchor = nil
+                angleSnapDirection = nil
                 if tool == .fineliner, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
+                if cancelled, let before = pendingHistoryBefore {
+                    page.strokes = before
+                    pendingHistoryBefore = nil
+                    setNeedsDisplay()
+                } else {
+                    recordCompletedGesture()
+                }
                 activePencil = nil
+                updateHistoryButtons()
                 lastEraserPoint = nil
                 // Hover recognition may pause during contact. Show a provisional
                 // cursor immediately after lift, then expire it if hover does not resume.
@@ -967,7 +1094,11 @@ final class NotebookView: UIView {
         let position = hoverOverlay.location
         let previewPosition = activePencil != nil && tool == .eraser
             ? previewOverlay.location : position
-        let showPreview = containsPage(previewPosition) &&
+        let overControls = barContainer.frame.contains(position) ||
+            floatingBar.frame.contains(position) || historyBar.frame.contains(position)
+        let suppressPreview = draggingFloating || pencilOnAccessory || overControls ||
+            (shadowContact && activePencil == nil)
+        let showPreview = !suppressPreview && containsPage(previewPosition) &&
             (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
         if showPreview {
             previewOverlay.location = previewPosition
@@ -980,7 +1111,11 @@ final class NotebookView: UIView {
         }
         // Keep the last drawn preview in place while fading OUT. Clearing the
         // drawing first would make the alpha animation visually instantaneous.
-        if previewTargetVisible != showPreview {
+        if suppressPreview && !showPreview {
+            previewOverlay.layer.removeAllAnimations()
+            previewOverlay.alpha = 0
+            previewTargetVisible = false
+        } else if previewTargetVisible != showPreview {
             previewTargetVisible = showPreview
             UIView.animate(withDuration: showPreview ? 0.28 : 0.40,
                            delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -995,6 +1130,11 @@ final class NotebookView: UIView {
                            eraserHovered && !eraserButton.isPencilHovered
         penButton.isPencilHovered = penHovered
         eraserButton.isPencilHovered = eraserHovered
+        let historyPoint = historyBar.convert(position, from: self)
+        undoButton.isPencilHovered = hoverActive && !shadowContact &&
+            undoButton.frame.contains(historyPoint)
+        redoButton.isPencilHovered = hoverActive && !shadowContact &&
+            redoButton.frame.contains(historyPoint)
         if enteringTool, #available(iOS 17.5, *) { canvasFeedback.prepare() }
 
         // A zero roll is valid on Pro and also reported by other Pencils; a
@@ -1032,6 +1172,35 @@ extension NotebookView: UIPencilInteractionDelegate {
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
         if #available(iOS 17.5, *) { return }
         togglePencilTool()
+    }
+}
+
+// Pencil hover and ordinary finger/Pencil presses use the SAME feedback.
+// This button never changes the drawing tool or intercepts dock gestures.
+private final class HistoryButton: UIButton {
+    var isPencilHovered = false { didSet {
+        if isPencilHovered != oldValue { updateAppearance() }
+    } }
+
+    override var isHighlighted: Bool { didSet {
+        if isHighlighted != oldValue { updateAppearance() }
+    } }
+
+    override var isEnabled: Bool { didSet {
+        if isEnabled != oldValue { updateAppearance() }
+    } }
+
+    private func updateAppearance() {
+        let color: UIColor = isHighlighted ? UIColor(white: 0.60, alpha: 1) :
+            isPencilHovered && isEnabled ? UIColor(white: 0.88, alpha: 1) : .clear
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.backgroundColor = color
+            self.transform = self.isHighlighted
+                ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+            self.alpha = self.isEnabled ? 1 : 0.42
+        }
+        layer.cornerRadius = 8
     }
 }
 

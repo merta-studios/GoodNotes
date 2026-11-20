@@ -1,6 +1,6 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 5** (`VERSION` ist maßgeblich).
+**Aktuelle Version: 6** (`VERSION` ist maßgeblich).
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
@@ -9,5 +9,7 @@
 | 3 | `GoodNotesBetaV3.swiftpm` | [#7](https://github.com/merta-studios/GoodNotes/pull/7) | Nach außen gewölbte, niedrigere Bars, andockbare Zusatzleiste, Pencil-Schatten auch über Bedienelementen, Zeichnen/Radieren über Blattrand und Halten zur Formerkennung. |
 | 4 | `GoodNotesBetaV4.swiftpm` | [#8](https://github.com/merta-studios/GoodNotes/pull/8) | Playgrounds-Compilerkorrektur: designated UIKit-Initialisierer und vereinfachte Swift-Typprüfung im Stroke-Modell; Funktionen von V3 bleiben erhalten. |
 | 5 | `GoodNotesBetaV5.swiftpm` | [#9](https://github.com/merta-studios/GoodNotes/pull/9) | Viertelkreis-Bar-Ecken nach Nutzerskizze, echte kurze tangentiale Schatten-Schultern, Dock-Zonen und Vorschau, stabiler Canvas, verdeckte Randtinte, Rechtecke/Polylinien und geometrisches Einrasten. |
+
+| 6 | `GoodNotesBetaV6.swiftpm` | wird nach PR-Erstellung ergänzt | Größere zweite Bar/Icons, neue feste Undo-/Redo-Bar (je 30 Zeichen-/Radieraktionen), breitere Dockzonen, Pencil-Vorschau-Schutz, achsenparallele bidirektionale Rechtecke, Form-/Kurvenfilter und 45°-Linienraster. |
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.

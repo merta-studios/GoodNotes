@@ -8,7 +8,7 @@ enum DrawingTool: String, Codable {
     case fineliner, eraser
 }
 
-struct StrokeSample: Codable {
+struct StrokeSample: Codable, Equatable {
     var x: Double
     var y: Double
     var time: TimeInterval       // Seconds since the first sample in this stroke.
@@ -24,7 +24,7 @@ enum InkShapeKind: String, Codable { case line, curve, rectangle, circle, polyli
 // All geometry uses normalized page coordinates; points may extend past 0...1.
 // A recognized shape keeps editable handles, while its sampled outline is also
 // stored in InkStroke so the existing eraser can split it into real fragments.
-struct InkShape: Codable {
+struct InkShape: Codable, Equatable {
     var kind: InkShapeKind
     var start: CGPoint
     var end: CGPoint
@@ -129,7 +129,7 @@ struct InkShape: Codable {
     }
 }
 
-struct InkStroke: Codable, Identifiable {
+struct InkStroke: Codable, Identifiable, Equatable {
     var id = UUID()
     var tool: DrawingTool = .fineliner
     var samples: [StrokeSample]
@@ -202,6 +202,7 @@ enum InkGeometry {
                     fragment.append(sample)
                 }
             }
+            if !hit { result.append(stroke); continue }
             if !fragment.isEmpty { fragments.append(fragment) }
             for piece in fragments {
                 // When an eraser crosses a paper edge, also remove the tail
