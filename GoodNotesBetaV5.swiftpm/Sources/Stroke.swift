@@ -19,7 +19,7 @@ struct StrokeSample: Codable {
     var point: CGPoint { CGPoint(x: CGFloat(x), y: CGFloat(y)) }
 }
 
-enum InkShapeKind: String, Codable { case line, curve, rectangle, circle }
+enum InkShapeKind: String, Codable { case line, curve, rectangle, circle, polyline }
 
 // All geometry uses normalized page coordinates; points may extend past 0...1.
 // A recognized shape keeps editable handles, while its sampled outline is also
@@ -31,6 +31,25 @@ struct InkShape: Codable {
     var middle: CGPoint = .zero
     var corners: [CGPoint] = []
     var draggedCorner: Int = 0
+    var vertices: [CGPoint] = []
+
+    // Discrete positions for joining independent shapes. Coordinates can be
+    // outside the sheet; the view decides whether an anchor is reachable.
+    func anchors() -> [CGPoint] {
+        switch kind {
+        case .line: return [start, end]
+        case .curve: return [start, middle, end]
+        case .rectangle: return corners.count == 4 ? corners : [start, end]
+        case .circle:
+            let r = hypot(end.x - start.x, (end.y - start.y) * InkGeometry.pageAspect)
+            let ry = r / InkGeometry.pageAspect
+            return [CGPoint(x: start.x + r, y: start.y),
+                    CGPoint(x: start.x - r, y: start.y),
+                    CGPoint(x: start.x, y: start.y + ry),
+                    CGPoint(x: start.x, y: start.y - ry)]
+        case .polyline: return vertices
+        }
+    }
 
     func points() -> [CGPoint] {
         switch kind {
@@ -79,6 +98,20 @@ struct InkShape: Codable {
                 }
             }
             outline.append(vertices[0])
+            return outline
+        case .polyline:
+            guard vertices.count > 1 else { return vertices }
+            var outline: [CGPoint] = []
+            for side in 0..<(vertices.count - 1) {
+                let a = vertices[side], b = vertices[side + 1]
+                let dx: CGFloat = b.x - a.x
+                let dy: CGFloat = b.y - a.y
+                for index in 0..<16 {
+                    let t: CGFloat = CGFloat(index) / 16
+                    outline.append(CGPoint(x: a.x + dx * t, y: a.y + dy * t))
+                }
+            }
+            outline.append(vertices[vertices.count - 1])
             return outline
         case .circle:
             let dx: CGFloat = end.x - start.x
