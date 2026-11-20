@@ -1,4 +1,4 @@
-"""Numerical V8 layout regression checks (not an iOS/Swift compiler).
+"""Numerical V9 layout regression checks (not an iOS/Swift compiler).
 
 Run from the repository root: python3 scripts/check_geometry.py
 These assert the reference geometry and source contracts; visual/device
@@ -8,9 +8,9 @@ from pathlib import Path
 from math import cos, sin, pi, hypot
 
 root = Path(__file__).resolve().parent.parent
-view = (root / "GoodNotesBetaV8.swiftpm/Sources/NotebookView.swift").read_text()
-model = (root / "GoodNotesBetaV8.swiftpm/Sources/Stroke.swift").read_text()
-fit = (root / "GoodNotesBetaV8.swiftpm/Sources/ShapeRecognition.swift").read_text()
+view = (root / "GoodNotesBetaV9.swiftpm/Sources/NotebookView.swift").read_text()
+model = (root / "GoodNotesBetaV9.swiftpm/Sources/Stroke.swift").read_text()
+fit = (root / "GoodNotesBetaV9.swiftpm/Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
@@ -59,8 +59,8 @@ assert "snappedLineEnd(from: template.start, toward: candidate)" in view
 assert "if tool == .fineliner { reportSnap(strokeStartSnap) }" not in view
 assert "counts.contains(where: { $0 < minimumSupport })" in fit
 assert "sharpSingleCorner" in fit
-assert "lineError < max(2 / pageWidth, size * 0.032)" in fit
-assert "maxLineError < max(4 / pageWidth, size * 0.065)" in fit
+assert "lineError < max(3 / pageWidth, size * 0.06)" in fit
+assert "maxLineError < max(6 / pageWidth, size * 0.12)" in fit
 assert "recordCompletedGesture()" in view
 assert "if undoStack.count > 30" in view and "if redoStack.count > 30" in view
 assert "historyWidth = 2 * barHeight" in view

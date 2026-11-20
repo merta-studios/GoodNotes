@@ -43,7 +43,7 @@ class AccessoryButton: UIButton {
 final class EraserModeButton: AccessoryButton {
     private let glyph = UIImageView()
     private let text = UILabel()
-    private let chevron = UILabel()
+    private let chevron = UIImageView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -54,10 +54,11 @@ final class EraserModeButton: AccessoryButton {
         text.textColor = AppTheme.ink
         text.adjustsFontSizeToFitWidth = true
         text.minimumScaleFactor = 0.7
-        chevron.text = "⌄"
-        chevron.font = AppTheme.futuraDemi(20)
-        chevron.textAlignment = .center
-        chevron.textColor = text.textColor
+        chevron.image = UIImage(systemName: "chevron.down", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        chevron.tintColor = AppTheme.muted
+        chevron.contentMode = .scaleAspectFit
+        chevron.isUserInteractionEnabled = false
         [glyph, text, chevron].forEach { addSubview($0) }
         accessibilityHint = "Radierertyp öffnen"
     }
@@ -73,9 +74,10 @@ final class EraserModeButton: AccessoryButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        glyph.frame = CGRect(x: 4, y: 5, width: 19, height: bounds.height - 10)
-        chevron.frame = CGRect(x: bounds.width - 13, y: 0, width: 11, height: bounds.height - 5)
-        text.frame = CGRect(x: 24, y: 0, width: max(1, bounds.width - 37), height: bounds.height)
+        glyph.frame = CGRect(x: 6, y: 5, width: 26, height: bounds.height - 10)
+        chevron.frame = CGRect(x: bounds.width - 22, y: (bounds.height - 15) / 2,
+                               width: 16, height: 15)
+        text.frame = CGRect(x: 35, y: 0, width: max(1, bounds.width - 61), height: bounds.height)
     }
 }
 
@@ -87,6 +89,7 @@ final class EraserModeChoice: AccessoryButton {
     init(mode: EraserMode) {
         self.mode = mode
         super.init(frame: .zero)
+        restingColor = AppTheme.modeRest
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
         caption.font = AppTheme.futuraDemi(14)
@@ -205,11 +208,24 @@ final class AccessoryBubble: UIView {
         shape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
     }
 
+    // Keep the arrow tip fixed on screen while the bubble scales in or out.
+    func pinAnimationToPointer() {
+        let newAnchor = CGPoint(x: min(max(14, pointerX), bounds.width - 14) / bounds.width,
+                                y: pointsUp ? 0 : 1)
+        let old = CGPoint(x: bounds.width * layer.anchorPoint.x,
+                          y: bounds.height * layer.anchorPoint.y)
+        let new = CGPoint(x: bounds.width * newAnchor.x,
+                          y: bounds.height * newAnchor.y)
+        layer.position = CGPoint(x: layer.position.x + new.x - old.x,
+                                 y: layer.position.y + new.y - old.y)
+        layer.anchorPoint = newAnchor
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let body = bounds.inset(by: UIEdgeInsets(top: pointsUp ? 12 : 0,
                                                 left: 0, bottom: pointsUp ? 0 : 12, right: 0))
-        let tip = min(max(23, pointerX), bounds.width - 23)
+        let tip = min(max(14, pointerX), bounds.width - 14)
         let path = UIBezierPath(roundedRect: body, cornerRadius: 22)
         let tail = UIBezierPath()
         let edge = pointsUp ? body.minY : body.maxY
@@ -224,62 +240,46 @@ final class AccessoryBubble: UIView {
     }
 }
 
-// On iPadOS 26 use Apple's interactive Liquid Glass effect. Older iPads get
-// adaptive system material with the same circular specular edge and depth.
+// Use the native UIKit button configuration, not a homemade blur/glass view.
+// iPadOS 17–25 cannot render Liquid Glass; they use an adaptive pill button.
 final class GlassCloseButton: UIButton {
-    private let glass = UIVisualEffectView()
-    private let highlight = CAShapeLayer()
     var wasPressedByPencil = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        glass.effect = UIBlurEffect(style: .systemMaterial)
+        let image = UIImage(systemName: "xmark", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            let effect = UIGlassEffect(style: .regular)
-            effect.isInteractive = true
-            glass.effect = effect
+            var glass = UIButton.Configuration.glass()
+            glass.image = image
+            glass.cornerStyle = .capsule
+            glass.baseForegroundColor = AppTheme.ink
+            configuration = glass
+        } else {
+            configureLegacy(image: image)
         }
+        #else
+        configureLegacy(image: image)
         #endif
-        glass.isUserInteractionEnabled = false
-        glass.clipsToBounds = true
-        insertSubview(glass, at: 0)
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.19
-        layer.shadowOffset = CGSize(width: 0, height: 4)
-        layer.shadowRadius = 8
-        highlight.fillColor = UIColor.clear.cgColor
-        highlight.strokeColor = UIColor.white.withAlphaComponent(0.75).cgColor
-        highlight.lineWidth = 1.6
-        layer.addSublayer(highlight)
-        setImage(UIImage(systemName: "xmark", withConfiguration:
-            UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        tintColor = AppTheme.ink
-        adjustsImageWhenHighlighted = false
         accessibilityLabel = "Fenster schließen"
+        adjustsImageWhenHighlighted = false
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    private func configureLegacy(image: UIImage?) {
+        var style = UIButton.Configuration.filled()
+        style.image = image
+        style.cornerStyle = .capsule
+        style.baseBackgroundColor = AppTheme.surface
+        style.baseForegroundColor = AppTheme.ink
+        configuration = style
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         super.touchesBegan(touches, with: event)
-    }
-
-    override var isHighlighted: Bool { didSet {
-        UIView.animate(withDuration: 0.13) {
-            self.transform = self.isHighlighted
-                ? CGAffineTransform(scaleX: 0.93, y: 0.93) : .identity
-        }
-    } }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        glass.frame = bounds
-        glass.layer.cornerRadius = bounds.width / 2
-        layer.shadowPath = UIBezierPath(ovalIn: bounds).cgPath
-        highlight.frame = bounds
-        highlight.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1)).cgPath
     }
 }
 
