@@ -12,6 +12,7 @@ Die Reihenfolge ist bewusst Modell → Interaktion → UI → Prüfung. `[x]` he
 - [x] Bar 3: fünf Werkzeugbuttons mit Popovers, Beispielstrichen, typabhängigen Controls und Reset; Strichstärken und Stricharten; sichtbarer Farb-Scroller mit Reordering und Plus.
 - [x] Farbpaletten aus `IMG_0631.jpeg` (21 Töne) und `IMG_0632.jpeg` (11 Pastelltöne), Presets/Angepasst/Pipette, Hinzufügen/Löschen/Sortieren/Reset und gesonderte Farben je Werkzeug.
 - [x] Auswahlbar mit Farbwechsel für ausgewählte Inhalte, einschließlich mehrfarbiger Markierung.
-- [ ] Version/Playgrounds-App/Assets/Dokumentation/Prüfscripts auf V15 synchronisieren; statische, Geometrie-, Swift-Syntax- und Assetprüfungen; committen, PR, Merge; iPad-/Pencil-Test als ausstehend benennen.
+- [x] Version/Playgrounds-App/Assets/Dokumentation/Prüfscripts auf V15 synchronisiert; statische, Geometrie-, Swift-Syntax- und Assetprüfungen bestanden; Commit und [PR #19](https://github.com/merta-studios/GoodNotes/pull/19) angelegt.
+- [ ] Auf einem iPad mit Swift Playgrounds kompilieren und Finger-/Pencil-Pro-/Hover-/Haptik-/Dark-Mode-Verhalten testen; der lokale Linux-Test prüft weder UIKit-Typen noch Hardware.
 
 Manuell offen: Swift-Playgrounds-/UIKit-Build auf einem iPad, Pencil-Pro-Rotation/Haptik, Hover, Lesbarkeit und Touch-Zonen in allen Dockpositionen sowie Dark Mode. Die statischen Tests sind kein Ersatz dafür.
