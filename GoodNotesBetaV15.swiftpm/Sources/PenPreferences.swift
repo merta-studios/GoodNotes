@@ -1,0 +1,257 @@
+import UIKit
+
+// One source of truth for the five inking families. Only these preferences are
+// persisted; the page and tape reveal state remain session-local.
+enum PenFamily: String, CaseIterable, Codable {
+    case main, marker, pencil, tape, shape
+    var title: String {
+        switch self {
+        case .main: return "Haupt Stift"
+        case .marker: return "Textmarker"
+        case .pencil: return "Bleistift"
+        case .tape: return "Tape"
+        case .shape: return "Draw Shape"
+        }
+    }
+    var drawingTool: DrawingTool {
+        switch self {
+        case .main: return .fineliner
+        case .marker: return .highlighter
+        case .pencil: return .pencil
+        case .tape: return .tape
+        case .shape: return .drawShape
+        }
+    }
+    var icon: String {
+        switch self {
+        case .main: return "Ballpoint"
+        case .marker: return "Highlighter"
+        case .pencil: return "PencilTool"
+        case .tape: return "TapeTool"
+        case .shape: return "DrawShape"
+        }
+    }
+    var usesPastels: Bool { self == .marker || self == .tape }
+    var sizeRange: ClosedRange<Double> {
+        switch self {
+        case .marker: return 1.00...7.70
+        case .tape: return 1.00...15.40
+        default: return 0.10...2.00
+        }
+    }
+    var initialSizes: [Double] {
+        switch self {
+        case .marker: return [1.44, 3.30, 7.70]
+        case .tape: return [3.45, 6.95, 10.40]
+        default: return [0.30, 0.90, 1.50]
+        }
+    }
+}
+
+enum PenPalette {
+    // Sampled from the centers of the two palette references, not invented.
+    static let standard: [String] = [
+        "E05048", "E78B42", "EECB4B", "6EC35E", "69A8F8", "66B6CF", "B28BE4", "DE72AC",
+        "8F2E27", "904525", "8A5E1D", "316E28", "2C667E", "3B5AAA", "68469D", "893B6D",
+        "FFFFFF", "E3E2DD", "A7A6A1", "5D5C58", "1D1B1C"
+    ]
+    static let pastel: [String] = [
+        "EEAEAF", "F2CBA4", "F2E094", "BAE7AC", "C1DAF8", "DECEF5", "EEC2DB",
+        "FAFAA2", "BAF79A", "B1E9F6", "EDA6DE"
+    ]
+    static func color(_ hex: String) -> UIColor {
+        let number = Int(hex.replacingOccurrences(of: "#", with: ""), radix: 16) ?? 0x1D1B1C
+        return UIColor(red: CGFloat((number >> 16) & 255) / 255,
+                       green: CGFloat((number >> 8) & 255) / 255,
+                       blue: CGFloat(number & 255) / 255, alpha: 1)
+    }
+    static func hex(_ color: UIColor) -> String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return "1D1B1C" }
+        return String(format: "%02X%02X%02X", Int((r * 255).rounded()),
+                      Int((g * 255).rounded()), Int((b * 255).rounded()))
+    }
+}
+
+enum PenLinePattern: String, Codable, CaseIterable {
+    case solid, dashed, dotted
+    var title: String {
+        switch self {
+        case .solid: return "Durchgezogen"
+        case .dashed: return "Gestrichelt"
+        case .dotted: return "Gepunktet"
+        }
+    }
+}
+
+struct PenSubtypeOptions: Codable, Equatable {
+    var stabilization: Int = 0 // 0...100; 0 retains the existing pen behavior.
+    var sharpness: Int = 50 // Fountain nib: 0,25,50,75,100.
+    var pressure: Int = 2  // 0...4: Minimal through Maximal.
+    var rounding: Int = 1  // 0...3: round through pointed.
+    var drawAndHold = true
+    var alignShapes = true
+    var fill = false
+    var fillOpacity = 0
+}
+
+struct PenFamilyOptions: Codable, Equatable {
+    var activeKind = "ballpoint" // main: fountain, ballpoint, brush; marker: round, rounded.
+    var subtypes: [String: PenSubtypeOptions] = [:]
+    var drawAndHold = true
+    var alignShapes = true
+    var straightLine = false
+    var fill = false
+    var fillOpacity = 0 // 0...10; enabling starts at 1.
+    var reactToRotation = true
+    var straightTape = false
+    var sizes: [Double] = [0.30, 0.90, 1.50]
+    var patterns: [PenLinePattern] = [.solid, .solid, .solid]
+    var activeSize = 0
+    var colors: [String] = ["1D1B1C", "F33F3F", "305BB0"]
+    var activeColor = 0
+    var presets: [String] = PenPalette.standard
+    var paletteIsOriginal = true
+
+    static func defaults(_ family: PenFamily) -> Self {
+        var result = Self()
+        result.sizes = family.initialSizes
+        result.presets = family.usesPastels ? PenPalette.pastel : PenPalette.standard
+        switch family {
+        case .main, .shape: break
+        case .marker:
+            result.activeKind = "round"
+            result.colors = ["F2E094", "BAE7AC", "C1DAF8"]
+            result.straightLine = false
+        case .pencil:
+            result.activeKind = "pencil"
+            result.colors = ["1D1B1C", "444444", "666666"]
+        case .tape:
+            result.activeKind = "tape"
+            result.colors = ["EEAEAF", "F2CBA4", "BAE7AC"]
+            result.drawAndHold = false
+        }
+        return result
+    }
+    var subtype: PenSubtypeOptions { subtypes[activeKind] ?? PenSubtypeOptions() }
+    mutating func updateSubtype(_ update: (inout PenSubtypeOptions) -> Void) {
+        var value = subtype
+        update(&value)
+        subtypes[activeKind] = value
+    }
+    mutating func setHold(_ enabled: Bool) {
+        drawAndHold = enabled
+        if !enabled { fill = false }
+    }
+    mutating func setFill(_ enabled: Bool) {
+        fill = enabled && drawAndHold
+        if fill && fillOpacity == 0 { fillOpacity = 1 }
+    }
+    mutating func setFillOpacity(_ step: Int) {
+        fillOpacity = max(0, min(10, step))
+        if fillOpacity == 0 { fill = false }
+    }
+    mutating func normalize() {
+        colors = Array(colors.prefix(13))
+        if colors.count < 3 { colors = Self().colors }
+        presets = Array(presets.prefix(24))
+        activeColor = max(0, min(colors.count - 1, activeColor))
+        activeSize = max(0, min(2, activeSize))
+        sizes = sizes.count == 3 ? sizes : [0.30, 0.90, 1.50]
+        patterns = patterns.count == 3 ? patterns : [.solid, .solid, .solid]
+    }
+}
+
+final class PenSettingsStore {
+    private let key = "goodnotes.penSettingsV15"
+    private(set) var values: [String: PenFamilyOptions]
+    init() {
+        let saved = UserDefaults.standard.data(forKey: key)
+        values = saved.flatMap { try? JSONDecoder().decode([String: PenFamilyOptions].self, from: $0) } ?? [:]
+        for family in PenFamily.allCases where values[family.rawValue] == nil {
+            values[family.rawValue] = PenFamilyOptions.defaults(family)
+        }
+        // Shape keeps its own toggles; only its visible color/size collection is shared.
+    }
+    func options(_ family: PenFamily) -> PenFamilyOptions {
+        var result = values[family.rawValue] ?? .defaults(family)
+        if family == .main {
+            let subtype = result.subtype
+            result.drawAndHold = subtype.drawAndHold
+            result.alignShapes = subtype.alignShapes
+            result.fill = subtype.fill
+            result.fillOpacity = subtype.fillOpacity
+        }
+        if family == .shape, let shared = values[PenFamily.main.rawValue] {
+            result.colors = shared.colors
+            result.presets = shared.presets
+            result.activeColor = shared.activeColor
+            result.sizes = shared.sizes
+            result.patterns = shared.patterns
+            result.activeSize = shared.activeSize
+        }
+        return result
+    }
+    func edit(_ family: PenFamily, _ change: (inout PenFamilyOptions) -> Void) {
+        var value = options(family)
+        let oldKind = value.activeKind
+        change(&value)
+        value.normalize()
+        if family == .main {
+            if oldKind != value.activeKind {
+                let subtype = value.subtype
+                value.drawAndHold = subtype.drawAndHold
+                value.alignShapes = subtype.alignShapes
+                value.fill = subtype.fill
+                value.fillOpacity = subtype.fillOpacity
+            } else {
+                let hold = value.drawAndHold, align = value.alignShapes
+                let fill = value.fill, opacity = value.fillOpacity
+                value.updateSubtype {
+                    $0.drawAndHold = hold; $0.alignShapes = align
+                    $0.fill = fill; $0.fillOpacity = opacity
+                }
+            }
+        }
+        if family == .shape {
+            var main = options(.main)
+            main.colors = value.colors; main.presets = value.presets
+            main.activeColor = value.activeColor; main.sizes = value.sizes
+            main.patterns = value.patterns; main.activeSize = value.activeSize
+            values[PenFamily.main.rawValue] = main
+        }
+        values[family.rawValue] = value
+        if let data = try? JSONEncoder().encode(values) { UserDefaults.standard.set(data, forKey: self.key) }
+    }
+    func reset(_ family: PenFamily) {
+        // Settings reset must not silently erase the user's swatches, presets,
+        // custom thicknesses or line patterns (those have separate reset UI).
+        edit(family) { current in
+            let defaults = PenFamilyOptions.defaults(family)
+            current.activeKind = defaults.activeKind
+            current.subtypes = defaults.subtypes
+            current.drawAndHold = defaults.drawAndHold
+            current.alignShapes = defaults.alignShapes
+            current.straightLine = defaults.straightLine
+            current.fill = defaults.fill
+            current.fillOpacity = defaults.fillOpacity
+            current.reactToRotation = defaults.reactToRotation
+            current.straightTape = defaults.straightTape
+        }
+    }
+}
+
+struct InkAppearance: Codable, Equatable {
+    var color = "1D1B1C"
+    var widthMM = 0.30
+    var pattern: PenLinePattern = .solid
+    var kind = "ballpoint"
+    var fillOpacity = 0.0
+    var sharpness = 50
+    var pressure = 2
+    var rounding = 1
+    var markerOpacity = 1.0
+    var tapeRevealed = false
+    var straightTape = false
+    var reactToRotation = true
+}

@@ -1,9 +1,9 @@
-# GoodNotesBetaV14 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV15 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV14.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV14.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV15.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV15.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playgrounds und iPadOS 17 oder neuer. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
@@ -56,8 +56,15 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Mehr Zoom mit elastischem Widerstand und Rückfederung sowie beschleunigtes Papier-Panning mit auslaufender Trägheit; Pencil-Kontakt stoppt die Bewegung. Pencil und Finger dürfen keine parallelen Schreib-/Auswahltransaktionen mehr starten.
 - In Bar 2 sind Seitenleiste, Suche, Weltkugel, Nur Lesen, Weitere Optionen, Teilen und Seite hinzufügen vorbereitet; oben links ist ein weißes Haus. Diese eigenen Assets haben Hover-/Druckanimationen, aber bewusst **keine Aktion**. Das Auswahl-„…“ zeigt ein natives vertikales Button-Menü.
 
+## Neu in Version 15
+
+- Bar 3 besitzt fünf wählbare Stiftfamilien: Haupt Stift mit Kugelschreiber, Füller und Pinsel; Textmarker mit runder bzw. abgerundeter Spitze; Bleistift, Tape und Draw Shape. Werkzeuge, Untertypen, Strichstärken, Füll-/Halteoptionen und Farben werden als Präferenzen gespeichert. Haupt Stift und Draw Shape teilen die Farben und Größen; bereits gezeichnete Striche behalten ihr Aussehen. Das Blatt selbst wird weiterhin nicht dauerhaft gespeichert.
+- Drei unabhängige Stärken je Familie, werkzeugabhängige Bereiche, Strichmuster für Haupt Stift/Draw Shape und eine horizontal scrollbare Farbwahl mit bis zu 13 Feldern; Preset-Farben können sortiert/entfernt und mit dem HSV-Farbwähler ergänzt werden. Referenzen: `Design/References/IMG_0631.jpeg` und `Design/References/IMG_0632.jpeg`. Textmarker bleiben hinter Tinte, Tape darüber. Radierer und Lasso haben jeweils eigene Filter für Stift/Draw Shape, Textmarker, Bleistift und Tape; die Auswahlbar kann Farben mehrerer Striche zugleich ändern.
+- Auswahlhalten öffnet kein Menü mehr, die Undo-Griff-Ecken sind gerundet und der Griff rastet zwischen Separatoren ein. Duplizieren/Einsetzen öffnet den Größenmodus. Dekorative Buttons in Bar 1/2 bleiben trotz Hover/Klick-Feedback ohne Navigation. Screenshots erscheinen als quadratisches Fenster vor gedimmtem Hintergrund.
+- **Wichtig:** Die statischen Quellcode- und Geometrieprüfungen ersetzen weder einen UIKit-Build noch einen Test mit iPad und Apple Pencil. Diese Hardwareprüfungen stehen noch aus.
+
 ## Beispieldatei und Datenmodell
 
-`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV14.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
+`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV15.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
 
-Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v14.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV14.swiftpm/Resources/`.
+Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v15.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV15.swiftpm/Resources/`.

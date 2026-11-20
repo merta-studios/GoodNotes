@@ -1,0 +1,232 @@
+import UIKit
+
+// The Bar-3 inking controls are independent of the eraser dock. The color
+// scroller consumes its own pan; dragging on the surrounding bar still docks it.
+final class PenDockView: UIView {
+    let colorsScroll = UIScrollView()
+    var onFamily: ((PenFamily, Bool, AccessoryButton) -> Void)?
+    var onSize: ((Int, Bool, AccessoryButton) -> Void)?
+    var onColor: ((Int, Bool, AccessoryButton) -> Void)?
+    var onAddColor: ((AccessoryButton) -> Void)?
+    var onReorder: ((Int, Int, AccessoryButton) -> Void)?
+    var onReorderEnd: (() -> Void)?
+    private var familyButtons: [(PenFamily, AccessoryButton)] = []
+    private var sizes: [AccessoryButton] = []
+    private var swatches: [AccessoryButton] = []
+    private let divider = UIView()
+    var mainKind = "ballpoint"
+    private var orientation: CGFloat = 0
+    private var family: PenFamily = .main
+    private var state = PenFamilyOptions.defaults(.main)
+    private var isReordering = false
+    private var reorderIndex = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        for kind in PenFamily.allCases {
+            let button = AccessoryButton(frame: .zero)
+            button.accessibilityLabel = kind.title
+            button.layer.cornerRadius = 10
+            button.addTarget(self, action: #selector(pressedFamily(_:)), for: .touchUpInside)
+            familyButtons.append((kind, button))
+            addSubview(button)
+        }
+        divider.backgroundColor = AppTheme.border
+        addSubview(divider)
+        for index in 0..<3 {
+            let button = AccessoryButton(frame: .zero)
+            button.tag = index
+            button.layer.cornerRadius = 10
+            button.addTarget(self, action: #selector(pressedSize(_:)), for: .touchUpInside)
+            sizes.append(button)
+            addSubview(button)
+        }
+        colorsScroll.showsHorizontalScrollIndicator = false
+        colorsScroll.alwaysBounceHorizontal = true
+        colorsScroll.delaysContentTouches = false
+        addSubview(colorsScroll)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func display(_ newFamily: PenFamily, options: PenFamilyOptions) {
+        family = newFamily
+        state = options
+        for (kind, button) in familyButtons {
+            let icon = kind == .main ? (mainKind == "fountain" ? "Fountain" :
+                        mainKind == "brush" ? "Brush" : "Ballpoint") : kind.icon
+            button.setImage(UIImage(named: icon, in: .module, compatibleWith: nil)?
+                .withRenderingMode(.alwaysOriginal), for: .normal)
+            button.imageView?.contentMode = .scaleAspectFit
+            button.isSelectedMode = kind == newFamily
+            button.imageEdgeInsets = kind == newFamily ?
+                UIEdgeInsets(top: 5, left: 2, bottom: 5, right: 17) :
+                UIEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
+            button.accessibilityLabel = kind.title + (kind == newFamily ? ", ausgewählt" : "")
+        }
+        for (index, button) in sizes.enumerated() {
+            button.isSelectedMode = state.activeSize == index
+            button.setImage(sizeGlyph(index: index), for: .normal)
+            button.accessibilityLabel = "Stiftstärke \(index + 1): \(state.sizes[index]) Millimeter"
+        }
+        rebuildColors()
+        setNeedsLayout()
+    }
+
+    // Width caps the visible swatches at 7.5 but allows horizontal scrolling.
+    func preferredWidth() -> CGFloat {
+        5 * 43 + 5 + 3 * 41 + 9 + CGFloat(min(7.5, Double(state.colors.count + 1))) * 37 + 12
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let y = (bounds.height - 36) / 2
+        var x: CGFloat = 7
+        for (kind, button) in familyButtons {
+            let width: CGFloat = kind == family ? 53 : 36
+            button.frame = CGRect(x: x, y: y, width: width, height: 36)
+            x += width + 5
+            if kind == family {
+                // The chevron lives in the button image's spare right slot.
+                let existing = button.viewWithTag(501) as? UIImageView
+                let arrow = existing ?? UIImageView(image: UIImage(systemName: "chevron.down"))
+                arrow.tag = 501
+                arrow.tintColor = .white
+                arrow.isUserInteractionEnabled = false
+                if existing == nil { button.addSubview(arrow) }
+                arrow.frame = CGRect(x: width - 17, y: 12, width: 11, height: 11)
+            } else { button.viewWithTag(501)?.removeFromSuperview() }
+        }
+        divider.frame = CGRect(x: x + 1, y: 7, width: 1, height: bounds.height - 14)
+        x += 11
+        for button in sizes {
+            button.frame = CGRect(x: x, y: y, width: 36, height: 36)
+            x += 41
+        }
+        colorsScroll.frame = CGRect(x: x + 5, y: 3,
+                                    width: max(1, bounds.width - x - 11), height: bounds.height - 6)
+        for (index, button) in swatches.enumerated() {
+            button.frame = CGRect(x: CGFloat(index) * 37, y: 2, width: 34, height: 34)
+        }
+        colorsScroll.contentSize = CGSize(width: CGFloat(swatches.count) * 37, height: 40)
+    }
+
+    func setOrientation(_ angle: CGFloat) {
+        orientation = angle
+        for button in familyButtons.map({ $0.1 }) + sizes + swatches {
+            button.restingTransform = CGAffineTransform(rotationAngle: angle)
+        }
+    }
+
+    func hover(at point: CGPoint, active: Bool) {
+        for button in familyButtons.map({ $0.1 }) + sizes + swatches {
+            let p = button.convert(point, from: self)
+            button.isPencilHovered = active && !button.isHidden && button.bounds.contains(p)
+        }
+    }
+
+    func moveSwatch(from: Int, to: Int) {
+        guard from != to, state.colors.indices.contains(from),
+              state.colors.indices.contains(to) else { return }
+        state.colors.swapAt(from, to)
+        if state.activeColor == from { state.activeColor = to }
+        else if state.activeColor == to { state.activeColor = from }
+        swatches.swapAt(from, to)
+        for (index, button) in swatches.enumerated() where button.tag >= 0 {
+            button.tag = index
+        }
+        setNeedsLayout()
+    }
+
+    private func rebuildColors() {
+        swatches.forEach { $0.removeFromSuperview() }
+        swatches.removeAll()
+        for (index, hex) in state.colors.enumerated() {
+            let button = AccessoryButton(frame: .zero)
+            button.tag = index
+            button.backgroundColor = PenPalette.color(hex)
+            button.restingColor = PenPalette.color(hex)
+            button.layer.cornerRadius = family == .tape ? 10 : 17
+            button.layer.borderWidth = index == state.activeColor ? 2.5 : 0.8
+            button.layer.borderColor = (index == state.activeColor ? UIColor.systemGray : UIColor.black.withAlphaComponent(0.2)).cgColor
+            button.layer.shadowColor = UIColor.black.cgColor
+            button.layer.shadowOffset = CGSize(width: 0, height: -2)
+            button.layer.shadowOpacity = 0.16
+            button.layer.shadowRadius = 2
+            button.clipsToBounds = false
+            button.accessibilityLabel = "Farbe \(index + 1)"
+            if index == state.activeColor {
+                let arrow = UIImageView(image: UIImage(systemName: "chevron.down"))
+                arrow.tintColor = (hex == "FFFFFF" || hex == "E3E2DD" || family.usesPastels) ? .black : .white
+                arrow.frame = CGRect(x: 10, y: 11, width: 14, height: 12)
+                arrow.isUserInteractionEnabled = false
+                button.addSubview(arrow)
+            }
+            button.addTarget(self, action: #selector(pressedColor(_:)), for: .touchUpInside)
+            let reorder = UILongPressGestureRecognizer(target: self, action: #selector(moveColor(_:)))
+            reorder.minimumPressDuration = 0.45
+            button.addGestureRecognizer(reorder)
+            button.restingTransform = CGAffineTransform(rotationAngle: orientation)
+            swatches.append(button)
+            colorsScroll.addSubview(button)
+        }
+        if state.colors.count < 13 {
+            let add = AccessoryButton(frame: .zero)
+            add.tag = -1
+            add.layer.cornerRadius = family == .tape ? 9 : 17
+            add.layer.borderWidth = 1.5
+            add.layer.borderColor = AppTheme.muted.cgColor
+            add.setImage(UIImage(systemName: "plus"), for: .normal)
+            add.tintColor = AppTheme.muted
+            add.accessibilityLabel = "Farbe hinzufügen"
+            add.addTarget(self, action: #selector(pressedColor(_:)), for: .touchUpInside)
+            swatches.append(add)
+            colorsScroll.addSubview(add)
+        }
+        setNeedsLayout()
+    }
+
+    private func sizeGlyph(index: Int) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
+        return renderer.image { _ in
+            let ctx = UIGraphicsGetCurrentContext()!
+            let color = PenPalette.color(state.colors[state.activeColor])
+            ctx.setFillColor(color.cgColor)
+            let mm = state.sizes[index]
+            let thickness = max(2, min(15, CGFloat(mm / family.sizeRange.upperBound) * 14))
+            let rect = CGRect(x: 3, y: 14 - thickness / 2, width: 22, height: thickness)
+            if family == .marker { ctx.fillEllipse(in: rect) }
+            else if family == .tape { ctx.fill(rect) }
+            else { ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: thickness / 2).cgPath); ctx.fillPath() }
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
+    @objc private func pressedFamily(_ button: AccessoryButton) {
+        guard let family = familyButtons.first(where: { $0.1 === button })?.0 else { return }
+        onFamily?(family, family == self.family, button)
+    }
+    @objc private func pressedSize(_ button: AccessoryButton) {
+        onSize?(button.tag, button.tag == state.activeSize, button)
+    }
+    @objc private func pressedColor(_ button: AccessoryButton) {
+        if button.tag < 0 { onAddColor?(button) }
+        else { onColor?(button.tag, button.tag == state.activeColor, button) }
+    }
+    @objc private func moveColor(_ gesture: UILongPressGestureRecognizer) {
+        guard let source = gesture.view as? AccessoryButton else { return }
+        if gesture.state == .began {
+            isReordering = true
+            reorderIndex = source.tag
+        } else if gesture.state == .changed, isReordering {
+            let x = gesture.location(in: colorsScroll).x
+            let target = min(state.colors.count - 1, max(0, Int(x / 37)))
+            if target != reorderIndex {
+                onReorder?(reorderIndex, target, source)
+                reorderIndex = target
+            }
+        } else if [.ended, .cancelled, .failed].contains(gesture.state) {
+            if isReordering { onReorderEnd?() }
+            isReordering = false
+        }
+    }
+}
