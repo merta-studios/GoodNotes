@@ -1,0 +1,567 @@
+import UIKit
+
+// Original-rendered artwork stays unchanged; only the button surface animates.
+// Image-bearing controls use explicit artwork/configuration rather than the
+// deprecated UIButton image-state flags (size rings draw their own content).
+class AccessoryButton: UIButton {
+    var isPencilHovered = false { didSet { if oldValue != isPencilHovered { refreshSurface(animated: true) } } }
+    var isSelectedMode = false { didSet { if oldValue != isSelectedMode { refreshSurface() } } }
+    var restingColor: UIColor = .clear { didSet { refreshSurface() } }
+    var highlightsSurface = true { didSet { refreshSurface() } }
+    var selectedSurfaceColor: UIColor? { didSet { refreshSurface() } }
+    var pressedSurfaceColor: UIColor? { didSet { refreshSurface() } }
+    var hoverSurfaceColor: UIColor? { didSet { refreshSurface() } }
+    var restingTransform: CGAffineTransform = .identity {
+        didSet { if restingTransform != oldValue { refreshSurface() } }
+    }
+    var wasPressedByPencil = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 10
+        clipsToBounds = true
+        accessibilityTraits = .button
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(trackOwnHover(_:)))
+        addGestureRecognizer(hover)
+    }
+
+    @objc private func trackOwnHover(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed: isPencilHovered = gesture.altitudeAngle > 0
+        case .ended, .cancelled, .failed: isPencilHovered = false
+        default: break
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override var isHighlighted: Bool { didSet {
+        if isHighlighted != oldValue { refreshSurface(animated: true) }
+    } }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    private func refreshSurface(animated: Bool = false) {
+        let color: UIColor = !highlightsSurface ? restingColor :
+            isHighlighted ? (pressedSurfaceColor ?? AppTheme.pressed) :
+            isSelectedMode ? (selectedSurfaceColor ?? AppTheme.selected) :
+            isPencilHovered ? (hoverSurfaceColor ?? AppTheme.hover) : restingColor
+        let transform = restingTransform.scaledBy(
+            x: isHighlighted ? 0.94 : 1, y: isHighlighted ? 0.94 : 1)
+        // Rebuilding swatches and rotating the dock must not enqueue dozens of
+        // overlapping animations. Only a real hover/press gets a short fade.
+        if animated && window != nil {
+            UIView.animate(withDuration: 0.13, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.backgroundColor = color
+                self.transform = transform
+            }
+        } else {
+            layer.removeAllAnimations()
+            backgroundColor = color
+            self.transform = transform
+        }
+    }
+}
+
+// Fixed-size artwork lives in an image view, never UIButton.Configuration:
+// the source files are 64pt raster assets and must NOT grow to their intrinsic
+// size when a toolbar button changes selection state.
+final class FittedIconButton: AccessoryButton {
+    private let glyph = UIImageView()
+    var iconSize: CGFloat = 30 { didSet { setNeedsLayout() } }
+    var iconTrailingSpace: CGFloat = 0 { didSet { setNeedsLayout() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        addSubview(glyph)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let available = max(0, bounds.width - iconTrailingSpace)
+        let size = min(iconSize, available, bounds.height - 6)
+        glyph.frame = CGRect(x: (available - size) / 2, y: (bounds.height - size) / 2,
+                             width: size, height: size)
+    }
+}
+
+final class EraserModeButton: AccessoryButton {
+    private let glyph = UIImageView()
+    private let text = UILabel()
+    private let chevron = UIImageView()
+    var compact = false { didSet { text.isHidden = compact; setNeedsLayout() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        restingColor = AppTheme.modeRest
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        text.font = AppTheme.futuraDemi(11)
+        text.textColor = AppTheme.ink
+        text.adjustsFontSizeToFitWidth = true
+        text.minimumScaleFactor = 0.7
+        chevron.image = UIImage(systemName: "chevron.down", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        chevron.tintColor = AppTheme.muted
+        chevron.contentMode = .scaleAspectFit
+        chevron.isUserInteractionEnabled = false
+        [glyph, text, chevron].forEach { addSubview($0) }
+        accessibilityHint = "Radierertyp öffnen"
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func display(_ mode: EraserMode) {
+        glyph.image = BlattwerkArtwork.fixed(mode.blattwerkIcon, traits: traitCollection)
+        text.text = mode.title
+        accessibilityLabel = "Radierertyp: \(mode.title)"
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if compact {
+            // Side docks: icon above a real system chevron, both upright.
+            glyph.frame = CGRect(x: (bounds.width - 21) / 2, y: 2, width: 21, height: 21)
+            chevron.frame = CGRect(x: (bounds.width - 13) / 2, y: bounds.height - 14,
+                                   width: 13, height: 11)
+        } else {
+            glyph.frame = CGRect(x: 6, y: 5, width: 26, height: bounds.height - 10)
+            chevron.frame = CGRect(x: bounds.width - 22, y: (bounds.height - 15) / 2,
+                                   width: 16, height: 15)
+            text.frame = CGRect(x: 35, y: 0, width: max(1, bounds.width - 61), height: bounds.height)
+        }
+    }
+}
+
+final class EraserModeChoice: AccessoryButton {
+    let mode: EraserMode
+    private let glyph = UIImageView()
+    private let caption = UILabel()
+
+    init(mode: EraserMode) {
+        self.mode = mode
+        super.init(frame: .zero)
+        restingColor = AppTheme.modeRest
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        caption.font = AppTheme.futuraDemi(14)
+        caption.textAlignment = .center
+        caption.text = mode.title
+        [glyph, caption].forEach { addSubview($0) }
+        setSelected(false)
+        accessibilityLabel = mode.title
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(mode:)") }
+
+    func setSelected(_ selected: Bool) {
+        isSelectedMode = selected
+        glyph.image = BlattwerkArtwork.fixed(mode.blattwerkIcon, traits: traitCollection)
+        caption.textColor = selected ? .white : AppTheme.ink
+        accessibilityTraits = selected ? [.button, .selected] : .button
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glyph.frame = CGRect(x: (bounds.width - 58) / 2, y: 12, width: 58, height: 58)
+        caption.frame = CGRect(x: 4, y: bounds.height - 32, width: bounds.width - 8, height: 25)
+    }
+}
+
+// Custom vector checkerboard: transparent grid remains visible inside the
+// rings, including the oversized last ring clipped by the toolbar itself.
+final class EraserSizeButton: UIButton {
+    let index: Int
+    let diameter: CGFloat
+    var isSelectedSize = false { didSet { setNeedsDisplay() } }
+    var isPencilHovered = false { didSet { setNeedsDisplay() } }
+    var wasPressedByPencil = false
+
+    init(index: Int, diameter: CGFloat) {
+        self.index = index
+        self.diameter = diameter
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        accessibilityLabel = ["Kleiner Radierer", "Mittlerer Radierer", "Großer Radierer"][index]
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in view.setNeedsDisplay()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(index:diameter:)") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override var isHighlighted: Bool { didSet { setNeedsDisplay() } }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let diameter = min(self.diameter, min(bounds.width, bounds.height) - 2)
+        let circle = CGRect(x: (bounds.width - diameter) / 2,
+                            y: (bounds.height - diameter) / 2,
+                            width: diameter, height: diameter)
+        ctx.saveGState()
+        ctx.addEllipse(in: circle)
+        ctx.clip()
+        ctx.setFillColor(AppTheme.checkerWhite.resolvedColor(with: traitCollection).cgColor)
+        ctx.fill(circle)
+        let step: CGFloat = 7
+        for row in 0..<Int(ceil(circle.height / step)) {
+            for col in 0..<Int(ceil(circle.width / step)) where (row + col).isMultiple(of: 2) {
+                ctx.setFillColor(AppTheme.checkerGray.resolvedColor(with: traitCollection).cgColor)
+                ctx.fill(CGRect(x: circle.minX + CGFloat(col) * step,
+                                y: circle.minY + CGFloat(row) * step,
+                                width: step, height: step))
+            }
+        }
+        if isHighlighted || isPencilHovered {
+            ctx.setFillColor(UIColor(white: isHighlighted ? 0.28 : 0.72, alpha: 0.18).cgColor)
+            ctx.fill(circle)
+        }
+        ctx.restoreGState()
+        ctx.setStrokeColor((isSelectedSize ? UIColor.systemBlue : AppTheme.muted)
+            .resolvedColor(with: traitCollection).cgColor)
+        ctx.setLineWidth(isSelectedSize ? 3.5 : 3)
+        ctx.strokeEllipse(in: circle.insetBy(dx: 2, dy: 2))
+    }
+}
+
+// The body's white outline and the triangular tail are one continuous
+// speech-bubble shape; the tail points toward its source button.
+final class AccessoryBubble: UIView {
+    enum PointerEdge: Equatable { case top, bottom, left, right }
+    var pointerEdge: PointerEdge = .top { didSet { setNeedsLayout() } }
+    var pointerX: CGFloat = 55 { didSet { setNeedsLayout() } }
+    var pointerY: CGFloat = 55 { didSet { setNeedsLayout() } }
+    private let shape = CAShapeLayer()
+    let contentView = UIView()
+    private let contentMask = CAShapeLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        applyTheme()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in view.applyTheme()
+        }
+        shape.strokeColor = UIColor.systemGray3.cgColor
+        shape.lineWidth = 0.8
+        shape.shadowColor = UIColor.black.cgColor
+        shape.shadowOpacity = 0.18
+        shape.shadowRadius = 15
+        shape.shadowOffset = CGSize(width: 0, height: 8)
+        layer.insertSublayer(shape, at: 0)
+        contentView.backgroundColor = .clear
+        contentView.layer.mask = contentMask
+        addSubview(contentView)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    private func applyTheme() {
+        shape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
+        shape.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+    }
+    func pinAnimationToPointer() {
+        let anchor: CGPoint
+        switch pointerEdge {
+        case .top: anchor = CGPoint(x: min(max(14, pointerX), bounds.width - 14) / bounds.width, y: 0)
+        case .bottom: anchor = CGPoint(x: min(max(14, pointerX), bounds.width - 14) / bounds.width, y: 1)
+        case .left: anchor = CGPoint(x: 0, y: min(max(14, pointerY), bounds.height - 14) / bounds.height)
+        case .right: anchor = CGPoint(x: 1, y: min(max(14, pointerY), bounds.height - 14) / bounds.height)
+        }
+        let old = CGPoint(x: bounds.width * layer.anchorPoint.x,
+                          y: bounds.height * layer.anchorPoint.y)
+        let new = CGPoint(x: bounds.width * anchor.x, y: bounds.height * anchor.y)
+        layer.position = CGPoint(x: layer.position.x + new.x - old.x,
+                                 y: layer.position.y + new.y - old.y)
+        layer.anchorPoint = anchor
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let body: CGRect
+        switch pointerEdge {
+        case .top: body = bounds.inset(by: UIEdgeInsets(top: 12, left: 0, bottom: 0, right: 0))
+        case .bottom: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 12, right: 0))
+        case .left: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 0))
+        case .right: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 12))
+        }
+        let path = UIBezierPath(roundedRect: body, cornerRadius: 22)
+        let tipX = min(max(14, pointerX), bounds.width - 14)
+        let tipY = min(max(14, pointerY), bounds.height - 14)
+        let tail = UIBezierPath()
+        switch pointerEdge {
+        case .top:
+            tail.move(to: CGPoint(x: tipX - 13, y: body.minY))
+            tail.addLine(to: CGPoint(x: tipX, y: bounds.minY))
+            tail.addLine(to: CGPoint(x: tipX + 13, y: body.minY))
+        case .bottom:
+            tail.move(to: CGPoint(x: tipX - 13, y: body.maxY))
+            tail.addLine(to: CGPoint(x: tipX, y: bounds.maxY))
+            tail.addLine(to: CGPoint(x: tipX + 13, y: body.maxY))
+        case .left:
+            tail.move(to: CGPoint(x: body.minX, y: tipY - 13))
+            tail.addLine(to: CGPoint(x: bounds.minX, y: tipY))
+            tail.addLine(to: CGPoint(x: body.minX, y: tipY + 13))
+        case .right:
+            tail.move(to: CGPoint(x: body.maxX, y: tipY - 13))
+            tail.addLine(to: CGPoint(x: bounds.maxX, y: tipY))
+            tail.addLine(to: CGPoint(x: body.maxX, y: tipY + 13))
+        }
+        tail.close(); path.append(tail)
+        contentView.frame = bounds
+        contentMask.frame = contentView.bounds
+        contentMask.path = UIBezierPath(rect: body.insetBy(dx: 2, dy: 2)).cgPath
+        shape.frame = bounds
+        shape.path = path.cgPath
+    }
+}
+
+// Use the native UIKit button configuration, not a homemade blur/glass view.
+// iPadOS 17–25 cannot render Liquid Glass; they use an adaptive pill button.
+class GlassCloseButton: UIButton {
+    var wasPressedByPencil = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let image = UIImage(systemName: "xmark", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            var glass = UIButton.Configuration.glass()
+            glass.image = image
+            glass.cornerStyle = .capsule
+            glass.baseForegroundColor = AppTheme.ink
+            configuration = glass
+        } else {
+            configureLegacy(image: image)
+        }
+        #else
+        configureLegacy(image: image)
+        #endif
+        accessibilityLabel = "Fenster schließen"
+        // Do not override Apple's pressed, hover or pointer animations.
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    private func configureLegacy(image: UIImage?) {
+        var style = UIButton.Configuration.filled()
+        style.image = image
+        style.cornerStyle = .capsule
+        style.baseBackgroundColor = AppTheme.surface
+        style.baseForegroundColor = AppTheme.ink
+        configuration = style
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+}
+
+// Dismissal observes the beginning of any touch outside the window without
+// swallowing drawing, dragging, tool changes, or finger navigation.
+final class OutsidePopoverTouch: UIGestureRecognizer {
+    var outsideTouch: ((CGPoint) -> Void)?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        for touch in touches { outsideTouch?(touch.location(in: view)) }
+        state = .failed
+    }
+}
+
+// Standard UIKit switch visuals, with Pencil origin retained for feedback.
+final class PencilSwitch: UISwitch {
+    var wasPressedByPencil = false
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+}
+
+// A downward pan starts the scrub immediately; an ordinary tap remains a UIButton tap.
+final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    var wasPressedByPencil = false
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delegate = self
+        maximumNumberOfTouches = 1
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let delta = translation(in: view)
+        return delta.y > 0 && delta.y > abs(delta.x)
+    }
+}
+
+// An open rail: only straight separators. The gaps are square, with no gray pills.
+final class UndoTimelineView: UIView {
+    var steps = 0 { didSet { setNeedsDisplay() } }
+    var selectedSteps = 0 { didSet { setNeedsDisplay() } }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), steps > 0 else { return }
+        ctx.setStrokeColor(AppTheme.border.resolvedColor(with: traitCollection).cgColor)
+        ctx.setLineWidth(1.3)
+        for step in 1...steps {
+            let y = CGFloat(step) * 46
+            ctx.move(to: CGPoint(x: 5, y: y))
+            ctx.addLine(to: CGPoint(x: bounds.width - 5, y: y))
+        }
+        ctx.strokePath()
+    }
+}
+
+// An intentionally empty, noninteractive radial shell for Pencil Pro squeeze.
+// No invented menu actions are exposed before the radial UX is defined.
+final class EmptyRadialBar: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    override func draw(_ rect: CGRect) {
+        let outer = UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2))
+        outer.append(UIBezierPath(ovalIn: bounds.insetBy(dx: 38, dy: 38)))
+        outer.usesEvenOddFillRule = true
+        AppTheme.surface.setFill()
+        outer.fill()
+        AppTheme.border.setStroke()
+        UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).stroke()
+        UIBezierPath(ovalIn: bounds.insetBy(dx: 38, dy: 38)).stroke()
+    }
+}
+
+final class GlassBackButton: GlassCloseButton {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        var style = configuration
+        style?.image = UIImage(systemName: "chevron.left", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+        configuration = style
+        accessibilityLabel = "Zurück"
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+}
+
+final class LassoModeChoice: AccessoryButton {
+    let mode: LassoMode
+    private let glyph = UIImageView()
+    private let caption = UILabel()
+    init(mode: LassoMode) {
+        self.mode = mode
+        super.init(frame: .zero)
+        restingColor = AppTheme.modeRest
+        glyph.image = BlattwerkArtwork.image(mode == .freehand ? "BWLasso" : "BWBoxLasso",
+            selected: false, traits: traitCollection)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (choice: Self, _: UITraitCollection) in choice.setSelected(choice.isSelectedMode)
+        }
+        caption.text = mode == .freehand ? "Lasso" : "Box"
+        caption.font = AppTheme.futuraDemi(15)
+        caption.textAlignment = .center
+        caption.isUserInteractionEnabled = false
+        addSubview(glyph); addSubview(caption)
+        accessibilityLabel = caption.text
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(mode:)") }
+    func setSelected(_ selected: Bool) {
+        isSelectedMode = selected
+        glyph.image = BlattwerkArtwork.image(mode == .freehand ? "BWLasso" : "BWBoxLasso",
+            selected: selected, traits: traitCollection)
+        caption.textColor = selected ? .white : AppTheme.ink
+        accessibilityTraits = selected ? [.button, .selected] : .button
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glyph.frame = CGRect(x: (bounds.width - 55) / 2, y: 8, width: 55, height: 55)
+        caption.frame = CGRect(x: 4, y: bounds.height - 29, width: bounds.width - 8, height: 24)
+    }
+}
+
+// Navigation placeholders: the only side effect is visible, transient feedback.
+// A white pulse never moves Bar 2's white tool-selection tile.
+final class PreparedBarButton: AccessoryButton {
+    private let glyph = UIImageView()
+    var iconSize: CGFloat = 30 { didSet { setNeedsLayout() } }
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+    }
+    var onActivation: ((PreparedBarButton, Bool) -> Void)?
+    var onHoverEntry: ((PreparedBarButton) -> Void)?
+    private let pressFlash = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        addSubview(glyph)
+        hoverSurfaceColor = UIColor.black.withAlphaComponent(0.10)
+        pressedSurfaceColor = UIColor.black.withAlphaComponent(0.20)
+        pressFlash.backgroundColor = UIColor.black.withAlphaComponent(0.22)
+        pressFlash.layer.cornerRadius = 10
+        pressFlash.alpha = 0
+        pressFlash.isUserInteractionEnabled = false
+        addSubview(pressFlash)
+        sendSubviewToBack(pressFlash)
+        addTarget(self, action: #selector(activate), for: .touchUpInside)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        pressFlash.frame = bounds
+        let size = min(iconSize, bounds.width - 6, bounds.height - 6)
+        glyph.frame = CGRect(x: (bounds.width - size) / 2,
+                             y: (bounds.height - size) / 2 - (iconSize < 22 ? 2 : 0),
+                             width: size, height: size)
+    }
+    override var isPencilHovered: Bool {
+        didSet { if isPencilHovered && !oldValue { onHoverEntry?(self) } }
+    }
+    @objc private func activate() {
+        onActivation?(self, wasPressedByPencil)
+        pressFlash.layer.removeAllAnimations()
+        pressFlash.alpha = 0.55
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction]) {
+            self.pressFlash.alpha = 0
+        }
+    }
+}
+
+// UIKit can leave a button's pressed state on-screen after dismissing a menu
+// without choosing an action. Never persist that temporary dark surface.
+final class TransientMenuButton: AccessoryButton {
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
+                self?.isHighlighted = false
+                self?.isPencilHovered = false
+            }
+        }
+    }
+}
