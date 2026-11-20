@@ -1,13 +1,13 @@
-"""V19 source, preference, geometry and original asset contracts.
+"""V20 source, preference, geometry and original asset contracts.
 
-Run with python3 scripts/check_v19.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v20.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV19.swiftpm"
+project = root / "GoodNotesBetaV20.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -137,9 +137,9 @@ assert "sliderRefreshTask" in settings and "old.removeFromSuperview()" in settin
 assert "UIAlertController(title: \"Farbe\"" in palette
 assert "NSLayoutConstraint.activate([" in settings and "button.accessibilityLabel = caption.text" in settings
 assert "let toolWidth: CGFloat" in dock and "let paletteWidth: CGFloat" in dock
-assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V19 upgrade.
+assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V20 upgrade.
 
-# V19 regressions: source contracts only; check performance and haptics on iPad.
+# V20 regressions: source contracts only; check performance and haptics on iPad.
 assert "InkGeometry.eraserRadius * 0.5 * eraserSizeFactors" in view
 assert "private func drawCachedInk" in view and "let canAppend =" in view
 assert "page.strokes[start..<stableCount]" in view
@@ -150,7 +150,7 @@ assert "private func stabilizeCurrentStroke" in view and "baseFollow * (1 - Doub
 assert "private var lastNonEraserTool" in view and "PreferenceKey.lastDrawingTool" in view
 assert "newTool != .lasso && newTool != .drawShape" in view
 assert "canvasFeedback.alignmentOccurred(at: location)" in view
-assert "gestureRecognizerShouldBegin" in view and "penDock.colorsScroll.bounds.contains(p)" in view
+assert "override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool" in view and "penDock.colorsScroll.bounds.contains(p)" in view
 assert "position(button, in: slot)" in dock and "button.center = target" in dock
 assert "selectionPill.frame = slot" in dock and "let needsRebuild =" in dock
 assert "class PenThicknessSlider: UIControl" in settings and "transitionNib" in settings
@@ -159,4 +159,4 @@ assert "let columns = 8" in palette and "if wasDragged { self.onChange?(); self.
 for icon in ("ballpoint", "fountain", "brush", "highlighter", "marker-round",
              "marker-rounded", "pencil-tool", "tape-tool"):
     assert (root / "Design" / f"{icon}.svg").is_file()
-print("OK: V19 tool, UIKit migration, delegate, preferences and asset source contracts")
+print("OK: V20 tool, UIKit migration, delegate, preferences and asset source contracts")
