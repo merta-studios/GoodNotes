@@ -18,33 +18,45 @@ private enum SelectionGlyph {
             ctx.setLineWidth(1.9)
             ctx.setLineJoin(.round)
             if action == .copy || action == .duplicate {
-                ctx.stroke(CGRect(x: 3, y: 3, width: 16, height: 16))
-                UIColor.white.setFill()
-                ctx.fill(CGRect(x: 9, y: 9, width: 16, height: 16))
-                ctx.stroke(CGRect(x: 9, y: 9, width: 16, height: 16))
+                ctx.stroke(CGRect(x: 2, y: 2, width: 17, height: 17))
+                ctx.stroke(CGRect(x: 8, y: 8, width: 17, height: 17))
                 if action == .duplicate {
-                    ctx.move(to: CGPoint(x: 17, y: 13)); ctx.addLine(to: CGPoint(x: 17, y: 21))
-                    ctx.move(to: CGPoint(x: 13, y: 17)); ctx.addLine(to: CGPoint(x: 21, y: 17))
+                    // White badge cuts the overlapping borders; the plus is
+                    // truly visible rather than hidden by a filled template mask.
+                    ctx.setBlendMode(.clear)
+                    ctx.fillEllipse(in: CGRect(x: 14, y: 14, width: 13, height: 13))
+                    ctx.setBlendMode(.normal)
+                    ctx.setStrokeColor(UIColor.black.cgColor)
+                    ctx.strokeEllipse(in: CGRect(x: 14, y: 14, width: 13, height: 13))
+                    ctx.move(to: CGPoint(x: 20.5, y: 16.5))
+                    ctx.addLine(to: CGPoint(x: 20.5, y: 24.5))
+                    ctx.move(to: CGPoint(x: 16.5, y: 20.5))
+                    ctx.addLine(to: CGPoint(x: 24.5, y: 20.5))
+                    ctx.strokePath()
                 }
             } else {
-                ctx.move(to: CGPoint(x: 7, y: 7)); ctx.addLine(to: CGPoint(x: 21, y: 7))
-                ctx.addLine(to: CGPoint(x: 21, y: 21)); ctx.addLine(to: CGPoint(x: 7, y: 21))
-                ctx.closePath()
-                for x in [3.0, 17.0] {
-                    for y in [3.0, 17.0] {
-                        UIColor.white.setFill()
-                        ctx.fill(CGRect(x: x, y: y, width: 8, height: 8))
-                        ctx.stroke(CGRect(x: x, y: y, width: 8, height: 8))
+                // Four small outlined corner nodes joined by straight edges.
+                ctx.move(to: CGPoint(x: 7, y: 5)); ctx.addLine(to: CGPoint(x: 21, y: 5))
+                ctx.move(to: CGPoint(x: 23, y: 7)); ctx.addLine(to: CGPoint(x: 23, y: 21))
+                ctx.move(to: CGPoint(x: 21, y: 23)); ctx.addLine(to: CGPoint(x: 7, y: 23))
+                ctx.move(to: CGPoint(x: 5, y: 21)); ctx.addLine(to: CGPoint(x: 5, y: 7))
+                ctx.strokePath()
+                for x in [2.5, 20.5] {
+                    for y in [2.5, 20.5] {
+                        ctx.setBlendMode(.clear)
+                        ctx.fill(CGRect(x: x, y: y, width: 5, height: 5))
+                        ctx.setBlendMode(.normal)
+                        ctx.stroke(CGRect(x: x, y: y, width: 5, height: 5))
                     }
                 }
             }
-            ctx.strokePath()
         }.withRenderingMode(.alwaysTemplate)
     }
 }
 
 final class SelectionActionBar: UIView {
     var onAction: ((SelectionAction) -> Void)?
+    var menuProvider: (() -> UIMenu)?
     private(set) var buttons: [(SelectionAction, AccessoryButton)] = []
     var resizing = false { didSet { setNeedsLayout() } }
     override init(frame: CGRect) {
@@ -62,7 +74,14 @@ final class SelectionActionBar: UIView {
                                          .resize: "Größe anpassen",
                                          .menu: "Weitere Aktionen"][action]
             button.layer.cornerRadius = 18 // A round gray hover, never a rectangle.
-            button.addTarget(self, action: #selector(pressed(_:)), for: .touchUpInside)
+            if action == .menu {
+                button.showsMenuAsPrimaryAction = true
+                button.menu = UIMenu(children: [UIDeferredMenuElement { [weak self] complete in
+                    complete(self?.menuProvider?().children ?? [])
+                }])
+            } else {
+                button.addTarget(self, action: #selector(pressed(_:)), for: .touchUpInside)
+            }
             buttons.append((action, button))
             addSubview(button)
         }

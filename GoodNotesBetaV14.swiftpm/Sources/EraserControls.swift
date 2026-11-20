@@ -201,6 +201,8 @@ final class AccessoryBubble: UIView {
     var pointerX: CGFloat = 55 { didSet { setNeedsLayout() } }
     var pointerY: CGFloat = 55 { didSet { setNeedsLayout() } }
     private let shape = CAShapeLayer()
+    let contentView = UIView()
+    private let contentMask = CAShapeLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -214,6 +216,9 @@ final class AccessoryBubble: UIView {
         shape.shadowRadius = 15
         shape.shadowOffset = CGSize(width: 0, height: 8)
         layer.insertSublayer(shape, at: 0)
+        contentView.backgroundColor = .clear
+        contentView.layer.mask = contentMask
+        addSubview(contentView)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     private func applyTheme() {
@@ -266,6 +271,9 @@ final class AccessoryBubble: UIView {
             tail.addLine(to: CGPoint(x: body.maxX, y: tipY + 13))
         }
         tail.close(); path.append(tail)
+        contentView.frame = bounds
+        contentMask.frame = contentView.bounds
+        contentMask.path = UIBezierPath(rect: body.insetBy(dx: 2, dy: 2)).cgPath
         shape.frame = bounds
         shape.path = path.cgPath
     }
@@ -334,18 +342,25 @@ final class PencilSwitch: UISwitch {
     }
 }
 
-// A genuine long press arms the scrub. The rail appears only once the held
-// finger/Pencil moves DOWN; ordinary taps still go straight to UIButton.
-final class HistoryScrubRecognizer: UILongPressGestureRecognizer {
+// A downward pan starts the scrub immediately; an ordinary tap remains a UIButton tap.
+final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     var wasPressedByPencil = false
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delegate = self
+        maximumNumberOfTouches = 1
+    }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         super.touchesBegan(touches, with: event)
     }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let delta = translation(in: view)
+        return delta.y > 0 && delta.y > abs(delta.x)
+    }
 }
 
-// The original 2:1 history surface stretches downward into equal-height cells.
-// Lines are BETWEEN cells; the moving Undo button snaps inside each cell.
+// An open rail: only straight separators. The gaps are square, with no gray pills.
 final class UndoTimelineView: UIView {
     var steps = 0 { didSet { setNeedsDisplay() } }
     var selectedSteps = 0 { didSet { setNeedsDisplay() } }
@@ -358,22 +373,14 @@ final class UndoTimelineView: UIView {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), steps > 0 else { return }
-        let ink = AppTheme.border.resolvedColor(with: traitCollection).cgColor
-        let fill = AppTheme.modeRest.resolvedColor(with: traitCollection).cgColor
-        for step in 0...steps {
-            let y = CGFloat(step) * 34 + 6
-            ctx.setFillColor(fill)
-            ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 5, y: y, width: bounds.width - 10,
-                                                        height: 31), cornerRadius: 9).cgPath)
-            ctx.fillPath()
-            if step > 0 {
-                ctx.setStrokeColor(ink)
-                ctx.setLineWidth(1.3)
-                ctx.move(to: CGPoint(x: 12, y: y - 1.5))
-                ctx.addLine(to: CGPoint(x: bounds.width - 12, y: y - 1.5))
-                ctx.strokePath()
-            }
+        ctx.setStrokeColor(AppTheme.border.resolvedColor(with: traitCollection).cgColor)
+        ctx.setLineWidth(1.3)
+        for step in 1...steps {
+            let y = CGFloat(step) * 46
+            ctx.move(to: CGPoint(x: 5, y: y))
+            ctx.addLine(to: CGPoint(x: bounds.width - 5, y: y))
         }
+        ctx.strokePath()
     }
 }
 

@@ -8,9 +8,9 @@ from pathlib import Path
 from math import cos, sin, pi, hypot
 
 root = Path(__file__).resolve().parent.parent
-view = (root / "GoodNotesBetaV13.swiftpm/Sources/NotebookView.swift").read_text()
-model = (root / "GoodNotesBetaV13.swiftpm/Sources/Stroke.swift").read_text()
-fit = (root / "GoodNotesBetaV13.swiftpm/Sources/ShapeRecognition.swift").read_text()
+view = (root / "GoodNotesBetaV14.swiftpm/Sources/NotebookView.swift").read_text()
+model = (root / "GoodNotesBetaV14.swiftpm/Sources/Stroke.swift").read_text()
+fit = (root / "GoodNotesBetaV14.swiftpm/Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
@@ -111,7 +111,7 @@ while stack:
         if hypot(px-ax-t*(bx-ax),py-ay-t*(by-ay)) > 2.5:
             keep.add(idx);stack.extend([(start,idx),(idx,end)])
 assert len(keep) >= 5
-# V13: a side grip keeps its local (rotated) rectangle's aspect ratio.
+# V14: a corner keeps its local (rotated) rectangle's aspect ratio.
 for theta in (0, pi/6, pi/2, -pi/3):
     width, height = 200., 120.
     u = (cos(theta), sin(theta))
@@ -127,11 +127,24 @@ for theta in (0, pi/6, pi/2, -pi/3):
     assert abs(new_width/new_height - width/height) < 1e-10
     assert abs((quad[1][0]-quad[0][0])*(quad[3][0]-quad[0][0]) +
                (quad[1][1]-quad[0][1])*(quad[3][1]-quad[0][1])) < 1e-8
-# A deliberate roll starts only after 60°; object follows the opposite UIKit
-# roll sign that the user observed on hardware. No 45° snapping is applied.
-assert abs(59*pi/180) < pi/3 <= abs(60*pi/180)
-assert max(0, abs(59*pi/180) - pi/3) == 0
-assert abs(max(0, abs(70*pi/180) - pi/3) - 10*pi/180) < 1e-10
+# Corner handles use a common factor about the opposite corner; edge handles
+# change exactly one dimension, regardless of the frame's rotation.
+for w, h, du, dv in [(200., 120., 60., 0.), (200., 120., 0., 35.),
+                     (200., 120., -50., -20.)]:
+    ux, vy = (w + du) / w, (h + dv) / h
+    ratio = max(.004, ux if abs(ux - 1) >= abs(vy - 1) else vy)
+    assert abs((w*ratio)/(h*ratio) - w/h) < 1e-10
+    assert abs((w+du)/h - w/h) > 1e-8 if du else abs(w/(h+dv) - w/h) > 1e-8
+# The zoom limit resists extra pinching and springs back to eight.
+max_zoom = 8.
+for request in (8.1, 8.5, 10., 50.):
+    excess = request - max_zoom
+    display = max_zoom + .65*excess/(.65+excess)
+    assert max_zoom < display < min(request, max_zoom+.65)
+# A deliberate roll starts only after 90°; remaining angle can snap to 45°.
+assert abs(89*pi/180) < pi/2 <= abs(90*pi/180)
+assert max(0, abs(89*pi/180) - pi/2) == 0
+assert abs(max(0, abs(100*pi/180) - pi/2) - 10*pi/180) < 1e-10
 assert "angle = accumulatedRoll < 0 ? beyond : -beyond" in view
 assert "let snapped = CGFloat(sector) * .pi / 4" in view  # Only form line handles.
 print("OK: bar arcs, shadow fillets, docks, canvas, clipping, axis-aligned bidirectional resize, 45° snapping, history, RDP and rotated selection geometry")

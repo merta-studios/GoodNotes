@@ -50,6 +50,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     private let undoTimeline = UndoTimelineView(frame: .zero)
     private var scrubStart: CGPoint = .zero
     private var scrubCount = 0
+    private var scrubTravel: CGFloat = 0
     private var scrubOriginal: [InkStroke]?
     private var scrubIsPencil = false
     private var scrubRailFrame: CGRect = .zero
@@ -79,8 +80,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     private let selectedTile = UIView()
     private let penHoverFrame = UIView()
     private let eraserHoverFrame = UIView()
+    private let bar2Left = ["Sidebar", "Search", "World", "ReadOnly"].map { _ in AccessoryButton(frame: .zero) }
+    private let bar2Right = ["More", "Share", "AddPage"].map { _ in AccessoryButton(frame: .zero) }
+    private let homeButton = AccessoryButton(frame: .zero)
     private let lassoButton = ToolButton(type: .custom)
     private let lassoChevron = UIImageView(image: UIImage(systemName: "chevron.down"))
+    private var animatingLassoWidth = false
     private let lassoDivider = UIView()
     private let lassoHoverFrame = UIView()
     private let penButton = ToolButton(type: .custom)
@@ -197,12 +202,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     private var canvasRect: CGRect = .zero
     private var zoom: CGFloat = 1
     private var gestureZoom: CGFloat = 1
-    private let maximumZoom: CGFloat = 6
+    private let maximumZoom: CGFloat = 8
     private var pan: CGPoint = .zero
     // Unrestricted finger translation is kept separately from the rubber-banded display.
     // Never feed the softened position back into the active gesture.
     private var gesturePan: CGPoint = .zero
+    private var panVelocity: CGPoint = .zero
+    private var panSampleTime: TimeInterval = 0
     private var fingers: [UITouch: CGPoint] = [:]
+    private var gestureHadMultipleFingers = false
     private var lastPinchCenter: CGPoint?
     private var lastPinchDistance: CGFloat?
     private var activePencil: UITouch?
@@ -310,8 +318,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         historyBar.addSubview(redoButton)
         updateHistoryButtons()
         let scrub = HistoryScrubRecognizer(target: self, action: #selector(scrubUndo(_:)))
-        scrub.minimumPressDuration = 0.28
-        scrub.allowableMovement = 24
         undoButton.addGestureRecognizer(scrub)
         undoTimeline.isUserInteractionEnabled = false
         undoTimeline.isHidden = true
@@ -331,9 +337,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         // The upper bar's real circular corners reveal the light green bar underneath.
         barContainer.addSubview(lowerBar)
         barContainer.addSubview(upperBar)
+        let leftNames = ["Sidebar", "Search", "World", "ReadOnly"]
+        let rightNames = ["More", "Share", "AddPage"]
+        let leftLabels = ["Seitenleiste", "Suche", "Weltkugel", "Nur Lesen"]
+        let rightLabels = ["Weitere Optionen", "Teilen", "Seite hinzufügen"]
+        for (buttons, names, labels) in [(bar2Left, leftNames, leftLabels),
+                                         (bar2Right, rightNames, rightLabels)] {
+            for (index, button) in buttons.enumerated() {
+                button.setImage(UIImage(named: names[index], in: .module, compatibleWith: nil)?
+                    .withRenderingMode(.alwaysOriginal), for: .normal)
+                button.accessibilityLabel = labels[index] + " (noch ohne Funktion)"
+                button.layer.cornerRadius = 10
+                lowerBar.addSubview(button) // No target: intentionally inert.
+            }
+        }
+        homeButton.setImage(UIImage(named: "Home", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal), for: .normal)
+        homeButton.accessibilityLabel = "Startseite (noch ohne Funktion)"
+        upperBar.addSubview(homeButton)
+        barContainer.extraButtons = bar2Left + bar2Right + [homeButton]
         configure(lassoButton, image: "Lasso", label: "Lasso", action: #selector(selectLasso))
         updateLassoIcon()
-        lassoButton.imageEdgeInsets = UIEdgeInsets(top: 6, left: 2, bottom: 6, right: 16)
+        lassoButton.imageEdgeInsets = UIEdgeInsets(top: 3, left: 0, bottom: 3, right: 14)
         lassoChevron.contentMode = .scaleAspectFit
         lassoChevron.tintColor = AppTheme.muted
         lassoChevron.isUserInteractionEnabled = false
@@ -383,6 +408,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         insertSubview(selectionOverlay, at: 0) // Below every toolbar and popup.
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
+        selectionBar.menuProvider = { [weak self] in self?.selectionActionsMenu() ?? UIMenu(children: []) }
         insertSubview(selectionBar, aboveSubview: selectionOverlay) // Below Bar 3/windows.
         copyNotice.text = "✓  Kopiert"
         copyNotice.font = AppTheme.futuraDemi(18)
@@ -556,8 +582,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.tool)
         floatingBar.isHidden = newTool == .lasso
         if newTool != .lasso { configureFloating(square: false, edge: floatingDock) }
+        let previousLassoFrame = lassoButton.layer.presentation()?.frame ?? lassoButton.frame
+        let previousTileFrame = selectedTile.frame
         refreshSelection()
-        layoutIfNeeded() // The Lasso tile expands to the right only while selected.
+        // Layout the new target first, then animate the real control and its hover surface.
+        animatingLassoWidth = false
+        layoutIfNeeded()
+        let targetLassoFrame = lassoButton.frame
+        animatingLassoWidth = true
+        selectedTile.frame = previousTileFrame
+        lassoButton.frame = previousLassoFrame
+        lassoHoverFrame.frame = previousLassoFrame.insetBy(dx: -3, dy: -3)
+        lassoChevron.isHidden = false
+        lassoChevron.alpha = newTool == .lasso ? 0 : 1
+        UIView.animate(withDuration: 0.27, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.lassoButton.frame = targetLassoFrame
+            self.lassoHoverFrame.frame = targetLassoFrame.insetBy(dx: -3, dy: -3)
+            self.lassoChevron.alpha = newTool == .lasso ? 1 : 0
+        } completion: { _ in
+            self.animatingLassoWidth = false
+            self.lassoChevron.isHidden = self.tool != .lasso
+        }
         refreshFloatingIcon()
         if !draggingFloating && newTool != .lasso {
             floatingBar.center = offscreenCenter(for: floatingDock)
@@ -596,14 +641,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         popoverTitle.font = AppTheme.futuraDemi(20)
         popoverTitle.textColor = AppTheme.ink
         popoverTitle.textAlignment = .center
-        popover.addSubview(popoverTitle)
+        popover.contentView.addSubview(popoverTitle)
         popoverClose.addTarget(self, action: #selector(closePopoverButton), for: .touchUpInside)
-        popover.addSubview(popoverClose)
+        popover.contentView.addSubview(popoverClose)
         popoverBack.addTarget(self, action: #selector(backFromLassoSettings(_:)), for: .touchUpInside)
-        popover.addSubview(popoverBack)
+        popover.contentView.addSubview(popoverBack)
         for choice in modeChoices {
             choice.addTarget(self, action: #selector(selectEraserMode(_:)), for: .touchUpInside)
-            popover.addSubview(choice)
+            popover.contentView.addSubview(choice)
         }
         addSubview(popover)
         configureSettings()
@@ -617,7 +662,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             label.text = text
             label.font = AppTheme.futuraDemi(size)
             label.textColor = muted ? AppTheme.muted : AppTheme.ink
-            popover.addSubview(label)
+            popover.contentView.addSubview(label)
         }
         label(filterHeading, text: "Filter", size: 17)
         label(filterLabel, text: "Stift", size: 15)
@@ -627,17 +672,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         filterHint.minimumScaleFactor = 0.8
         label(autoLabel, text: "Automatisch abwählen", size: 15)
         settingsDivider.backgroundColor = AppTheme.border
-        popover.addSubview(settingsDivider)
+        popover.contentView.addSubview(settingsDivider)
         for row in [filterHoverRow, autoHoverRow] {
             row.backgroundColor = AppTheme.hover
             row.layer.cornerRadius = 10
             row.isUserInteractionEnabled = false
             row.alpha = 0
-            popover.insertSubview(row, at: 0)
+            popover.contentView.insertSubview(row, at: 0)
         }
         for toggle in [filterSwitch, autoSwitch] {
             toggle.onTintColor = .systemGreen
-            popover.addSubview(toggle)
+            popover.contentView.addSubview(toggle)
         }
         filterSwitch.isOn = includeFineliner
         autoSwitch.isOn = autoDeselectEraser
@@ -655,7 +700,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             button.contentHorizontalAlignment = .left
             button.accessibilityLabel = title
             button.addTarget(self, action: action, for: .touchUpInside)
-            popover.addSubview(button)
+            popover.contentView.addSubview(button)
         }
     }
 
@@ -730,7 +775,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     private func configureLassoPopover() {
         for choice in lassoModeChoices {
             choice.addTarget(self, action: #selector(selectLassoMode(_:)), for: .touchUpInside)
-            popover.addSubview(choice)
+            popover.contentView.addSubview(choice)
         }
         for (label, text, size) in [(lassoFilterHeading, "In Auswahl inbegriffen:", CGFloat(16)),
                                     (lassoFilterLabel, "Stift", CGFloat(15)),
@@ -745,7 +790,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             label.textColor = AppTheme.ink
             label.adjustsFontSizeToFitWidth = true
             label.minimumScaleFactor = 0.8
-            popover.addSubview(label)
+            popover.contentView.addSubview(label)
         }
         lassoRotationExplanation.numberOfLines = 0
         lassoRotationExplanation.textColor = AppTheme.muted
@@ -756,11 +801,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             row.layer.cornerRadius = 10
             row.alpha = 0
             row.isUserInteractionEnabled = false
-            popover.insertSubview(row, at: 0)
+            popover.contentView.insertSubview(row, at: 0)
         }
         for toggle in [lassoFilterSwitch, lassoRotationSwitch, lassoCloseLoopSwitch] {
             toggle.onTintColor = .systemGreen
-            popover.addSubview(toggle)
+            popover.contentView.addSubview(toggle)
         }
         lassoFilterSwitch.isOn = lassoIncludePen
         lassoFilterSwitch.accessibilityLabel = "Stift in Auswahl inbegriffen"
@@ -777,17 +822,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         lassoColorButton.layer.borderColor = AppTheme.border.cgColor
         lassoColorButton.accessibilityLabel = "Farbe des Lassos wählen"
         lassoColorButton.addTarget(self, action: #selector(openLassoColor(_:)), for: .touchUpInside)
-        popover.addSubview(lassoColorButton)
+        popover.contentView.addSubview(lassoColorButton)
         lassoAdvancedButton.setTitle("Erweiterte Einstellungen", for: .normal)
         lassoAdvancedButton.setTitleColor(AppTheme.ink, for: .normal)
         lassoAdvancedButton.titleLabel?.font = AppTheme.futuraDemi(15)
         lassoAdvancedButton.addTarget(self, action: #selector(openLassoAdvanced(_:)), for: .touchUpInside)
-        popover.addSubview(lassoAdvancedButton)
+        popover.contentView.addSubview(lassoAdvancedButton)
         lassoResetButton.setTitle("Lassoeinstellungen zurücksetzen", for: .normal)
         lassoResetButton.setTitleColor(.systemRed, for: .normal)
         lassoResetButton.titleLabel?.font = AppTheme.futuraDemi(15)
         lassoResetButton.addTarget(self, action: #selector(confirmResetLasso(_:)), for: .touchUpInside)
-        popover.addSubview(lassoResetButton)
+        popover.contentView.addSubview(lassoResetButton)
     }
     @objc private func selectLassoMode(_ sender: LassoModeChoice) {
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
@@ -812,15 +857,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         UserDefaults.standard.set(pencilRotationEnabled, forKey: "goodnotes.pencilRotationEnabled")
     }
     @objc private func changeLassoClosing(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
         closeLassoWhileDrawing = sender.isOn
         UserDefaults.standard.set(closeLassoWhileDrawing, forKey: "goodnotes.closeLassoWhileDrawing")
         updateSelectionOverlay()
     }
     @objc private func openLassoColor(_ sender: AccessoryButton) {
-        let picker = UIColorPickerViewController()
-        picker.selectedColor = lassoColor
-        picker.supportsAlpha = false
-        picker.delegate = self
+        let picker = LassoColorPickerViewController(color: lassoColor)
+        picker.onChange = { [weak self] color in self?.updateLassoColor(color) }
         window?.rootViewController?.present(picker, animated: true)
     }
     private func updateLassoColor(_ color: UIColor) {
@@ -894,6 +938,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             !hoverRows.contains { $0 === item }
         }
         let direction: CGFloat = kind == .lassoAdvanced ? 1 : -1
+        let travel = popover.bounds.width > 0 ? popover.bounds.width : 390
         if openPopover != nil && !withinLasso { closePopover(animated: false) }
         openPopover = kind
         popover.isHidden = false
@@ -918,16 +963,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             popover.isUserInteractionEnabled = false
             for item in incoming {
                 item.alpha = 0
-                item.transform = CGAffineTransform(translationX: direction * 100, y: 0)
+                item.transform = CGAffineTransform(translationX: direction * travel, y: 0)
             }
         }
         positionPopover(animated: withinLasso)
         if withinLasso {
-            UIView.animate(withDuration: 0.26, delay: 0,
+            UIView.animate(withDuration: 0.52, delay: 0,
                            options: [.curveEaseInOut, .beginFromCurrentState]) {
                 for item in outgoing {
                     item.alpha = 0
-                    item.transform = CGAffineTransform(translationX: -direction * 100, y: 0)
+                    item.transform = CGAffineTransform(translationX: -direction * travel, y: 0)
                 }
                 for item in incoming { item.alpha = 1; item.transform = .identity }
             } completion: { _ in
@@ -1070,7 +1115,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 width: width - 44 - contentLeft - contentRight, height: 35)
         }
         if animated {
-            UIView.animate(withDuration: 0.20, delay: 0,
+            UIView.animate(withDuration: 0.52, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.popover.frame = target
                 self.popover.pinAnimationToPointer()
@@ -1198,72 +1243,70 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
 
     private var availableScrubSteps: Int {
         let room = max(0, bounds.height - safeAreaInsets.bottom - historyBar.frame.minY - 58)
-        return min(undoStack.count, Int(room / 34))
+        return min(undoStack.count, Int(room / 46))
     }
 
     private func layoutUndoTimeline() {
         let steps = availableScrubSteps
         undoTimeline.steps = steps
         undoTimeline.selectedSteps = scrubCount
-        let height = barHeight + CGFloat(steps) * 34
+        let height = barHeight + CGFloat(steps) * 46
         historyBar.frame = CGRect(x: scrubRailFrame.minX, y: scrubRailFrame.minY,
                                   width: 48, height: height)
         undoTimeline.frame = historyBar.bounds
-        undoButton.frame = CGRect(x: 7, y: 6 + CGFloat(scrubCount) * 34,
+        // Follow the finger continuously; a soft magnet settles near step centers.
+        let nearest = CGFloat(scrubCount) * 46
+        let magnet = abs(scrubTravel - nearest) < 11 ? (nearest - scrubTravel) * 0.28 : 0
+        undoButton.frame = CGRect(x: 7, y: 6 + scrubTravel + magnet,
                                   width: 34, height: 34)
     }
 
     @objc private func scrubUndo(_ gesture: HistoryScrubRecognizer) {
         switch gesture.state {
         case .began:
-            // The long-press recognizer fires while stationary. Never show a
-            // timeline until the contact is deliberately dragged downward.
-            scrubStart = gesture.location(in: self)
+            guard activePencil == nil, !undoStack.isEmpty else { return }
+            closePopover()
+            scrubOriginal = page.strokes
+            scrubIsPencil = gesture.wasPressedByPencil
+            scrubCount = 0
+            scrubTravel = 0
+            scrubRailFrame = historyBar.frame
+            scrubUndoFrame = undoButton.frame
+            scrubRedoFrame = redoButton.frame
+            redoButton.isHidden = true
+            undoButton.isScrubbing = true
+            undoTimeline.isHidden = false
+            layoutUndoTimeline()
+            if scrubIsPencil, #available(iOS 17.5, *) { canvasFeedback.prepare() }
+            else { legacyFeedback.prepare() }
+            fallthrough
         case .changed:
-            if scrubOriginal == nil {
-                let position = gesture.location(in: self)
-                let dx = position.x - scrubStart.x, dy = position.y - scrubStart.y
-                guard activePencil == nil, !undoStack.isEmpty,
-                      dy > 8, dy > abs(dx) else { return }
-                closePopover()
-                scrubOriginal = page.strokes
-                scrubIsPencil = gesture.wasPressedByPencil
-                scrubCount = 0
-                scrubRailFrame = historyBar.frame
-                scrubUndoFrame = undoButton.frame
-                scrubRedoFrame = redoButton.frame
-                redoButton.isHidden = true
-                undoButton.isScrubbing = true
-                undoTimeline.isHidden = false
-                layoutUndoTimeline() // immediately fill to the screen or last saved step
-                if scrubIsPencil, #available(iOS 17.5, *) { canvasFeedback.prepare() }
-            }
             guard let original = scrubOriginal else { return }
-            let position = gesture.location(in: self)
-            let count = min(availableScrubSteps,
-                            max(0, Int(((position.y - scrubStart.y) / 34).rounded())))
+            scrubTravel = min(CGFloat(availableScrubSteps) * 46,
+                              max(0, gesture.translation(in: self).y))
+            let count = min(availableScrubSteps, Int((scrubTravel / 46).rounded()))
+            layoutUndoTimeline()
             guard count != scrubCount else { return }
             let previousCount = scrubCount
             scrubCount = count
-            // Live, reversible preview: history stacks change only on lift.
             page.strokes = count == 0 ? original : undoStack[undoStack.count - count].before
             setNeedsDisplay()
-            layoutUndoTimeline()
-            if scrubIsPencil, #available(iOS 17.5, *) {
-                let direction = count > previousCount ? 1 : -1
-                for step in stride(from: previousCount + direction, through: count, by: direction)
-                    where step > 0 {
+            for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
+                               through: count, by: count > previousCount ? 1 : -1) where step > 0 {
+                if scrubIsPencil, #available(iOS 17.5, *) {
                     canvasFeedback.alignmentOccurred(at: CGPoint(x: historyBar.frame.midX,
-                        y: historyBar.frame.minY + CGFloat(step) * 34 + 23))
+                        y: historyBar.frame.minY + CGFloat(step) * 46 + 23))
                     canvasFeedback.prepare()
-                }
+                } else { legacyFeedback.selectionChanged(); legacyFeedback.prepare() }
             }
+            layoutUndoTimeline()
         case .ended, .cancelled, .failed:
             guard let original = scrubOriginal else { return }
             let steps = gesture.state == .ended ? scrubCount : 0
             page.strokes = original
             scrubOriginal = nil
             scrubCount = 0
+            scrubTravel = 0
             undoTimeline.isHidden = true
             undoButton.isScrubbing = false
             UIView.animate(withDuration: 0.20, delay: 0,
@@ -1330,7 +1373,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
 
     private func updateSelectionOverlay() {
         selectionOverlay.paper = pageFrame
-        selectionOverlay.clipRect = pageFrame.intersection(canvasRect)
+        let clipTop = upperGreenBaseHeight + secondBarHeight + max(38,
+            max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0) + 6)
+        selectionOverlay.clipRect = pageFrame.intersection(CGRect(x: 0, y: clipTop,
+            width: bounds.width, height: max(0, bounds.height - clipTop)))
         selectionOverlay.inkColor = lassoColor
         selectionOverlay.closeWhileDrawing = lassoMode == .rectangle || closeLassoWhileDrawing
         selectionOverlay.directShape = selectionDirectShape != nil
@@ -1495,7 +1541,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     }
 
     private func startSelectionTransform(_ touch: UITouch, at screenPoint: CGPoint) -> Bool {
-        guard containsPage(screenPoint), !selectedIDs.isEmpty,
+        guard activePencil == nil || activePencil === touch,
+              transformTouch == nil, fingers.isEmpty,
+              containsPage(screenPoint), !selectedIDs.isEmpty,
               let bounds = SelectionGeometry.bounds(of: selectedStrokes) else { return false }
         let directHandles = selectionDirectShape.flatMap { id in
             page.strokes.first(where: { $0.id == id })?.shape?.anchors().map(selectionOverlay.screen)
@@ -1508,7 +1556,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         }
         let rotate = selectionOverlay.rotationHandle()
         transformRotation = rotate.map {
-            hypot($0.x - screenPoint.x, $0.y - screenPoint.y) < 21
+            hypot($0.x - screenPoint.x, $0.y - screenPoint.y) < 25
         } ?? false
         let point = normalized(screenPoint)
         let insidePath = selectionPath.count >= 3 &&
@@ -1557,14 +1605,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             let now = touch.rollAngle
             accumulatedRoll += atan2(sin(now - previous), cos(now - previous))
             lastPencilRoll = now
-            if !barrelRotationActive && abs(accumulatedRoll) >= .pi / 3 {
-                barrelRotationActive = true // A full 60° deliberate barrel roll.
+            if !barrelRotationActive && abs(accumulatedRoll) >= .pi / 2 {
+                barrelRotationActive = true // A deliberate 90° roll arms rotation.
                 canvasFeedback.alignmentOccurred(at: touch.location(in: self))
             }
             if barrelRotationActive {
-                rotate = true
-                // Begin at zero when crossing the dead zone; do not jump by 60°.
-                let beyond = max(0, abs(accumulatedRoll) - .pi / 3)
+                // Start continuously past 90°; do not rotate or convert shapes
+                // while the barrel is still inside the initial dead zone.
+                let beyond = max(0, abs(accumulatedRoll) - .pi / 2)
+                rotate = beyond > 0.001
                 angle = accumulatedRoll < 0 ? beyond : -beyond
             }
         }
@@ -1575,7 +1624,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             let now = atan2((point.y - center.y) * physical, point.x - center.x)
             angle = now - before
         }
-        // Neither the rotation grip nor barrel roll snaps to 45°.
+        if rotate && (selectionResize || barrelRotationActive) {
+            let step = CGFloat.pi / 4
+            let nearest = (angle / step).rounded() * step
+            if (nearest != 0 || !barrelRotationActive) &&
+               abs(angle - nearest) < 0.12 { angle = nearest }
+        }
         // Resize in the frame's LOCAL axes, even after it was rotated.
         var scaleX: CGFloat = 1, scaleY: CGFloat = 1
         var loU: CGFloat = 0, loV: CGFloat = 0
@@ -1599,17 +1653,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             if [1, 2, 7].contains(handle) { hiU = max(0.004, width + movedU) }
             if [0, 1, 4].contains(handle) { loV = min(height - 0.004, movedV) }
             if [2, 3, 5].contains(handle) { hiV = max(0.004, height + movedV) }
-            if handle >= 4 { // Side grips scale uniformly and preserve aspect ratio.
-                if handle <= 5 {
-                    let newHeight = hiV - loV
-                    let newWidth = width * newHeight / height
-                    loU = (width - newWidth) / 2; hiU = loU + newWidth
-                } else {
-                    let newWidth = hiU - loU
-                    let newHeight = height * newWidth / width
-                    loV = (height - newHeight) / 2; hiV = loV + newHeight
-                }
-            }
+            if handle < 4 { // Corners keep aspect ratio about their opposite corner.
+                let ux = (hiU - loU) / width
+                let vy = (hiV - loV) / height
+                let ratio = max(0.004, abs(ux - 1) >= abs(vy - 1) ? ux : vy)
+                if [0, 3].contains(handle) { loU = width * (1 - ratio) }
+                else { hiU = width * ratio }
+                if [0, 1].contains(handle) { loV = height * (1 - ratio) }
+                else { hiV = height * ratio }
+            } // Mid-edge grips only stretch the touched axis.
             scaleX = (hiU - loU) / width
             scaleY = (hiV - loV) / height
         }
@@ -1883,10 +1935,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                                                                          sourcePoint: point))
     }
 
-    func editMenuInteraction(_ interaction: UIEditMenuInteraction,
-                             menuFor configuration: UIEditMenuConfiguration,
-                             suggestedActions: [UIMenuElement]) -> UIMenu? {
-        if selectionMenuRequested && !selectedIDs.isEmpty {
+    private func selectionActionsMenu() -> UIMenu {
             func item(_ action: SelectionAction, _ title: String, _ symbol: String,
                       disabled: Bool = false, destructive: Bool = false) -> UIAction {
                 var attributes: UIMenuElement.Attributes = []
@@ -1916,7 +1965,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             return UIMenu(children: selectionResize ? [leading, rest] : [leading,
                 UIMenu(options: .displayInline, children: [
                     item(.resize, "Größe anpassen", "square.dashed.inset.filled")]), rest])
-        }
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction,
+                             menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        if !selectedIDs.isEmpty { return selectionActionsMenu() }
         let paste = UIAction(title: "Einsetzen", image: UIImage(systemName: "doc.on.clipboard"),
                              attributes: clipboard.isEmpty ? [.disabled] : []) { [weak self] _ in
             guard let self, !self.clipboard.isEmpty else { return }
@@ -1947,10 +2001,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     }
 
     private func refreshSelection() {
-        lassoChevron.isHidden = tool != .lasso
+        if !animatingLassoWidth { lassoChevron.isHidden = tool != .lasso }
         lassoButton.imageEdgeInsets = tool == .lasso ?
-            UIEdgeInsets(top: 6, left: 2, bottom: 6, right: 16) :
-            UIEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
+            UIEdgeInsets(top: 3, left: 1, bottom: 3, right: 15) :
+            UIEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
         setNeedsLayout()
         for (button, isSelected) in [(lassoButton, tool == .lasso),
                                      (penButton, tool == .fineliner),
@@ -1982,7 +2036,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         let top = upperGreenBaseHeight + secondBarHeight + max(38, max(safeAreaInsets.top,
                                                 window?.safeAreaInsets.top ?? 0) + 6)
         switch edge {
-        case .top: return CGPoint(x: bounds.midX, y: top + 8 + barHeight / 2)
+        case .top: return CGPoint(x: bounds.midX, y: top + 3 + barHeight / 2)
         case .bottom: return CGPoint(x: bounds.midX,
                                      y: bounds.maxY - safeAreaInsets.bottom - barHeight / 2 - 12)
         case .left: return CGPoint(x: barHeight / 2 + 12, y: bounds.midY)
@@ -2146,18 +2200,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         lowerShape.path = outwardBarPath(width: bounds.width, height: secondBarHeight,
                                          radius: radius).cgPath
         let buttonSize: CGFloat = 36
+        let barButtonY = (secondBarHeight - buttonSize) / 2
+        for (index, button) in bar2Left.enumerated() {
+            button.frame = CGRect(x: 13 + CGFloat(index) * 43, y: barButtonY,
+                                  width: buttonSize, height: buttonSize)
+        }
+        for (index, button) in bar2Right.enumerated() {
+            button.frame = CGRect(x: bounds.width - 13 - CGFloat(bar2Right.count - index) * 43,
+                                  y: barButtonY, width: buttonSize, height: buttonSize)
+        }
+        homeButton.frame = CGRect(x: 13, y: statusInset + 3, width: 36, height: 36)
         let gap: CGFloat = 12
         let start = (bounds.width - (2 * buttonSize + gap)) / 2
-        lassoButton.frame = CGRect(x: start - 71, y: (secondBarHeight - buttonSize) / 2,
-                                   width: tool == .lasso ? 56 : 36, height: buttonSize)
-        lassoChevron.frame = CGRect(x: 41, y: 12, width: 12, height: 12)
+        if !animatingLassoWidth {
+            lassoButton.frame = CGRect(x: start - (tool == .lasso ? 71 : 53),
+                                       y: (secondBarHeight - buttonSize) / 2,
+                                       width: tool == .lasso ? 56 : 36, height: buttonSize)
+        }
+        lassoChevron.frame = CGRect(x: 38, y: 12, width: 12, height: 12)
         lassoDivider.frame = CGRect(x: start - 10, y: 9, width: 1, height: 28)
         penButton.frame = CGRect(x: start, y: (secondBarHeight - buttonSize) / 2,
                                  width: buttonSize, height: buttonSize)
         eraserButton.frame = CGRect(x: start + buttonSize + gap,
                                     y: (secondBarHeight - buttonSize) / 2,
                                     width: buttonSize, height: buttonSize)
-        lassoHoverFrame.frame = lassoButton.frame.insetBy(dx: -3, dy: -3)
+        if !animatingLassoWidth {
+            lassoHoverFrame.frame = lassoButton.frame.insetBy(dx: -3, dy: -3)
+        }
         penHoverFrame.frame = penButton.frame.insetBy(dx: -3, dy: -3)
         eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: -3, dy: -3)
         selectedTile.frame = tool == .lasso ? lassoButton.frame :
@@ -2598,17 +2667,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 self.updateSelectionOverlay()
             }
             if touch === self.transformTouch { self.finishSelectionTransform(cancelled: true) }
-            // A dismissed native menu must not turn the same finger release into a tap.
             self.fingerDown.removeValue(forKey: touch)
-            self.showPasteContext(at: point)
+            if !self.selectedIDs.isEmpty {
+                self.selectionMenuRequested = true
+                self.pasteMenuVisible = false
+                self.pasteMenuInteraction.presentEditMenu(with: UIEditMenuConfiguration(
+                    identifier: nil, sourcePoint: current))
+            } else { self.showPasteContext(at: current) }
         }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         stopSpring()
-        for touch in touches {
+        for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if touch.type == .pencil {
                 guard activePencil == nil, scrubOriginal == nil else { continue }
+                stopSpring()
+                fingerHoldTimer?.invalidate()
+                if transformTouch != nil { finishSelectionTransform(cancelled: true) }
+                fingers.removeAll()
+                fingerDown.removeAll()
+                gestureHadMultipleFingers = false
+                resetPinchReference()
                 if !containsPage(touch.location(in: self)) {
                     outsidePencilDown[touch] = touch.location(in: self)
                     continue
@@ -2652,14 +2732,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 updateHoverCursor()
                 drawPencil(touch, event: event)
             } else if touch.type == .direct {
+                guard activePencil == nil, scrubOriginal == nil,
+                      transformTouch == nil else { continue }
                 let location = touch.location(in: self)
                 fingerDown[touch] = location
                 if startSelectionTransform(touch, at: location) {
                     schedulePasteHold(touch, point: location)
                     continue
                 }
-                if fingers.isEmpty { gesturePan = pan; gestureZoom = zoom }
+                if fingers.isEmpty {
+                    gestureHadMultipleFingers = false
+                    gesturePan = pan; gestureZoom = zoom
+                    panVelocity = .zero; panSampleTime = touch.timestamp
+                }
                 fingers[touch] = location
+                if fingers.count >= 2 { gestureHadMultipleFingers = true }
                 if fingers.count == 1 { schedulePasteHold(touch, point: location) }
                 else { fingerHoldTimer?.invalidate() } // Pinch is never a long-press menu.
             }
@@ -2704,12 +2791,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
         let positions = Array(fingers.values)
         if positions.count >= 2 {
+            panVelocity = .zero
             let center = CGPoint(x: (positions[0].x + positions[1].x) / 2,
                                  y: (positions[0].y + positions[1].y) / 2)
             let distance = hypot(positions[0].x - positions[1].x, positions[0].y - positions[1].y)
             if let previous = lastPinchCenter, let previousDistance = lastPinchDistance,
                previousDistance > 1 {
-                gestureZoom = min(maximumZoom, max(0.5, gestureZoom * distance / previousDistance))
+                gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * distance / previousDistance))
                 let displayedZoom = rubberBandZoom(gestureZoom)
                 let previousPageX = (previous.x - canvasRect.midX - gesturePan.x) / zoom
                 let previousPageY = (previous.y - canvasRect.midY - gesturePan.y) / zoom
@@ -2724,8 +2812,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             lastPinchDistance = distance
         } else if positions.count == 1, let touch = fingers.keys.first,
                   let before = oldFingers[touch], let after = fingers[touch] {
-            gesturePan.x += after.x - before.x
-            gesturePan.y += after.y - before.y
+            let dx = (after.x - before.x) * 1.08
+            let dy = (after.y - before.y) * 1.08
+            gesturePan.x += dx
+            gesturePan.y += dy
+            let dt = touch.timestamp - panSampleTime
+            if dt > 0.004 && dt < 0.15 {
+                let vx = max(-4000, min(4000, dx / dt))
+                let vy = max(-4000, min(4000, dy / dt))
+                panVelocity = CGPoint(x: panVelocity.x * 0.35 + vx * 0.65,
+                                      y: panVelocity.y * 0.35 + vy * 0.65)
+            }
+            panSampleTime = touch.timestamp
             pan = rubberBand(gesturePan)
             setNeedsDisplay()
             updateHoverCursor()
@@ -2800,7 +2898,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 if !cancelled { updateSelectionTransform(touch) }
                 finishSelectionTransform(cancelled: cancelled)
             } else if let start = fingerDown[touch],
-                      !cancelled && !pasteMenuVisible &&
+                      !cancelled && !pasteMenuVisible && !gestureHadMultipleFingers &&
                       hypot(touch.location(in: self).x - start.x,
                             touch.location(in: self).y - start.y) < 8 {
                 if containsPage(start) {
@@ -2858,7 +2956,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     }
 
     private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
-        guard requested < 1 else { return min(maximumZoom, requested) }
+        if requested > maximumZoom {
+            let excess = requested - maximumZoom
+            let resistance: CGFloat = 0.65
+            return maximumZoom + resistance * excess / (resistance + excess)
+        }
+        guard requested < 1 else { return requested }
         // Same diminishing resistance as dragging past a page boundary: the
         // whole sheet can compress a little, but cannot be zoomed out freely.
         let excess = 1 - requested
@@ -2881,27 +2984,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         let targetZoom = min(maximumZoom, max(1, zoom))
         let target = constrained(pan)
         guard abs(targetZoom - zoom) > 0.0003 ||
-              hypot(target.x - pan.x, target.y - pan.y) > 0.25 else {
+              hypot(target.x - pan.x, target.y - pan.y) > 0.25 ||
+              hypot(panVelocity.x, panVelocity.y) > 35 else {
             zoom = targetZoom
             pan = target
             setNeedsDisplay()
             return
         }
-        stopSpring()
+        spring?.invalidate()
         spring = CADisplayLink(target: self, selector: #selector(springStep))
         spring?.add(to: .main, forMode: .common)
     }
 
-    private func stopSpring() { spring?.invalidate(); spring = nil }
+    private func stopSpring() { spring?.invalidate(); spring = nil; panVelocity = .zero }
 
     @objc private func springStep() {
+        if hypot(panVelocity.x, panVelocity.y) > 8 {
+            pan = rubberBand(CGPoint(x: pan.x + panVelocity.x / 60,
+                                     y: pan.y + panVelocity.y / 60))
+            panVelocity.x *= 0.91
+            panVelocity.y *= 0.91
+        } else { panVelocity = .zero }
         let targetZoom = min(maximumZoom, max(1, zoom))
         zoom += (targetZoom - zoom) * 0.23
         let target = constrained(pan)
         pan.x += (target.x - pan.x) * 0.23
         pan.y += (target.y - pan.y) * 0.23
         if abs(targetZoom - zoom) < 0.0003 &&
-           hypot(target.x - pan.x, target.y - pan.y) < 0.25 {
+           hypot(target.x - pan.x, target.y - pan.y) < 0.25 &&
+           hypot(panVelocity.x, panVelocity.y) < 8 {
             zoom = targetZoom
             pan = target
             stopSpring()
@@ -3026,6 +3137,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             button.isPencilHovered = openPopover == kind && hoverActive && !shadowContact &&
                 button.bounds.contains(point)
         }
+        for button in bar2Left + bar2Right + [homeButton] {
+            let point = button.convert(position, from: self)
+            button.isPencilHovered = hoverActive && !shadowContact && button.bounds.contains(point)
+        }
         for button in selectionBar.buttons.map({ $0.1 }) {
             let point = button.convert(position, from: self)
             button.isPencilHovered = hoverActive && !button.isHidden &&
@@ -3127,12 +3242,13 @@ private final class HistoryButton: UIButton {
             self.transform = self.isHighlighted
                 ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
         }
-        layer.cornerRadius = 11
+        layer.cornerRadius = isScrubbing ? 3 : 11
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 11).cgPath
+        layer.shadowPath = UIBezierPath(roundedRect: bounds,
+            cornerRadius: isScrubbing ? 3 : 11).cgPath
     }
 }
 
@@ -3283,11 +3399,5 @@ private final class PencilHoverOverlay: UIView {
             ctx.drawLinearGradient(gradient, start: p(0, 0), end: p(fadeEnd, 0), options: [])
         }
         ctx.restoreGState()
-    }
-}
-
-extension NotebookView: UIColorPickerViewControllerDelegate {
-    func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
-        updateLassoColor(viewController.selectedColor)
     }
 }

@@ -1,10 +1,10 @@
-"""V13 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
+"""V14 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
 from math import hypot, sin, pi
 from pathlib import Path
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / 'GoodNotesBetaV13.swiftpm'
+project = root / 'GoodNotesBetaV14.swiftpm'
 view = (project / 'Sources/NotebookView.swift').read_text()
 ui = (project / 'Sources/EraserControls.swift').read_text()
 model = (project / 'Sources/Stroke.swift').read_text()
@@ -206,7 +206,7 @@ assert 'setFloatingHidden(!floatingHidden)' in view
 assert 'if floatingHidden { floatingHidden = false; floatingBar.isHidden = false }' in view
 assert 'UserDefaults.standard.set(floatingHidden' not in view
 assert 'case .ended, .cancelled, .failed:' in view and 'scrubOriginal = page.strokes' in view
-assert 'return min(undoStack.count, Int(room / 34))' in view
+assert 'return min(undoStack.count, Int(room / 46))' in view
 assert 'page.strokes = original' in view and 'if steps > 0 { performUndo(steps: steps) }' in view
 assert 'undoStack[undoStack.count - count].before' in view
 assert 'for _ in 0..<min(steps, undoStack.count)' in view
@@ -225,26 +225,26 @@ assert 'segmentsCross(a, b, boundary[index]' in selection
 assert 'touch.type == .pencil' in view and 'lassoTouch = touch' in view
 assert 'guard tool != .lasso else { return }' in view
 assert 'lassoMode == .rectangle' in view and 'selectedIDs(in: page.strokes' in view
-assert 'barrelRotationActive' in view and 'abs(accumulatedRoll) >= .pi / 3' in view
+assert 'barrelRotationActive' in view and 'abs(accumulatedRoll) >= .pi / 2' in view
 assert 'lastLineSnap != sector' in view and 'canvasFeedback.alignmentOccurred' in view
 assert 'page.strokes += copies' in view and 'copy.id = UUID()' in view
 assert 'commitSelectionMutation(before)' in view and 'reconcileSelectionAfterHistory()' in view
 assert 'selectionBar.resizing = noResize' in view
-assert 'for button in [lassoButton, penButton, eraserButton]' in theme
+assert 'for button in ([lassoButton, penButton, eraserButton].compactMap({ $0 }) + extraButtons)' in theme
 assert 'rotationHandle()' in overlay and 'resizeHandles()' in overlay
 assert 'case duplicate, delete, resize, menu, cut, front, back, copy, paste, screenshot' in actions
 assert 'for action in [SelectionAction.copy, .duplicate, .resize, .menu]' in actions
 assert 'if action == .copy || action == .duplicate' in actions
 assert 'item(.front, "Vorne", "square.3.layers.3d.top.filled")' in view
-assert 'HistoryScrubRecognizer: UILongPressGestureRecognizer' in ui
-assert 'scrub.minimumPressDuration = 0.28' in view
+assert 'HistoryScrubRecognizer: UIPanGestureRecognizer' in ui
+assert 'scrub.minimumPressDuration' not in view and 'scrubTravel' in view
 for asset in ['Lasso', 'LassoRectangle']:
     assert (assets / f'{asset}.imageset').is_dir()
 for svg in ['lasso.svg', 'lasso-rectangle.svg']:
     assert (root / 'Design' / svg).is_file()
 assert 'let snapped = CGFloat(sector) * .pi / 4' in view
 assert 'if abs(angle - CGFloat(nearest) * .pi / 4) < .12 {' not in view
-assert 'selectionOverlay.clipRect = pageFrame.intersection(canvasRect)' in view
+assert 'selectionOverlay.clipRect = pageFrame.intersection(CGRect(x: 0, y: clipTop' in view
 assert 'insertSubview(selectionOverlay, at: 0)' in view
 assert 'insertSubview(selectionBar, aboveSubview: selectionOverlay)' in view
 assert 'selectionOverlay.directShape = selectionDirectShape != nil' in view
@@ -257,12 +257,12 @@ assert 'UIView.animate(withDuration: 0.10' in view
 assert 'UIEditMenuInteraction(delegate: self)' in view and 'SelectionMenu' not in actions
 assert 'item(.screenshot, "Bildschirmfoto", "camera.viewfinder")' in view
 assert 'selectionOverlay.closeWhileDrawing = lassoMode == .rectangle || closeLassoWhileDrawing' in view
-assert 'UIColorPickerViewController()' in view
+assert 'LassoColorPickerViewController(color: lassoColor)' in view
 assert 'if openPopover == .lassoAdvanced { closePopover() }' in view
 assert 'selectionBar.layer.removeAllAnimations()' in view
 assert 'restingTransform.scaledBy(' in ui
 assert 'return CGPoint(x: center.x + (transformRotation ? 0 : delta.x)' in view
-assert 'if handle >= 4' in view and 'scaleX = (hiU - loU) / width' in view
+assert 'if handle < 4' in view and 'scaleX = (hiU - loU) / width' in view
 assert 'shape.start = target' in view and 'shape.end = target' in view
 for name, file in [('Lasso', 'lasso'), ('LassoRectangle', 'lasso-rectangle')]:
     image = (assets / f'{name}.imageset' / f'{file}.png').read_bytes()
@@ -273,4 +273,20 @@ assert 'additionalInfoPlistContentFilePath: "Info.plist"' in (project / 'Package
 screenshot = (project / 'Sources/SelectionScreenshotViewController.swift').read_text()
 assert 'PHPhotoLibrary.requestAuthorization(for: .addOnly)' in screenshot
 assert 'UIActivityViewController(activityItems: [image]' in screenshot
-print('OK: V13 selection, undo, paper capture and preferences source contracts')
+print('OK: V14 selection, undo, paper capture and preferences source contracts')
+
+# V14 navigation is decorative only; image assets are checked by check_version.
+for name in ('Sidebar', 'Search', 'World', 'ReadOnly', 'More', 'Share', 'AddPage', 'Home'):
+    assert (assets / f'{name}.imageset').is_dir()
+assert 'barContainer.extraButtons = bar2Left + bar2Right + [homeButton]' in view
+assert 'button.showsMenuAsPrimaryAction = true' in actions
+assert 'LassoColorPickerViewController(color: lassoColor)' in view
+assert 'popover.contentView.addSubview' in view and 'contentView.layer.mask = contentMask' in ui
+assert 'let beyond = max(0, abs(accumulatedRoll) - .pi / 2)' in view
+assert 'if (nearest != 0 || !barrelRotationActive)' in view
+assert 'panVelocity.x *= 0.91' in view and 'maximumZoom: CGFloat = 8' in view
+assert 'gestureHadMultipleFingers' in view and 'transformTouch == nil, fingers.isEmpty' in view
+assert 'guard activePencil == nil, scrubOriginal == nil,' in view
+assert 'self.selectedIDs.isEmpty' in view and 'self.selectionMenuRequested = true' in view
+assert 'ctx.setBlendMode(.clear)' in actions and 'showsMenuAsPrimaryAction = true' in actions
+assert 'private let gradients = [CAGradientLayer()' in (project / 'Sources/LassoColorPickerViewController.swift').read_text()

@@ -61,10 +61,11 @@ final class BarContainerView: UIView {
     weak var lassoButton: UIButton?
     weak var penButton: UIButton?
     weak var eraserButton: UIButton?
+    var extraButtons: [UIButton] = []
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
-        for button in [lassoButton, penButton, eraserButton].compactMap({ $0 }) where !button.isHidden {
+        for button in ([lassoButton, penButton, eraserButton].compactMap({ $0 }) + extraButtons) where !button.isHidden {
             let local = button.convert(point, from: self)
             if button.bounds.contains(local) { return button.hitTest(local, with: event) }
         }
