@@ -4,6 +4,9 @@
 **/.build/
 *.xcuserstate
 
-# Local Python verification artifacts
+# Local Python verification and research artifacts
 __pycache__/
 *.pyc
+.venv/
+.arena/
+image-search/

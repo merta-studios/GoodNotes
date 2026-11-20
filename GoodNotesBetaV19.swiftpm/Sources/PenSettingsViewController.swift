@@ -9,6 +9,7 @@ final class PenSettingsViewController: UIViewController {
     private let store: PenSettingsStore
     var onChange: (() -> Void)?
     var onRemoveTapes: (() -> Void)?
+    var onChooseKind: ((AccessoryButton) -> Void)?
     var hasTapes = false
     private var details = false
     private let header = UIView()
@@ -140,7 +141,9 @@ final class PenSettingsViewController: UIViewController {
             ])
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
-                self.transitionContent(forward: true) {
+                guard self.store.options(self.family).activeKind != kind else { return }
+                self.onChooseKind?(button)
+                self.transitionNib {
                     self.store.edit(self.family) { $0.activeKind = kind }
                     self.onChange?()
                 }
@@ -167,21 +170,49 @@ final class PenSettingsViewController: UIViewController {
         caption.font = AppTheme.futuraDemi(14)
         caption.textColor = AppTheme.ink
         row.addSubview(caption)
-        let control = UISlider(frame: CGRect(x: 8, y: 28, width: 326, height: 29))
-        control.minimumValue = Float(range.lowerBound)
-        control.maximumValue = Float(range.upperBound)
-        control.value = Float(value)
+        let control: UIControl
+        let currentValue: () -> Float
+        if label == "Stärke des Stiftes" {
+            let thickness = PenThicknessSlider(frame: CGRect(x: 8, y: 27,
+                width: 326, height: 34))
+            thickness.minimumValue = Float(range.lowerBound)
+            thickness.maximumValue = Float(range.upperBound)
+            thickness.value = Float(value)
+            control = thickness
+            currentValue = { thickness.value }
+        } else {
+            let system = UISlider(frame: CGRect(x: 8, y: 28, width: 326, height: 29))
+            system.minimumValue = Float(range.lowerBound)
+            system.maximumValue = Float(range.upperBound)
+            system.value = Float(value)
+            system.minimumTrackTintColor = .systemGray
+            system.maximumTrackTintColor = .systemGray4
+            control = system
+            currentValue = { system.value }
+            if steps > 0 && steps <= 10 {
+                for tick in 0...steps {
+                    let mark = UIView(frame: CGRect(x: 21 + CGFloat(tick) * 300 / CGFloat(steps),
+                        y: 52, width: 1.5, height: 6))
+                    mark.backgroundColor = .systemGray3
+                    row.addSubview(mark)
+                }
+            }
+        }
         control.isEnabled = enabled
         control.accessibilityLabel = label
+        let feedback: UISelectionFeedbackGenerator
+        if #available(iOS 17.5, *) { feedback = UISelectionFeedbackGenerator(view: view) }
+        else { feedback = UISelectionFeedbackGenerator() }
+        var lastValue = value
         control.addAction(UIAction { [weak self] _ in
-            let raw = Double(control.value)
+            let raw = Double(currentValue())
             let result = steps > 0 ? (raw * Double(steps) / range.upperBound).rounded() *
                 range.upperBound / Double(steps) : raw
+            if steps > 0 && result != lastValue { feedback.selectionChanged() }
+            lastValue = result
             self?.adjustingSlider = true
             action(result)
             updateCaption(result)
-            // No rebuild while dragging: replacing the slider under the
-            // Pencil caused flicker and lost tracking on every value change.
             self?.sliderRefreshTask?.cancel()
             let task = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -260,7 +291,14 @@ final class PenSettingsViewController: UIViewController {
         let options = store.options(family)
         let sizing: Int?
         if case .size(let index) = section { sizing = index } else { sizing = nil }
-        heading.text = sizing == nil ? (details ? "Einstellungen" : family.title) :
+        let toolTitle: String
+        switch options.activeKind {
+        case "fountain": toolTitle = "Füller"
+        case "brush": toolTitle = "Pinsel"
+        default: toolTitle = "Kugelschreiber"
+        }
+        heading.text = sizing == nil ? (details ? "Einstellungen" :
+            family == .main ? toolTitle : family.title) :
             (details ? "Einstellungen" : "Stricheinstellungen")
         back.isHidden = !details
         optionsButton.isHidden = details || sizing == nil
@@ -394,6 +432,40 @@ final class PenSettingsViewController: UIViewController {
         }
     }
     @objc private func closePanel() { dismiss(animated: true) }
+    private func transitionNib(_ change: () -> Void) {
+        view.layoutIfNeeded()
+        let old = scroll
+        let oldTitle = heading.text
+        let replacement = UIScrollView()
+        replacement.alwaysBounceVertical = true
+        let newStack = UIStackView()
+        newStack.axis = .vertical
+        newStack.spacing = 10
+        replacement.addSubview(newStack)
+        pageWindow.addSubview(replacement)
+        scroll = replacement
+        stack = newStack
+        change()
+        rebuild() // also adjusts the native popover height for this nib
+        let newTitle = heading.text
+        heading.text = oldTitle
+        view.layoutIfNeeded()
+        replacement.alpha = 0
+        view.isUserInteractionEnabled = false
+        UIView.transition(with: heading, duration: 0.22,
+                          options: [.transitionCrossDissolve, .beginFromCurrentState]) {
+            self.heading.text = newTitle
+        }
+        UIView.animate(withDuration: 0.26, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            old.alpha = 0
+            replacement.alpha = 1
+        } completion: { _ in
+            old.removeFromSuperview()
+            self.view.isUserInteractionEnabled = true
+        }
+    }
+
     private func transitionContent(forward: Bool, change: () -> Void) {
         view.layoutIfNeeded()
         let old = scroll
@@ -442,7 +514,6 @@ private final class PenWavePreview: UIView {
         let width = max(2.5, min(17, CGFloat(widthMM) * 4.0))
         ctx.saveGState()
         ctx.setStrokeColor(color.cgColor)
-        ctx.setFillColor(color.cgColor)
         if family == .tape {
             ("Hide Content" as NSString).draw(at: CGPoint(x: 12, y: y - 11), withAttributes: [
                 .font: AppTheme.futuraDemi(14), .foregroundColor: AppTheme.ink])
@@ -457,10 +528,82 @@ private final class PenWavePreview: UIView {
             ctx.setLineWidth(family == .pencil ? max(2, width * 0.6) : width)
             ctx.setLineCap(kind == "fountain" ? .butt : .round)
         }
-        // A continuous stroke, never a sequence of tilted short dashes.
-        ctx.move(to: CGPoint(x: family == .tape ? 128 : 8, y: y))
-        ctx.addLine(to: CGPoint(x: bounds.maxX - 8, y: y))
+        let start = CGPoint(x: family == .tape ? 128 : 8, y: y)
+        ctx.beginPath()
+        ctx.move(to: start)
+        if family == .main || family == .pencil {
+            let span = bounds.maxX - 8 - start.x
+            ctx.addCurve(to: CGPoint(x: bounds.maxX - 8, y: y),
+                control1: CGPoint(x: start.x + span * 0.25, y: y + 10),
+                control2: CGPoint(x: start.x + span * 0.67, y: y - 10))
+        } else {
+            ctx.addLine(to: CGPoint(x: bounds.maxX - 8, y: y))
+        }
         ctx.strokePath()
         ctx.restoreGState()
+    }
+}
+
+// Dedicated thickness control: the track grows physically from left to right
+// and the large, accessible handle follows the Pencil without rebuilding UI.
+private final class PenThicknessSlider: UIControl {
+    var minimumValue: Float = 0.1 { didSet { setNeedsDisplay() } }
+    var maximumValue: Float = 2 { didSet { setNeedsDisplay() } }
+    var value: Float = 0.9 { didSet { setNeedsDisplay() } }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityTraits = [.adjustable]
+        backgroundColor = .clear
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    private func update(_ touch: UITouch) {
+        let fraction = max(0, min(1, (touch.location(in: self).x - 16) / max(1, bounds.width - 32)))
+        let next = minimumValue + Float(fraction) * (maximumValue - minimumValue)
+        guard abs(next - value) > 0.001 else { return }
+        value = next
+        sendActions(for: .valueChanged)
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let first = touches.first { update(first) }
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let first = touches.first { update(first) }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let first = touches.first { update(first) }
+    }
+    override func accessibilityIncrement() {
+        value = min(maximumValue, value + 0.05)
+        sendActions(for: .valueChanged)
+    }
+    override func accessibilityDecrement() {
+        value = max(minimumValue, value - 0.05)
+        sendActions(for: .valueChanged)
+    }
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let left: CGFloat = 16, right = bounds.maxX - 16, y = bounds.midY
+        let track = UIBezierPath()
+        track.move(to: CGPoint(x: left, y: y - 1))
+        track.addLine(to: CGPoint(x: right, y: y - 7))
+        track.addLine(to: CGPoint(x: right, y: y + 7))
+        track.addLine(to: CGPoint(x: left, y: y + 1))
+        track.close()
+        UIColor.systemGray3.setFill()
+        track.fill()
+        let t = CGFloat((value - minimumValue) / max(0.001, maximumValue - minimumValue))
+        let center = CGPoint(x: left + t * (right - left), y: y)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 4,
+                      color: UIColor.black.withAlphaComponent(0.26).cgColor)
+        UIColor.white.setFill()
+        ctx.fillEllipse(in: CGRect(x: center.x - 12, y: center.y - 12,
+                                   width: 24, height: 24))
+        ctx.restoreGState()
+        ctx.setStrokeColor(UIColor.systemGray2.cgColor)
+        ctx.setLineWidth(1)
+        ctx.strokeEllipse(in: CGRect(x: center.x - 12, y: center.y - 12,
+                                     width: 24, height: 24))
     }
 }

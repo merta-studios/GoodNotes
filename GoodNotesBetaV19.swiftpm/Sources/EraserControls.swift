@@ -10,6 +10,7 @@ class AccessoryButton: UIButton {
     var highlightsSurface = true { didSet { refreshSurface() } }
     var selectedSurfaceColor: UIColor? { didSet { refreshSurface() } }
     var pressedSurfaceColor: UIColor? { didSet { refreshSurface() } }
+    var hoverSurfaceColor: UIColor? { didSet { refreshSurface() } }
     var restingTransform: CGAffineTransform = .identity {
         didSet { if restingTransform != oldValue { refreshSurface() } }
     }
@@ -47,7 +48,7 @@ class AccessoryButton: UIButton {
         let color: UIColor = !highlightsSurface ? restingColor :
             isHighlighted ? (pressedSurfaceColor ?? AppTheme.pressed) :
             isSelectedMode ? (selectedSurfaceColor ?? AppTheme.selected) :
-            isPencilHovered ? AppTheme.hover : restingColor
+            isPencilHovered ? (hoverSurfaceColor ?? AppTheme.hover) : restingColor
         let transform = restingTransform.scaledBy(
             x: isHighlighted ? 0.94 : 1, y: isHighlighted ? 0.94 : 1)
         // Rebuilding swatches and rotating the dock must not enqueue dozens of
@@ -507,25 +508,27 @@ final class PreparedBarButton: AccessoryButton {
     }
     var onActivation: ((PreparedBarButton, Bool) -> Void)?
     var onHoverEntry: ((PreparedBarButton) -> Void)?
-    private let whiteFlash = UIView()
+    private let pressFlash = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
         addSubview(glyph)
-        whiteFlash.backgroundColor = UIColor.white.withAlphaComponent(0.78)
-        whiteFlash.layer.cornerRadius = 10
-        whiteFlash.alpha = 0
-        whiteFlash.isUserInteractionEnabled = false
-        addSubview(whiteFlash)
-        sendSubviewToBack(whiteFlash)
+        hoverSurfaceColor = UIColor.black.withAlphaComponent(0.10)
+        pressedSurfaceColor = UIColor.black.withAlphaComponent(0.20)
+        pressFlash.backgroundColor = UIColor.black.withAlphaComponent(0.22)
+        pressFlash.layer.cornerRadius = 10
+        pressFlash.alpha = 0
+        pressFlash.isUserInteractionEnabled = false
+        addSubview(pressFlash)
+        sendSubviewToBack(pressFlash)
         addTarget(self, action: #selector(activate), for: .touchUpInside)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func layoutSubviews() {
         super.layoutSubviews()
-        whiteFlash.frame = bounds
+        pressFlash.frame = bounds
         let size = min(iconSize, bounds.width - 6, bounds.height - 6)
         glyph.frame = CGRect(x: (bounds.width - size) / 2,
                              y: (bounds.height - size) / 2 - (iconSize < 22 ? 2 : 0),
@@ -536,10 +539,10 @@ final class PreparedBarButton: AccessoryButton {
     }
     @objc private func activate() {
         onActivation?(self, wasPressedByPencil)
-        whiteFlash.layer.removeAllAnimations()
-        whiteFlash.alpha = 0.85
+        pressFlash.layer.removeAllAnimations()
+        pressFlash.alpha = 0.55
         UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction]) {
-            self.whiteFlash.alpha = 0
+            self.pressFlash.alpha = 0
         }
     }
 }
