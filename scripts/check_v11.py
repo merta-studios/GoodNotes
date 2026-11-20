@@ -1,16 +1,16 @@
-"""V10 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
+"""V11 behavioural source contracts and numerical smoke tests (no UIKit SDK)."""
 from math import hypot, sin, pi
 from pathlib import Path
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / 'GoodNotesBetaV10.swiftpm'
+project = root / 'GoodNotesBetaV11.swiftpm'
 view = (project / 'Sources/NotebookView.swift').read_text()
 ui = (project / 'Sources/EraserControls.swift').read_text()
 model = (project / 'Sources/Stroke.swift').read_text()
 recognition = (project / 'Sources/ShapeRecognition.swift').read_text()
 
-# The V10 endpoint-window chord makes both the mean and worst deviation
+# The V11 endpoint-window chord makes both the mean and worst deviation
 # insensitive to a shaky tip. Gentle bows are lines, real arcs remain curves.
 page_width = 700
 for bow, expected_line in [(0.025, True), (0.08, True), (0.10, True),
@@ -50,8 +50,14 @@ assert 'if index > 0' in model and 'distance(center, to: segmentStart, current)'
 for key in ['selectedTool', 'eraserMode', 'eraserSize', 'dockEdge',
             'protectFineliner', 'autoDeselectEraser']:
     assert f'goodnotes.{key}' in view
-assert view.count('UserDefaults.standard.set(') == 6
+for key in ['lassoMode', 'lassoIncludePen', 'pencilRotationEnabled']:
+    assert f'goodnotes.{key}' in view
+assert view.count('UserDefaults.standard.set(') == 9  # Six V10 choices + three lasso choices.
 assert 'UserDefaults.standard.set(page' not in view
+assert 'UIEditMenuInteraction(delegate: self)' in view
+assert 'UIEditMenuConfiguration(identifier: nil' in view
+assert 'attributes: clipboard.isEmpty ? [.disabled] : []' in view
+assert 'Möchtest du wirklich alles auf dieser Seite entfernen? Das kannst rückgängig gemacht werden!' in view
 
 # Opaque icon files stay byte-for-byte unchanged on press; the surfaces
 # animate independently and history stays visually stable during writing.
@@ -74,8 +80,8 @@ assert 'previous.center = self.offscreenCenter(for: self.floatingDock)' in view
 assert 'floatingBar.center = offscreenCenter(for: floatingDock)' in view
 assert 'self.floatingBar.center = self.dockCenter(self.floatingDock)' in view
 assert 'dismiss.cancelsTouchesInView = false' in view
-assert 'popover.pointsUp = below' in view and 'openPopover = nil' in view
-assert 'Weitere Filter kommen bald.' in view and 'Radierertyp' in view
+assert 'popover.pointerEdge = pointer' in view and 'openPopover = nil' in view
+assert 'Schalte alles aus, was vom Radierer ignoriert werden soll!' in view and 'Radierertyp' in view
 assert 'EraserMode.allCases.map' in view
 assert 'isSelectedMode ? AppTheme.selected' in ui
 assert 'UIImage(systemName: "xmark"' in ui
@@ -94,7 +100,7 @@ for name, png in [('EraserStandard', 'eraser-standard'),
 app = (assets / 'AppIcon.appiconset/AppIcon.png').read_bytes()
 assert struct.unpack('>II', app[16:24]) == (1024, 1024)
 assert not (root / 'Design/BarCornerReference.jpeg').exists()
-# V10 retains the larger rings and 46pt dock.
+# V11 retains the larger rings and 46pt dock.
 bar_height = 46
 rings = [28, 50, 80]
 visible = [d - 2 for d in rings]
@@ -127,9 +133,9 @@ assert 'UIButton.Configuration.glass()' in ui
 assert 'UIGlassEffect' not in ui and 'UIBlurEffect' not in ui
 assert 'UIImage(systemName: "chevron.down"' in ui
 assert 'private let chevron = UIImageView()' in ui
-assert 'let left = min(max(12, anchor.midX - width / 2)' in view
+assert 'x = min(max(12, anchor.midX - width / 2)' in view
 assert 'popover.pinAnimationToPointer()' in view
-assert 'layer.anchorPoint = newAnchor' in ui
+assert 'layer.anchorPoint = anchor' in ui
 mode_selection = view.split('private func selectEraserMode(')[1].split('private func selectEraserSize(')[0]
 assert 'closePopover()' not in mode_selection
 assert 'restingColor = AppTheme.modeRest' in ui
@@ -165,7 +171,7 @@ assert 'sqrt(discriminant)' in model and 'interpolate(a, b, at: cut.lowerBound)'
 assert 'interpolate(a, b, at: cut.upperBound)' in model
 assert 'InkStroke(tool: stroke.tool, samples: samples)' in model
 assert 'case .precision:' in view and 'InkGeometry.erasePrecision([stroke]' in view
-assert 'if protectFineliner && stroke.tool == .fineliner' in view
+assert 'if !includeFineliner && stroke.tool == .fineliner' in view
 # Sparse horizontal segment [-1, 1] cut by an exact circular intersection.
 # Include offset parallel lines, a tangent and a segment fully inside.
 def cut_segment(a, b, center, radius):
@@ -190,7 +196,7 @@ assert cut_segment((-.02, 0.), (.02, 0.), (0., 0.), .1) == (0., 1.)
 assert cut_segment((.3, 0.), (.5, 0.), (0., 0.), .1) is None
 assert 'stroke.wasPrecisionClipped' in view and 'piece.wasPrecisionClipped = true' in model
 assert 'inkWidth / (2 * max(1, pageFrame.width))' in view
-assert 'filterSwitch.isOn = protectFineliner' in view
+assert 'filterSwitch.isOn = includeFineliner' in view
 assert 'autoSwitch.isOn = autoDeselectEraser' in view
 assert ('self.page.strokes.removeAll()' in view and
         'self.undoStack.append(HistoryEntry(before: before, after: []))' in view)
@@ -199,15 +205,37 @@ assert 'setFloatingHidden(!floatingHidden)' in view
 assert 'if floatingHidden { floatingHidden = false; floatingBar.isHidden = false }' in view
 assert 'UserDefaults.standard.set(floatingHidden' not in view
 assert 'case .ended, .cancelled, .failed:' in view and 'scrubOriginal = page.strokes' in view
-assert 'return min(undoStack.count, Int(room / 24))' in view
+assert 'return min(undoStack.count, Int(room / 34))' in view
 assert 'page.strokes = original' in view and 'if steps > 0 { performUndo(steps: steps) }' in view
 assert 'undoStack[undoStack.count - count].before' in view
 assert 'for _ in 0..<min(steps, undoStack.count)' in view
-assert 'canvasFeedback.alignmentOccurred(at: CGPoint(x: undoTimeline.frame.midX' in view
+assert 'canvasFeedback.alignmentOccurred(at: CGPoint(x: historyBar.frame.midX' in view
 assert 'didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze' in view
 assert 'preferredSqueezeAction == .showContextualPalette' in view
 assert 'final class EmptyRadialBar: UIView' in ui
-close = ui.split('final class GlassCloseButton: UIButton')[1].split('final class OutsidePopoverTouch')[0]
+close = ui.split('class GlassCloseButton: UIButton')[1].split('final class OutsidePopoverTouch')[0]
 assert 'UIButton.Configuration.glass()' in close
 assert 'adjustsImageWhenHighlighted = false' not in close
-print('OK: V10 precision clipping, neutral disabled icons, dock, settings, undo scrub and squeeze')
+selection = (project / 'Sources/SelectionGeometry.swift').read_text()
+overlay = (project / 'Sources/SelectionOverlay.swift').read_text()
+actions = (project / 'Sources/SelectionControls.swift').read_text()
+assert 'static func hitShape(' in selection and 'strokes.filter { $0.shape != nil }' in selection
+assert 'segmentsCross(a, b, boundary[index]' in selection
+assert 'touch.type == .pencil' in view and 'lassoTouch = touch' in view
+assert 'guard tool != .lasso else { return }' in view
+assert 'lassoMode == .rectangle' in view and 'selectedIDs(in: page.strokes' in view
+assert 'barrelRotationActive' in view and 'CGFloat.pi / 9' in view
+assert 'selectionFeedback.selectionChanged(at: touch.location(in: self))' in view
+assert 'page.strokes += copies' in view and 'copy.id = UUID()' in view
+assert 'commitSelectionMutation(before)' in view and 'reconcileSelectionAfterHistory()' in view
+assert 'selectionBar.resizing = noResize' in view
+assert 'for button in [lassoButton, penButton, eraserButton]' in theme
+assert 'rotationHandle()' in overlay and 'resizeHandles()' in overlay
+assert 'SelectionAction.cut' in actions
+assert '(.front, "square.3.layers.3d.top.filled", "Vorne")' in actions
+assert 'touch.timestamp - pressedAt < 0.25' in ui
+for asset in ['Lasso', 'LassoRectangle']:
+    assert (assets / f'{asset}.imageset').is_dir()
+for svg in ['lasso.svg', 'lasso-rectangle.svg']:
+    assert (root / 'Design' / svg).is_file()
+print('OK: V11 source/geometry contracts, preferences, native paste, selection and undo')

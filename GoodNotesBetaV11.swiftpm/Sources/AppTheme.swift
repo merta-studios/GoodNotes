@@ -58,12 +58,13 @@ enum AppTheme {
 // Draw the green top bars above a moving dock, but leave their transparent
 // areas click-through. The two toolbar buttons remain the only hit targets.
 final class BarContainerView: UIView {
+    weak var lassoButton: UIButton?
     weak var penButton: UIButton?
     weak var eraserButton: UIButton?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
-        for button in [penButton, eraserButton].compactMap({ $0 }) where !button.isHidden {
+        for button in [lassoButton, penButton, eraserButton].compactMap({ $0 }) where !button.isHidden {
             let local = button.convert(point, from: self)
             if button.bounds.contains(local) { return button.hitTest(local, with: event) }
         }

@@ -187,19 +187,34 @@ enum ShapeRecognition {
             let firstHalf = simplify(Array(points[0...pivot]), tolerance: tolerance)
             let secondHalf = simplify(Array(ring[pivot...]), tolerance: tolerance)
             let candidate = firstHalf + Array(secondHalf.dropFirst())
+            // A smooth near-closed oval/circle has low NORMALIZED radial error.
+            // Test this BEFORE rectangle support: noisy circles can populate
+            // all four fitted edges and were being misclassified as squares.
+            let rx = (maxX - minX) / 2, ry = (maxY - minY) / 2
+            let normalizedError = points.reduce(CGFloat.zero) { sum, p in
+                let r = hypot((p.x - center.x) / rx, (p.y - center.y) / ry)
+                return sum + abs(r - 1)
+            } / CGFloat(points.count)
+            let aspectRatio = max(rx, ry) / max(0.00001, min(rx, ry))
+            if candidate.count >= 6 && normalizedError < 0.105 {
+                let centerPage = pagePoint(center)
+                if aspectRatio < 1.25 {
+                    let radius = (rx + ry) / 2
+                    return InkShape(kind: .circle, start: centerPage,
+                                    end: CGPoint(x: centerPage.x + radius, y: centerPage.y))
+                }
+                // A near-circular oval stays a circle; only visibly elongated
+                // closed outlines become ellipses in physical page units.
+                if aspectRatio >= 1.25 {
+                    return InkShape(kind: .ellipse, start: centerPage,
+                        end: CGPoint(x: centerPage.x + rx,
+                                     y: centerPage.y + ry / aspect))
+                }
+            }
             if candidate.count >= 3,
                let fitted = rectangle(points, candidates: candidate, size: size,
                                       pageWidth: pageWidth, end: end) {
                 return fitted
-            }
-            var radii: [CGFloat] = []
-            for p in points { radii.append(distance(p, center)) }
-            let radius = radii.reduce(CGFloat.zero, +) / CGFloat(radii.count)
-            let radialError = radii.reduce(CGFloat.zero) { $0 + abs($1 - radius) } / CGFloat(radii.count)
-            if radius > 0 && candidate.count >= 7 && radialError / radius < 0.12 {
-                let centerPage = pagePoint(center)
-                return InkShape(kind: .circle, start: centerPage,
-                                end: CGPoint(x: centerPage.x + radius, y: centerPage.y))
             }
             let simplified = candidate.map { pagePoint($0) }
             return InkShape(kind: .polyline, start: start, end: end, vertices: simplified)

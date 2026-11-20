@@ -5,7 +5,7 @@ import UIKit
 // Coordinates are fractions of the A5 page, independent of the current zoom and screen.
 // The model deliberately contains no encoder-to-disk, autosave, import or export yet.
 enum DrawingTool: String, Codable {
-    case fineliner, eraser
+    case fineliner, eraser, lasso
 }
 
 // Only preferences (not notebook data) persist between launches.
@@ -42,7 +42,7 @@ struct StrokeSample: Codable, Equatable {
     var point: CGPoint { CGPoint(x: CGFloat(x), y: CGFloat(y)) }
 }
 
-enum InkShapeKind: String, Codable { case line, curve, rectangle, circle, polyline }
+enum InkShapeKind: String, Codable { case line, curve, rectangle, circle, ellipse, polyline }
 
 // All geometry uses normalized page coordinates; points may extend past 0...1.
 // A recognized shape keeps editable handles, while its sampled outline is also
@@ -68,6 +68,13 @@ struct InkShape: Codable, Equatable {
             let ry = r / InkGeometry.pageAspect
             return [CGPoint(x: start.x + r, y: start.y),
                     CGPoint(x: start.x - r, y: start.y),
+                    CGPoint(x: start.x, y: start.y + ry),
+                    CGPoint(x: start.x, y: start.y - ry)]
+        case .ellipse:
+            let rx = abs(end.x - start.x)
+            let ry = abs(end.y - start.y)
+            return [CGPoint(x: start.x + rx, y: start.y),
+                    CGPoint(x: start.x - rx, y: start.y),
                     CGPoint(x: start.x, y: start.y + ry),
                     CGPoint(x: start.x, y: start.y - ry)]
         case .polyline: return vertices
@@ -136,6 +143,13 @@ struct InkShape: Codable, Equatable {
             }
             outline.append(vertices[vertices.count - 1])
             return outline
+        case .ellipse:
+            let rx = abs(end.x - start.x)
+            let ry = abs(end.y - start.y)
+            return (0...96).map { index in
+                let angle = CGFloat(index) * (2 * CGFloat.pi / 96)
+                return CGPoint(x: start.x + rx * cos(angle), y: start.y + ry * sin(angle))
+            }
         case .circle:
             let dx: CGFloat = end.x - start.x
             let dy: CGFloat = (end.y - start.y) * InkGeometry.pageAspect

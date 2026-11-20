@@ -192,8 +192,10 @@ final class EraserSizeButton: UIButton {
 // The body's white outline and the triangular tail are one continuous
 // speech-bubble shape; the tail points toward its source button.
 final class AccessoryBubble: UIView {
-    var pointsUp = true { didSet { setNeedsLayout() } }
+    enum PointerEdge: Equatable { case top, bottom, left, right }
+    var pointerEdge: PointerEdge = .top { didSet { setNeedsLayout() } }
     var pointerX: CGFloat = 55 { didSet { setNeedsLayout() } }
+    var pointerY: CGFloat = 55 { didSet { setNeedsLayout() } }
     private let shape = CAShapeLayer()
 
     override init(frame: CGRect) {
@@ -209,40 +211,57 @@ final class AccessoryBubble: UIView {
         shape.shadowOffset = CGSize(width: 0, height: 8)
         layer.insertSublayer(shape, at: 0)
     }
-
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
     private func applyTheme() {
         shape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
     }
-
-    // Keep the arrow tip fixed on screen while the bubble scales in or out.
     func pinAnimationToPointer() {
-        let newAnchor = CGPoint(x: min(max(14, pointerX), bounds.width - 14) / bounds.width,
-                                y: pointsUp ? 0 : 1)
+        let anchor: CGPoint
+        switch pointerEdge {
+        case .top: anchor = CGPoint(x: min(max(14, pointerX), bounds.width - 14) / bounds.width, y: 0)
+        case .bottom: anchor = CGPoint(x: min(max(14, pointerX), bounds.width - 14) / bounds.width, y: 1)
+        case .left: anchor = CGPoint(x: 0, y: min(max(14, pointerY), bounds.height - 14) / bounds.height)
+        case .right: anchor = CGPoint(x: 1, y: min(max(14, pointerY), bounds.height - 14) / bounds.height)
+        }
         let old = CGPoint(x: bounds.width * layer.anchorPoint.x,
                           y: bounds.height * layer.anchorPoint.y)
-        let new = CGPoint(x: bounds.width * newAnchor.x,
-                          y: bounds.height * newAnchor.y)
+        let new = CGPoint(x: bounds.width * anchor.x, y: bounds.height * anchor.y)
         layer.position = CGPoint(x: layer.position.x + new.x - old.x,
                                  y: layer.position.y + new.y - old.y)
-        layer.anchorPoint = newAnchor
+        layer.anchorPoint = anchor
     }
-
     override func layoutSubviews() {
         super.layoutSubviews()
-        let body = bounds.inset(by: UIEdgeInsets(top: pointsUp ? 12 : 0,
-                                                left: 0, bottom: pointsUp ? 0 : 12, right: 0))
-        let tip = min(max(14, pointerX), bounds.width - 14)
+        let body: CGRect
+        switch pointerEdge {
+        case .top: body = bounds.inset(by: UIEdgeInsets(top: 12, left: 0, bottom: 0, right: 0))
+        case .bottom: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 12, right: 0))
+        case .left: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 0))
+        case .right: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 12))
+        }
         let path = UIBezierPath(roundedRect: body, cornerRadius: 22)
+        let tipX = min(max(14, pointerX), bounds.width - 14)
+        let tipY = min(max(14, pointerY), bounds.height - 14)
         let tail = UIBezierPath()
-        let edge = pointsUp ? body.minY : body.maxY
-        let apex: CGFloat = pointsUp ? bounds.minY : bounds.maxY
-        tail.move(to: CGPoint(x: tip - 13, y: edge))
-        tail.addLine(to: CGPoint(x: tip, y: apex))
-        tail.addLine(to: CGPoint(x: tip + 13, y: edge))
-        tail.close()
-        path.append(tail)
+        switch pointerEdge {
+        case .top:
+            tail.move(to: CGPoint(x: tipX - 13, y: body.minY))
+            tail.addLine(to: CGPoint(x: tipX, y: bounds.minY))
+            tail.addLine(to: CGPoint(x: tipX + 13, y: body.minY))
+        case .bottom:
+            tail.move(to: CGPoint(x: tipX - 13, y: body.maxY))
+            tail.addLine(to: CGPoint(x: tipX, y: bounds.maxY))
+            tail.addLine(to: CGPoint(x: tipX + 13, y: body.maxY))
+        case .left:
+            tail.move(to: CGPoint(x: body.minX, y: tipY - 13))
+            tail.addLine(to: CGPoint(x: bounds.minX, y: tipY))
+            tail.addLine(to: CGPoint(x: body.minX, y: tipY + 13))
+        case .right:
+            tail.move(to: CGPoint(x: body.maxX, y: tipY - 13))
+            tail.addLine(to: CGPoint(x: bounds.maxX, y: tipY))
+            tail.addLine(to: CGPoint(x: body.maxX, y: tipY + 13))
+        }
+        tail.close(); path.append(tail)
         shape.frame = bounds
         shape.path = path.cgPath
     }
@@ -250,7 +269,7 @@ final class AccessoryBubble: UIView {
 
 // Use the native UIKit button configuration, not a homemade blur/glass view.
 // iPadOS 17–25 cannot render Liquid Glass; they use an adaptive pill button.
-final class GlassCloseButton: UIButton {
+class GlassCloseButton: UIButton {
     var wasPressedByPencil = false
 
     override init(frame: CGRect) {
@@ -311,43 +330,61 @@ final class PencilSwitch: UISwitch {
     }
 }
 
-// Hold begins immediately; the button remains the accessibility action, while
-// the recognizer owns a finger/Pencil drag well outside its small bounds.
-final class HistoryScrubRecognizer: UILongPressGestureRecognizer {
+// A normal tap stays a UIButton tap; a drag only begins after UIKit's pan
+// threshold, so touching Undo no longer flashes an unwanted history rail.
+final class HistoryScrubRecognizer: UIPanGestureRecognizer {
     var wasPressedByPencil = false
+    private var pressedAt: TimeInterval = 0
+    private var origin: CGPoint = .zero
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
+        if let touch = touches.first {
+            pressedAt = touch.timestamp
+            origin = touch.location(in: view)
+        }
         super.touchesBegan(touches, with: event)
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch = touches.first, touch.timestamp - pressedAt < 0.25 {
+            let point = touch.location(in: view)
+            if hypot(point.x - origin.x, point.y - origin.y) > 8 {
+                state = .failed // Dragging immediately is not a history scrub.
+                return
+            }
+        }
+        super.touchesMoved(touches, with: event)
     }
 }
 
+// The original 2:1 history surface stretches downward into equal-height cells.
+// Lines are BETWEEN cells; the moving Undo button snaps inside each cell.
 final class UndoTimelineView: UIView {
     var steps = 0 { didSet { setNeedsDisplay() } }
     var selectedSteps = 0 { didSet { setNeedsDisplay() } }
-
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
+        isUserInteractionEnabled = false
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
     override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let panel = UIBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), cornerRadius: 15)
-        ctx.setFillColor(AppTheme.surface.resolvedColor(with: traitCollection).cgColor)
-        ctx.addPath(panel.cgPath); ctx.fillPath()
-        ctx.setStrokeColor(AppTheme.border.resolvedColor(with: traitCollection).cgColor)
-        ctx.setLineWidth(1); ctx.addPath(panel.cgPath); ctx.strokePath()
-        for step in 1...max(1, steps) where step <= steps {
-            let y = CGFloat(step) * 24 + 4
-            let selected = step <= selectedSteps
-            ctx.setStrokeColor((selected ? UIColor.systemBlue : AppTheme.muted)
-                .resolvedColor(with: traitCollection).cgColor)
-            ctx.setLineWidth(selected ? 3 : 2)
-            ctx.move(to: CGPoint(x: 18, y: y))
-            ctx.addLine(to: CGPoint(x: bounds.width - 18, y: y))
-            ctx.strokePath()
+        guard let ctx = UIGraphicsGetCurrentContext(), steps > 0 else { return }
+        let ink = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        let fill = AppTheme.modeRest.resolvedColor(with: traitCollection).cgColor
+        for step in 0...steps {
+            let y = CGFloat(step) * 34 + 6
+            ctx.setFillColor(fill)
+            ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 5, y: y, width: bounds.width - 10,
+                                                        height: 31), cornerRadius: 9).cgPath)
+            ctx.fillPath()
+            if step > 0 {
+                ctx.setStrokeColor(ink)
+                ctx.setLineWidth(1.3)
+                ctx.move(to: CGPoint(x: 12, y: y - 1.5))
+                ctx.addLine(to: CGPoint(x: bounds.width - 12, y: y - 1.5))
+                ctx.strokePath()
+            }
         }
     }
 }
@@ -371,5 +408,49 @@ final class EmptyRadialBar: UIView {
         AppTheme.border.setStroke()
         UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).stroke()
         UIBezierPath(ovalIn: bounds.insetBy(dx: 38, dy: 38)).stroke()
+    }
+}
+
+final class GlassBackButton: GlassCloseButton {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        var style = configuration
+        style?.image = UIImage(systemName: "chevron.left", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+        configuration = style
+        accessibilityLabel = "Zurück"
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+}
+
+final class LassoModeChoice: AccessoryButton {
+    let mode: LassoMode
+    private let glyph = UIImageView()
+    private let caption = UILabel()
+    init(mode: LassoMode) {
+        self.mode = mode
+        super.init(frame: .zero)
+        restingColor = AppTheme.modeRest
+        glyph.image = UIImage(named: mode == .freehand ? "Lasso" : "LassoRectangle",
+                              in: .module, compatibleWith: nil)?.withRenderingMode(.alwaysOriginal)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        caption.text = mode == .freehand ? "Lasso" : "Rechteck"
+        caption.font = AppTheme.futuraDemi(15)
+        caption.textAlignment = .center
+        caption.isUserInteractionEnabled = false
+        addSubview(glyph); addSubview(caption)
+        accessibilityLabel = caption.text
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(mode:)") }
+    func setSelected(_ selected: Bool) {
+        isSelectedMode = selected
+        caption.textColor = selected ? .white : AppTheme.ink
+        accessibilityTraits = selected ? [.button, .selected] : .button
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glyph.frame = CGRect(x: (bounds.width - 55) / 2, y: 8, width: 55, height: 55)
+        caption.frame = CGRect(x: 4, y: bounds.height - 29, width: bounds.width - 8, height: 24)
     }
 }
