@@ -1,0 +1,4209 @@
+import UIKit
+
+// UIKit owns touch routing. Finger touches navigate; Pencil touches make ink.
+// No PencilKit; only the requested close/chevron controls use SF Symbols.
+final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate {
+    private let upperBar = UIView()
+    private let lowerBar = UIView()
+    private let barContainer = BarContainerView()
+    private let floatingBar = UIView()
+    private let modeButton = EraserModeButton(frame: .zero)
+    private let controlsButton = AccessoryButton(frame: .zero)
+    private let sizeButtons = [EraserSizeButton(index: 0, diameter: 28),
+                               EraserSizeButton(index: 1, diameter: 50),
+                               EraserSizeButton(index: 2, diameter: 80)]
+    private let popover = AccessoryBubble(frame: .zero)
+    private let popoverTitle = UILabel()
+    private let popoverClose = GlassCloseButton(frame: .zero)
+    private let popoverBack = GlassBackButton(frame: .zero)
+    private let lassoModeChoices = [LassoModeChoice(mode: .freehand),
+                                    LassoModeChoice(mode: .rectangle)]
+    private let lassoFilterHeading = UILabel()
+    private let lassoFilterLabel = UILabel()
+    private let lassoFilterSwitch = PencilSwitch()
+    private let extraLassoLabels = (0..<3).map { _ in UILabel() }
+    private let extraLassoSwitches = (0..<3).map { _ in PencilSwitch() }
+    private let extraLassoRows = (0..<3).map { _ in UIView() }
+    private let extraEraserLabels = (0..<3).map { _ in UILabel() }
+    private let extraEraserSwitches = (0..<3).map { _ in PencilSwitch() }
+    private let extraEraserRows = (0..<3).map { _ in UIView() }
+    private let lassoFilterHoverRow = UIView()
+    private let lassoAdvancedButton = AccessoryButton(frame: .zero)
+    private let lassoRotationLabel = UILabel()
+    private let lassoRotationSwitch = PencilSwitch()
+    private let lassoRotationHoverRow = UIView()
+    private let lassoRotationExplanation = UILabel()
+    private let lassoCloseLoopLabel = UILabel()
+    private let lassoCloseLoopSwitch = PencilSwitch()
+    private let lassoCloseLoopHoverRow = UIView()
+    private let lassoColorHoverRow = UIView()
+    private let lassoColorLabel = UILabel()
+    private let lassoColorButton = AccessoryButton(frame: .zero)
+    private let lassoResetButton = AccessoryButton(frame: .zero)
+    private let filterHeading = UILabel()
+    private let filterLabel = UILabel()
+    private let filterSwitch = PencilSwitch()
+    private let filterHoverRow = UIView()
+    private let autoHoverRow = UIView()
+    private let filterHint = UILabel()
+    private let settingsDivider = UIView()
+    private let clearPageButton = AccessoryButton(frame: .zero)
+    private let autoLabel = UILabel()
+    private let autoSwitch = PencilSwitch()
+    private let resetEraserButton = AccessoryButton(frame: .zero)
+    private let squeezeRing = EmptyRadialBar(frame: .zero)
+    private var squeezeTimer: Timer?
+    private let undoTimeline = UndoTimelineView(frame: .zero)
+    private var scrubStart: CGPoint = .zero
+    private var scrubCount = 0
+    private var scrubTravel: CGFloat = 0
+    private var scrubOriginal: [InkStroke]?
+    private var scrubIsPencil = false
+    private var scrubRailFrame: CGRect = .zero
+    private var scrubUndoFrame: CGRect = .zero
+    private var scrubRedoFrame: CGRect = .zero
+    private let modeChoices = EraserMode.allCases.map { EraserModeChoice(mode: $0) }
+    private enum PopoverKind: Equatable { case modes, controls, lasso, lassoAdvanced }
+    private var lassoItems: [UIView] {
+        lassoModeChoices.map { $0 as UIView } + [lassoFilterHeading, lassoFilterLabel,
+            lassoFilterSwitch, lassoFilterHoverRow, lassoAdvancedButton] +
+            extraLassoLabels + extraLassoSwitches + extraLassoRows
+    }
+    private var lassoAdvancedItems: [UIView] {
+        [lassoRotationLabel, lassoRotationSwitch, lassoRotationHoverRow,
+         lassoRotationExplanation, lassoCloseLoopLabel, lassoCloseLoopSwitch,
+         lassoCloseLoopHoverRow, lassoColorHoverRow, lassoColorLabel, lassoColorButton, lassoResetButton]
+    }
+    private var settingsItems: [UIView] {
+        [filterHeading, filterLabel, filterSwitch, filterHoverRow, filterHint, settingsDivider,
+         clearPageButton, autoLabel, autoSwitch, autoHoverRow, resetEraserButton] +
+            extraEraserLabels + extraEraserSwitches + extraEraserRows
+    }
+    private var openPopover: PopoverKind?
+    private let historyBar = UIView()
+    private let undoButton = HistoryButton(type: .custom)
+    private let redoButton = HistoryButton(type: .custom)
+    private let upperShape = CAShapeLayer()
+    private let lowerShape = CAShapeLayer()
+    private let selectedTile = UIView()
+    private let penHoverFrame = UIView()
+    private let eraserHoverFrame = UIView()
+    private let bar2Left = ["Sidebar", "Search", "World", "ReadOnly"].map { _ in PreparedBarButton(frame: .zero) }
+    private let bar2Right = ["AddPage", "Share", "More"].map { _ in PreparedBarButton(frame: .zero) }
+    private let homeButton = PreparedBarButton(frame: .zero)
+    private let lassoButton = ToolButton(type: .custom)
+    private let lassoChevron = UIImageView(image: UIImage(systemName: "chevron.down"))
+    private var animatingLassoWidth = false
+    private let lassoDivider = UIView()
+    private let lassoHoverFrame = UIView()
+    private let penButton = ToolButton(type: .custom)
+    private let eraserButton = ToolButton(type: .custom)
+    private let hoverOverlay = PencilHoverOverlay(frame: .zero)
+    private let previewOverlay = ToolPreviewOverlay(frame: .zero)
+    private let selectionOverlay = SelectionOverlay(frame: .zero)
+    private let selectionBar = SelectionActionBar(frame: .zero)
+    private let copyNotice = UILabel()
+    private var copyTimer: Timer?
+    private var selectedIDs: Set<UUID> = []
+    private var selectionPath: [CGPoint] = []
+    private var lassoPoints: [CGPoint] = []
+    private var lassoTouch: UITouch?
+    private var lassoMode: LassoMode = LassoMode(rawValue:
+        UserDefaults.standard.string(forKey: "goodnotes.lassoMode") ?? "") ?? .freehand
+    private var lassoIncludePen = UserDefaults.standard.object(forKey: "goodnotes.lassoIncludePen") as? Bool ?? true
+    private var closeLassoWhileDrawing = UserDefaults.standard.bool(forKey: "goodnotes.closeLassoWhileDrawing")
+    private static let defaultLassoColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1)
+    private var lassoColor: UIColor = {
+        guard let rgba = UserDefaults.standard.array(forKey: "goodnotes.lassoColor") as? [Double],
+              rgba.count == 4 else { return NotebookView.defaultLassoColor }
+        return UIColor(red: rgba[0], green: rgba[1], blue: rgba[2], alpha: rgba[3])
+    }()
+    private var pencilRotationEnabled = UserDefaults.standard.object(forKey:
+        "goodnotes.pencilRotationEnabled") as? Bool ?? true
+    private var clipboard: [InkStroke] = [] // In-app only: handwriting, not UIPasteboard strings.
+    private var clipboardCenter: CGPoint = .zero
+    private var selectionResize = false
+    private var selectionDirectShape: UUID?
+    private var transformTouch: UITouch?
+    private var transformStart: CGPoint = .zero
+    private var transformBounds: CGRect = .zero
+    private var transformBefore: [InkStroke] = []
+    private var transformPathSnapshot: [CGPoint] = []
+    private var pastePoint: CGPoint = .zero
+    private var pasteMenuInteraction: UIEditMenuInteraction!
+    private var pasteMenuVisible = false
+    private var selectionMenuRequested = false
+    private var selectionBarVisible = false
+    private var transformHandle: Int?
+    private var transformRotation = false
+    private var lastPencilRoll: CGFloat?
+    private var accumulatedRoll: CGFloat = 0
+    private var barrelRotationActive = false
+    private var lastLineSnap: Int?
+    private var lastRotationSnap: Int?
+    private var lastShapePreviewTime: TimeInterval = 0
+    private var previewShape: InkShape?
+    private var fingerDown: [UITouch: CGPoint] = [:]
+    private var outsidePencilDown: [UITouch: CGPoint] = [:]
+    private var fingerHoldTimer: Timer?
+    private let legacyFeedback = UISelectionFeedbackGenerator()
+    // Stored properties cannot be conditionally available. Keep the cached
+    // generators in types available on our iOS 17 deployment target, and
+    // expose their iOS 17.5 APIs only through guarded computed properties.
+    private var canvasFeedbackStorage: UIFeedbackGenerator?
+    private var selectionFeedbackStorage: UISelectionFeedbackGenerator?
+
+    @available(iOS 17.5, *)
+    private var canvasFeedback: UICanvasFeedbackGenerator {
+        if let generator = canvasFeedbackStorage as? UICanvasFeedbackGenerator { return generator }
+        let generator = UICanvasFeedbackGenerator(view: self)
+        canvasFeedbackStorage = generator
+        return generator
+    }
+
+    @available(iOS 17.5, *)
+    private var selectionFeedback: UISelectionFeedbackGenerator {
+        if let generator = selectionFeedbackStorage { return generator }
+        let generator = UISelectionFeedbackGenerator(view: self)
+        selectionFeedbackStorage = generator
+        return generator
+    }
+
+    private var page = NotebookPage()
+    // Three stable bitmaps preserve marker/ink/tape ordering while writing.
+    // They are local to the current page size; panning only repositions them.
+    private var inkLayers: [UIImage?] = [nil, nil, nil]
+    private var inkLayerCount = -1
+    private var inkLayerSize: CGSize = .zero
+    private var settlingID: UUID?
+    private var settlingFrom: [StrokeSample] = []
+    private var settlingTo: [StrokeSample] = []
+    private var settlingStart: CFTimeInterval = 0
+    private var settlingLink: CADisplayLink?
+    private func invalidateInkLayers() {
+        inkLayerCount = -1
+        inkLayers = [nil, nil, nil]
+    }
+    private struct HistoryEntry {
+        let before: [InkStroke]
+        let after: [InkStroke]
+    }
+    private var undoStack: [HistoryEntry] = []
+    private var redoStack: [HistoryEntry] = []
+    private var pendingHistoryBefore: [InkStroke]?
+    private enum PreferenceKey {
+        static let tool = "goodnotes.selectedTool"
+        static let lastDrawingTool = "goodnotes.lastDrawingTool"
+        static let eraserMode = "goodnotes.eraserMode"
+        static let eraserSize = "goodnotes.eraserSize"
+        static let dock = "goodnotes.dockEdge"
+        static let protectPen = "goodnotes.protectFineliner" // V10 migration only
+        static let includePen = "goodnotes.includeFineliner"
+        static let autoDeselect = "goodnotes.autoDeselectEraser"
+    }
+    private var tool: DrawingTool = DrawingTool(rawValue:
+        UserDefaults.standard.string(forKey: PreferenceKey.tool) ?? "") ?? .fineliner
+    private var eraserMode: EraserMode = EraserMode(rawValue:
+        UserDefaults.standard.string(forKey: PreferenceKey.eraserMode) ?? "") ?? .standard
+    private var eraserSizeIndex: Int = {
+        let saved = UserDefaults.standard.object(forKey: PreferenceKey.eraserSize) as? Int ?? 1
+        return (0...2).contains(saved) ? saved : 1
+    }()
+    private var extraLassoFilters = ["Textmarker", "Buntstift", "Tape"].map {
+        UserDefaults.standard.object(forKey: "goodnotes.lassoFilter.\($0)") as? Bool ?? true
+    }
+    private var extraEraserFilters = ["Textmarker", "Buntstift", "Tape"].map {
+        UserDefaults.standard.object(forKey: "goodnotes.eraserFilter.\($0)") as? Bool ?? true
+    }
+    private var includeFineliner: Bool = {
+        if let saved = UserDefaults.standard.object(forKey: PreferenceKey.includePen) as? Bool {
+            return saved
+        }
+        // Preserve an existing V10 protection preference when inverting semantics.
+        return !UserDefaults.standard.bool(forKey: PreferenceKey.protectPen)
+    }()
+    private var autoDeselectEraser = UserDefaults.standard.bool(forKey: PreferenceKey.autoDeselect)
+    private var floatingHidden = false // Transient: intentionally NEVER persisted.
+    // Painted ring diameters are 26/48/78. Ink follows the EXACT same ratios;
+    // even the middle size is 40% larger on the paper than before.
+    private let eraserSizeFactors: [CGFloat] = [1.4 * 26 / 48, 1.4, 1.4 * 78 / 48]
+    // Keep the last drawing tool separately so later tools can join the toolbar.
+    private var lastNonEraserTool: DrawingTool = {
+        let saved = DrawingTool(rawValue:
+            UserDefaults.standard.string(forKey: PreferenceKey.lastDrawingTool) ?? "")
+        // Draw Shape is a separate mode; erasing must never reselect it (or
+        // the lasso) when returning to a drawing tool.
+        return saved == .eraser || saved == .lasso || saved == .drawShape ?
+            .fineliner : saved ?? .fineliner
+    }()
+    private var queuedTool: (tool: DrawingTool, pencil: Bool)?
+    private var pageSize: CGSize = .zero
+    private var canvasRect: CGRect = .zero
+    private var zoom: CGFloat = 1
+    private var gestureZoom: CGFloat = 1
+    private let maximumZoom: CGFloat = 8
+    private var pan: CGPoint = .zero
+    // Unrestricted finger translation is kept separately from the rubber-banded display.
+    // Never feed the softened position back into the active gesture.
+    private var gesturePan: CGPoint = .zero
+    private var panVelocity: CGPoint = .zero
+    private var panSampleTime: TimeInterval = 0
+    private var fingers: [UITouch: CGPoint] = [:]
+    private var gestureHadMultipleFingers = false
+    private var lastPinchCenter: CGPoint?
+    private var lastPinchDistance: CGFloat?
+    private var activePencil: UITouch?
+    private var strokeStart: TimeInterval = 0
+    private var lastEraserPoint: CGPoint?
+    private var spring: CADisplayLink?
+    private var hoverActive = false
+    private var hasSeenPencilHover = false
+    private var observedPencilRoll = false
+    private var previewTargetVisible = false
+    private var shadowTargetVisible = false
+    private var hoverExpiry: Timer?
+    private var shadowContact = false
+    private var pencilOnAccessory = false
+    private var holdTimer: Timer?
+    private var holdPoint: CGPoint = .zero
+    private var heldShape: InkShape?
+    private var strokeStartSnap: CGPoint?
+    private var lastSnapAnchor: CGPoint?
+    private var angleSnapDirection: Int?
+    private let shapeFeedback = UIImpactFeedbackGenerator(style: .medium)
+    private var floatingDock: DockEdge = DockEdge(rawValue:
+        UserDefaults.standard.string(forKey: PreferenceKey.dock) ?? "") ?? .top
+    private var lastPreviewDock: DockEdge = .top
+    private var canvasLayoutSize: CGSize = .zero
+    private var canvasLayoutStatusInset: CGFloat = -1
+    private var canvasLayoutBottomInset: CGFloat = -1
+    private var draggingFloating = false
+    private var outgoingBar: UIView?
+    private let floatingIcon = UIImageView()
+    private let penSettings = PenSettingsStore()
+    private let penDock = PenDockView()
+    private var activePenFamily: PenFamily {
+        PenFamily.allCases.first(where: { $0.drawingTool == tool }) ?? .main
+    }
+
+    private enum DockEdge: String { case top, left, right, bottom }
+    private var barHeight: CGFloat { 46 } // Same height as the second green bar.
+    private var upperGreenBaseHeight: CGFloat { 38.4 } // Keep bar 1 unchanged.
+    private var secondBarHeight: CGFloat { 46 } // Larger toolbar and tool targets.
+    // Compact eraser dock: contiguous size rings instead of three huge cells.
+    private var dockSize: CGSize { dockSize(for: floatingDock) }
+    private func dockSize(for edge: DockEdge) -> CGSize {
+        let side = edge == .left || edge == .right
+        return tool == .eraser ?
+            CGSize(width: min(bounds.width - 20, side ? 270 : 366), height: barHeight) :
+            tool == .lasso ? CGSize(width: bounds.width * 0.30, height: barHeight) :
+            CGSize(width: min(bounds.width - 20, penDock.preferredWidth()), height: barHeight)
+    }
+    private var eraserRadiusInPage: CGFloat {
+        InkGeometry.eraserRadius * 0.5 * eraserSizeFactors[eraserSizeIndex] * eraserMode.radiusFactor
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        if tool != .eraser && tool != .lasso && tool != .drawShape {
+            lastNonEraserTool = tool
+        }
+        penDock.mainKind = penSettings.options(.main).activeKind
+        penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
+        isMultipleTouchEnabled = true
+        backgroundColor = .clear
+        contentMode = .redraw
+
+        barContainer.isUserInteractionEnabled = true
+        upperBar.isUserInteractionEnabled = false // Rounded seam must never block tool taps.
+        upperShape.fillColor = UIColor(red: 0.14, green: 0.35, blue: 0.24, alpha: 1).cgColor
+        lowerShape.fillColor = UIColor(red: 0.62, green: 0.79, blue: 0.65, alpha: 1).cgColor
+        upperBar.layer.addSublayer(upperShape)
+        lowerBar.layer.addSublayer(lowerShape)
+        addSubview(barContainer)
+        floatingBar.backgroundColor = AppTheme.surface
+        floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        floatingBar.layer.borderWidth = 1
+        floatingBar.layer.shadowColor = UIColor.black.cgColor
+        floatingBar.layer.shadowOpacity = 0.20
+        floatingBar.layer.shadowRadius = 12
+        floatingBar.layer.shadowOffset = CGSize(width: 0, height: 5)
+        floatingBar.isUserInteractionEnabled = true
+        floatingBar.accessibilityLabel = "Werkzeugleiste ziehen und andocken"
+        floatingBar.layer.masksToBounds = false
+        modeButton.addTarget(self, action: #selector(openModes), for: .touchUpInside)
+        modeButton.display(eraserMode)
+        floatingBar.addSubview(modeButton)
+        let controlImage = UIImage(named: "EraserControls", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
+        controlsButton.setImage(controlImage, for: .normal)
+        controlsButton.imageView?.contentMode = .scaleAspectFit
+        controlsButton.accessibilityLabel = "Erweiterte Einstellungen"
+        controlsButton.addTarget(self, action: #selector(openControls), for: .touchUpInside)
+        floatingBar.addSubview(controlsButton)
+        for sizeButton in sizeButtons {
+            sizeButton.isSelectedSize = sizeButton.index == eraserSizeIndex
+            sizeButton.addTarget(self, action: #selector(selectEraserSize(_:)), for: .touchUpInside)
+            floatingBar.addSubview(sizeButton)
+        }
+        floatingIcon.contentMode = .scaleAspectFit
+        floatingIcon.isUserInteractionEnabled = false
+        floatingIcon.isHidden = true
+        floatingBar.addSubview(floatingIcon)
+        floatingBar.addSubview(penDock)
+        configurePenDock()
+        let dockPan = UIPanGestureRecognizer(target: self, action: #selector(dragFloating(_:)))
+        dockPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                     NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        floatingBar.addGestureRecognizer(dockPan)
+        dockPan.delegate = self
+        // The green bars cover the dock as it exits/enters the top edge.
+        insertSubview(floatingBar, belowSubview: barContainer)
+        historyBar.backgroundColor = AppTheme.surface
+        historyBar.layer.borderColor = floatingBar.layer.borderColor
+        historyBar.layer.borderWidth = 1
+        historyBar.layer.cornerRadius = 12
+        historyBar.layer.shadowColor = UIColor.black.cgColor
+        historyBar.layer.shadowOpacity = 0.17
+        historyBar.layer.shadowRadius = 10
+        historyBar.layer.shadowOffset = CGSize(width: 0, height: 4)
+        historyBar.isAccessibilityElement = false
+        addSubview(historyBar)
+        configureHistoryButton(undoButton, image: "Undo", label: "Rückgängig",
+                               action: #selector(undoAction))
+        configureHistoryButton(redoButton, image: "Redo", label: "Wiederholen",
+                               action: #selector(redoAction))
+        historyBar.addSubview(undoButton)
+        historyBar.addSubview(redoButton)
+        updateHistoryButtons()
+        let scrub = HistoryScrubRecognizer(target: self, action: #selector(scrubUndo(_:)))
+        undoButton.addGestureRecognizer(scrub)
+        undoTimeline.isUserInteractionEnabled = false
+        undoTimeline.isHidden = true
+        historyBar.insertSubview(undoTimeline, at: 0)
+        configurePopover()
+        let dismiss = OutsidePopoverTouch(target: nil, action: nil)
+        dismiss.cancelsTouchesInView = false
+        dismiss.outsideTouch = { [weak self] point in
+            guard let self, let kind = self.openPopover else { return }
+            let source = (kind == .lasso || kind == .lassoAdvanced) ? self.lassoButton :
+                kind == .modes ? self.modeButton : self.controlsButton
+            // Tapping the SAME opener must reach its action, so it can toggle.
+            if source.convert(source.bounds, to: self).contains(point) { return }
+            if !self.popover.frame.contains(point) { self.closePopover() }
+        }
+        addGestureRecognizer(dismiss)
+        // The upper bar's real circular corners reveal the light green bar underneath.
+        barContainer.addSubview(lowerBar)
+        barContainer.addSubview(upperBar)
+        let leftNames = ["BWSidebarGreen", "BWSearchGreen", "BWWorldGreen", "BWReadOnlyGreen"]
+        let rightNames = ["BWAddPageGreen", "Share", "BWMoreGreen"]
+        let leftLabels = ["Seitenleiste", "Suche", "Weltkugel", "Nur Lesen"]
+        let rightLabels = ["Seite hinzufügen", "Teilen", "Weitere Optionen"]
+        for (buttons, names, labels) in [(bar2Left, leftNames, leftLabels),
+                                         (bar2Right, rightNames, rightLabels)] {
+            for (index, button) in buttons.enumerated() {
+                button.setArtwork(UIImage(named: names[index], in: .module, compatibleWith: nil))
+                button.accessibilityLabel = labels[index] + " (noch ohne Funktion)"
+                button.layer.cornerRadius = 10
+                button.onActivation = { [weak self] view, pencil in
+                    guard let self else { return }
+                    if pencil { self.buttonFeedback(view, wasPencil: true) }
+                    else { self.legacyFeedback.selectionChanged() }
+                }
+                button.onHoverEntry = { [weak self] view in
+                    guard let self, #available(iOS 17.5, *) else { return }
+                    let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: self)
+                    self.canvasFeedback.alignmentOccurred(at: point)
+                }
+                lowerBar.addSubview(button) // Visual feedback only; no command.
+            }
+        }
+        homeButton.setArtwork(BlattwerkArtwork.fixed("BWHomeWhite", traits: traitCollection))
+        homeButton.iconSize = 22 // Original white art, not a tinted configuration image.
+        homeButton.accessibilityLabel = "Startseite (noch ohne Funktion)"
+        homeButton.onActivation = { [weak self] view, pencil in
+            guard let self else { return }
+            if pencil { self.buttonFeedback(view, wasPencil: true) }
+            else { self.legacyFeedback.selectionChanged() }
+        }
+        homeButton.onHoverEntry = { [weak self] view in
+            guard let self, #available(iOS 17.5, *) else { return }
+            let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: self)
+            self.canvasFeedback.alignmentOccurred(at: point)
+        }
+        upperBar.addSubview(homeButton)
+        barContainer.extraButtons = bar2Left + bar2Right + [homeButton]
+        configure(lassoButton, image: "BWLassoBlack", label: "Lasso", action: #selector(selectLasso))
+        updateLassoIcon()
+        setLassoIconInsets(selected: false)
+        lassoChevron.contentMode = .scaleAspectFit
+        lassoChevron.tintColor = AppTheme.muted
+        lassoChevron.isUserInteractionEnabled = false
+        lassoButton.addSubview(lassoChevron)
+        lassoDivider.backgroundColor = AppTheme.border
+        lowerBar.addSubview(lassoDivider)
+        configure(penButton, image: "BWPenColor", label: "Fineliner", action: #selector(selectPen))
+        configure(eraserButton, image: "BWEraserBlack", label: "Radiergummi", action: #selector(selectEraser))
+        // Tool selection in the SECOND green bar stays paper-white in Dark Mode.
+        selectedTile.backgroundColor = .white
+        selectedTile.layer.cornerRadius = 10
+        selectedTile.isUserInteractionEnabled = false
+        for plate in [lassoHoverFrame, penHoverFrame, eraserHoverFrame] {
+            plate.backgroundColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark ? UIColor(white: 0.92, alpha: 0.25) :
+                    UIColor(white: 0.05, alpha: 0.27)
+            }
+            plate.layer.cornerRadius = 13
+            plate.alpha = 0
+            plate.isUserInteractionEnabled = false
+            lowerBar.addSubview(plate) // Dark translucent frame stays BEHIND the white tile.
+        }
+        lassoButton.hoverFrame = lassoHoverFrame
+        penButton.hoverFrame = penHoverFrame
+        eraserButton.hoverFrame = eraserHoverFrame
+        lassoButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+        penButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+        eraserButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+        lowerBar.addSubview(selectedTile)
+        lowerBar.addSubview(lassoButton)
+        lowerBar.addSubview(penButton)
+        lowerBar.addSubview(eraserButton)
+        barContainer.lassoButton = lassoButton
+        barContainer.penButton = penButton
+        barContainer.eraserButton = eraserButton
+        refreshSelection()
+
+        previewOverlay.isUserInteractionEnabled = false
+        previewOverlay.backgroundColor = .clear
+        previewOverlay.alpha = 0
+        addSubview(previewOverlay)
+        hoverOverlay.isUserInteractionEnabled = false
+        hoverOverlay.backgroundColor = .clear
+        hoverOverlay.alpha = 0
+        addSubview(hoverOverlay) // Above both bars, including their outward corners.
+        selectionOverlay.isHidden = true
+        insertSubview(selectionOverlay, at: 0) // Below every toolbar and popup.
+        selectionBar.isHidden = true
+        selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
+        selectionBar.menuProvider = { [weak self] in self?.selectionActionsMenu() ?? UIMenu(children: []) }
+        insertSubview(selectionBar, aboveSubview: selectionOverlay) // Below Bar 3/windows.
+        copyNotice.text = "✓  Kopiert"
+        copyNotice.font = AppTheme.futuraDemi(18)
+        copyNotice.textColor = .white
+        copyNotice.textAlignment = .center
+        copyNotice.backgroundColor = UIColor(white: 0.08, alpha: 0.90)
+        copyNotice.layer.cornerRadius = 13
+        copyNotice.clipsToBounds = true
+        copyNotice.isHidden = true
+        addSubview(copyNotice)
+        pasteMenuInteraction = UIEditMenuInteraction(delegate: self)
+        addInteraction(pasteMenuInteraction)
+        bringSubviewToFront(hoverOverlay) // Pencil shadow remains above all app UI.
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        addGestureRecognizer(hover)
+        // Ancestor recognizer also sees Pencil contact on child buttons/bars.
+        // It never cancels their touches or tool selection.
+        let pose = PencilPoseRecognizer()
+        pose.cancelsTouchesInView = false
+        pose.delaysTouchesBegan = false
+        pose.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        pose.onPose = { [weak self] touch, contacting in
+            guard let self else { return }
+            self.shadowContact = contacting
+            let location = touch.location(in: self)
+            if contacting && !self.pencilOnAccessory &&
+                self.floatingBar.frame.contains(location) {
+                self.pencilOnAccessory = true
+                self.hoverActive = false
+                self.hoverExpiry?.invalidate()
+            }
+            if !contacting { self.pencilOnAccessory = false }
+            self.trackPencilPose(touch)
+            self.updateHoverCursor()
+        }
+        addGestureRecognizer(pose)
+        if #available(iOS 17.5, *) {
+            addInteraction(UIPencilInteraction(delegate: self))
+        } else {
+            let pencilInteraction = UIPencilInteraction()
+            pencilInteraction.delegate = self
+            addInteraction(pencilInteraction)
+        }
+        legacyFeedback.prepare()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in
+            view.applyTheme()
+            view.setNeedsDisplay()
+        }
+        applyTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // Always rasterize the vector page at the actual Retina screen scale.
+        contentScaleFactor = window?.screen.scale ?? UIScreen.main.scale
+        previewOverlay.contentScaleFactor = contentScaleFactor
+        hoverOverlay.contentScaleFactor = contentScaleFactor
+        setNeedsDisplay()
+    }
+
+    deinit {
+        settlingLink?.invalidate()
+        spring?.invalidate()
+        hoverExpiry?.invalidate()
+        squeezeTimer?.invalidate()
+        holdTimer?.invalidate()
+        fingerHoldTimer?.invalidate()
+        copyTimer?.invalidate()
+    }
+
+    private func applyTheme() {
+        floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        historyBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        undoButton.setArtwork(BlattwerkArtwork.fixed("BWUndo" +
+            (traitCollection.userInterfaceStyle == .dark ? "White" : "Black"), traits: traitCollection))
+        redoButton.setArtwork(BlattwerkArtwork.fixed("BWRedo" +
+            (traitCollection.userInterfaceStyle == .dark ? "White" : "Black"), traits: traitCollection))
+        undoButton.updateAppearance()
+        redoButton.updateAppearance()
+        updateToolArtwork()
+        penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
+        sizeButtons.forEach { $0.setNeedsDisplay() }
+        squeezeRing.setNeedsDisplay()
+        undoTimeline.setNeedsDisplay()
+    }
+
+    // UIKit chooses whether a Pencil Pro actually produces tactile feedback.
+    // Request it only for successfully activated buttons, never passive hover.
+    private func buttonFeedback(_ button: UIView, wasPencil: Bool) {
+        guard wasPencil else { return }
+        let location = button.convert(CGPoint(x: button.bounds.midX,
+                                              y: button.bounds.midY), to: self)
+        if #available(iOS 17.5, *) {
+            canvasFeedback.alignmentOccurred(at: location)
+            canvasFeedback.prepare()
+        } else {
+            shapeFeedback.impactOccurred()
+            shapeFeedback.prepare()
+        }
+    }
+
+    private func configure(_ button: ToolButton, image: String, label: String, action: Selector) {
+        button.setArtwork(UIImage(named: image, in: .module, compatibleWith: nil))
+        // The icon asset uses alwaysOriginal; ToolButton animates its own
+        // background for highlight and hover without deprecated UIButton APIs.
+        button.layer.cornerRadius = 10
+        button.accessibilityLabel = label
+        button.accessibilityHint = "Zeichenwerkzeug auswählen"
+        // Commit only on successful release inside the button; dragging away
+        // or cancelling must leave the white selection on its previous tool.
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    @objc private func selectLasso(_ sender: ToolButton) { select(.lasso, from: sender) }
+    @objc private func selectPen(_ sender: ToolButton) { select(.fineliner, from: sender) }
+    @objc private func selectEraser(_ sender: ToolButton) { select(.eraser, from: sender) }
+
+    private func select(_ newTool: DrawingTool, from button: ToolButton? = nil,
+                        pencilGesture: Bool = false) {
+        guard scrubOriginal == nil else { return }
+        finishSettlingStroke()
+        let fromPencil = pencilGesture || button?.wasPressedByPencil == true
+        if activePencil != nil {
+            // Don't merge a pen stroke with erasing if a double tap arrives mid-stroke.
+            // A second double tap can cancel the pending change before lift.
+            queuedTool = newTool == tool ? nil : (newTool, fromPencil)
+            return
+        }
+        if tool == newTool {
+            if let button {
+                buttonFeedback(button, wasPencil: fromPencil)
+                if newTool == .lasso {
+                    if openPopover == .lassoAdvanced { closePopover() }
+                    else { showPopover(.lasso) }
+                }
+                else { setFloatingHidden(!floatingHidden) }
+            }
+            return
+        }
+        if newTool != .eraser && newTool != .lasso && newTool != .drawShape {
+            lastNonEraserTool = newTool
+            UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.lastDrawingTool)
+        }
+        // A new tool always restores the dock, but its visibility is NOT saved.
+        if floatingHidden { floatingHidden = false; floatingBar.isHidden = false }
+        closePopover()
+        if newTool != .lasso { clearSelection() }
+        // If the user switches again mid-flight, start from the actually
+        // visible presentation position; never accumulate stale snapshots.
+        let visibleCenter = floatingBar.layer.presentation()?.position ?? floatingBar.center
+        let penToPen = tool != .lasso && tool != .eraser &&
+            newTool != .lasso && newTool != .eraser
+        let previous = tool == .lasso || penToPen ? nil :
+            floatingBar.snapshotView(afterScreenUpdates: false)
+        floatingBar.layer.removeAllAnimations()
+        outgoingBar?.layer.removeAllAnimations()
+        outgoingBar?.removeFromSuperview()
+        outgoingBar = nil
+        if let previous, !draggingFloating {
+            previous.bounds = floatingBar.bounds
+            previous.center = visibleCenter
+            previous.transform = floatingBar.transform
+            previous.isUserInteractionEnabled = false
+            outgoingBar = previous
+            insertSubview(previous, belowSubview: barContainer)
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           options: [.curveEaseInOut, .allowUserInteraction]) {
+                previous.center = self.offscreenCenter(for: self.floatingDock)
+            } completion: { _ in
+                previous.removeFromSuperview()
+                if self.outgoingBar === previous { self.outgoingBar = nil }
+            }
+        }
+        let oldPenBounds = floatingBar.bounds
+        tool = newTool
+        UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.tool)
+        floatingBar.isHidden = newTool == .lasso
+        if newTool != .lasso { configureFloating(square: false, edge: floatingDock) }
+        let previousLassoFrame = lassoButton.layer.presentation()?.frame ?? lassoButton.frame
+        let previousTileFrame = selectedTile.frame
+        refreshSelection()
+        penDock.mainKind = penSettings.options(.main).activeKind
+        penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
+        if penToPen { animatePenDockWidth(from: oldPenBounds) }
+        // Layout the new target first, then animate the real control and its hover surface.
+        animatingLassoWidth = false
+        layoutIfNeeded()
+        let targetLassoFrame = lassoButton.frame
+        animatingLassoWidth = true
+        selectedTile.frame = previousTileFrame
+        lassoButton.frame = previousLassoFrame
+        lassoHoverFrame.frame = previousLassoFrame.insetBy(dx: -3, dy: -3)
+        lassoChevron.isHidden = false
+        lassoChevron.alpha = newTool == .lasso ? 0 : 1
+        UIView.animate(withDuration: 0.27, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.lassoButton.frame = targetLassoFrame
+            self.lassoHoverFrame.frame = targetLassoFrame.insetBy(dx: -3, dy: -3)
+            self.lassoChevron.alpha = newTool == .lasso ? 1 : 0
+        } completion: { _ in
+            self.animatingLassoWidth = false
+            self.lassoChevron.isHidden = self.tool != .lasso
+        }
+        refreshFloatingIcon()
+        if !draggingFloating && newTool != .lasso && !penToPen {
+            floatingBar.center = offscreenCenter(for: floatingDock)
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           options: [.curveEaseInOut, .allowUserInteraction]) {
+                self.floatingBar.center = self.dockCenter(self.floatingDock)
+            }
+        }
+        let target = newTool == .eraser ? eraserButton :
+            newTool == .lasso ? lassoButton : penButton
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.selectedTile.frame = target.frame
+        }
+        updateSelectedTilePress()
+        updateHoverCursor()
+        let location = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: self)
+        if #available(iOS 17.5, *) {
+            if fromPencil {
+                // The selected tool snaps into its slot visually; canvas alignment
+                // feedback at that exact slot is routed to Pencil Pro when supported.
+                canvasFeedback.prepare()
+                canvasFeedback.alignmentOccurred(at: location)
+            } else {
+                selectionFeedback.prepare()
+                selectionFeedback.selectionChanged(at: location)
+            }
+        } else {
+            legacyFeedback.selectionChanged()
+            legacyFeedback.prepare()
+        }
+    }
+
+    private func configurePopover() {
+        popover.isHidden = true
+        popoverTitle.font = AppTheme.futuraDemi(20)
+        popoverTitle.textColor = AppTheme.ink
+        popoverTitle.textAlignment = .center
+        popover.contentView.addSubview(popoverTitle)
+        popoverClose.addTarget(self, action: #selector(closePopoverButton), for: .touchUpInside)
+        popover.contentView.addSubview(popoverClose)
+        popoverBack.addTarget(self, action: #selector(backFromLassoSettings(_:)), for: .touchUpInside)
+        popover.contentView.addSubview(popoverBack)
+        for choice in modeChoices {
+            choice.addTarget(self, action: #selector(selectEraserMode(_:)), for: .touchUpInside)
+            popover.contentView.addSubview(choice)
+        }
+        addSubview(popover)
+        configureSettings()
+        configureLassoPopover()
+        setupExtraFilters()
+        squeezeRing.isHidden = true
+        addSubview(squeezeRing)
+    }
+
+    private func configureSettings() {
+        func label(_ label: UILabel, text: String, size: CGFloat, muted: Bool = false) {
+            label.text = text
+            label.font = AppTheme.futuraDemi(size)
+            label.textColor = muted ? AppTheme.muted : AppTheme.ink
+            popover.contentView.addSubview(label)
+        }
+        label(filterHeading, text: "Filter", size: 17)
+        label(filterLabel, text: "Stift", size: 15)
+        label(filterHint, text: "Schalte alles aus, was vom Radierer ignoriert werden soll!",
+              size: 11, muted: true)
+        filterHint.adjustsFontSizeToFitWidth = true
+        filterHint.minimumScaleFactor = 0.8
+        label(autoLabel, text: "Automatisch abwählen", size: 15)
+        settingsDivider.backgroundColor = AppTheme.border
+        popover.contentView.addSubview(settingsDivider)
+        for row in [filterHoverRow, autoHoverRow] {
+            row.backgroundColor = AppTheme.hover
+            row.layer.cornerRadius = 10
+            row.isUserInteractionEnabled = false
+            row.alpha = 0
+            popover.contentView.insertSubview(row, at: 0)
+        }
+        for toggle in [filterSwitch, autoSwitch] {
+            toggle.onTintColor = .systemGreen
+            popover.contentView.addSubview(toggle)
+        }
+        filterSwitch.isOn = includeFineliner
+        autoSwitch.isOn = autoDeselectEraser
+        filterSwitch.accessibilityLabel = "Stift mitradieren"
+        autoSwitch.accessibilityLabel = "Radierer nach dem Radieren abwählen"
+        filterSwitch.addTarget(self, action: #selector(changePenFilter(_:)), for: .valueChanged)
+        autoSwitch.addTarget(self, action: #selector(changeAutoDeselect(_:)), for: .valueChanged)
+        for (button, title, action) in [
+            (clearPageButton, "Seite leeren", #selector(confirmClearPage(_:))),
+            (resetEraserButton, "Radierereinstellungen zurücksetzen", #selector(confirmResetEraser(_:)))
+        ] {
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = AppTheme.futuraDemi(14)
+            button.setTitleColor(.systemRed, for: .normal)
+            button.contentHorizontalAlignment = .left
+            button.accessibilityLabel = title
+            button.addTarget(self, action: action, for: .touchUpInside)
+            popover.contentView.addSubview(button)
+        }
+    }
+
+    @objc private func changePenFilter(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        includeFineliner = sender.isOn
+        UserDefaults.standard.set(includeFineliner, forKey: PreferenceKey.includePen)
+        UserDefaults.standard.removeObject(forKey: PreferenceKey.protectPen)
+    }
+
+    @objc private func changeAutoDeselect(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        autoDeselectEraser = sender.isOn
+        UserDefaults.standard.set(autoDeselectEraser, forKey: PreferenceKey.autoDeselect)
+    }
+
+    private func confirm(_ title: String, detail: String, action: @escaping () -> Void) {
+        guard let presenter = window?.rootViewController else { return }
+        let alert = UIAlertController(title: title, message: detail, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: title, style: .destructive) { _ in action() })
+        presenter.present(alert, animated: true)
+    }
+
+    @objc private func confirmClearPage(_ sender: AccessoryButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        guard activePencil == nil else { return }
+        confirm("Seite leeren", detail: "Möchtest du wirklich alles auf dieser Seite entfernen? Das kannst rückgängig gemacht werden!") { [weak self] in
+            guard let self, !self.page.strokes.isEmpty else { return }
+            let before = self.page.strokes
+            self.page.strokes.removeAll()
+            self.invalidateInkLayers()
+            self.clearSelection()
+            self.undoStack.append(HistoryEntry(before: before, after: []))
+            if self.undoStack.count > 30 { self.undoStack.removeFirst() }
+            self.redoStack.removeAll()
+            self.updateHistoryButtons()
+            self.setNeedsDisplay()
+            self.updateHoverCursor()
+            self.closePopover()
+        }
+    }
+
+    @objc private func confirmResetEraser(_ sender: AccessoryButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        guard activePencil == nil else { return }
+        confirm("Radierereinstellungen zurücksetzen", detail:
+            "Das kann nicht rückgängig gemacht werden!") { [weak self] in
+            guard let self else { return }
+            self.eraserMode = .standard
+            self.eraserSizeIndex = 1
+            self.includeFineliner = true
+            self.autoDeselectEraser = false
+            self.floatingDock = .top
+            self.lastPreviewDock = .top
+            for key in [PreferenceKey.eraserMode, PreferenceKey.eraserSize,
+                        PreferenceKey.protectPen, PreferenceKey.includePen,
+                        PreferenceKey.autoDeselect, PreferenceKey.dock] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            self.modeButton.display(.standard)
+            self.modeChoices.forEach { $0.setSelected($0.mode == .standard) }
+            self.sizeButtons.forEach { $0.isSelectedSize = $0.index == 1 }
+            self.filterSwitch.isOn = true
+            self.extraEraserFilters = [true, true, true]
+            for (index, toggle) in self.extraEraserSwitches.enumerated() {
+                toggle.isOn = true
+                UserDefaults.standard.removeObject(forKey:
+                    "goodnotes.eraserFilter.\(["Textmarker", "Buntstift", "Tape"][index])")
+            }
+            self.autoSwitch.isOn = false
+            self.configureFloating(square: false, edge: .top)
+            self.floatingBar.center = self.floatingHidden ? self.offscreenCenter(for: .top) : self.dockCenter(.top)
+            self.updateHoverCursor()
+            self.closePopover()
+        }
+    }
+
+    private func setupExtraFilters() {
+        for (index, title) in ["Textmarker", "Buntstift", "Tape"].enumerated() {
+            for (label, toggle, row, lasso) in [
+                (extraLassoLabels[index], extraLassoSwitches[index], extraLassoRows[index], true),
+                (extraEraserLabels[index], extraEraserSwitches[index], extraEraserRows[index], false)
+            ] {
+                label.text = title
+                label.font = AppTheme.futuraDemi(15)
+                label.textColor = AppTheme.ink
+                popover.contentView.addSubview(label)
+                toggle.tag = index
+                toggle.isOn = lasso ? extraLassoFilters[index] : extraEraserFilters[index]
+                toggle.onTintColor = .systemGreen
+                toggle.addTarget(self, action: lasso ? #selector(changeExtraLassoFilter(_:)) :
+                    #selector(changeExtraEraserFilter(_:)), for: .valueChanged)
+                popover.contentView.addSubview(toggle)
+                row.backgroundColor = AppTheme.hover
+                row.layer.cornerRadius = 10
+                row.alpha = 0
+                row.isUserInteractionEnabled = false
+                popover.contentView.insertSubview(row, at: 0)
+            }
+        }
+    }
+    @objc private func changeExtraLassoFilter(_ sender: PencilSwitch) {
+        guard extraLassoFilters.indices.contains(sender.tag) else { return }
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        extraLassoFilters[sender.tag] = sender.isOn
+        UserDefaults.standard.set(sender.isOn, forKey:
+            "goodnotes.lassoFilter.\(["Textmarker", "Buntstift", "Tape"][sender.tag])")
+    }
+    @objc private func changeExtraEraserFilter(_ sender: PencilSwitch) {
+        guard extraEraserFilters.indices.contains(sender.tag) else { return }
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        extraEraserFilters[sender.tag] = sender.isOn
+        UserDefaults.standard.set(sender.isOn, forKey:
+            "goodnotes.eraserFilter.\(["Textmarker", "Buntstift", "Tape"][sender.tag])")
+    }
+    private func filtered(_ stroke: InkStroke, lasso: Bool) -> Bool {
+        switch stroke.tool {
+        case .fineliner, .drawShape: return lasso ? lassoIncludePen : includeFineliner
+        case .highlighter: return lasso ? extraLassoFilters[0] : extraEraserFilters[0]
+        case .pencil: return lasso ? extraLassoFilters[1] : extraEraserFilters[1]
+        case .tape: return lasso ? extraLassoFilters[2] : extraEraserFilters[2]
+        case .lasso, .eraser: return false
+        }
+    }
+
+    private func configureLassoPopover() {
+        for choice in lassoModeChoices {
+            choice.addTarget(self, action: #selector(selectLassoMode(_:)), for: .touchUpInside)
+            popover.contentView.addSubview(choice)
+        }
+        for (label, text, size) in [(lassoFilterHeading, "In Auswahl inbegriffen:", CGFloat(16)),
+                                    (lassoFilterLabel, "Stift", CGFloat(15)),
+                                    (lassoRotationLabel, "Apple Pencil Pro Rotation beim Verschieben", CGFloat(14)),
+                                    (lassoCloseLoopLabel, "Während dem Umkreisen den Kreis schon schließen", CGFloat(13)),
+                                    (lassoColorLabel, "Farbe des Lassos", CGFloat(15)),
+                                    (lassoRotationExplanation,
+                                     "Diese Funktion kannst du nur benutzen, wenn du einen Apple Pencil Pro besitzt. Drehe deinen Stift um die eigene Achse, während du etwas ausgewählt hast, um die Auswahl gleichzeitig beim verschieben zu drehen!",
+                                     CGFloat(12))] {
+            label.text = text
+            label.font = AppTheme.futuraDemi(size)
+            label.textColor = AppTheme.ink
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.8
+            popover.contentView.addSubview(label)
+        }
+        lassoRotationExplanation.numberOfLines = 0
+        lassoRotationExplanation.textColor = AppTheme.muted
+        lassoCloseLoopLabel.numberOfLines = 2
+        for row in [lassoFilterHoverRow, lassoRotationHoverRow,
+                    lassoCloseLoopHoverRow, lassoColorHoverRow] {
+            row.backgroundColor = AppTheme.hover
+            row.layer.cornerRadius = 10
+            row.alpha = 0
+            row.isUserInteractionEnabled = false
+            popover.contentView.insertSubview(row, at: 0)
+        }
+        for toggle in [lassoFilterSwitch, lassoRotationSwitch, lassoCloseLoopSwitch] {
+            toggle.onTintColor = .systemGreen
+            popover.contentView.addSubview(toggle)
+        }
+        lassoFilterSwitch.isOn = lassoIncludePen
+        lassoFilterSwitch.accessibilityLabel = "Stift in Auswahl inbegriffen"
+        lassoFilterSwitch.addTarget(self, action: #selector(changeLassoFilter(_:)), for: .valueChanged)
+        lassoRotationSwitch.isOn = pencilRotationEnabled
+        lassoRotationSwitch.accessibilityLabel = "Apple Pencil Pro Rotation beim Verschieben"
+        lassoRotationSwitch.addTarget(self, action: #selector(changeLassoRotation(_:)), for: .valueChanged)
+        lassoCloseLoopSwitch.isOn = closeLassoWhileDrawing
+        lassoCloseLoopSwitch.accessibilityLabel = "Während dem Umkreisen den Kreis schon schließen"
+        lassoCloseLoopSwitch.addTarget(self, action: #selector(changeLassoClosing(_:)), for: .valueChanged)
+        lassoColorButton.backgroundColor = lassoColor
+        lassoColorButton.restingColor = lassoColor
+        lassoColorButton.layer.borderWidth = 1.5
+        lassoColorButton.layer.borderColor = AppTheme.border.cgColor
+        lassoColorButton.accessibilityLabel = "Farbe des Lassos wählen"
+        lassoColorButton.addTarget(self, action: #selector(openLassoColor(_:)), for: .touchUpInside)
+        popover.contentView.addSubview(lassoColorButton)
+        lassoAdvancedButton.setTitle("Erweiterte Einstellungen", for: .normal)
+        lassoAdvancedButton.setTitleColor(AppTheme.ink, for: .normal)
+        lassoAdvancedButton.titleLabel?.font = AppTheme.futuraDemi(15)
+        lassoAdvancedButton.addTarget(self, action: #selector(openLassoAdvanced(_:)), for: .touchUpInside)
+        popover.contentView.addSubview(lassoAdvancedButton)
+        lassoResetButton.setTitle("Lassoeinstellungen zurücksetzen", for: .normal)
+        lassoResetButton.setTitleColor(.systemRed, for: .normal)
+        lassoResetButton.titleLabel?.font = AppTheme.futuraDemi(15)
+        lassoResetButton.addTarget(self, action: #selector(confirmResetLasso(_:)), for: .touchUpInside)
+        popover.contentView.addSubview(lassoResetButton)
+    }
+    @objc private func selectLassoMode(_ sender: LassoModeChoice) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        lassoMode = sender.mode
+        UserDefaults.standard.set(lassoMode.rawValue, forKey: "goodnotes.lassoMode")
+        lassoModeChoices.forEach { $0.setSelected($0.mode == lassoMode) }
+        updateLassoIcon()
+    }
+    private func updateLassoIcon() { updateToolArtwork() }
+
+    private func updateToolArtwork() {
+        // Bar 2 remains light green even in Dark Mode, so idle icons stay
+        // black; Bar 3 and the popovers choose their monochrome by surface.
+        let lightBar = UITraitCollection(userInterfaceStyle: .light)
+        let lasso = lassoMode == .freehand ? "BWLasso" : "BWBoxLasso"
+        lassoButton.setArtwork(BlattwerkArtwork.image(lasso,
+            selected: tool == .lasso, traits: lightBar))
+        penButton.setArtwork(BlattwerkArtwork.image("BWPen",
+            selected: tool != .lasso && tool != .eraser, traits: lightBar))
+        eraserButton.setArtwork(BlattwerkArtwork.image("BWEraser",
+            selected: tool == .eraser, traits: lightBar))
+    }
+
+    private func setLassoIconInsets(selected: Bool) {
+        lassoButton.iconTrailingSpace = selected ? 17 : 0
+    }
+    @objc private func changeLassoFilter(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        lassoIncludePen = sender.isOn
+        UserDefaults.standard.set(lassoIncludePen, forKey: "goodnotes.lassoIncludePen")
+    }
+    @objc private func changeLassoRotation(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        pencilRotationEnabled = sender.isOn
+        UserDefaults.standard.set(pencilRotationEnabled, forKey: "goodnotes.pencilRotationEnabled")
+    }
+    @objc private func changeLassoClosing(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        closeLassoWhileDrawing = sender.isOn
+        UserDefaults.standard.set(closeLassoWhileDrawing, forKey: "goodnotes.closeLassoWhileDrawing")
+        updateSelectionOverlay()
+    }
+    @objc private func openLassoColor(_ sender: AccessoryButton) {
+        let picker = LassoColorPickerViewController(color: lassoColor)
+        picker.onChange = { [weak self] color in self?.updateLassoColor(color) }
+        window?.rootViewController?.present(picker, animated: true)
+    }
+    private func updateLassoColor(_ color: UIColor) {
+        lassoColor = color
+        lassoColorButton.restingColor = color
+        selectionOverlay.inkColor = color
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
+        UserDefaults.standard.set([Double(red), Double(green), Double(blue), Double(alpha)],
+                                  forKey: "goodnotes.lassoColor")
+    }
+    @objc private func openLassoAdvanced(_ sender: AccessoryButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        showPopover(.lassoAdvanced)
+    }
+    @objc private func backFromLassoSettings(_ sender: GlassBackButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        showPopover(.lasso)
+    }
+    @objc private func confirmResetLasso(_ sender: AccessoryButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        confirm("Lassoeinstellungen zurücksetzen", detail: "Das kann nicht rückgängig gemacht werden!") { [weak self] in
+            guard let self else { return }
+            self.lassoMode = .freehand
+            self.lassoIncludePen = true
+            self.pencilRotationEnabled = true
+            self.closeLassoWhileDrawing = false
+            self.lassoColor = Self.defaultLassoColor
+            for key in ["goodnotes.lassoMode", "goodnotes.lassoIncludePen",
+                        "goodnotes.pencilRotationEnabled", "goodnotes.closeLassoWhileDrawing",
+                        "goodnotes.lassoColor"] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            self.lassoFilterSwitch.isOn = true
+            self.extraLassoFilters = [true, true, true]
+            for (index, toggle) in self.extraLassoSwitches.enumerated() {
+                toggle.isOn = true
+                UserDefaults.standard.removeObject(forKey:
+                    "goodnotes.lassoFilter.\(["Textmarker", "Buntstift", "Tape"][index])")
+            }
+            self.lassoRotationSwitch.isOn = true
+            self.lassoCloseLoopSwitch.isOn = false
+            self.lassoColorButton.restingColor = self.lassoColor
+            self.selectionOverlay.inkColor = self.lassoColor
+            self.lassoModeChoices.forEach { $0.setSelected($0.mode == .freehand) }
+            self.updateLassoIcon()
+            self.closePopover()
+        }
+    }
+
+    @objc private func openModes(_ sender: EraserModeButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        showPopover(.modes)
+    }
+    @objc private func openControls(_ sender: AccessoryButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        showPopover(.controls)
+    }
+    @objc private func closePopoverButton(_ sender: GlassCloseButton) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        closePopover()
+    }
+
+    private func showPopover(_ kind: PopoverKind) {
+        guard activePencil == nil else { return }
+        if openPopover == kind {
+            closePopover()
+            return
+        }
+        let withinLasso = (openPopover == .lasso && kind == .lassoAdvanced) ||
+            (openPopover == .lassoAdvanced && kind == .lasso)
+        let hoverRows = [lassoFilterHoverRow, lassoRotationHoverRow,
+                         lassoCloseLoopHoverRow, lassoColorHoverRow]
+        let outgoingAll = openPopover == .lasso ? lassoItems : lassoAdvancedItems
+        let outgoing = outgoingAll.filter { item in !hoverRows.contains { $0 === item } }
+        let incoming = (kind == .lasso ? lassoItems : lassoAdvancedItems).filter { item in
+            !hoverRows.contains { $0 === item }
+        }
+        let direction: CGFloat = kind == .lassoAdvanced ? 1 : -1
+        let travel = popover.bounds.width > 0 ? popover.bounds.width : 390
+        if openPopover != nil && !withinLasso { closePopover(animated: false) }
+        openPopover = kind
+        popover.isHidden = false
+        popoverTitle.text = kind == .modes ? "Radierertyp" :
+            kind == .lasso ? "Lasso" : "Erweiterte Einstellungen"
+        popoverTitle.font = AppTheme.futuraDemi(kind == .modes || kind == .lasso ? 20 : 16)
+        popoverBack.isHidden = kind != .lassoAdvanced
+        for item in lassoItems { item.isHidden = kind != .lasso && !withinLasso }
+        for item in lassoAdvancedItems { item.isHidden = kind != .lassoAdvanced && !withinLasso }
+        if kind == .lassoAdvanced && lassoMode == .rectangle {
+            for item in [lassoCloseLoopLabel, lassoCloseLoopSwitch, lassoCloseLoopHoverRow] {
+                item.isHidden = true
+            }
+        }
+        lassoModeChoices.forEach { $0.setSelected($0.mode == lassoMode) }
+        for item in settingsItems { item.isHidden = kind != .controls }
+        for choice in modeChoices {
+            choice.isHidden = kind != .modes
+            choice.setSelected(choice.mode == eraserMode)
+        }
+        if withinLasso {
+            popover.isUserInteractionEnabled = false
+            for item in incoming {
+                item.alpha = 0
+                item.transform = CGAffineTransform(translationX: direction * travel, y: 0)
+            }
+        }
+        positionPopover(animated: withinLasso)
+        if withinLasso {
+            UIView.animate(withDuration: 0.52, delay: 0,
+                           options: [.curveEaseInOut, .beginFromCurrentState]) {
+                for item in outgoing {
+                    item.alpha = 0
+                    item.transform = CGAffineTransform(translationX: -direction * travel, y: 0)
+                }
+                for item in incoming { item.alpha = 1; item.transform = .identity }
+            } completion: { _ in
+                if kind == .lassoAdvanced && self.lassoMode == .rectangle {
+                    for item in [self.lassoCloseLoopLabel, self.lassoCloseLoopSwitch,
+                                 self.lassoCloseLoopHoverRow] { item.isHidden = true }
+                }
+                for item in outgoing { item.isHidden = true; item.alpha = 1; item.transform = .identity }
+                self.lassoFilterHoverRow.isHidden = kind != .lasso
+                self.lassoRotationHoverRow.isHidden = kind != .lassoAdvanced
+                self.lassoCloseLoopHoverRow.isHidden = kind != .lassoAdvanced || self.lassoMode == .rectangle
+                self.lassoColorHoverRow.isHidden = kind != .lassoAdvanced
+                self.popover.isUserInteractionEnabled = true
+            }
+            updateHoverCursor()
+            return
+        }
+        // Grow from the bubble's pointed corner toward the content.
+        popover.layer.removeAllAnimations()
+        popover.alpha = 0
+        popover.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
+                       options: [.allowUserInteraction]) {
+            self.popover.alpha = 1
+            self.popover.transform = .identity
+        }
+        updateHoverCursor()
+    }
+
+    private func positionPopover(animated: Bool) {
+        guard let kind = openPopover else { return }
+        let isLasso = kind == .lasso || kind == .lassoAdvanced
+        let source: UIView = isLasso ? lassoButton : kind == .modes ? modeButton : controlsButton
+        let anchor = source.convert(source.bounds, to: self)
+        let width: CGFloat = kind == .modes ? 410 : kind == .controls ? 358 : 390
+        let height: CGFloat = kind == .modes ? 218 : kind == .controls ? 490 :
+            kind == .lasso ? 470 : (lassoMode == .freehand ? 440 : 375)
+        let edge: DockEdge = isLasso ? .top : floatingDock
+        let x: CGFloat, y: CGFloat
+        let pointer: AccessoryBubble.PointerEdge
+        switch edge {
+        case .left:
+            x = min(bounds.width - width - 12, anchor.maxX + 8)
+            y = min(max(12, anchor.midY - height / 2), bounds.height - height - 12)
+            pointer = .left
+        case .right:
+            x = max(12, anchor.minX - width - 8)
+            y = min(max(12, anchor.midY - height / 2), bounds.height - height - 12)
+            pointer = .right
+        case .top, .bottom:
+            x = min(max(12, anchor.midX - width / 2), bounds.width - width - 12)
+            let below = edge == .top && anchor.maxY + height + 10 < bounds.maxY - safeAreaInsets.bottom
+            y = min(max(12, below ? anchor.maxY + 8 : anchor.minY - height - 8),
+                    bounds.height - height - 12)
+            pointer = below ? .top : .bottom
+        }
+        let target = CGRect(x: x, y: y, width: width, height: height)
+        popover.pointerEdge = pointer
+        popover.pointerX = anchor.midX - target.minX
+        popover.pointerY = anchor.midY - target.minY
+        let contentTop: CGFloat = pointer == .top ? 12 : 0
+        let contentLeft: CGFloat = pointer == .left ? 12 : 0
+        let contentRight: CGFloat = pointer == .right ? 12 : 0
+        popoverTitle.frame = CGRect(x: contentLeft + 35, y: contentTop + 16,
+                                     width: width - 70 - contentLeft - contentRight, height: 31)
+        popoverClose.frame = CGRect(x: width - 65 - contentRight, y: contentTop + 9,
+                                    width: 52, height: 52)
+        popoverBack.frame = CGRect(x: contentLeft + 13, y: contentTop + 9,
+                                   width: 52, height: 52)
+        if kind == .modes {
+            let margin: CGFloat = 16 + contentLeft
+            let gap: CGFloat = 10
+            let cardWidth = (width - contentLeft - contentRight - 32 - 2 * gap) / 3
+            for (index, choice) in modeChoices.enumerated() {
+                choice.frame = CGRect(x: margin + CGFloat(index) * (cardWidth + gap),
+                                      y: contentTop + 70, width: cardWidth, height: 112)
+            }
+        } else if kind == .controls {
+            let left: CGFloat = 24 + contentLeft
+            let right: CGFloat = width - 75 - contentRight
+            filterHeading.frame = CGRect(x: left, y: contentTop + 68, width: 180, height: 25)
+            filterLabel.frame = CGRect(x: left, y: contentTop + 103, width: 220, height: 31)
+            filterHoverRow.frame = CGRect(x: left - 8, y: contentTop + 98,
+                                          width: width - 32 - contentLeft - contentRight, height: 42)
+            filterSwitch.frame = CGRect(x: right, y: contentTop + 101, width: 51, height: 31)
+            for index in 0..<3 {
+                let rowY = contentTop + 143 + CGFloat(index) * 40
+                extraEraserRows[index].frame = CGRect(x: left - 8, y: rowY - 4,
+                    width: width - 32 - contentLeft - contentRight, height: 39)
+                extraEraserLabels[index].frame = CGRect(x: left, y: rowY, width: 210, height: 29)
+                extraEraserSwitches[index].frame = CGRect(x: right, y: rowY, width: 51, height: 31)
+            }
+            filterHint.frame = CGRect(x: left, y: contentTop + 268,
+                                      width: width - 48 - contentLeft - contentRight, height: 23)
+            settingsDivider.frame = CGRect(x: left, y: contentTop + 298,
+                                           width: width - 48 - contentLeft - contentRight, height: 1)
+            clearPageButton.frame = CGRect(x: left, y: contentTop + 311,
+                                           width: width - 48 - contentLeft - contentRight, height: 30)
+            autoLabel.frame = CGRect(x: left, y: contentTop + 354, width: 245, height: 29)
+            autoHoverRow.frame = CGRect(x: left - 8, y: contentTop + 345,
+                                        width: width - 32 - contentLeft - contentRight, height: 42)
+            autoSwitch.frame = CGRect(x: right, y: contentTop + 350, width: 51, height: 31)
+            resetEraserButton.frame = CGRect(x: left, y: contentTop + 409,
+                width: width - 48 - contentLeft - contentRight, height: 30)
+        } else if kind == .lasso {
+            let left: CGFloat = contentLeft + 18
+            let cardWidth = (width - contentLeft - contentRight - 46) / 2
+            for (index, choice) in lassoModeChoices.enumerated() {
+                choice.frame = CGRect(x: left + CGFloat(index) * (cardWidth + 10),
+                                      y: contentTop + 68, width: cardWidth, height: 98)
+            }
+            lassoFilterHeading.frame = CGRect(x: left + 4, y: contentTop + 181,
+                                              width: width - 55, height: 25)
+            lassoFilterLabel.frame = CGRect(x: left + 4, y: contentTop + 214,
+                                            width: 240, height: 29)
+            lassoFilterHoverRow.frame = CGRect(x: left, y: contentTop + 209,
+                width: width - 2 * left - contentRight, height: 42)
+            lassoFilterSwitch.frame = CGRect(x: width - 76 - contentRight,
+                                             y: contentTop + 211, width: 51, height: 31)
+            for index in 0..<3 {
+                let rowY = contentTop + 250 + CGFloat(index) * 42
+                extraLassoRows[index].frame = CGRect(x: left, y: rowY - 3,
+                    width: width - 2 * left - contentRight, height: 39)
+                extraLassoLabels[index].frame = CGRect(x: left + 4, y: rowY, width: 210, height: 29)
+                extraLassoSwitches[index].frame = CGRect(x: width - 76 - contentRight,
+                    y: rowY, width: 51, height: 31)
+            }
+            lassoAdvancedButton.frame = CGRect(x: left, y: contentTop + 396,
+                width: width - 2 * left - contentRight, height: 36)
+        } else {
+            lassoRotationLabel.frame = CGRect(x: contentLeft + 22, y: contentTop + 86,
+                width: width - 105 - contentLeft - contentRight, height: 32)
+            lassoRotationHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + 81,
+                width: width - 28 - contentLeft - contentRight, height: 42)
+            lassoRotationSwitch.frame = CGRect(x: width - 77 - contentRight,
+                y: contentTop + 86, width: 51, height: 31)
+            lassoRotationExplanation.frame = CGRect(x: contentLeft + 22, y: contentTop + 134,
+                width: width - 44 - contentLeft - contentRight, height: 91)
+            lassoCloseLoopLabel.frame = CGRect(x: contentLeft + 22, y: contentTop + 238,
+                width: width - 105 - contentLeft - contentRight, height: 42)
+            lassoCloseLoopHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + 235,
+                width: width - 28 - contentLeft - contentRight, height: 48)
+            lassoCloseLoopSwitch.frame = CGRect(x: width - 77 - contentRight,
+                y: contentTop + 244, width: 51, height: 31)
+            let colorY: CGFloat = lassoMode == .freehand ? 301 : 240
+            let resetY: CGFloat = lassoMode == .freehand ? 365 : 305
+            lassoColorHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + colorY - 5,
+                width: width - 28 - contentLeft - contentRight, height: 44)
+            lassoColorLabel.frame = CGRect(x: contentLeft + 22, y: contentTop + colorY,
+                width: 230, height: 32)
+            lassoColorButton.frame = CGRect(x: width - 77 - contentRight,
+                y: contentTop + colorY - 2, width: 51, height: 34)
+            lassoResetButton.frame = CGRect(x: contentLeft + 22, y: contentTop + resetY,
+                width: width - 44 - contentLeft - contentRight, height: 35)
+        }
+        if animated {
+            UIView.animate(withDuration: 0.52, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.popover.frame = target
+                self.popover.pinAnimationToPointer()
+            }
+        } else {
+            popover.frame = target
+            popover.pinAnimationToPointer()
+        }
+    }
+
+    private func closePopover(animated: Bool = true) {
+        guard openPopover != nil else { return }
+        openPopover = nil
+        popover.layer.removeAllAnimations()
+        if !animated {
+            popover.isHidden = true
+            popover.alpha = 1
+            popover.transform = .identity
+            return
+        }
+        UIView.animate(withDuration: 0.17, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.popover.alpha = 0
+            self.popover.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+        } completion: { _ in
+            if self.openPopover == nil {
+                self.popover.isHidden = true
+                self.popover.transform = .identity
+            }
+        }
+    }
+
+    @objc private func selectEraserMode(_ choice: EraserModeChoice) {
+        buttonFeedback(choice, wasPencil: choice.wasPressedByPencil)
+        eraserMode = choice.mode
+        UserDefaults.standard.set(eraserMode.rawValue, forKey: PreferenceKey.eraserMode)
+        modeButton.display(eraserMode)
+        modeChoices.forEach { $0.setSelected($0.mode == eraserMode) }
+        // Keep the type window open so modes can be compared immediately.
+        updateHoverCursor()
+    }
+
+    @objc private func selectEraserSize(_ button: EraserSizeButton) {
+        buttonFeedback(button, wasPencil: button.wasPressedByPencil)
+        eraserSizeIndex = button.index
+        UserDefaults.standard.set(eraserSizeIndex, forKey: PreferenceKey.eraserSize)
+        sizeButtons.forEach { $0.isSelectedSize = $0.index == eraserSizeIndex }
+        updateHoverCursor()
+    }
+
+    private func configureHistoryButton(_ button: HistoryButton, image: String,
+                                        label: String, action: Selector) {
+        let base = image == "Undo" ? "BWUndo" : "BWRedo"
+        button.setArtwork(BlattwerkArtwork.fixed(base +
+            (traitCollection.userInterfaceStyle == .dark ? "White" : "Black"),
+            traits: traitCollection))
+        button.accessibilityLabel = label
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    private func updateHistoryButtons() {
+        let idle = activePencil == nil
+        // During writing these controls keep their normal appearance but
+        // never accept input; no distracting grey/disabled transition.
+        if !idle {
+            undoButton.isPencilHovered = false
+            redoButton.isPencilHovered = false
+        }
+        // Freeze the visual state while a Pencil stroke is in progress:
+        // disable interaction, but do not fade or newly light either button.
+        if idle {
+            undoButton.showsUnavailable = undoStack.isEmpty
+            redoButton.showsUnavailable = redoStack.isEmpty
+        }
+        undoButton.isEnabled = !undoStack.isEmpty && idle
+        redoButton.isEnabled = !redoStack.isEmpty && idle
+    }
+
+    private func joinConnectedLines() -> Bool {
+        guard page.strokes.count >= 2,
+              let newest = page.strokes.last, let newLine = newest.shape,
+              newLine.kind == .line else { return false }
+        let tolerance = 8 / max(1, pageFrame.width)
+        func close(_ a: CGPoint, _ b: CGPoint) -> Bool {
+            hypot(a.x - b.x, (a.y - b.y) * InkGeometry.pageAspect) < tolerance
+        }
+        for index in page.strokes.indices.dropLast().reversed() {
+            let old = page.strokes[index]
+            guard old.tool == newest.tool, old.appearance == newest.appearance,
+                  let previous = old.shape, previous.kind == .line else { continue }
+            var vertices: [CGPoint]?
+            if close(previous.end, newLine.start) {
+                vertices = [previous.start, previous.end, newLine.end]
+            } else if close(previous.start, newLine.start) {
+                vertices = [previous.end, previous.start, newLine.end]
+            } else if close(previous.end, newLine.end) {
+                vertices = [previous.start, previous.end, newLine.start]
+            } else if close(previous.start, newLine.end) {
+                vertices = [previous.end, previous.start, newLine.start]
+            }
+            guard let vertices else { continue }
+            var combined = InkStroke(tool: old.tool, samples: [], appearance: old.appearance)
+            combined.setShape(InkShape(kind: .polyline, start: vertices[0],
+                end: vertices[2], vertices: vertices))
+            page.strokes.removeLast()
+            page.strokes.remove(at: index)
+            page.strokes.append(combined)
+            return true
+        }
+        return false
+    }
+
+    private func recordCompletedGesture() {
+        guard let before = pendingHistoryBefore else { return }
+        pendingHistoryBefore = nil
+        if tool == .drawShape, let index = page.strokes.indices.last,
+           let shape = ShapeRecognition.recognize(page.strokes[index].samples,
+                                                  pageWidth: pageFrame.width) {
+            page.strokes[index].setShape(shape)
+        }
+        if tool == .highlighter && penSettings.options(.marker).straightLine,
+           let index = page.strokes.indices.last,
+           let shape = ShapeRecognition.recognize(page.strokes[index].samples,
+                                                pageWidth: pageFrame.width),
+           shape.kind == .line { page.strokes[index].setShape(shape) }
+        let options = penSettings.options(activePenFamily)
+        if options.drawAndHold && options.alignShapes &&
+           (tool == .fineliner || tool == .pencil), joinConnectedLines() {
+            invalidateInkLayers() // An earlier cached stroke was replaced.
+        }
+        previewShape = nil
+        guard before != page.strokes else { return }
+        if tool == .eraser { invalidateInkLayers() }
+        // History records the settled geometry. For a brief moment the canvas
+        // still shows the as-drawn samples, then animates the entire line into
+        // the corrected path. The stable raster cache excludes it until done.
+        var settlement: (UUID, [StrokeSample], [StrokeSample])?
+        if tool != .eraser && tool != .drawShape,
+           let index = page.strokes.indices.last,
+           page.strokes[index].shape == nil && !page.strokes[index].wasPrecisionClipped {
+            let amount = penSettings.options(activePenFamily).subtype.stabilization
+            let original = page.strokes[index].samples
+            if amount > 0 && original.count >= 4 {
+                let corrected = settledSamples(original, amount: amount)
+                if corrected != original {
+                    settlement = (page.strokes[index].id, original, corrected)
+                    page.strokes[index].samples = corrected
+                }
+            }
+        }
+        undoStack.append(HistoryEntry(before: before, after: page.strokes))
+        if let (id, original, corrected) = settlement {
+            page.strokes[page.strokes.count - 1].samples = original
+            beginSettlingStroke(id: id, from: original, to: corrected)
+        }
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll() // A new stroke invalidates the redo branch.
+        updateHistoryButtons()
+        reconcileSelectionAfterHistory()
+    }
+
+    private func settledSamples(_ samples: [StrokeSample], amount: Int) -> [StrokeSample] {
+        let radius = min(24, 4 + amount / 5)
+        let strength = 0.25 + Double(amount) * 0.007
+        var result = samples
+        for index in 1..<(samples.count - 1) {
+            let left = max(0, index - radius), right = min(samples.count - 1, index + radius)
+            var sumX = 0.0, sumY = 0.0, total = 0.0
+            for neighbor in left...right {
+                let weight = Double(radius + 1 - abs(index - neighbor))
+                sumX += samples[neighbor].x * weight
+                sumY += samples[neighbor].y * weight
+                total += weight
+            }
+            let edge = min(1.0, Double(min(index, samples.count - 1 - index)) / Double(radius))
+            let blend = strength * edge
+            result[index].x += (sumX / total - samples[index].x) * blend
+            result[index].y += (sumY / total - samples[index].y) * blend
+        }
+        return result // first and last endpoints stay anchored
+    }
+
+    private func beginSettlingStroke(id: UUID, from: [StrokeSample], to: [StrokeSample]) {
+        settlingID = id
+        settlingFrom = from
+        settlingTo = to
+        settlingStart = CACurrentMediaTime()
+        settlingLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(advanceSettlingStroke(_:)))
+        link.preferredFramesPerSecond = 30
+        link.add(to: .main, forMode: .common)
+        settlingLink = link
+        setNeedsDisplay()
+    }
+
+    @objc private func advanceSettlingStroke(_ link: CADisplayLink) {
+        guard let id = settlingID, page.strokes.last?.id == id else {
+            settlingID = nil
+            settlingLink?.invalidate(); settlingLink = nil
+            settlingFrom.removeAll(); settlingTo.removeAll()
+            invalidateInkLayers()
+            return
+        }
+        let progress = min(1, max(0, (link.timestamp - settlingStart) / 0.52))
+        if progress >= 1 { finishSettlingStroke(); return }
+        let eased = progress * progress * (3 - 2 * progress)
+        let index = page.strokes.count - 1
+        for i in settlingFrom.indices {
+            page.strokes[index].samples[i].x = settlingFrom[i].x +
+                (settlingTo[i].x - settlingFrom[i].x) * eased
+            page.strokes[index].samples[i].y = settlingFrom[i].y +
+                (settlingTo[i].y - settlingFrom[i].y) * eased
+        }
+        setNeedsDisplay()
+    }
+
+    private func finishSettlingStroke() {
+        guard let id = settlingID else { return }
+        if page.strokes.last?.id == id { page.strokes[page.strokes.count - 1].samples = settlingTo }
+        settlingID = nil
+        settlingLink?.invalidate(); settlingLink = nil
+        settlingFrom.removeAll(); settlingTo.removeAll()
+        setNeedsDisplay()
+    }
+
+    private var availableScrubSteps: Int {
+        let room = max(0, bounds.height - safeAreaInsets.bottom - historyBar.frame.minY - 58)
+        return min(undoStack.count, Int(room / 46))
+    }
+
+    private func layoutUndoTimeline(animateSnap: Bool = false) {
+        let steps = availableScrubSteps
+        undoTimeline.steps = steps
+        undoTimeline.selectedSteps = scrubCount
+        let height = barHeight + CGFloat(steps) * 46
+        historyBar.frame = CGRect(x: scrubRailFrame.minX, y: scrubRailFrame.minY,
+                                  width: 48, height: height)
+        historyBar.layer.shadowPath = UIBezierPath(roundedRect: historyBar.bounds,
+            cornerRadius: 12).cgPath
+        undoTimeline.frame = historyBar.bounds
+        // The handle glides slightly within its square slot, never resting on
+        // a separator. Crossing a slot animates smoothly to its new center.
+        let nearest = CGFloat(scrubCount) * 46
+        let offset = max(-5, min(5, scrubTravel - nearest))
+        let target = CGRect(x: 7, y: 6 + nearest + offset,
+                            width: 34, height: 34)
+        if animateSnap {
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.undoButton.frame = target
+            }
+        } else { undoButton.frame = target }
+    }
+
+    @objc private func scrubUndo(_ gesture: HistoryScrubRecognizer) {
+        switch gesture.state {
+        case .began:
+            guard activePencil == nil, !undoStack.isEmpty else { return }
+            closePopover()
+            scrubOriginal = page.strokes
+            scrubIsPencil = gesture.wasPressedByPencil
+            scrubCount = 0
+            scrubTravel = 0
+            scrubRailFrame = historyBar.frame
+            scrubUndoFrame = undoButton.frame
+            scrubRedoFrame = redoButton.frame
+            redoButton.isHidden = true
+            clearSelection()
+            undoButton.isScrubbing = true
+            undoTimeline.isHidden = false
+            layoutUndoTimeline()
+            if scrubIsPencil, #available(iOS 17.5, *) { canvasFeedback.prepare() }
+            else { legacyFeedback.prepare() }
+            fallthrough
+        case .changed:
+            guard let original = scrubOriginal else { return }
+            scrubTravel = min(CGFloat(availableScrubSteps) * 46,
+                              max(0, gesture.translation(in: self).y))
+            let count = min(availableScrubSteps, Int((scrubTravel / 46).rounded()))
+            let previousCount = scrubCount
+            scrubCount = count
+            layoutUndoTimeline(animateSnap: count != previousCount)
+            guard count != previousCount else { return }
+            page.strokes = count == 0 ? original : undoStack[undoStack.count - count].before
+            setNeedsDisplay()
+            for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
+                               through: count, by: count > previousCount ? 1 : -1) where step > 0 {
+                if scrubIsPencil, #available(iOS 17.5, *) {
+                    canvasFeedback.alignmentOccurred(at: CGPoint(x: historyBar.frame.midX,
+                        y: historyBar.frame.minY + CGFloat(step) * 46 + 23))
+                    canvasFeedback.prepare()
+                } else { legacyFeedback.selectionChanged(); legacyFeedback.prepare() }
+            }
+        case .ended, .cancelled, .failed:
+            guard let original = scrubOriginal else { return }
+            let steps = gesture.state == .ended ? scrubCount : 0
+            page.strokes = original
+            scrubOriginal = nil
+            scrubCount = 0
+            scrubTravel = 0
+            undoTimeline.isHidden = true
+            undoButton.isScrubbing = false
+            historyBar.layer.removeAllAnimations()
+            undoButton.layer.removeAllAnimations()
+            historyBar.frame = scrubRailFrame
+            undoButton.frame = scrubUndoFrame
+            redoButton.frame = scrubRedoFrame
+            redoButton.isHidden = false
+            if steps > 0 { performUndo(steps: steps) }
+            else { setNeedsDisplay() }
+        default: break
+        }
+    }
+
+    private func performUndo(steps: Int) {
+        guard activePencil == nil, steps > 0, !undoStack.isEmpty else { return }
+        finishSettlingStroke()
+        clearSelection()
+        for _ in 0..<min(steps, undoStack.count) {
+            let entry = undoStack.removeLast()
+            page.strokes = entry.before
+            redoStack.append(entry)
+            if redoStack.count > 30 { redoStack.removeFirst() }
+        }
+        invalidateInkLayers()
+        updateHistoryButtons()
+        setNeedsDisplay()
+        updateHoverCursor()
+    }
+
+    @objc private func undoAction(_ sender: HistoryButton) {
+        guard activePencil == nil, !undoStack.isEmpty else { return }
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        performUndo(steps: 1)
+    }
+
+    @objc private func redoAction(_ sender: HistoryButton) {
+        guard activePencil == nil, let entry = redoStack.popLast() else { return }
+        finishSettlingStroke()
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        clearSelection()
+        page.strokes = entry.after
+        invalidateInkLayers()
+        undoStack.append(entry)
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        updateHistoryButtons()
+        setNeedsDisplay()
+        updateHoverCursor()
+    }
+
+    private func togglePencilTool() {
+        // The system-wide "Off" choice must remain off. The two supported
+        // switch actions have identical behavior with one drawing tool. No
+        // color palette exists yet, so tool toggling is a safe fallback there.
+        guard UIPencilInteraction.preferredTapAction != .ignore else { return }
+        let currentlySelected = queuedTool?.tool ?? tool
+        select(currentlySelected == .eraser ? lastNonEraserTool : .eraser,
+               pencilGesture: true)
+    }
+
+    // MARK: - Lasso, whole-stroke selection and editing
+
+    private var selectedStrokes: [InkStroke] {
+        page.strokes.filter { selectedIDs.contains($0.id) }
+    }
+
+    private func updateSelectionOverlay() {
+        selectionOverlay.paper = pageFrame
+        let clipTop = upperGreenBaseHeight + secondBarHeight + max(38,
+            max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0) + 6)
+        selectionOverlay.clipRect = pageFrame.intersection(CGRect(x: 0, y: clipTop,
+            width: bounds.width, height: max(0, bounds.height - clipTop)))
+        selectionOverlay.inkColor = lassoColor
+        selectionOverlay.closeWhileDrawing = lassoMode == .rectangle || closeLassoWhileDrawing
+        selectionOverlay.directShape = selectionDirectShape != nil
+        selectionOverlay.lasso = lassoPoints
+        selectionOverlay.selectedPath = selectionPath
+        if let id = selectionDirectShape,
+           let shape = page.strokes.first(where: { $0.id == id })?.shape {
+            selectionOverlay.shapeHandles = shape.anchors()
+        } else { selectionOverlay.shapeHandles = [] }
+        selectionOverlay.resizeMode = selectionResize
+        let visible = lassoPoints.count >= 2 || !selectedIDs.isEmpty
+        let wasHidden = selectionOverlay.isHidden
+        selectionOverlay.isHidden = !visible
+        if visible && wasHidden {
+            selectionOverlay.alpha = 0
+            UIView.animate(withDuration: 0.12) { self.selectionOverlay.alpha = 1 }
+        }
+        layoutSelectionControls()
+    }
+
+    private func setSelectionBarVisible(_ visible: Bool) {
+        guard selectionBarVisible != visible else { return }
+        selectionBarVisible = visible
+        selectionBar.layer.removeAllAnimations()
+        if visible {
+            selectionBar.alpha = 0
+            selectionBar.isHidden = false
+        }
+        UIView.animate(withDuration: 0.10, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.selectionBar.alpha = visible ? 1 : 0
+        } completion: { _ in
+            if !self.selectionBarVisible { self.selectionBar.isHidden = true }
+        }
+    }
+
+    private func layoutSelectionControls() {
+        guard transformTouch == nil, !selectedIDs.isEmpty,
+              let selected = SelectionGeometry.bounds(of: selectedStrokes) else {
+            setSelectionBarVisible(false)
+            return
+        }
+        let visible = pageFrame.intersection(canvasRect)
+        let noResize = selectionResize || selectionDirectShape != nil
+        let width: CGFloat = noResize ? 179 : 222
+        guard !visible.isNull, visible.width >= width + 8, visible.height > 48 else {
+            setSelectionBarVisible(false); return
+        }
+        // Anchor to the actual selected contour, not to the remote unselected
+        // half of a long stroke that happens to belong to the same InkStroke.
+        let pathBox: CGRect
+        if let first = selectionPath.first {
+            let xs = selectionPath.map(\.x), ys = selectionPath.map(\.y)
+            let minX = xs.min() ?? first.x, maxX = xs.max() ?? first.x
+            let minY = ys.min() ?? first.y, maxY = ys.max() ?? first.y
+            pathBox = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        } else { pathBox = selected }
+        let box = selectionOverlay.screen(pathBox)
+        let x = min(max(visible.minX + 4, box.midX - width / 2), visible.maxX - width - 4)
+        let y = min(max(visible.minY + 4, box.midY - 20), visible.maxY - 44)
+        let vertical = selectionResize ? [box.maxY + 15, box.minY - 55] :
+            [box.minY - 55, box.maxY + 15]
+        let candidates = vertical.map { CGRect(x: x, y: $0, width: width, height: 40) } +
+            [CGRect(x: box.minX - width - 15, y: y, width: width, height: 40),
+             CGRect(x: box.maxX + 15, y: y, width: width, height: 40)]
+        let handles = selectionResize ? selectionOverlay.resizeHandles() : []
+        func clear(_ candidate: CGRect) -> Bool {
+            candidate.minX >= visible.minX + 4 && candidate.maxX <= visible.maxX - 4 &&
+            candidate.minY >= visible.minY + 4 && candidate.maxY <= visible.maxY - 4 &&
+            !candidate.intersects(floatingBar.frame.insetBy(dx: -6, dy: -6)) &&
+            !(openPopover != nil && candidate.intersects(popover.frame)) &&
+            !(selectionOverlay.rotationHandle().map {
+                candidate.insetBy(dx: -20, dy: -20).contains($0)
+            } ?? false) &&
+            !handles.contains { candidate.insetBy(dx: -16, dy: -16).contains($0) }
+        }
+        var placement = candidates.first { clear($0) }
+        if placement == nil { // Find a reachable place without covering any grip.
+            var bestDistance = CGFloat.greatestFiniteMagnitude
+            for ySample in stride(from: visible.minY + 4, through: visible.maxY - 44, by: 24) {
+                for xSample in stride(from: visible.minX + 4,
+                                      through: visible.maxX - width - 4, by: 24) {
+                    let trial = CGRect(x: xSample, y: ySample, width: width, height: 40)
+                    guard clear(trial) else { continue }
+                    let distance = hypot(trial.midX - box.midX, trial.midY - box.midY)
+                    if distance < bestDistance { bestDistance = distance; placement = trial }
+                }
+            }
+        }
+        selectionBar.frame = placement ?? CGRect(x: x, y: visible.minY + 4,
+                                                  width: width, height: 40)
+        selectionBar.resizing = noResize
+        selectionBar.setColors(selectedStrokes.map { $0.appearance.color })
+        setSelectionBarVisible(true)
+    }
+
+    private func reconcileSelectionAfterHistory() {
+        selectedIDs.formIntersection(Set(page.strokes.map(\.id)))
+        if selectedIDs.isEmpty { clearSelection() }
+        else { updateSelectionOverlay() }
+    }
+
+    private func clearSelection() {
+        // Fade a snapshot of the old contour/handles; the real overlay can
+        // immediately stop intercepting and be cleared for the next selection.
+        if !selectionOverlay.isHidden,
+           let fading = selectionOverlay.snapshotView(afterScreenUpdates: false) {
+            fading.frame = selectionOverlay.frame
+            fading.isUserInteractionEnabled = false
+            insertSubview(fading, aboveSubview: selectionOverlay)
+            UIView.animate(withDuration: 0.12, animations: {
+                fading.alpha = 0
+            }, completion: { _ in fading.removeFromSuperview() })
+        }
+        selectedIDs.removeAll()
+        selectionPath.removeAll()
+        lassoPoints.removeAll()
+        selectionDirectShape = nil
+        selectionResize = false
+        pasteMenuInteraction.dismissMenu()
+        selectionMenuRequested = false
+        pasteMenuVisible = false
+        updateSelectionOverlay()
+    }
+
+    private func selectSingleStroke(_ id: UUID) {
+        selectedIDs = [id]
+        selectionResize = false
+        selectionDirectShape = page.strokes.first(where: { $0.id == id })?.shape == nil ? nil : id
+        selectionPath = selectionDirectShape == nil ? [] :
+            page.strokes.first(where: { $0.id == id })?.shape?.points() ?? []
+        lassoPoints.removeAll()
+        updateSelectionOverlay()
+    }
+
+    private func toggleTape(at point: CGPoint) -> Bool {
+        guard tool == .lasso, extraLassoFilters[2],
+              let id = SelectionGeometry.hit(point, strokes: page.strokes.filter { $0.tool == .tape },
+                                              radius: 16 / max(1, pageFrame.width), includePen: true),
+              let index = page.strokes.firstIndex(where: { $0.id == id }) else { return false }
+        page.strokes[index].appearance.tapeRevealed.toggle()
+        invalidateInkLayers()
+        setNeedsDisplay()
+        return true
+    }
+
+    private func finishLasso(at point: CGPoint) {
+        let end = normalized(point)
+        let first = lassoPoints.first ?? end
+        if hypot((end.x - first.x) * pageFrame.width,
+                 (end.y - first.y) * pageFrame.height) < 10 &&
+            (lassoPoints.count < 4 || lassoMode == .rectangle) {
+            if toggleTape(at: end) { return }
+            let hit = SelectionGeometry.hitShape(end, strokes: page.strokes,
+                radius: 14 / max(1, pageFrame.width))
+            if let hit, let stroke = page.strokes.first(where: { $0.id == hit }),
+               filtered(stroke, lasso: true) {
+                selectSingleStroke(hit)
+            } else { clearSelection() }
+            return
+        }
+        if lassoMode == .rectangle {
+            lassoPoints = [first, CGPoint(x: end.x, y: first.y), end,
+                           CGPoint(x: first.x, y: end.y)]
+        }
+        let polygon = lassoPoints
+        let ids = SelectionGeometry.selectedIDs(in: page.strokes.filter { filtered($0, lasso: true) },
+            polygon: polygon, mode: lassoMode, includePen: true)
+        if ids.isEmpty { clearSelection(); return }
+        selectedIDs = ids
+        selectionDirectShape = nil
+        selectionResize = false
+        selectionPath = polygon // the closing edge is drawn by SelectionOverlay
+        lassoPoints.removeAll()
+        updateSelectionOverlay()
+    }
+
+    private func startSelectionTransform(_ touch: UITouch, at screenPoint: CGPoint) -> Bool {
+        guard activePencil == nil || activePencil === touch,
+              transformTouch == nil, fingers.isEmpty,
+              containsPage(screenPoint), !selectedIDs.isEmpty,
+              let bounds = SelectionGeometry.bounds(of: selectedStrokes) else { return false }
+        let directHandles = selectionDirectShape.flatMap { id in
+            page.strokes.first(where: { $0.id == id })?.shape?.anchors().map(selectionOverlay.screen)
+        } ?? []
+        let handles = selectionResize ? selectionOverlay.resizeHandles() : directHandles
+        let visibleHandles = selectionResize ? selectionOverlay.visibleResizeHandleIndices() :
+            Array(handles.indices)
+        transformHandle = visibleHandles.first { index in
+            hypot(handles[index].x - screenPoint.x, handles[index].y - screenPoint.y) < 18
+        }
+        let rotate = selectionOverlay.rotationHandle()
+        transformRotation = rotate.map {
+            hypot($0.x - screenPoint.x, $0.y - screenPoint.y) < 25
+        } ?? false
+        let point = normalized(screenPoint)
+        let insidePath = selectionPath.count >= 3 &&
+            SelectionGeometry.contains(point, polygon: selectionPath)
+        let onDirectShape = selectionDirectShape != nil &&
+            SelectionGeometry.hitShape(point, strokes: selectedStrokes,
+                radius: 14 / max(1, pageFrame.width)) != nil
+        // The rest of a partially selected long stroke is NOT a drag handle.
+        guard transformHandle != nil || transformRotation || insidePath || onDirectShape else {
+            return false
+        }
+        transformTouch = touch
+        transformStart = normalized(screenPoint)
+        transformBefore = page.strokes
+        transformBounds = bounds
+        transformPathSnapshot = selectionPath
+        lastLineSnap = nil
+        lastRotationSnap = nil
+        barrelRotationActive = false
+        lastPencilRoll = nil
+        accumulatedRoll = 0
+        if touch.type == .pencil, #available(iOS 17.5, *) {
+            lastPencilRoll = touch.rollAngle
+        }
+        UIView.transition(with: selectionOverlay, duration: 0.12,
+                          options: [.transitionCrossDissolve, .allowAnimatedContent]) {
+            self.selectionOverlay.manipulating = true
+            self.selectionOverlay.activeHandle = self.transformRotation ? -1 : self.transformHandle
+        }
+        setSelectionBarVisible(false)
+        return true
+    }
+
+    private func updateSelectionTransform(_ touch: UITouch) {
+        guard touch === transformTouch else { return }
+        let point = normalized(touch.location(in: self))
+        let delta = CGPoint(x: point.x - transformStart.x, y: point.y - transformStart.y)
+        let frame = transformPathSnapshot
+        let center = frame.count == 4 ? CGPoint(
+            x: (frame[0].x + frame[2].x) / 2,
+            y: (frame[0].y + frame[2].y) / 2) :
+            CGPoint(x: transformBounds.midX, y: transformBounds.midY)
+        var angle: CGFloat = 0
+        var rotate = transformRotation
+        if touch.type == .pencil, pencilRotationEnabled, transformHandle == nil,
+           !transformRotation, let previous = lastPencilRoll, #available(iOS 17.5, *) {
+            let now = touch.rollAngle
+            accumulatedRoll += atan2(sin(now - previous), cos(now - previous))
+            lastPencilRoll = now
+            if !barrelRotationActive && abs(accumulatedRoll) >= .pi / 2 {
+                barrelRotationActive = true // A deliberate 90° roll arms rotation.
+                canvasFeedback.alignmentOccurred(at: touch.location(in: self))
+            }
+            if barrelRotationActive {
+                // Start continuously past 90°; do not rotate or convert shapes
+                // while the barrel is still inside the initial dead zone.
+                let beyond = max(0, abs(accumulatedRoll) - .pi / 2)
+                rotate = beyond > 0.001
+                angle = accumulatedRoll < 0 ? beyond : -beyond
+            }
+        }
+        if transformRotation && !barrelRotationActive {
+            let physical = InkGeometry.pageAspect
+            let before = atan2((transformStart.y - center.y) * physical,
+                               transformStart.x - center.x)
+            let now = atan2((point.y - center.y) * physical, point.x - center.x)
+            angle = now - before
+        }
+        if rotate && (selectionResize || barrelRotationActive) {
+            let step = CGFloat.pi / 4
+            let sector = Int((angle / step).rounded())
+            let nearest = CGFloat(sector) * step
+            if (sector != 0 || !barrelRotationActive) &&
+               abs(angle - nearest) < 0.12 {
+                angle = nearest
+                if lastRotationSnap != sector {
+                    lastRotationSnap = sector
+                    if touch.type == .pencil, #available(iOS 17.5, *) {
+                        canvasFeedback.alignmentOccurred(at: touch.location(in: self))
+                        canvasFeedback.prepare()
+                    } else { legacyFeedback.selectionChanged() }
+                }
+            } else { lastRotationSnap = nil }
+        }
+        // Resize in the frame's LOCAL axes, even after it was rotated.
+        var scaleX: CGFloat = 1, scaleY: CGFloat = 1
+        var loU: CGFloat = 0, loV: CGFloat = 0
+        var hiU: CGFloat = 1, hiV: CGFloat = 1
+        var origin = CGPoint.zero, unitU = CGPoint(x: 1, y: 0), unitV = CGPoint(x: 0, y: 1)
+        if selectionResize, let handle = transformHandle, frame.count == 4, !rotate {
+            let aspect = InkGeometry.pageAspect
+            origin = CGPoint(x: frame[0].x, y: frame[0].y * aspect)
+            let u = CGPoint(x: frame[1].x - frame[0].x,
+                            y: (frame[1].y - frame[0].y) * aspect)
+            let v = CGPoint(x: frame[3].x - frame[0].x,
+                            y: (frame[3].y - frame[0].y) * aspect)
+            let width = max(0.0001, hypot(u.x, u.y))
+            let height = max(0.0001, hypot(v.x, v.y))
+            unitU = CGPoint(x: u.x / width, y: u.y / width)
+            unitV = CGPoint(x: v.x / height, y: v.y / height)
+            let movedU = delta.x * unitU.x + delta.y * aspect * unitU.y
+            let movedV = delta.x * unitV.x + delta.y * aspect * unitV.y
+            loU = 0; hiU = width; loV = 0; hiV = height
+            if [0, 3, 6].contains(handle) { loU = min(width - 0.004, movedU) }
+            if [1, 2, 7].contains(handle) { hiU = max(0.004, width + movedU) }
+            if [0, 1, 4].contains(handle) { loV = min(height - 0.004, movedV) }
+            if [2, 3, 5].contains(handle) { hiV = max(0.004, height + movedV) }
+            if handle < 4 { // Corners keep aspect ratio about their opposite corner.
+                let ux = (hiU - loU) / width
+                let vy = (hiV - loV) / height
+                let ratio = max(0.004, abs(ux - 1) >= abs(vy - 1) ? ux : vy)
+                if [0, 3].contains(handle) { loU = width * (1 - ratio) }
+                else { hiU = width * ratio }
+                if [0, 1].contains(handle) { loV = height * (1 - ratio) }
+                else { hiV = height * ratio }
+            } // Mid-edge grips only stretch the touched axis.
+            scaleX = (hiU - loU) / width
+            scaleY = (hiV - loV) / height
+        }
+        func apply(_ p: CGPoint) -> CGPoint {
+            if selectionResize && transformHandle != nil && frame.count == 4 && !rotate {
+                let aspect = InkGeometry.pageAspect
+                let px = p.x - origin.x, py = p.y * aspect - origin.y
+                let u = px * unitU.x + py * unitU.y
+                let v = px * unitV.x + py * unitV.y
+                let newU = loU + u * scaleX, newV = loV + v * scaleY
+                return CGPoint(x: origin.x + unitU.x * newU + unitV.x * newV,
+                               y: (origin.y + unitU.y * newU + unitV.y * newV) / aspect)
+            }
+            let moved = CGPoint(x: p.x + (transformRotation ? 0 : delta.x),
+                                y: p.y + (transformRotation ? 0 : delta.y))
+            if !rotate { return moved }
+            let ox = p.x - center.x
+            let oy = (p.y - center.y) * InkGeometry.pageAspect
+            return CGPoint(x: center.x + (transformRotation ? 0 : delta.x) + ox * cos(angle) - oy * sin(angle),
+                           y: center.y + (transformRotation ? 0 : delta.y) +
+                              (ox * sin(angle) + oy * cos(angle)) / InkGeometry.pageAspect)
+        }
+        let directHandle = !selectionResize && transformHandle != nil && selectionDirectShape != nil
+        page.strokes = transformBefore.map { original in
+            guard selectedIDs.contains(original.id) else { return original }
+            if directHandle, var shape = original.shape, let handle = transformHandle {
+                var target = point
+                switch shape.kind {
+                case .line:
+                    let fixed = handle == 0 ? shape.end : shape.start
+                    let dx = target.x - fixed.x
+                    let dy = (target.y - fixed.y) * InkGeometry.pageAspect
+                    let length = hypot(dx, dy)
+                    if length > 0.001 {
+                        let direction = atan2(dy, dx)
+                        let sector = Int((direction / (.pi / 4)).rounded())
+                        let snapped = CGFloat(sector) * .pi / 4
+                        if abs(direction - snapped) < 0.14 {
+                            target = CGPoint(x: fixed.x + cos(snapped) * length,
+                                y: fixed.y + sin(snapped) * length / InkGeometry.pageAspect)
+                            if lastLineSnap != sector {
+                                lastLineSnap = sector
+                                if touch.type == .pencil, #available(iOS 17.5, *) {
+                                    canvasFeedback.alignmentOccurred(at: touch.location(in: self))
+                                } else if touch.type == .direct { legacyFeedback.selectionChanged() }
+                            }
+                        } else { lastLineSnap = nil }
+                    }
+                    if handle == 0 { shape.start = target } else { shape.end = target }
+                case .curve:
+                    if handle == 0 { shape.start = target }
+                    else if handle == 1 { shape.middle = target }
+                    else { shape.end = target }
+                case .circle:
+                    let r = hypot(shape.end.x - shape.start.x,
+                                  (shape.end.y - shape.start.y) * InkGeometry.pageAspect)
+                    let horizontal = handle < 2
+                    let newRadius = max(0.002, abs(horizontal ? target.x - shape.start.x :
+                                                  (target.y - shape.start.y) * InkGeometry.pageAspect))
+                    // Four independent stretch handles turn a non-circular result
+                    // into an ellipse instead of silently changing all four sides.
+                    if abs(newRadius - r) > 0.002 {
+                        shape.kind = .ellipse
+                        shape.end = CGPoint(x: shape.start.x + (horizontal ? newRadius : r),
+                            y: shape.start.y + (horizontal ? r : newRadius) / InkGeometry.pageAspect)
+                    }
+                case .ellipse:
+                    if handle < 2 { shape.end.x = shape.start.x + max(0.002, abs(target.x - shape.start.x)) }
+                    else { shape.end.y = shape.start.y + max(0.002, abs(target.y - shape.start.y)) }
+                case .rectangle:
+                    if shape.corners.count == 4 {
+                        let opposite = shape.corners[(handle + 2) % 4]
+                        let loX = min(opposite.x, target.x), hiX = max(opposite.x, target.x)
+                        let loY = min(opposite.y, target.y), hiY = max(opposite.y, target.y)
+                        shape.corners = [CGPoint(x: loX, y: loY), CGPoint(x: hiX, y: loY),
+                                         CGPoint(x: hiX, y: hiY), CGPoint(x: loX, y: hiY)]
+                        shape.start = opposite; shape.end = target
+                    }
+                case .polyline:
+                    if shape.vertices.indices.contains(handle) {
+                        shape.vertices[handle] = target
+                        shape.start = shape.vertices.first ?? target
+                        shape.end = shape.vertices.last ?? target
+                    }
+                }
+                var edited = original
+                edited.setShape(shape)
+                return edited
+            }
+            let keepShape: Bool
+            if let shape = original.shape {
+                if rotate { keepShape = shape.kind != .ellipse }
+                else if selectionResize && transformHandle != nil && shape.kind == .circle {
+                    keepShape = abs(scaleX - scaleY) < 0.001
+                } else { keepShape = true }
+            } else { keepShape = false }
+            return SelectionGeometry.transformed(original, by: apply, keepShape: keepShape)
+        }
+        selectionPath = transformPathSnapshot.map(apply)
+        if directHandle, let id = selectionDirectShape,
+           let shape = page.strokes.first(where: { $0.id == id })?.shape {
+            selectionPath = shape.points()
+        }
+        setNeedsDisplay()
+        updateSelectionOverlay()
+    }
+
+    private func finishSelectionTransform(cancelled: Bool) {
+        guard transformTouch != nil else { return }
+        let before = transformBefore
+        if cancelled { page.strokes = before; selectionPath = transformPathSnapshot }
+        transformTouch = nil
+        transformBefore.removeAll()
+        transformHandle = nil
+        transformRotation = false
+        if let id = selectionDirectShape,
+           page.strokes.first(where: { $0.id == id })?.shape == nil {
+            selectionDirectShape = nil
+        }
+        UIView.transition(with: selectionOverlay, duration: 0.12,
+                          options: [.transitionCrossDissolve, .allowAnimatedContent]) {
+            self.selectionOverlay.manipulating = false
+            self.selectionOverlay.activeHandle = nil
+        }
+        if !cancelled { commitSelectionMutation(before) }
+        else { invalidateInkLayers() }
+        setNeedsDisplay()
+        updateSelectionOverlay()
+    }
+
+    private func commitSelectionMutation(_ before: [InkStroke]) {
+        guard before != page.strokes else { return }
+        invalidateInkLayers()
+        undoStack.append(HistoryEntry(before: before, after: page.strokes))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        updateHistoryButtons()
+        setNeedsDisplay()
+        updateSelectionOverlay()
+    }
+
+    private func performSelectionAction(_ action: SelectionAction) {
+        guard !selectedIDs.isEmpty || action == .paste else { return }
+        let before = page.strokes
+        switch action {
+        case .recolor:
+            if let button = selectionBar.buttons.first(where: { $0.0 == .recolor })?.1 {
+                showPenPalette(for: .main, adding: false, from: button, forSelection: true)
+            }
+        case .menu:
+            selectionMenuRequested = true
+            let source: UIView
+            if let button = selectionBar.buttons.first(where: { $0.0 == .menu })?.1 {
+                source = button
+            } else { source = selectionBar }
+            let point = source.convert(CGPoint(x: source.bounds.midX, y: source.bounds.midY), to: self)
+            pasteMenuInteraction.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil,
+                                                                             sourcePoint: point))
+        case .screenshot:
+            showSelectionScreenshot()
+        case .copy, .cut:
+            clipboard = selectedStrokes
+            clipboardCenter = SelectionGeometry.bounds(of: clipboard).map {
+                CGPoint(x: $0.midX, y: $0.midY)
+            } ?? .zero
+            if action == .cut {
+                page.strokes.removeAll { selectedIDs.contains($0.id) }
+                clearSelection()
+                commitSelectionMutation(before)
+            } else { showCopiedNotice() }
+        case .duplicate, .paste:
+            let originals = action == .paste ? clipboard : selectedStrokes
+            guard !originals.isEmpty else { return }
+            let center = action == .paste ? clipboardCenter :
+                CGPoint(x: SelectionGeometry.bounds(of: originals)?.midX ?? 0,
+                        y: SelectionGeometry.bounds(of: originals)?.midY ?? 0)
+            let target = action == .paste ? pastePoint :
+                CGPoint(x: center.x + 18 / max(1, pageFrame.width),
+                        y: center.y + 18 / max(1, pageFrame.height))
+            var copies: [InkStroke] = []
+            for stroke in originals {
+                var copy = SelectionGeometry.translated(stroke, dx: target.x - center.x,
+                                                        dy: target.y - center.y)
+                copy.id = UUID()
+                copies.append(copy)
+            }
+            page.strokes += copies
+            selectedIDs = Set(copies.map(\.id))
+            if action == .paste || selectionPath.isEmpty {
+                if let box = SelectionGeometry.bounds(of: copies) {
+                    selectionPath = [CGPoint(x: box.minX, y: box.minY),
+                                     CGPoint(x: box.maxX, y: box.minY),
+                                     CGPoint(x: box.maxX, y: box.maxY),
+                                     CGPoint(x: box.minX, y: box.maxY)]
+                }
+            } else {
+                selectionPath = selectionPath.map {
+                    CGPoint(x: $0.x + target.x - center.x, y: $0.y + target.y - center.y)
+                }
+            }
+            selectionDirectShape = nil
+            selectionResize = false
+            commitSelectionMutation(before)
+            performSelectionAction(.resize)
+        case .delete:
+            page.strokes.removeAll { selectedIDs.contains($0.id) }
+            clearSelection()
+            commitSelectionMutation(before)
+        case .front:
+            let moved = selectedStrokes
+            page.strokes.removeAll { selectedIDs.contains($0.id) }
+            page.strokes += moved
+            commitSelectionMutation(before)
+        case .back:
+            let moved = selectedStrokes
+            page.strokes.removeAll { selectedIDs.contains($0.id) }
+            page.strokes.insert(contentsOf: moved, at: 0)
+            commitSelectionMutation(before)
+        case .resize:
+            selectionResize = true
+            selectionDirectShape = nil
+            if let box = SelectionGeometry.bounds(of: selectedStrokes) {
+                let padX = 12 / max(1, pageFrame.width)
+                let padY = 12 / max(1, pageFrame.height)
+                selectionPath = [CGPoint(x: box.minX - padX, y: box.minY - padY),
+                                 CGPoint(x: box.maxX + padX, y: box.minY - padY),
+                                 CGPoint(x: box.maxX + padX, y: box.maxY + padY),
+                                 CGPoint(x: box.minX - padX, y: box.maxY + padY)]
+            }
+            updateSelectionOverlay()
+        }
+    }
+
+    private func showSelectionScreenshot() {
+        guard let presenter = window?.rootViewController,
+              !selectedIDs.isEmpty, pageFrame.width > 0 else { return }
+        let points = selectionPath.isEmpty ? selectedStrokes.flatMap { $0.samples.map(\.point) } : selectionPath
+        guard let first = points.first else { return }
+        let minX = points.map(\.x).min() ?? first.x
+        let maxX = points.map(\.x).max() ?? first.x
+        let minY = points.map(\.y).min() ?? first.y
+        let maxY = points.map(\.y).max() ?? first.y
+        let frame = pageFrame
+        var capture = CGRect(x: frame.minX + minX * frame.width,
+                             y: frame.minY + minY * frame.height,
+                             width: (maxX - minX) * frame.width,
+                             height: (maxY - minY) * frame.height)
+        if selectionDirectShape != nil { capture = capture.insetBy(dx: -8, dy: -8) }
+        let area = capture.intersection(frame).intersection(canvasRect)
+        guard !area.isNull, area.width >= 2, area.height >= 2 else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = min(window?.screen.scale ?? 2,
+                           2048 / max(area.width, area.height))
+        let image = UIGraphicsImageRenderer(size: area.size, format: format).image { renderer in
+            let ctx = renderer.cgContext
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: area.size))
+            ctx.translateBy(x: -area.minX, y: -area.minY)
+            self.drawInk(in: ctx, frame: frame)
+        }
+        presenter.present(SelectionScreenshotViewController(image: image), animated: true)
+    }
+
+    private func showCopiedNotice() {
+        copyNotice.isHidden = false
+        copyTimer?.invalidate()
+        copyTimer = Timer.scheduledTimer(withTimeInterval: 1.3, repeats: false) { [weak self] _ in
+            self?.copyNotice.isHidden = true
+        }
+    }
+
+    private func showPasteContext(at point: CGPoint) {
+        pastePoint = normalized(point)
+        selectionMenuRequested = false
+        pasteMenuVisible = true
+        pasteMenuInteraction.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil,
+                                                                         sourcePoint: point))
+    }
+
+    private func selectionActionsMenu() -> UIMenu {
+            func item(_ action: SelectionAction, _ title: String, _ symbol: String,
+                      disabled: Bool = false, destructive: Bool = false) -> UIAction {
+                var attributes: UIMenuElement.Attributes = []
+                if disabled { attributes.insert(.disabled) }
+                if destructive { attributes.insert(.destructive) }
+                return UIAction(title: title, image: UIImage(systemName: symbol),
+                                attributes: attributes) { [weak self] _ in
+                    guard let self else { return }
+                    if action == .paste {
+                        let center = SelectionGeometry.bounds(of: self.selectedStrokes)
+                        self.pastePoint = CGPoint(x: (center?.midX ?? 0.5) + 18 / max(1, self.pageFrame.width),
+                                                  y: (center?.midY ?? 0.5) + 18 / max(1, self.pageFrame.height))
+                    }
+                    self.performSelectionAction(action)
+                }
+            }
+            let leading = UIMenu(options: .displayInline, children: [
+                item(.cut, "Ausschneiden", "scissors"),
+                item(.front, "Vorne", "square.3.layers.3d.top.filled"),
+                item(.back, "Hinten", "square.3.layers.3d.bottom.filled")])
+            let rest = UIMenu(options: .displayInline, children: [
+                item(.copy, "Kopieren", "doc.on.doc"),
+                item(.duplicate, "Duplizieren", "square.on.square"),
+                item(.paste, "Einsetzen", "doc.on.clipboard", disabled: clipboard.isEmpty),
+                item(.screenshot, "Bildschirmfoto", "camera.viewfinder"),
+                item(.delete, "Löschen", "trash", destructive: true)])
+            return UIMenu(children: selectionResize ? [leading, rest] : [leading,
+                UIMenu(options: .displayInline, children: [
+                    item(.resize, "Größe anpassen", "square.dashed.inset.filled")]), rest])
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction,
+                             menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        if !selectedIDs.isEmpty { return selectionActionsMenu() }
+        let paste = UIAction(title: "Einsetzen", image: UIImage(systemName: "doc.on.clipboard"),
+                             attributes: clipboard.isEmpty ? [.disabled] : []) { [weak self] _ in
+            guard let self, !self.clipboard.isEmpty else { return }
+            self.pasteMenuVisible = false
+            self.select(.lasso)
+            self.performSelectionAction(.paste)
+        }
+        return UIMenu(children: [paste])
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction,
+                             willDismissMenuFor configuration: UIEditMenuConfiguration,
+                             animator: any UIEditMenuInteractionAnimating) {
+        pasteMenuVisible = false
+        selectionMenuRequested = false
+    }
+
+    private func updateSelectedTilePress() {
+        let selectedButton = tool == .eraser ? eraserButton :
+            tool == .lasso ? lassoButton : penButton
+        let transform = selectedButton.isHighlighted
+            ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.selectedTile.transform = transform
+        }
+    }
+
+    private func refreshSelection() {
+        if !animatingLassoWidth { lassoChevron.isHidden = tool != .lasso }
+        setLassoIconInsets(selected: tool == .lasso)
+        setNeedsLayout()
+        updateToolArtwork()
+        for (button, isSelected) in [(lassoButton, tool == .lasso),
+                                     (penButton, tool != .lasso && tool != .eraser),
+                                     (eraserButton, tool == .eraser)] {
+            button.isSelectedTool = isSelected
+            button.accessibilityTraits = isSelected ? [.button, .selected] : .button
+        }
+    }
+
+    // The user's sketch: the flat bottom ends at x=r. A genuine circular
+    // QUARTER ARC then descends to the screen edge at y=height+r. No arbitrary
+    // Bézier control points, S-bends, or radius-dependent pointed tails.
+    private func outwardBarPath(width: CGFloat, height: CGFloat, radius: CGFloat) -> UIBezierPath {
+        let r: CGFloat = min(radius, min(height, width / 2))
+        let path = UIBezierPath()
+        path.move(to: .zero)
+        path.addLine(to: CGPoint(x: width, y: 0))
+        path.addLine(to: CGPoint(x: width, y: height + r))
+        path.addArc(withCenter: CGPoint(x: width - r, y: height + r), radius: r,
+                    startAngle: 0, endAngle: -.pi / 2, clockwise: false)
+        path.addLine(to: CGPoint(x: r, y: height))
+        path.addArc(withCenter: CGPoint(x: r, y: height + r), radius: r,
+                    startAngle: -.pi / 2, endAngle: -.pi, clockwise: false)
+        path.close()
+        return path
+    }
+
+    private func dockCenter(_ edge: DockEdge) -> CGPoint {
+        let top = upperGreenBaseHeight + secondBarHeight + max(38, max(safeAreaInsets.top,
+                                                window?.safeAreaInsets.top ?? 0) + 6)
+        switch edge {
+        case .top: return CGPoint(x: bounds.midX, y: top + 3 + barHeight / 2)
+        case .bottom: return CGPoint(x: bounds.midX,
+                                     y: bounds.maxY - safeAreaInsets.bottom - barHeight / 2 - 12)
+        case .left: return CGPoint(x: barHeight / 2 + 12, y: bounds.midY)
+        case .right: return CGPoint(x: bounds.maxX - barHeight / 2 - 12, y: bounds.midY)
+        }
+    }
+
+    private func setFloatingHidden(_ hidden: Bool) {
+        guard floatingHidden != hidden else { return }
+        floatingHidden = hidden
+        if hidden { closePopover() } else { floatingBar.isHidden = false }
+        floatingBar.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.floatingBar.center = hidden ? self.offscreenCenter(for: self.floatingDock) :
+                self.dockCenter(self.floatingDock)
+        } completion: { _ in
+            if self.floatingHidden { self.floatingBar.isHidden = true }
+        }
+    }
+
+    private func dockAngle(_ edge: DockEdge) -> CGFloat {
+        switch edge {
+        case .top: return 0
+        case .left: return -.pi / 2
+        case .right: return .pi / 2
+        case .bottom: return .pi
+        }
+    }
+
+    private func configureFloating(square: Bool, edge: DockEdge) {
+        // Animating center must never implicitly animate orientation/children.
+        UIView.performWithoutAnimation { configureFloatingImmediately(square: square, edge: edge) }
+    }
+
+    private func configureFloatingImmediately(square: Bool, edge: DockEdge) {
+        // No implicit/UIView animation for shape, rotation or icon visibility.
+        floatingBar.transform = .identity
+        let side = barHeight * 1.1
+        floatingBar.bounds = CGRect(origin: .zero, size: square
+                                    ? CGSize(width: side, height: side) : dockSize(for: edge))
+        floatingBar.layer.cornerRadius = 12
+        floatingBar.layer.shadowPath = UIBezierPath(roundedRect: floatingBar.bounds,
+            cornerRadius: 12).cgPath
+        let showEraserControls = tool == .eraser && !square
+        penDock.isHidden = square || tool == .eraser || tool == .lasso
+        penDock.frame = floatingBar.bounds
+        floatingIcon.isHidden = !square
+        modeButton.isHidden = !showEraserControls
+        controlsButton.isHidden = !showEraserControls
+        sizeButtons.forEach { $0.isHidden = !showEraserControls }
+        floatingIcon.frame = floatingBar.bounds.insetBy(dx: 7, dy: 7)
+        if showEraserControls {
+            let h = floatingBar.bounds.height
+            let side = edge == .left || edge == .right
+            let angle = dockAngle(edge)
+            let slot = h - 10 // 5pt clear above/below the gray mode surface.
+            modeButton.compact = side
+            let startX: CGFloat = side ?
+                (floatingBar.bounds.width - (2 * slot + 28 + 50 + 80 + 16 + 8)) / 2 : 6
+            modeButton.frame = CGRect(x: startX, y: 5, width: side ? slot : 3 * slot, height: slot)
+            controlsButton.frame = CGRect(x: modeButton.frame.maxX + 8, y: 5,
+                                          width: slot, height: slot)
+            var x = controlsButton.frame.maxX + 8
+            for button in sizeButtons {
+                button.frame = CGRect(x: x, y: (h - button.diameter) / 2,
+                                      width: button.diameter, height: button.diameter)
+                x += button.diameter + 4
+            }
+            // Rotate the BAR into the dock, never its controls or lettering.
+            // Square controls remain upright and follow one another vertically.
+            modeButton.restingTransform = CGAffineTransform(rotationAngle: -angle)
+            controlsButton.restingTransform = CGAffineTransform(rotationAngle: -angle)
+            sizeButtons.forEach { $0.transform = CGAffineTransform(rotationAngle: -angle) }
+        }
+        penDock.setOrientation(square ? 0 : -dockAngle(edge))
+        floatingIcon.transform = CGAffineTransform(rotationAngle: square ? 0 : -dockAngle(edge))
+        floatingBar.transform = CGAffineTransform(rotationAngle: square ? 0 : dockAngle(edge))
+    }
+
+    private func offscreenCenter(for edge: DockEdge) -> CGPoint {
+        let center = dockCenter(edge)
+        switch edge {
+        case .top: return CGPoint(x: center.x, y: -barHeight - 12)
+        case .bottom: return CGPoint(x: center.x, y: bounds.maxY + barHeight + 12)
+        case .left: return CGPoint(x: -barHeight - 12, y: center.y)
+        case .right: return CGPoint(x: bounds.maxX + barHeight + 12, y: center.y)
+        }
+    }
+
+    private func refreshFloatingIcon() {
+        let name: String
+        switch activePenFamily {
+        case .main: name = "BWPen"
+        case .marker: name = "BWHighlighter"
+        case .pencil: name = "BWPencil"
+        case .tape: name = "BWTape"
+        case .shape: name = "BWDrawShape"
+        }
+        floatingIcon.image = BlattwerkArtwork.image(tool == .eraser ? "BWEraser" : name,
+            selected: true, traits: traitCollection)
+    }
+
+    private func configurePenDock() {
+        penDock.onFamily = { [weak self] family, selected, source in
+            guard let self, self.activePencil == nil else { return }
+            if selected {
+                self.buttonFeedback(source, wasPencil: source.wasPressedByPencil)
+                self.showPenSettings(for: family, section: .tool, from: source)
+            } else {
+                self.select(family.drawingTool, pencilGesture: source.wasPressedByPencil)
+            }
+        }
+        penDock.onSize = { [weak self] index, selected, source in
+            guard let self, self.activePencil == nil else { return }
+            self.buttonFeedback(source, wasPencil: source.wasPressedByPencil)
+            let family = self.activePenFamily
+            if selected { self.showPenSettings(for: family, section: .size(index), from: source) }
+            else {
+                self.penSettings.edit(family) { $0.activeSize = index }
+                self.refreshPenUI()
+            }
+        }
+        penDock.onColor = { [weak self] index, selected, source in
+            guard let self, self.activePencil == nil else { return }
+            self.buttonFeedback(source, wasPencil: source.wasPressedByPencil)
+            let family = self.activePenFamily
+            if selected { self.showPenPalette(for: family, adding: false, from: source) }
+            else {
+                self.penSettings.edit(family) { $0.activeColor = index }
+                self.refreshPenUI()
+            }
+        }
+        penDock.onAddColor = { [weak self] source in
+            guard let self, self.activePencil == nil else { return }
+            self.buttonFeedback(source, wasPencil: source.wasPressedByPencil)
+            self.showPenPalette(for: self.activePenFamily, adding: true, from: source)
+        }
+        penDock.onReorder = { [weak self] from, to, button in
+            guard let self else { return }
+            self.penSettings.edit(self.activePenFamily) { options in
+                options.colors.swapAt(from, to)
+                if options.activeColor == from { options.activeColor = to }
+                else if options.activeColor == to { options.activeColor = from }
+            }
+            self.penDock.moveSwatch(from: from, to: to)
+            if button.wasPressedByPencil, #available(iOS 17.5, *) {
+                self.canvasFeedback.alignmentOccurred(at: button.convert(
+                    CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self))
+            } else { self.legacyFeedback.selectionChanged() }
+        }
+        penDock.onReorderEnd = { [weak self] in self?.refreshPenUI() }
+    }
+
+    private func refreshPenUI() {
+        let oldBounds = floatingBar.bounds
+        penDock.mainKind = penSettings.options(.main).activeKind
+        penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
+        if !draggingFloating && tool != .eraser && tool != .lasso,
+           floatingBar.bounds.size != dockSize(for: floatingDock) {
+            configureFloating(square: false, edge: floatingDock)
+            animatePenDockWidth(from: oldBounds)
+        }
+        refreshFloatingIcon()
+        setNeedsDisplay()
+        updateHoverCursor()
+    }
+
+    private func animatePenDockWidth(from oldBounds: CGRect) {
+        let targetBounds = floatingBar.bounds
+        guard oldBounds.size != targetBounds.size, !floatingHidden,
+              window != nil else { return }
+        floatingBar.bounds = oldBounds
+        penDock.frame = oldBounds
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
+            self.floatingBar.bounds = targetBounds
+            self.penDock.frame = targetBounds
+            self.penDock.layoutIfNeeded()
+        }
+    }
+
+    private func showPenSettings(for family: PenFamily,
+                                 section: PenSettingsViewController.Section, from source: UIView) {
+        guard let presenter = window?.rootViewController,
+              presenter.presentedViewController == nil else { return }
+        closePopover(animated: false)
+        let panel = PenSettingsViewController(family: family, section: section, store: penSettings)
+        panel.hasTapes = page.strokes.contains { $0.tool == .tape }
+        panel.onChange = { [weak self] in self?.refreshPenUI() }
+        panel.onChooseKind = { [weak self] source in
+            self?.buttonFeedback(source, wasPencil: source.wasPressedByPencil)
+        }
+        panel.onRemoveTapes = { [weak self, weak panel] in
+            guard let self else { return }
+            let before = self.page.strokes
+            self.page.strokes.removeAll { $0.tool == .tape }
+            self.commitSelectionMutation(before)
+            panel?.dismiss(animated: true)
+        }
+        panel.popoverPresentationController?.sourceView = source
+        panel.popoverPresentationController?.sourceRect = source.bounds
+        panel.popoverPresentationController?.permittedArrowDirections = [.up, .down, .left, .right]
+        panel.popoverPresentationController?.backgroundColor = AppTheme.surface
+        presenter.present(panel, animated: true)
+    }
+
+    private func showPenPalette(for family: PenFamily, adding: Bool,
+                                from source: UIView, forSelection: Bool = false) {
+        guard let presenter = window?.rootViewController,
+              presenter.presentedViewController == nil else { return }
+        let panel = PenPaletteViewController(family: family, store: penSettings,
+                                             addingFromDock: adding)
+        panel.onChange = { [weak self] in self?.refreshPenUI() }
+        if forSelection {
+            panel.onSelectionColor = { [weak self] hex in self?.recolorSelection(hex) }
+        }
+        panel.popoverPresentationController?.sourceView = source
+        panel.popoverPresentationController?.sourceRect = source.bounds
+        panel.popoverPresentationController?.permittedArrowDirections = [.up, .down, .left, .right]
+        panel.popoverPresentationController?.backgroundColor = AppTheme.surface
+        presenter.present(panel, animated: true)
+    }
+
+    private func recolorSelection(_ hex: String) {
+        guard !selectedIDs.isEmpty else { return }
+        let before = page.strokes
+        for index in page.strokes.indices where selectedIDs.contains(page.strokes[index].id) {
+            page.strokes[index].appearance.color = hex
+        }
+        commitSelectionMutation(before)
+    }
+
+    private func dockingRegion(at point: CGPoint) -> DockEdge? {
+        let top = dockCenter(.top)
+        let sideHalfSpan = dockSize.width / 2 + 40
+        let horizontalHalfSpan = dockSize.width / 2 + 70
+        // All four dock zones have BOTH a proximity and a transverse limit.
+        // A taller top zone makes deliberate upward docking easier.
+        if point.y <= top.y + 105 && abs(point.x - top.x) <= horizontalHalfSpan { return .top }
+        if point.x <= 72 && abs(point.y - bounds.midY) <= sideHalfSpan { return .left }
+        if point.x >= bounds.maxX - 72 && abs(point.y - bounds.midY) <= sideHalfSpan { return .right }
+        let bottom = dockCenter(.bottom)
+        if point.y >= bounds.maxY - safeAreaInsets.bottom - 72 &&
+           abs(point.x - bottom.x) <= horizontalHalfSpan { return .bottom }
+        return nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer.view === floatingBar else { return true }
+        // Decide ownership at touch-down, not after a pan has begun: requiring
+        // the scroll view to fail blocked docking, while the parent pan stole
+        // side swipes and long presses on the color buttons.
+        let point = touch.location(in: penDock.colorsScroll)
+        return penDock.isHidden || !penDock.colorsScroll.bounds.contains(point)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              pan.view === floatingBar else { return true }
+        let travel = pan.translation(in: self)
+        // UIKit starts a pan at roughly 10 pt. A 16-pt threshold here rejected
+        // it permanently before the user could ever cross that threshold.
+        switch floatingDock {
+        case .top: return travel.y > 5 && travel.y > abs(travel.x) * 1.35
+        case .bottom: return travel.y < -5 && -travel.y > abs(travel.x) * 1.35
+        case .left: return travel.x > 5 && travel.x > abs(travel.y) * 1.35
+        case .right: return travel.x < -5 && -travel.x > abs(travel.y) * 1.35
+        }
+    }
+
+    @objc private func dragFloating(_ panGesture: UIPanGestureRecognizer) {
+        let point = panGesture.location(in: self)
+        switch panGesture.state {
+        case .began:
+            draggingFloating = true
+            lastPreviewDock = floatingDock
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.floatingBar.center = point
+            }
+        case .changed:
+            guard draggingFloating else { return }
+            let target = point
+            let region = dockingRegion(at: point)
+            if let region { lastPreviewDock = region }
+            configureFloating(square: region == nil, edge: region ?? lastPreviewDock)
+            // Only following the finger glides; size and orientation snap instantly.
+            UIView.animate(withDuration: 0.10, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.floatingBar.center = target
+            }
+        case .ended, .cancelled, .failed:
+            guard draggingFloating else { return }
+            draggingFloating = false
+            floatingDock = panGesture.state == .ended
+                ? (dockingRegion(at: point) ?? lastPreviewDock) : lastPreviewDock
+            let destination = dockCenter(floatingDock)
+            UserDefaults.standard.set(floatingDock.rawValue, forKey: PreferenceKey.dock)
+            configureFloating(square: false, edge: floatingDock)
+            UIView.animate(withDuration: 0.32, delay: 0,
+                           usingSpringWithDamping: 0.83, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.floatingBar.center = destination
+            }
+        default: break
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let radius: CGFloat = 23 // Softer outward quarter-arcs, still tangent to the flat edge.
+        let statusInset = max(38, max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0) + 6)
+        let upperHeight = upperGreenBaseHeight + statusInset
+        let toolbarHeight = upperHeight + secondBarHeight
+        barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width,
+                                    height: toolbarHeight + radius)
+        upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width,
+                                height: upperHeight + radius)
+        lowerBar.frame = CGRect(x: 0, y: upperHeight,
+                                width: bounds.width, height: secondBarHeight + radius)
+        upperShape.frame = upperBar.bounds
+        lowerShape.frame = lowerBar.bounds
+        upperShape.path = outwardBarPath(width: bounds.width, height: upperHeight,
+                                         radius: radius).cgPath
+        lowerShape.path = outwardBarPath(width: bounds.width, height: secondBarHeight,
+                                         radius: radius).cgPath
+        let buttonSize: CGFloat = 36
+        let barButtonY = (secondBarHeight - buttonSize) / 2
+        for (index, button) in bar2Left.enumerated() {
+            button.frame = CGRect(x: 13 + CGFloat(index) * 43, y: barButtonY,
+                                  width: buttonSize, height: buttonSize)
+        }
+        for (index, button) in bar2Right.enumerated() {
+            button.frame = CGRect(x: bounds.width - 13 - CGFloat(bar2Right.count - index) * 43,
+                                  y: barButtonY, width: buttonSize, height: buttonSize)
+        }
+        homeButton.frame = CGRect(x: 15, y: statusInset - 4, width: 32, height: 32)
+        let gap: CGFloat = 12
+        let start = (bounds.width - (2 * buttonSize + gap)) / 2
+        if !animatingLassoWidth {
+            lassoButton.frame = CGRect(x: start - (tool == .lasso ? 71 : 53),
+                                       y: (secondBarHeight - buttonSize) / 2,
+                                       width: tool == .lasso ? 56 : 36, height: buttonSize)
+        }
+        lassoChevron.frame = CGRect(x: 38, y: 12, width: 12, height: 12)
+        lassoDivider.frame = CGRect(x: start - 10, y: 9, width: 1, height: 28)
+        penButton.frame = CGRect(x: start, y: (secondBarHeight - buttonSize) / 2,
+                                 width: buttonSize, height: buttonSize)
+        eraserButton.frame = CGRect(x: start + buttonSize + gap,
+                                    y: (secondBarHeight - buttonSize) / 2,
+                                    width: buttonSize, height: buttonSize)
+        if !animatingLassoWidth {
+            lassoHoverFrame.frame = lassoButton.frame.insetBy(dx: -3, dy: -3)
+        }
+        penHoverFrame.frame = penButton.frame.insetBy(dx: -3, dy: -3)
+        eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: -3, dy: -3)
+        selectedTile.frame = tool == .lasso ? lassoButton.frame :
+            tool == .eraser ? eraserButton.frame : penButton.frame
+        // Fixed 2:1 sibling of the movable bar; never receives the dock pan.
+        let historyWidth = 2 * barHeight
+        if scrubOriginal == nil {
+            historyBar.frame = CGRect(x: 12, y: dockCenter(.top).y - barHeight / 2,
+                                      width: historyWidth, height: barHeight)
+        }
+        let historyButtonSize: CGFloat = 34 // Hit target stays large; artwork is 21pt.
+        let historyGap: CGFloat = 8
+        let historyStart = (historyWidth - 2 * historyButtonSize - historyGap) / 2
+        if scrubOriginal == nil {
+            undoButton.frame = CGRect(x: historyStart, y: (barHeight - historyButtonSize) / 2,
+                                      width: historyButtonSize, height: historyButtonSize)
+            redoButton.frame = CGRect(x: historyStart + historyButtonSize + historyGap,
+                                      y: (barHeight - historyButtonSize) / 2,
+                                      width: historyButtonSize, height: historyButtonSize)
+        }
+        if !draggingFloating && tool != .lasso {
+            configureFloating(square: false, edge: floatingDock)
+            floatingBar.center = floatingHidden ? offscreenCenter(for: floatingDock) : dockCenter(floatingDock)
+        }
+        historyBar.layer.shadowPath = UIBezierPath(roundedRect: historyBar.bounds,
+            cornerRadius: 12).cgPath
+        if tool == .lasso { floatingBar.isHidden = true }
+        if openPopover != nil { positionPopover(animated: false) }
+        refreshFloatingIcon()
+        selectionOverlay.frame = bounds
+        copyNotice.frame = CGRect(x: bounds.midX - 72, y: bounds.midY - 23,
+                                  width: 144, height: 46)
+        hoverOverlay.frame = bounds
+        previewOverlay.frame = bounds
+        if !undoTimeline.isHidden { layoutUndoTimeline() }
+        // Never recompute/recenter the page because the accessory has moved.
+        // Only a real viewport/safe-area change may alter the paper geometry.
+        if canvasLayoutSize != bounds.size || canvasLayoutStatusInset != statusInset ||
+           canvasLayoutBottomInset != safeAreaInsets.bottom {
+            canvasLayoutSize = bounds.size
+            canvasLayoutStatusInset = statusInset
+            canvasLayoutBottomInset = safeAreaInsets.bottom
+            let paperTop = dockCenter(.top).y + barHeight / 2 + 18
+            canvasRect = CGRect(x: 0, y: paperTop, width: bounds.width,
+                                height: max(0, bounds.height - paperTop - safeAreaInsets.bottom))
+            let availableWidth = max(1, canvasRect.width - 64)
+            let availableHeight = max(1, canvasRect.height - 58)
+            let width = min(availableWidth, availableHeight * 148 / 210)
+            pageSize = CGSize(width: width, height: width * 210 / 148)
+            if fingers.isEmpty { pan = constrained(pan); gesturePan = pan }
+            setNeedsDisplay()
+            updateHoverCursor()
+        }
+        updateSelectionOverlay()
+    }
+
+    private var inkWidth: CGFloat {
+        max(0.7, CGFloat(penSettings.options(activePenFamily).sizes[
+            penSettings.options(activePenFamily).activeSize] / 148) * pageFrame.width)
+    }
+    private var eraserRadius: CGFloat { eraserRadiusInPage * pageFrame.width }
+
+    private var pageFrame: CGRect {
+        CGRect(x: canvasRect.midX + pan.x - pageSize.width * zoom / 2,
+               y: canvasRect.midY + pan.y - pageSize.height * zoom / 2,
+               width: pageSize.width * zoom, height: pageSize.height * zoom)
+    }
+
+    private func smoothStroke(_ points: [CGPoint]) -> [CGPoint] {
+        guard points.count >= 4 else { return points }
+        var result = points
+        // Two gentle Gaussian passes eliminate high-frequency pencil jitter.
+        // Keep both endpoints fixed; cap displacement so deliberate corners
+        // and small handwriting details are not rounded out of existence.
+        for _ in 0..<2 {
+            var next = result
+            for i in 1..<(points.count - 1) {
+                let a = result[max(0, i - 2)]
+                let b = result[i - 1]
+                let c = result[i]
+                let d = result[i + 1]
+                let e = result[min(result.count - 1, i + 2)]
+                let average = CGPoint(x: (a.x + 4*b.x + 6*c.x + 4*d.x + e.x) / 16,
+                                      y: (a.y + 4*b.y + 6*c.y + 4*d.y + e.y) / 16)
+                let dx = average.x - c.x, dy = average.y - c.y
+                let distance = hypot(dx, dy)
+                let weight = min(1, (1.8 * zoom) / max(0.0001, distance))
+                next[i] = CGPoint(x: c.x + dx * weight, y: c.y + dy * weight)
+            }
+            result = next
+        }
+        return result
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+        (dark ? UIColor(red: 0.065, green: 0.077, blue: 0.071, alpha: 1)
+              : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
+        ctx.fill(bounds)
+        guard pageSize.width > 0 else { return }
+        let frame = pageFrame
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 9), blur: 22,
+                      color: UIColor.black.withAlphaComponent(dark ? 0.55 : 0.21).cgColor)
+        UIColor.white.setFill() // The sheet remains white even in Dark Mode.
+        ctx.fill(frame)
+        ctx.restoreGState()
+
+        drawCachedInk(in: ctx, frame: frame)
+    }
+
+    private func drawCachedInk(in ctx: CGContext, frame: CGRect) {
+        // Eraser, lasso history previews and transforms mutate the page while
+        // moving: render those live rather than caching transient geometry.
+        // Never upscale a low-resolution bitmap: handwriting and fine lines
+        // must remain sharp at high zoom, even if that means drawing live.
+        if scrubOriginal != nil || transformTouch != nil ||
+           max(frame.width, frame.height) * (window?.screen.scale ?? 2) > 4096 ||
+           (activePencil != nil && tool == .eraser) {
+            drawInk(in: ctx, frame: frame)
+            return
+        }
+        let writing = (activePencil != nil && tool != .lasso) || settlingID != nil
+        let stableCount = max(0, page.strokes.count - (writing ? 1 : 0))
+        if inkLayerCount != stableCount || inkLayerSize != frame.size {
+            let size = frame.size
+            let canAppend = inkLayerSize == size && inkLayerCount >= 0 &&
+                inkLayerCount < stableCount
+            let start = canAppend ? inkLayerCount : 0
+            if !canAppend { inkLayers = [nil, nil, nil] }
+            if size.width > 0 && size.height > 0 {
+                let format = UIGraphicsImageRendererFormat()
+                format.opaque = false
+                format.scale = window?.screen.scale ?? 2
+                let localFrame = CGRect(origin: .zero, size: size)
+                for layer in 0...2 {
+                    let layerNumber = layer
+                    let newStrokes = page.strokes[start..<stableCount].filter {
+                        inkLayer(for: $0) == layerNumber
+                    }
+                    guard !newStrokes.isEmpty else { continue }
+                    let existing = inkLayers[layer]
+                    inkLayers[layer] = UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+                        existing?.draw(in: localFrame)
+                        let bitmap = renderer.cgContext
+                        bitmap.setAllowsAntialiasing(true)
+                        bitmap.setShouldAntialias(true)
+                        bitmap.setLineCap(.round)
+                        bitmap.setLineJoin(.round)
+                        for stroke in newStrokes {
+                            renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+                        }
+                    }
+                }
+            }
+            inkLayerSize = size
+            inkLayerCount = stableCount
+        }
+        ctx.saveGState()
+        ctx.clip(to: frame)
+        for layer in 0...2 {
+            inkLayers[layer]?.draw(in: frame)
+            if writing, let current = page.strokes.last,
+               inkLayer(for: current) == layer {
+                if tool == .drawShape, let shape = previewShape {
+                    var preview = current
+                    preview.setShape(shape)
+                    renderInk(current, in: ctx, frame: frame, preview: false)
+                    renderInk(preview, in: ctx, frame: frame, preview: true)
+                } else { renderInk(current, in: ctx, frame: frame, preview: false) }
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func inkLayer(for stroke: InkStroke) -> Int {
+        if stroke.tool == .highlighter { return 0 }
+        if stroke.tool == .tape { return 2 }
+        return 1
+    }
+
+    // One renderer for the canvas and the screenshot: no UI chrome/handles are
+    // captured in the exported paper image.
+    private func drawInk(in ctx: CGContext, frame: CGRect) {
+        ctx.saveGState()
+        ctx.clip(to: frame)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        // Stable layers irrespective of user ordering: marker below all ink,
+        // tape above pencil and ballpoint. Front/back only reorders a layer.
+        for layer in 0...2 {
+            for stroke in page.strokes where (stroke.tool == .highlighter ? 0 :
+                    stroke.tool == .tape ? 2 : 1) == layer {
+                if stroke.id == page.strokes.last?.id, tool == .drawShape,
+                   activePencil != nil, let shape = previewShape {
+                    var preview = stroke
+                    preview.setShape(shape)
+                    renderInk(stroke, in: ctx, frame: frame, preview: false)
+                    renderInk(preview, in: ctx, frame: frame, preview: true)
+                } else { renderInk(stroke, in: ctx, frame: frame, preview: false) }
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func renderInk(_ stroke: InkStroke, in ctx: CGContext,
+                           frame: CGRect, preview: Bool) {
+        let appearance = stroke.appearance
+        let color = PenPalette.color(appearance.color)
+        let mm = max(0.1, appearance.widthMM)
+        let width = max(0.7, CGFloat(mm / 148) * frame.width)
+        // Limit drawing work for extremely long gestures without dropping
+        // endpoints. Short handwriting retains every captured Pencil sample.
+        let step = max(1, stroke.samples.count / 700)
+        var sourceIndices = Array(stride(from: 0, to: stroke.samples.count, by: step))
+        if let last = stroke.samples.indices.last, sourceIndices.last != last { sourceIndices.append(last) }
+        let rawPoints = sourceIndices.map { index in
+            let sample = stroke.samples[index]
+            return CGPoint(x: frame.minX + CGFloat(sample.x) * frame.width,
+                           y: frame.minY + CGFloat(sample.y) * frame.height)
+        }
+        let points = appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 ?
+            [rawPoints[0], rawPoints[rawPoints.count - 1]] :
+            (stroke.shape == nil && !stroke.wasPrecisionClipped &&
+             stroke.tool != .highlighter && stroke.tool != .tape ? smoothStroke(rawPoints) : rawPoints)
+        guard let first = points.first else { return }
+        ctx.saveGState()
+        let alpha: CGFloat = preview ? 0.5 :
+            stroke.tool == .highlighter ? CGFloat(appearance.markerOpacity) :
+            stroke.tool == .tape && appearance.tapeRevealed ? 0.20 : 1
+        ctx.setAlpha(alpha)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setFillColor(color.cgColor)
+        ctx.setLineWidth(width)
+        if stroke.tool == .tape {
+            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 3,
+                          color: UIColor.black.withAlphaComponent(0.27).cgColor)
+            ctx.setLineWidth(max(7, width))
+        }
+        if points.count == 1 {
+            // A tap is a real mark, including the marker/pencil: strokePath on
+            // a move-only path draws nothing. Keep the dot in Undo history.
+            let diameter = stroke.tool == .tape ? max(7, width) : width
+            if stroke.tool == .tape ||
+               (stroke.tool == .highlighter && appearance.kind == "rounded") {
+                let dot = CGRect(x: first.x - diameter / 2, y: first.y - diameter * 0.27,
+                                 width: diameter, height: diameter * 0.54)
+                ctx.addPath(UIBezierPath(roundedRect: dot, cornerRadius: diameter * 0.10).cgPath)
+                ctx.fillPath()
+            } else {
+                ctx.fillEllipse(in: CGRect(x: first.x - diameter / 2,
+                                           y: first.y - diameter / 2,
+                                           width: diameter, height: diameter))
+            }
+            ctx.restoreGState()
+            return
+        }
+        if stroke.tool == .highlighter { ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
+        if stroke.tool == .tape {
+            // A single translucent ribbon instead of one overlapping stamp per
+            // sample: no quadratic redraw and no scalloped, opaque tape edge.
+            let band = max(7, width)
+            ctx.setLineWidth(band)
+            ctx.setLineCap(.butt)
+            ctx.beginPath()
+            ctx.move(to: first)
+            for point in points.dropFirst() { ctx.addLine(to: point) }
+            ctx.strokePath()
+            ctx.setAlpha(alpha * 0.30)
+            ctx.setStrokeColor(UIColor.white.cgColor)
+            ctx.setLineWidth(max(0.8, band * 0.13))
+            ctx.beginPath()
+            ctx.move(to: first)
+            for point in points.dropFirst() { ctx.addLine(to: point) }
+            ctx.strokePath()
+        } else if stroke.tool == .highlighter && appearance.kind == "rounded" {
+            // One continuous flat-nib band, not overlapping sample rectangles
+            // (the former domino-like stamps multiplied work per redraw).
+            let nib = max(5, width)
+            ctx.setLineCap(.butt)
+            ctx.setLineJoin(.round)
+            ctx.setLineWidth(nib * 0.72)
+            ctx.beginPath()
+            ctx.move(to: first)
+            for point in points.dropFirst() { ctx.addLine(to: point) }
+            ctx.strokePath()
+            for point in [first, points[points.count - 1]] {
+                let cap = CGRect(x: point.x - nib * 0.42, y: point.y - nib * 0.36,
+                                 width: nib * 0.84, height: nib * 0.72)
+                ctx.addPath(UIBezierPath(roundedRect: cap, cornerRadius: nib * 0.09).cgPath)
+                ctx.fillPath()
+            }
+        } else if stroke.tool == .pencil ||
+                  (stroke.tool == .fineliner && appearance.kind != "ballpoint") {
+            if stroke.tool == .pencil { ctx.setAlpha(alpha * 0.72) }
+            var lengthAlong: CGFloat = 0
+            for index in points.indices.dropFirst() {
+                let pressure = stroke.samples.indices.contains(sourceIndices[index]) ?
+                    CGFloat(stroke.samples[sourceIndices[index]].force) : 0.5
+                let sensitivity = CGFloat(appearance.pressure) / 4
+                let tilt = stroke.samples.indices.contains(sourceIndices[index]) ?
+                    CGFloat(stroke.samples[sourceIndices[index]].altitude) : 1
+                let nibFactor = stroke.tool == .pencil ?
+                    (0.52 + pressure * 0.25 + (1 - min(1, tilt / 1.57)) * 0.18) :
+                    appearance.kind == "brush" ? 0.4 + pressure * sensitivity * 2.1 :
+                    0.65 + pressure * sensitivity * 1.15
+                let roll = stroke.samples.indices.contains(sourceIndices[index]) ?
+                    CGFloat(stroke.samples[sourceIndices[index]].roll) : 0
+                let fountain = appearance.kind == "fountain" ?
+                    (1 + abs(cos(roll)) * CGFloat(appearance.sharpness) / 180) *
+                    (1.07 - CGFloat(appearance.rounding) * 0.045) : 1
+                if appearance.kind == "fountain" {
+                    ctx.setLineCap(appearance.rounding >= 2 ? .butt : .round)
+                }
+                ctx.setLineWidth(max(0.6, width * nibFactor * fountain))
+                let segment = hypot(points[index].x - points[index - 1].x,
+                                    points[index].y - points[index - 1].y)
+                lengthAlong += segment
+                let paint = appearance.pattern == .solid ||
+                    (appearance.pattern == .dashed && Int(lengthAlong / max(1, width * 4)) % 2 == 0) ||
+                    (appearance.pattern == .dotted && Int(lengthAlong / max(1, width * 2)) % 3 == 0)
+                if paint {
+                    ctx.move(to: points[index - 1]); ctx.addLine(to: points[index]); ctx.strokePath()
+                }
+                if stroke.tool == .pencil && index % 7 == 0 {
+                    // A light, pressure-dependent graphite grain follows the
+                    // actual stroke tangent. No loose random dashes or a
+                    // second heavy per-sample rendering pass.
+                    ctx.setAlpha(alpha * (0.10 + pressure * 0.14))
+                    ctx.setLineWidth(max(0.45, width * 0.22))
+                    let dx = points[index].x - points[index - 1].x
+                    let dy = points[index].y - points[index - 1].y
+                    let length = max(0.01, hypot(dx, dy))
+                    let offset = CGFloat(sin(Double(index) * 11.17)) * width * 0.38
+                    let grain = CGPoint(x: points[index].x - dy / length * offset,
+                                        y: points[index].y + dx / length * offset)
+                    ctx.move(to: grain)
+                    ctx.addLine(to: CGPoint(x: grain.x + dx * 0.45,
+                                            y: grain.y + dy * 0.45))
+                    ctx.strokePath()
+                    ctx.setAlpha(alpha * 0.72)
+                }
+            }
+        } else {
+            if appearance.pattern == .dashed { ctx.setLineDash(phase: 0, lengths: [width*3, width*2]) }
+            if appearance.pattern == .dotted { ctx.setLineDash(phase: 0, lengths: [0.1, width*2.3]) }
+            ctx.beginPath()
+            ctx.move(to: first)
+            if stroke.shape != nil || stroke.wasPrecisionClipped || stroke.tool == .tape {
+                for point in points.dropFirst() { ctx.addLine(to: point) }
+            } else {
+                for i in 0..<(points.count - 1) {
+                    let a = points[max(0, i - 1)], b = points[i]
+                    let c = points[i + 1], d = points[min(points.count - 1, i + 2)]
+                    ctx.addCurve(to: c,
+                        control1: CGPoint(x: b.x + (c.x - a.x) / 6,
+                                          y: b.y + (c.y - a.y) / 6),
+                        control2: CGPoint(x: c.x - (d.x - b.x) / 6,
+                                          y: c.y - (d.y - b.y) / 6))
+                }
+            }
+            if let shape = stroke.shape, appearance.fillOpacity > 0,
+               [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
+               shape.kind != .polyline || hypot(first.x - points.last!.x,
+                                               first.y - points.last!.y) < 12 {
+                ctx.saveGState()
+                ctx.closePath()
+                ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                ctx.fillPath()
+                ctx.restoreGState()
+                ctx.move(to: first)
+                for point in points.dropFirst() { ctx.addLine(to: point) }
+            }
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
+        if stroke.tool == .highlighter { ctx.endTransparencyLayer() }
+        ctx.restoreGState()
+    }
+
+    private func normalized(_ point: CGPoint) -> CGPoint {
+        let frame = pageFrame
+        return CGPoint(x: (point.x - frame.minX) / max(1, frame.width),
+                       y: (point.y - frame.minY) / max(1, frame.height))
+    }
+
+    private func containsPage(_ point: CGPoint) -> Bool {
+        canvasRect.contains(point) && pageFrame.contains(point)
+    }
+
+    private func sample(_ touch: UITouch) -> StrokeSample {
+        let p = normalized(touch.location(in: self))
+        let roll: Double
+        if #available(iOS 17.5, *) { roll = Double(touch.rollAngle) }
+        else { roll = 0 }
+        return StrokeSample(x: Double(p.x), y: Double(p.y),
+                            time: max(0, touch.timestamp - strokeStart),
+                            force: touch.maximumPossibleForce > 0
+                                ? Double(min(1, max(0, touch.force / touch.maximumPossibleForce))) : 0,
+                            altitude: Double(touch.altitudeAngle),
+                            azimuth: Double(touch.azimuthAngle(in: self)), roll: roll)
+    }
+
+    private func trackPencilPose(_ touch: UITouch) {
+        hoverOverlay.location = touch.location(in: self)
+        hoverOverlay.azimuth = touch.azimuthAngle(in: self)
+        hoverOverlay.altitude = touch.altitudeAngle
+        if #available(iOS 17.5, *) {
+            if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
+        }
+    }
+
+    private func nearestShapeAnchor(to position: CGPoint, excludingCurrent: Bool) -> CGPoint? {
+        let reach = 14 / max(1, pageFrame.width) // 14 screen points at any zoom.
+        let count = max(0, page.strokes.count - (excludingCurrent ? 1 : 0))
+        var closest: CGPoint?
+        var bestDistance = reach
+        for index in 0..<count {
+            guard let shape = page.strokes[index].shape else { continue }
+            for anchor in shape.anchors() {
+                let dx = anchor.x - position.x
+                let dy = (anchor.y - position.y) * InkGeometry.pageAspect
+                let distance = hypot(dx, dy)
+                if distance < bestDistance { closest = anchor; bestDistance = distance }
+            }
+        }
+        return closest
+    }
+
+    private func reportSnap(_ anchor: CGPoint?) {
+        guard anchor != lastSnapAnchor else { return }
+        lastSnapAnchor = anchor
+        guard let anchor else { return }
+        let frame = pageFrame
+        let location = CGPoint(x: frame.minX + anchor.x * frame.width,
+                               y: frame.minY + anchor.y * frame.height)
+        if #available(iOS 17.5, *) {
+            canvasFeedback.alignmentOccurred(at: location)
+            canvasFeedback.prepare()
+        } else {
+            shapeFeedback.impactOccurred()
+            shapeFeedback.prepare()
+        }
+    }
+
+    // Rectangle axes are screen axes. The opposite corner stays fixed while
+    // the Pencil can cross either axis, including into the reverse quadrant.
+    private func resizedRectangle(_ template: InkShape, to target: CGPoint) -> InkShape {
+        var shape = template
+        let handle = template.draggedCorner
+        guard template.corners.count == 4, (0..<4).contains(handle) else {
+            shape.end = target
+            return shape
+        }
+        let opposite = template.corners[(handle + 2) % 4]
+        let left = min(opposite.x, target.x), right = max(opposite.x, target.x)
+        let top = min(opposite.y, target.y), bottom = max(opposite.y, target.y)
+        let corners = [CGPoint(x: left, y: top), CGPoint(x: right, y: top),
+                       CGPoint(x: right, y: bottom), CGPoint(x: left, y: bottom)]
+        shape.corners = corners
+        let targetHandle = (target.x >= opposite.x ? 1 : 0) +
+                           (target.y >= opposite.y ? 2 : 0)
+        // Clockwise corner indices: top-left 0, top-right 1,
+        // bottom-right 2, bottom-left 3.
+        shape.draggedCorner = [0, 1, 3, 2][targetHandle]
+        shape.start = opposite
+        shape.end = corners[shape.draggedCorner]
+        return shape
+    }
+
+    private func snappedLineEnd(from start: CGPoint, toward target: CGPoint) -> CGPoint {
+        let dx = target.x - start.x
+        let dy = (target.y - start.y) * InkGeometry.pageAspect
+        let length = hypot(dx, dy)
+        guard length * pageFrame.width > 18 else {
+            angleSnapDirection = nil
+            return target
+        }
+        let angle = atan2(dy, dx)
+        let eighthTurn = CGFloat.pi / 4
+        let direction = Int((angle / eighthTurn).rounded())
+        let snappedAngle = CGFloat(direction) * eighthTurn
+        let angularDistance = abs(atan2(sin(angle - snappedAngle), cos(angle - snappedAngle)))
+        guard angularDistance < .pi / 30 else {
+            angleSnapDirection = nil
+            return target
+        }
+        if angleSnapDirection != direction {
+            angleSnapDirection = direction
+            let location = CGPoint(x: pageFrame.minX + target.x * pageFrame.width,
+                                   y: pageFrame.minY + target.y * pageFrame.height)
+            if #available(iOS 17.5, *) {
+                canvasFeedback.alignmentOccurred(at: location)
+                canvasFeedback.prepare()
+            } else {
+                shapeFeedback.impactOccurred()
+                shapeFeedback.prepare()
+            }
+        }
+        return CGPoint(x: start.x + length * cos(snappedAngle),
+                       y: start.y + length * sin(snappedAngle) / InkGeometry.pageAspect)
+    }
+
+    private func eraseAt(_ point: CGPoint) {
+        page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
+            // An unchecked filter protects its family, regardless of eraser mode.
+            if !filtered(stroke, lasso: false) { return [stroke] }
+            switch eraserMode {
+            case .stroke:
+                return InkGeometry.eraseWholeStrokes([stroke], at: point, radius: eraserRadiusInPage)
+            case .precision:
+                // Include half the painted line width, so no ink pixels spill
+                // into the exact circular eraser footprint at the new edge.
+                let paintedRadius = eraserRadiusInPage +
+                    CGFloat(stroke.appearance.widthMM / 148) / 2
+                return InkGeometry.erasePrecision([stroke], at: point, radius: paintedRadius)
+            case .standard:
+                return InkGeometry.erase([stroke], at: point, radius: eraserRadiusInPage)
+            }
+        }
+    }
+
+    private func currentAppearance() -> InkAppearance {
+        let options = penSettings.options(activePenFamily)
+        let subtype = options.subtype
+        return InkAppearance(color: options.colors[options.activeColor],
+                             widthMM: options.sizes[options.activeSize],
+                             pattern: options.patterns[options.activeSize],
+                             kind: options.activeKind,
+                             fillOpacity: options.drawAndHold && options.fill ?
+                                Double(options.fillOpacity) / 10 : 0,
+                             sharpness: subtype.sharpness, pressure: subtype.pressure,
+                             rounding: subtype.rounding,
+                             markerOpacity: tool == .highlighter ? 0.5 : 1,
+                             straightTape: options.straightTape,
+                             reactToRotation: options.reactToRotation)
+    }
+
+    private func drawPencil(_ touch: UITouch, event: UIEvent?) {
+        guard tool != .lasso else { return } // Lasso never erases or deposits ink.
+        // Hover gestures pause on contact; UITouch supplies the Pencil pose
+        // while writing or erasing, including when the tip leaves the page.
+        trackPencilPose(touch)
+        let updates = event?.coalescedTouches(for: touch) ?? [touch]
+        for update in updates {
+            let point = normalized(update.location(in: self))
+            if tool != .eraser {
+                if page.strokes.isEmpty { page.strokes.append(InkStroke(tool: tool, samples: [],
+                    appearance: currentAppearance())) }
+                if let template = heldShape {
+                    let anchor = nearestShapeAnchor(to: point, excludingCurrent: true)
+                    reportSnap(anchor)
+                    let target = anchor ?? point
+                    let delta = CGPoint(x: target.x - holdPoint.x,
+                                        y: target.y - holdPoint.y)
+                    var shape = template
+                    switch template.kind {
+                    case .line:
+                        let candidate = CGPoint(x: template.end.x + delta.x,
+                                                y: template.end.y + delta.y)
+                        if anchor != nil { angleSnapDirection = nil }
+                        shape.end = anchor ?? snappedLineEnd(from: template.start, toward: candidate)
+                    case .curve:
+                        shape.end = anchor ?? CGPoint(x: template.end.x + delta.x,
+                                                      y: template.end.y + delta.y)
+                        shape.middle = CGPoint(x: template.middle.x + (shape.end.x - template.end.x) / 2,
+                                               y: template.middle.y + (shape.end.y - template.end.y) / 2)
+                    case .rectangle:
+                        let corner = anchor ?? CGPoint(x: template.end.x + delta.x,
+                                                       y: template.end.y + delta.y)
+                        shape = resizedRectangle(template, to: corner)
+                    case .circle:
+                        let aspect = InkGeometry.pageAspect
+                        let startRadius = hypot(template.end.x - template.start.x,
+                            (template.end.y - template.start.y) * aspect)
+                        let now = hypot(target.x - template.start.x,
+                                        (target.y - template.start.y) * aspect)
+                        let held = hypot(holdPoint.x - template.start.x,
+                                         (holdPoint.y - template.start.y) * aspect)
+                        let radius = max(0.002, anchor == nil ? startRadius + now - held : now)
+                        shape.end = CGPoint(x: template.start.x + radius, y: template.start.y)
+                    case .ellipse:
+                        shape.end = CGPoint(x: max(template.start.x + 0.002,
+                                                   template.end.x + delta.x),
+                                            y: max(template.start.y + 0.002,
+                                                   template.end.y + delta.y))
+                    case .polyline:
+                        if !shape.vertices.isEmpty {
+                            let last = shape.vertices.count - 1
+                            shape.vertices[last] = anchor ?? CGPoint(x: template.vertices[last].x + delta.x,
+                                                                      y: template.vertices[last].y + delta.y)
+                            shape.end = shape.vertices[last]
+                        }
+                    }
+                    page.strokes[page.strokes.count - 1].setShape(shape)
+                    continue
+                }
+                var next = sample(update)
+                if page.strokes[page.strokes.count - 1].samples.isEmpty,
+                   let anchor = strokeStartSnap {
+                    next.x = Double(anchor.x)
+                    next.y = Double(anchor.y)
+                    strokeStartSnap = nil
+                }
+                if let last = page.strokes[page.strokes.count - 1].samples.last {
+                    let dx = next.x - last.x, dy = next.y - last.y
+                    let movement = hypot(dx * Double(pageSize.width), dy * Double(pageSize.height))
+                    // Adaptive low-pass: damp slow hand tremor, follow fast
+                    // intentional strokes without a long delayed tail.
+                    let baseFollow = min(0.85, max(0.28, movement / (movement + 1.4)))
+                    let stabilization = penSettings.options(activePenFamily).subtype.stabilization
+                    let follow = max(0.12, baseFollow * (1 - Double(stabilization) / 125))
+                    next.x = last.x + dx * follow
+                    next.y = last.y + dy * follow
+                    if hypot(last.x - next.x, last.y - next.y) < 0.00012 { continue }
+                }
+                page.strokes[page.strokes.count - 1].samples.append(next)
+                let stabilization = penSettings.options(activePenFamily).subtype.stabilization
+                if stabilization > 0 { stabilizeCurrentStroke(amount: stabilization) }
+                if tool == .drawShape, update.timestamp - lastShapePreviewTime >= 0.09 {
+                    lastShapePreviewTime = update.timestamp
+                    previewShape = ShapeRecognition.recognize(page.strokes[page.strokes.count - 1].samples,
+                                                              pageWidth: pageFrame.width)
+                } else if tool != .drawShape && penSettings.options(activePenFamily).drawAndHold && tool != .tape {
+                    scheduleShapeHold(at: update.location(in: self))
+                }
+            } else {
+                // Page-width units yield a physically round eraser at every zoom.
+                if let last = lastEraserPoint {
+                    let distance = hypot(point.x - last.x, (point.y - last.y) * InkGeometry.pageAspect)
+                    let count = min(240, max(1, Int(ceil(distance / (eraserRadiusInPage / 2)))))
+                    for step in 1...count {
+                        let t = CGFloat(step) / CGFloat(count)
+                        eraseAt(CGPoint(x: last.x + (point.x - last.x) * t,
+                                       y: last.y + (point.y - last.y) * t))
+                    }
+                } else {
+                    eraseAt(point)
+                }
+                lastEraserPoint = point
+                previewOverlay.location = update.location(in: self)
+            }
+        }
+        setNeedsDisplay()
+        updateHoverCursor() // The topmost Pencil shadow follows contact, too.
+    }
+
+    private func stabilizeCurrentStroke(amount: Int) {
+        guard let last = page.strokes.indices.last,
+              page.strokes[last].samples.count >= 4 else { return }
+        let weight = Double(amount) / 100 * 0.42
+        // Only the recent tail needs revisiting. Copying and smoothing every
+        // accumulated sample at every Pencil event was quadratic in length.
+        let end = page.strokes[last].samples.count - 2
+        let start = max(1, end - 10)
+        for index in start..<end {
+            let before = page.strokes[last].samples[index - 1]
+            let after = page.strokes[last].samples[index + 1]
+            let avgX = (before.x + after.x) / 2
+            let avgY = (before.y + after.y) / 2
+            let current = page.strokes[last].samples[index]
+            page.strokes[last].samples[index].x = current.x + (avgX - current.x) * weight
+            page.strokes[last].samples[index].y = current.y + (avgY - current.y) * weight
+        }
+    }
+
+    private func scheduleShapeHold(at point: CGPoint) {
+        guard heldShape == nil else { return }
+        let nextPoint = normalized(point)
+        if holdTimer != nil && hypot((nextPoint.x - holdPoint.x) * pageFrame.width,
+                                     (nextPoint.y - holdPoint.y) * pageFrame.height) < 3 {
+            return // Pencil jitter must not postpone the one-second hold.
+        }
+        holdTimer?.invalidate()
+        holdPoint = nextPoint
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
+            guard let self, self.activePencil != nil, self.tool != .eraser,
+                  self.tool != .lasso, self.tool != .tape,
+                  self.penSettings.options(self.activePenFamily).drawAndHold,
+                  let index = self.page.strokes.indices.last,
+                  let shape = ShapeRecognition.recognize(self.page.strokes[index].samples,
+                                                        pageWidth: self.pageFrame.width) else { return }
+            self.heldShape = shape
+            self.page.strokes[index].setShape(shape)
+            self.setNeedsDisplay()
+            let location = self.hoverOverlay.location
+            if #available(iOS 17.5, *) {
+                self.canvasFeedback.pathCompleted(at: location)
+            } else {
+                self.shapeFeedback.impactOccurred()
+            }
+        }
+    }
+
+    private func schedulePasteHold(_ touch: UITouch, point: CGPoint) {
+        fingerHoldTimer?.invalidate()
+        fingerHoldTimer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: false) { [weak self, weak touch] _ in
+            guard let self, let touch else { return }
+            let tracking = touch === self.lassoTouch || touch === self.transformTouch ||
+                self.fingerDown[touch] != nil
+            guard tracking, self.containsPage(point) else { return }
+            let current = touch.location(in: self)
+            guard hypot(current.x - point.x, current.y - point.y) < 8 else { return }
+            if touch === self.lassoTouch {
+                self.lassoTouch = nil
+                self.lassoPoints.removeAll()
+                self.updateSelectionOverlay()
+            }
+            if touch === self.transformTouch { self.finishSelectionTransform(cancelled: true) }
+            self.fingerDown.removeValue(forKey: touch)
+            // A hold in an active selection is intentionally silent. Only an
+            // empty paper region may show the native insertion action.
+            if self.selectedIDs.isEmpty { self.showPasteContext(at: current) }
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishSettlingStroke()
+        stopSpring()
+        for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
+            if touch.type == .pencil {
+                guard activePencil == nil, scrubOriginal == nil else { continue }
+                stopSpring()
+                fingerHoldTimer?.invalidate()
+                if transformTouch != nil { finishSelectionTransform(cancelled: true) }
+                fingers.removeAll()
+                fingerDown.removeAll()
+                gestureHadMultipleFingers = false
+                resetPinchReference()
+                if !containsPage(touch.location(in: self)) {
+                    outsidePencilDown[touch] = touch.location(in: self)
+                    continue
+                }
+                if tool == .lasso {
+                    activePencil = touch
+                    updateHistoryButtons()
+                    let location = touch.location(in: self)
+                    pasteMenuVisible = false
+                    if startSelectionTransform(touch, at: location) {
+                        schedulePasteHold(touch, point: location)
+                    } else {
+                        if !selectedIDs.isEmpty { clearSelection() }
+                        lassoTouch = touch
+                        lassoPoints = [normalized(location)]
+                        updateSelectionOverlay()
+                        schedulePasteHold(touch, point: location)
+                    }
+                    continue
+                }
+                holdTimer?.invalidate()
+                holdTimer = nil
+                pendingHistoryBefore = page.strokes
+                heldShape = nil
+                previewShape = nil
+                lastShapePreviewTime = 0
+                lastSnapAnchor = nil
+                strokeStartSnap = penSettings.options(activePenFamily).alignShapes &&
+                    penSettings.options(activePenFamily).drawAndHold
+                    ? nearestShapeAnchor(to: normalized(touch.location(in: self)),
+                                         excludingCurrent: false) : nil
+                // Joining a new stroke at an old endpoint is silent; only
+                // dragging an endpoint INTO an anchor gives snap feedback.
+                activePencil = touch
+                updateHistoryButtons()
+                strokeStart = touch.timestamp
+                lastEraserPoint = nil
+                if tool != .eraser {
+                    page.strokes.append(InkStroke(tool: tool, samples: [],
+                        appearance: currentAppearance()))
+                    if #available(iOS 17.5, *) { canvasFeedback.prepare() }
+                    else { shapeFeedback.prepare() }
+                }
+                previewOverlay.location = touch.location(in: self)
+                updateHoverCursor()
+                drawPencil(touch, event: event)
+            } else if touch.type == .direct {
+                guard activePencil == nil, scrubOriginal == nil,
+                      transformTouch == nil else { continue }
+                let location = touch.location(in: self)
+                fingerDown[touch] = location
+                if startSelectionTransform(touch, at: location) {
+                    schedulePasteHold(touch, point: location)
+                    continue
+                }
+                if fingers.isEmpty {
+                    gestureHadMultipleFingers = false
+                    gesturePan = pan; gestureZoom = zoom
+                    panVelocity = .zero; panSampleTime = touch.timestamp
+                }
+                fingers[touch] = location
+                if fingers.count >= 2 { gestureHadMultipleFingers = true }
+                if fingers.count == 1 { schedulePasteHold(touch, point: location) }
+                else { fingerHoldTimer?.invalidate() } // Pinch is never a long-press menu.
+            }
+        }
+        resetPinchReference()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for touch in touches {
+            if touch === transformTouch {
+                let origin = selectionOverlay.screen(transformStart)
+                let position = touch.location(in: self)
+                if hypot(position.x - origin.x, position.y - origin.y) > 8 {
+                    fingerHoldTimer?.invalidate()
+                }
+                updateSelectionTransform(touch)
+            }
+            else if touch === lassoTouch {
+                let point = normalized(touch.location(in: self))
+                if let first = lassoPoints.first {
+                    if hypot((point.x - first.x) * pageFrame.width,
+                             (point.y - first.y) * pageFrame.height) > 8 {
+                        fingerHoldTimer?.invalidate()
+                    }
+                    if lassoMode == .rectangle {
+                        lassoPoints = [first, CGPoint(x: point.x, y: first.y), point,
+                                       CGPoint(x: first.x, y: point.y)]
+                    } else if let last = lassoPoints.last,
+                              hypot((point.x - last.x) * pageFrame.width,
+                                    (point.y - last.y) * pageFrame.height) > 2 {
+                        lassoPoints.append(point)
+                    }
+                    updateSelectionOverlay()
+                }
+            } else if touch === activePencil { drawPencil(touch, event: event) }
+            if let start = fingerDown[touch] {
+                let loc = touch.location(in: self)
+                if hypot(loc.x - start.x, loc.y - start.y) > 8 { fingerHoldTimer?.invalidate() }
+            }
+        }
+        let oldFingers = fingers
+        for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
+        let positions = Array(fingers.values)
+        if positions.count >= 2 {
+            panVelocity = .zero
+            let center = CGPoint(x: (positions[0].x + positions[1].x) / 2,
+                                 y: (positions[0].y + positions[1].y) / 2)
+            let distance = hypot(positions[0].x - positions[1].x, positions[0].y - positions[1].y)
+            if let previous = lastPinchCenter, let previousDistance = lastPinchDistance,
+               previousDistance > 1 {
+                gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * distance / previousDistance))
+                let displayedZoom = rubberBandZoom(gestureZoom)
+                let previousPageX = (previous.x - canvasRect.midX - gesturePan.x) / zoom
+                let previousPageY = (previous.y - canvasRect.midY - gesturePan.y) / zoom
+                gesturePan = CGPoint(x: center.x - canvasRect.midX - previousPageX * displayedZoom,
+                                     y: center.y - canvasRect.midY - previousPageY * displayedZoom)
+                zoom = displayedZoom
+                pan = rubberBand(gesturePan)
+                setNeedsDisplay()
+                updateHoverCursor()
+            }
+            lastPinchCenter = center
+            lastPinchDistance = distance
+        } else if positions.count == 1, let touch = fingers.keys.first,
+                  let before = oldFingers[touch], let after = fingers[touch] {
+            let dx = (after.x - before.x) * 1.08
+            let dy = (after.y - before.y) * 1.08
+            gesturePan.x += dx
+            gesturePan.y += dy
+            let dt = touch.timestamp - panSampleTime
+            if dt > 0.004 && dt < 0.15 {
+                let vx = max(-4000, min(4000, dx / dt))
+                let vy = max(-4000, min(4000, dy / dt))
+                panVelocity = CGPoint(x: panVelocity.x * 0.35 + vx * 0.65,
+                                      y: panVelocity.y * 0.35 + vy * 0.65)
+            }
+            panSampleTime = touch.timestamp
+            pan = rubberBand(gesturePan)
+            setNeedsDisplay()
+            updateHoverCursor()
+        }
+        if !selectedIDs.isEmpty { updateSelectionOverlay() }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishTouches(touches, event: event, cancelled: false)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishTouches(touches, event: event, cancelled: true)
+    }
+
+    private func finishTouches(_ touches: Set<UITouch>, event: UIEvent?, cancelled: Bool) {
+        let releasedFinger = touches.contains { fingers[$0] != nil }
+        let releasedPencil = touches.contains { $0 === activePencil }
+        for touch in touches {
+            if touch === activePencil && tool == .lasso {
+                fingerHoldTimer?.invalidate()
+                if touch === transformTouch {
+                    if !cancelled { updateSelectionTransform(touch) }
+                    finishSelectionTransform(cancelled: cancelled)
+                } else if touch === lassoTouch {
+                    if !cancelled { finishLasso(at: touch.location(in: self)) }
+                    else { lassoPoints.removeAll(); updateSelectionOverlay() }
+                    lassoTouch = nil
+                }
+                activePencil = nil
+                updateHistoryButtons()
+                updateHoverCursor()
+            } else if touch === activePencil {
+                holdTimer?.invalidate()
+                holdTimer = nil
+                if !cancelled { drawPencil(touch, event: event) }
+                heldShape = nil
+                strokeStartSnap = nil
+                lastSnapAnchor = nil
+                angleSnapDirection = nil
+                if tool != .eraser, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
+                if cancelled, let before = pendingHistoryBefore {
+                    page.strokes = before
+                    pendingHistoryBefore = nil
+                    invalidateInkLayers()
+                    setNeedsDisplay()
+                } else {
+                    recordCompletedGesture()
+                }
+                activePencil = nil
+                updateHistoryButtons()
+                lastEraserPoint = nil
+                // Hover recognition may pause during contact. Show a provisional
+                // cursor immediately after lift, then expire it if hover does not resume.
+                if hasSeenPencilHover {
+                    hoverActive = true
+                    hoverOverlay.location = touch.location(in: self)
+                    hoverExpiry?.invalidate()
+                    hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: false) { [weak self] _ in
+                        self?.hoverActive = false
+                        self?.updateHoverCursor()
+                    }
+                }
+                updateHoverCursor() // Never fade the shadow between touch and hover.
+                if let queued = queuedTool {
+                    queuedTool = nil
+                    select(queued.tool, pencilGesture: queued.pencil)
+                } else if tool == .eraser && autoDeselectEraser && !cancelled {
+                    select(lastNonEraserTool)
+                }
+            }
+            if touch === transformTouch {
+                if !cancelled { updateSelectionTransform(touch) }
+                finishSelectionTransform(cancelled: cancelled)
+            } else if let start = fingerDown[touch],
+                      !cancelled && !pasteMenuVisible && !gestureHadMultipleFingers &&
+                      hypot(touch.location(in: self).x - start.x,
+                            touch.location(in: self).y - start.y) < 8 {
+                if containsPage(start) {
+                    if !toggleTape(at: normalized(start)) {
+                        let hit = SelectionGeometry.hitShape(normalized(start), strokes: page.strokes,
+                            radius: 14 / max(1, pageFrame.width))
+                        if let hit, let stroke = page.strokes.first(where: { $0.id == hit }),
+                       filtered(stroke, lasso: true) {
+                            select(.lasso)
+                            selectSingleStroke(hit)
+                        } else if !selectedIDs.isEmpty { clearSelection() }
+                    }
+                } else if !selectedIDs.isEmpty { clearSelection() }
+            }
+            if let start = outsidePencilDown.removeValue(forKey: touch), !cancelled,
+               hypot(touch.location(in: self).x - start.x,
+                     touch.location(in: self).y - start.y) < 8, !selectedIDs.isEmpty {
+                clearSelection()
+            }
+            fingerDown.removeValue(forKey: touch)
+            fingers.removeValue(forKey: touch)
+        }
+        fingerHoldTimer?.invalidate()
+        resetPinchReference()
+        if (releasedFinger || releasedPencil) && fingers.isEmpty {
+            gesturePan = pan
+            gestureZoom = zoom
+            startSpring()
+        }
+    }
+
+    private func resetPinchReference() {
+        lastPinchCenter = nil
+        lastPinchDistance = nil
+        if fingers.count >= 2 {
+            let positions = Array(fingers.values)
+            lastPinchCenter = CGPoint(x: (positions[0].x + positions[1].x) / 2,
+                                      y: (positions[0].y + positions[1].y) / 2)
+            lastPinchDistance = hypot(positions[0].x - positions[1].x,
+                                      positions[0].y - positions[1].y)
+        }
+    }
+
+    private func panLimit(_ dimension: CGFloat, viewport: CGFloat) -> CGFloat {
+        guard pageSize.width * zoom > canvasRect.width ||
+              pageSize.height * zoom > canvasRect.height else { return 0 }
+        // As soon as ANY edge is no longer fully visible, EACH edge may reach
+        // the center of the viewport, independently of zoom or aspect ratio.
+        // The other edge stays at or past the center: the sheet cannot disappear.
+        return dimension * zoom / 2
+    }
+
+    private func constrained(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: min(panLimit(pageSize.width, viewport: canvasRect.width),
+                       max(-panLimit(pageSize.width, viewport: canvasRect.width), point.x)),
+                y: min(panLimit(pageSize.height, viewport: canvasRect.height),
+                       max(-panLimit(pageSize.height, viewport: canvasRect.height), point.y)))
+    }
+
+    private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
+        if requested > maximumZoom {
+            let excess = requested - maximumZoom
+            let resistance: CGFloat = 0.65
+            return maximumZoom + resistance * excess / (resistance + excess)
+        }
+        guard requested < 1 else { return requested }
+        // Same diminishing resistance as dragging past a page boundary: the
+        // whole sheet can compress a little, but cannot be zoomed out freely.
+        let excess = 1 - requested
+        let resistance: CGFloat = 0.18
+        return 1 - resistance * excess / (resistance + excess)
+    }
+
+    private func rubberBand(_ point: CGPoint) -> CGPoint {
+        func softened(_ value: CGFloat, limit: CGFloat) -> CGFloat {
+            guard abs(value) > limit else { return value }
+            let excess = abs(value) - limit
+            let resistance: CGFloat = 110
+            return (value < 0 ? -1 : 1) * (limit + resistance * excess / (resistance + excess))
+        }
+        return CGPoint(x: softened(point.x, limit: panLimit(pageSize.width, viewport: canvasRect.width)),
+                       y: softened(point.y, limit: panLimit(pageSize.height, viewport: canvasRect.height)))
+    }
+
+    private func startSpring() {
+        let targetZoom = min(maximumZoom, max(1, zoom))
+        let target = constrained(pan)
+        guard abs(targetZoom - zoom) > 0.0003 ||
+              hypot(target.x - pan.x, target.y - pan.y) > 0.25 ||
+              hypot(panVelocity.x, panVelocity.y) > 35 else {
+            zoom = targetZoom
+            pan = target
+            setNeedsDisplay()
+            return
+        }
+        spring?.invalidate()
+        spring = CADisplayLink(target: self, selector: #selector(springStep))
+        spring?.add(to: .main, forMode: .common)
+    }
+
+    private func stopSpring() { spring?.invalidate(); spring = nil; panVelocity = .zero }
+
+    @objc private func springStep() {
+        if hypot(panVelocity.x, panVelocity.y) > 8 {
+            pan = rubberBand(CGPoint(x: pan.x + panVelocity.x / 60,
+                                     y: pan.y + panVelocity.y / 60))
+            panVelocity.x *= 0.91
+            panVelocity.y *= 0.91
+        } else { panVelocity = .zero }
+        let targetZoom = min(maximumZoom, max(1, zoom))
+        zoom += (targetZoom - zoom) * 0.23
+        let target = constrained(pan)
+        pan.x += (target.x - pan.x) * 0.23
+        pan.y += (target.y - pan.y) * 0.23
+        if abs(targetZoom - zoom) < 0.0003 &&
+           hypot(target.x - pan.x, target.y - pan.y) < 0.25 &&
+           hypot(panVelocity.x, panVelocity.y) < 8 {
+            zoom = targetZoom
+            pan = target
+            stopSpring()
+        }
+        setNeedsDisplay()
+        updateHoverCursor()
+        updateSelectionOverlay()
+    }
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        hoverExpiry?.invalidate()
+        switch recognizer.state {
+        case .began, .changed:
+            // Altitude is 0 for a mouse/trackpad; only show the Pencil preview.
+            guard recognizer.altitudeAngle > 0 else { return }
+            hasSeenPencilHover = true
+            hoverActive = true
+            hoverOverlay.location = recognizer.location(in: self)
+            hoverOverlay.azimuth = recognizer.azimuthAngle(in: self)
+            hoverOverlay.altitude = recognizer.altitudeAngle
+            if #available(iOS 17.5, *) {
+                if abs(recognizer.rollAngle) > 0.001 { observedPencilRoll = true }
+            }
+            updateHoverCursor()
+        case .ended, .cancelled, .failed:
+            hoverActive = false
+            updateHoverCursor()
+        default: break
+        }
+    }
+
+    private func updateHoverCursor() {
+        let position = hoverOverlay.location
+        let previewPosition = activePencil != nil && tool == .eraser
+            ? previewOverlay.location : position
+        let overControls = barContainer.frame.contains(position) ||
+            floatingBar.frame.contains(position) || historyBar.frame.contains(position) ||
+            (openPopover != nil && popover.frame.contains(position))
+        let suppressPreview = draggingFloating || pencilOnAccessory || overControls ||
+            (shadowContact && activePencil == nil)
+        let showPreview = tool != .lasso && !suppressPreview && containsPage(previewPosition) &&
+            (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
+        if showPreview {
+            previewOverlay.location = previewPosition
+            previewOverlay.paper = pageFrame.intersection(canvasRect)
+            previewOverlay.tool = tool
+            previewOverlay.inkDiameter = inkWidth
+            previewOverlay.markerRectangular = tool == .highlighter &&
+                penSettings.options(.marker).activeKind == "rounded"
+            previewOverlay.inkColor = PenPalette.color(penSettings.options(activePenFamily).colors[
+                penSettings.options(activePenFamily).activeColor])
+            previewOverlay.eraserDiameter = 2 * eraserRadius
+            previewOverlay.isTouching = activePencil != nil && tool == .eraser
+            previewOverlay.setNeedsDisplay()
+        }
+        // Keep the last drawn preview in place while fading OUT. Clearing the
+        // drawing first would make the alpha animation visually instantaneous.
+        if suppressPreview && !showPreview {
+            previewOverlay.layer.removeAllAnimations()
+            previewOverlay.alpha = 0
+            previewTargetVisible = false
+        } else if previewTargetVisible != showPreview {
+            previewTargetVisible = showPreview
+            UIView.animate(withDuration: showPreview ? 0.28 : 0.40,
+                           delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.previewOverlay.alpha = showPreview ? 1 : 0
+            }
+        }
+
+        let toolbarPoint = lowerBar.convert(position, from: self)
+        let lassoHovered = hoverActive && activePencil == nil && lassoButton.frame.contains(toolbarPoint)
+        let penHovered = hoverActive && activePencil == nil && penButton.frame.contains(toolbarPoint)
+        let eraserHovered = hoverActive && activePencil == nil && eraserButton.frame.contains(toolbarPoint)
+        let enteringTool = lassoHovered && !lassoButton.isPencilHovered ||
+                           penHovered && !penButton.isPencilHovered ||
+                           eraserHovered && !eraserButton.isPencilHovered
+        lassoButton.isPencilHovered = lassoHovered
+        penButton.isPencilHovered = penHovered
+        eraserButton.isPencilHovered = eraserHovered
+        let historyPoint = historyBar.convert(position, from: self)
+        undoButton.isPencilHovered = activePencil == nil && hoverActive && !shadowContact &&
+            undoButton.frame.contains(historyPoint)
+        redoButton.isPencilHovered = activePencil == nil && hoverActive && !shadowContact &&
+            redoButton.frame.contains(historyPoint)
+        let accessoryPoint = floatingBar.convert(position, from: self)
+        modeButton.isPencilHovered = hoverActive && !shadowContact &&
+            !modeButton.isHidden && modeButton.frame.contains(accessoryPoint)
+        controlsButton.isPencilHovered = hoverActive && !shadowContact &&
+            !controlsButton.isHidden && controlsButton.frame.contains(accessoryPoint)
+        for button in sizeButtons {
+            button.isPencilHovered = hoverActive && !shadowContact &&
+                !button.isHidden && button.frame.contains(accessoryPoint)
+        }
+        for choice in modeChoices {
+            let choicePoint = choice.convert(position, from: self)
+            choice.isPencilHovered = openPopover == .modes && hoverActive && !shadowContact &&
+                choice.bounds.contains(choicePoint)
+        }
+        for choice in lassoModeChoices {
+            let choicePoint = choice.convert(position, from: self)
+            choice.isPencilHovered = openPopover == .lasso && hoverActive && !shadowContact &&
+                choice.bounds.contains(choicePoint)
+        }
+        let extraRows: [(UIView, PopoverKind)] = extraEraserRows.map { ($0, .controls) } +
+            extraLassoRows.map { ($0, .lasso) }
+        for (row, kind) in [(filterHoverRow, PopoverKind.controls),
+                            (autoHoverRow, .controls),
+                            (lassoFilterHoverRow, .lasso),
+                            (lassoRotationHoverRow, .lassoAdvanced),
+                            (lassoCloseLoopHoverRow, .lassoAdvanced),
+                            (lassoColorHoverRow, .lassoAdvanced)] + extraRows {
+            let point = row.convert(position, from: self)
+            let hovered = openPopover == kind && hoverActive && !shadowContact &&
+                row.bounds.contains(point)
+            let alpha: CGFloat = hovered ? 1 : 0
+            if row.alpha != alpha {
+                UIView.animate(withDuration: 0.12, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    row.alpha = alpha
+                }
+            }
+        }
+        for (button, kind) in [(clearPageButton, PopoverKind.controls),
+                               (resetEraserButton, .controls),
+                               (lassoAdvancedButton, .lasso),
+                               (lassoResetButton, .lassoAdvanced)] {
+            let point = button.convert(position, from: self)
+            button.isPencilHovered = openPopover == kind && hoverActive && !shadowContact &&
+                button.bounds.contains(point)
+        }
+        for button in bar2Left + bar2Right + [homeButton] {
+            let point = button.convert(position, from: self)
+            button.isPencilHovered = hoverActive && !shadowContact && button.bounds.contains(point)
+        }
+        penDock.hover(at: penDock.convert(position, from: self),
+                      active: hoverActive && !shadowContact && !penDock.isHidden)
+        for button in selectionBar.buttons.map({ $0.1 }) {
+            let point = button.convert(position, from: self)
+            button.isPencilHovered = hoverActive && !button.isHidden &&
+                !selectionBar.isHidden && button.bounds.contains(point)
+        }
+        if enteringTool, #available(iOS 17.5, *) { canvasFeedback.prepare() }
+
+        // A zero roll is valid on Pro and also reported by other Pencils; a
+        // nonzero value is our evidence of roll-capable hardware.
+        let showShadow = observedPencilRoll && (hoverActive || activePencil != nil || shadowContact)
+        if showShadow {
+            hoverOverlay.showShadow = true
+            hoverOverlay.setNeedsDisplay()
+        }
+        if shadowTargetVisible != showShadow {
+            shadowTargetVisible = showShadow
+            UIView.animate(withDuration: showShadow ? 0.32 : 0.46,
+                           delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.hoverOverlay.alpha = showShadow ? 1 : 0
+            } completion: { finished in
+                if finished && !showShadow && !self.shadowTargetVisible {
+                    self.hoverOverlay.showShadow = false
+                    self.hoverOverlay.setNeedsDisplay()
+                }
+            }
+        }
+    }
+}
+
+extension NotebookView: UIPencilInteractionDelegate {
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction,
+                           didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        // Respect the system setting: only the contextual palette action is
+        // ours. A discrete squeeze arrives at .ended without a .began phase.
+        guard UIPencilInteraction.preferredSqueezeAction == .showContextualPalette,
+              squeeze.phase == .ended else { return }
+        let position = squeeze.hoverPose?.location ??
+            (hoverActive ? hoverOverlay.location : CGPoint(x: bounds.midX, y: bounds.midY))
+        let x = min(max(76, position.x), bounds.width - 76)
+        let y = min(max(76, position.y), bounds.height - 76)
+        squeezeRing.frame = CGRect(x: x - 74, y: y - 74, width: 148, height: 148)
+        squeezeRing.isHidden = false
+        squeezeTimer?.invalidate()
+        squeezeTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+            self?.squeezeRing.isHidden = true
+        }
+    }
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction,
+                           didReceiveTap tap: UIPencilInteraction.Tap) {
+        togglePencilTool()
+    }
+
+    // Keep double tap working on iPadOS 17.0–17.4 without calling a deprecated
+    // API on newer versions. UIKit uses the new callback when available.
+    @available(iOS, introduced: 12.1, deprecated: 17.5)
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        if #available(iOS 17.5, *) { return }
+        togglePencilTool()
+    }
+}
+
+// Pencil hover and ordinary finger/Pencil presses use the SAME feedback.
+// This button never changes the drawing tool or intercepts dock gestures.
+private final class HistoryButton: UIButton {
+    private let glyph = UIImageView()
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        if glyph.superview == nil { addSubview(glyph) }
+        glyph.alpha = showsUnavailable ? 0.42 : 1
+    }
+    var wasPressedByPencil = false
+    var showsUnavailable = false { didSet {
+        if showsUnavailable != oldValue { updateAppearance() }
+    } }
+    var isScrubbing = false { didSet { updateAppearance() } }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    var isPencilHovered = false { didSet {
+        if isPencilHovered != oldValue { updateAppearance() }
+    } }
+
+    override var isHighlighted: Bool { didSet {
+        if isHighlighted != oldValue { updateAppearance() }
+    } }
+
+    override var isEnabled: Bool { didSet {
+        if isEnabled != oldValue { updateAppearance() }
+    } }
+
+    func updateAppearance() {
+        let color: UIColor = isScrubbing ? AppTheme.modeRest :
+            isHighlighted ? AppTheme.pressed :
+            isPencilHovered && isEnabled ? AppTheme.hover : .clear
+        // A disabled icon is NEUTRAL GRAY, without a green fill or glow.
+        // While drawing, showsUnavailable is frozen by updateHistoryButtons().
+        glyph.alpha = showsUnavailable ? 0.42 : 1
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.backgroundColor = color
+            self.transform = self.isHighlighted
+                ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        }
+        layer.cornerRadius = 11
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glyph.frame = CGRect(x: (bounds.width - 27) / 2,
+                             y: (bounds.height - 27) / 2, width: 27, height: 27)
+        layer.shadowPath = UIBezierPath(roundedRect: bounds,
+            cornerRadius: 11).cgPath
+    }
+}
+
+// The translucent gray frame is a SIBLING behind the selection tile. A
+// selected button therefore remains white on hover; gray appears around it.
+private final class ToolButton: UIButton {
+    private let glyph = UIImageView()
+    var iconTrailingSpace: CGFloat = 0 { didSet { setNeedsLayout() } }
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        if glyph.superview == nil { addSubview(glyph) }
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let available = max(0, bounds.width - iconTrailingSpace)
+        glyph.frame = CGRect(x: (available - 29) / 2,
+                             y: (bounds.height - 29) / 2, width: 29, height: 29)
+    }
+    weak var hoverFrame: UIView?
+    var onPressedChange: (() -> Void)?
+    var wasPressedByPencil = false
+    var isSelectedTool = false { didSet {
+        if isSelectedTool != oldValue { updateAppearance() }
+    } }
+    var isPencilHovered = false { didSet {
+        if isPencilHovered != oldValue { updateAppearance() }
+    } }
+
+    override var isHighlighted: Bool { didSet {
+        if isHighlighted != oldValue { updateAppearance() }
+    } }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    private func updateAppearance() {
+        let pressed = isHighlighted
+        let visible = pressed || isPencilHovered
+        let scale = pressed ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.transform = scale
+            self.hoverFrame?.transform = scale
+            self.hoverFrame?.alpha = visible ? 1 : 0
+        }
+        onPressedChange?()
+    }
+}
+
+// One vector preview for both tools; radius/ink width come from the SAME
+// constants as rendering and erasing, then scale with the page, not the screen.
+private final class ToolPreviewOverlay: UIView {
+    var location: CGPoint = .zero
+    var paper: CGRect = .zero
+    var tool: DrawingTool = .fineliner
+    var inkDiameter: CGFloat = 1.8
+    var markerRectangular = false
+    var inkColor: UIColor = UIColor(red: 0.13, green: 0.17, blue: 0.15, alpha: 1)
+    var eraserDiameter: CGFloat = 20
+    var isTouching = false
+
+    override func draw(_ rect: CGRect) {
+        guard !paper.isNull, paper.contains(location),
+              let ctx = UIGraphicsGetCurrentContext() else { return }
+        ctx.saveGState()
+        ctx.clip(to: paper)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        switch tool {
+        case .lasso: return
+        case .fineliner, .highlighter, .pencil, .tape, .drawShape:
+            let radius = inkDiameter / 2
+            ctx.setFillColor(inkColor.withAlphaComponent(tool == .highlighter ? 0.5 : 0.9).cgColor)
+            if markerRectangular {
+                let frame = CGRect(x: location.x - radius, y: location.y - radius * 0.72,
+                                   width: inkDiameter, height: inkDiameter * 0.72 * 2)
+                ctx.addPath(UIBezierPath(roundedRect: frame, cornerRadius: radius * 0.16).cgPath)
+                ctx.fillPath()
+            } else {
+                ctx.fillEllipse(in: CGRect(x: location.x - radius, y: location.y - radius,
+                                           width: inkDiameter, height: inkDiameter))
+            }
+        case .eraser:
+            let radius = eraserDiameter / 2
+            let circle = CGRect(x: location.x - radius, y: location.y - radius,
+                                width: eraserDiameter, height: eraserDiameter)
+            if isTouching {
+                ctx.setFillColor(UIColor(white: 0.42, alpha: 0.18).cgColor)
+                ctx.fillEllipse(in: circle)
+            }
+            ctx.setStrokeColor(UIColor(white: 0.38, alpha: 0.80).cgColor)
+            ctx.setLineWidth(max(1.1, min(2.3, 1.2 * eraserDiameter / 24)))
+            ctx.strokeEllipse(in: circle)
+        }
+        ctx.restoreGState()
+    }
+}
+
+// A separate, pass-through overlay keeps the projected shadow above every toolbar.
+private final class PencilHoverOverlay: UIView {
+    var location: CGPoint = .zero
+    var azimuth: CGFloat = 0
+    var altitude: CGFloat = .pi / 2
+    var showShadow = false
+
+    override func draw(_ rect: CGRect) {
+        guard showShadow, let ctx = UIGraphicsGetCurrentContext() else { return }
+        drawShadow(in: ctx)
+    }
+
+    private func drawShadow(in ctx: CGContext) {
+        // 2.25× the previous silhouette. Upright => short visible shaft;
+        // shallow shading => a long projected shaft and correspondingly long fade.
+        let direction = CGVector(dx: cos(azimuth), dy: sin(azimuth))
+        let normal = CGVector(dx: -direction.dy, dy: direction.dx)
+        let tilt = pow(max(0, min(1, 1 - altitude / (.pi / 2))), 1.5)
+        let scale: CGFloat = 2.25
+        // At full sideways tilt the shaft and its fade are 1.5× longer.
+        let length = (76 + 92 * tilt) * scale * (1 + 0.5 * tilt)
+        // A fixed shaft thickness at EVERY altitude and roll angle.
+        let halfWidth: CGFloat = 23
+        // Upright => compact triangle; maximum sideways tilt retains V1's
+        // 91-point triangle. Only its LENGTH follows the pencil's attitude.
+        let shoulderX: CGFloat = 46 + 45 * tilt
+        let tipX: CGFloat = 9
+        let tipHalfWidth: CGFloat = 6 // Keep the approved rounded nib.
+        // Each shoulder uses a *quadratic fillet* controlled by the actual
+        // triangle/shaft intersection. Its tangents follow the sloping side
+        // and then the horizontal shaft, with no overshoot or flattened tip.
+        let cut = min(10, (shoulderX - tipX) * 0.23)
+        let tipSlope = (halfWidth - tipHalfWidth) / (shoulderX - tipX)
+        let shoulderSide = halfWidth - tipSlope * cut
+        func p(_ forward: CGFloat, _ side: CGFloat) -> CGPoint {
+            CGPoint(x: location.x + direction.dx * forward + normal.dx * side,
+                    y: location.y + direction.dy * forward + normal.dy * side)
+        }
+        let path = UIBezierPath()
+        // Straight triangular flanks until the short shoulder fillet.
+        path.move(to: p(tipX, -tipHalfWidth))
+        path.addLine(to: p(shoulderX - cut, -shoulderSide))
+        path.addQuadCurve(to: p(shoulderX + cut, -halfWidth),
+                          controlPoint: p(shoulderX, -halfWidth))
+        path.addLine(to: p(length - halfWidth * 0.7, -halfWidth))
+        path.addQuadCurve(to: p(length, -halfWidth * 0.3),
+                          controlPoint: p(length, -halfWidth))
+        path.addLine(to: p(length, halfWidth * 0.3))
+        path.addQuadCurve(to: p(length - halfWidth * 0.7, halfWidth),
+                          controlPoint: p(length, halfWidth))
+        path.addLine(to: p(shoulderX + cut, halfWidth))
+        path.addQuadCurve(to: p(shoulderX - cut, shoulderSide),
+                          controlPoint: p(shoulderX, halfWidth))
+        path.addLine(to: p(tipX, tipHalfWidth))
+        path.addQuadCurve(to: p(tipX, -tipHalfWidth), controlPoint: p(-5, 0))
+        path.close()
+        ctx.saveGState()
+        ctx.addPath(path.cgPath)
+        ctx.clip()
+        // 84% transparent at the tip (was 70%); the far end fades to zero.
+        // At a vertical angle the body vanishes quickly; when shading the
+        // gradient covers almost the entire, much longer body.
+        let fadeEnd = length * (0.65 + 0.35 * tilt) // The longer tip stays visible upright.
+        let colors = [UIColor.black.withAlphaComponent(0.16).cgColor,
+                      UIColor.black.withAlphaComponent(0.12).cgColor,
+                      UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: colors, locations: [0, 0.24, 1]) {
+            ctx.drawLinearGradient(gradient, start: p(0, 0), end: p(fadeEnd, 0), options: [])
+        }
+        ctx.restoreGState()
+    }
+}
