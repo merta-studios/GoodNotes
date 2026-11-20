@@ -1,0 +1,162 @@
+import CoreGraphics
+import Foundation
+import UIKit
+
+// Coordinates are fractions of the A5 page, independent of the current zoom and screen.
+// The model deliberately contains no encoder-to-disk, autosave, import or export yet.
+enum DrawingTool: String, Codable {
+    case fineliner, eraser
+}
+
+struct StrokeSample: Codable {
+    var x: Double
+    var y: Double
+    var time: TimeInterval       // Seconds since the first sample in this stroke.
+    var force: Double            // Normalized force, 0...1.
+    var altitude: Double         // Pencil tilt in radians.
+    var azimuth: Double          // Pencil direction in radians.
+
+    var point: CGPoint { CGPoint(x: CGFloat(x), y: CGFloat(y)) }
+}
+
+enum InkShapeKind: String, Codable { case line, curve, rectangle, circle }
+
+// All geometry uses normalized page coordinates; points may extend past 0...1.
+// A recognized shape keeps editable handles, while its sampled outline is also
+// stored in InkStroke so the existing eraser can split it into real fragments.
+struct InkShape: Codable {
+    var kind: InkShapeKind
+    var start: CGPoint
+    var end: CGPoint
+    var middle: CGPoint = .zero
+    var corners: [CGPoint] = []
+    var draggedCorner: Int = 0
+
+    func points() -> [CGPoint] {
+        switch kind {
+        case .line:
+            return (0...64).map { index in
+                let t = CGFloat(index) / 64
+                return CGPoint(x: start.x + (end.x - start.x) * t,
+                               y: start.y + (end.y - start.y) * t)
+            }
+        case .curve:
+            // The curve passes through middle at t=0.5.
+            let control = CGPoint(x: 2 * middle.x - (start.x + end.x) / 2,
+                                  y: 2 * middle.y - (start.y + end.y) / 2)
+            return (0...64).map { index in
+                let t = CGFloat(index) / 64, u = 1 - t
+                return CGPoint(x: u*u*start.x + 2*u*t*control.x + t*t*end.x,
+                               y: u*u*start.y + 2*u*t*control.y + t*t*end.y)
+            }
+        case .rectangle:
+            let vertices = corners.count == 4 ? corners :
+                [start, CGPoint(x: end.x, y: start.y), end,
+                 CGPoint(x: start.x, y: end.y)]
+            let outline = vertices + [vertices[0]]
+            return (0..<4).flatMap { side in
+                (0..<24).map { index -> CGPoint in
+                    let t = CGFloat(index) / 24
+                    return CGPoint(x: outline[side].x + (outline[side + 1].x - outline[side].x) * t,
+                                   y: outline[side].y + (outline[side + 1].y - outline[side].y) * t)
+                }
+            } + [outline[0]]
+        case .circle:
+            let radius = hypot(end.x - start.x,
+                               (end.y - start.y) * InkGeometry.pageAspect)
+            return (0...96).map { index in
+                let angle = CGFloat(index) * 2 * .pi / 96
+                return CGPoint(x: start.x + radius * cos(angle),
+                               y: start.y + radius * sin(angle) / InkGeometry.pageAspect)
+            }
+        }
+    }
+}
+
+struct InkStroke: Codable, Identifiable {
+    var id = UUID()
+    var tool: DrawingTool = .fineliner
+    var samples: [StrokeSample]
+    var shape: InkShape? = nil
+
+    mutating func setShape(_ newShape: InkShape) {
+        let template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,
+                                                       altitude: 0, azimuth: 0)
+        shape = newShape
+        samples = newShape.points().enumerated().map { index, point in
+            var sample = template
+            sample.x = Double(point.x)
+            sample.y = Double(point.y)
+            sample.time = Double(index) / 96
+            return sample
+        }
+    }
+}
+
+struct NotebookPage: Codable {
+    // A5 is 148 × 210 mm. Coordinates in samples are normalized to this page.
+    var widthMillimeters: Double = 148
+    var heightMillimeters: Double = 210
+    var strokes: [InkStroke] = []
+}
+
+// Kept separate from the view so erasing can split a stroke rather than delete
+// every line that happens to intersect the eraser.
+enum InkGeometry {
+    // Radius measured in page-width units, so the eraser footprint is round
+    // on a 148:210 page instead of an ellipse in screen coordinates.
+    static let eraserRadius: CGFloat = 0.028
+    static let pageAspect: CGFloat = 210 / 148
+
+    static func distance(_ point: CGPoint, to a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let lengthSquared = dx * dx + dy * dy
+        guard lengthSquared > 0 else { return hypot(point.x - a.x, point.y - a.y) }
+        let t = max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared))
+        return hypot(point.x - a.x - t * dx, point.y - a.y - t * dy)
+    }
+
+    static func erase(_ strokes: [InkStroke], at point: CGPoint, radius: CGFloat = eraserRadius) -> [InkStroke] {
+        let physicalPoint = CGPoint(x: point.x, y: point.y * pageAspect)
+        var result: [InkStroke] = []
+        for stroke in strokes {
+            var fragment: [StrokeSample] = []
+            var fragments: [[StrokeSample]] = []
+            var hit = false
+            for (index, sample) in stroke.samples.enumerated() {
+                let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * pageAspect)
+                let near = hypot(physicalPoint.x - p.x, physicalPoint.y - p.y) <= radius
+                let previous = index > 0 ? stroke.samples[index - 1].point : .zero
+                let physicalPrevious = CGPoint(x: previous.x, y: previous.y * pageAspect)
+                let crossing = index > 0 && distance(physicalPoint, to: physicalPrevious, p) <= radius
+                if near || crossing {
+                    hit = true
+                    if !fragment.isEmpty {
+                        fragments.append(fragment)
+                        fragment.removeAll(keepingCapacity: true)
+                    }
+                } else {
+                    fragment.append(sample)
+                }
+            }
+            if !fragment.isEmpty { fragments.append(fragment) }
+            for piece in fragments {
+                // When an eraser crosses a paper edge, also remove the tail
+                // running BEHIND that same edge. Never silently keep invisible
+                // remnants just outside the page that reappear after panning.
+                var kept = piece
+                if hit {
+                    kept = piece.filter { sample in
+                        let x = CGFloat(sample.x), y = CGFloat(sample.y) * pageAspect
+                        return !(physicalPoint.x >= 1 - radius && physicalPoint.x <= 1 + radius && x > 1) &&
+                               !(physicalPoint.x <= radius && physicalPoint.x >= -radius && x < 0) &&
+                               !(physicalPoint.y >= pageAspect - radius && physicalPoint.y <= pageAspect + radius && y > pageAspect) &&
+                               !(physicalPoint.y <= radius && physicalPoint.y >= -radius && y < 0)
+                    }
+                }
+                if !kept.isEmpty { result.append(InkStroke(samples: kept)) }
+            }
+        }
+        return result
+    }
+}
