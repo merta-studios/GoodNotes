@@ -1,0 +1,10 @@
+# Projektregeln für GoodNotes
+
+- Das iPad-Projekt ist `GoodNotes.swiftpm/`. Es muss als **Swift-Playgrounds-App** direkt in „Dateien“ geöffnet und in Swift Playgrounds mit „Starten“ ausgeführt werden können. Keine externen Swift-Packages, kein Xcode-Projekt als Voraussetzung.
+- Kein PencilKit. Stifteingaben werden als eigene, seitenbezogene Stroke-Samples aufgenommen; Finger bedienen die Seitenansicht. Apple Pencil und Finger dürfen nicht verwechselt werden.
+- **Keine Apple-/SF-Symbol-Icons** für Werkzeugleiste oder App-Icon. Die eigenen Icon-Quelldateien liegen in `Design/`; fertig gerenderte PNGs liegen bereits in `GoodNotes.swiftpm/Resources/ToolIcons.xcassets/` und werden zur Laufzeit nur geladen, nicht erzeugt. Neue Icons immer als eigene Quelldatei UND fertiges Asset ins Repository einchecken.
+- Erste Ausbaustufe: nur zwei grüne Bars (oben leer), Fineliner, Radiergummi, ein weißes A5-Blatt, Hell-/Dunkelmodus, Finger-Pan/Pinch, Apple-Pencil-Ink, Hover-Vorschau. Keine Farben-/Strichstärken-Bedienung, kein Speichern, keine weiteren Oberflächen hinzufügen, solange nicht angefordert.
+- Im Dark Mode bleibt das Papier weiß. Beide unteren äußeren Ecken der gesamten Leiste sind konvex gerundet; die Leiste bleibt bündig am Bildschirmrand. Pencil-Schatten immer über der Leiste rendern.
+- `SpeicherBeispiel.goodnotes` ist eine proprietäre GoodNotes-ZIP/Protobuf-Referenz, **kein** eigenes Dateiformat und keine Import-/Export-Spezifikation. Das eigene `NotebookPage`/`InkStroke`/`StrokeSample`-Modell ist nur strukturell daran angelehnt. Keine GoodNotes-Kompatibilität behaupten.
+- Hardwarefähigkeiten nicht vortäuschen: Pencil-Pro-Haptik kann derzeit über keine öffentliche UIKit-API aus einer eigenen App ausgelöst werden. `UISelectionFeedbackGenerator` ist lediglich System-Feedback bei Werkzeugwechsel. Hover/Pro-Schatten nur bei verfügbaren Hardwaredaten; auf anderen iPads muss die App normal laufen.
+- Änderungen möglichst auf einem iPad in Swift Playgrounds starten und Finger, Pencil, Hover, Bar-Hit-Testing und Dark Mode manuell prüfen; Linux kann UIKit-Apps nicht kompilieren.
