@@ -207,16 +207,20 @@ enum ShapeRecognition {
 
         let baseline = max(0.00001, distance(points[0], points[points.count - 1]))
         var lineError: CGFloat = 0
+        var maxLineError: CGFloat = 0
         let dx = points[points.count - 1].x - points[0].x
         let dy = points[points.count - 1].y - points[0].y
         for p in points {
             let px = p.x - points[0].x, py = p.y - points[0].y
-            lineError += abs(px * dy - py * dx) / baseline
+            let deviation = abs(px * dy - py * dx) / baseline
+            lineError += deviation
+            maxLineError = max(maxLineError, deviation)
         }
         lineError /= CGFloat(points.count)
-        // Mean error must be genuinely tiny; the old 5.5% threshold
-        // flattened broad, intentionally drawn arcs into straight lines.
-        if lineError < max(1.5 / pageWidth, size * 0.018) {
+        // Small, shallow bows are intentional straight lines with pencil
+        // tremor; keep genuine arcs (and isolated hard turns) as shapes.
+        if lineError < max(2 / pageWidth, size * 0.032) &&
+           maxLineError < max(4 / pageWidth, size * 0.065) {
             return InkShape(kind: .line, start: start, end: end)
         }
         let simplified = simplify(points, tolerance: tolerance)
