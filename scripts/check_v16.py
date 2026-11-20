@@ -1,13 +1,13 @@
-"""V15 source, preference, geometry and original asset contracts.
+"""V16 source, preference, geometry and original asset contracts.
 
-Run with python3 scripts/check_v15.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v16.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV15.swiftpm"
+project = root / "GoodNotesBetaV16.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -43,7 +43,7 @@ assert "for kind in PenFamily.allCases" in dock
 assert "onFamily?(family, family == self.family, button)" in dock
 assert "onReorder?(reorderIndex, target, source)" in dock
 assert "onReorderEnd?()" in dock
-assert "min(7.5" in dock and "state.colors.count < 13" in dock
+assert "min(CGFloat(7.5)" in dock and "state.colors.count < 13" in dock
 assert "preview(options)" in settings and "GlassCloseButton" in settings
 assert "GlassBackButton" in settings and "setHold(on)" in settings
 assert "self.confirm(" in settings and "Alle Tapes entfernen" in settings
@@ -101,4 +101,20 @@ for name in ("Ballpoint", "Fountain", "Brush", "Highlighter", "MarkerRound",
         assert struct.unpack(">II", raw[16:24]) == (192, 192)
 for name in ("IMG_0631.jpeg", "IMG_0632.jpeg"):
     assert (root / "Design/References" / name).is_file()
-print("OK: V15 tool, preferences, layered ink, filters, palette, selection and assets source contracts")
+
+# iPad compiler feedback: no deprecated image-state/inset APIs, menu delegate
+# takes a nonoptional animator, and Bar 3 no longer relies on a large mixed
+# numeric expression for its preferred width. This is a source contract, not
+# a UIKit type-check; still build the .swiftpm on an iPad before declaring it good.
+for file in sources.glob("*.swift"):
+    swift = file.read_text()
+    for deprecated in ("adjustsImageWhenHighlighted", "adjustsImageWhenDisabled",
+                       "imageEdgeInsets", "contentEdgeInsets"):
+        assert deprecated not in swift, (file.name, deprecated)
+assert "animator: any UIEditMenuInteractionAnimating)" in view
+assert "animator: UIEditMenuInteractionAnimating?" not in view
+assert "NSDirectionalEdgeInsets" in view and "NSDirectionalEdgeInsets" in dock
+assert "NSLayoutConstraint.activate([" in settings and "button.accessibilityLabel = caption.text" in settings
+assert "let toolWidth: CGFloat" in dock and "let paletteWidth: CGFloat" in dock
+assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V16 upgrade.
+print("OK: V16 tool, UIKit migration, delegate, preferences and asset source contracts")

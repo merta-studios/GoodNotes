@@ -1,7 +1,8 @@
 import UIKit
 
-// The image is never dimmed: only the button SURFACE changes color.
-// UIButton's default image darkening is explicitly disabled for every control.
+// Original-rendered artwork stays unchanged; only the button surface animates.
+// Image-bearing controls use explicit artwork/configuration rather than the
+// deprecated UIButton image-state flags (size rings draw their own content).
 class AccessoryButton: UIButton {
     var isPencilHovered = false { didSet { if oldValue != isPencilHovered { refreshSurface() } } }
     var isSelectedMode = false { didSet { if oldValue != isSelectedMode { refreshSurface() } } }
@@ -13,8 +14,6 @@ class AccessoryButton: UIButton {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        adjustsImageWhenHighlighted = false
-        adjustsImageWhenDisabled = false
         layer.cornerRadius = 10
         clipsToBounds = true
         accessibilityTraits = .button
@@ -144,8 +143,6 @@ final class EraserSizeButton: UIButton {
         self.diameter = diameter
         super.init(frame: .zero)
         backgroundColor = .clear
-        adjustsImageWhenHighlighted = false
-        adjustsImageWhenDisabled = false
         accessibilityLabel = ["Kleiner Radierer", "Mittlerer Radierer", "Großer Radierer"][index]
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (view: Self, _: UITraitCollection) in view.setNeedsDisplay()
