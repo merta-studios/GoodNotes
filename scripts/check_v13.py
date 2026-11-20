@@ -233,6 +233,8 @@ assert 'selectionBar.resizing = noResize' in view
 assert 'for button in [lassoButton, penButton, eraserButton]' in theme
 assert 'rotationHandle()' in overlay and 'resizeHandles()' in overlay
 assert 'case duplicate, delete, resize, menu, cut, front, back, copy, paste, screenshot' in actions
+assert 'for action in [SelectionAction.copy, .duplicate, .resize, .menu]' in actions
+assert 'if action == .copy || action == .duplicate' in actions
 assert 'item(.front, "Vorne", "square.3.layers.3d.top.filled")' in view
 assert 'HistoryScrubRecognizer: UILongPressGestureRecognizer' in ui
 assert 'scrub.minimumPressDuration = 0.28' in view

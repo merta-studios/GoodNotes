@@ -10,20 +10,22 @@ private enum SelectionGlyph {
     static func image(for action: SelectionAction) -> UIImage? {
         if action == .menu { return UIImage(systemName: "ellipsis.circle") }
         if action == .delete { return UIImage(systemName: "trash") }
-        if action != .duplicate && action != .resize { return nil }
+        if action != .copy && action != .duplicate && action != .resize { return nil }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
         return renderer.image { context in
             let ctx = context.cgContext
             ctx.setStrokeColor(UIColor.black.cgColor)
             ctx.setLineWidth(1.9)
             ctx.setLineJoin(.round)
-            if action == .duplicate {
+            if action == .copy || action == .duplicate {
                 ctx.stroke(CGRect(x: 3, y: 3, width: 16, height: 16))
                 UIColor.white.setFill()
                 ctx.fill(CGRect(x: 9, y: 9, width: 16, height: 16))
                 ctx.stroke(CGRect(x: 9, y: 9, width: 16, height: 16))
-                ctx.move(to: CGPoint(x: 17, y: 13)); ctx.addLine(to: CGPoint(x: 17, y: 21))
-                ctx.move(to: CGPoint(x: 13, y: 17)); ctx.addLine(to: CGPoint(x: 21, y: 17))
+                if action == .duplicate {
+                    ctx.move(to: CGPoint(x: 17, y: 13)); ctx.addLine(to: CGPoint(x: 17, y: 21))
+                    ctx.move(to: CGPoint(x: 13, y: 17)); ctx.addLine(to: CGPoint(x: 21, y: 17))
+                }
             } else {
                 ctx.move(to: CGPoint(x: 7, y: 7)); ctx.addLine(to: CGPoint(x: 21, y: 7))
                 ctx.addLine(to: CGPoint(x: 21, y: 21)); ctx.addLine(to: CGPoint(x: 7, y: 21))
@@ -51,12 +53,13 @@ final class SelectionActionBar: UIView {
         layer.borderWidth = 1
         layer.borderColor = AppTheme.border.cgColor
         layer.cornerRadius = 20
-        for action in [SelectionAction.duplicate, .resize, .delete, .menu] {
+        for action in [SelectionAction.copy, .duplicate, .resize, .menu] {
             let button = AccessoryButton(frame: .zero)
             button.setImage(SelectionGlyph.image(for: action), for: .normal)
-            button.tintColor = action == .delete ? .systemRed : AppTheme.ink
-            button.accessibilityLabel = [SelectionAction.duplicate: "Duplizieren",
-                                         .resize: "Größe anpassen", .delete: "Löschen",
+            button.tintColor = AppTheme.ink
+            button.accessibilityLabel = [SelectionAction.copy: "Kopieren",
+                                         .duplicate: "Duplizieren",
+                                         .resize: "Größe anpassen",
                                          .menu: "Weitere Aktionen"][action]
             button.layer.cornerRadius = 18 // A round gray hover, never a rectangle.
             button.addTarget(self, action: #selector(pressed(_:)), for: .touchUpInside)

@@ -130,7 +130,8 @@ for theta in (0, pi/6, pi/2, -pi/3):
 # A deliberate roll starts only after 60°; object follows the opposite UIKit
 # roll sign that the user observed on hardware. No 45° snapping is applied.
 assert abs(59*pi/180) < pi/3 <= abs(60*pi/180)
-assert -70*pi/180 < -60*pi/180 < 0
-assert "angle = -accumulatedRoll" in view
+assert max(0, abs(59*pi/180) - pi/3) == 0
+assert abs(max(0, abs(70*pi/180) - pi/3) - 10*pi/180) < 1e-10
+assert "angle = accumulatedRoll < 0 ? beyond : -beyond" in view
 assert "let snapped = CGFloat(sector) * .pi / 4" in view  # Only form line handles.
 print("OK: bar arcs, shadow fillets, docks, canvas, clipping, axis-aligned bidirectional resize, 45° snapping, history, RDP and rotated selection geometry")

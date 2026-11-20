@@ -1553,7 +1553,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         var angle: CGFloat = 0
         var rotate = transformRotation
         if touch.type == .pencil, pencilRotationEnabled, transformHandle == nil,
-           let previous = lastPencilRoll, #available(iOS 17.5, *) {
+           !transformRotation, let previous = lastPencilRoll, #available(iOS 17.5, *) {
             let now = touch.rollAngle
             accumulatedRoll += atan2(sin(now - previous), cos(now - previous))
             lastPencilRoll = now
@@ -1563,7 +1563,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             }
             if barrelRotationActive {
                 rotate = true
-                angle = -accumulatedRoll // Pencil roll and visible object follow the same direction.
+                // Begin at zero when crossing the dead zone; do not jump by 60°.
+                let beyond = max(0, abs(accumulatedRoll) - .pi / 3)
+                angle = accumulatedRoll < 0 ? beyond : -beyond
             }
         }
         if transformRotation && !barrelRotationActive {
