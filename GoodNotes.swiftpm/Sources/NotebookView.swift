@@ -14,10 +14,27 @@ final class NotebookView: UIView {
     private let hoverOverlay = PencilHoverOverlay(frame: .zero)
     private let previewOverlay = ToolPreviewOverlay(frame: .zero)
     private let legacyFeedback = UISelectionFeedbackGenerator()
+    // Stored properties cannot be conditionally available. Keep the cached
+    // generators in types available on our iOS 17 deployment target, and
+    // expose their iOS 17.5 APIs only through guarded computed properties.
+    private var canvasFeedbackStorage: UIFeedbackGenerator?
+    private var selectionFeedbackStorage: UISelectionFeedbackGenerator?
+
     @available(iOS 17.5, *)
-    private lazy var canvasFeedback = UICanvasFeedbackGenerator(view: self)
+    private var canvasFeedback: UICanvasFeedbackGenerator {
+        if let generator = canvasFeedbackStorage as? UICanvasFeedbackGenerator { return generator }
+        let generator = UICanvasFeedbackGenerator(view: self)
+        canvasFeedbackStorage = generator
+        return generator
+    }
+
     @available(iOS 17.5, *)
-    private lazy var selectionFeedback = UISelectionFeedbackGenerator(view: self)
+    private var selectionFeedback: UISelectionFeedbackGenerator {
+        if let generator = selectionFeedbackStorage { return generator }
+        let generator = UISelectionFeedbackGenerator(view: self)
+        selectionFeedbackStorage = generator
+        return generator
+    }
 
     private var page = NotebookPage()
     private var tool: DrawingTool = .fineliner
@@ -81,6 +98,10 @@ final class NotebookView: UIView {
         hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         addGestureRecognizer(hover)
         legacyFeedback.prepare()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in
+            view.setNeedsDisplay()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -103,7 +124,8 @@ final class NotebookView: UIView {
         button.setImage(UIImage(named: image, in: .module, compatibleWith: nil)?
             .withRenderingMode(.alwaysOriginal), for: .normal)
         button.imageView?.contentMode = .scaleAspectFit
-        button.adjustsImageWhenHighlighted = false
+        // The icon asset uses alwaysOriginal; ToolButton animates its own
+        // background for highlight and hover without deprecated UIButton APIs.
         button.layer.cornerRadius = 13
         button.accessibilityLabel = label
         button.accessibilityHint = "Zeichenwerkzeug auswählen"
@@ -202,11 +224,6 @@ final class NotebookView: UIView {
         updateHoverCursor()
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.userInterfaceStyle != previousTraitCollection?.userInterfaceStyle { setNeedsDisplay() }
-    }
-
     private var inkWidth: CGFloat { max(0.7, 1.8 * zoom) }
     private var eraserRadius: CGFloat { InkGeometry.eraserRadius * pageFrame.width }
 
@@ -235,7 +252,7 @@ final class NotebookView: UIView {
         ctx.clip(to: frame)
         ctx.setAllowsAntialiasing(true)
         ctx.setShouldAntialias(true)
-        ctx.setInterpolationQuality(.high)
+        // Interpolation quality applies to sampled images, not these vector paths.
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.setStrokeColor(UIColor(red: 0.13, green: 0.17, blue: 0.15, alpha: 1).cgColor)
