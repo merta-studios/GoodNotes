@@ -8,6 +8,29 @@ enum DrawingTool: String, Codable {
     case fineliner, eraser
 }
 
+// Only preferences (not notebook data) persist between launches.
+enum EraserMode: String, CaseIterable, Equatable {
+    case standard, precision, stroke
+
+    var title: String {
+        switch self {
+        case .standard: return "Standard"
+        case .precision: return "Präzision"
+        case .stroke: return "Strich"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .standard: return "EraserStandard"
+        case .precision: return "EraserPrecision"
+        case .stroke: return "EraserStroke"
+        }
+    }
+
+    var radiusFactor: CGFloat { self == .precision ? 0.45 : 1 }
+}
+
 struct StrokeSample: Codable, Equatable {
     var x: Double
     var y: Double
@@ -173,6 +196,30 @@ enum InkGeometry {
         let nearestX: CGFloat = a.x + t * dx
         let nearestY: CGFloat = a.y + t * dy
         return hypot(point.x - nearestX, point.y - nearestY)
+    }
+
+    // Stroke mode removes the whole source stroke on the first contact.
+    // Fragment IDs from a prior standard erase are separate strokes already.
+    static func eraseWholeStrokes(_ strokes: [InkStroke], at point: CGPoint,
+                                  radius: CGFloat) -> [InkStroke] {
+        let center = CGPoint(x: point.x, y: point.y * pageAspect)
+        return strokes.filter { stroke in
+            for (index, sample) in stroke.samples.enumerated() {
+                let current = CGPoint(x: CGFloat(sample.x),
+                                      y: CGFloat(sample.y) * pageAspect)
+                if hypot(center.x - current.x, center.y - current.y) <= radius {
+                    return false
+                }
+                if index > 0 {
+                    let previous = stroke.samples[index - 1].point
+                    let segmentStart = CGPoint(x: previous.x, y: previous.y * pageAspect)
+                    if distance(center, to: segmentStart, current) <= radius {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
     }
 
     static func erase(_ strokes: [InkStroke], at point: CGPoint, radius: CGFloat = eraserRadius) -> [InkStroke] {

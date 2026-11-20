@@ -1,4 +1,4 @@
-"""Numerical V6 layout regression checks (not an iOS/Swift compiler).
+"""Numerical V7 layout regression checks (not an iOS/Swift compiler).
 
 Run from the repository root: python3 scripts/check_geometry.py
 These assert the reference geometry and source contracts; visual/device
@@ -8,9 +8,9 @@ from pathlib import Path
 from math import cos, sin, pi, hypot
 
 root = Path(__file__).resolve().parent.parent
-view = (root / "GoodNotesBetaV6.swiftpm/Sources/NotebookView.swift").read_text()
-model = (root / "GoodNotesBetaV6.swiftpm/Sources/Stroke.swift").read_text()
-fit = (root / "GoodNotesBetaV6.swiftpm/Sources/ShapeRecognition.swift").read_text()
+view = (root / "GoodNotesBetaV7.swiftpm/Sources/NotebookView.swift").read_text()
+model = (root / "GoodNotesBetaV7.swiftpm/Sources/Stroke.swift").read_text()
+fit = (root / "GoodNotesBetaV7.swiftpm/Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
@@ -18,7 +18,7 @@ assert view.count("path.addArc(withCenter:") == 2
 assert view.count("clockwise: false") == 2
 assert "startAngle: 0, endAngle: -.pi / 2" in view
 assert "startAngle: -.pi / 2, endAngle: -.pi" in view
-for w, h, r in [(768, 76.4, 30), (1366, 46, 30)]:
+for w, h, r in [(768, 76.4, 23), (1366, 46, 23)]:
     right = (w-r, h+r)
     left = (r, h+r)
     path_right = [(right[0]+r*cos(-pi/2*t), right[1]+r*sin(-pi/2*t))
@@ -59,14 +59,16 @@ assert "snappedLineEnd(from: template.start, toward: candidate)" in view
 assert "if tool == .fineliner { reportSnap(strokeStartSnap) }" not in view
 assert "counts.contains(where: { $0 < minimumSupport })" in fit
 assert "sharpSingleCorner" in fit
-assert "lineError < max(1.5 / pageWidth, size * 0.018)" in fit
+assert "lineError < max(2 / pageWidth, size * 0.032)" in fit
+assert "maxLineError < max(4 / pageWidth, size * 0.065)" in fit
 assert "recordCompletedGesture()" in view
 assert "if undoStack.count > 30" in view and "if redoStack.count > 30" in view
 assert "historyWidth = 2 * barHeight" in view
 assert "pencilOnAccessory || overControls" in view
 assert "if !hit { result.append(stroke); continue }" in model
 assert "canvasFeedback.alignmentOccurred(at: location)" in view
-assert (root / "Design/BarCornerReference.jpeg").is_file()
+assert not (root / "Design/BarCornerReference.jpeg").exists()
+assert "let radius: CGFloat = 23" in view
 
 # The diagonal can cross the fixed opposite corner in all quadrants;
 # regardless of direction every edge remains screen-axis aligned.
