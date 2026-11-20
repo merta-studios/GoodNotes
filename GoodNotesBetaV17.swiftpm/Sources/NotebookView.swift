@@ -141,6 +141,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     private var barrelRotationActive = false
     private var lastLineSnap: Int?
     private var lastRotationSnap: Int?
+    private var lastShapePreviewTime: TimeInterval = 0
     private var previewShape: InkShape?
     private var fingerDown: [UITouch: CGPoint] = [:]
     private var outsidePencilDown: [UITouch: CGPoint] = [:]
@@ -169,6 +170,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     }
 
     private var page = NotebookPage()
+    // Three stable bitmaps preserve marker/ink/tape ordering while writing.
+    // They are local to the current page size; panning only repositions them.
+    private var inkLayers: [UIImage?] = [nil, nil, nil]
+    private var inkLayerCount = -1
+    private var inkLayerSize: CGSize = .zero
+    private func invalidateInkLayers() {
+        inkLayerCount = -1
+        inkLayers = [nil, nil, nil]
+    }
     private struct HistoryEntry {
         let before: [InkStroke]
         let after: [InkStroke]
@@ -371,8 +381,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         for (buttons, names, labels) in [(bar2Left, leftNames, leftLabels),
                                          (bar2Right, rightNames, rightLabels)] {
             for (index, button) in buttons.enumerated() {
-                button.setImage(UIImage(named: names[index], in: .module, compatibleWith: nil)?
-                    .withRenderingMode(.alwaysOriginal), for: .normal)
+                button.setArtwork(UIImage(named: names[index], in: .module, compatibleWith: nil))
                 button.accessibilityLabel = labels[index] + " (noch ohne Funktion)"
                 button.layer.cornerRadius = 10
                 button.onActivation = { [weak self] view, pencil in
@@ -388,12 +397,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 lowerBar.addSubview(button) // Visual feedback only; no command.
             }
         }
-        var homeConfiguration = UIButton.Configuration.plain()
-        homeConfiguration.image = UIImage(named: "Home", in: .module, compatibleWith: nil)?
-            .withRenderingMode(.alwaysOriginal)
-        homeConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4,
-                                                                    bottom: 4, trailing: 4)
-        homeButton.configuration = homeConfiguration
+        homeButton.setArtwork(UIImage(named: "Home", in: .module, compatibleWith: nil))
+        homeButton.iconSize = 19 // Original white art, not a tinted configuration image.
         homeButton.accessibilityLabel = "Startseite (noch ohne Funktion)"
         homeButton.onActivation = { [weak self] view, pencil in
             guard let self else { return }
@@ -561,13 +566,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     }
 
     private func configure(_ button: ToolButton, image: String, label: String, action: Selector) {
-        var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(named: image, in: .module, compatibleWith: nil)?
-            .withRenderingMode(.alwaysOriginal)
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 3,
-                                                                bottom: 3, trailing: 3)
-        button.configuration = configuration
-        button.imageView?.contentMode = .scaleAspectFit
+        button.setArtwork(UIImage(named: image, in: .module, compatibleWith: nil))
         // The icon asset uses alwaysOriginal; ToolButton animates its own
         // background for highlight and hover without deprecated UIButton APIs.
         button.layer.cornerRadius = 10
@@ -788,6 +787,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             guard let self, !self.page.strokes.isEmpty else { return }
             let before = self.page.strokes
             self.page.strokes.removeAll()
+            self.invalidateInkLayers()
             self.clearSelection()
             self.undoStack.append(HistoryEntry(before: before, after: []))
             if self.undoStack.count > 30 { self.undoStack.removeFirst() }
@@ -952,19 +952,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         updateLassoIcon()
     }
     private func updateLassoIcon() {
-        var configuration = lassoButton.configuration ?? .plain()
-        configuration.image = UIImage(named: lassoMode == .freehand ? "Lasso" : "LassoRectangle",
-                                      in: .module, compatibleWith: nil)?
-            .withRenderingMode(.alwaysOriginal)
-        lassoButton.configuration = configuration
+        lassoButton.setArtwork(UIImage(named: lassoMode == .freehand ? "Lasso" : "LassoRectangle",
+                                            in: .module, compatibleWith: nil))
     }
 
     private func setLassoIconInsets(selected: Bool) {
-        var configuration = lassoButton.configuration ?? .plain()
-        configuration.contentInsets = selected ?
-            NSDirectionalEdgeInsets(top: 3, leading: 1, bottom: 3, trailing: 15) :
-            NSDirectionalEdgeInsets(top: 3, leading: 3, bottom: 3, trailing: 3)
-        lassoButton.configuration = configuration
+        lassoButton.iconTrailingSpace = selected ? 17 : 0
     }
     @objc private func changeLassoFilter(_ sender: PencilSwitch) {
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
@@ -1309,14 +1302,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
 
     private func configureHistoryButton(_ button: HistoryButton, image: String,
                                         label: String, action: Selector) {
-        var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(named: image, in: .module, compatibleWith: nil)?
-            .withRenderingMode(.alwaysTemplate)
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 5,
-                                                                bottom: 5, trailing: 5)
-        button.configuration = configuration
-        button.tintColor = AppTheme.ink
-        button.imageView?.contentMode = .scaleAspectFit
+        button.setArtwork(UIImage(named: image, in: .module, compatibleWith: nil))
         button.accessibilityLabel = label
         button.addTarget(self, action: action, for: .touchUpInside)
     }
@@ -1375,8 +1361,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     private func recordCompletedGesture() {
         guard let before = pendingHistoryBefore else { return }
         pendingHistoryBefore = nil
-        if tool == .drawShape, let shape = previewShape,
-           let index = page.strokes.indices.last { page.strokes[index].setShape(shape) }
+        if tool == .drawShape, let index = page.strokes.indices.last,
+           let shape = ShapeRecognition.recognize(page.strokes[index].samples,
+                                                  pageWidth: pageFrame.width) {
+            page.strokes[index].setShape(shape)
+        }
         if tool == .highlighter && penSettings.options(.marker).straightLine,
            let index = page.strokes.indices.last,
            let shape = ShapeRecognition.recognize(page.strokes[index].samples,
@@ -1387,6 +1376,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
            (tool == .fineliner || tool == .pencil) { joinConnectedLines() }
         previewShape = nil
         guard before != page.strokes else { return }
+        invalidateInkLayers()
         undoStack.append(HistoryEntry(before: before, after: page.strokes))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll() // A new stroke invalidates the redo branch.
@@ -1434,6 +1424,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             scrubUndoFrame = undoButton.frame
             scrubRedoFrame = redoButton.frame
             redoButton.isHidden = true
+            clearSelection()
             undoButton.isScrubbing = true
             undoTimeline.isHidden = false
             layoutUndoTimeline()
@@ -1468,14 +1459,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             scrubTravel = 0
             undoTimeline.isHidden = true
             undoButton.isScrubbing = false
-            UIView.animate(withDuration: 0.20, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.historyBar.frame = self.scrubRailFrame
-                self.undoButton.frame = self.scrubUndoFrame
-            } completion: { _ in
-                self.redoButton.frame = self.scrubRedoFrame
-                self.redoButton.isHidden = false
-            }
+            historyBar.layer.removeAllAnimations()
+            undoButton.layer.removeAllAnimations()
+            historyBar.frame = scrubRailFrame
+            undoButton.frame = scrubUndoFrame
+            redoButton.frame = scrubRedoFrame
+            redoButton.isHidden = false
             if steps > 0 { performUndo(steps: steps) }
             else { setNeedsDisplay() }
         default: break
@@ -1483,15 +1472,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     }
 
     private func performUndo(steps: Int) {
-        guard activePencil == nil else { return }
+        guard activePencil == nil, steps > 0, !undoStack.isEmpty else { return }
+        clearSelection()
         for _ in 0..<min(steps, undoStack.count) {
             let entry = undoStack.removeLast()
             page.strokes = entry.before
             redoStack.append(entry)
             if redoStack.count > 30 { redoStack.removeFirst() }
         }
+        invalidateInkLayers()
         updateHistoryButtons()
-        reconcileSelectionAfterHistory()
         setNeedsDisplay()
         updateHoverCursor()
     }
@@ -1505,11 +1495,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     @objc private func redoAction(_ sender: HistoryButton) {
         guard activePencil == nil, let entry = redoStack.popLast() else { return }
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        clearSelection()
         page.strokes = entry.after
+        invalidateInkLayers()
         undoStack.append(entry)
         if undoStack.count > 30 { undoStack.removeFirst() }
         updateHistoryButtons()
-        reconcileSelectionAfterHistory()
         setNeedsDisplay()
         updateHoverCursor()
     }
@@ -1677,6 +1668,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                                               radius: 16 / max(1, pageFrame.width), includePen: true),
               let index = page.strokes.firstIndex(where: { $0.id == id }) else { return false }
         page.strokes[index].appearance.tapeRevealed.toggle()
+        invalidateInkLayers()
         setNeedsDisplay()
         return true
     }
@@ -1970,12 +1962,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             self.selectionOverlay.activeHandle = nil
         }
         if !cancelled { commitSelectionMutation(before) }
+        else { invalidateInkLayers() }
         setNeedsDisplay()
         updateSelectionOverlay()
     }
 
     private func commitSelectionMutation(_ before: [InkStroke]) {
         guard before != page.strokes else { return }
+        invalidateInkLayers()
         undoStack.append(HistoryEntry(before: before, after: page.strokes))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll()
@@ -2499,7 +2493,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                                   width: buttonSize, height: buttonSize)
         }
         for (index, button) in bar2Right.enumerated() {
-            button.frame = CGRect(x: bounds.width - 13 - CGFloat(index + 1) * 43,
+            button.frame = CGRect(x: bounds.width - 13 - CGFloat(bar2Right.count - index) * 43,
                                   y: barButtonY, width: buttonSize, height: buttonSize)
         }
         homeButton.frame = CGRect(x: 15, y: statusInset - 4, width: 32, height: 32)
@@ -2530,7 +2524,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             historyBar.frame = CGRect(x: 12, y: dockCenter(.top).y - barHeight / 2,
                                       width: historyWidth, height: barHeight)
         }
-        let historyButtonSize: CGFloat = 34 // Larger surface; 24pt icon stays centered.
+        let historyButtonSize: CGFloat = 34 // Hit target stays large; artwork is 21pt.
         let historyGap: CGFloat = 8
         let historyStart = (historyWidth - 2 * historyButtonSize - historyGap) / 2
         if scrubOriginal == nil {
@@ -2627,7 +2621,66 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
         ctx.fill(frame)
         ctx.restoreGState()
 
-        drawInk(in: ctx, frame: frame)
+        drawCachedInk(in: ctx, frame: frame)
+    }
+
+    private func drawCachedInk(in ctx: CGContext, frame: CGRect) {
+        // Eraser, lasso history previews and transforms mutate the page while
+        // moving: render those live rather than caching transient geometry.
+        if scrubOriginal != nil || transformTouch != nil ||
+           (activePencil != nil && tool == .eraser) {
+            drawInk(in: ctx, frame: frame)
+            return
+        }
+        let writing = activePencil != nil && tool != .lasso
+        let stableCount = max(0, page.strokes.count - (writing ? 1 : 0))
+        if inkLayerCount != stableCount || inkLayerSize != frame.size {
+            inkLayers = [nil, nil, nil]
+            let size = frame.size
+            if size.width > 0 && size.height > 0 {
+                let format = UIGraphicsImageRendererFormat()
+                format.opaque = false
+                format.scale = min(window?.screen.scale ?? 2,
+                                   2200 / max(size.width, size.height))
+                let localFrame = CGRect(origin: .zero, size: size)
+                for layer in 0...2 {
+                    let strokes = page.strokes.prefix(stableCount).filter { inkLayer(for: $0) == layer }
+                    guard !strokes.isEmpty else { continue }
+                    inkLayers[layer] = UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+                        let bitmap = renderer.cgContext
+                        bitmap.setAllowsAntialiasing(true)
+                        bitmap.setShouldAntialias(true)
+                        bitmap.setLineCap(.round)
+                        bitmap.setLineJoin(.round)
+                        for stroke in strokes {
+                            renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+                        }
+                    }
+                }
+            }
+            inkLayerSize = size
+            inkLayerCount = stableCount
+        }
+        ctx.saveGState()
+        ctx.clip(to: frame)
+        for layer in 0...2 {
+            inkLayers[layer]?.draw(in: frame)
+            if writing, let current = page.strokes.last,
+               inkLayer(for: current) == layer {
+                if tool == .drawShape, let shape = previewShape {
+                    var preview = current
+                    preview.setShape(shape)
+                    renderInk(preview, in: ctx, frame: frame, preview: true)
+                } else { renderInk(current, in: ctx, frame: frame, preview: false) }
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func inkLayer(for stroke: InkStroke) -> Int {
+        if stroke.tool == .highlighter { return 0 }
+        if stroke.tool == .tape { return 2 }
+        return 1
     }
 
     // One renderer for the canvas and the screenshot: no UI chrome/handles are
@@ -2681,6 +2734,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
             ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 3,
                           color: UIColor.black.withAlphaComponent(0.27).cgColor)
             ctx.setLineWidth(max(7, width))
+        }
+        if points.count == 1 {
+            // A tap is a real mark, including the marker/pencil: strokePath on
+            // a move-only path draws nothing. Keep the dot in Undo history.
+            let diameter = stroke.tool == .tape ? max(7, width) : width
+            ctx.fillEllipse(in: CGRect(x: first.x - diameter / 2,
+                                       y: first.y - diameter / 2,
+                                       width: diameter, height: diameter))
+            ctx.restoreGState()
+            return
         }
         if stroke.tool == .highlighter { ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
         if (stroke.tool == .highlighter && appearance.kind == "rounded") ||
@@ -3018,10 +3081,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 page.strokes[page.strokes.count - 1].samples.append(next)
                 let stabilization = penSettings.options(activePenFamily).subtype.stabilization
                 if stabilization > 0 { stabilizeCurrentStroke(amount: stabilization) }
-                if tool == .drawShape {
+                if tool == .drawShape, update.timestamp - lastShapePreviewTime >= 0.09 {
+                    lastShapePreviewTime = update.timestamp
                     previewShape = ShapeRecognition.recognize(page.strokes[page.strokes.count - 1].samples,
                                                               pageWidth: pageFrame.width)
-                } else if penSettings.options(activePenFamily).drawAndHold && tool != .tape {
+                } else if tool != .drawShape && penSettings.options(activePenFamily).drawAndHold && tool != .tape {
                     scheduleShapeHold(at: update.location(in: self))
                 }
             } else {
@@ -3048,16 +3112,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
     private func stabilizeCurrentStroke(amount: Int) {
         guard let last = page.strokes.indices.last,
               page.strokes[last].samples.count >= 4 else { return }
-        var samples = page.strokes[last].samples
         let weight = Double(amount) / 100 * 0.18
-        // Revisit the existing trace while writing, not merely the new tip.
-        for index in 1..<(samples.count - 2) {
-            let avgX = (samples[index - 1].x + samples[index + 1].x) / 2
-            let avgY = (samples[index - 1].y + samples[index + 1].y) / 2
-            samples[index].x += (avgX - samples[index].x) * weight
-            samples[index].y += (avgY - samples[index].y) * weight
+        // Only the recent tail needs revisiting. Copying and smoothing every
+        // accumulated sample at every Pencil event was quadratic in length.
+        let end = page.strokes[last].samples.count - 2
+        let start = max(1, end - 10)
+        for index in start..<end {
+            let before = page.strokes[last].samples[index - 1]
+            let after = page.strokes[last].samples[index + 1]
+            let avgX = (before.x + after.x) / 2
+            let avgY = (before.y + after.y) / 2
+            let current = page.strokes[last].samples[index]
+            page.strokes[last].samples[index].x = current.x + (avgX - current.x) * weight
+            page.strokes[last].samples[index].y = current.y + (avgY - current.y) * weight
         }
-        page.strokes[last].samples = samples
     }
 
     private func scheduleShapeHold(at point: CGPoint) {
@@ -3146,6 +3214,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 holdTimer = nil
                 pendingHistoryBefore = page.strokes
                 heldShape = nil
+                previewShape = nil
+                lastShapePreviewTime = 0
                 lastSnapAnchor = nil
                 strokeStartSnap = penSettings.options(activePenFamily).alignShapes &&
                     penSettings.options(activePenFamily).drawAndHold
@@ -3303,6 +3373,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate {
                 if cancelled, let before = pendingHistoryBefore {
                     page.strokes = before
                     pendingHistoryBefore = nil
+                    invalidateInkLayers()
                     setNeedsDisplay()
                 } else {
                     recordCompletedGesture()
@@ -3651,6 +3722,14 @@ extension NotebookView: UIPencilInteractionDelegate {
 // Pencil hover and ordinary finger/Pencil presses use the SAME feedback.
 // This button never changes the drawing tool or intercepts dock gestures.
 private final class HistoryButton: UIButton {
+    private let glyph = UIImageView()
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysTemplate)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        if glyph.superview == nil { addSubview(glyph) }
+        glyph.tintColor = showsUnavailable ? AppTheme.unavailableInk : AppTheme.ink
+    }
     var wasPressedByPencil = false
     var showsUnavailable = false { didSet {
         if showsUnavailable != oldValue { updateAppearance() }
@@ -3679,7 +3758,7 @@ private final class HistoryButton: UIButton {
             isPencilHovered && isEnabled ? AppTheme.hover : .clear
         // A disabled icon is NEUTRAL GRAY, without a green fill or glow.
         // While drawing, showsUnavailable is frozen by updateHistoryButtons().
-        tintColor = showsUnavailable ? AppTheme.unavailableInk : AppTheme.ink
+        glyph.tintColor = showsUnavailable ? AppTheme.unavailableInk : AppTheme.ink
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.backgroundColor = color
@@ -3691,6 +3770,8 @@ private final class HistoryButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        glyph.frame = CGRect(x: (bounds.width - 21) / 2,
+                             y: (bounds.height - 21) / 2, width: 21, height: 21)
         layer.shadowPath = UIBezierPath(roundedRect: bounds,
             cornerRadius: 11).cgPath
     }
@@ -3699,6 +3780,20 @@ private final class HistoryButton: UIButton {
 // The translucent gray frame is a SIBLING behind the selection tile. A
 // selected button therefore remains white on hover; gray appears around it.
 private final class ToolButton: UIButton {
+    private let glyph = UIImageView()
+    var iconTrailingSpace: CGFloat = 0 { didSet { setNeedsLayout() } }
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        if glyph.superview == nil { addSubview(glyph) }
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let available = max(0, bounds.width - iconTrailingSpace)
+        glyph.frame = CGRect(x: (available - 24) / 2,
+                             y: (bounds.height - 24) / 2, width: 24, height: 24)
+    }
     weak var hoverFrame: UIView?
     var onPressedChange: (() -> Void)?
     var wasPressedByPencil = false

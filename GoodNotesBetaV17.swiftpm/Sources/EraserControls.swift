@@ -4,7 +4,7 @@ import UIKit
 // Image-bearing controls use explicit artwork/configuration rather than the
 // deprecated UIButton image-state flags (size rings draw their own content).
 class AccessoryButton: UIButton {
-    var isPencilHovered = false { didSet { if oldValue != isPencilHovered { refreshSurface() } } }
+    var isPencilHovered = false { didSet { if oldValue != isPencilHovered { refreshSurface(animated: true) } } }
     var isSelectedMode = false { didSet { if oldValue != isSelectedMode { refreshSurface() } } }
     var restingColor: UIColor = .clear { didSet { refreshSurface() } }
     var restingTransform: CGAffineTransform = .identity {
@@ -22,7 +22,7 @@ class AccessoryButton: UIButton {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     override var isHighlighted: Bool { didSet {
-        if isHighlighted != oldValue { refreshSurface() }
+        if isHighlighted != oldValue { refreshSurface(animated: true) }
     } }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -30,16 +30,52 @@ class AccessoryButton: UIButton {
         super.touchesBegan(touches, with: event)
     }
 
-    private func refreshSurface() {
+    private func refreshSurface(animated: Bool = false) {
         let color: UIColor = isHighlighted ? AppTheme.pressed :
             isSelectedMode ? AppTheme.selected :
             isPencilHovered ? AppTheme.hover : restingColor
-        UIView.animate(withDuration: 0.16, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.backgroundColor = color
-            self.transform = self.restingTransform.scaledBy(
-                x: self.isHighlighted ? 0.94 : 1, y: self.isHighlighted ? 0.94 : 1)
+        let transform = restingTransform.scaledBy(
+            x: isHighlighted ? 0.94 : 1, y: isHighlighted ? 0.94 : 1)
+        // Rebuilding swatches and rotating the dock must not enqueue dozens of
+        // overlapping animations. Only a real hover/press gets a short fade.
+        if animated && window != nil {
+            UIView.animate(withDuration: 0.13, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.backgroundColor = color
+                self.transform = transform
+            }
+        } else {
+            layer.removeAllAnimations()
+            backgroundColor = color
+            self.transform = transform
         }
+    }
+}
+
+// Fixed-size artwork lives in an image view, never UIButton.Configuration:
+// the source files are 64pt raster assets and must NOT grow to their intrinsic
+// size when a toolbar button changes selection state.
+final class FittedIconButton: AccessoryButton {
+    private let glyph = UIImageView()
+    var iconSize: CGFloat = 25 { didSet { setNeedsLayout() } }
+    var iconTrailingSpace: CGFloat = 0 { didSet { setNeedsLayout() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        addSubview(glyph)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let available = max(0, bounds.width - iconTrailingSpace)
+        let size = min(iconSize, available, bounds.height - 6)
+        glyph.frame = CGRect(x: (available - size) / 2, y: (bounds.height - size) / 2,
+                             width: size, height: size)
     }
 }
 
@@ -450,12 +486,20 @@ final class LassoModeChoice: AccessoryButton {
 // Navigation placeholders: the only side effect is visible, transient feedback.
 // A white pulse never moves Bar 2's white tool-selection tile.
 final class PreparedBarButton: AccessoryButton {
+    private let glyph = UIImageView()
+    var iconSize: CGFloat = 25 { didSet { setNeedsLayout() } }
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+    }
     var onActivation: ((PreparedBarButton, Bool) -> Void)?
     var onHoverEntry: ((PreparedBarButton) -> Void)?
     private let whiteFlash = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        addSubview(glyph)
         whiteFlash.backgroundColor = UIColor.white.withAlphaComponent(0.78)
         whiteFlash.layer.cornerRadius = 10
         whiteFlash.alpha = 0
@@ -468,6 +512,10 @@ final class PreparedBarButton: AccessoryButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         whiteFlash.frame = bounds
+        let size = min(iconSize, bounds.width - 6, bounds.height - 6)
+        glyph.frame = CGRect(x: (bounds.width - size) / 2,
+                             y: (bounds.height - size) / 2 - (iconSize < 22 ? 2 : 0),
+                             width: size, height: size)
     }
     override var isPencilHovered: Bool {
         didSet { if isPencilHovered && !oldValue { onHoverEntry?(self) } }

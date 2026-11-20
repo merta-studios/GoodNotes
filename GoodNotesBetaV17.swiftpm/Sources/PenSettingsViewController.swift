@@ -16,6 +16,7 @@ final class PenSettingsViewController: UIViewController {
     private let close = GlassCloseButton(frame: .zero)
     private let back = GlassBackButton(frame: .zero)
     private let optionsButton = GlassBackButton(frame: .zero)
+    private let pageWindow = UIView()
     private let scroll = UIScrollView()
     private let stack = UIStackView()
     private var contentHeight: CGFloat = 0
@@ -33,6 +34,10 @@ final class PenSettingsViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = AppTheme.surface
+        view.layer.cornerRadius = 20
+        view.clipsToBounds = true
+        pageWindow.clipsToBounds = true
+        view.addSubview(pageWindow)
         header.backgroundColor = AppTheme.surface
         view.addSubview(header)
         heading.font = AppTheme.futuraDemi(19)
@@ -47,7 +52,7 @@ final class PenSettingsViewController: UIViewController {
         optionsButton.addTarget(self, action: #selector(showDetails), for: .touchUpInside)
         header.addSubview(optionsButton)
         scroll.alwaysBounceVertical = true
-        view.addSubview(scroll)
+        pageWindow.addSubview(scroll)
         stack.axis = .vertical
         stack.spacing = 10
         scroll.addSubview(stack)
@@ -61,8 +66,9 @@ final class PenSettingsViewController: UIViewController {
         back.frame = CGRect(x: 8, y: 5, width: 50, height: 50)
         optionsButton.frame = back.frame
         close.frame = CGRect(x: view.bounds.width - 58, y: 5, width: 50, height: 50)
-        scroll.frame = CGRect(x: 14, y: 64, width: view.bounds.width - 28,
-                              height: view.bounds.height - 72)
+        pageWindow.frame = CGRect(x: 14, y: 64, width: view.bounds.width - 28,
+                                  height: view.bounds.height - 72)
+        scroll.frame = pageWindow.bounds
         stack.frame = CGRect(x: 0, y: 0, width: scroll.bounds.width,
                              height: contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing)
         scroll.contentSize = stack.bounds.size
@@ -109,15 +115,25 @@ final class PenSettingsViewController: UIViewController {
             let glyph = UIImageView(image: UIImage(named: image, in: .module, compatibleWith: nil))
             glyph.contentMode = .scaleAspectFit
             glyph.isUserInteractionEnabled = false
-            glyph.frame = CGRect(x: 28, y: 9, width: 48, height: 47)
+            glyph.translatesAutoresizingMaskIntoConstraints = false
             button.addSubview(glyph)
-            let label = UILabel(frame: CGRect(x: 2, y: 57, width: family == .main ? 106 : 165, height: 25))
+            let label = UILabel()
             label.text = caption
             label.font = AppTheme.futuraDemi(12)
             label.textAlignment = .center
-            label.textColor = AppTheme.ink
+            label.textColor = options.activeKind == kind ? .white : AppTheme.ink
             label.adjustsFontSizeToFitWidth = true
+            label.translatesAutoresizingMaskIntoConstraints = false
             button.addSubview(label)
+            NSLayoutConstraint.activate([
+                glyph.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                glyph.topAnchor.constraint(equalTo: button.topAnchor, constant: 9),
+                glyph.widthAnchor.constraint(equalToConstant: 36),
+                glyph.heightAnchor.constraint(equalToConstant: 39),
+                label.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 4),
+                label.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4),
+                label.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -7)
+            ])
             button.addAction(UIAction { [weak self] _ in
                 self?.edit { $0.activeKind = kind }
             }, for: .touchUpInside)
@@ -245,14 +261,16 @@ final class PenSettingsViewController: UIViewController {
                     self?.edit { $0.sizes[index] = (mm * 20).rounded() / 20 }
                 }
             }
-        } else if details && family == .main {
-            toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
-                self?.edit { $0.setHold(on) }
-            }
-            toggle("An anderen Formen ausrichten", enabled: options.drawAndHold,
-                   value: options.alignShapes) { [weak self] on in self?.edit { $0.alignShapes = on } }
-            fillControls(options)
-            resetRow()
+        } else if details {
+            if family == .main {
+                toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
+                    self?.edit { $0.setHold(on) }
+                }
+                toggle("An anderen Formen ausrichten", enabled: options.drawAndHold,
+                       value: options.alignShapes) { [weak self] on in self?.edit { $0.alignShapes = on } }
+                fillControls(options)
+                resetRow()
+            } else { detailOptions(options) }
         } else {
             if family == .main || family == .marker || family == .pencil || family == .tape { preview(options) }
             if family == .main || family == .marker { types(options) }
@@ -274,51 +292,9 @@ final class PenSettingsViewController: UIViewController {
                     self?.edit { $0.updateSubtype { $0.stabilization = Int(v) } }
                 }
             }
-            if family == .main {
-                title("Einstellungen")
-                actionRow("Einstellungen", chevron: true) { [weak self] in
-                    self?.details = true; self?.rebuild()
-                }
-            } else if family == .marker {
-                if options.activeKind == "rounded" {
-                    toggle("Auf Pencil-Drehung reagieren", value: options.reactToRotation) { [weak self] on in
-                        self?.edit { $0.reactToRotation = on }
-                    }
-                }
-                toggle("Gerade Linie zeichnen", value: options.straightLine) { [weak self] on in
-                    self?.edit { $0.straightLine = on }
-                }
-                toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
-                    self?.edit { $0.setHold(on) }
-                }
-                fillControls(options)
-                resetRow()
-            } else if family == .pencil {
-                toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
-                    self?.edit { $0.setHold(on) }
-                }
-                toggle("An anderen Formen ausrichten", enabled: options.drawAndHold,
-                       value: options.alignShapes) { [weak self] on in self?.edit { $0.alignShapes = on } }
-                fillControls(options)
-                resetRow()
-            } else if family == .tape {
-                toggle("Gerades Tape", value: options.straightTape) { [weak self] on in
-                    self?.edit { $0.straightTape = on }
-                }
-                toggle("Auf Stiftdrehung reagieren", value: options.reactToRotation) { [weak self] on in
-                    self?.edit { $0.reactToRotation = on }
-                }
-                title("Nur mit kompatiblem Apple Pencil Pro")
-                actionRow("Alle Tapes entfernen", enabled: hasTapes, destructive: true) { [weak self] in
-                    self?.confirm("Alle Tapes entfernen") { self?.onRemoveTapes?() }
-                }
-                resetRow()
-            } else {
-                toggle("An anderen Formen ausrichten", value: options.alignShapes) { [weak self] on in
-                    self?.edit { $0.alignShapes = on }
-                }
-                fillControls(options)
-                resetRow()
+            title("Einstellungen")
+            actionRow("Einstellungen", chevron: true) { [weak self] in
+                self?.transitionPage(to: true)
             }
         }
         // Popover height changes as the nib mode changes; long pages scroll.
@@ -326,6 +302,50 @@ final class PenSettingsViewController: UIViewController {
         preferredContentSize = CGSize(width: 380, height: min(620, total + 78))
         view.setNeedsLayout()
     }
+    private func detailOptions(_ options: PenFamilyOptions) {
+        if family == .marker {
+            if options.activeKind == "rounded" {
+                toggle("Auf Pencil-Drehung reagieren", value: options.reactToRotation) { [weak self] on in
+                    self?.edit { $0.reactToRotation = on }
+                }
+            }
+            toggle("Gerade Linie zeichnen", value: options.straightLine) { [weak self] on in
+                self?.edit { $0.straightLine = on }
+            }
+            toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
+                self?.edit { $0.setHold(on) }
+            }
+            fillControls(options)
+            resetRow()
+        } else if family == .pencil {
+            toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
+                self?.edit { $0.setHold(on) }
+            }
+            toggle("An anderen Formen ausrichten", enabled: options.drawAndHold,
+                   value: options.alignShapes) { [weak self] on in self?.edit { $0.alignShapes = on } }
+            fillControls(options)
+            resetRow()
+        } else if family == .tape {
+            toggle("Gerades Tape", value: options.straightTape) { [weak self] on in
+                self?.edit { $0.straightTape = on }
+            }
+            toggle("Auf Stiftdrehung reagieren", value: options.reactToRotation) { [weak self] on in
+                self?.edit { $0.reactToRotation = on }
+            }
+            title("Nur mit kompatiblem Apple Pencil Pro")
+            actionRow("Alle Tapes entfernen", enabled: hasTapes, destructive: true) { [weak self] in
+                self?.confirm("Alle Tapes entfernen") { self?.onRemoveTapes?() }
+            }
+            resetRow()
+        } else {
+            toggle("An anderen Formen ausrichten", value: options.alignShapes) { [weak self] on in
+                self?.edit { $0.alignShapes = on }
+            }
+            fillControls(options)
+            resetRow()
+        }
+    }
+
     private func fillControls(_ options: PenFamilyOptions) {
         toggle("Ausfüllen", enabled: options.drawAndHold, value: options.fill) { [weak self] on in
             self?.edit { $0.setFill(on) }
@@ -346,8 +366,29 @@ final class PenSettingsViewController: UIViewController {
         }
     }
     @objc private func closePanel() { dismiss(animated: true) }
-    @objc private func showDetails() { details = true; rebuild() }
-    @objc private func backPage() { details = false; rebuild() }
+    private func transitionPage(to next: Bool) {
+        guard details != next else { return }
+        view.layoutIfNeeded()
+        let old = scroll.snapshotView(afterScreenUpdates: false)
+        old?.frame = pageWindow.bounds
+        if let old { pageWindow.addSubview(old) }
+        details = next
+        rebuild()
+        view.layoutIfNeeded()
+        let distance = pageWindow.bounds.width
+        scroll.transform = CGAffineTransform(translationX: next ? distance : -distance, y: 0)
+        view.isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.40, delay: 0,
+                       options: [.curveEaseInOut, .beginFromCurrentState]) {
+            old?.transform = CGAffineTransform(translationX: next ? -distance : distance, y: 0)
+            self.scroll.transform = .identity
+        } completion: { _ in
+            old?.removeFromSuperview()
+            self.view.isUserInteractionEnabled = true
+        }
+    }
+    @objc private func showDetails() { transitionPage(to: true) }
+    @objc private func backPage() { transitionPage(to: false) }
 }
 
 private final class PenWavePreview: UIView {

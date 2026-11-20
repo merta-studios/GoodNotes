@@ -13,6 +13,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     private let back = GlassBackButton(frame: .zero)
     private let optionsButton = GlassBackButton(frame: .zero)
     private let tabs = UISegmentedControl(items: ["Voreinstellungen", "Angepasst"])
+    private let pageWindow = UIView()
+    private let contentHolder = UIView()
     private let grid = UIScrollView()
     private let custom = UIView()
     private let addPreset = AccessoryButton(frame: .zero)
@@ -39,6 +41,11 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = AppTheme.surface
+        view.layer.cornerRadius = 20
+        view.clipsToBounds = true
+        pageWindow.clipsToBounds = true
+        view.addSubview(pageWindow)
+        pageWindow.addSubview(contentHolder)
         titleLabel.font = AppTheme.futuraDemi(20)
         titleLabel.textColor = AppTheme.ink
         titleLabel.textAlignment = .center
@@ -54,8 +61,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         tabs.addTarget(self, action: #selector(changeTab), for: .valueChanged)
         view.addSubview(tabs)
         grid.showsVerticalScrollIndicator = false
-        view.addSubview(grid)
-        view.addSubview(custom)
+        contentHolder.addSubview(grid)
+        contentHolder.addSubview(custom)
         addPreset.restingColor = AppTheme.modeRest
         addPreset.setTitle("Zu Voreinstellungen hinzufügen", for: .normal)
         addPreset.setTitleColor(AppTheme.ink, for: .normal)
@@ -87,8 +94,10 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         back.frame = CGRect(x: 12, y: 7, width: 50, height: 50)
         optionsButton.frame = back.frame
         tabs.frame = CGRect(x: 16, y: 68, width: w - 32, height: 36)
-        grid.frame = CGRect(x: 16, y: 112, width: w - 32, height: view.bounds.height - 124)
-        custom.frame = grid.frame
+        pageWindow.frame = CGRect(x: 16, y: 112, width: w - 32, height: view.bounds.height - 124)
+        contentHolder.frame = pageWindow.bounds
+        grid.frame = contentHolder.bounds
+        custom.frame = contentHolder.bounds
         picker?.view.frame = CGRect(x: 0, y: 0, width: custom.bounds.width, height: 360)
         eyedropper.frame = CGRect(x: 7, y: 360, width: 105, height: 35)
         addPreset.frame = CGRect(x: 120, y: 360, width: custom.bounds.width - 127, height: 35)
@@ -276,8 +285,34 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
         customColorChanged(viewController.selectedColor)
     }
-    @objc private func changeTab() { addingPreset = false; refresh() }
-    @objc private func optionsPage() { settingPage = true; refresh() }
-    @objc private func backPage() { settingPage = false; refresh() }
+    private func transitionContent(forward: Bool, change: () -> Void) {
+        view.layoutIfNeeded()
+        let previous = contentHolder.snapshotView(afterScreenUpdates: false)
+        previous?.frame = pageWindow.bounds
+        if let previous { pageWindow.addSubview(previous) }
+        change()
+        refresh()
+        view.layoutIfNeeded()
+        let distance = pageWindow.bounds.width
+        contentHolder.transform = CGAffineTransform(translationX: forward ? distance : -distance, y: 0)
+        view.isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.40, delay: 0,
+                       options: [.curveEaseInOut, .beginFromCurrentState]) {
+            previous?.transform = CGAffineTransform(translationX: forward ? -distance : distance, y: 0)
+            self.contentHolder.transform = .identity
+        } completion: { _ in
+            previous?.removeFromSuperview()
+            self.view.isUserInteractionEnabled = true
+        }
+    }
+    @objc private func changeTab() {
+        transitionContent(forward: tabs.selectedSegmentIndex == 1) { addingPreset = false }
+    }
+    @objc private func optionsPage() {
+        transitionContent(forward: true) { settingPage = true }
+    }
+    @objc private func backPage() {
+        transitionContent(forward: false) { settingPage = false }
+    }
     @objc private func closePanel() { dismiss(animated: true) }
 }

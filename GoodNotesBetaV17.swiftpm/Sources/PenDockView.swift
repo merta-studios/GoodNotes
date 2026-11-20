@@ -10,7 +10,7 @@ final class PenDockView: UIView {
     var onAddColor: ((AccessoryButton) -> Void)?
     var onReorder: ((Int, Int, AccessoryButton) -> Void)?
     var onReorderEnd: (() -> Void)?
-    private var familyButtons: [(PenFamily, AccessoryButton)] = []
+    private var familyButtons: [(PenFamily, FittedIconButton)] = []
     private var sizes: [AccessoryButton] = []
     private var swatches: [AccessoryButton] = []
     private let divider = UIView()
@@ -25,7 +25,7 @@ final class PenDockView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         for kind in PenFamily.allCases {
-            let button = AccessoryButton(frame: .zero)
+            let button = FittedIconButton(frame: .zero)
             button.accessibilityLabel = kind.title
             button.layer.cornerRadius = 10
             button.addTarget(self, action: #selector(pressedFamily(_:)), for: .touchUpInside)
@@ -50,6 +50,8 @@ final class PenDockView: UIView {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func display(_ newFamily: PenFamily, options: PenFamilyOptions) {
+        let changingFamily = family != newFamily && window != nil && bounds.width > 0
+        if changingFamily { layoutIfNeeded() }
         family = newFamily
         state = options
         for (kind, button) in familyButtons {
@@ -65,13 +67,9 @@ final class PenDockView: UIView {
             }
             let isActive = kind == newFamily
             let asset = UIImage(named: icon, in: .module, compatibleWith: nil)
-            var configuration = button.configuration ?? .plain()
-            configuration.image = asset?.withRenderingMode(.alwaysOriginal)
-            configuration.contentInsets = isActive ?
-                NSDirectionalEdgeInsets(top: 5, leading: 2, bottom: 5, trailing: 17) :
-                NSDirectionalEdgeInsets(top: 5, leading: 5, bottom: 5, trailing: 5)
-            button.configuration = configuration
-            button.imageView?.contentMode = .scaleAspectFit
+            button.setArtwork(asset)
+            button.iconSize = 25
+            button.iconTrailingSpace = isActive ? 16 : 0
             button.isSelectedMode = isActive
             button.accessibilityLabel = kind.title + (isActive ? ", ausgewählt" : "")
         }
@@ -82,6 +80,12 @@ final class PenDockView: UIView {
         }
         rebuildColors()
         setNeedsLayout()
+        if changingFamily {
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
+                self.layoutIfNeeded()
+            }
+        }
     }
 
     // Width caps the visible swatches at 7.5 but allows horizontal scrolling.
@@ -127,7 +131,7 @@ final class PenDockView: UIView {
     }
 
     private var interactiveButtons: [AccessoryButton] {
-        var buttons = familyButtons.map { $0.1 }
+        var buttons: [AccessoryButton] = familyButtons.map { $0.1 as AccessoryButton }
         buttons.append(contentsOf: sizes)
         buttons.append(contentsOf: swatches)
         return buttons
@@ -165,26 +169,30 @@ final class PenDockView: UIView {
         for (index, hex) in state.colors.enumerated() {
             let button = AccessoryButton(frame: .zero)
             button.tag = index
-            button.backgroundColor = PenPalette.color(hex)
-            button.restingColor = PenPalette.color(hex)
-            button.layer.cornerRadius = family == .tape ? 10 : 17
-            button.layer.borderWidth = index == state.activeColor ? 2.5 : 0.8
-            let borderColor: UIColor = index == state.activeColor ?
-                .systemGray : UIColor.black.withAlphaComponent(0.2)
-            button.layer.borderColor = borderColor.cgColor
-            button.layer.shadowColor = UIColor.black.cgColor
-            button.layer.shadowOffset = CGSize(width: 0, height: -2)
-            button.layer.shadowOpacity = 0.16
-            button.layer.shadowRadius = 2
+            button.restingColor = .clear
+            button.layer.cornerRadius = 10
             button.clipsToBounds = false
             button.accessibilityLabel = "Farbe \(index + 1)"
+            let dot = UIView(frame: CGRect(x: 5, y: 5, width: 24, height: 24))
+            dot.isUserInteractionEnabled = false
+            dot.backgroundColor = PenPalette.color(hex)
+            dot.layer.cornerRadius = family == .tape ? 5 : 12
+            dot.layer.borderWidth = index == state.activeColor ? 2 : 0.8
+            let borderColor: UIColor = index == state.activeColor ?
+                .systemGray : UIColor.black.withAlphaComponent(0.2)
+            dot.layer.borderColor = borderColor.cgColor
+            dot.layer.shadowColor = UIColor.black.cgColor
+            dot.layer.shadowOffset = CGSize(width: 0, height: -1)
+            dot.layer.shadowOpacity = 0.13
+            dot.layer.shadowRadius = 1.5
+            button.addSubview(dot)
             if index == state.activeColor {
                 let arrow = UIImageView(image: UIImage(systemName: "chevron.down"))
                 let isLight = hex == "FFFFFF" || hex == "E3E2DD" || family.usesPastels
                 arrow.tintColor = isLight ? .black : .white
-                arrow.frame = CGRect(x: 10, y: 11, width: 14, height: 12)
+                arrow.frame = CGRect(x: 8, y: 9, width: 9, height: 7)
                 arrow.isUserInteractionEnabled = false
-                button.addSubview(arrow)
+                dot.addSubview(arrow)
             }
             button.addTarget(self, action: #selector(pressedColor(_:)), for: .touchUpInside)
             let reorder = UILongPressGestureRecognizer(target: self, action: #selector(moveColor(_:)))
@@ -197,11 +205,18 @@ final class PenDockView: UIView {
         if state.colors.count < 13 {
             let add = AccessoryButton(frame: .zero)
             add.tag = -1
-            add.layer.cornerRadius = family == .tape ? 9 : 17
-            add.layer.borderWidth = 1.5
-            add.layer.borderColor = AppTheme.muted.cgColor
-            add.setImage(UIImage(systemName: "plus"), for: .normal)
-            add.tintColor = AppTheme.muted
+            add.layer.cornerRadius = 10
+            let plusCircle = UIView(frame: CGRect(x: 5, y: 5, width: 24, height: 24))
+            plusCircle.isUserInteractionEnabled = false
+            plusCircle.layer.cornerRadius = family == .tape ? 5 : 12
+            plusCircle.layer.borderWidth = 1.3
+            plusCircle.layer.borderColor = AppTheme.muted.cgColor
+            let plus = UIImageView(image: UIImage(systemName: "plus", withConfiguration:
+                UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+            plus.frame = CGRect(x: 5, y: 5, width: 14, height: 14)
+            plus.tintColor = AppTheme.muted
+            plusCircle.addSubview(plus)
+            add.addSubview(plusCircle)
             add.accessibilityLabel = "Farbe hinzufügen"
             add.addTarget(self, action: #selector(pressedColor(_:)), for: .touchUpInside)
             swatches.append(add)
