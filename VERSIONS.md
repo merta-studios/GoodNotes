@@ -33,6 +33,6 @@
 | 17 | `GoodNotesBetaV17.swiftpm` | [#21](https://github.com/merta-studios/GoodNotes/pull/21) | Kleinere Icons/Farben, Punktzeichnen, Undo-Auswahl, Zeichen-Cache und animierte Stift-Popovers. |
 | 18 | `GoodNotesBetaV18.swiftpm` | [#22](https://github.com/merta-studios/GoodNotes/pull/22) | Größere und neu gezeichnete Icons, scharfe Zeichnung, flüssigere Stifte/Slider, Bar-3-Farben und echte Popover-Seiten. |
 
-| 19 | `GoodNotesBetaV19.swiftpm` | [PR nach Freigabe](https://github.com/merta-studios/GoodNotes/pulls) | Halbierte Radierfläche, inkrementeller Ink-Cache, stabilisierte Stifte, durchgehender Marker, Bleistiftkörnung, neue Icons, animiertes Dock/Popover, Farb- und Dickenbedienung. |
+| 19 | `GoodNotesBetaV19.swiftpm` | [#23](https://github.com/merta-studios/GoodNotes/pull/23) | Halbierte Radierfläche, inkrementeller Ink-Cache, stabilisierte Stifte, durchgehender Marker, Bleistiftkörnung, neue Icons, animiertes Dock/Popover, Farb- und Dickenbedienung. |
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.
