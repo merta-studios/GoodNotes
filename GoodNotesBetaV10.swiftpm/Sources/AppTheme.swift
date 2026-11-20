@@ -29,11 +29,10 @@ enum AppTheme {
         traits.userInterfaceStyle == .dark ? UIColor(red: 0.22, green: 0.43, blue: 0.32, alpha: 1) :
             UIColor(red: 0.14, green: 0.35, blue: 0.24, alpha: 1)
     }
-    static let unavailableGlow = UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(red: 0.68, green: 0.83, blue: 0.71, alpha: 1) :
-            UIColor(red: 0.89, green: 0.99, blue: 0.89, alpha: 1)
+    static let unavailableInk = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.69, alpha: 1) :
+            UIColor(white: 0.57, alpha: 1)
     }
-    static let unavailableGlowInk = UIColor(red: 0.11, green: 0.29, blue: 0.19, alpha: 1)
     static let modeRest = UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.34, alpha: 0.58) :
             UIColor(white: 0.87, alpha: 0.53)

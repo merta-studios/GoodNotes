@@ -28,7 +28,7 @@ enum EraserMode: String, CaseIterable, Equatable {
         }
     }
 
-    var radiusFactor: CGFloat { self == .precision ? 0.45 : 1 }
+    var radiusFactor: CGFloat { self == .precision ? 0.28 : 1 }
 }
 
 struct StrokeSample: Codable, Equatable {
@@ -157,6 +157,7 @@ struct InkStroke: Codable, Identifiable, Equatable {
     var tool: DrawingTool = .fineliner
     var samples: [StrokeSample]
     var shape: InkShape? = nil
+    var wasPrecisionClipped = false
 
     mutating func setShape(_ newShape: InkShape) {
         let template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,
@@ -196,6 +197,81 @@ enum InkGeometry {
         let nearestX: CGFloat = a.x + t * dx
         let nearestY: CGFloat = a.y + t * dy
         return hypot(point.x - nearestX, point.y - nearestY)
+    }
+
+    // Precision mode clips each SEGMENT at the exact intersections with the
+    // physical circular eraser, rather than discarding every touched sample.
+    // This preserves both visible ends of sparse straight lines and curves.
+    private static func interpolate(_ a: StrokeSample, _ b: StrokeSample,
+                                    at t: CGFloat) -> StrokeSample {
+        let f = Double(t)
+        return StrokeSample(x: a.x + (b.x - a.x) * f,
+                            y: a.y + (b.y - a.y) * f,
+                            time: a.time + (b.time - a.time) * f,
+                            force: a.force + (b.force - a.force) * f,
+                            altitude: a.altitude + (b.altitude - a.altitude) * f,
+                            azimuth: a.azimuth + (b.azimuth - a.azimuth) * f)
+    }
+
+    private static func coveredInterval(_ a: StrokeSample, _ b: StrokeSample,
+                                        center: CGPoint, radius: CGFloat) -> ClosedRange<CGFloat>? {
+        let ax = CGFloat(a.x) - center.x
+        let ay = CGFloat(a.y) * pageAspect - center.y
+        let dx = CGFloat(b.x - a.x)
+        let dy = CGFloat(b.y - a.y) * pageAspect
+        let aa = dx * dx + dy * dy
+        if aa < 1e-14 { return ax * ax + ay * ay < radius * radius ? 0...1 : nil }
+        let bb = 2 * (ax * dx + ay * dy)
+        let cc = ax * ax + ay * ay - radius * radius
+        let discriminant = bb * bb - 4 * aa * cc
+        guard discriminant > 0 else { return nil }
+        let root = sqrt(discriminant)
+        let entry = max(0, (-bb - root) / (2 * aa))
+        let exit = min(1, (-bb + root) / (2 * aa))
+        return entry < exit ? entry...exit : nil
+    }
+
+    static func erasePrecision(_ strokes: [InkStroke], at point: CGPoint,
+                               radius: CGFloat) -> [InkStroke] {
+        let center = CGPoint(x: point.x, y: point.y * pageAspect)
+        var result: [InkStroke] = []
+        for stroke in strokes {
+            guard let first = stroke.samples.first else { result.append(stroke); continue }
+            if stroke.samples.count == 1 {
+                let dx = CGFloat(first.x) - center.x
+                let dy = CGFloat(first.y) * pageAspect - center.y
+                if hypot(dx, dy) >= radius { result.append(stroke) }
+                continue
+            }
+            var current = [first]
+            var pieces: [[StrokeSample]] = []
+            var hit = false
+            for index in 1..<stroke.samples.count {
+                let a = stroke.samples[index - 1], b = stroke.samples[index]
+                if let cut = coveredInterval(a, b, center: center, radius: radius) {
+                    hit = true
+                    if cut.lowerBound > 0 { current.append(interpolate(a, b, at: cut.lowerBound)) }
+                    if current.count > 1 { pieces.append(current) }
+                    current = []
+                    if cut.upperBound < 1 {
+                        current = [interpolate(a, b, at: cut.upperBound), b]
+                    }
+                } else {
+                    if current.isEmpty { current = [a] }
+                    current.append(b)
+                }
+            }
+            if !hit { result.append(stroke); continue }
+            if current.count > 1 { pieces.append(current) }
+            // Preserve the source tool, not only the default fineliner, on
+            // every new fragment. Shape handles no longer apply after a cut.
+            for samples in pieces {
+                var piece = InkStroke(tool: stroke.tool, samples: samples)
+                piece.wasPrecisionClipped = true
+                result.append(piece)
+            }
+        }
+        return result
     }
 
     // Stroke mode removes the whole source stroke on the first contact.
@@ -267,7 +343,7 @@ enum InkGeometry {
                         return true
                     }
                 }
-                if !kept.isEmpty { result.append(InkStroke(samples: kept)) }
+                if !kept.isEmpty { result.append(InkStroke(tool: stroke.tool, samples: kept)) }
             }
         }
         return result
