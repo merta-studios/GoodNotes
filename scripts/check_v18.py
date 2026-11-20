@@ -1,13 +1,13 @@
-"""V17 source, preference, geometry and original asset contracts.
+"""V18 source, preference, geometry and original asset contracts.
 
-Run with python3 scripts/check_v17.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v18.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV17.swiftpm"
+project = root / "GoodNotesBetaV18.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -115,11 +115,11 @@ assert "animator: any UIEditMenuInteractionAnimating)" in view
 assert "animator: UIEditMenuInteractionAnimating?" not in view
 # Image views have explicit point sizes, rather than relying on button image
 # insets which do not cap the intrinsic 3x raster artwork.
-assert "homeButton.iconSize = 19" in view
-assert "glyph.frame = CGRect(x: (bounds.width - 21) / 2" in view
-assert "glyph.frame = CGRect(x: (available - 24) / 2" in view
-assert "button.iconSize = 25" in dock and "FittedIconButton" in dock
-assert "CGRect(x: 5, y: 5, width: 24, height: 24)" in dock
+assert "homeButton.iconSize = 22" in view
+assert "glyph.frame = CGRect(x: (bounds.width - 27) / 2" in view
+assert "glyph.frame = CGRect(x: (available - 29) / 2" in view
+assert "button.iconSize = 30" in dock and "FittedIconButton" in dock
+assert "CGRect(x: 7, y: 7, width: 20, height: 20)" in dock
 assert "bar2Right.count - index" in view
 assert "clearSelection()" in view.split("private func performUndo(steps: Int)")[1].split("@objc private func undoAction")[0]
 assert "if points.count == 1" in view and "ctx.fillEllipse(in:" in view
@@ -127,7 +127,15 @@ assert "drawCachedInk(in: ctx, frame: frame)" in view and "invalidateInkLayers()
 assert "ShapeRecognition.recognize(page.strokes[index].samples" in view
 assert "private func transitionPage(to next: Bool)" in settings
 assert "private func transitionContent(forward: Bool" in palette
+assert "let penToPen =" in view and "!penToPen" in view
+assert "format.scale = window?.screen.scale ?? 2" in view
+assert "max(frame.width, frame.height)" in view
+assert "renderInk(current, in: ctx, frame: frame, preview: false)" in view
+assert "let ghost = UIView" in dock and "colorsScroll.canCancelContentTouches = true" in dock
+assert "button.highlightsSurface = false" in dock
+assert "sliderRefreshTask" in settings and "old.removeFromSuperview()" in settings
+assert "UIAlertController(title: \"Farbe\"" in palette
 assert "NSLayoutConstraint.activate([" in settings and "button.accessibilityLabel = caption.text" in settings
 assert "let toolWidth: CGFloat" in dock and "let paletteWidth: CGFloat" in dock
-assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V17 upgrade.
-print("OK: V17 tool, UIKit migration, delegate, preferences and asset source contracts")
+assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V18 upgrade.
+print("OK: V18 tool, UIKit migration, delegate, preferences and asset source contracts")
