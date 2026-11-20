@@ -74,7 +74,7 @@ final class NotebookView: UIView {
         contentMode = .redraw
 
         barContainer.isUserInteractionEnabled = true
-        upperBar.isUserInteractionEnabled = false // Its transparent flare must never block tool taps.
+        upperBar.isUserInteractionEnabled = false // Rounded seam must never block tool taps.
         upperShape.fillColor = UIColor(red: 0.14, green: 0.35, blue: 0.24, alpha: 1).cgColor
         lowerShape.fillColor = UIColor(red: 0.62, green: 0.79, blue: 0.65, alpha: 1).cgColor
         upperBar.layer.addSublayer(upperShape)
@@ -83,14 +83,11 @@ final class NotebookView: UIView {
         floatingBar.backgroundColor = .white
         floatingBar.layer.borderColor = UIColor(white: 0.45, alpha: 0.65).cgColor
         floatingBar.layer.borderWidth = 1
-        floatingBar.layer.shadowColor = UIColor.black.cgColor
-        floatingBar.layer.shadowOpacity = 0.12
-        floatingBar.layer.shadowRadius = 10
-        floatingBar.layer.shadowOffset = CGSize(width: 0, height: 5)
+        // Intentionally flat: no shadow on the small white bar.
         floatingBar.isUserInteractionEnabled = false
         floatingBar.isAccessibilityElement = false // Decorative, intentionally empty.
         addSubview(floatingBar)
-        // The dark bar's outward corners overlap the lighter bar at the sides.
+        // The upper bar's real circular corners reveal the light green bar underneath.
         barContainer.addSubview(lowerBar)
         barContainer.addSubview(upperBar)
         configure(penButton, image: "Fineliner", label: "Fineliner", action: #selector(selectPen))
@@ -237,57 +234,52 @@ final class NotebookView: UIView {
         }
     }
 
-    // Broad, shallow cubic corner rounds. Tangents meet the screen edge
-    // vertically and the flat bottom horizontally; the low control points
-    // avoid the long downward spikes of the earlier outward curves.
-    private func outwardBarPath(width: CGFloat, height: CGFloat, flare: CGFloat) -> UIBezierPath {
-        let path = UIBezierPath()
-        path.move(to: .zero)
-        path.addLine(to: CGPoint(x: width, y: 0))
-        path.addLine(to: CGPoint(x: width, y: height))
-        path.addCurve(to: CGPoint(x: width - 2 * flare, y: height),
-                      controlPoint1: CGPoint(x: width, y: height + flare * 0.65),
-                      controlPoint2: CGPoint(x: width - flare, y: height))
-        path.addLine(to: CGPoint(x: 2 * flare, y: height))
-        path.addCurve(to: CGPoint(x: 0, y: height),
-                      controlPoint1: CGPoint(x: flare, y: height),
-                      controlPoint2: CGPoint(x: 0, y: height + flare * 0.65))
-        path.close()
-        return path
+    // UIKit's circular quarter arcs, not custom downward-extending Beziers:
+    // convex bottom corners that terminate at the bar's bottom baseline.
+    private func roundedBarPath(width: CGFloat, height: CGFloat, radius: CGFloat) -> UIBezierPath {
+        UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: width, height: height),
+                     byRoundingCorners: [.bottomLeft, .bottomRight],
+                     cornerRadii: CGSize(width: radius, height: radius))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let barHeight: CGFloat = 48 // 75% of the former 64-point bars.
-        let flare: CGFloat = 22
-        let cornerDepth: CGFloat = 8
-        let toolbarHeight = 2 * barHeight
-        barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: toolbarHeight + cornerDepth)
-        upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: barHeight + cornerDepth)
-        lowerBar.frame = CGRect(x: 0, y: barHeight, width: bounds.width, height: barHeight + cornerDepth)
+        let barHeight: CGFloat = 48
+        let radius: CGFloat = 14
+        // Swift Playgrounds can leave iPadOS's status items visible even when
+        // the app hides its own status bar. Keep the empty dark header behind
+        // them and start the usable lower toolbar BELOW that reserved area.
+        let statusInset = max(38, max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0) + 6)
+        let upperHeight = barHeight + statusInset
+        let toolbarHeight = upperHeight + barHeight
+        barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: toolbarHeight)
+        upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: upperHeight)
+        // Draw the lower bar behind the rounded seam so there is no gray gap.
+        lowerBar.frame = CGRect(x: 0, y: upperHeight - radius,
+                                width: bounds.width, height: barHeight + radius)
         upperShape.frame = upperBar.bounds
         lowerShape.frame = lowerBar.bounds
-        let shape = outwardBarPath(width: bounds.width, height: barHeight, flare: flare)
-        upperShape.path = shape.cgPath
-        lowerShape.path = shape.cgPath
+        upperShape.path = roundedBarPath(width: bounds.width, height: upperHeight, radius: radius).cgPath
+        lowerShape.path = roundedBarPath(width: bounds.width, height: lowerBar.bounds.height,
+                                         radius: radius).cgPath
         let buttonSize: CGFloat = 38
         let gap: CGFloat = 14
         let start = (bounds.width - (2 * buttonSize + gap)) / 2
-        penButton.frame = CGRect(x: start, y: (barHeight - buttonSize) / 2,
+        penButton.frame = CGRect(x: start, y: radius + (barHeight - buttonSize) / 2,
                                  width: buttonSize, height: buttonSize)
-        eraserButton.frame = CGRect(x: start + buttonSize + gap, y: (barHeight - buttonSize) / 2,
+        eraserButton.frame = CGRect(x: start + buttonSize + gap,
+                                    y: radius + (barHeight - buttonSize) / 2,
                                     width: buttonSize, height: buttonSize)
         penHoverFrame.frame = penButton.frame.insetBy(dx: -3, dy: -3)
         eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: -3, dy: -3)
         selectedTile.frame = tool == .fineliner ? penButton.frame : eraserButton.frame
 
-        // Fixed 30:1 aspect ratio, centered, 75% of the width of a green bar.
-        let floatWidth = bounds.width * 0.75
-        let floatHeight = floatWidth / 30
+        // Half the previous width (37.5% of the screen), one toolbar tall.
+        let floatWidth = bounds.width * 0.375
         floatingBar.frame = CGRect(x: (bounds.width - floatWidth) / 2,
                                    y: toolbarHeight + 18,
-                                   width: floatWidth, height: floatHeight)
-        floatingBar.layer.cornerRadius = floatHeight / 2
+                                   width: floatWidth, height: barHeight)
+        floatingBar.layer.cornerRadius = 10
         hoverOverlay.frame = bounds
         previewOverlay.frame = bounds
         let paperTop = floatingBar.frame.maxY + 18
@@ -420,7 +412,6 @@ final class NotebookView: UIView {
         hoverOverlay.azimuth = touch.azimuthAngle(in: self)
         hoverOverlay.altitude = touch.altitudeAngle
         if #available(iOS 17.5, *) {
-            hoverOverlay.roll = touch.rollAngle
             if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
         }
     }
@@ -659,7 +650,6 @@ final class NotebookView: UIView {
             hoverOverlay.azimuth = recognizer.azimuthAngle(in: self)
             hoverOverlay.altitude = recognizer.altitudeAngle
             if #available(iOS 17.5, *) {
-                hoverOverlay.roll = recognizer.rollAngle
                 if abs(recognizer.rollAngle) > 0.001 { observedPencilRoll = true }
             }
             updateHoverCursor()
@@ -822,7 +812,6 @@ private final class PencilHoverOverlay: UIView {
     var location: CGPoint = .zero
     var azimuth: CGFloat = 0
     var altitude: CGFloat = .pi / 2
-    var roll: CGFloat = 0
     var showShadow = false
 
     override func draw(_ rect: CGRect) {
@@ -839,33 +828,40 @@ private final class PencilHoverOverlay: UIView {
         let scale: CGFloat = 2.25
         // At full sideways tilt the shaft and its fade are 1.5× longer.
         let length = (76 + 92 * tilt) * scale * (1 + 0.5 * tilt)
-        let halfWidth = (8 + 4 * tilt + 1.5 * abs(sin(roll))) * scale * 0.85
+        // A fixed shaft thickness at EVERY altitude and roll angle.
+        let halfWidth: CGFloat = 23
+        // Upright => compact triangle; maximum sideways tilt retains V1's
+        // 91-point triangle. Only its LENGTH follows the pencil's attitude.
+        let shoulderX: CGFloat = 46 + 45 * tilt
+        let shoulderStart = shoulderX - 14
+        let tipX: CGFloat = 9
+        let tipHalfWidth: CGFloat = 6
+        let slope = (halfWidth - 4 - tipHalfWidth) / (shoulderStart - tipX)
         func p(_ forward: CGFloat, _ side: CGFloat) -> CGPoint {
             CGPoint(x: location.x + direction.dx * forward + normal.dx * side,
                     y: location.y + direction.dy * forward + normal.dy * side)
         }
         let path = UIBezierPath()
-        // A genuine triangular tip: almost straight, widening sides, with
-        // small radii at the nib and BOTH shoulders into the rectangular body.
-        let shoulderSlope = (halfWidth - 5) / 75
-        path.move(to: p(2, 0))
-        path.addQuadCurve(to: p(7, -3), controlPoint: p(2, -3.5))
-        path.addLine(to: p(82, -halfWidth + 2))
-        path.addCurve(to: p(91, -halfWidth),
-                      controlPoint1: p(85, -halfWidth + 2 - 3 * shoulderSlope),
-                      controlPoint2: p(87, -halfWidth))
+        // A wider rounded nib rather than a nearly sharp apex. The last arc
+        // rounds ACROSS the tip; cubic shoulders join the straight shaft with
+        // horizontal tangents and keep a genuinely triangular silhouette.
+        path.move(to: p(tipX, -tipHalfWidth))
+        path.addLine(to: p(shoulderStart, -halfWidth + 4))
+        path.addCurve(to: p(shoulderX, -halfWidth),
+                      controlPoint1: p(shoulderStart + 5, -halfWidth + 4 - 5 * slope),
+                      controlPoint2: p(shoulderX - 5, -halfWidth))
         path.addLine(to: p(length - halfWidth * 0.7, -halfWidth))
         path.addQuadCurve(to: p(length, -halfWidth * 0.3),
                           controlPoint: p(length, -halfWidth))
         path.addLine(to: p(length, halfWidth * 0.3))
         path.addQuadCurve(to: p(length - halfWidth * 0.7, halfWidth),
                           controlPoint: p(length, halfWidth))
-        path.addLine(to: p(91, halfWidth))
-        path.addCurve(to: p(82, halfWidth - 2),
-                      controlPoint1: p(87, halfWidth),
-                      controlPoint2: p(85, halfWidth - 2 + 3 * shoulderSlope))
-        path.addLine(to: p(7, 3))
-        path.addQuadCurve(to: p(2, 0), controlPoint: p(2, 3.5))
+        path.addLine(to: p(shoulderX, halfWidth))
+        path.addCurve(to: p(shoulderStart, halfWidth - 4),
+                      controlPoint1: p(shoulderX - 5, halfWidth),
+                      controlPoint2: p(shoulderStart + 5, halfWidth - 4 + 5 * slope))
+        path.addLine(to: p(tipX, tipHalfWidth))
+        path.addQuadCurve(to: p(tipX, -tipHalfWidth), controlPoint: p(-5, 0))
         path.close()
         ctx.saveGState()
         ctx.addPath(path.cgPath)
