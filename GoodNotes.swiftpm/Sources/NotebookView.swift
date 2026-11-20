@@ -1,0 +1,493 @@
+import UIKit
+
+// UIKit owns touch routing. Finger touches navigate; Pencil touches make ink.
+// Neither PencilKit nor system icon symbols are used.
+final class NotebookView: UIView {
+    private let upperBar = UIView()
+    private let lowerBar = UIView()
+    private let barContainer = UIView()
+    private let barMask = CAShapeLayer()
+    private let penButton = UIButton(type: .custom)
+    private let eraserButton = UIButton(type: .custom)
+    private let hoverOverlay = PencilHoverOverlay(frame: .zero)
+    private let dotView = UIView()
+    private let feedback = UISelectionFeedbackGenerator()
+
+    private var page = NotebookPage()
+    private var tool: DrawingTool = .fineliner
+    private var pageSize: CGSize = .zero
+    private var canvasRect: CGRect = .zero
+    private var zoom: CGFloat = 1
+    private let maximumZoom: CGFloat = 6
+    private var pan: CGPoint = .zero
+    private var fingers: [UITouch: CGPoint] = [:]
+    private var lastPinchCenter: CGPoint?
+    private var lastPinchDistance: CGFloat?
+    private var activePencil: UITouch?
+    private var strokeStart: TimeInterval = 0
+    private var lastEraserPoint: CGPoint?
+    private var spring: CADisplayLink?
+    private var hoverActive = false
+    private var hasSeenPencilHover = false
+    private var observedPencilRoll = false
+    private var hoverExpiry: Timer?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        backgroundColor = .clear
+        contentMode = .redraw
+
+        barContainer.isUserInteractionEnabled = true
+        barContainer.layer.mask = barMask
+        upperBar.backgroundColor = UIColor(red: 0.14, green: 0.35, blue: 0.24, alpha: 1)
+        lowerBar.backgroundColor = UIColor(red: 0.62, green: 0.79, blue: 0.65, alpha: 1)
+        addSubview(barContainer)
+        barContainer.addSubview(upperBar)
+        barContainer.addSubview(lowerBar)
+        configure(penButton, image: "Fineliner", label: "Fineliner", action: #selector(selectPen))
+        configure(eraserButton, image: "Eraser", label: "Radiergummi", action: #selector(selectEraser))
+        lowerBar.addSubview(penButton)
+        lowerBar.addSubview(eraserButton)
+        refreshSelection()
+
+        dotView.frame = CGRect(x: 0, y: 0, width: 5.4, height: 5.4)
+        dotView.layer.cornerRadius = 2.7
+        dotView.backgroundColor = UIColor(red: 0.13, green: 0.17, blue: 0.15, alpha: 0.84)
+        dotView.isUserInteractionEnabled = false
+        dotView.alpha = 0
+        addSubview(dotView)
+        hoverOverlay.isUserInteractionEnabled = false
+        hoverOverlay.backgroundColor = .clear
+        hoverOverlay.alpha = 0
+        addSubview(hoverOverlay) // Highest layer, also over both toolbars.
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        addGestureRecognizer(hover)
+        feedback.prepare()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    deinit {
+        spring?.invalidate()
+        hoverExpiry?.invalidate()
+    }
+
+    private func configure(_ button: UIButton, image: String, label: String, action: Selector) {
+        button.setImage(UIImage(named: image, in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal), for: .normal)
+        button.imageView?.contentMode = .scaleAspectFit
+        button.layer.cornerRadius = 13
+        button.accessibilityLabel = label
+        button.accessibilityHint = "Zeichenwerkzeug auswählen"
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    @objc private func selectPen() { select(.fineliner) }
+    @objc private func selectEraser() { select(.eraser) }
+
+    private func select(_ newTool: DrawingTool) {
+        guard tool != newTool else { return }
+        tool = newTool
+        refreshSelection()
+        // UIKit has no public API for triggering Pencil Pro's own haptic motor.
+        // This gives system-supported selection feedback without claiming Pencil haptics.
+        feedback.selectionChanged()
+        feedback.prepare()
+    }
+
+    private func refreshSelection() {
+        for (button, isSelected) in [(penButton, tool == .fineliner),
+                                     (eraserButton, tool == .eraser)] {
+            button.backgroundColor = isSelected ? .white : .clear
+            button.accessibilityTraits = isSelected ? [.button, .selected] : .button
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let topHeight = safeAreaInsets.top + 53
+        let lowerHeight: CGFloat = 73
+        let toolbarHeight = topHeight + lowerHeight
+        barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: toolbarHeight)
+        upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topHeight)
+        lowerBar.frame = CGRect(x: 0, y: topHeight, width: bounds.width, height: lowerHeight)
+        let buttonSize: CGFloat = 54
+        let gap: CGFloat = 12
+        let start = (bounds.width - (2 * buttonSize + gap)) / 2
+        penButton.frame = CGRect(x: start, y: 9, width: buttonSize, height: buttonSize)
+        eraserButton.frame = CGRect(x: start + buttonSize + gap, y: 9, width: buttonSize, height: buttonSize)
+        let b = barContainer.bounds
+        let r: CGFloat = 19
+        let outline = UIBezierPath()
+        outline.move(to: .zero)
+        outline.addLine(to: CGPoint(x: b.maxX, y: 0))
+        outline.addLine(to: CGPoint(x: b.maxX, y: b.maxY - r))
+        outline.addQuadCurve(to: CGPoint(x: b.maxX - r, y: b.maxY), controlPoint: CGPoint(x: b.maxX, y: b.maxY))
+        outline.addLine(to: CGPoint(x: r, y: b.maxY))
+        outline.addQuadCurve(to: CGPoint(x: 0, y: b.maxY - r), controlPoint: CGPoint(x: 0, y: b.maxY))
+        outline.close()
+        barMask.frame = b
+        barMask.path = outline.cgPath
+
+        hoverOverlay.frame = bounds
+        canvasRect = CGRect(x: 0, y: toolbarHeight, width: bounds.width,
+                            height: max(0, bounds.height - toolbarHeight - safeAreaInsets.bottom))
+        let availableWidth = max(1, canvasRect.width - 64)
+        let availableHeight = max(1, canvasRect.height - 58)
+        let width = min(availableWidth, availableHeight * 148 / 210)
+        pageSize = CGSize(width: width, height: width * 210 / 148)
+        pan = constrained(pan)
+        setNeedsDisplay()
+        updateHoverCursor()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.userInterfaceStyle != previousTraitCollection?.userInterfaceStyle { setNeedsDisplay() }
+    }
+
+    private var pageFrame: CGRect {
+        CGRect(x: canvasRect.midX + pan.x - pageSize.width * zoom / 2,
+               y: canvasRect.midY + pan.y - pageSize.height * zoom / 2,
+               width: pageSize.width * zoom, height: pageSize.height * zoom)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+        (dark ? UIColor(red: 0.065, green: 0.077, blue: 0.071, alpha: 1)
+              : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
+        ctx.fill(bounds)
+        guard pageSize.width > 0 else { return }
+        let frame = pageFrame
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 9), blur: 22,
+                      color: UIColor.black.withAlphaComponent(dark ? 0.55 : 0.21).cgColor)
+        UIColor.white.setFill() // The sheet remains white even in Dark Mode.
+        ctx.fill(frame)
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.clip(to: frame)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setStrokeColor(UIColor(red: 0.13, green: 0.17, blue: 0.15, alpha: 1).cgColor)
+        ctx.setFillColor(UIColor(red: 0.13, green: 0.17, blue: 0.15, alpha: 1).cgColor)
+        ctx.setLineWidth(max(0.7, 1.8 * zoom))
+        for stroke in page.strokes {
+            let points = stroke.samples.map { sample in
+                CGPoint(x: frame.minX + CGFloat(sample.x) * frame.width,
+                        y: frame.minY + CGFloat(sample.y) * frame.height)
+            }
+            guard let first = points.first else { continue }
+            if points.count == 1 {
+                let radius = max(0.45, 0.9 * zoom)
+                ctx.fillEllipse(in: CGRect(x: first.x - radius, y: first.y - radius,
+                                           width: radius * 2, height: radius * 2))
+            } else {
+                ctx.beginPath()
+                ctx.move(to: first)
+                for point in points.dropFirst() { ctx.addLine(to: point) }
+                ctx.strokePath()
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func normalized(_ point: CGPoint) -> CGPoint {
+        let frame = pageFrame
+        return CGPoint(x: (point.x - frame.minX) / max(1, frame.width),
+                       y: (point.y - frame.minY) / max(1, frame.height))
+    }
+
+    private func containsPage(_ point: CGPoint) -> Bool { pageFrame.contains(point) }
+
+    private func sample(_ touch: UITouch) -> StrokeSample {
+        let p = normalized(touch.location(in: self))
+        return StrokeSample(x: Double(p.x), y: Double(p.y),
+                            time: max(0, touch.timestamp - strokeStart),
+                            force: touch.maximumPossibleForce > 0
+                                ? Double(min(1, max(0, touch.force / touch.maximumPossibleForce))) : 0,
+                            altitude: Double(touch.altitudeAngle),
+                            azimuth: Double(touch.azimuthAngle(in: self)))
+    }
+
+    private func drawPencil(_ touch: UITouch, event: UIEvent?) {
+        let updates = event?.coalescedTouches(for: touch) ?? [touch]
+        for update in updates where containsPage(update.location(in: self)) {
+            let point = normalized(update.location(in: self))
+            if tool == .fineliner {
+                if page.strokes.isEmpty { page.strokes.append(InkStroke(samples: [])) }
+                let next = sample(update)
+                if let last = page.strokes[page.strokes.count - 1].samples.last,
+                   hypot(last.x - next.x, last.y - next.y) < 0.00012 { continue }
+                page.strokes[page.strokes.count - 1].samples.append(next)
+            } else {
+                // Radius in page units: independent of zoom, with no width setting.
+                if let last = lastEraserPoint {
+                    let distance = hypot(point.x - last.x, point.y - last.y)
+                    let count = min(120, max(1, Int(ceil(distance / 0.004))))
+                    for step in 1...count {
+                        let t = CGFloat(step) / CGFloat(count)
+                        page.strokes = InkGeometry.erase(page.strokes,
+                            at: CGPoint(x: last.x + (point.x - last.x) * t,
+                                        y: last.y + (point.y - last.y) * t), radius: 0.012)
+                    }
+                } else {
+                    page.strokes = InkGeometry.erase(page.strokes, at: point, radius: 0.012)
+                }
+                lastEraserPoint = point
+            }
+        }
+        setNeedsDisplay()
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        stopSpring()
+        for touch in touches {
+            if touch.type == .pencil {
+                guard activePencil == nil, containsPage(touch.location(in: self)) else { continue }
+                activePencil = touch
+                strokeStart = touch.timestamp
+                lastEraserPoint = nil
+                if tool == .fineliner { page.strokes.append(InkStroke(samples: [])) }
+                dotView.alpha = 0
+                hoverOverlay.alpha = 0
+                hoverOverlay.showShadow = false
+                hoverOverlay.setNeedsDisplay()
+                drawPencil(touch, event: event)
+            } else if touch.type == .direct {
+                fingers[touch] = touch.location(in: self)
+            }
+        }
+        resetPinchReference()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for touch in touches where touch === activePencil { drawPencil(touch, event: event) }
+        let oldFingers = fingers
+        for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
+        let positions = Array(fingers.values)
+        if positions.count >= 2 {
+            let center = CGPoint(x: (positions[0].x + positions[1].x) / 2,
+                                 y: (positions[0].y + positions[1].y) / 2)
+            let distance = hypot(positions[0].x - positions[1].x, positions[0].y - positions[1].y)
+            if let previous = lastPinchCenter, let previousDistance = lastPinchDistance,
+               previousDistance > 1 {
+                let newZoom = min(maximumZoom, max(1, zoom * distance / previousDistance))
+                let previousPageX = (previous.x - canvasRect.midX - pan.x) / zoom
+                let previousPageY = (previous.y - canvasRect.midY - pan.y) / zoom
+                pan = CGPoint(x: center.x - canvasRect.midX - previousPageX * newZoom,
+                              y: center.y - canvasRect.midY - previousPageY * newZoom)
+                zoom = newZoom
+                pan = rubberBand(pan)
+                setNeedsDisplay()
+                updateHoverCursor()
+            }
+            lastPinchCenter = center
+            lastPinchDistance = distance
+        } else if positions.count == 1, let touch = fingers.keys.first,
+                  let before = oldFingers[touch], let after = fingers[touch] {
+            pan.x += after.x - before.x
+            pan.y += after.y - before.y
+            pan = rubberBand(pan)
+            setNeedsDisplay()
+            updateHoverCursor()
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishTouches(touches, event: event, cancelled: false)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishTouches(touches, event: event, cancelled: true)
+    }
+
+    private func finishTouches(_ touches: Set<UITouch>, event: UIEvent?, cancelled: Bool) {
+        for touch in touches {
+            if touch === activePencil {
+                if !cancelled { drawPencil(touch, event: event) }
+                if tool == .fineliner, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
+                activePencil = nil
+                lastEraserPoint = nil
+                // Hover recognition may pause during contact. Show a provisional
+                // cursor immediately after lift, then expire it if hover does not resume.
+                if hasSeenPencilHover {
+                    hoverActive = true
+                    hoverOverlay.location = touch.location(in: self)
+                    updateHoverCursor()
+                    hoverExpiry?.invalidate()
+                    hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+                        self?.hoverActive = false
+                        self?.updateHoverCursor()
+                    }
+                }
+            }
+            fingers.removeValue(forKey: touch)
+        }
+        resetPinchReference()
+        if fingers.isEmpty { startSpring() }
+    }
+
+    private func resetPinchReference() {
+        lastPinchCenter = nil
+        lastPinchDistance = nil
+        if fingers.count >= 2 {
+            let positions = Array(fingers.values)
+            lastPinchCenter = CGPoint(x: (positions[0].x + positions[1].x) / 2,
+                                      y: (positions[0].y + positions[1].y) / 2)
+            lastPinchDistance = hypot(positions[0].x - positions[1].x,
+                                      positions[0].y - positions[1].y)
+        }
+    }
+
+    private func panLimit(_ dimension: CGFloat, viewport: CGFloat) -> CGFloat {
+        if pageSize.width * zoom <= canvasRect.width &&
+           pageSize.height * zoom <= canvasRect.height { return 0 }
+        let overflow = max(0, (dimension * zoom - viewport) / 2)
+        // At max zoom the page edge may reach the middle of the screen.
+        let freedom = viewport / 2 * (zoom - 1) / (maximumZoom - 1)
+        return overflow + freedom
+    }
+
+    private func constrained(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: min(panLimit(pageSize.width, viewport: canvasRect.width),
+                       max(-panLimit(pageSize.width, viewport: canvasRect.width), point.x)),
+                y: min(panLimit(pageSize.height, viewport: canvasRect.height),
+                       max(-panLimit(pageSize.height, viewport: canvasRect.height), point.y)))
+    }
+
+    private func rubberBand(_ point: CGPoint) -> CGPoint {
+        func softened(_ value: CGFloat, limit: CGFloat) -> CGFloat {
+            guard abs(value) > limit else { return value }
+            return (value < 0 ? -1 : 1) * (limit + 46 * (1 - exp(-(abs(value) - limit) / 95)))
+        }
+        return CGPoint(x: softened(point.x, limit: panLimit(pageSize.width, viewport: canvasRect.width)),
+                       y: softened(point.y, limit: panLimit(pageSize.height, viewport: canvasRect.height)))
+    }
+
+    private func startSpring() {
+        let target = constrained(pan)
+        guard hypot(target.x - pan.x, target.y - pan.y) > 0.25 else { pan = target; setNeedsDisplay(); return }
+        stopSpring()
+        spring = CADisplayLink(target: self, selector: #selector(springStep))
+        spring?.add(to: .main, forMode: .common)
+    }
+
+    private func stopSpring() { spring?.invalidate(); spring = nil }
+
+    @objc private func springStep() {
+        let target = constrained(pan)
+        pan.x += (target.x - pan.x) * 0.23
+        pan.y += (target.y - pan.y) * 0.23
+        if hypot(target.x - pan.x, target.y - pan.y) < 0.25 {
+            pan = target
+            stopSpring()
+        }
+        setNeedsDisplay()
+        updateHoverCursor()
+    }
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        hoverExpiry?.invalidate()
+        switch recognizer.state {
+        case .began, .changed:
+            // Altitude is 0 for a mouse/trackpad; only show the Pencil preview.
+            guard recognizer.altitudeAngle > 0 else { return }
+            hasSeenPencilHover = true
+            hoverActive = true
+            hoverOverlay.location = recognizer.location(in: self)
+            hoverOverlay.azimuth = recognizer.azimuthAngle(in: self)
+            hoverOverlay.altitude = recognizer.altitudeAngle
+            if #available(iOS 17.5, *) {
+                hoverOverlay.roll = recognizer.rollAngle
+                if abs(recognizer.rollAngle) > 0.001 { observedPencilRoll = true }
+            }
+            updateHoverCursor()
+        case .ended, .cancelled, .failed:
+            hoverActive = false
+            updateHoverCursor()
+        default: break
+        }
+    }
+
+    private func updateHoverCursor() {
+        let position = hoverOverlay.location
+        let showDot = hoverActive && activePencil == nil && containsPage(position)
+        // Roll is only detectable by observing a nonzero value; zero is also a
+        // valid Pro pose. Once observed, the silhouette stays on at roll == 0.
+        let showShadow = hoverActive && activePencil == nil && observedPencilRoll
+        dotView.center = position
+        if showShadow {
+            hoverOverlay.showShadow = true
+            hoverOverlay.setNeedsDisplay()
+        }
+        UIView.animate(withDuration: showDot ? 0.12 : 0.20,
+                       delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.dotView.alpha = showDot ? 1 : 0
+        }
+        UIView.animate(withDuration: showShadow ? 0.12 : 0.20,
+                       delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.hoverOverlay.alpha = showShadow ? 1 : 0
+        } completion: { _ in
+            if !showShadow && self.hoverOverlay.alpha == 0 {
+                self.hoverOverlay.showShadow = false
+                self.hoverOverlay.setNeedsDisplay()
+            }
+        }
+    }
+}
+
+// A separate, pass-through overlay keeps the projected shadow above every toolbar.
+private final class PencilHoverOverlay: UIView {
+    var location: CGPoint = .zero
+    var azimuth: CGFloat = 0
+    var altitude: CGFloat = .pi / 2
+    var roll: CGFloat = 0
+    var showShadow = false
+
+    override func draw(_ rect: CGRect) {
+        guard showShadow, let ctx = UIGraphicsGetCurrentContext() else { return }
+        drawShadow(in: ctx)
+    }
+
+    private func drawShadow(in ctx: CGContext) {
+        // An azimuth- and tilt-dependent tapered body: rounded nib, widening
+        // shoulders and rounded end. The gradient fades toward the back.
+        let direction = CGVector(dx: cos(azimuth), dy: sin(azimuth))
+        let normal = CGVector(dx: -direction.dy, dy: direction.dx)
+        let tilt = max(0, min(1, 1 - altitude / (.pi / 2)))
+        let length: CGFloat = 76 + 92 * tilt
+        let halfWidth: CGFloat = 8 + 4 * tilt + 1.5 * abs(sin(roll))
+        func p(_ forward: CGFloat, _ side: CGFloat) -> CGPoint {
+            CGPoint(x: location.x + direction.dx * forward + normal.dx * side,
+                    y: location.y + direction.dy * forward + normal.dy * side)
+        }
+        let path = UIBezierPath()
+        path.move(to: p(2, 0))
+        path.addQuadCurve(to: p(7, -3), controlPoint: p(3, -2.7))
+        path.addLine(to: p(28, -halfWidth))
+        path.addLine(to: p(length - 9, -halfWidth))
+        path.addQuadCurve(to: p(length, -halfWidth + 8), controlPoint: p(length, -halfWidth))
+        path.addLine(to: p(length, halfWidth - 8))
+        path.addQuadCurve(to: p(length - 9, halfWidth), controlPoint: p(length, halfWidth))
+        path.addLine(to: p(28, halfWidth))
+        path.addLine(to: p(7, 3))
+        path.addQuadCurve(to: p(2, 0), controlPoint: p(3, 2.7))
+        path.close()
+        ctx.saveGState()
+        ctx.addPath(path.cgPath)
+        ctx.clip()
+        let colors = [UIColor.black.withAlphaComponent(0.30).cgColor,
+                      UIColor.black.withAlphaComponent(0.22).cgColor,
+                      UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: colors, locations: [0, 0.28, 1]) {
+            ctx.drawLinearGradient(gradient, start: p(0, 0), end: p(length, 0), options: [])
+        }
+        ctx.restoreGState()
+    }
+}
