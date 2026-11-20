@@ -205,25 +205,55 @@ enum ShapeRecognition {
             return InkShape(kind: .polyline, start: start, end: end, vertices: simplified)
         }
 
-        let baseline = max(0.00001, distance(points[0], points[points.count - 1]))
-        var lineError: CGFloat = 0
-        var maxLineError: CGFloat = 0
-        let dx = points[points.count - 1].x - points[0].x
-        let dy = points[points.count - 1].y - points[0].y
+        // Estimate the chord from several samples at each end; one shaky
+        // endpoint must not turn an almost straight stroke into a polyline.
+        let window = max(1, min(12, points.count / 10))
+        var firstMean = CGPoint.zero, lastMean = CGPoint.zero
+        for i in 0..<window {
+            firstMean.x += points[i].x; firstMean.y += points[i].y
+            lastMean.x += points[points.count - 1 - i].x
+            lastMean.y += points[points.count - 1 - i].y
+        }
+        firstMean.x /= CGFloat(window); firstMean.y /= CGFloat(window)
+        lastMean.x /= CGFloat(window); lastMean.y /= CGFloat(window)
+        let dx = lastMean.x - firstMean.x, dy = lastMean.y - firstMean.y
+        let baseline = max(0.00001, hypot(dx, dy))
+        var lineError: CGFloat = 0, maxLineError: CGFloat = 0
+        var backwards: CGFloat = 0
+        var previousProjection: CGFloat?
         for p in points {
-            let px = p.x - points[0].x, py = p.y - points[0].y
+            let px = p.x - firstMean.x, py = p.y - firstMean.y
             let deviation = abs(px * dy - py * dx) / baseline
             lineError += deviation
             maxLineError = max(maxLineError, deviation)
+            let projection = (px * dx + py * dy) / baseline
+            if let previousProjection, previousProjection - projection > size * 0.04 {
+                backwards += previousProjection - projection
+            }
+            previousProjection = projection
         }
         lineError /= CGFloat(points.count)
-        // Small, shallow bows are intentional straight lines with pencil
-        // tremor; keep genuine arcs (and isolated hard turns) as shapes.
-        if lineError < max(2 / pageWidth, size * 0.032) &&
-           maxLineError < max(4 / pageWidth, size * 0.065) {
+        let simplified = simplify(points, tolerance: tolerance)
+        var hardCorner = false
+        if simplified.count > 2 {
+            for i in 1..<(simplified.count - 1) {
+                let a = simplified[i - 1], b = simplified[i], c = simplified[i + 1]
+                let ax = b.x - a.x, ay = b.y - a.y
+                let bx = c.x - b.x, by = c.y - b.y
+                if min(hypot(ax, ay), hypot(bx, by)) < size * 0.1 { continue }
+                let angle = atan2(ax * by - ay * bx, ax * bx + ay * by)
+                if abs(angle) > 0.6 { hardCorner = true; break }
+            }
+        }
+        // A gentle bow (or low-frequency Pencil tremor) is still one line.
+        // Backtracking, strong kinks and substantial arcs remain polylines/
+        // curves. Test the maximum deviation as well as the mean so sparse
+        // sharp corners cannot be hidden by many nearly straight samples.
+        if baseline > size * 0.65 && backwards < size * 0.12 && !hardCorner &&
+           lineError < max(3 / pageWidth, size * 0.06) &&
+           maxLineError < max(6 / pageWidth, size * 0.12) {
             return InkShape(kind: .line, start: start, end: end)
         }
-        let simplified = simplify(points, tolerance: tolerance)
         var hasSharpTurn = false
         var previousTurn = 0
         var changesDirection = false
