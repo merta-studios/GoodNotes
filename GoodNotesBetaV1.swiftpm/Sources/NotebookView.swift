@@ -6,6 +6,7 @@ final class NotebookView: UIView {
     private let upperBar = UIView()
     private let lowerBar = UIView()
     private let barContainer = UIView()
+    private let floatingBar = UIView()
     private let upperShape = CAShapeLayer()
     private let lowerShape = CAShapeLayer()
     private let selectedTile = UIView()
@@ -46,6 +47,7 @@ final class NotebookView: UIView {
     private var pageSize: CGSize = .zero
     private var canvasRect: CGRect = .zero
     private var zoom: CGFloat = 1
+    private var gestureZoom: CGFloat = 1
     private let maximumZoom: CGFloat = 6
     private var pan: CGPoint = .zero
     // Unrestricted finger translation is kept separately from the rubber-banded display.
@@ -78,17 +80,27 @@ final class NotebookView: UIView {
         upperBar.layer.addSublayer(upperShape)
         lowerBar.layer.addSublayer(lowerShape)
         addSubview(barContainer)
+        floatingBar.backgroundColor = .white
+        floatingBar.layer.borderColor = UIColor(white: 0.45, alpha: 0.65).cgColor
+        floatingBar.layer.borderWidth = 1
+        floatingBar.layer.shadowColor = UIColor.black.cgColor
+        floatingBar.layer.shadowOpacity = 0.12
+        floatingBar.layer.shadowRadius = 10
+        floatingBar.layer.shadowOffset = CGSize(width: 0, height: 5)
+        floatingBar.isUserInteractionEnabled = false
+        floatingBar.isAccessibilityElement = false // Decorative, intentionally empty.
+        addSubview(floatingBar)
         // The dark bar's outward corners overlap the lighter bar at the sides.
         barContainer.addSubview(lowerBar)
         barContainer.addSubview(upperBar)
         configure(penButton, image: "Fineliner", label: "Fineliner", action: #selector(selectPen))
         configure(eraserButton, image: "Eraser", label: "Radiergummi", action: #selector(selectEraser))
         selectedTile.backgroundColor = .white
-        selectedTile.layer.cornerRadius = 13
+        selectedTile.layer.cornerRadius = 10
         selectedTile.isUserInteractionEnabled = false
         for plate in [penHoverFrame, eraserHoverFrame] {
             plate.backgroundColor = UIColor(white: 0.05, alpha: 0.27)
-            plate.layer.cornerRadius = 17
+            plate.layer.cornerRadius = 13
             plate.alpha = 0
             plate.isUserInteractionEnabled = false
             lowerBar.addSubview(plate) // Dark translucent frame stays BEHIND the white tile.
@@ -149,7 +161,7 @@ final class NotebookView: UIView {
         button.imageView?.contentMode = .scaleAspectFit
         // The icon asset uses alwaysOriginal; ToolButton animates its own
         // background for highlight and hover without deprecated UIButton APIs.
-        button.layer.cornerRadius = 13
+        button.layer.cornerRadius = 10
         button.accessibilityLabel = label
         button.accessibilityHint = "Zeichenwerkzeug auswählen"
         // Commit only on successful release inside the button; dragging away
@@ -225,53 +237,62 @@ final class NotebookView: UIView {
         }
     }
 
-    // A shallow, tangent-continuous outward round on each side. Both curves
-    // begin vertically at the screen edge and end horizontally at the flat
-    // bottom; no overshooting control points or stretched triangular tails.
+    // Broad, shallow cubic corner rounds. Tangents meet the screen edge
+    // vertically and the flat bottom horizontally; the low control points
+    // avoid the long downward spikes of the earlier outward curves.
     private func outwardBarPath(width: CGFloat, height: CGFloat, flare: CGFloat) -> UIBezierPath {
         let path = UIBezierPath()
         path.move(to: .zero)
         path.addLine(to: CGPoint(x: width, y: 0))
         path.addLine(to: CGPoint(x: width, y: height))
         path.addCurve(to: CGPoint(x: width - 2 * flare, y: height),
-                      controlPoint1: CGPoint(x: width, y: height + flare),
+                      controlPoint1: CGPoint(x: width, y: height + flare * 0.65),
                       controlPoint2: CGPoint(x: width - flare, y: height))
         path.addLine(to: CGPoint(x: 2 * flare, y: height))
         path.addCurve(to: CGPoint(x: 0, y: height),
                       controlPoint1: CGPoint(x: flare, y: height),
-                      controlPoint2: CGPoint(x: 0, y: height + flare))
+                      controlPoint2: CGPoint(x: 0, y: height + flare * 0.65))
         path.close()
         return path
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let barHeight: CGFloat = 64
-        let flare: CGFloat = 19
+        let barHeight: CGFloat = 48 // 75% of the former 64-point bars.
+        let flare: CGFloat = 22
+        let cornerDepth: CGFloat = 8
         let toolbarHeight = 2 * barHeight
-        barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: toolbarHeight + flare)
-        upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: barHeight + flare)
-        lowerBar.frame = CGRect(x: 0, y: barHeight, width: bounds.width, height: barHeight + flare)
+        barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: toolbarHeight + cornerDepth)
+        upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: barHeight + cornerDepth)
+        lowerBar.frame = CGRect(x: 0, y: barHeight, width: bounds.width, height: barHeight + cornerDepth)
         upperShape.frame = upperBar.bounds
         lowerShape.frame = lowerBar.bounds
         let shape = outwardBarPath(width: bounds.width, height: barHeight, flare: flare)
         upperShape.path = shape.cgPath
         lowerShape.path = shape.cgPath
-        let buttonSize: CGFloat = 54
-        let gap: CGFloat = 12
+        let buttonSize: CGFloat = 38
+        let gap: CGFloat = 14
         let start = (bounds.width - (2 * buttonSize + gap)) / 2
         penButton.frame = CGRect(x: start, y: (barHeight - buttonSize) / 2,
                                  width: buttonSize, height: buttonSize)
         eraserButton.frame = CGRect(x: start + buttonSize + gap, y: (barHeight - buttonSize) / 2,
                                     width: buttonSize, height: buttonSize)
-        penHoverFrame.frame = penButton.frame.insetBy(dx: -4, dy: -4)
-        eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: -4, dy: -4)
+        penHoverFrame.frame = penButton.frame.insetBy(dx: -3, dy: -3)
+        eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: -3, dy: -3)
         selectedTile.frame = tool == .fineliner ? penButton.frame : eraserButton.frame
 
+        // Fixed 30:1 aspect ratio, centered, 75% of the width of a green bar.
+        let floatWidth = bounds.width * 0.75
+        let floatHeight = floatWidth / 30
+        floatingBar.frame = CGRect(x: (bounds.width - floatWidth) / 2,
+                                   y: toolbarHeight + 18,
+                                   width: floatWidth, height: floatHeight)
+        floatingBar.layer.cornerRadius = floatHeight / 2
         hoverOverlay.frame = bounds
         previewOverlay.frame = bounds
-        canvasRect = CGRect(x: 0, y: toolbarHeight, width: bounds.width,
-                            height: max(0, bounds.height - toolbarHeight - safeAreaInsets.bottom))
+        let paperTop = floatingBar.frame.maxY + 18
+        canvasRect = CGRect(x: 0, y: paperTop, width: bounds.width,
+                            height: max(0, bounds.height - paperTop - safeAreaInsets.bottom))
         let availableWidth = max(1, canvasRect.width - 64)
         let availableHeight = max(1, canvasRect.height - 58)
         let width = min(availableWidth, availableHeight * 148 / 210)
@@ -289,6 +310,32 @@ final class NotebookView: UIView {
         CGRect(x: canvasRect.midX + pan.x - pageSize.width * zoom / 2,
                y: canvasRect.midY + pan.y - pageSize.height * zoom / 2,
                width: pageSize.width * zoom, height: pageSize.height * zoom)
+    }
+
+    private func smoothStroke(_ points: [CGPoint]) -> [CGPoint] {
+        guard points.count >= 4 else { return points }
+        var result = points
+        // Two gentle Gaussian passes eliminate high-frequency pencil jitter.
+        // Keep both endpoints fixed; cap displacement so deliberate corners
+        // and small handwriting details are not rounded out of existence.
+        for _ in 0..<2 {
+            var next = result
+            for i in 1..<(points.count - 1) {
+                let a = result[max(0, i - 2)]
+                let b = result[i - 1]
+                let c = result[i]
+                let d = result[i + 1]
+                let e = result[min(result.count - 1, i + 2)]
+                let average = CGPoint(x: (a.x + 4*b.x + 6*c.x + 4*d.x + e.x) / 16,
+                                      y: (a.y + 4*b.y + 6*c.y + 4*d.y + e.y) / 16)
+                let dx = average.x - c.x, dy = average.y - c.y
+                let distance = hypot(dx, dy)
+                let weight = min(1, (1.8 * zoom) / max(0.0001, distance))
+                next[i] = CGPoint(x: c.x + dx * weight, y: c.y + dy * weight)
+            }
+            result = next
+        }
+        return result
     }
 
     override func draw(_ rect: CGRect) {
@@ -317,10 +364,10 @@ final class NotebookView: UIView {
         ctx.setFillColor(UIColor(red: 0.13, green: 0.17, blue: 0.15, alpha: 1).cgColor)
         ctx.setLineWidth(inkWidth)
         for stroke in page.strokes {
-            let points = stroke.samples.map { sample in
+            let points = smoothStroke(stroke.samples.map { sample in
                 CGPoint(x: frame.minX + CGFloat(sample.x) * frame.width,
                         y: frame.minY + CGFloat(sample.y) * frame.height)
-            }
+            })
             guard let first = points.first else { continue }
             if points.count == 1 {
                 let radius = inkWidth / 2
@@ -387,9 +434,17 @@ final class NotebookView: UIView {
             let point = normalized(update.location(in: self))
             if tool == .fineliner {
                 if page.strokes.isEmpty { page.strokes.append(InkStroke(samples: [])) }
-                let next = sample(update)
-                if let last = page.strokes[page.strokes.count - 1].samples.last,
-                   hypot(last.x - next.x, last.y - next.y) < 0.00012 { continue }
+                var next = sample(update)
+                if let last = page.strokes[page.strokes.count - 1].samples.last {
+                    let dx = next.x - last.x, dy = next.y - last.y
+                    let movement = hypot(dx * Double(pageSize.width), dy * Double(pageSize.height))
+                    // Adaptive low-pass: damp slow hand tremor, follow fast
+                    // intentional strokes without a long delayed tail.
+                    let follow = min(0.85, max(0.28, movement / (movement + 1.4)))
+                    next.x = last.x + dx * follow
+                    next.y = last.y + dy * follow
+                    if hypot(last.x - next.x, last.y - next.y) < 0.00012 { continue }
+                }
                 page.strokes[page.strokes.count - 1].samples.append(next)
             } else {
                 // Page-width units yield a physically round eraser at every zoom.
@@ -426,7 +481,7 @@ final class NotebookView: UIView {
                 updateHoverCursor()
                 drawPencil(touch, event: event)
             } else if touch.type == .direct {
-                if fingers.isEmpty { gesturePan = pan }
+                if fingers.isEmpty { gesturePan = pan; gestureZoom = zoom }
                 fingers[touch] = touch.location(in: self)
             }
         }
@@ -444,12 +499,13 @@ final class NotebookView: UIView {
             let distance = hypot(positions[0].x - positions[1].x, positions[0].y - positions[1].y)
             if let previous = lastPinchCenter, let previousDistance = lastPinchDistance,
                previousDistance > 1 {
-                let newZoom = min(maximumZoom, max(1, zoom * distance / previousDistance))
+                gestureZoom = min(maximumZoom, max(0.5, gestureZoom * distance / previousDistance))
+                let displayedZoom = rubberBandZoom(gestureZoom)
                 let previousPageX = (previous.x - canvasRect.midX - gesturePan.x) / zoom
                 let previousPageY = (previous.y - canvasRect.midY - gesturePan.y) / zoom
-                gesturePan = CGPoint(x: center.x - canvasRect.midX - previousPageX * newZoom,
-                                     y: center.y - canvasRect.midY - previousPageY * newZoom)
-                zoom = newZoom
+                gesturePan = CGPoint(x: center.x - canvasRect.midX - previousPageX * displayedZoom,
+                                     y: center.y - canvasRect.midY - previousPageY * displayedZoom)
+                zoom = displayedZoom
                 pan = rubberBand(gesturePan)
                 setNeedsDisplay()
                 updateHoverCursor()
@@ -476,6 +532,7 @@ final class NotebookView: UIView {
 
     private func finishTouches(_ touches: Set<UITouch>, event: UIEvent?, cancelled: Bool) {
         let releasedFinger = touches.contains { fingers[$0] != nil }
+        let releasedPencil = touches.contains { $0 === activePencil }
         for touch in touches {
             if touch === activePencil {
                 if !cancelled { drawPencil(touch, event: event) }
@@ -502,8 +559,9 @@ final class NotebookView: UIView {
             fingers.removeValue(forKey: touch)
         }
         resetPinchReference()
-        if releasedFinger && fingers.isEmpty {
+        if (releasedFinger || releasedPencil) && fingers.isEmpty {
             gesturePan = pan
+            gestureZoom = zoom
             startSpring()
         }
     }
@@ -536,6 +594,15 @@ final class NotebookView: UIView {
                        max(-panLimit(pageSize.height, viewport: canvasRect.height), point.y)))
     }
 
+    private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
+        guard requested < 1 else { return min(maximumZoom, requested) }
+        // Same diminishing resistance as dragging past a page boundary: the
+        // whole sheet can compress a little, but cannot be zoomed out freely.
+        let excess = 1 - requested
+        let resistance: CGFloat = 0.18
+        return 1 - resistance * excess / (resistance + excess)
+    }
+
     private func rubberBand(_ point: CGPoint) -> CGPoint {
         func softened(_ value: CGFloat, limit: CGFloat) -> CGFloat {
             guard abs(value) > limit else { return value }
@@ -548,8 +615,15 @@ final class NotebookView: UIView {
     }
 
     private func startSpring() {
+        let targetZoom = min(maximumZoom, max(1, zoom))
         let target = constrained(pan)
-        guard hypot(target.x - pan.x, target.y - pan.y) > 0.25 else { pan = target; setNeedsDisplay(); return }
+        guard abs(targetZoom - zoom) > 0.0003 ||
+              hypot(target.x - pan.x, target.y - pan.y) > 0.25 else {
+            zoom = targetZoom
+            pan = target
+            setNeedsDisplay()
+            return
+        }
         stopSpring()
         spring = CADisplayLink(target: self, selector: #selector(springStep))
         spring?.add(to: .main, forMode: .common)
@@ -558,10 +632,14 @@ final class NotebookView: UIView {
     private func stopSpring() { spring?.invalidate(); spring = nil }
 
     @objc private func springStep() {
+        let targetZoom = min(maximumZoom, max(1, zoom))
+        zoom += (targetZoom - zoom) * 0.23
         let target = constrained(pan)
         pan.x += (target.x - pan.x) * 0.23
         pan.y += (target.y - pan.y) * 0.23
-        if hypot(target.x - pan.x, target.y - pan.y) < 0.25 {
+        if abs(targetZoom - zoom) < 0.0003 &&
+           hypot(target.x - pan.x, target.y - pan.y) < 0.25 {
+            zoom = targetZoom
             pan = target
             stopSpring()
         }
@@ -769,23 +847,23 @@ private final class PencilHoverOverlay: UIView {
         let path = UIBezierPath()
         // A genuine triangular tip: almost straight, widening sides, with
         // small radii at the nib and BOTH shoulders into the rectangular body.
-        let shoulderSlope = (halfWidth - 5) / 45
+        let shoulderSlope = (halfWidth - 5) / 75
         path.move(to: p(2, 0))
         path.addQuadCurve(to: p(7, -3), controlPoint: p(2, -3.5))
-        path.addLine(to: p(52, -halfWidth + 2))
-        path.addCurve(to: p(61, -halfWidth),
-                      controlPoint1: p(55, -halfWidth + 2 - 3 * shoulderSlope),
-                      controlPoint2: p(57, -halfWidth))
+        path.addLine(to: p(82, -halfWidth + 2))
+        path.addCurve(to: p(91, -halfWidth),
+                      controlPoint1: p(85, -halfWidth + 2 - 3 * shoulderSlope),
+                      controlPoint2: p(87, -halfWidth))
         path.addLine(to: p(length - halfWidth * 0.7, -halfWidth))
         path.addQuadCurve(to: p(length, -halfWidth * 0.3),
                           controlPoint: p(length, -halfWidth))
         path.addLine(to: p(length, halfWidth * 0.3))
         path.addQuadCurve(to: p(length - halfWidth * 0.7, halfWidth),
                           controlPoint: p(length, halfWidth))
-        path.addLine(to: p(61, halfWidth))
-        path.addCurve(to: p(52, halfWidth - 2),
-                      controlPoint1: p(57, halfWidth),
-                      controlPoint2: p(55, halfWidth - 2 + 3 * shoulderSlope))
+        path.addLine(to: p(91, halfWidth))
+        path.addCurve(to: p(82, halfWidth - 2),
+                      controlPoint1: p(87, halfWidth),
+                      controlPoint2: p(85, halfWidth - 2 + 3 * shoulderSlope))
         path.addLine(to: p(7, 3))
         path.addQuadCurve(to: p(2, 0), controlPoint: p(2, 3.5))
         path.close()
@@ -795,7 +873,7 @@ private final class PencilHoverOverlay: UIView {
         // 84% transparent at the tip (was 70%); the far end fades to zero.
         // At a vertical angle the body vanishes quickly; when shading the
         // gradient covers almost the entire, much longer body.
-        let fadeEnd = length * (0.40 + 0.60 * tilt)
+        let fadeEnd = length * (0.65 + 0.35 * tilt) // The longer tip stays visible upright.
         let colors = [UIColor.black.withAlphaComponent(0.16).cgColor,
                       UIColor.black.withAlphaComponent(0.12).cgColor,
                       UIColor.black.withAlphaComponent(0).cgColor] as CFArray
