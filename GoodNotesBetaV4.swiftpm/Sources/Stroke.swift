@@ -35,40 +35,63 @@ struct InkShape: Codable {
     func points() -> [CGPoint] {
         switch kind {
         case .line:
-            return (0...64).map { index in
-                let t = CGFloat(index) / 64
-                return CGPoint(x: start.x + (end.x - start.x) * t,
-                               y: start.y + (end.y - start.y) * t)
+            let dx: CGFloat = end.x - start.x
+            let dy: CGFloat = end.y - start.y
+            var outline: [CGPoint] = []
+            for index in 0...64 {
+                let t: CGFloat = CGFloat(index) / 64
+                outline.append(CGPoint(x: start.x + dx * t, y: start.y + dy * t))
             }
+            return outline
         case .curve:
             // The curve passes through middle at t=0.5.
-            let control = CGPoint(x: 2 * middle.x - (start.x + end.x) / 2,
-                                  y: 2 * middle.y - (start.y + end.y) / 2)
-            return (0...64).map { index in
-                let t = CGFloat(index) / 64, u = 1 - t
-                return CGPoint(x: u*u*start.x + 2*u*t*control.x + t*t*end.x,
-                               y: u*u*start.y + 2*u*t*control.y + t*t*end.y)
+            let controlX: CGFloat = 2 * middle.x - (start.x + end.x) / 2
+            let controlY: CGFloat = 2 * middle.y - (start.y + end.y) / 2
+            var outline: [CGPoint] = []
+            for index in 0...64 {
+                let t: CGFloat = CGFloat(index) / 64
+                let u: CGFloat = 1 - t
+                let startWeight: CGFloat = u * u
+                let controlWeight: CGFloat = 2 * u * t
+                let endWeight: CGFloat = t * t
+                let x: CGFloat = startWeight * start.x + controlWeight * controlX + endWeight * end.x
+                let y: CGFloat = startWeight * start.y + controlWeight * controlY + endWeight * end.y
+                outline.append(CGPoint(x: x, y: y))
             }
+            return outline
         case .rectangle:
-            let vertices = corners.count == 4 ? corners :
-                [start, CGPoint(x: end.x, y: start.y), end,
-                 CGPoint(x: start.x, y: end.y)]
-            let outline = vertices + [vertices[0]]
-            return (0..<4).flatMap { side in
-                (0..<24).map { index -> CGPoint in
-                    let t = CGFloat(index) / 24
-                    return CGPoint(x: outline[side].x + (outline[side + 1].x - outline[side].x) * t,
-                                   y: outline[side].y + (outline[side + 1].y - outline[side].y) * t)
-                }
-            } + [outline[0]]
-        case .circle:
-            let radius = hypot(end.x - start.x,
-                               (end.y - start.y) * InkGeometry.pageAspect)
-            return (0...96).map { index in
-                let angle = CGFloat(index) * 2 * .pi / 96
-                return CGPoint(x: start.x + radius * cos(angle),
-                               y: start.y + radius * sin(angle) / InkGeometry.pageAspect)
+            let vertices: [CGPoint]
+            if corners.count == 4 {
+                vertices = corners
+            } else {
+                vertices = [start, CGPoint(x: end.x, y: start.y), end,
+                            CGPoint(x: start.x, y: end.y)]
             }
+            var outline: [CGPoint] = []
+            for side in 0..<4 {
+                let a: CGPoint = vertices[side]
+                let b: CGPoint = vertices[(side + 1) % 4]
+                let dx: CGFloat = b.x - a.x
+                let dy: CGFloat = b.y - a.y
+                for index in 0..<24 {
+                    let t: CGFloat = CGFloat(index) / 24
+                    outline.append(CGPoint(x: a.x + dx * t, y: a.y + dy * t))
+                }
+            }
+            outline.append(vertices[0])
+            return outline
+        case .circle:
+            let dx: CGFloat = end.x - start.x
+            let dy: CGFloat = (end.y - start.y) * InkGeometry.pageAspect
+            let radius: CGFloat = hypot(dx, dy)
+            var outline: [CGPoint] = []
+            for index in 0...96 {
+                let angle: CGFloat = CGFloat(index) * (2 * CGFloat.pi / 96)
+                let x: CGFloat = start.x + radius * cos(angle)
+                let y: CGFloat = start.y + radius * sin(angle) / InkGeometry.pageAspect
+                outline.append(CGPoint(x: x, y: y))
+            }
+            return outline
         }
     }
 }
@@ -112,12 +135,19 @@ enum InkGeometry {
         let dx = b.x - a.x, dy = b.y - a.y
         let lengthSquared = dx * dx + dy * dy
         guard lengthSquared > 0 else { return hypot(point.x - a.x, point.y - a.y) }
-        let t = max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared))
-        return hypot(point.x - a.x - t * dx, point.y - a.y - t * dy)
+        let projection: CGFloat = (point.x - a.x) * dx + (point.y - a.y) * dy
+        let t: CGFloat = max(0, min(1, projection / lengthSquared))
+        let nearestX: CGFloat = a.x + t * dx
+        let nearestY: CGFloat = a.y + t * dy
+        return hypot(point.x - nearestX, point.y - nearestY)
     }
 
     static func erase(_ strokes: [InkStroke], at point: CGPoint, radius: CGFloat = eraserRadius) -> [InkStroke] {
         let physicalPoint = CGPoint(x: point.x, y: point.y * pageAspect)
+        let atRightEdge: Bool = abs(physicalPoint.x - 1) <= radius
+        let atLeftEdge: Bool = abs(physicalPoint.x) <= radius
+        let atBottomEdge: Bool = abs(physicalPoint.y - pageAspect) <= radius
+        let atTopEdge: Bool = abs(physicalPoint.y) <= radius
         var result: [InkStroke] = []
         for stroke in strokes {
             var fragment: [StrokeSample] = []
@@ -146,12 +176,14 @@ enum InkGeometry {
                 // remnants just outside the page that reappear after panning.
                 var kept = piece
                 if hit {
-                    kept = piece.filter { sample in
-                        let x = CGFloat(sample.x), y = CGFloat(sample.y) * pageAspect
-                        return !(physicalPoint.x >= 1 - radius && physicalPoint.x <= 1 + radius && x > 1) &&
-                               !(physicalPoint.x <= radius && physicalPoint.x >= -radius && x < 0) &&
-                               !(physicalPoint.y >= pageAspect - radius && physicalPoint.y <= pageAspect + radius && y > pageAspect) &&
-                               !(physicalPoint.y <= radius && physicalPoint.y >= -radius && y < 0)
+                    kept = piece.filter { sample -> Bool in
+                        let x: CGFloat = CGFloat(sample.x)
+                        let y: CGFloat = CGFloat(sample.y) * pageAspect
+                        if atRightEdge && x > 1 { return false }
+                        if atLeftEdge && x < 0 { return false }
+                        if atBottomEdge && y > pageAspect { return false }
+                        if atTopEdge && y < 0 { return false }
+                        return true
                     }
                 }
                 if !kept.isEmpty { result.append(InkStroke(samples: kept)) }

@@ -1,14 +1,16 @@
-# GoodNotesBetaV3 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV4 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV3.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV3.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV4.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV4.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playgrounds und iPadOS 17 oder neuer. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
 
 ## Was diese Version kann
+
+V4 korrigiert die von Swift Playgrounds gemeldeten Compilerfehler im Pencil-Gestenbeobachter und im Stroke-Modell; die Funktionen aus V3 bleiben unverändert.
 
 - Zwei 20 % niedrigere grüne Bars mit **nach außen gewölbten unteren Ecken**; die obere bleibt leer und deckt weiterhin den iPad-Statusbereich ab. Darunter eine weiße, 20 % verkleinerte Leiste mit grauem Rand und **ohne Schatten** (30 % Bildschirmbreite, 38,4 Punkt Höhe; gleiches Seitenverhältnis wie V2). Diese lässt sich per Finger oder Pencil ziehen und oben, links, rechts oder unten andocken. In der Mitte wird sie zum Quadrat mit dem aktuellen Werkzeug-Icon; an den Dock-Rändern richtet sie sich sofort aus. Nur das Folgen der Eingabe und das Andocken beim Loslassen gleiten animiert; außerhalb der Dock-Zonen gleitet sie zum vorherigen Dock zurück. In der zweiten grünen Bar genau zwei selbst gezeichnete Werkzeug-Icons; aktives Werkzeug auf kleiner abgerundeter weißer Fläche.
 - Weißes A5-Blatt (148:210), Schatten, heller Hintergrund bzw. fast schwarzer Hintergrund im iPad-Dunkelmodus.
@@ -23,6 +25,6 @@ Benötigt ein iPad mit aktuellem Swift Playgrounds und iPadOS 17 oder neuer. App
 
 ## Beispieldatei und Datenmodell
 
-`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV3.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
+`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV4.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
 
-Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüft `python3 scripts/check_version.py` Projektnamen, Versionsnummer und Assets. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV3.swiftpm/Resources/`.
+Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüft `python3 scripts/check_version.py` Projektnamen, Versionsnummer und Assets. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV4.swiftpm/Resources/`.

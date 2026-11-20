@@ -12,7 +12,9 @@ final class PencilPoseRecognizer: UIGestureRecognizer, UIGestureRecognizerDelega
     }
 
     required init?(coder: NSCoder) {
-        super.init(coder: coder)
+        // UIGestureRecognizer.init(coder:) is NOT designated. UIKit requires
+        // subclasses to call init(target:action:) from either initializer.
+        super.init(target: nil, action: nil)
         delegate = self
     }
 
