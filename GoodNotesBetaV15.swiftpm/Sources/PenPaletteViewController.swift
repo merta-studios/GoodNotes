@@ -1,0 +1,283 @@
+import UIKit
+
+// A native popover shell with the same custom HSV picker as the Lasso. The
+// preset grid supports rearranging by long drag and removal by stationary hold.
+final class PenPaletteViewController: UIViewController, UIColorPickerViewControllerDelegate {
+    private let family: PenFamily
+    private let store: PenSettingsStore
+    private let addingFromDock: Bool
+    var onChange: (() -> Void)?
+    var onSelectionColor: ((String) -> Void)?
+    private let titleLabel = UILabel()
+    private let close = GlassCloseButton(frame: .zero)
+    private let back = GlassBackButton(frame: .zero)
+    private let optionsButton = GlassBackButton(frame: .zero)
+    private let tabs = UISegmentedControl(items: ["Voreinstellungen", "Angepasst"])
+    private let grid = UIScrollView()
+    private let custom = UIView()
+    private let addPreset = AccessoryButton(frame: .zero)
+    private let eyedropper = AccessoryButton(frame: .zero)
+    private var picker: LassoColorPickerViewController?
+    private var settingPage = false
+    private var addingPreset = false
+    private var customColor = UIColor.black
+    private var dragIndex: Int?
+    private var dragged = false
+
+    init(family: PenFamily, store: PenSettingsStore, addingFromDock: Bool = false) {
+        self.family = family
+        self.store = store
+        self.addingFromDock = addingFromDock
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .popover
+        preferredContentSize = CGSize(width: 405, height: 440)
+        let state = store.options(family)
+        customColor = PenPalette.color(state.colors[state.activeColor])
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(family:store:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = AppTheme.surface
+        titleLabel.font = AppTheme.futuraDemi(20)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+        close.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
+        view.addSubview(close)
+        back.addTarget(self, action: #selector(backPage), for: .touchUpInside)
+        view.addSubview(back)
+        optionsButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+        optionsButton.addTarget(self, action: #selector(optionsPage), for: .touchUpInside)
+        view.addSubview(optionsButton)
+        tabs.selectedSegmentIndex = 0
+        tabs.addTarget(self, action: #selector(changeTab), for: .valueChanged)
+        view.addSubview(tabs)
+        grid.showsVerticalScrollIndicator = false
+        view.addSubview(grid)
+        view.addSubview(custom)
+        addPreset.restingColor = AppTheme.modeRest
+        addPreset.setTitle("Zu Voreinstellungen hinzufügen", for: .normal)
+        addPreset.setTitleColor(AppTheme.ink, for: .normal)
+        addPreset.titleLabel?.font = AppTheme.futuraDemi(13)
+        addPreset.addTarget(self, action: #selector(addCustomPreset), for: .touchUpInside)
+        custom.addSubview(addPreset)
+        eyedropper.restingColor = AppTheme.modeRest
+        eyedropper.setTitle("Pipette", for: .normal)
+        eyedropper.setTitleColor(AppTheme.ink, for: .normal)
+        eyedropper.titleLabel?.font = AppTheme.futuraDemi(14)
+        eyedropper.addTarget(self, action: #selector(openEyedropper), for: .touchUpInside)
+        custom.addSubview(eyedropper)
+        let picker = LassoColorPickerViewController(color: customColor)
+        picker.showsDoneButton = false
+        picker.heading = "Farbe"
+        picker.onChange = { [weak self] color in self?.customColorChanged(color) }
+        addChild(picker)
+        custom.addSubview(picker.view)
+        picker.didMove(toParent: self)
+        self.picker = picker
+        refresh()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        titleLabel.frame = CGRect(x: 70, y: 15, width: w - 140, height: 33)
+        close.frame = CGRect(x: w - 62, y: 7, width: 50, height: 50)
+        back.frame = CGRect(x: 12, y: 7, width: 50, height: 50)
+        optionsButton.frame = back.frame
+        tabs.frame = CGRect(x: 16, y: 68, width: w - 32, height: 36)
+        grid.frame = CGRect(x: 16, y: 112, width: w - 32, height: view.bounds.height - 124)
+        custom.frame = grid.frame
+        picker?.view.frame = CGRect(x: 0, y: 0, width: custom.bounds.width, height: 360)
+        eyedropper.frame = CGRect(x: 7, y: 360, width: 105, height: 35)
+        addPreset.frame = CGRect(x: 120, y: 360, width: custom.bounds.width - 127, height: 35)
+        layoutGrid()
+    }
+    private func refresh() {
+        guard isViewLoaded else { return }
+        titleLabel.text = settingPage ? "Einstellungen" : addingFromDock ? "Farbe hinzufügen" :
+            onSelectionColor != nil ? "Farbe ändern" : "Farbe"
+        optionsButton.isHidden = settingPage || addingFromDock
+        back.isHidden = !settingPage
+        tabs.isHidden = settingPage || addingFromDock
+        grid.isHidden = settingPage || (!addingFromDock && tabs.selectedSegmentIndex != 0)
+        custom.isHidden = settingPage || addingFromDock || tabs.selectedSegmentIndex == 0
+        addPreset.isHidden = settingPage || addingFromDock || tabs.selectedSegmentIndex == 0
+        addPreset.isEnabled = store.options(family).presets.count < 24
+        addPreset.alpha = addPreset.isEnabled ? 1 : 0.45
+        preferredContentSize = CGSize(width: 405, height: settingPage ? 240 :
+            (custom.isHidden ? 420 : 525))
+        layoutGrid()
+    }
+    private func layoutGrid() {
+        guard isViewLoaded else { return }
+        grid.subviews.forEach { $0.removeFromSuperview() }
+        let state = store.options(family)
+        if settingPage {
+            makeAction("Ausgewähltes Farbfeld entfernen", row: 0,
+                       enabled: state.colors.count > 3) { [weak self] in
+                self?.confirm("Ausgewähltes Farbfeld entfernen") {
+                    guard let self else { return }
+                    self.store.edit(self.family) { o in
+                        o.colors.remove(at: o.activeColor)
+                        o.activeColor = min(o.activeColor, o.colors.count - 1)
+                    }
+                    self.onChange?(); self.dismiss(animated: true)
+                }
+            }
+            makeAction("Farbpalette zurücksetzen", row: 1,
+                       enabled: !state.paletteIsOriginal) { [weak self] in
+                self?.confirm("Farbpalette zurücksetzen") {
+                    guard let self else { return }
+                    self.store.edit(self.family) { o in
+                        o.presets = self.family.usesPastels ? PenPalette.pastel : PenPalette.standard
+                        o.paletteIsOriginal = true
+                    }
+                    self.onChange?(); self.settingPage = false; self.refresh()
+                }
+            }
+            grid.isHidden = false
+            return
+        }
+        let width = grid.bounds.width
+        let columns = 7
+        let gap = (width - CGFloat(columns) * 39) / CGFloat(columns - 1)
+        for (index, hex) in state.presets.enumerated() {
+            let row = index / columns, col = index % columns
+            let swatch = AccessoryButton(frame: CGRect(x: CGFloat(col) * (39 + gap),
+                y: CGFloat(row) * 55 + 8, width: 39, height: 39))
+            swatch.tag = index
+            swatch.restingColor = PenPalette.color(hex)
+            swatch.layer.cornerRadius = 19.5
+            swatch.layer.borderWidth = 1
+            swatch.layer.borderColor = UIColor.black.withAlphaComponent(0.12).cgColor
+            swatch.accessibilityLabel = "Voreinstellung \(index + 1)"
+            swatch.addTarget(self, action: #selector(choosePreset(_:)), for: .touchUpInside)
+            if !addingFromDock {
+                let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdPreset(_:)))
+                hold.minimumPressDuration = 0.52
+                swatch.addGestureRecognizer(hold)
+            }
+            grid.addSubview(swatch)
+        }
+        if !addingFromDock && state.presets.count < 24 {
+            let index = state.presets.count
+            let button = AccessoryButton(frame: CGRect(x: CGFloat(index % columns) * (39 + gap),
+                y: CGFloat(index / columns) * 55 + 8, width: 39, height: 39))
+            button.setImage(UIImage(systemName: "plus"), for: .normal)
+            button.tintColor = AppTheme.muted
+            button.layer.borderWidth = 1.5
+            button.layer.borderColor = AppTheme.muted.cgColor
+            button.layer.cornerRadius = 19.5
+            button.accessibilityLabel = "Farbe zu Voreinstellungen hinzufügen"
+            button.addTarget(self, action: #selector(openPresetCreator), for: .touchUpInside)
+            grid.addSubview(button)
+        }
+        grid.contentSize = CGSize(width: width, height: CGFloat((state.presets.count + 7) / 7) * 55 + 16)
+    }
+    private func makeAction(_ text: String, row: Int, enabled: Bool, action: @escaping () -> Void) {
+        let button = AccessoryButton(frame: CGRect(x: 6, y: CGFloat(row) * 52 + 8,
+            width: grid.bounds.width - 12, height: 42))
+        button.restingColor = AppTheme.hover.withAlphaComponent(0.23)
+        button.setTitle(text, for: .normal)
+        button.setTitleColor(.systemRed, for: .normal)
+        button.titleLabel?.font = AppTheme.futuraDemi(14)
+        button.isEnabled = enabled
+        button.alpha = enabled ? 1 : 0.42
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        grid.addSubview(button)
+    }
+    private func confirm(_ title: String, action: @escaping () -> Void) {
+        let alert = UIAlertController(title: title, message: "Das kann nicht rückgängig gemacht werden!",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: title, style: .destructive) { _ in action() })
+        present(alert, animated: true)
+    }
+    @objc private func choosePreset(_ sender: AccessoryButton) {
+        let color = store.options(family).presets[sender.tag]
+        if addingFromDock {
+            store.edit(family) { o in
+                guard o.colors.count < 13 else { return }
+                o.colors.append(color); o.activeColor = o.colors.count - 1
+            }
+        } else if let onSelectionColor {
+            onSelectionColor(color)
+        } else {
+            store.edit(family) { o in o.colors[o.activeColor] = color }
+        }
+        onChange?()
+        dismiss(animated: true)
+    }
+    @objc private func holdPreset(_ recognizer: UILongPressGestureRecognizer) {
+        guard let button = recognizer.view as? AccessoryButton else { return }
+        switch recognizer.state {
+        case .began: dragIndex = button.tag; dragged = false
+        case .changed:
+            guard let current = dragIndex else { return }
+            let p = recognizer.location(in: grid)
+            let col = max(0, min(6, Int(p.x / max(1, grid.bounds.width / 7))))
+            let target = max(0, min(store.options(family).presets.count - 1,
+                                    Int(p.y / 55) * 7 + col))
+            if target != current {
+                store.edit(family) { o in
+                    o.presets.swapAt(current, target)
+                    o.paletteIsOriginal = false
+                }
+                dragIndex = target
+                dragged = true
+                UISelectionFeedbackGenerator().selectionChanged()
+                layoutGrid()
+            }
+        case .ended:
+            if !dragged, let index = dragIndex {
+                confirm("Farbe entfernen") { [weak self] in
+                    guard let self else { return }
+                    self.store.edit(self.family) { o in
+                        o.presets.remove(at: index)
+                        o.paletteIsOriginal = false
+                    }
+                    self.onChange?(); self.refresh()
+                }
+            } else { onChange?() }
+            dragIndex = nil
+        default: dragIndex = nil
+        }
+    }
+    @objc private func openPresetCreator() {
+        addingPreset = true
+        tabs.selectedSegmentIndex = 1
+        refresh()
+    }
+    @objc private func addCustomPreset() {
+        guard store.options(family).presets.count < 24 else { return }
+        let hex = PenPalette.hex(customColor)
+        store.edit(family) { $0.presets.append(hex); $0.paletteIsOriginal = false }
+        addingPreset = false
+        tabs.selectedSegmentIndex = 0
+        onChange?(); refresh()
+    }
+    private func customColorChanged(_ color: UIColor) {
+        customColor = color
+        guard !addingPreset else { return }
+        let hex = PenPalette.hex(color)
+        if let onSelectionColor { onSelectionColor(hex) }
+        else { store.edit(family) { $0.colors[$0.activeColor] = hex } }
+        onChange?()
+    }
+    @objc private func openEyedropper() {
+        let system = UIColorPickerViewController() // Its system eyedropper samples the visible screen.
+        system.selectedColor = customColor
+        system.supportsAlpha = false
+        system.delegate = self
+        present(system, animated: true)
+    }
+    func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
+        customColorChanged(viewController.selectedColor)
+    }
+    @objc private func changeTab() { addingPreset = false; refresh() }
+    @objc private func optionsPage() { settingPage = true; refresh() }
+    @objc private func backPage() { settingPage = false; refresh() }
+    @objc private func closePanel() { dismiss(animated: true) }
+}

@@ -1,0 +1,158 @@
+import UIKit
+
+enum SelectionAction: Equatable, Hashable {
+    case recolor, duplicate, delete, resize, menu, cut, front, back, copy, paste, screenshot
+}
+
+// Small original glyphs for the selection bar. The edit menu itself is UIKit's
+// native UIEditMenuInteraction rather than a lookalike custom menu view.
+private enum SelectionGlyph {
+    static func image(for action: SelectionAction) -> UIImage? {
+        if action == .menu {
+            // Own, generously sized ellipsis glyph: native UIKit still owns
+            // the actual vertical action menu and its presentation.
+            return UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { image in
+                let ctx = image.cgContext
+                ctx.setStrokeColor(UIColor.black.cgColor)
+                ctx.setFillColor(UIColor.black.cgColor)
+                ctx.setLineWidth(1.8)
+                ctx.strokeEllipse(in: CGRect(x: 2, y: 2, width: 28, height: 28))
+                for x in [10.5, 16.0, 21.5] {
+                    ctx.fillEllipse(in: CGRect(x: x - 1.25, y: 14.75, width: 2.5, height: 2.5))
+                }
+            }.withRenderingMode(.alwaysTemplate)
+        }
+        if action == .delete { return UIImage(systemName: "trash") }
+        if action != .copy && action != .duplicate && action != .resize { return nil }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
+        return renderer.image { context in
+            let ctx = context.cgContext
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.9)
+            ctx.setLineJoin(.round)
+            if action == .copy || action == .duplicate {
+                ctx.stroke(CGRect(x: 2, y: 2, width: 17, height: 17))
+                // Knock out the portion of the rear sheet hidden behind the
+                // front one; just drawing two outlines shows a false X.
+                ctx.setBlendMode(.clear)
+                ctx.fill(CGRect(x: 7, y: 7, width: 19, height: 19))
+                ctx.setBlendMode(.normal)
+                ctx.stroke(CGRect(x: 8, y: 8, width: 17, height: 17))
+                if action == .duplicate {
+                    // White badge cuts the overlapping borders; the plus is
+                    // truly visible rather than hidden by a filled template mask.
+                    ctx.setBlendMode(.clear)
+                    ctx.fillEllipse(in: CGRect(x: 14, y: 14, width: 13, height: 13))
+                    ctx.setBlendMode(.normal)
+                    ctx.setStrokeColor(UIColor.black.cgColor)
+                    ctx.strokeEllipse(in: CGRect(x: 14, y: 14, width: 13, height: 13))
+                    ctx.move(to: CGPoint(x: 20.5, y: 16.5))
+                    ctx.addLine(to: CGPoint(x: 20.5, y: 24.5))
+                    ctx.move(to: CGPoint(x: 16.5, y: 20.5))
+                    ctx.addLine(to: CGPoint(x: 24.5, y: 20.5))
+                    ctx.strokePath()
+                }
+            } else {
+                // Four small outlined corner nodes joined by straight edges.
+                ctx.move(to: CGPoint(x: 7, y: 5)); ctx.addLine(to: CGPoint(x: 21, y: 5))
+                ctx.move(to: CGPoint(x: 23, y: 7)); ctx.addLine(to: CGPoint(x: 23, y: 21))
+                ctx.move(to: CGPoint(x: 21, y: 23)); ctx.addLine(to: CGPoint(x: 7, y: 23))
+                ctx.move(to: CGPoint(x: 5, y: 21)); ctx.addLine(to: CGPoint(x: 5, y: 7))
+                ctx.strokePath()
+                for x in [2.5, 20.5] {
+                    for y in [2.5, 20.5] {
+                        ctx.setBlendMode(.clear)
+                        ctx.fill(CGRect(x: x, y: y, width: 5, height: 5))
+                        ctx.setBlendMode(.normal)
+                        ctx.stroke(CGRect(x: x, y: y, width: 5, height: 5))
+                    }
+                }
+            }
+        }.withRenderingMode(.alwaysTemplate)
+    }
+}
+
+final class SelectionActionBar: UIView {
+    var onAction: ((SelectionAction) -> Void)?
+    var menuProvider: (() -> UIMenu)?
+    private(set) var buttons: [(SelectionAction, AccessoryButton)] = []
+    var resizing = false { didSet { setNeedsLayout() } }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = AppTheme.surface
+        layer.borderWidth = 1
+        layer.borderColor = AppTheme.border.cgColor
+        layer.cornerRadius = 20
+        for action in [SelectionAction.recolor, .copy, .duplicate, .resize, .menu] {
+            let button: AccessoryButton = action == .menu ? TransientMenuButton(frame: .zero) :
+                AccessoryButton(frame: .zero)
+            button.setImage(SelectionGlyph.image(for: action), for: .normal)
+            button.tintColor = AppTheme.ink
+            button.accessibilityLabel = [SelectionAction.recolor: "Farbe ändern",
+                                         .copy: "Kopieren",
+                                         .duplicate: "Duplizieren",
+                                         .resize: "Größe anpassen",
+                                         .menu: "Weitere Aktionen"][action]
+            button.layer.cornerRadius = 18 // A round gray hover, never a rectangle.
+            if action == .menu {
+                button.showsMenuAsPrimaryAction = true
+                button.menu = UIMenu(children: [UIDeferredMenuElement { [weak self] complete in
+                    complete(self?.menuProvider?().children ?? [])
+                }])
+            } else {
+                button.addTarget(self, action: #selector(pressed(_:)), for: .touchUpInside)
+            }
+            buttons.append((action, button))
+            addSubview(button)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    private var displayedColors: [String] = []
+    func setColors(_ hexes: [String]) {
+        let unique = Array(Set(hexes)).sorted()
+        guard unique != displayedColors else { return }
+        displayedColors = unique
+        guard let button = buttons.first(where: { $0.0 == .recolor })?.1 else { return }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
+        let image = renderer.image { renderer in
+            let ctx = renderer.cgContext
+            if unique.count <= 1 {
+                ctx.setFillColor(PenPalette.color(unique.first ?? "1D1B1C").cgColor)
+                ctx.fillEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
+            } else {
+                for step in 0..<72 {
+                    let a = CGFloat(step) * .pi / 36
+                    let b = CGFloat(step + 1) * .pi / 36
+                    ctx.setFillColor(UIColor(hue: CGFloat(step) / 72,
+                        saturation: 0.88, brightness: 0.95, alpha: 1).cgColor)
+                    ctx.move(to: CGPoint(x: 14, y: 14))
+                    ctx.addArc(center: CGPoint(x: 14, y: 14), radius: 13,
+                               startAngle: a, endAngle: b + 0.01, clockwise: false)
+                    ctx.fillPath()
+                }
+            }
+            ctx.setStrokeColor(UIColor.systemGray.cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.strokeEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
+            let arrow = UIImage(systemName: "chevron.down", withConfiguration:
+                UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))?
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+            arrow?.draw(in: CGRect(x: 8, y: 10, width: 12, height: 9))
+        }
+        button.setImage(image.withRenderingMode(.alwaysOriginal), for: .normal)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let shown = buttons.filter { !resizing || $0.0 != .resize }
+        for (index, pair) in shown.enumerated() {
+            pair.1.isHidden = false
+            pair.1.frame = CGRect(x: 7 + CGFloat(index) * 43, y: 2,
+                                  width: 36, height: 36)
+        }
+        if resizing { buttons.first { $0.0 == .resize }?.1.isHidden = true }
+    }
+    @objc private func pressed(_ sender: AccessoryButton) {
+        guard let action = buttons.first(where: { $0.1 === sender })?.0 else { return }
+        onAction?(action)
+    }
+}
