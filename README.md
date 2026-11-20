@@ -1,9 +1,9 @@
-# GoodNotesBetaV12 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV13 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV12.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV12.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV13.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV13.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playgrounds und iPadOS 17 oder neuer. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
@@ -23,7 +23,7 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
 
-**Bewusste Grenzen:** Kein Speicher-/Ladesystem für die Zeichnung: Striche verschwinden beim Beenden; nur Werkzeug, Radiermodus, -größe, Dockposition, Filter, automatisches Abwählen und Lasso-Einstellungen werden per UserDefaults erhalten. Keine Einstellung für Farbe oder Dicke. In dieser Linux-Umgebung ist kein iOS-SDK vorhanden. In Swift Playgrounds auf dem iPad bitte insbesondere den Start, Finger-/Pencil-Docking an allen vier Kanten, den Pencil-Schatten beim Ziehen auf Werkzeugflächen, unsichtbare Striche außerhalb der Blattkante samt Radieren, das Zeichnen von Zickzack-Polylinien, die rechteckig bleibende Eckbewegung sowie das Halten, Weiterziehen und Einschnappen von Formen und die geräteabhängige Haptik prüfen.
+**Bewusste Grenzen:** Kein Speicher-/Ladesystem für die Zeichnung: Striche verschwinden beim Beenden; nur Werkzeug, Radiermodus, -größe, Dockposition, Filter, automatisches Abwählen und Lasso-Einstellungen werden per UserDefaults erhalten. Keine Einstellung für Tintenfarbe oder -dicke; die Lasso-Markierungsfarbe ist einstellbar. In dieser Linux-Umgebung ist kein iOS-SDK vorhanden. In Swift Playgrounds auf dem iPad bitte insbesondere den Start, Finger-/Pencil-Docking an allen vier Kanten, den Pencil-Schatten beim Ziehen auf Werkzeugflächen, unsichtbare Striche außerhalb der Blattkante samt Radieren, das Zeichnen von Zickzack-Polylinien, die rechteckig bleibende Eckbewegung sowie das Halten, Weiterziehen und Einschnappen von Formen und die geräteabhängige Haptik prüfen.
 
 ## Neu in Version 10
 
@@ -42,8 +42,14 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 
 - Die Einrastschwelle der Auswahlrotation wird als gültiges Swift-Literal `0.12` geschrieben.
 
+## Neu in Version 13
+
+- Undo-Schrittleiste reagiert auf Halten und anschließendes Herunterziehen; Tap bleibt normal. Eigene Lasso- und Box-Icons mit Zeiger, erweiterte Lasso-Einstellungen für Konturschluss und Farbe, animierter Seitenwechsel.
+- Auswahl und Griffe bleiben auf dem Papier hinter den Leisten. Die Auswahlbar blendet in 0,1 Sekunden ein/aus, nutzt runde Hoverflächen und neue Symbole; weitere Aktionen laufen als natives UIKit-Menü. Freie Lasso-Auswahl lässt sich nur innerhalb der Kontur verschieben; Formgriffe bleiben während der Bearbeitung sichtbar, Linien rasten auf 45° ein.
+- Rotationsschwelle für Pencil-Barrel-Roll auf 60° erhöht und Richtung korrigiert; keine 45°-Rotationseinrastung. Der Größenrahmen folgt Drehungen, seitliche Griffe erhalten das Seitenverhältnis. „Bildschirmfoto“ zeigt einen verschieb- und zoombaren Ausschnitt der Papierzeichnung mit Teilen und Sichern in Fotos.
+
 ## Beispieldatei und Datenmodell
 
-`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV12.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
+`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV13.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
 
-Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v12.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV12.swiftpm/Resources/`.
+Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v13.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV13.swiftpm/Resources/`.

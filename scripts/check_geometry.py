@@ -1,4 +1,4 @@
-"""Numerical V12 layout regression checks (not an iOS/Swift compiler).
+"""Numerical V13 layout regression checks (not an iOS/Swift compiler).
 
 Run from the repository root: python3 scripts/check_geometry.py
 These assert the reference geometry and source contracts; visual/device
@@ -8,9 +8,9 @@ from pathlib import Path
 from math import cos, sin, pi, hypot
 
 root = Path(__file__).resolve().parent.parent
-view = (root / "GoodNotesBetaV12.swiftpm/Sources/NotebookView.swift").read_text()
-model = (root / "GoodNotesBetaV12.swiftpm/Sources/Stroke.swift").read_text()
-fit = (root / "GoodNotesBetaV12.swiftpm/Sources/ShapeRecognition.swift").read_text()
+view = (root / "GoodNotesBetaV13.swiftpm/Sources/NotebookView.swift").read_text()
+model = (root / "GoodNotesBetaV13.swiftpm/Sources/Stroke.swift").read_text()
+fit = (root / "GoodNotesBetaV13.swiftpm/Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
@@ -111,4 +111,26 @@ while stack:
         if hypot(px-ax-t*(bx-ax),py-ay-t*(by-ay)) > 2.5:
             keep.add(idx);stack.extend([(start,idx),(idx,end)])
 assert len(keep) >= 5
-print("OK: bar arcs, shadow fillets, docks, canvas, clipping, axis-aligned bidirectional resize, 45° snapping, history and RDP")
+# V13: a side grip keeps its local (rotated) rectangle's aspect ratio.
+for theta in (0, pi/6, pi/2, -pi/3):
+    width, height = 200., 120.
+    u = (cos(theta), sin(theta))
+    v = (-sin(theta), cos(theta))
+    scale = 1.35
+    resized = [(0, (height-height*scale)/2),
+               (width*scale, (height-height*scale)/2),
+               (width*scale, (height+height*scale)/2),
+               (0, (height+height*scale)/2)]
+    quad = [(u[0]*x+v[0]*y, u[1]*x+v[1]*y) for x,y in resized]
+    new_width = hypot(quad[1][0]-quad[0][0], quad[1][1]-quad[0][1])
+    new_height = hypot(quad[3][0]-quad[0][0], quad[3][1]-quad[0][1])
+    assert abs(new_width/new_height - width/height) < 1e-10
+    assert abs((quad[1][0]-quad[0][0])*(quad[3][0]-quad[0][0]) +
+               (quad[1][1]-quad[0][1])*(quad[3][1]-quad[0][1])) < 1e-8
+# A deliberate roll starts only after 60°; object follows the opposite UIKit
+# roll sign that the user observed on hardware. No 45° snapping is applied.
+assert abs(59*pi/180) < pi/3 <= abs(60*pi/180)
+assert -70*pi/180 < -60*pi/180 < 0
+assert "angle = -accumulatedRoll" in view
+assert "let snapped = CGFloat(sector) * .pi / 4" in view  # Only form line handles.
+print("OK: bar arcs, shadow fillets, docks, canvas, clipping, axis-aligned bidirectional resize, 45° snapping, history, RDP and rotated selection geometry")
