@@ -1,0 +1,134 @@
+import UIKit
+
+// Selection geometry is kept in normalized page coordinates. A selected item
+// is always an entire InkStroke, never a partially clipped visual fragment.
+enum LassoMode: String, Equatable { case freehand, rectangle }
+
+enum SelectionGeometry {
+    static func bounds(of strokes: [InkStroke]) -> CGRect? {
+        let points = strokes.flatMap { $0.samples.map(\.point) }
+        guard let first = points.first else { return nil }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in points {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    static func contains(_ point: CGPoint, polygon: [CGPoint]) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        var inside = false
+        for i in polygon.indices {
+            let a = polygon[i], b = polygon[(i + 1) % polygon.count]
+            if (a.y > point.y) != (b.y > point.y) {
+                let crossing = a.x + (point.y - a.y) * (b.x - a.x) / (b.y - a.y)
+                if point.x < crossing { inside.toggle() }
+            }
+        }
+        return inside
+    }
+
+    private static func segmentsCross(_ a: CGPoint, _ b: CGPoint,
+                                      _ c: CGPoint, _ d: CGPoint) -> Bool {
+        func turn(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> CGFloat {
+            (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+        }
+        let abC = turn(a, b, c), abD = turn(a, b, d)
+        let cdA = turn(c, d, a), cdB = turn(c, d, b)
+        return (abC <= 0 && abD >= 0 || abC >= 0 && abD <= 0) &&
+               (cdA <= 0 && cdB >= 0 || cdA >= 0 && cdB <= 0) &&
+               max(a.x, b.x) >= min(c.x, d.x) && max(c.x, d.x) >= min(a.x, b.x) &&
+               max(a.y, b.y) >= min(c.y, d.y) && max(c.y, d.y) >= min(a.y, b.y)
+    }
+
+    static func selectedIDs(in strokes: [InkStroke], polygon: [CGPoint],
+                            mode: LassoMode, includePen: Bool) -> Set<UUID> {
+        guard polygon.count >= 3 else { return [] }
+        let minX = polygon.map(\.x).min() ?? 0, maxX = polygon.map(\.x).max() ?? 0
+        let minY = polygon.map(\.y).min() ?? 0, maxY = polygon.map(\.y).max() ?? 0
+        return Set(strokes.compactMap { stroke -> UUID? in
+            guard includePen || stroke.tool != .fineliner else { return nil }
+            let box = [CGPoint(x: minX, y: minY), CGPoint(x: maxX, y: minY),
+                       CGPoint(x: maxX, y: maxY), CGPoint(x: minX, y: maxY)]
+            let boundary = mode == .rectangle ? box : polygon
+            let points = stroke.samples.map(\.point)
+            let inside = points.contains { p in
+                mode == .rectangle ? (p.x >= minX && p.x <= maxX &&
+                                      p.y >= minY && p.y <= maxY) : contains(p, polygon: polygon)
+            }
+            if inside { return stroke.id }
+            // Sparse strokes may cross the selection without a sample landing
+            // inside it. Select the entire stroke on any boundary intersection.
+            for (a, b) in zip(points, points.dropFirst()) {
+                for index in boundary.indices where segmentsCross(a, b, boundary[index],
+                                                     boundary[(index + 1) % boundary.count]) {
+                    return stroke.id
+                }
+            }
+            return nil
+        })
+    }
+
+    // A tap in any tool only picks an explicitly recognized/editable shape,
+    // independent of the filter that controls freehand lasso contents.
+    static func hitShape(_ point: CGPoint, strokes: [InkStroke], radius: CGFloat) -> UUID? {
+        hit(point, strokes: strokes.filter { $0.shape != nil },
+            radius: radius, includePen: true)
+    }
+
+    static func hit(_ point: CGPoint, strokes: [InkStroke],
+                    radius: CGFloat, includePen: Bool) -> UUID? {
+        let target = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
+        for stroke in strokes.reversed() where includePen || stroke.tool != .fineliner {
+            for (i, sample) in stroke.samples.enumerated() {
+                let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * InkGeometry.pageAspect)
+                if hypot(target.x - p.x, target.y - p.y) <= radius { return stroke.id }
+                if i > 0 {
+                    let q = stroke.samples[i - 1].point
+                    let previous = CGPoint(x: q.x, y: q.y * InkGeometry.pageAspect)
+                    if InkGeometry.distance(target, to: previous, p) <= radius { return stroke.id }
+                }
+            }
+        }
+        return nil
+    }
+
+    static func transformed(_ stroke: InkStroke, by f: (CGPoint) -> CGPoint,
+                            keepShape: Bool = false) -> InkStroke {
+        var copy = stroke
+        copy.samples = stroke.samples.map { sample in
+            var new = sample
+            let p = f(sample.point)
+            new.x = Double(p.x); new.y = Double(p.y)
+            return new
+        }
+        if keepShape, var shape = stroke.shape {
+            shape.start = f(shape.start); shape.end = f(shape.end)
+            shape.middle = f(shape.middle)
+            shape.corners = shape.corners.map(f)
+            shape.vertices = shape.vertices.map(f)
+            copy.shape = shape
+        } else if stroke.shape != nil {
+            // A rotated ellipse or nonuniformly scaled circle has no equivalent
+            // editable primitive; retain its transformed outline as ink.
+            copy.shape = nil
+            copy.wasPrecisionClipped = true
+        }
+        return copy
+    }
+
+    static func translated(_ stroke: InkStroke, dx: CGFloat, dy: CGFloat) -> InkStroke {
+        transformed(stroke, by: { CGPoint(x: $0.x + dx, y: $0.y + dy) }, keepShape: true)
+    }
+
+    static func rotated(_ stroke: InkStroke, around c: CGPoint, angle: CGFloat) -> InkStroke {
+        let aspect = InkGeometry.pageAspect
+        let cs = cos(angle), sn = sin(angle)
+        return transformed(stroke, by: { p in
+            let x = p.x - c.x, y = (p.y - c.y) * aspect
+            return CGPoint(x: c.x + x * cs - y * sn,
+                           y: c.y + (x * sn + y * cs) / aspect)
+        })
+    }
+}
