@@ -70,9 +70,14 @@ final class NotebookView: UIView {
     private var holdTimer: Timer?
     private var holdPoint: CGPoint = .zero
     private var heldShape: InkShape?
+    private var strokeStartSnap: CGPoint?
+    private var lastSnapAnchor: CGPoint?
     private let shapeFeedback = UIImpactFeedbackGenerator(style: .medium)
     private var floatingDock: DockEdge = .top
-    private var dockBeforeDrag: DockEdge = .top
+    private var lastPreviewDock: DockEdge = .top
+    private var canvasLayoutSize: CGSize = .zero
+    private var canvasLayoutStatusInset: CGFloat = -1
+    private var canvasLayoutBottomInset: CGFloat = -1
     private var draggingFloating = false
     private let floatingIcon = UIImageView()
 
@@ -271,27 +276,20 @@ final class NotebookView: UIView {
         }
     }
 
-    // Rounded OUTWARD at the bottom: a shallow inward transition followed
-    // by a smooth outward flare to the screen edge. Never exceeds the bar's
-    // bottom baseline (unlike V1's downward-pointing cubic corners).
-    private func outwardBarPath(width: CGFloat, height: CGFloat, radius r: CGFloat) -> UIBezierPath {
+    // The user's sketch: the flat bottom ends at x=r. A genuine circular
+    // QUARTER ARC then descends to the screen edge at y=height+r. No arbitrary
+    // Bézier control points, S-bends, or radius-dependent pointed tails.
+    private func outwardBarPath(width: CGFloat, height: CGFloat, radius: CGFloat) -> UIBezierPath {
+        let r: CGFloat = min(radius, min(height, width / 2))
         let path = UIBezierPath()
         path.move(to: .zero)
         path.addLine(to: CGPoint(x: width, y: 0))
-        path.addLine(to: CGPoint(x: width, y: height - 2 * r))
-        path.addCurve(to: CGPoint(x: width - r, y: height - r),
-                      controlPoint1: CGPoint(x: width, y: height - 1.45 * r),
-                      controlPoint2: CGPoint(x: width - r, y: height - 1.55 * r))
-        path.addCurve(to: CGPoint(x: width, y: height),
-                      controlPoint1: CGPoint(x: width - r, y: height - 0.45 * r),
-                      controlPoint2: CGPoint(x: width - 0.55 * r, y: height))
-        path.addLine(to: CGPoint(x: 0, y: height))
-        path.addCurve(to: CGPoint(x: r, y: height - r),
-                      controlPoint1: CGPoint(x: 0.55 * r, y: height),
-                      controlPoint2: CGPoint(x: r, y: height - 0.45 * r))
-        path.addCurve(to: CGPoint(x: 0, y: height - 2 * r),
-                      controlPoint1: CGPoint(x: r, y: height - 1.55 * r),
-                      controlPoint2: CGPoint(x: 0, y: height - 1.45 * r))
+        path.addLine(to: CGPoint(x: width, y: height + r))
+        path.addArc(withCenter: CGPoint(x: width - r, y: height + r), radius: r,
+                    startAngle: 0, endAngle: -.pi / 2, clockwise: false)
+        path.addLine(to: CGPoint(x: r, y: height))
+        path.addArc(withCenter: CGPoint(x: r, y: height + r), radius: r,
+                    startAngle: -.pi / 2, endAngle: -.pi, clockwise: false)
         path.close()
         return path
     }
@@ -336,10 +334,15 @@ final class NotebookView: UIView {
 
     private func dockingRegion(at point: CGPoint) -> DockEdge? {
         let top = dockCenter(.top)
-        if point.y <= top.y + 50 && abs(point.x - top.x) < dockSize.width / 2 + 40 { return .top }
-        if point.x < 72 { return .left }
-        if point.x > bounds.maxX - 72 { return .right }
-        if point.y > bounds.maxY - safeAreaInsets.bottom - 72 { return .bottom }
+        let halfSpan = dockSize.width / 2 + 40
+        // All four dock zones have BOTH a proximity and a transverse limit.
+        // A taller top zone makes deliberate upward docking easier.
+        if point.y <= top.y + 105 && abs(point.x - top.x) <= halfSpan { return .top }
+        if point.x <= 72 && abs(point.y - bounds.midY) <= halfSpan { return .left }
+        if point.x >= bounds.maxX - 72 && abs(point.y - bounds.midY) <= halfSpan { return .right }
+        let bottom = dockCenter(.bottom)
+        if point.y >= bounds.maxY - safeAreaInsets.bottom - 72 &&
+           abs(point.x - bottom.x) <= halfSpan { return .bottom }
         return nil
     }
 
@@ -348,7 +351,7 @@ final class NotebookView: UIView {
         switch panGesture.state {
         case .began:
             draggingFloating = true
-            dockBeforeDrag = floatingDock
+            lastPreviewDock = floatingDock
             UIView.animate(withDuration: 0.18, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.floatingBar.center = point
@@ -357,7 +360,8 @@ final class NotebookView: UIView {
             guard draggingFloating else { return }
             let target = point
             let region = dockingRegion(at: point)
-            configureFloating(square: region == nil, edge: region ?? floatingDock)
+            if let region { lastPreviewDock = region }
+            configureFloating(square: region == nil, edge: region ?? lastPreviewDock)
             // Only following the finger glides; size and orientation snap instantly.
             UIView.animate(withDuration: 0.10, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -367,7 +371,7 @@ final class NotebookView: UIView {
             guard draggingFloating else { return }
             draggingFloating = false
             floatingDock = panGesture.state == .ended
-                ? (dockingRegion(at: point) ?? dockBeforeDrag) : dockBeforeDrag
+                ? (dockingRegion(at: point) ?? lastPreviewDock) : lastPreviewDock
             let destination = dockCenter(floatingDock)
             configureFloating(square: false, edge: floatingDock)
             UIView.animate(withDuration: 0.32, delay: 0,
@@ -381,26 +385,29 @@ final class NotebookView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let radius: CGFloat = 11.2
+        let radius: CGFloat = 30 // Near one full bar height, as in the sketch.
         let statusInset = max(38, max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0) + 6)
         let upperHeight = barHeight + statusInset
         let toolbarHeight = upperHeight + barHeight
-        barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: toolbarHeight)
-        upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: upperHeight)
-        lowerBar.frame = CGRect(x: 0, y: upperHeight - radius,
+        barContainer.frame = CGRect(x: 0, y: 0, width: bounds.width,
+                                    height: toolbarHeight + radius)
+        upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width,
+                                height: upperHeight + radius)
+        lowerBar.frame = CGRect(x: 0, y: upperHeight,
                                 width: bounds.width, height: barHeight + radius)
         upperShape.frame = upperBar.bounds
         lowerShape.frame = lowerBar.bounds
-        upperShape.path = outwardBarPath(width: bounds.width, height: upperHeight, radius: radius).cgPath
-        lowerShape.path = outwardBarPath(width: bounds.width,
-                                         height: lowerBar.bounds.height, radius: radius).cgPath
+        upperShape.path = outwardBarPath(width: bounds.width, height: upperHeight,
+                                         radius: radius).cgPath
+        lowerShape.path = outwardBarPath(width: bounds.width, height: barHeight,
+                                         radius: radius).cgPath
         let buttonSize: CGFloat = 30.4
         let gap: CGFloat = 14
         let start = (bounds.width - (2 * buttonSize + gap)) / 2
-        penButton.frame = CGRect(x: start, y: radius + (barHeight - buttonSize) / 2,
+        penButton.frame = CGRect(x: start, y: (barHeight - buttonSize) / 2,
                                  width: buttonSize, height: buttonSize)
         eraserButton.frame = CGRect(x: start + buttonSize + gap,
-                                    y: radius + (barHeight - buttonSize) / 2,
+                                    y: (barHeight - buttonSize) / 2,
                                     width: buttonSize, height: buttonSize)
         penHoverFrame.frame = penButton.frame.insetBy(dx: -3, dy: -3)
         eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: -3, dy: -3)
@@ -412,17 +419,24 @@ final class NotebookView: UIView {
         refreshFloatingIcon()
         hoverOverlay.frame = bounds
         previewOverlay.frame = bounds
-        // The page stays below the top parking slot even when the bar docks elsewhere.
-        let paperTop = dockCenter(.top).y + barHeight / 2 + 18
-        canvasRect = CGRect(x: 0, y: paperTop, width: bounds.width,
-                            height: max(0, bounds.height - paperTop - safeAreaInsets.bottom))
-        let availableWidth = max(1, canvasRect.width - 64)
-        let availableHeight = max(1, canvasRect.height - 58)
-        let width = min(availableWidth, availableHeight * 148 / 210)
-        pageSize = CGSize(width: width, height: width * 210 / 148)
-        if fingers.isEmpty { pan = constrained(pan); gesturePan = pan }
-        setNeedsDisplay()
-        updateHoverCursor()
+        // Never recompute/recenter the page because the accessory has moved.
+        // Only a real viewport/safe-area change may alter the paper geometry.
+        if canvasLayoutSize != bounds.size || canvasLayoutStatusInset != statusInset ||
+           canvasLayoutBottomInset != safeAreaInsets.bottom {
+            canvasLayoutSize = bounds.size
+            canvasLayoutStatusInset = statusInset
+            canvasLayoutBottomInset = safeAreaInsets.bottom
+            let paperTop = dockCenter(.top).y + barHeight / 2 + 18
+            canvasRect = CGRect(x: 0, y: paperTop, width: bounds.width,
+                                height: max(0, bounds.height - paperTop - safeAreaInsets.bottom))
+            let availableWidth = max(1, canvasRect.width - 64)
+            let availableHeight = max(1, canvasRect.height - 58)
+            let width = min(availableWidth, availableHeight * 148 / 210)
+            pageSize = CGSize(width: width, height: width * 210 / 148)
+            if fingers.isEmpty { pan = constrained(pan); gesturePan = pan }
+            setNeedsDisplay()
+            updateHoverCursor()
+        }
     }
 
     private var inkWidth: CGFloat { max(0.7, 1.8 * zoom) }
@@ -476,7 +490,9 @@ final class NotebookView: UIView {
         ctx.restoreGState()
 
         ctx.saveGState()
-        // Ink can leave the page after starting on it; never clip at its edge.
+        // Preserve off-page samples for later erasing/snapping, but paint ink
+        // only inside the paper (the shadow was drawn before this clip).
+        ctx.clip(to: frame)
         ctx.setAllowsAntialiasing(true)
         ctx.setShouldAntialias(true)
         // Interpolation quality applies to sampled images, not these vector paths.
@@ -552,6 +568,73 @@ final class NotebookView: UIView {
         }
     }
 
+    private func nearestShapeAnchor(to position: CGPoint, excludingCurrent: Bool) -> CGPoint? {
+        let reach = 14 / max(1, pageFrame.width) // 14 screen points at any zoom.
+        let count = max(0, page.strokes.count - (excludingCurrent ? 1 : 0))
+        var closest: CGPoint?
+        var bestDistance = reach
+        for index in 0..<count {
+            guard let shape = page.strokes[index].shape else { continue }
+            for anchor in shape.anchors() {
+                let dx = anchor.x - position.x
+                let dy = (anchor.y - position.y) * InkGeometry.pageAspect
+                let distance = hypot(dx, dy)
+                if distance < bestDistance { closest = anchor; bestDistance = distance }
+            }
+        }
+        return closest
+    }
+
+    private func reportSnap(_ anchor: CGPoint?) {
+        guard anchor != lastSnapAnchor else { return }
+        lastSnapAnchor = anchor
+        guard let anchor else { return }
+        let frame = pageFrame
+        let location = CGPoint(x: frame.minX + anchor.x * frame.width,
+                               y: frame.minY + anchor.y * frame.height)
+        if #available(iOS 17.5, *) {
+            canvasFeedback.alignmentOccurred(at: location)
+            canvasFeedback.prepare()
+        } else {
+            shapeFeedback.impactOccurred()
+            shapeFeedback.prepare()
+        }
+    }
+
+    // Fix the opposite corner while projecting the dragged diagonal onto
+    // the two perpendicular rectangle axes. Both adjacent corners follow;
+    // a nearly rectangular hand sketch cannot become a random quadrilateral.
+    private func resizedRectangle(_ template: InkShape, to target: CGPoint) -> InkShape {
+        var shape = template
+        let i = template.draggedCorner
+        guard template.corners.count == 4, (0..<4).contains(i) else {
+            shape.end = target
+            return shape
+        }
+        let opposite = template.corners[(i + 2) % 4]
+        let a = template.corners[(i + 1) % 4]
+        let b = template.corners[(i + 3) % 4]
+        let aspect = InkGeometry.pageAspect
+        let ax = a.x - opposite.x, ay = (a.y - opposite.y) * aspect
+        let bx = b.x - opposite.x, by = (b.y - opposite.y) * aspect
+        let lenA = max(0.0001, hypot(ax, ay)), lenB = max(0.0001, hypot(bx, by))
+        let ux = ax / lenA, uy = ay / lenA
+        let vx = bx / lenB, vy = by / lenB
+        let dx = target.x - opposite.x, dy = (target.y - opposite.y) * aspect
+        let sideA = max(0.01, dx * ux + dy * uy)
+        let sideB = max(0.01, dx * vx + dy * vy)
+        let newA = CGPoint(x: opposite.x + ux * sideA,
+                           y: opposite.y + uy * sideA / aspect)
+        let newB = CGPoint(x: opposite.x + vx * sideB,
+                           y: opposite.y + vy * sideB / aspect)
+        shape.corners[(i + 1) % 4] = newA
+        shape.corners[(i + 3) % 4] = newB
+        shape.corners[i] = CGPoint(x: newA.x + newB.x - opposite.x,
+                                   y: newA.y + newB.y - opposite.y)
+        shape.end = shape.corners[i]
+        return shape
+    }
+
     private func drawPencil(_ touch: UITouch, event: UIEvent?) {
         // Hover gestures pause on contact; UITouch supplies the Pencil pose
         // while writing or erasing, including when the tip leaves the page.
@@ -561,37 +644,54 @@ final class NotebookView: UIView {
             let point = normalized(update.location(in: self))
             if tool == .fineliner {
                 if page.strokes.isEmpty { page.strokes.append(InkStroke(samples: [])) }
-                if var shape = heldShape {
-                    let delta = CGPoint(x: point.x - holdPoint.x, y: point.y - holdPoint.y)
-                    switch shape.kind {
+                if let template = heldShape {
+                    let anchor = nearestShapeAnchor(to: point, excludingCurrent: true)
+                    reportSnap(anchor)
+                    let target = anchor ?? point
+                    let delta = CGPoint(x: target.x - holdPoint.x,
+                                        y: target.y - holdPoint.y)
+                    var shape = template
+                    switch template.kind {
                     case .line:
-                        shape.end = CGPoint(x: shape.end.x + delta.x,
-                                            y: shape.end.y + delta.y)
-                    case .rectangle:
-                        shape.end = CGPoint(x: shape.end.x + delta.x,
-                                            y: shape.end.y + delta.y)
-                        if shape.corners.count == 4 {
-                            let index = shape.draggedCorner
-                            shape.corners[index] = CGPoint(x: shape.corners[index].x + delta.x,
-                                                           y: shape.corners[index].y + delta.y)
-                        }
+                        shape.end = anchor ?? CGPoint(x: template.end.x + delta.x,
+                                                      y: template.end.y + delta.y)
                     case .curve:
-                        shape.end = CGPoint(x: shape.end.x + delta.x, y: shape.end.y + delta.y)
-                        shape.middle = CGPoint(x: shape.middle.x + delta.x / 2,
-                                               y: shape.middle.y + delta.y / 2)
+                        shape.end = anchor ?? CGPoint(x: template.end.x + delta.x,
+                                                      y: template.end.y + delta.y)
+                        shape.middle = CGPoint(x: template.middle.x + (shape.end.x - template.end.x) / 2,
+                                               y: template.middle.y + (shape.end.y - template.end.y) / 2)
+                    case .rectangle:
+                        let corner = anchor ?? CGPoint(x: template.end.x + delta.x,
+                                                       y: template.end.y + delta.y)
+                        shape = resizedRectangle(template, to: corner)
                     case .circle:
-                        let radius = max(0.002, hypot(shape.end.x - shape.start.x,
-                            (shape.end.y - shape.start.y) * InkGeometry.pageAspect) +
-                            hypot(point.x - shape.start.x,
-                                  (point.y - shape.start.y) * InkGeometry.pageAspect) -
-                            hypot(holdPoint.x - shape.start.x,
-                                  (holdPoint.y - shape.start.y) * InkGeometry.pageAspect))
-                        shape.end = CGPoint(x: shape.start.x + radius, y: shape.start.y)
+                        let aspect = InkGeometry.pageAspect
+                        let startRadius = hypot(template.end.x - template.start.x,
+                            (template.end.y - template.start.y) * aspect)
+                        let now = hypot(target.x - template.start.x,
+                                        (target.y - template.start.y) * aspect)
+                        let held = hypot(holdPoint.x - template.start.x,
+                                         (holdPoint.y - template.start.y) * aspect)
+                        let radius = max(0.002, anchor == nil ? startRadius + now - held : now)
+                        shape.end = CGPoint(x: template.start.x + radius, y: template.start.y)
+                    case .polyline:
+                        if !shape.vertices.isEmpty {
+                            let last = shape.vertices.count - 1
+                            shape.vertices[last] = anchor ?? CGPoint(x: template.vertices[last].x + delta.x,
+                                                                      y: template.vertices[last].y + delta.y)
+                            shape.end = shape.vertices[last]
+                        }
                     }
                     page.strokes[page.strokes.count - 1].setShape(shape)
                     continue
                 }
                 var next = sample(update)
+                if page.strokes[page.strokes.count - 1].samples.isEmpty,
+                   let anchor = strokeStartSnap {
+                    next.x = Double(anchor.x)
+                    next.y = Double(anchor.y)
+                    strokeStartSnap = nil
+                }
                 if let last = page.strokes[page.strokes.count - 1].samples.last {
                     let dx = next.x - last.x, dy = next.y - last.y
                     let movement = hypot(dx * Double(pageSize.width), dy * Double(pageSize.height))
@@ -654,6 +754,11 @@ final class NotebookView: UIView {
                 guard activePencil == nil, containsPage(touch.location(in: self)) else { continue }
                 holdTimer?.invalidate()
                 heldShape = nil
+                lastSnapAnchor = nil
+                strokeStartSnap = tool == .fineliner
+                    ? nearestShapeAnchor(to: normalized(touch.location(in: self)),
+                                         excludingCurrent: false) : nil
+                if tool == .fineliner { reportSnap(strokeStartSnap) }
                 activePencil = touch
                 strokeStart = touch.timestamp
                 lastEraserPoint = nil
@@ -723,6 +828,8 @@ final class NotebookView: UIView {
                 holdTimer?.invalidate()
                 if !cancelled { drawPencil(touch, event: event) }
                 heldShape = nil
+                strokeStartSnap = nil
+                lastSnapAnchor = nil
                 if tool == .fineliner, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
                 activePencil = nil
                 lastEraserPoint = nil
@@ -1029,33 +1136,33 @@ private final class PencilHoverOverlay: UIView {
         // Upright => compact triangle; maximum sideways tilt retains V1's
         // 91-point triangle. Only its LENGTH follows the pencil's attitude.
         let shoulderX: CGFloat = 46 + 45 * tilt
-        let shoulderStart = shoulderX - 27
         let tipX: CGFloat = 9
-        let tipHalfWidth: CGFloat = 6
-        let slope = (halfWidth - 9 - tipHalfWidth) / max(1, shoulderStart - tipX)
+        let tipHalfWidth: CGFloat = 6 // Keep the approved rounded nib.
+        // Each shoulder uses a *quadratic fillet* controlled by the actual
+        // triangle/shaft intersection. Its tangents follow the sloping side
+        // and then the horizontal shaft, with no overshoot or flattened tip.
+        let cut = min(10, (shoulderX - tipX) * 0.23)
+        let tipSlope = (halfWidth - tipHalfWidth) / (shoulderX - tipX)
+        let shoulderSide = halfWidth - tipSlope * cut
         func p(_ forward: CGFloat, _ side: CGFloat) -> CGPoint {
             CGPoint(x: location.x + direction.dx * forward + normal.dx * side,
                     y: location.y + direction.dy * forward + normal.dy * side)
         }
         let path = UIBezierPath()
-        // A wider rounded nib rather than a nearly sharp apex. The last arc
-        // rounds ACROSS the tip; cubic shoulders join the straight shaft with
-        // horizontal tangents and keep a genuinely triangular silhouette.
+        // Straight triangular flanks until the short shoulder fillet.
         path.move(to: p(tipX, -tipHalfWidth))
-        path.addLine(to: p(shoulderStart, -halfWidth + 9))
-        path.addCurve(to: p(shoulderX, -halfWidth),
-                      controlPoint1: p(shoulderStart + 10, -halfWidth + 9 - 10 * slope),
-                      controlPoint2: p(shoulderX - 11, -halfWidth))
+        path.addLine(to: p(shoulderX - cut, -shoulderSide))
+        path.addQuadCurve(to: p(shoulderX + cut, -halfWidth),
+                          controlPoint: p(shoulderX, -halfWidth))
         path.addLine(to: p(length - halfWidth * 0.7, -halfWidth))
         path.addQuadCurve(to: p(length, -halfWidth * 0.3),
                           controlPoint: p(length, -halfWidth))
         path.addLine(to: p(length, halfWidth * 0.3))
         path.addQuadCurve(to: p(length - halfWidth * 0.7, halfWidth),
                           controlPoint: p(length, halfWidth))
-        path.addLine(to: p(shoulderX, halfWidth))
-        path.addCurve(to: p(shoulderStart, halfWidth - 9),
-                      controlPoint1: p(shoulderX - 11, halfWidth),
-                      controlPoint2: p(shoulderStart + 10, halfWidth - 9 + 10 * slope))
+        path.addLine(to: p(shoulderX + cut, halfWidth))
+        path.addQuadCurve(to: p(shoulderX - cut, shoulderSide),
+                          controlPoint: p(shoulderX, halfWidth))
         path.addLine(to: p(tipX, tipHalfWidth))
         path.addQuadCurve(to: p(tipX, -tipHalfWidth), controlPoint: p(-5, 0))
         path.close()

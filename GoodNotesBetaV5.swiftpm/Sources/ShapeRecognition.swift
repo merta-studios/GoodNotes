@@ -1,0 +1,227 @@
+import CoreGraphics
+import Foundation
+
+// Fit in PHYSICAL page-width coordinates: x is unchanged and y is scaled by
+// the A5 aspect. That keeps circles circular, distances stable across zoom and
+// the shape classifier independent of iPad orientation.
+enum ShapeRecognition {
+    private static let aspect = InkGeometry.pageAspect
+
+    private static func physical(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: p.x, y: p.y * aspect)
+    }
+
+    private static func pagePoint(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: p.x, y: p.y / aspect)
+    }
+
+    private static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        hypot(a.x - b.x, a.y - b.y)
+    }
+
+    // Bounded, iterative Ramer–Douglas–Peucker: important turns survive,
+    // jitter on straight edges is discarded. No random point selection.
+    static func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
+        guard points.count > 2 else { return points }
+        var keep = [Bool](repeating: false, count: points.count)
+        keep[0] = true
+        keep[points.count - 1] = true
+        var stack: [(Int, Int)] = [(0, points.count - 1)]
+        var remaining = 64
+        while let range = stack.popLast() {
+            let first = range.0
+            let last = range.1
+            if last - first < 2 { continue }
+            var farthest: CGFloat = 0
+            var index = first
+            for i in (first + 1)..<last {
+                let d = InkGeometry.distance(points[i], to: points[first], points[last])
+                if d > farthest { farthest = d; index = i }
+            }
+            if farthest > tolerance && remaining > 0 {
+                keep[index] = true
+                remaining -= 1
+                stack.append((first, index))
+                stack.append((index, last))
+            }
+        }
+        return points.indices.compactMap { keep[$0] ? points[$0] : nil }
+    }
+
+    private static func rectangle(_ points: [CGPoint], candidates: [CGPoint],
+                                  size: CGFloat, pageWidth: CGFloat, end: CGPoint) -> InkShape? {
+        var bestError = CGFloat.greatestFiniteMagnitude
+        var bestCorners: [CGPoint] = []
+        // Try directions of the simplified edges. For each, fit an oriented
+        // bounding rectangle and measure every sample's distance to its sides.
+        for i in 1..<candidates.count {
+            let dx = candidates[i].x - candidates[i - 1].x
+            let dy = candidates[i].y - candidates[i - 1].y
+            let length = hypot(dx, dy)
+            if length < size * 0.13 { continue }
+            let ux = dx / length, uy = dy / length
+            let vx = -uy, vy = ux
+            var loU = CGFloat.greatestFiniteMagnitude, hiU = -CGFloat.greatestFiniteMagnitude
+            var loV = CGFloat.greatestFiniteMagnitude, hiV = -CGFloat.greatestFiniteMagnitude
+            for p in points {
+                let u = p.x * ux + p.y * uy
+                let v = p.x * vx + p.y * vy
+                loU = min(loU, u); hiU = max(hiU, u)
+                loV = min(loV, v); hiV = max(hiV, v)
+            }
+            if min(hiU - loU, hiV - loV) < size * 0.13 { continue }
+            var error: CGFloat = 0
+            for p in points {
+                let u = p.x * ux + p.y * uy
+                let v = p.x * vx + p.y * vy
+                let edgeU = min(abs(u - loU), abs(u - hiU))
+                let edgeV = min(abs(v - loV), abs(v - hiV))
+                error += min(edgeU, edgeV)
+            }
+            error /= CGFloat(points.count)
+            if error < bestError {
+                bestError = error
+                let cornersUV = [CGPoint(x: loU, y: loV), CGPoint(x: hiU, y: loV),
+                                 CGPoint(x: hiU, y: hiV), CGPoint(x: loU, y: hiV)]
+                bestCorners = cornersUV.map { uv in
+                    pagePoint(CGPoint(x: uv.x * ux + uv.y * vx,
+                                      y: uv.x * uy + uv.y * vy))
+                }
+            }
+        }
+        guard bestCorners.count == 4,
+              bestError < max(6 / pageWidth, size * 0.055) else { return nil }
+        let physicalEnd = physical(end)
+        var handle = 0, nearest = CGFloat.greatestFiniteMagnitude
+        for i in 0..<4 {
+            let d = distance(physical(bestCorners[i]), physicalEnd)
+            if d < nearest { nearest = d; handle = i }
+        }
+        return InkShape(kind: .rectangle, start: bestCorners[(handle + 2) % 4],
+                        end: bestCorners[handle], corners: bestCorners, draggedCorner: handle)
+    }
+
+    private static func quadratic(_ points: [CGPoint]) -> (middle: CGPoint, error: CGFloat) {
+        let start = points[0], end = points[points.count - 1]
+        var distances: [CGFloat] = [0]
+        for i in 1..<points.count {
+            distances.append(distances[i - 1] + distance(points[i], points[i - 1]))
+        }
+        let total = max(0.00001, distances[distances.count - 1])
+        var sum: CGFloat = 0, cx: CGFloat = 0, cy: CGFloat = 0
+        for i in points.indices {
+            let t = distances[i] / total, u = 1 - t, weight = 2 * t * u
+            sum += weight * weight
+            cx += weight * (points[i].x - u*u*start.x - t*t*end.x)
+            cy += weight * (points[i].y - u*u*start.y - t*t*end.y)
+        }
+        let control = CGPoint(x: cx / max(0.00001, sum), y: cy / max(0.00001, sum))
+        var error: CGFloat = 0
+        for i in points.indices {
+            let t = distances[i] / total, u = 1 - t
+            let x = u*u*start.x + 2*u*t*control.x + t*t*end.x
+            let y = u*u*start.y + 2*u*t*control.y + t*t*end.y
+            error += distance(points[i], CGPoint(x: x, y: y))
+        }
+        let middle = CGPoint(x: (start.x + end.x) / 4 + control.x / 2,
+                             y: (start.y + end.y) / 4 + control.y / 2)
+        return (pagePoint(middle), error / CGFloat(points.count))
+    }
+
+    static func recognize(_ samples: [StrokeSample], pageWidth: CGFloat) -> InkShape? {
+        guard samples.count >= 2, pageWidth > 0 else { return nil }
+        // Reject duplicates so a stationary hold doesn't create phantom turns.
+        var points: [CGPoint] = []
+        let step = max(1, samples.count / 512)
+        for i in stride(from: 0, to: samples.count, by: step) {
+            let p = physical(samples[i].point)
+            if let previous = points.last, distance(p, previous) < 0.7 / pageWidth { continue }
+            points.append(p)
+        }
+        let final = physical(samples[samples.count - 1].point)
+        if let previous = points.last, distance(previous, final) > 0.7 / pageWidth {
+            points.append(final)
+        }
+        guard points.count >= 2 else { return nil }
+        var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for p in points {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        let size = hypot(maxX - minX, maxY - minY)
+        guard size * pageWidth >= 12 else { return nil }
+        let start = pagePoint(points[0]), end = pagePoint(points[points.count - 1])
+        let closed = points.count >= 10 && min(maxX - minX, maxY - minY) * pageWidth > 16 &&
+                     distance(points[0], points[points.count - 1]) < size * 0.24
+        let tolerance = max(2.5 / pageWidth, size * 0.018)
+        if closed {
+            let center = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
+            var ring = points
+            ring.append(points[0])
+            var pivot = 1
+            var farthest: CGFloat = 0
+            for i in points.indices {
+                let d = distance(points[i], points[0])
+                if d > farthest { pivot = i; farthest = d }
+            }
+            let firstHalf = simplify(Array(points[0...pivot]), tolerance: tolerance)
+            let secondHalf = simplify(Array(ring[pivot...]), tolerance: tolerance)
+            let candidate = firstHalf + Array(secondHalf.dropFirst())
+            if candidate.count >= 3,
+               let fitted = rectangle(points, candidates: candidate, size: size,
+                                      pageWidth: pageWidth, end: end) {
+                return fitted
+            }
+            var radii: [CGFloat] = []
+            for p in points { radii.append(distance(p, center)) }
+            let radius = radii.reduce(CGFloat.zero, +) / CGFloat(radii.count)
+            let radialError = radii.reduce(CGFloat.zero) { $0 + abs($1 - radius) } / CGFloat(radii.count)
+            if radius > 0 && candidate.count >= 7 && radialError / radius < 0.12 {
+                let centerPage = pagePoint(center)
+                return InkShape(kind: .circle, start: centerPage,
+                                end: CGPoint(x: centerPage.x + radius, y: centerPage.y))
+            }
+            let simplified = candidate.map { pagePoint($0) }
+            return InkShape(kind: .polyline, start: start, end: end, vertices: simplified)
+        }
+
+        let baseline = max(0.00001, distance(points[0], points[points.count - 1]))
+        var lineError: CGFloat = 0
+        let dx = points[points.count - 1].x - points[0].x
+        let dy = points[points.count - 1].y - points[0].y
+        for p in points {
+            let px = p.x - points[0].x, py = p.y - points[0].y
+            lineError += abs(px * dy - py * dx) / baseline
+        }
+        lineError /= CGFloat(points.count)
+        if lineError < size * 0.055 { return InkShape(kind: .line, start: start, end: end) }
+        let simplified = simplify(points, tolerance: tolerance)
+        var hasSharpTurn = false
+        var previousTurn = 0
+        var changesDirection = false
+        if simplified.count >= 3 {
+            for i in 1..<(simplified.count - 1) {
+                let a = simplified[i - 1], b = simplified[i], c = simplified[i + 1]
+                let ax = b.x - a.x, ay = b.y - a.y
+                let bx = c.x - b.x, by = c.y - b.y
+                let cross = ax * by - ay * bx
+                let dot = ax * bx + ay * by
+                let angle = atan2(cross, dot)
+                if abs(angle) > 0.6 { hasSharpTurn = true }
+                if abs(angle) > 0.26 {
+                    let direction = angle > 0 ? 1 : -1
+                    if previousTurn != 0 && direction != previousTurn { changesDirection = true }
+                    previousTurn = direction
+                }
+            }
+        }
+        let fit = quadratic(points)
+        if !hasSharpTurn && !changesDirection && simplified.count <= 5 &&
+           fit.error < max(3.5 / pageWidth, size * 0.045) {
+            return InkShape(kind: .curve, start: start, end: end, middle: fit.middle)
+        }
+        return InkShape(kind: .polyline, start: start, end: end,
+                        vertices: simplified.map { pagePoint($0) })
+    }
+}
