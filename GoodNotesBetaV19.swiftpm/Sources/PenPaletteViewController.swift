@@ -25,6 +25,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     private var customColor = UIColor.black
     private var dragIndex: Int?
     private var dragged = false
+    private var dragGhost: UIView?
     private var gridLayoutWidth: CGFloat = -1
 
     init(family: PenFamily, store: PenSettingsStore, addingFromDock: Bool = false) {
@@ -33,7 +34,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         self.addingFromDock = addingFromDock
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .popover
-        preferredContentSize = CGSize(width: 405, height: 440)
+        preferredContentSize = CGSize(width: 365, height: 385)
         let state = store.options(family)
         customColor = PenPalette.color(state.colors[state.activeColor])
     }
@@ -119,8 +120,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         addPreset.isHidden = settingPage || addingFromDock || tabs.selectedSegmentIndex == 0
         addPreset.isEnabled = store.options(family).presets.count < 24
         addPreset.alpha = addPreset.isEnabled ? 1 : 0.45
-        preferredContentSize = CGSize(width: 405, height: settingPage ? 240 :
-            (custom.isHidden ? 420 : 525))
+        preferredContentSize = CGSize(width: 365, height: settingPage ? 235 :
+            (custom.isHidden ? 382 : 525))
         layoutGrid()
     }
     private func layoutGrid() {
@@ -154,12 +155,12 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
             return
         }
         let width = grid.bounds.width
-        let columns = 7
-        let gap = (width - CGFloat(columns) * 39) / CGFloat(columns - 1)
+        let columns = 8
+        let gap = max(1, (width - CGFloat(columns) * 39) / CGFloat(columns - 1))
         for (index, hex) in state.presets.enumerated() {
             let row = index / columns, col = index % columns
             let swatch = PenSwatchButton(frame: CGRect(x: CGFloat(col) * (39 + gap),
-                y: CGFloat(row) * 55 + 8, width: 39, height: 39))
+                y: CGFloat(row) * 48 + 4, width: 39, height: 39))
             swatch.tag = index
             swatch.highlightsSurface = false
             let dot = UIView(frame: CGRect(x: 8, y: 8, width: 23, height: 23))
@@ -182,7 +183,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         if !addingFromDock && state.presets.count < 24 {
             let index = state.presets.count
             let button = PenSwatchButton(frame: CGRect(x: CGFloat(index % columns) * (39 + gap),
-                y: CGFloat(index / columns) * 55 + 8, width: 39, height: 39))
+                y: CGFloat(index / columns) * 48 + 4, width: 39, height: 39))
             button.highlightsSurface = false
             let ring = CAShapeLayer()
             ring.path = UIBezierPath(roundedRect: CGRect(x: 8, y: 8, width: 23, height: 23),
@@ -199,7 +200,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
             button.addTarget(self, action: #selector(openPresetCreator), for: .touchUpInside)
             grid.addSubview(button)
         }
-        grid.contentSize = CGSize(width: width, height: CGFloat((state.presets.count + 7) / 7) * 55 + 16)
+        grid.contentSize = CGSize(width: width, height: CGFloat((state.presets.count + 7) / 8) * 48 + 10)
     }
     private func makeAction(_ text: String, row: Int, enabled: Bool, action: @escaping () -> Void) {
         let button = AccessoryButton(frame: CGRect(x: 6, y: CGFloat(row) * 52 + 8,
@@ -238,13 +239,28 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     @objc private func holdPreset(_ recognizer: UILongPressGestureRecognizer) {
         guard let button = recognizer.view as? AccessoryButton else { return }
         switch recognizer.state {
-        case .began: dragIndex = button.tag; dragged = false
+        case .began:
+            dragIndex = button.tag; dragged = false
+            if let host = view.window,
+               store.options(family).presets.indices.contains(button.tag) {
+                let ghost = UIView(frame: CGRect(x: 0, y: 0, width: 27, height: 27))
+                ghost.backgroundColor = PenPalette.color(store.options(family).presets[button.tag])
+                ghost.layer.cornerRadius = family == .tape ? 6 : 13.5
+                ghost.layer.shadowColor = UIColor.black.cgColor
+                ghost.layer.shadowOpacity = 0.26
+                ghost.layer.shadowRadius = 5
+                ghost.center = recognizer.location(in: host)
+                host.addSubview(ghost)
+                dragGhost = ghost
+                button.alpha = 0
+            }
         case .changed:
             guard let current = dragIndex else { return }
             let p = recognizer.location(in: grid)
-            let col = max(0, min(6, Int(p.x / max(1, grid.bounds.width / 7))))
+            if let host = view.window { dragGhost?.center = recognizer.location(in: host) }
+            let col = max(0, min(7, Int(p.x / max(1, grid.bounds.width / 8))))
             let target = max(0, min(store.options(family).presets.count - 1,
-                                    Int(p.y / 55) * 7 + col))
+                                    Int(p.y / 48) * 8 + col))
             if target != current {
                 store.edit(family) { o in
                     o.presets.swapAt(current, target)
@@ -266,7 +282,24 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
                 UISelectionFeedbackGenerator().selectionChanged()
             }
         case .ended:
-            if !dragged, let index = dragIndex {
+            let wasDragged = dragged
+            if let host = view.window, let ghost = dragGhost {
+                let destination = button.convert(CGPoint(x: button.bounds.midX,
+                                                          y: button.bounds.midY), to: host)
+                UIView.animate(withDuration: 0.20, delay: 0,
+                               options: [.curveEaseInOut]) {
+                    ghost.center = destination
+                } completion: { _ in
+                    ghost.removeFromSuperview()
+                    button.alpha = 1
+                    if wasDragged { self.onChange?(); self.refresh() }
+                }
+                dragGhost = nil
+            } else {
+                button.alpha = 1
+                if wasDragged { onChange?(); refresh() }
+            }
+            if !wasDragged, let index = dragIndex {
                 let menu = UIAlertController(title: "Farbe", message: nil,
                                              preferredStyle: .actionSheet)
                 menu.addAction(UIAlertAction(title: "Farbe entfernen", style: .destructive) { [weak self] _ in
@@ -281,9 +314,13 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
                 menu.popoverPresentationController?.sourceView = button
                 menu.popoverPresentationController?.sourceRect = button.bounds
                 present(menu, animated: true)
-            } else { onChange?(); refresh() }
+            }
             dragIndex = nil
-        default: dragIndex = nil
+        default:
+            dragGhost?.removeFromSuperview()
+            dragGhost = nil
+            button.alpha = 1
+            dragIndex = nil
         }
     }
     @objc private func openPresetCreator() {
@@ -305,6 +342,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         let hex = PenPalette.hex(color)
         if let onSelectionColor { onSelectionColor(hex) }
         else { store.edit(family) { $0.colors[$0.activeColor] = hex } }
+        // Coalesce rapid picker updates before refreshing the dock; the
+        // selected swatch itself updates in place instead of being rebuilt.
         onChange?()
     }
     @objc private func openEyedropper() {
