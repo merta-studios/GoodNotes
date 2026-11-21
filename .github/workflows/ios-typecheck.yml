@@ -26,9 +26,32 @@ jobs:
           import Foundation
           extension Bundle { static let module: Bundle = .main }
           SWIFT
+          set +e
           xcrun swiftc -typecheck -parse-as-library \
             -target arm64-apple-ios17.0-simulator \
             -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             -Xfrontend -warn-long-expression-type-checking=1000 \
             -Xfrontend -warn-long-function-bodies=2000 \
-            "$project"/Sources/*.swift "$RUNNER_TEMP/BundleModule.swift"
+            "$project"/Sources/*.swift "$RUNNER_TEMP/BundleModule.swift" \
+            > "$RUNNER_TEMP/typecheck.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/typecheck.log"
+          if (( status != 0 )); then
+            # Checks annotations remain readable through api.github.com even
+            # when the Actions log-archive host cannot be reached locally.
+            count=0
+            while IFS= read -r line && (( count < 20 )); do
+              if [[ "$line" == *"error:"* ]]; then
+                message="${line//'%'/'%25'}"
+                message="${message//$'\r'/'%0D'}"
+                message="${message//$'\n'/'%0A'}"
+                echo "::error file=.github/workflows/ios-typecheck.yml::${message:0:3000}"
+                count=$((count + 1))
+              fi
+            done < "$RUNNER_TEMP/typecheck.log"
+            if (( count == 0 )); then
+              head -c 3000 "$RUNNER_TEMP/typecheck.log" | sed 's/^/::error file=.github\/workflows\/ios-typecheck.yml::/'
+            fi
+          fi
+          exit "$status"
