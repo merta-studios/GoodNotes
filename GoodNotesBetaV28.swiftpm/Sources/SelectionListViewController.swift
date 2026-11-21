@@ -34,7 +34,14 @@ final class SelectionListViewController: UIViewController {
             button.tag = index
             button.contentHorizontalAlignment = .left
             button.setTitle(item.1, for: .normal)
-            button.setImage(UIImage(systemName: item.2), for: .normal)
+            let image = item.0 == .recolor ? UIImage(named: "B01Recolor") :
+                SelectionGlyph.image(for: item.0)
+            let icon = image.map { source in
+                UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
+                    source.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
+                }.withRenderingMode(.alwaysOriginal)
+            }
+            button.setImage(icon ?? UIImage(systemName: item.2), for: .normal)
             button.setTitleColor(item.0 == .delete ? .systemRed : AppTheme.ink, for: .normal)
             button.tintColor = item.0 == .delete ? .systemRed : AppTheme.ink
             button.titleLabel?.font = AppTheme.futuraDemi(14)

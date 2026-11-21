@@ -1,13 +1,13 @@
-"""V27 source contracts, including the preserved V24 regressions.
+"""V28 source contracts, including the preserved V24 regressions.
 
-Run with python3 scripts/check_v27.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v28.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV27.swiftpm"
+project = root / "GoodNotesBetaV28.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -20,6 +20,7 @@ actions = (sources / "SelectionControls.swift").read_text()
 eraser = (sources / "EraserControls.swift").read_text()
 screenshot = (sources / "SelectionScreenshotViewController.swift").read_text()
 geometry = (sources / "SelectionGeometry.swift").read_text()
+list_menu = (sources / "SelectionListViewController.swift").read_text()
 
 # Five distinct selectable families and a separate subtype preference per main nib.
 for name in ("main", "marker", "pencil", "tape", "shape"):
@@ -170,8 +171,8 @@ assert "undoStack.append(HistoryEntry(before: before, after: page.strokes))" in 
 assert "page.strokes[last].samples[index].x = base.x" in view
 assert "let writing = activePencil != nil && tool != .lasso" in view
 assert "settlingID" not in view and "settlingLink" not in view
-assert "y: y - 22" in settings and "let width: CGFloat = 42" in settings
-assert "let height: CGFloat = 42" in settings and "append(sample, height: 56)" not in settings
+assert "y: y - 22" in settings and "let width: CGFloat = dragging ? 64 : 42" in settings
+assert "let height: CGFloat = dragging ? 78 : 42" in settings and "append(sample, height: 56)" not in settings
 assert "patternCards(options.patterns[index]" in settings
 assert "protocol BubbleHostedPanel" in (sources / "PopoverChrome.swift").read_text()
 assert "showPenPanel(panel, from: source" in view and "PopoverChrome.present(" not in view
@@ -233,7 +234,7 @@ assert "appendColor(at: options.colors.count - 1)" in dock and "swatches.removeL
 assert "UIColor { $0.userInterfaceStyle == .dark ? .white : .black }" in settings
 assert "patternCards(options.patterns[index], at: index)" in settings
 assert "caption.text = String(format: \"%.2f mm\"" in settings
-assert "let height: CGFloat = 42" in settings
+assert "let height: CGFloat = dragging ? 78 : 42" in settings
 assert 'UIAlertAction(title: "Farbe löschen", style: .destructive)' in palette
 assert "store.options(family).presets.swapAt" not in palette  # Mutate through store.edit.
 assert "o.presets.swapAt(index, next)" in palette
@@ -314,7 +315,7 @@ assert 'let ratio = max(0.04, (ux * width * width + vy * height * height) /' in 
 # Strokes, thickness grip and viewport release use non-discontinuous paths.
 assert 'liveRawSamples.append(next)' in view
 assert 'settledSamples(' not in view and 'beginSettlingStroke(' not in view
-assert 'let width: CGFloat = 42' in settings and 'let height: CGFloat = 42' in settings
+assert 'let width: CGFloat = dragging ? 64 : 42' in settings and 'let height: CGFloat = dragging ? 78 : 42' in settings
 assert 'append(sample, height: 56)' not in settings
 assert 'usingSpringWithDamping: 0.82' in view
 assert 'panVelocity.x *= 0.95' in view
@@ -328,13 +329,13 @@ assert 'self.lassoAdvancedButton.center.x = actionOrigin.x - direction * travel'
 assert 'if !onOpener && !onTool { self.closePenPanel(animated: true) }' in view
 assert 'let panelWidth = max(1, width - (side ? 16 : 8))' in view
 assert 'preferredContentSize = CGSize(width: 352, height: min(700, total + 76))' in settings
-assert 'height: settingPage ? 220 :' in palette and '(custom.isHidden ? presetHeight : 508)' in palette
+assert 'height: settingPage ? 322 :' in palette and '(custom.isHidden ? presetHeight : 508)' in palette
 assert '#if compiler(>=6.0)' in eraser and '#if compiler(>=6.2)' not in eraser
 assert '#if compiler(>=6.0)' in screenshot
 assert 'let secondWeight = 0.25 + Double(amount) * 0.007' in view
 assert 'settlingID' not in view and 'settlingFrom' not in view
 assert 'undoStack.append(HistoryEntry(before: before, after: page.strokes))' in view
-print('OK: V27 window sizing, native glass path and live stabilization')
+print('OK: V28 window sizing, native glass path and live stabilization')
 
 # Numerical geometry for the shared shell: no 10pt shrink in side docks,
 # no more than 12pt shell padding at the right or 16pt below content.
@@ -353,9 +354,9 @@ assert 'let padY: CGFloat = pointer == .top ? 12 : 0' in view
 assert 'let width = min(panel.preferredContentSize.width + (side ? 16 : 8)' in view
 assert 'page.strokes[last].samples[index].y = base.y' in view
 assert 'liveRawSamples.removeAll(keepingCapacity: true)' in view
-print('OK: V27 numerical shell insets and bounded live smoothing')
+print('OK: V28 numerical shell insets and bounded live smoothing')
 
-# V27 source contracts: the embedded scroll views and shell cannot introduce
+# V28 source contracts: the embedded scroll views and shell cannot introduce
 # an extra right/bottom inset after the preferred content size has been set.
 assert 'panel.view.autoresizingMask = []' in view
 assert 'penBubble.contentView.contentInsetAdjustmentBehavior = .never' in view
@@ -366,7 +367,7 @@ assert 'pageWindow.frame = CGRect(x: 8, y: addingFromDock ? 60 : 102' in palette
 assert 'max(1, preferredContentSize.width - 20)' in settings
 assert 'reorderFeedback.selectionChanged()' in palette
 assert 'self.selectedOption()' in settings and 'self?.selectedOption()' in palette
-assert 'let dot: CGFloat = max(5, min(25,' in settings
+assert 'let dot: CGFloat = max(5, min(22,' in settings
 assert 'state.patterns[index] != .solid' in dock and 'ctx.setLineDash' in dock
 assert 'let hovered = familyButtons.first { $0.0 != family' in dock
 assert 'lassoColorButton.hoverSurfaceColor = color' in view
@@ -376,8 +377,8 @@ assert 'transformed.appearance.widthMM = original.appearance.widthMM *' in view
 assert 'let ratio = max(0.04, (ux * width * width + vy * height * height) /' in view
 assert 'guard pageSize.width > 0 else { return 0 }' in view
 assert 'UISelectionFeedbackGenerator(view: grid)' in palette
-assert 'self.lassoAdvancedButton.isHidden = kind != .lasso' in view
-assert 'UIView.transition(with: self.pageWindow' in settings
+assert 'if kind == .lassoAdvanced { self.lassoAdvancedButton.isHidden = true }' in view
+assert 'self.patternImage(option, selected: card.isSelectedMode)' in settings
 assert 'replacement.contentOffset = CGPoint(x: 0, y: min(oldOffset.y,' in settings
 for action in ('Copy', 'Cut', 'Delete', 'Duplicate', 'Paste', 'Recolor', 'Resize'):
     assert (assets / f'B01{action}.imageset' / 'Contents.json').exists()
@@ -392,10 +393,33 @@ for width, height in ((1, 1), (1, 3), (5, 2)):
     assert corner_ratio(width, height, 1, 1) == 1
     assert abs(corner_ratio(width, height, 1.1, 1.099) -
                corner_ratio(width, height, 1.099, 1.1)) < 0.002
-print('OK: V27 panel bounds, live options, icons, selection grips and smooth resize')
+print('OK: V28 panel bounds, live options, icons, selection grips and smooth resize')
 
 # V27: warning/compile diagnostics reported by Swift Playgrounds.
 assert 'let y = (bounds.height - 38) / 2' not in dock
 assert 'CGFloat(self.value - self.minimumValue)' in settings
 assert 'self.maximumValue - self.minimumValue' in settings
-print('OK: V27 explicit closure capture and unused dock variable removed')
+print('OK: V28 explicit closure capture and unused dock variable removed')
+
+# V28: explicit regressions from iPad feedback (source-level, not device proof).
+assert 'item.alpha = 0' not in view.split('if withinLasso {\n            let actionOrigin')[1].split('completion:')[0]
+assert 'self.lassoAdvancedButton.center = actionOrigin' in view
+assert 'let side: CGFloat = 38' in dock and 'width: side, height: side' in dock
+assert 'button.pressedSurfaceColor = .clear' in dock and 'self.selectionPill.transform' in dock
+assert 'state.patterns != options.patterns' in dock
+assert 'reorderCanvas.alignmentOccurred(at: center)' in palette
+assert 'state.colors != defaults.colors' in palette and 'state.presets != defaults.presets' in palette
+assert 'Ausgewähltes Farbfeld zurücksetzen' in palette and 'Alle Farbfelder zurücksetzen' in palette
+assert 'PenFamilyOptions.defaults(family)' in palette
+assert 'dragging ? 64 : 42' in settings and 'dragging ? 78 : 42' in settings
+assert 'height * (self.dragging ? 0.73 : 0.5)' in settings
+assert 'card.isSelectedMode = card === button' in settings
+assert 'zoom < 1 || pageSize.width * zoom > canvasRect.width' in view
+assert 'restingPanTarget()' in view and 'let resistance: CGFloat = 52' in view
+assert 'if !selectedIDs.isEmpty && grip.contains(where:' in view
+assert 'item(.recolor, "Farbe ändern", "paintpalette")' in view
+assert '(.recolor, "Farbe ändern", "paintpalette")' in view
+assert 'BWMoreGreen' in actions and 'B01Recolor' in list_menu
+for action in ('B02Front', 'B02Back', 'B04Screenshot'):
+    assert (assets / f'{action}.imageset' / 'Contents.json').exists()
+print('OK: V28 lasso, dock, palette, icons, type/slider and zoom regressions')

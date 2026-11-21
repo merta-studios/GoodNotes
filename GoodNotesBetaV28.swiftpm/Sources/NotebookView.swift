@@ -1169,7 +1169,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             popover.contentView.clipsToBounds = true
             popover.isUserInteractionEnabled = false
             for item in incoming {
-                item.alpha = 0
+                item.alpha = 1 // Enter from behind the clipping mask, without fading.
                 item.transform = CGAffineTransform(translationX: direction * travel, y: 0)
             }
         }
@@ -1179,7 +1179,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIView.animate(withDuration: 0.52, delay: 0,
                            options: [.curveEaseInOut, .beginFromCurrentState]) {
                 for item in outgoing {
-                    item.alpha = 0
                     if item === self.lassoAdvancedButton {
                         // UIButton's release animation owns its transform;
                         // moving the center prevents an opposing rightward snap.
@@ -1188,11 +1187,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         item.transform = CGAffineTransform(translationX: -direction * travel, y: 0)
                     }
                 }
-                for item in incoming { item.alpha = 1; item.transform = .identity }
+                for item in incoming { item.transform = .identity }
             } completion: { _ in
-                // Restore only while hidden; the released UIKit button must not
-                // animate its center back into the visible outgoing page.
-                self.lassoAdvancedButton.isHidden = kind != .lasso
+                // The departing button reaches the clip edge before it is hidden.
+                // Never move it back visibly or leave it hidden on return.
+                if kind == .lassoAdvanced { self.lassoAdvancedButton.isHidden = true }
                 self.lassoAdvancedButton.center = actionOrigin
                 if kind == .lassoAdvanced && self.lassoMode == .rectangle {
                     for item in [self.lassoCloseLoopLabel, self.lassoCloseLoopSwitch,
@@ -1867,7 +1866,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func startSelectionTransform(_ touch: UITouch, at screenPoint: CGPoint) -> Bool {
         guard activePencil == nil || activePencil === touch,
               transformTouch == nil, fingers.isEmpty,
-              canvasRect.contains(screenPoint), !selectedIDs.isEmpty,
+              !selectedIDs.isEmpty,
               let bounds = SelectionGeometry.bounds(of: selectedStrokes) else { return false }
         let directHandles = selectionDirectShape.flatMap { id -> [CGPoint]? in
             guard let stroke = page.strokes.first(where: { $0.id == id }) else { return nil }
@@ -1882,6 +1881,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 (touch.type == .pencil ? 10 : 27)
         }
         let rotate = selectionOverlay.rotationHandle()
+        guard canvasRect.contains(screenPoint) || transformHandle != nil ||
+              (rotate.map { hypot($0.x - screenPoint.x, $0.y - screenPoint.y) < 25 } ?? false)
+        else { return false }
         transformRotation = rotate.map {
             hypot($0.x - screenPoint.x, $0.y - screenPoint.y) < 25
         } ?? false
@@ -1893,8 +1895,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 radius: 14 / max(1, pageFrame.width)) != nil
         // A finger may grab near a grip even when the center of its contact
         // lies just outside the paper. Pencil retains the exact page hit rule.
-        guard containsPage(screenPoint) ||
-              (touch.type != .pencil && (transformHandle != nil || transformRotation)) else { return false }
+        guard containsPage(screenPoint) || transformHandle != nil || transformRotation else { return false }
         // The rest of a partially selected long stroke is NOT a drag handle.
         guard transformHandle != nil || transformRotation || insidePath || onDirectShape else {
             return false
@@ -2208,6 +2209,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let presenter = window?.rootViewController,
                   presenter.presentedViewController == nil else { return }
             let entries: [(SelectionAction, String, String)] = [
+                (.recolor, "Farbe ändern", "paintpalette"),
                 (.cut, "Ausschneiden", "scissors"), (.front, "Vorne", "square.3.layers.3d.top.filled"),
                 (.back, "Hinten", "square.3.layers.3d.bottom.filled"),
                 (.copy, "Kopieren", "doc.on.doc"), (.duplicate, "Duplizieren", "square.on.square"),
@@ -2225,7 +2227,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 self.performSelectionAction(choice)
             }
-            let below = selectionBar.frame.maxY + 380 < canvasRect.maxY
+            let below = selectionBar.frame.maxY + CGFloat(entries.count) * 43 + 30 < canvasRect.maxY
             let menuButton = selectionBar.buttons.first { $0.0 == .menu }?.1
             panel.popoverPresentationController?.sourceView = menuButton ?? selectionBar
             panel.popoverPresentationController?.sourceRect =
@@ -2362,7 +2364,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if destructive { attributes.insert(.destructive) }
                 let beta: [SelectionAction: String] = [
                     .cut: "B01Cut", .copy: "B01Copy", .duplicate: "B01Duplicate",
-                    .paste: "B01Paste", .resize: "B01Resize", .delete: "B01Delete"
+                    .paste: "B01Paste", .resize: "B01Resize", .delete: "B01Delete",
+                    .front: "B02Front", .back: "B02Back",
+                    .screenshot: "B04Screenshot", .recolor: "B01Recolor"
                 ]
                 let icon = beta[action].flatMap { UIImage(named: $0) }?
                     .withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: symbol)
@@ -2382,6 +2386,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 item(.front, "Vorne", "square.3.layers.3d.top.filled"),
                 item(.back, "Hinten", "square.3.layers.3d.bottom.filled")])
             let rest = UIMenu(options: .displayInline, children: [
+                item(.recolor, "Farbe ändern", "paintpalette"),
                 item(.copy, "Kopieren", "doc.on.doc"),
                 item(.duplicate, "Duplizieren", "square.on.square"),
                 item(.paste, "Einsetzen", "doc.on.clipboard", disabled: clipboard.isEmpty),
@@ -3770,6 +3775,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     if startSelectionTransform(touch, at: location) {
                         schedulePasteHold(touch, point: location)
                     } else {
+                        // A nearby selected grip must never turn into a fresh
+                        // lasso point when the gesture begins at the page edge.
+                        let grip = selectionOverlay.shapeHandles.map(selectionOverlay.screen) +
+                            selectionOverlay.resizeHandles()
+                        if !selectedIDs.isEmpty && grip.contains(where: {
+                            hypot($0.x - location.x, $0.y - location.y) < 28
+                        }) {
+                            activePencil = nil
+                            updateHistoryButtons()
+                            continue
+                        }
                         if !selectedIDs.isEmpty { clearSelection() }
                         lassoTouch = touch
                         lassoPoints = [normalized(location)]
@@ -4020,6 +4036,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func panLimit(_ dimension: CGFloat, viewport: CGFloat) -> CGFloat {
         guard pageSize.width > 0 else { return 0 }
+        // Keep the pinch anchor while temporarily rubber-banding below 1x.
+        // At rest, a fully visible sheet must return to its original limit.
+        guard zoom < 1 || pageSize.width * zoom > canvasRect.width ||
+              pageSize.height * zoom > canvasRect.height else { return 0 }
         // As soon as ANY edge is no longer fully visible, EACH edge may reach
         // the center of the viewport, independently of zoom or aspect ratio.
         // The other edge stays at or past the center: the sheet cannot disappear.
@@ -4036,14 +4056,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
         if requested > maximumZoom {
             let excess = requested - maximumZoom
-            let resistance: CGFloat = 0.48
+            let resistance: CGFloat = 0.34
             return maximumZoom + resistance * excess / (resistance + excess)
         }
         guard requested < 1 else { return requested }
         // Same diminishing resistance as dragging past a page boundary: the
         // whole sheet can compress a little, but cannot be zoomed out freely.
         let excess = 1 - requested
-        let resistance: CGFloat = 0.20
+        let resistance: CGFloat = 0.12
         return 1 - resistance * excess / (resistance + excess)
     }
 
@@ -4051,16 +4071,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         func softened(_ value: CGFloat, limit: CGFloat) -> CGFloat {
             guard abs(value) > limit else { return value }
             let excess = abs(value) - limit
-            let resistance: CGFloat = 94
+            let resistance: CGFloat = 52
             return (value < 0 ? -1 : 1) * (limit + resistance * excess / (resistance + excess))
         }
         return CGPoint(x: softened(point.x, limit: panLimit(pageSize.width, viewport: canvasRect.width)),
                        y: softened(point.y, limit: panLimit(pageSize.height, viewport: canvasRect.height)))
     }
 
+    private func restingPanTarget() -> CGPoint {
+        if zoom <= 1 && pageSize.width <= canvasRect.width &&
+           pageSize.height <= canvasRect.height { return .zero }
+        return constrained(pan)
+    }
+
     private func startSpring() {
         let targetZoom = min(maximumZoom, max(1, zoom))
-        let target = constrained(pan)
+        let target = restingPanTarget()
         guard abs(targetZoom - zoom) > 0.0003 ||
               hypot(target.x - pan.x, target.y - pan.y) > 0.25 ||
               hypot(panVelocity.x, panVelocity.y) > 35 else {
@@ -4085,10 +4111,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             panVelocity.y *= 0.95
         } else { panVelocity = .zero }
         let targetZoom = min(maximumZoom, max(1, zoom))
-        zoom += (targetZoom - zoom) * 0.20
-        let target = constrained(pan)
-        pan.x += (target.x - pan.x) * 0.20
-        pan.y += (target.y - pan.y) * 0.20
+        zoom += (targetZoom - zoom) * 0.12
+        let target = restingPanTarget()
+        pan.x += (target.x - pan.x) * 0.12
+        pan.y += (target.y - pan.y) * 0.12
         if abs(targetZoom - zoom) < 0.0003 &&
            hypot(target.x - pan.x, target.y - pan.y) < 0.25 &&
            hypot(panVelocity.x, panVelocity.y) < 8 {

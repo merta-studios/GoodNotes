@@ -6,9 +6,15 @@ enum SelectionAction: Equatable, Hashable {
 
 // Small original glyphs for the selection bar. The edit menu itself is UIKit's
 // native UIEditMenuInteraction rather than a lookalike custom menu view.
-private enum SelectionGlyph {
+enum SelectionGlyph {
     static func image(for action: SelectionAction) -> UIImage? {
         if action == .menu {
+            // Reuse the approved Blattwerk gallery's More icon.
+            if let image = UIImage(named: "BWMoreGreen") {
+                return UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { _ in
+                    image.draw(in: CGRect(x: 0, y: 0, width: 32, height: 32))
+                }.withRenderingMode(.alwaysOriginal)
+            }
             // Own, generously sized ellipsis glyph: native UIKit still owns
             // the actual vertical action menu and its presentation.
             return UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { image in
@@ -23,12 +29,15 @@ private enum SelectionGlyph {
             }.withRenderingMode(.alwaysTemplate)
         }
         let names: [SelectionAction: String] = [
-            .recolor: "B01Recolor", .copy: "B01Copy", .duplicate: "B01Duplicate",
+            .copy: "B01Copy", .duplicate: "B01Duplicate",
             .resize: "B01Resize", .cut: "B01Cut", .paste: "B01Paste",
-            .delete: "B01Delete"
+            .delete: "B01Delete", .front: "B02Front", .back: "B02Back",
+            .screenshot: "B04Screenshot"
         ]
         if let name = names[action], let image = UIImage(named: name) {
-            return image.withRenderingMode(.alwaysOriginal)
+            return UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28)).image { _ in
+                image.draw(in: CGRect(x: 0, y: 0, width: 28, height: 28))
+            }.withRenderingMode(.alwaysOriginal)
         }
         if action == .delete { return UIImage(systemName: "trash") }
         if action != .copy && action != .duplicate && action != .resize { return nil }
@@ -120,10 +129,7 @@ final class SelectionActionBar: UIView {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
         let image = renderer.image { renderer in
             let ctx = renderer.cgContext
-            SelectionGlyph.image(for: .recolor)?.draw(in: CGRect(x: 0, y: 0, width: 28, height: 28))
-            ctx.saveGState()
-            ctx.translateBy(x: 17, y: 17)
-            ctx.scaleBy(x: 0.36, y: 0.36)
+            // The bar shows the real selected color, not the Beta action icon.
             if unique.count <= 1 {
                 ctx.setFillColor(PenPalette.color(unique.first ?? "1D1B1C").cgColor)
                 ctx.fillEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
@@ -142,7 +148,10 @@ final class SelectionActionBar: UIView {
             ctx.setStrokeColor(UIColor.systemGray.cgColor)
             ctx.setLineWidth(1.2)
             ctx.strokeEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
-            ctx.restoreGState()
+            let arrow = UIImage(systemName: "chevron.down", withConfiguration:
+                UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))?
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+            arrow?.draw(in: CGRect(x: 8, y: 10, width: 12, height: 9))
         }
         button.setImage(image.withRenderingMode(.alwaysOriginal), for: .normal)
     }

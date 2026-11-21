@@ -155,10 +155,18 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                 label.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4),
                 label.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -14)
             ])
-            button.addAction(UIAction { [weak self] _ in
-                guard let self else { return }
+            button.addAction(UIAction { [weak self, weak row] _ in
+                guard let self, let row else { return }
                 guard self.store.options(self.family).activeKind != kind else { return }
                 self.onChooseKind?(button) // Already requests Pencil/finger feedback in NotebookView.
+                // Match the eraser type: animate the selected green card at
+                // touch-up, before the lower settings fade/height transition.
+                for card in row.arrangedSubviews.compactMap({ $0 as? AccessoryButton }) {
+                    card.isSelectedMode = card === button
+                    if let text = card.subviews.compactMap({ $0 as? UILabel }).first {
+                        text.textColor = card.isSelectedMode ? .white : AppTheme.ink
+                    }
+                }
                 let oldKind = self.store.options(self.family).activeKind
                 let order = self.family == .main ? ["fountain", "ballpoint", "brush"] : ["round", "rounded"]
                 let oldIndex = order.firstIndex(of: oldKind) ?? 0
@@ -171,6 +179,21 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             row.addArrangedSubview(button)
         }
         append(row, height: 112)
+    }
+    private func patternImage(_ pattern: PenLinePattern, selected: Bool) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 60, height: 28)).image { image in
+            let ctx = image.cgContext
+            ctx.setStrokeColor((selected ? UIColor.white : UIColor {
+                $0.userInterfaceStyle == .dark ? .white : .black
+            }).resolvedColor(with: traitCollection).cgColor)
+            ctx.setLineWidth(3.2)
+            ctx.setLineCap(.round)
+            if pattern == .dashed { ctx.setLineDash(phase: 0, lengths: [11, 7]) }
+            if pattern == .dotted { ctx.setLineDash(phase: 0, lengths: [0.1, 8]) }
+            ctx.move(to: CGPoint(x: 5, y: 14))
+            ctx.addLine(to: CGPoint(x: 55, y: 14))
+            ctx.strokePath()
+        }
     }
     private func patternCards(_ selected: PenLinePattern, at index: Int) {
         let row = UIStackView()
@@ -186,21 +209,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             let icon = UIImageView()
             icon.translatesAutoresizingMaskIntoConstraints = false
             icon.contentMode = .scaleAspectFit
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 28))
-            icon.image = renderer.image { image in
-                let ctx = image.cgContext
-                ctx.setStrokeColor((selected == pattern ? UIColor.white : UIColor {
-                    $0.userInterfaceStyle == .dark ? .white : .black
-                })
-                    .resolvedColor(with: traitCollection).cgColor)
-                ctx.setLineWidth(3.2)
-                ctx.setLineCap(.round)
-                if pattern == .dashed { ctx.setLineDash(phase: 0, lengths: [11, 7]) }
-                if pattern == .dotted { ctx.setLineDash(phase: 0, lengths: [0.1, 8]) }
-                ctx.move(to: CGPoint(x: 5, y: 14))
-                ctx.addLine(to: CGPoint(x: 55, y: 14))
-                ctx.strokePath()
-            }
+            icon.image = patternImage(pattern, selected: selected == pattern)
             button.addSubview(icon)
             let label = UILabel()
             label.translatesAutoresizingMaskIntoConstraints = false
@@ -221,17 +230,23 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                 label.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -3),
                 label.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -12)
             ])
-            button.addAction(UIAction { [weak self] _ in
-                guard let self else { return }
+            button.addAction(UIAction { [weak self, weak row] _ in
+                guard let self, let row else { return }
                 guard self.store.options(self.family).patterns[index] != pattern else { return }
                 self.selectedOption()
-                UIView.transition(with: self.pageWindow, duration: 0.24,
-                                  options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                    self.store.edit(self.family) { $0.patterns[index] = pattern }
-                    self.onChange?()
-                    self.rebuild() // Keep the scroll and fade the changed cards in place.
-                    self.view.layoutIfNeeded()
+                self.store.edit(self.family) { $0.patterns[index] = pattern }
+                for (cardIndex, card) in row.arrangedSubviews.enumerated() {
+                    guard let card = card as? AccessoryButton else { continue }
+                    let option = PenLinePattern.allCases[cardIndex]
+                    card.isSelectedMode = option == pattern
+                    if let label = card.subviews.compactMap({ $0 as? UILabel }).first {
+                        label.textColor = card.isSelectedMode ? .white : AppTheme.ink
+                    }
+                    if let icon = card.subviews.compactMap({ $0 as? UIImageView }).first {
+                        icon.image = self.patternImage(option, selected: card.isSelectedMode)
+                    }
                 }
+                self.onChange?() // Update the Bar-3 thickness preview immediately.
             }, for: .touchUpInside)
             row.addArrangedSubview(button)
         }
@@ -693,7 +708,7 @@ private final class PenThicknessSlider: UIControl {
         caption.adjustsFontSizeToFitWidth = true
         caption.minimumScaleFactor = 0.7
         caption.alpha = 0
-        addSubview(caption)
+        thumb.addSubview(caption)
         inkDot.backgroundColor = .black
         inkDot.isUserInteractionEnabled = false
         thumb.addSubview(inkDot)
@@ -706,23 +721,22 @@ private final class PenThicknessSlider: UIControl {
     private func layoutThumb(animated: Bool = false) {
         let fraction = CGFloat((value - minimumValue) / max(0.001, maximumValue - minimumValue))
         let x = 16 + fraction * max(1, bounds.width - 32)
-        // Thumb dimensions never change during a drag; only its center and
-        // numerical label move. Keep a generous constant hit area in UIControl.
-        let base: CGFloat = 42
-        let width: CGFloat = 42
-        let height: CGFloat = 42
-        let bottom = bounds.midY + base / 2
+        // The white grip expands upward to a FIXED size during a drag;
+        // the ink dot stays in the lower half and the mm value appears above.
+        let width: CGFloat = dragging ? 64 : 42
+        let height: CGFloat = dragging ? 78 : 42
+        let bottom = bounds.midY + 21
         let target = CGRect(x: x - width / 2, y: bottom - height, width: width, height: height)
         caption.text = String(format: "%.2f mm", Double(value))
         let changes = {
             self.thumb.frame = target
-            self.thumb.layer.cornerRadius = width / 2
-            self.caption.frame = CGRect(x: target.midX - 36, y: target.minY - 25,
-                                        width: 72, height: 20)
+            self.thumb.layer.cornerRadius = self.dragging ? 22 : width / 2
+            self.caption.frame = CGRect(x: 2, y: 10, width: width - 4, height: 20)
             self.caption.alpha = self.dragging ? 1 : 0
-            let dot: CGFloat = max(5, min(25, 5 + CGFloat(self.value - self.minimumValue) /
-                CGFloat(max(0.001, self.maximumValue - self.minimumValue)) * 20))
-            self.inkDot.frame = CGRect(x: (width - dot) / 2, y: (height - dot) / 2,
+            let dot: CGFloat = max(5, min(22, 5 + CGFloat(self.value - self.minimumValue) /
+                CGFloat(max(0.001, self.maximumValue - self.minimumValue)) * 17))
+            self.inkDot.frame = CGRect(x: (width - dot) / 2,
+                                       y: height * (self.dragging ? 0.73 : 0.5) - dot / 2,
                                        width: dot, height: dot)
             self.inkDot.layer.cornerRadius = dot / 2
         }

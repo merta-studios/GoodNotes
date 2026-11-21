@@ -22,6 +22,14 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     private let fillSlider = UISlider()
     private var fillTicks: [UIView] = []
     private let fillFeedback = UISelectionFeedbackGenerator()
+    private var reorderCanvasStorage: UIFeedbackGenerator?
+    @available(iOS 17.5, *)
+    private var reorderCanvas: UICanvasFeedbackGenerator {
+        if let cached = reorderCanvasStorage as? UICanvasFeedbackGenerator { return cached }
+        let generator = UICanvasFeedbackGenerator(view: grid)
+        reorderCanvasStorage = generator
+        return generator
+    }
     private lazy var reorderFeedback: UISelectionFeedbackGenerator = {
         if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: grid) }
         return UISelectionFeedbackGenerator()
@@ -184,7 +192,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         // Header and actual 48pt grid rows with no phantom bottom rows.
         // The custom picker ends at 395pt inside its page window.
         let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48
-        preferredContentSize = CGSize(width: 345, height: settingPage ? 220 :
+        preferredContentSize = CGSize(width: 345, height: settingPage ? 322 :
             (custom.isHidden ? presetHeight : 508) + (selectionFill == nil ? 0 : 55))
         onBubbleSizeChange?()
         layoutGrid()
@@ -202,7 +210,41 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         grid.subviews.forEach { $0.removeFromSuperview() }
         let state = store.options(family)
         if settingPage {
-            makeAction("Ausgewähltes Farbfeld entfernen", row: 0,
+            let defaults = PenFamilyOptions.defaults(family)
+            let selectedIndex = state.activeColor
+            let selectedIsOriginal = state.colors.indices.contains(selectedIndex) &&
+                defaults.colors.indices.contains(selectedIndex) &&
+                state.colors[selectedIndex] == defaults.colors[selectedIndex]
+            makeAction("Alle Farbfelder zurücksetzen", row: 0,
+                       enabled: state.colors != defaults.colors) { [weak self] in
+                guard let self else { return }
+                self.confirm("Alle Farbfelder zurücksetzen") {
+                    self.store.edit(self.family) { options in
+                        options.colors = defaults.colors
+                        options.activeColor = min(options.activeColor, defaults.colors.count - 1)
+                    }
+                    self.onChange?()
+                    self.refresh()
+                }
+            }
+            makeAction("Ausgewähltes Farbfeld zurücksetzen", row: 1,
+                       enabled: !selectedIsOriginal) { [weak self] in
+                guard let self else { return }
+                self.confirm("Ausgewähltes Farbfeld zurücksetzen") {
+                    self.store.edit(self.family) { options in
+                        let index = options.activeColor
+                        if defaults.colors.indices.contains(index) {
+                            options.colors[index] = defaults.colors[index]
+                        } else if options.colors.count > defaults.colors.count {
+                            options.colors.remove(at: index)
+                            options.activeColor = min(index, options.colors.count - 1)
+                        }
+                    }
+                    self.onChange?()
+                    self.refresh()
+                }
+            }
+            makeAction("Ausgewähltes Farbfeld entfernen", row: 2,
                        enabled: state.colors.count > 3) { [weak self] in
                 self?.confirm("Ausgewähltes Farbfeld entfernen") {
                     guard let self else { return }
@@ -221,8 +263,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
                     } else { remove() }
                 }
             }
-            makeAction("Farbpalette zurücksetzen", row: 1,
-                       enabled: !state.paletteIsOriginal) { [weak self] in
+            makeAction("Farbpalette zurücksetzen", row: 3,
+                       enabled: state.presets != defaults.presets) { [weak self] in
                 self?.confirm("Farbpalette zurücksetzen") {
                     guard let self else { return }
                     self.store.edit(self.family) { o in
@@ -297,8 +339,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         let button = RoundedActionButton(frame: CGRect(x: 2, y: CGFloat(row) * 50 + 4,
             width: grid.bounds.width - 4, height: 50))
         button.layer.maskedCorners = row == 0 ?
-            [.layerMinXMinYCorner, .layerMaxXMinYCorner] :
-            [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            [.layerMinXMinYCorner, .layerMaxXMinYCorner] : row == 3 ?
+            [.layerMinXMaxYCorner, .layerMaxXMaxYCorner] : []
         if row > 0 {
             let separator = UIView(frame: CGRect(x: 2, y: CGFloat(row) * 50 + 4,
                                                  width: grid.bounds.width - 4, height: 1))
@@ -342,7 +384,9 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         switch recognizer.state {
         case .began:
             dragIndex = button.tag; dragged = false
-            reorderFeedback.prepare()
+            if button.wasPressedByPencil, #available(iOS 17.5, *) {
+                reorderCanvas.prepare()
+            } else { reorderFeedback.prepare() }
             holdStart = recognizer.location(in: grid)
             holdRemoval?.invalidate()
             holdRemoval = Timer.scheduledTimer(withTimeInterval: 0.76, repeats: false) { [weak self, weak button] _ in
@@ -408,8 +452,16 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
                 index = next
                 dragIndex = next
                 dragged = true
-                reorderFeedback.selectionChanged()
-                reorderFeedback.prepare()
+                if button.wasPressedByPencil, #available(iOS 17.5, *) {
+                    let gap = max(1, (grid.bounds.width - 8 * 37) / 7)
+                    let center = CGPoint(x: CGFloat(next % 8) * (37 + gap) + 18.5,
+                                         y: CGFloat(next / 8) * 48 + 22.5)
+                    reorderCanvas.alignmentOccurred(at: center)
+                    reorderCanvas.prepare()
+                } else {
+                    reorderFeedback.selectionChanged()
+                    reorderFeedback.prepare()
+                }
             }
         case .ended, .cancelled, .failed:
             holdRemoval?.invalidate(); holdRemoval = nil
