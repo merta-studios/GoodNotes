@@ -20,12 +20,12 @@ enum PencilGrain {
         let tilt = max(0, min(1, 1 - altitude / (.pi / 2)))
         // Upright: a CIRCLE, never a hatch. Tilt lengthens only the major
         // axis, and width changes the footprint/count, NOT dot diameter.
-        let radius = max(2.5, diameter * 0.68)
+        let radius = max(1.8, diameter * 0.90)
         let major = radius * (1 + 1.05 * tilt)
         let minor = radius * (1 - 0.13 * tilt)
-        let baseCount: CGFloat = 22 + diameter * 1.7 + 24 * pressure
+        let baseCount: CGFloat = 16 + diameter * 1.9 + 14 * pressure
         let tiltFactor: CGFloat = 1 + 0.22 * tilt
-        let count: Int = min(110, Int(baseCount * tiltFactor))
+        let count: Int = min(125, Int(baseCount * tiltFactor))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
         func random() -> CGFloat {
@@ -44,7 +44,7 @@ enum PencilGrain {
             let x = center.x + u * c - v * s
             let y = center.y + u * s + v * c
             let dot: CGFloat = 0.48 + random() * 0.45
-            let alpha = (0.13 + random() * 0.38) * (0.48 + 0.52 * pressure)
+            let alpha = (0.13 + random() * 0.38) * (0.72 + 0.28 * pressure)
             ctx.setAlpha(alpha * opacity)
             ctx.fillEllipse(in: CGRect(x: x - dot, y: y - dot,
                                        width: 2 * dot, height: 2 * dot))
