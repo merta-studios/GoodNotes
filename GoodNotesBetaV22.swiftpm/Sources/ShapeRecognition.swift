@@ -52,8 +52,7 @@ enum ShapeRecognition {
                                   size: CGFloat, pageWidth: CGFloat, end: CGPoint) -> InkShape? {
         var bestError = CGFloat.greatestFiniteMagnitude
         var fitted: [CGPoint] = []
-        // Evaluate orientations for recognition, but the emitted shape has
-        // screen-horizontal/vertical edges (never a rotated rectangle).
+        // Fit all four sides in physical page coordinates, including rotated rectangles.
         for i in 1..<candidates.count {
             let dx = candidates[i].x - candidates[i - 1].x
             let dy = candidates[i].y - candidates[i - 1].y
@@ -103,13 +102,7 @@ enum ShapeRecognition {
         }
         guard fitted.count == 4,
               bestError < max(6 / pageWidth, size * 0.055) else { return nil }
-        let minX = fitted.map(\.x).min()!, maxX = fitted.map(\.x).max()!
-        let minY = fitted.map(\.y).min()!, maxY = fitted.map(\.y).max()!
-        // Fitted corners define the bounding box; snap it to absolute 0°.
-        let corners = [pagePoint(CGPoint(x: minX, y: minY)),
-                       pagePoint(CGPoint(x: maxX, y: minY)),
-                       pagePoint(CGPoint(x: maxX, y: maxY)),
-                       pagePoint(CGPoint(x: minX, y: maxY))]
+        let corners = fitted.map { pagePoint($0) }
         let physicalEnd = physical(end)
         var handle = 0, nearest = CGFloat.greatestFiniteMagnitude
         for i in 0..<4 {

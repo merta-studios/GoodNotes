@@ -1,4 +1,4 @@
-"""Numerical V21 layout regression checks (not an iOS/Swift compiler).
+"""Numerical V22 layout regression checks (not an iOS/Swift compiler).
 
 Run from the repository root: python3 scripts/check_geometry.py
 These assert the reference geometry and source contracts; visual/device
@@ -8,9 +8,9 @@ from pathlib import Path
 from math import cos, sin, pi, hypot
 
 root = Path(__file__).resolve().parent.parent
-view = (root / "GoodNotesBetaV21.swiftpm/Sources/NotebookView.swift").read_text()
-model = (root / "GoodNotesBetaV21.swiftpm/Sources/Stroke.swift").read_text()
-fit = (root / "GoodNotesBetaV21.swiftpm/Sources/ShapeRecognition.swift").read_text()
+view = (root / "GoodNotesBetaV22.swiftpm/Sources/NotebookView.swift").read_text()
+model = (root / "GoodNotesBetaV22.swiftpm/Sources/Stroke.swift").read_text()
+fit = (root / "GoodNotesBetaV22.swiftpm/Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
@@ -54,7 +54,7 @@ assert "case .polyline:" in model and "static func simplify(" in fit
 assert "resizedRectangle(template, to: corner)" in view
 assert "shape.corners = corners" in view
 assert "shape.start = opposite" in view
-assert "max(opposite.x, target.x)" in view
+assert "shape.end = corners[handle]" in view and "projectionU" in view
 assert "snappedLineEnd(from: template.start, toward: candidate)" in view
 assert "if tool == .fineliner { reportSnap(strokeStartSnap) }" not in view
 assert "counts.contains(where: { $0 < minimumSupport })" in fit
@@ -70,8 +70,8 @@ assert "canvasFeedback.alignmentOccurred(at: location)" in view
 assert not (root / "Design/BarCornerReference.jpeg").exists()
 assert "let radius: CGFloat = 23" in view
 
-# The diagonal can cross the fixed opposite corner in all quadrants;
-# regardless of direction every edge remains screen-axis aligned.
+# Existing axis-aligned shapes may still cross their opposite corner in all
+# quadrants; the new rotated-fit case below must not lose that behavior.
 for ox, oy in [(0, 0), (.42, .71)]:
     for tx, ty in [(-.15, -.2), (.1, -.2), (-.15, .2), (.1, .2)]:
         tx += ox; ty += oy
@@ -81,6 +81,28 @@ for ox, oy in [(0, 0), (.42, .71)]:
         assert all(corners[i][1] == corners[(i+1)%4][1] or
                    corners[i][0] == corners[(i+1)%4][0] for i in range(4))
         assert (tx, ty) in corners and (ox, oy) in corners
+
+# A tilted rectangle preserves perpendicular local axes and holds the dragged
+# corner at the exact stylus coordinate (physical page coordinates).
+for degrees in (27, 48, 78, 135):
+    a = degrees*pi/180
+    ux, uy = cos(a), sin(a)
+    ox, oy = .32, .48
+    tx, ty = .73, .69
+    dx, dy = tx-ox, ty-oy
+    u = dx*ux+dy*uy
+    v = -dx*uy+dy*ux
+    next_corner = (ox-uy*v, oy+ux*v)
+    prev_corner = (ox+ux*u, oy+uy*u)
+    assert hypot(next_corner[0]+prev_corner[0]-ox-tx,
+                 next_corner[1]+prev_corner[1]-oy-ty) < 1e-10
+    assert abs((next_corner[0]-ox)*(prev_corner[0]-ox) +
+               (next_corner[1]-oy)*(prev_corner[1]-oy)) < 1e-10
+    assert abs(hypot(tx-ox,ty-oy) - hypot(u,v)) < 1e-10
+    snapped = round((a + 20*pi/180)/(pi/4)) * pi/4
+    assert abs(snapped - pi/4*round(snapped/(pi/4))) < 1e-10
+assert "let corners = fitted.map { pagePoint($0) }" in fit
+assert "let clippedShapes = erasePrecision(shapes" in model
 
 # Angular quantization maintains physical length and snaps to 45° multiples.
 for angle in [i*pi/4 + pi/100 for i in range(-4, 5)]:
@@ -147,4 +169,4 @@ assert max(0, abs(89*pi/180) - pi/2) == 0
 assert abs(max(0, abs(100*pi/180) - pi/2) - 10*pi/180) < 1e-10
 assert "angle = accumulatedRoll < 0 ? beyond : -beyond" in view
 assert "let snapped = CGFloat(sector) * .pi / 4" in view  # Only form line handles.
-print("OK: bar arcs, shadow fillets, docks, canvas, clipping, axis-aligned bidirectional resize, 45° snapping, history, RDP and rotated selection geometry")
+print("OK: bar arcs, docks, canvas, rotated corner resize, snapping, history and geometry")

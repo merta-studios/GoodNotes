@@ -129,10 +129,10 @@ final class EraserModeButton: AccessoryButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         if compact {
-            // Side docks: icon above a real system chevron, both upright.
-            glyph.frame = CGRect(x: (bounds.width - 21) / 2, y: 2, width: 21, height: 21)
-            chevron.frame = CGRect(x: (bounds.width - 13) / 2, y: bounds.height - 14,
-                                   width: 13, height: 11)
+            // Side docks: icon and arrow sit beside each other in one square.
+            glyph.frame = CGRect(x: 3, y: (bounds.height - 20) / 2, width: 20, height: 20)
+            chevron.frame = CGRect(x: bounds.width - 13, y: (bounds.height - 10) / 2,
+                                   width: 10, height: 10)
         } else {
             glyph.frame = CGRect(x: 6, y: 5, width: 26, height: bounds.height - 10)
             chevron.frame = CGRect(x: bounds.width - 22, y: (bounds.height - 15) / 2,
@@ -247,7 +247,6 @@ final class AccessoryBubble: UIView {
     var pointerY: CGFloat = 55 { didSet { setNeedsLayout() } }
     private let shape = CAShapeLayer()
     let contentView = UIView()
-    private let contentMask = CAShapeLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -264,7 +263,7 @@ final class AccessoryBubble: UIView {
         shape.shadowOffset = CGSize(width: 0, height: 8)
         layer.insertSublayer(shape, at: 0)
         contentView.backgroundColor = .clear
-        contentView.layer.mask = contentMask
+        // Content sits inside the body; masking here clipped native glass controls.
         addSubview(contentView)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -296,32 +295,45 @@ final class AccessoryBubble: UIView {
         case .left: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 0))
         case .right: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 12))
         }
-        let path = UIBezierPath(roundedRect: body, cornerRadius: 22)
-        let tipX = min(max(14, pointerX), bounds.width - 14)
-        let tipY = min(max(14, pointerY), bounds.height - 14)
-        let tail = UIBezierPath()
-        switch pointerEdge {
-        case .top:
-            tail.move(to: CGPoint(x: tipX - 13, y: body.minY))
-            tail.addLine(to: CGPoint(x: tipX, y: bounds.minY))
-            tail.addLine(to: CGPoint(x: tipX + 13, y: body.minY))
-        case .bottom:
-            tail.move(to: CGPoint(x: tipX - 13, y: body.maxY))
-            tail.addLine(to: CGPoint(x: tipX, y: bounds.maxY))
-            tail.addLine(to: CGPoint(x: tipX + 13, y: body.maxY))
-        case .left:
-            tail.move(to: CGPoint(x: body.minX, y: tipY - 13))
-            tail.addLine(to: CGPoint(x: bounds.minX, y: tipY))
-            tail.addLine(to: CGPoint(x: body.minX, y: tipY + 13))
-        case .right:
-            tail.move(to: CGPoint(x: body.maxX, y: tipY - 13))
-            tail.addLine(to: CGPoint(x: bounds.maxX, y: tipY))
-            tail.addLine(to: CGPoint(x: body.maxX, y: tipY + 13))
+        let tipX = min(max(body.minX + 28, pointerX), body.maxX - 28)
+        let tipY = min(max(body.minY + 28, pointerY), body.maxY - 28)
+        let r: CGFloat = 22, w: CGFloat = 13
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: body.minX + r, y: body.minY))
+        if pointerEdge == .top {
+            path.addLine(to: CGPoint(x: tipX - w, y: body.minY))
+            path.addLine(to: CGPoint(x: tipX, y: bounds.minY))
+            path.addLine(to: CGPoint(x: tipX + w, y: body.minY))
         }
-        tail.close(); path.append(tail)
+        path.addLine(to: CGPoint(x: body.maxX - r, y: body.minY))
+        path.addQuadCurve(to: CGPoint(x: body.maxX, y: body.minY + r),
+                          controlPoint: CGPoint(x: body.maxX, y: body.minY))
+        if pointerEdge == .right {
+            path.addLine(to: CGPoint(x: body.maxX, y: tipY - w))
+            path.addLine(to: CGPoint(x: bounds.maxX, y: tipY))
+            path.addLine(to: CGPoint(x: body.maxX, y: tipY + w))
+        }
+        path.addLine(to: CGPoint(x: body.maxX, y: body.maxY - r))
+        path.addQuadCurve(to: CGPoint(x: body.maxX - r, y: body.maxY),
+                          controlPoint: CGPoint(x: body.maxX, y: body.maxY))
+        if pointerEdge == .bottom {
+            path.addLine(to: CGPoint(x: tipX + w, y: body.maxY))
+            path.addLine(to: CGPoint(x: tipX, y: bounds.maxY))
+            path.addLine(to: CGPoint(x: tipX - w, y: body.maxY))
+        }
+        path.addLine(to: CGPoint(x: body.minX + r, y: body.maxY))
+        path.addQuadCurve(to: CGPoint(x: body.minX, y: body.maxY - r),
+                          controlPoint: CGPoint(x: body.minX, y: body.maxY))
+        if pointerEdge == .left {
+            path.addLine(to: CGPoint(x: body.minX, y: tipY + w))
+            path.addLine(to: CGPoint(x: bounds.minX, y: tipY))
+            path.addLine(to: CGPoint(x: body.minX, y: tipY - w))
+        }
+        path.addLine(to: CGPoint(x: body.minX, y: body.minY + r))
+        path.addQuadCurve(to: CGPoint(x: body.minX + r, y: body.minY),
+                          controlPoint: CGPoint(x: body.minX, y: body.minY))
+        path.close()
         contentView.frame = bounds
-        contentMask.frame = contentView.bounds
-        contentMask.path = UIBezierPath(rect: body.insetBy(dx: 2, dy: 2)).cgPath
         shape.frame = bounds
         shape.path = path.cgPath
     }

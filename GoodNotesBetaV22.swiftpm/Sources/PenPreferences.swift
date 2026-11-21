@@ -133,11 +133,12 @@ struct PenFamilyOptions: Codable, Equatable {
         }
         return result
     }
-    var subtype: PenSubtypeOptions { subtypes[activeKind] ?? PenSubtypeOptions() }
+    var subtype: PenSubtypeOptions { subtypes[activeKind == "rounded" ? "round" : activeKind] ?? PenSubtypeOptions() }
     mutating func updateSubtype(_ update: (inout PenSubtypeOptions) -> Void) {
+        let key = activeKind == "rounded" ? "round" : activeKind
         var value = subtype
         update(&value)
-        subtypes[activeKind] = value
+        subtypes[key] = value
     }
     mutating func setHold(_ enabled: Bool) {
         drawAndHold = enabled
@@ -171,6 +172,12 @@ final class PenSettingsStore {
         values = saved.flatMap { try? JSONDecoder().decode([String: PenFamilyOptions].self, from: $0) } ?? [:]
         for family in PenFamily.allCases where values[family.rawValue] == nil {
             values[family.rawValue] = PenFamilyOptions.defaults(family)
+        }
+        // Migrate a saved rounded-only marker profile without losing its settings.
+        if var marker = values[PenFamily.marker.rawValue],
+           marker.subtypes["round"] == nil, let previous = marker.subtypes["rounded"] {
+            marker.subtypes["round"] = previous
+            values[PenFamily.marker.rawValue] = marker
         }
         // Shape keeps its own toggles; only its visible color/size collection is shared.
     }
