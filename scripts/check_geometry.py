@@ -8,9 +8,9 @@ from pathlib import Path
 from math import cos, sin, pi, hypot
 
 root = Path(__file__).resolve().parent.parent
-view = (root / "GoodNotesBetaV24.swiftpm/Sources/NotebookView.swift").read_text()
-model = (root / "GoodNotesBetaV24.swiftpm/Sources/Stroke.swift").read_text()
-fit = (root / "GoodNotesBetaV24.swiftpm/Sources/ShapeRecognition.swift").read_text()
+view = (root / "GoodNotesBetaV25.swiftpm/Sources/NotebookView.swift").read_text()
+model = (root / "GoodNotesBetaV25.swiftpm/Sources/Stroke.swift").read_text()
+fit = (root / "GoodNotesBetaV25.swiftpm/Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.

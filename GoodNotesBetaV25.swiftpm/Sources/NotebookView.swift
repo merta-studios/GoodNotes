@@ -184,11 +184,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var inkLayers: [UIImage?] = [nil, nil, nil]
     private var inkLayerCount = -1
     private var inkLayerSize: CGSize = .zero
-    private var settlingID: UUID?
-    private var settlingFrom: [StrokeSample] = []
-    private var settlingTo: [StrokeSample] = []
-    private var settlingStart: CFTimeInterval = 0
-    private var settlingLink: CADisplayLink?
+    // Raw samples of the current gesture only. Both smoothing passes are
+    // computed from these, so repeated Pencil updates never compound blur.
+    private var liveRawSamples: [StrokeSample] = []
     private func invalidateInkLayers() {
         inkLayerCount = -1
         inkLayers = [nil, nil, nil]
@@ -411,7 +409,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let onOpener = self.penSource.map {
                     $0.convert($0.bounds, to: self).contains(point)
                 } ?? false
-                if !onOpener { self.closePenPanel(animated: false) }
+                let onTool = [self.lassoButton, self.penButton, self.eraserButton].contains {
+                    $0.convert($0.bounds, to: self).contains(point)
+                }
+                if !onOpener && !onTool { self.closePenPanel(animated: true) }
             }
             guard let kind = self.openPopover else { return }
             let source = (kind == .lasso || kind == .lassoAdvanced) ? self.lassoButton :
@@ -478,7 +479,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         configure(eraserButton, image: "BWEraserBlack", label: "Radiergummi", action: #selector(selectEraser))
         // Only Bar 2 switches its selected tile from white to black in Dark Mode.
         selectedTile.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.39, alpha: 1) : .white }
-        selectedTile.layer.cornerRadius = 10
+        selectedTile.layer.cornerRadius = 13
         selectedTile.isUserInteractionEnabled = false
         for plate in [lassoHoverFrame, penHoverFrame, eraserHoverFrame] {
             plate.backgroundColor = AppTheme.toolHover
@@ -580,7 +581,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     deinit {
-        settlingLink?.invalidate()
         spring?.invalidate()
         hoverExpiry?.invalidate()
         squeezeTimer?.invalidate()
@@ -639,7 +639,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func select(_ newTool: DrawingTool, from button: ToolButton? = nil,
                         pencilGesture: Bool = false) {
         guard scrubOriginal == nil else { return }
-        finishSettlingStroke()
         let fromPencil = pencilGesture || button?.wasPressedByPencil == true
         if activePencil != nil {
             // Don't merge a pen stroke with erasing if a double tap arrives mid-stroke.
@@ -648,7 +647,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         if tool == newTool {
-            if penPanel != nil { closePenPanel(animated: false); return }
+            if penPanel != nil { closePenPanel(animated: true); return }
             if let presented = window?.rootViewController?.presentedViewController {
                 presented.dismiss(animated: false)
                 return // A second tap closes the window; it must not hide Bar 3.
@@ -670,7 +669,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // A new tool always restores the dock, but its visibility is NOT saved.
         if floatingHidden { floatingHidden = false; floatingBar.isHidden = false }
         closePopover(animated: false)
-        closePenPanel(animated: false)
+        closePenPanel(animated: true)
         if let presented = window?.rootViewController?.presentedViewController {
             presented.dismiss(animated: false)
         }
@@ -743,7 +742,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             newTool == .lasso ? lassoButton : penButton
         UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.selectedTile.frame = target.frame.insetBy(dx: target === self.lassoButton ? 11 : 4, dy: 4)
+            self.selectedTile.frame = target.frame
         }
         updateSelectedTilePress()
         updateHoverCursor()
@@ -1173,14 +1172,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         positionPopover(animated: withinLasso)
         if withinLasso {
+            let actionOrigin = lassoAdvancedButton.center
             UIView.animate(withDuration: 0.52, delay: 0,
                            options: [.curveEaseInOut, .beginFromCurrentState]) {
                 for item in outgoing {
                     item.alpha = 0
-                    item.transform = CGAffineTransform(translationX: -direction * travel, y: 0)
+                    if item === self.lassoAdvancedButton {
+                        // UIButton's release animation owns its transform;
+                        // moving the center prevents an opposing rightward snap.
+                        self.lassoAdvancedButton.center.x = actionOrigin.x - direction * travel
+                    } else {
+                        item.transform = CGAffineTransform(translationX: -direction * travel, y: 0)
+                    }
                 }
                 for item in incoming { item.alpha = 1; item.transform = .identity }
             } completion: { _ in
+                self.lassoAdvancedButton.center = actionOrigin
                 if kind == .lassoAdvanced && self.lassoMode == .rectangle {
                     for item in [self.lassoCloseLoopLabel, self.lassoCloseLoopSwitch,
                                  self.lassoCloseLoopHoverRow] { item.isHidden = true }
@@ -1480,96 +1487,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         previewShape = nil
         guard before != page.strokes else { return }
         if tool == .eraser { invalidateInkLayers() }
-        // History records the settled geometry. For a brief moment the canvas
-        // still shows the as-drawn samples, then animates the entire line into
-        // the corrected path. The stable raster cache excludes it until done.
-        var settlement: (UUID, [StrokeSample], [StrokeSample])?
-        if tool != .eraser && tool != .drawShape,
-           let index = page.strokes.indices.last,
-           page.strokes[index].shape == nil && !page.strokes[index].wasPrecisionClipped {
-            let amount = penSettings.options(activePenFamily).subtype.stabilization
-            let original = page.strokes[index].samples
-            if amount > 0 && original.count >= 4 {
-                let corrected = settledSamples(original, amount: amount)
-                if corrected != original {
-                    settlement = (page.strokes[index].id, original, corrected)
-                    page.strokes[index].samples = corrected
-                }
-            }
-        }
+        // The live stroke already contains both smoothing passes. Its geometry
+        // and the undo snapshot are identical at lift: no second pass, delayed
+        // morph or transient white cache redraw after releasing the Pencil.
         undoStack.append(HistoryEntry(before: before, after: page.strokes))
-        if let (id, original, corrected) = settlement {
-            page.strokes[page.strokes.count - 1].samples = original
-            beginSettlingStroke(id: id, from: original, to: corrected)
-        }
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll() // A new stroke invalidates the redo branch.
         updateHistoryButtons()
         reconcileSelectionAfterHistory()
-    }
-
-    private func settledSamples(_ samples: [StrokeSample], amount: Int) -> [StrokeSample] {
-        let radius = min(24, 4 + amount / 5)
-        let strength = 0.25 + Double(amount) * 0.007
-        var result = samples
-        for index in 1..<(samples.count - 1) {
-            let left = max(0, index - radius), right = min(samples.count - 1, index + radius)
-            var sumX = 0.0, sumY = 0.0, total = 0.0
-            for neighbor in left...right {
-                let weight = Double(radius + 1 - abs(index - neighbor))
-                sumX += samples[neighbor].x * weight
-                sumY += samples[neighbor].y * weight
-                total += weight
-            }
-            let edge = min(1.0, Double(min(index, samples.count - 1 - index)) / Double(radius))
-            let blend = strength * edge
-            result[index].x += (sumX / total - samples[index].x) * blend
-            result[index].y += (sumY / total - samples[index].y) * blend
-        }
-        return result // first and last endpoints stay anchored
-    }
-
-    private func beginSettlingStroke(id: UUID, from: [StrokeSample], to: [StrokeSample]) {
-        settlingID = id
-        settlingFrom = from
-        settlingTo = to
-        settlingStart = CACurrentMediaTime()
-        settlingLink?.invalidate()
-        let link = CADisplayLink(target: self, selector: #selector(advanceSettlingStroke(_:)))
-        link.preferredFramesPerSecond = 60
-        link.add(to: .main, forMode: .common)
-        settlingLink = link
-        setNeedsDisplay()
-    }
-
-    @objc private func advanceSettlingStroke(_ link: CADisplayLink) {
-        guard let id = settlingID, page.strokes.last?.id == id else {
-            settlingID = nil
-            settlingLink?.invalidate(); settlingLink = nil
-            settlingFrom.removeAll(); settlingTo.removeAll()
-            invalidateInkLayers()
-            return
-        }
-        let progress = min(1, max(0, (link.timestamp - settlingStart) / 0.34))
-        if progress >= 1 { finishSettlingStroke(); return }
-        let eased = progress * progress * (3 - 2 * progress)
-        let index = page.strokes.count - 1
-        for i in settlingFrom.indices {
-            page.strokes[index].samples[i].x = settlingFrom[i].x +
-                (settlingTo[i].x - settlingFrom[i].x) * eased
-            page.strokes[index].samples[i].y = settlingFrom[i].y +
-                (settlingTo[i].y - settlingFrom[i].y) * eased
-        }
-        setNeedsDisplay()
-    }
-
-    private func finishSettlingStroke() {
-        guard let id = settlingID else { return }
-        if page.strokes.last?.id == id { page.strokes[page.strokes.count - 1].samples = settlingTo }
-        settlingID = nil
-        settlingLink?.invalidate(); settlingLink = nil
-        settlingFrom.removeAll(); settlingTo.removeAll()
-        setNeedsDisplay()
     }
 
     private var availableScrubSteps: Int {
@@ -1693,7 +1618,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func performUndo(steps: Int) {
         guard activePencil == nil, steps > 0, !undoStack.isEmpty else { return }
-        finishSettlingStroke()
         clearSelection()
         for _ in 0..<min(steps, undoStack.count) {
             let entry = undoStack.removeLast()
@@ -1715,7 +1639,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func performRedo(steps: Int) {
         guard activePencil == nil, steps > 0, !redoStack.isEmpty else { return }
-        finishSettlingStroke()
         clearSelection()
         for _ in 0..<min(steps, redoStack.count) {
             let entry = redoStack.removeLast()
@@ -2750,11 +2673,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard let panel = penPanel, let source = penSource,
               bounds.width > 0, bounds.height > 0 else { return }
         let anchor = source.convert(source.bounds, to: self)
-        let width = min(panel.preferredContentSize.width + 16, bounds.width - 24)
+        let edge = penSelectionOnly ? DockEdge.top : floatingDock
+        let side = edge == .left || edge == .right
+        let width = min(panel.preferredContentSize.width + (side ? 16 : 8), bounds.width - 24)
         let desiredHeight = panel.preferredContentSize.height + 16
         let height = min(desiredHeight, max(190,
             bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - 30))
-        let edge = penSelectionOnly ? DockEdge.top : floatingDock
         let minY = max(12, safeAreaInsets.top + 5)
         let maxY = max(minY, bounds.height - safeAreaInsets.bottom - height - 12)
         let pointer: AccessoryBubble.PointerEdge
@@ -2778,9 +2702,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penBubble.pointerEdge = pointer
         penBubble.pointerX = anchor.midX - target.minX
         penBubble.pointerY = anchor.midY - target.minY
-        let padX: CGFloat = pointer == .left ? 18 : 8
-        let padY: CGFloat = pointer == .top ? 18 : 8
-        let panelWidth = max(1, width - (pointer == .left || pointer == .right ? 26 : 16))
+        let padX: CGFloat = pointer == .left ? 12 : 4
+        let padY: CGFloat = pointer == .top ? 12 : 0
+        let panelWidth = max(1, width - (side ? 16 : 8))
         panel.view.frame = CGRect(x: padX, y: padY,
                                   width: panelWidth, height: panel.preferredContentSize.height)
         // The outer shell scrolls even if the system cannot fit the content
@@ -2836,7 +2760,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                  section: PenSettingsViewController.Section, from source: UIView) {
         if penPanel != nil {
             let sameOpener = penSource === source
-            closePenPanel(animated: false)
+            closePenPanel(animated: sameOpener)
             if sameOpener { return }
         }
         let panel = PenSettingsViewController(family: family, section: section, store: penSettings)
@@ -2859,7 +2783,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                 from source: UIView, forSelection: Bool = false) {
         if penPanel != nil {
             let sameOpener = penSource === source
-            closePenPanel(animated: false)
+            closePenPanel(animated: sameOpener)
             if sameOpener { return }
         }
         let panel = PenPaletteViewController(family: family, store: penSettings,
@@ -3028,8 +2952,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         eraserHoverFrame.frame = eraserButton.frame
         let selectedButton = tool == .lasso ? lassoButton :
             tool == .eraser ? eraserButton : penButton
-        selectedTile.frame = selectedButton.frame.insetBy(
-            dx: selectedButton === lassoButton ? 11 : 4, dy: 4)
+        selectedTile.frame = selectedButton.frame
         // Fixed 2:1 sibling of the movable bar; never receives the dock pan.
         let historyWidth = 2 * barHeight
         if scrubOriginal == nil && !restoringHistoryBar {
@@ -3150,7 +3073,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             drawInk(in: ctx, frame: frame)
             return
         }
-        let writing = (activePencil != nil && tool != .lasso) || settlingID != nil
+        let writing = activePencil != nil && tool != .lasso
         let stableCount = max(0, page.strokes.count - (writing ? 1 : 0))
         if inkLayerCount != stableCount || inkLayerSize != frame.size {
             let size = frame.size
@@ -3674,9 +3597,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if let last = page.strokes[page.strokes.count - 1].samples.last,
                    hypot((next.x - last.x) * Double(pageSize.width),
                          (next.y - last.y) * Double(pageSize.height)) < 0.08 { continue }
-                // Never low-pass the newest point: its screen position is the Pencil tip.
-                // stabilizeCurrentStroke only revisits points further behind the tip.
+                // The raw tip remains under the Pencil; both smoothing passes
+                // update the trailing ink BEFORE lift, never at completion.
                 page.strokes[page.strokes.count - 1].samples.append(next)
+                liveRawSamples.append(next)
                 let stabilization = penSettings.options(activePenFamily).subtype.stabilization
                 if stabilization > 0 { stabilizeCurrentStroke(amount: stabilization) }
                 if tool == .drawShape, update.timestamp - lastShapePreviewTime >= 0.09 {
@@ -3709,20 +3633,41 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func stabilizeCurrentStroke(amount: Int) {
         guard let last = page.strokes.indices.last,
-              page.strokes[last].samples.count >= 4 else { return }
-        let weight = Double(amount) / 100 * 0.85
-        // Only the recent tail needs revisiting. Copying and smoothing every
-        // accumulated sample at every Pencil event was quadratic in length.
-        let end = page.strokes[last].samples.count - 2
-        let start = max(1, end - 22)
-        for index in start..<end {
-            let before = page.strokes[last].samples[index - 1]
-            let after = page.strokes[last].samples[index + 1]
-            let avgX = (before.x + after.x) / 2
-            let avgY = (before.y + after.y) / 2
-            let current = page.strokes[last].samples[index]
-            page.strokes[last].samples[index].x = current.x + (avgX - current.x) * weight
-            page.strokes[last].samples[index].y = current.y + (avgY - current.y) * weight
+              liveRawSamples.count == page.strokes[last].samples.count,
+              liveRawSamples.count >= 4 else { return }
+        let count = liveRawSamples.count
+        let radius = min(24, 4 + amount / 5)
+        let firstWeight = Double(amount) / 100 * 0.85
+        let secondWeight = 0.25 + Double(amount) * 0.007
+        // Bounded tail: O(radius²) per Pencil sample, not O(total stroke²).
+        // Keep the first sample and the newest point fixed at all times.
+        let first = max(0, count - 3 * radius - 4)
+        var stage = Array(liveRawSamples[first..<count])
+        if count > 2 {
+            for index in max(1, first)..<(count - 1) {
+                let before = liveRawSamples[index - 1]
+                let after = liveRawSamples[index + 1]
+                stage[index - first].x +=
+                    ((before.x + after.x) / 2 - liveRawSamples[index].x) * firstWeight
+                stage[index - first].y +=
+                    ((before.y + after.y) / 2 - liveRawSamples[index].y) * firstWeight
+            }
+        }
+        for index in max(1, count - 2 * radius - 2)..<(count - 1) {
+            let left = max(first, index - radius)
+            let right = min(count - 1, index + radius)
+            var sumX = 0.0, sumY = 0.0, total = 0.0
+            for neighbor in left...right {
+                let weight = Double(radius + 1 - abs(index - neighbor))
+                sumX += stage[neighbor - first].x * weight
+                sumY += stage[neighbor - first].y * weight
+                total += weight
+            }
+            let edge = min(1.0, Double(min(index, count - 1 - index)) / Double(radius))
+            let blend = secondWeight * edge
+            let base = stage[index - first]
+            page.strokes[last].samples[index].x = base.x + (sumX / total - base.x) * blend
+            page.strokes[last].samples[index].y = base.y + (sumY / total - base.y) * blend
         }
     }
 
@@ -3777,16 +3722,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // Finish the in-flight correction at its PRESENT location, not the
-        // eventual target: starting another stroke must not teleport old ink.
-        if settlingID != nil {
-            settlingLink?.invalidate(); settlingLink = nil
-            settlingID = nil; settlingFrom.removeAll(); settlingTo.removeAll()
-            if let last = undoStack.last {
-                undoStack[undoStack.count - 1] = HistoryEntry(before: last.before, after: page.strokes)
-            }
-            invalidateInkLayers()
-        }
         stopSpring()
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if touch.type == .pencil {
@@ -3821,6 +3756,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 holdTimer?.invalidate()
                 holdTimer = nil
                 pendingHistoryBefore = page.strokes
+                liveRawSamples.removeAll(keepingCapacity: true)
                 heldShape = nil
                 previewShape = nil
                 lastShapePreviewTime = 0
@@ -3987,6 +3923,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     recordCompletedGesture()
                 }
                 activePencil = nil
+                liveRawSamples.removeAll(keepingCapacity: true)
                 updateHistoryButtons()
                 lastEraserPoint = nil
                 // Hover recognition may pause during contact. Show a provisional

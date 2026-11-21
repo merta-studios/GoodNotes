@@ -397,7 +397,9 @@ class GlassCloseButton: UIButton {
         super.init(frame: frame)
         let image = UIImage(systemName: "xmark", withConfiguration:
             UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
-        #if compiler(>=6.2)
+        // Swift Playground 4.7 ships Swift 6 + the iOS 26 SDK, NOT Swift 6.2.
+        // The old 6.2 gate silently selected the non-glass fallback on iPad.
+        #if compiler(>=6.0)
         if #available(iOS 26.0, *) {
             var glass = UIButton.Configuration.glass()
             glass.image = image

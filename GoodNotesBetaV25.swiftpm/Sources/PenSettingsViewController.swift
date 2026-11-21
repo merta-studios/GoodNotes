@@ -421,7 +421,9 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         }
         // Popover height changes as the nib mode changes; long pages scroll.
         let total = contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing
-        preferredContentSize = CGSize(width: 380, height: min(670, total + 100))
+        // pageWindow starts at 72; its bottom inset is 14. Nothing else is
+        // reserved below the final option row. Long pages scroll internally.
+        preferredContentSize = CGSize(width: 380, height: min(700, total + 86))
         view.setNeedsLayout()
         onBubbleSizeChange?()
     }
