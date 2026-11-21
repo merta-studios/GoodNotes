@@ -41,7 +41,7 @@ assert model.count("appearance: stroke.appearance") >= 2
 assert "lastNonEraserTool" in view and "penDock.onFamily" in view
 assert "for kind in PenFamily.allCases" in dock
 assert "onFamily?(family, family == self.family, button)" in dock
-assert "onReorder?(reorderIndex, target, source)" in dock
+assert "onReorder?(reorderIndex, next, source)" in dock
 assert "onReorderEnd?()" in dock
 assert "min(7.5, CGFloat(colorCount" in dock and "colorsScroll.isScrollEnabled" in dock
 assert "preview(options)" in settings and "GlassCloseButton" in settings
@@ -144,7 +144,8 @@ assert '"EEAEAF", "F2CBA4", "F2E094", "BAE7AC"' in prefs
 assert '"Farbpalette", "Angepasst"' in palette
 assert "holdRemoval = Timer.scheduledTimer" in palette and "hold.minimumPressDuration = 0.24" in palette
 assert "selectionFill" in palette and "onSelectionFill?(step)" in palette
-assert "forSelection ? [.up, .down]" in view and "fillSelection(_ step: Int)" in view
+assert "let edge = penSelectionOnly ? DockEdge.top : floatingDock" in view
+assert "pointer = below ? .top : .bottom" in view and "fillSelection(_ step: Int)" in view
 assert "subtypes[activeKind == \"rounded\" ? \"round\" : activeKind]" in prefs
 assert "let corners = fitted.map { pagePoint($0) }" in (sources / "ShapeRecognition.swift").read_text()
 assert "let clippedShapes = erasePrecision(shapes" in model and "return result + clippedShapes" in model
@@ -168,10 +169,12 @@ assert "settledSamples(original, amount: amount)" in view
 assert "undoStack.append(HistoryEntry(before: before, after: page.strokes))" in view
 assert "page.strokes[page.strokes.count - 1].samples = original" in view
 assert "let writing = (activePencil != nil && tool != .lasso) || settlingID != nil" in view
-assert "link.preferredFramesPerSecond = 30" in view and "finishSettlingStroke()" in view
-assert "y: y - 22" in settings and "let height = dragging ? width * 2.1 : base" in settings
-assert "y: y + 98" in settings and "patternCards(options.patterns[index]" in settings
-assert "PopoverBubbleBackgroundView" in (sources / "PopoverChrome.swift").read_text()
+assert "link.preferredFramesPerSecond = 60" in view and "finishSettlingStroke()" in view
+assert "y: y - 22" in settings and "let width: CGFloat = 42" in settings
+assert "let height: CGFloat = 42" in settings and "append(sample, height: 56)" not in settings
+assert "patternCards(options.patterns[index]" in settings
+assert "protocol BubbleHostedPanel" in (sources / "PopoverChrome.swift").read_text()
+assert "showPenPanel(panel, from: source" in view and "PopoverChrome.present(" not in view
 assert "shape.strokeColor" in eraser and "floatingBar.layer.shadowOpacity" in view
 assert "selectionRing.isHidden = false" in dock and "dot.frame.insetBy(dx: -3, dy: -3)" in dock
 source = root / "Design/BlattwerkIcons"
@@ -216,9 +219,9 @@ print("OK: V24 tool, UIKit migration, delegate, preferences and asset source con
 chrome = (sources / "PopoverChrome.swift").read_text()
 selection_list = (sources / "SelectionListViewController.swift").read_text()
 recognition = (sources / "ShapeRecognition.swift").read_text()
-assert "outline.path = path.cgPath" in chrome and "if up {" in chrome and "if left {" in chrome
-assert "surface.alpha = 0" in chrome and "surface.transform = CGAffineTransform(scaleX: 0.82" in chrome
-assert "PopoverChrome.present(panel, from: presenter)" in view
+assert "protocol BubbleHostedPanel" in chrome and "hosted.onBubbleDismiss?()" in chrome
+assert "penBubble.pinAnimationToPointer()" in view
+assert "penBubble.transform = CGAffineTransform(scaleX: 0.82" in view
 assert '"Effizientes Löschen ohne Spuren zu hinterlassen."' in view
 assert '"Präzises Löschen für kleine Details."' in view
 assert '"Ganze Striche durch einmaliges Berühren löschen."' in view
@@ -230,12 +233,12 @@ assert "appendColor(at: options.colors.count - 1)" in dock and "swatches.removeL
 assert "UIColor { $0.userInterfaceStyle == .dark ? .white : .black }" in settings
 assert "patternCards(options.patterns[index], at: index)" in settings
 assert "caption.text = String(format: \"%.2f mm\"" in settings
-assert "let height = dragging ? width * 2.1 : base" in settings
+assert "let height: CGFloat = 42" in settings
 assert 'UIAlertAction(title: "Farbe löschen", style: .destructive)' in palette
 assert "store.options(family).presets.swapAt" not in palette  # Mutate through store.edit.
-assert "o.presets.swapAt(current, target)" in palette
+assert "o.presets.swapAt(index, next)" in palette
 assert 'fillLabel.text = "Ausfüllen: \\(selectionFill * 10)%"' in palette
-assert "for step in 1...9" in palette and "forSelection ? [.up, .down]" in view
+assert "for step in 1...9" in palette and "penSelectionOnly ? DockEdge.top" in view
 assert "SelectionListViewController(entries: entries)" in view and "preferredContentSize" in selection_list
 assert "panel.popoverPresentationController?.permittedArrowDirections = below ? [.up] : [.down]" in view
 assert "page.strokes[last].samples.count - 2" in view
@@ -253,7 +256,7 @@ theme = (sources / "AppTheme.swift").read_text()
 assert "static let toolHover" in theme and "AppTheme.toolHover" in eraser
 assert "plate.backgroundColor = AppTheme.toolHover" in view
 assert "lassoButton.frame.midX - 21" in view and "penHoverFrame.frame = penButton.frame" in view
-assert "UIColor(white: 0.23, alpha: 1)" in view
+assert "UIColor(white: 0.39, alpha: 1)" in view
 assert "let needsRebuild = swatches.isEmpty || familyChanged" in dock
 assert "PenFamily.allCases.map { PenDockView.preferredWidth(colorCount:" in view
 assert "selectionPill.backgroundColor = AppTheme.penSelection" in dock
@@ -263,12 +266,12 @@ assert "selectedSurfaceColor = AppTheme.penSelection" in eraser
 assert 'BlattwerkArtwork.fixed(image + "Color"' in settings
 assert "oldRows.forEach { $0.alpha = 0 }" in settings
 assert "newStack.insertArrangedSubview(kept, at: index)" in settings
-assert "contentView = UIScrollView()" in eraser and "contentView.contentSize" in view
+assert "contentView = BubbleScrollView()" in eraser and "contentView.contentSize" in view
 assert "let height = min(desiredHeight" in view
-assert "panel.loadViewIfNeeded()" in chrome and "surface.layer.shadowOpacity = 0" in chrome
+assert "panel.loadViewIfNeeded()" in view and "penBubble.pinAnimationToPointer()" in view
 assert "let presetHeight = (addingFromDock ? 91 : 142)" in palette
 assert 'animate(index, remove)' in palette and 'animateRemoval(at index:' in dock
-assert 'o.presets.swapAt(current, target)' in palette and 'UISelectionFeedbackGenerator(view: grid)' in palette
+assert 'o.presets.swapAt(index, next)' in palette and 'UISelectionFeedbackGenerator(view: grid)' in palette
 assert 'let railTarget = CGRect' in view and 'self.historyBar.frame = railTarget' in view
 assert 'sourceView = menuButton ?? selectionBar' in view and 'style.contentInsets' in list_menu
 assert 'colorDivider.frame = CGRect' in actions
@@ -283,5 +286,36 @@ assert 'template.kind == .circle || template.kind == .ellipse' in view
 assert 'joinConnectedLines() {' not in view
 assert 'RoundedActionButton' in settings and 'RoundedActionButton' in palette
 assert 'private let inkDot = UIView()' in settings
-assert 'thicknessPreview?.widthMM = options.sizes[index]' in settings
+assert 'PenThicknessSampleView' not in settings
 print('OK: V24 first-display, colors, toolbar, type, erasing and edge-case contracts')
+
+# Follow-up: the pen/size/color windows use the SAME host as Lasso/eraser,
+# instead of animating a system UIPopoverPresentationController a second time.
+assert 'let penBubble = AccessoryBubble(frame: .zero)' in view
+assert 'penBubble.contentView.addSubview(panel.view)' in view
+assert 'panel.onBubbleDismiss = { [weak self] in self?.closePenPanel() }' in view
+assert 'penBubble.contentView.isScrollEnabled = desiredHeight > height' in view
+assert 'let edge = penSelectionOnly ? DockEdge.top : floatingDock' in view
+assert 'onBubbleSizeChange?()' in settings and 'onBubbleSizeChange?()' in palette
+assert 'PopoverChrome.present(' not in view
+assert 'panel.onSelectionColor = ' in view
+# Fast Pencil jumps across several palette cells still produce one feedback
+# for *each* newly vacant place; no jump directly from first to last.
+assert 'while target != reorderIndex' in dock
+assert 'while index != target' in palette
+assert 'onReorder?(reorderIndex, next, source)' in dock
+assert 'canvasFeedback.prepare()' in view and 'legacyFeedback.prepare()' in view
+# The direct point mode permits entering the resize mode; eraser fragments
+# expose their sample vertices; an overlapping selection bar is never placed.
+assert 'let noResize = selectionResize\n' in view
+assert 'stroke.wasPrecisionClipped ? stroke.samples.map(\\.point) : []' in view
+assert 'guard let placement else { setSelectionBarVisible(false); return }' in view
+assert 'let ratio = abs(ux - 1) >= abs(vy - 1) ? ux : vy' in view
+# Strokes, thickness grip and viewport release use non-discontinuous paths.
+assert 'link.preferredFramesPerSecond = 60' in view
+assert '(link.timestamp - settlingStart) / 0.34' in view
+assert 'let width: CGFloat = 42' in settings and 'let height: CGFloat = 42' in settings
+assert 'append(sample, height: 56)' not in settings
+assert 'usingSpringWithDamping: 0.82' in view
+assert 'panVelocity.x *= 0.95' in view
+print('OK: follow-up bubble, haptic, selection, thickness and motion contracts')

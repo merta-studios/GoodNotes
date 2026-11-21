@@ -80,9 +80,9 @@ final class RoundedActionButton: AccessoryButton {
     override init(frame: CGRect) {
         super.init(frame: frame)
         restingColor = AppTheme.modeRest
-        hoverSurfaceColor = AppTheme.hover
+        hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
         pressedSurfaceColor = AppTheme.pressed
-        layer.cornerRadius = 19
+        layer.cornerRadius = 22
         titleText.font = AppTheme.futuraDemi(16)
         titleText.adjustsFontSizeToFitWidth = true
         titleText.minimumScaleFactor = 0.8
@@ -97,6 +97,7 @@ final class RoundedActionButton: AccessoryButton {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func layoutSubviews() {
         super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
         titleText.frame = CGRect(x: 17, y: 0, width: bounds.width - (showsArrow ? 50 : 34),
                                  height: bounds.height)
         arrow.frame = CGRect(x: bounds.width - 34, y: (bounds.height - 17) / 2,
@@ -143,7 +144,7 @@ final class EraserModeButton: AccessoryButton {
         selectedSurfaceColor = AppTheme.penSelection
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
-        text.font = AppTheme.futuraDemi(11)
+        text.font = AppTheme.futuraDemi(13)
         text.textColor = AppTheme.ink
         text.adjustsFontSizeToFitWidth = true
         text.minimumScaleFactor = 0.7
@@ -172,10 +173,10 @@ final class EraserModeButton: AccessoryButton {
             chevron.frame = CGRect(x: bounds.width - 13, y: (bounds.height - 10) / 2,
                                    width: 10, height: 10)
         } else {
-            glyph.frame = CGRect(x: 6, y: 5, width: 26, height: bounds.height - 10)
+            glyph.frame = CGRect(x: 5, y: 3, width: 32, height: bounds.height - 6)
             chevron.frame = CGRect(x: bounds.width - 22, y: (bounds.height - 15) / 2,
                                    width: 16, height: 15)
-            text.frame = CGRect(x: 35, y: 0, width: max(1, bounds.width - 61), height: bounds.height)
+            text.frame = CGRect(x: 41, y: 0, width: max(1, bounds.width - 67), height: bounds.height)
         }
     }
 }
@@ -279,13 +280,17 @@ final class EraserSizeButton: UIButton {
 
 // The body's white outline and the triangular tail are one continuous
 // speech-bubble shape; the tail points toward its source button.
+final class BubbleScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+}
+
 final class AccessoryBubble: UIView {
     enum PointerEdge: Equatable { case top, bottom, left, right }
     var pointerEdge: PointerEdge = .top { didSet { setNeedsLayout() } }
     var pointerX: CGFloat = 55 { didSet { setNeedsLayout() } }
     var pointerY: CGFloat = 55 { didSet { setNeedsLayout() } }
     private let shape = CAShapeLayer()
-    let contentView = UIScrollView()
+    let contentView = BubbleScrollView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -304,6 +309,8 @@ final class AccessoryBubble: UIView {
         contentView.backgroundColor = .clear
         contentView.showsVerticalScrollIndicator = true
         contentView.alwaysBounceVertical = false
+        contentView.delaysContentTouches = false
+        contentView.canCancelContentTouches = true
         contentView.clipsToBounds = true
         // Content sits inside the body; masking here clipped native glass controls.
         addSubview(contentView)
@@ -404,7 +411,8 @@ class GlassCloseButton: UIButton {
         configureLegacy(image: image)
         #endif
         accessibilityLabel = "Fenster schließen"
-        // Do not override Apple's pressed, hover or pointer animations.
+        isPointerInteractionEnabled = true
+        // Keep UIKit's native Configuration animations for press/hover.
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -544,6 +552,7 @@ final class LassoModeChoice: AccessoryButton {
     }
     required init?(coder: NSCoder) { fatalError("Use init(mode:)") }
     func setSelected(_ selected: Bool) {
+        selectedSurfaceColor = AppTheme.penSelection
         isSelectedMode = selected
         glyph.image = BlattwerkArtwork.image(mode == .freehand ? "BWLasso" : "BWBoxLasso",
             selected: selected, traits: traitCollection)
