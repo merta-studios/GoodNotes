@@ -49,7 +49,8 @@ enum PenFamily: String, CaseIterable, Codable {
 }
 
 enum PenPalette {
-    // Sampled from the centers of the two palette references, not invented.
+    // The 21 standard and 11 pastel values from the original palette references.
+    // The private source screenshots are deliberately not in the repository.
     static let standard: [String] = [
         "E05048", "E78B42", "EECB4B", "6EC35E", "69A8F8", "66B6CF", "B28BE4", "DE72AC",
         "8F2E27", "904525", "8A5E1D", "316E28", "2C667E", "3B5AAA", "68469D", "893B6D",

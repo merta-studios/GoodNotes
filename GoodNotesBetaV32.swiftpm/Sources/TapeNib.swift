@@ -7,12 +7,18 @@ enum TapeNib {
         let halfHeight = max(4, height * 0.5)
         let halfWidth = max(1.0, halfHeight * 0.095)
         let c = cos(roll), s = sin(roll)
-        return (0..<24).map { index in
-            let angle = CGFloat(index) * 2 * .pi / 24
-            let x = halfWidth * cos(angle), y = halfHeight * sin(angle)
-            return CGPoint(x: center.x + x * c - y * s,
-                           y: center.y + x * s + y * c)
+        var outline: [CGPoint] = []
+        outline.reserveCapacity(24)
+        for index in 0..<24 {
+            let angle: CGFloat = CGFloat(index) * 2 * .pi / 24
+            let x: CGFloat = halfWidth * cos(angle)
+            let y: CGFloat = halfHeight * sin(angle)
+            let rotatedX: CGFloat = x * c - y * s
+            let rotatedY: CGFloat = x * s + y * c
+            outline.append(CGPoint(x: center.x + rotatedX,
+                                   y: center.y + rotatedY))
         }
+        return outline
     }
 
     static func sweptPath(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> CGPath {

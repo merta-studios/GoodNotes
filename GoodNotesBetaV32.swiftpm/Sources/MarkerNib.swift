@@ -20,17 +20,20 @@ enum MarkerNib {
             (halfLength - radius, halfHeight - radius, 0),
             (-halfLength + radius, halfHeight - radius, .pi / 2),
             (-halfLength + radius, -halfHeight + radius, .pi)]
-        let outline = corners.flatMap { corner -> [CGPoint] in
-            let (cx, cy, start) = corner
-            return (0...5).map { i in
-                let angle = start + CGFloat(i) * .pi / 10
-                return CGPoint(x: cx + radius * cos(angle), y: cy + radius * sin(angle))
+        var outline: [CGPoint] = []
+        outline.reserveCapacity(24)
+        for (cx, cy, start) in corners {
+            for i in 0...5 {
+                let angle: CGFloat = start + CGFloat(i) * .pi / 10
+                let localX: CGFloat = cx + radius * cos(angle)
+                let localY: CGFloat = cy + radius * sin(angle)
+                let rotatedX: CGFloat = localX * cosine - localY * sine
+                let rotatedY: CGFloat = localX * sine + localY * cosine
+                outline.append(CGPoint(x: center.x + rotatedX,
+                                       y: center.y + rotatedY))
             }
         }
-        return outline.map { p in
-            CGPoint(x: center.x + p.x * cosine - p.y * sine,
-                    y: center.y + p.x * sine + p.y * cosine)
-        }
+        return outline
     }
 
     // Convex hull of two consecutive impressions is their continuous swept

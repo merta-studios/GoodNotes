@@ -3430,11 +3430,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return CGPoint(x: frame.minX + CGFloat(sample.x) * frame.width,
                            y: frame.minY + CGFloat(sample.y) * frame.height)
         }
-        let points = appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 ?
-            [rawPoints[0], rawPoints[rawPoints.count - 1]] :
-            (stroke.shape == nil && !stroke.wasPrecisionClipped &&
-             stroke.tool != .highlighter && stroke.tool != .tape &&
-             stroke.tool != .pencil ? smoothStroke(rawPoints) : rawPoints)
+        let points: [CGPoint]
+        if appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 {
+            points = [rawPoints[0], rawPoints[rawPoints.count - 1]]
+        } else if stroke.shape == nil && !stroke.wasPrecisionClipped &&
+                    stroke.tool != .highlighter && stroke.tool != .tape &&
+                    stroke.tool != .pencil {
+            points = smoothStroke(rawPoints)
+        } else {
+            points = rawPoints
+        }
         guard let first = points.first else { return }
         ctx.saveGState()
         let alpha: CGFloat = preview ? 0.5 :
@@ -3696,13 +3701,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Only real OPEN contour endpoints attract the Pencil. Never
             // magnetize a point in the middle of an edge or at an arbitrary
             // circle/rectangle grip (including sampled Bézier vertices).
-            let closed = stroke.isClosedFragment || (stroke.shape.map { shape in
-                [.rectangle, .circle, .ellipse].contains(shape.kind) ||
-                    (shape.kind == .polyline && shape.vertices.count > 2 &&
-                     hypot(shape.vertices[0].x - shape.vertices.last!.x,
-                           shape.vertices[0].y - shape.vertices.last!.y) < 0.02)
-            } ?? false)
-            if !closed {
+            if !InkGeometry.isClosedContour(stroke) {
                 if let first = stroke.samples.first { consider(first.point) }
                 if let last = stroke.samples.last { consider(last.point) }
             }
@@ -4489,10 +4488,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             previewOverlay.grainSeed = UInt64(bitPattern: Int64(hoverGrainSequence))
             previewOverlay.markerRectangular = tool == .highlighter &&
                 penSettings.options(.marker).activeKind == "rounded"
-            previewOverlay.nibRoll = (tool == .tape ? penSettings.options(.tape).reactToRotation :
-                penSettings.options(.marker).reactToRotation) ? -currentNibRoll : 0
-            previewOverlay.inkColor = PenPalette.color(penSettings.options(activePenFamily).colors[
-                penSettings.options(activePenFamily).activeColor])
+            let rotationFamily: PenFamily = tool == .tape ? .tape : .marker
+            let rotateNib: Bool = penSettings.options(rotationFamily).reactToRotation
+            previewOverlay.nibRoll = rotateNib ? -currentNibRoll : 0
+            let palette = penSettings.options(activePenFamily)
+            let selectedHex = palette.colors[palette.activeColor]
+            previewOverlay.inkColor = PenPalette.color(selectedHex)
             previewOverlay.eraserDiameter = 2 * eraserRadius
             previewOverlay.isTouching = activePencil != nil && tool == .eraser
             previewOverlay.setNeedsDisplay()

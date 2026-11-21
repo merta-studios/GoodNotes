@@ -67,7 +67,8 @@ assert 'let width: CGFloat = dragging ? 82 : 42' in settings
 assert 'let height: CGFloat = dragging ? 110 : 42' in settings
 assert 'self.dragging ? 24 : 8' in settings  # 110-24 == old 94-8.
 assert 'appearance.reactToRotation ? -CGFloat(stroke.samples[index].roll) : 0' in view
-assert 'penSettings.options(.marker).reactToRotation) ? -currentNibRoll : 0' in view or 'reactToRotation ? -currentNibRoll : 0' in view
+assert 'let rotateNib: Bool = penSettings.options(rotationFamily).reactToRotation' in view
+assert 'previewOverlay.nibRoll = rotateNib ? -currentNibRoll : 0' in view
 
 assert 'func random() -> CGFloat' in grain and 'let count' in grain
 assert 'let major' in grain
