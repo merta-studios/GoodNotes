@@ -2350,11 +2350,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if vertex == 0 || vertex == source.samples.count - 1 {
                 let a = vertex == 0 ? Array(source.samples.reversed()) : source.samples
                 let b = target.endpoint == 0 ? other.samples : Array(other.samples.reversed())
-                page.strokes[index].samples = a + Array(b.dropFirst())
+                let joined = a + Array(b.dropFirst())
+                page.strokes[index].samples = joined
                 page.strokes.removeAll { $0.id == target.id }
                 selectedIDs.remove(target.id)
-                clippedHandleIndices = Array(page.strokes[index].samples.indices)
-                selectionPath = page.strokes[index].samples.map(\.point)
+                // The removed target may have been BEFORE the source in the
+                // array. Use the joined samples, not the stale source index.
+                clippedHandleIndices = Array(joined.indices)
+                selectionPath = joined.map(\.point)
             }
         }
         else if closingFragment, let id = selectionDirectShape,
