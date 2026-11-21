@@ -52,6 +52,10 @@ final class PenDockView: UIView {
             button.layer.cornerRadius = 10
             button.selectedSurfaceColor = .clear // Green pill is behind the selected icon.
             button.hoverSurfaceColor = .clear // One gray hover layer, not a second shade.
+            button.pressedSurfaceColor = .clear // Never overlay the green pill with gray.
+            button.addTarget(self, action: #selector(pressFamily(_:)), for: .touchDown)
+            button.addTarget(self, action: #selector(releaseFamily(_:)),
+                for: [.touchUpInside, .touchUpOutside, .touchCancel])
             button.addTarget(self, action: #selector(pressedFamily(_:)), for: .touchUpInside)
             familyButtons.append((kind, button))
             addSubview(button)
@@ -114,6 +118,7 @@ final class PenDockView: UIView {
         // and count already match the defaults before the first layout.
         let needsRebuild = swatches.isEmpty || familyChanged || state.colors.count != options.colors.count
         let refreshSizes = familyChanged || state.sizes != options.sizes ||
+            state.patterns != options.patterns ||
             state.activeSize != options.activeSize || sizes.first?.image(for: .normal) == nil
         family = newFamily
         state = options
@@ -303,10 +308,10 @@ final class PenDockView: UIView {
             (hovering && hovered.map({ familyHoverPill.frame.midX != $0.center.x }) == true) else { return }
         hoveringSelectedFamily = hovering
         if let hovered {
-            let size = selectionPill.bounds.size == .zero ? hovered.bounds.size :
-                selectionPill.bounds.size
-            familyHoverPill.frame = CGRect(x: hovered.center.x - size.width / 2,
-                y: hovered.center.y - size.height / 2, width: size.width, height: size.height)
+            // Unlike the selected slot, the hover of an idle nib is square.
+            let side: CGFloat = 38
+            familyHoverPill.frame = CGRect(x: hovered.center.x - side / 2,
+                y: hovered.center.y - side / 2, width: side, height: side)
         }
         UIView.animate(withDuration: 0.17, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -474,6 +479,20 @@ final class PenDockView: UIView {
                 ctx.fillPath()
             }
         }.withRenderingMode(.alwaysOriginal)
+    }
+
+    @objc private func pressFamily(_ button: AccessoryButton) {
+        guard familyButtons.contains(where: { $0.0 == family && $0.1 === button }) else { return }
+        UIView.animate(withDuration: 0.13, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.selectionPill.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        }
+    }
+    @objc private func releaseFamily(_ button: AccessoryButton) {
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.selectionPill.transform = .identity
+        }
     }
 
     @objc private func pressedFamily(_ button: AccessoryButton) {
