@@ -9,6 +9,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     private let store: PenSettingsStore
     private let addingFromDock: Bool
     var onChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
     var onSelectionColor: ((String) -> Void)?
     var selectionFill: Int? { didSet {
         if let selectionFill, isViewLoaded {
@@ -370,7 +371,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         present(alert, animated: true)
     }
     @objc private func choosePreset(_ sender: AccessoryButton) {
-        selectedOption()
+        if let onInteraction { onInteraction(sender, sender.wasPressedByPencil) }
+        else { selectedOption() }
         let color = store.options(family).presets[sender.tag]
         if addingFromDock {
             store.edit(family) { o in
@@ -569,10 +571,15 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         transitionContent(forward: tabs.selectedSegmentIndex == 1) { addingPreset = false }
     }
     @objc private func optionsPage() {
+        onInteraction?(optionsButton, optionsButton.wasPressedByPencil)
         transitionContent(forward: true) { settingPage = true }
     }
     @objc private func backPage() {
+        onInteraction?(back, back.wasPressedByPencil)
         transitionContent(forward: false) { settingPage = false }
     }
-    @objc private func closePanel() { PopoverChrome.dismiss(self) }
+    @objc private func closePanel() {
+        onInteraction?(close, close.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
 }

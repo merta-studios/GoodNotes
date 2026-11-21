@@ -63,7 +63,7 @@ assert "for layer in 0...2" in view
 assert "stroke.tool == .highlighter ? 0" in view
 assert "stroke.tool == .tape ? 2 : 1" in view
 assert "markerOpacity: tool == .highlighter ? 0.5 : 1" in view
-assert "appearance.tapeRevealed ? 0.20 : 1" in view
+assert "appearance.tapeRevealed ? 0.25 : 1" in view
 assert "toggleTape(at:" in view and "appearance.tapeRevealed.toggle()" in view
 assert "previewShape = ShapeRecognition.recognize" in view
 assert "let firstWeight = Double(amount) / 100" in view
@@ -73,7 +73,7 @@ for name in ("fineliner, .drawShape", "highlighter", "pencil", "tape"):
     assert name in view
 assert "if !filtered(stroke, lasso: false)" in view
 assert "page.strokes.filter { filtered($0, lasso: true) }" in view
-assert "if toggleTape(at: end) { return }" in view
+assert "if toggleTape(at: end, pencil: true) { return }" in view
 assert "static func hitShape(" in geometry
 
 # Earlier selection/undo/navigation fixes must survive the new toolbar.
@@ -208,7 +208,7 @@ assert "shouldReceive touch: UITouch" in view and "penDock.colorsScroll.bounds.c
 assert "position(button, in: slot)" in dock and "button.center = target" in dock
 assert "selectionPill.frame = slot" in dock and "let needsRebuild =" in dock
 assert "class PenThicknessSlider: UIControl" in settings and "transitionNib" in settings
-assert "ctx.addCurve(to: CGPoint(x: bounds.maxX - 8, y: y)" in settings
+assert "let points: [CGPoint] = (0...36).map" in settings
 assert "let columns = 8" in palette and "if wasDragged { self.onChange?(); self.refresh() }" in palette
 for icon in ("ballpoint", "fountain", "brush", "highlighter", "marker-round",
              "marker-rounded", "pencil-tool", "tape-tool"):

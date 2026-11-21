@@ -432,6 +432,17 @@ class GlassCloseButton: UIButton {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         super.touchesBegan(touches, with: event)
     }
+
+    // Standalone UIKit sheets have no NotebookView feedback owner. The glass
+    // configuration remains UIKit-native; only the successful action signals.
+    func feedback(in host: UIView) {
+        let point = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: host)
+        if wasPressedByPencil, #available(iOS 17.5, *) {
+            UICanvasFeedbackGenerator(view: host).alignmentOccurred(at: point)
+        } else if #available(iOS 17.5, *) {
+            UISelectionFeedbackGenerator(view: host).selectionChanged(at: point)
+        } else { UISelectionFeedbackGenerator().selectionChanged() }
+    }
 }
 
 // Dismissal observes the beginning of any touch outside the window without
