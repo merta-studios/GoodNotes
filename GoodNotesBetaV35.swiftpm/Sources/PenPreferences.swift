@@ -124,6 +124,8 @@ struct PenFamilyOptions: Codable, Equatable {
     var fillOpacity = 0 // 0...10; enabling starts at 1.
     var reactToRotation = true
     var straightTape = false
+    var pencilPressure = true
+    var pencilTilt = true
     var sizes: [Double] = [0.30, 0.90, 1.50]
     var patterns: [PenLinePattern] = [.solid, .solid, .solid]
     var activeSize = 0
@@ -137,7 +139,7 @@ struct PenFamilyOptions: Codable, Equatable {
     static let familyCodingKey = CodingUserInfoKey(rawValue: "penFamily")!
     private enum CodingKeys: String, CodingKey {
         case activeKind, subtypes, drawAndHold, alignShapes, straightLine, fill, fillOpacity,
-             reactToRotation, straightTape, sizes, patterns, activeSize, colors, activeColor,
+             reactToRotation, straightTape, pencilPressure, pencilTilt, sizes, patterns, activeSize, colors, activeColor,
              presets, paletteIsOriginal
     }
     init() {}
@@ -154,6 +156,8 @@ struct PenFamilyOptions: Codable, Equatable {
         fillOpacity = (try? c.decode(Int.self, forKey: .fillOpacity)) ?? base.fillOpacity
         reactToRotation = (try? c.decode(Bool.self, forKey: .reactToRotation)) ?? base.reactToRotation
         straightTape = (try? c.decode(Bool.self, forKey: .straightTape)) ?? base.straightTape
+        pencilPressure = (try? c.decode(Bool.self, forKey: .pencilPressure)) ?? true
+        pencilTilt = (try? c.decode(Bool.self, forKey: .pencilTilt)) ?? true
         sizes = (try? c.decode([Double].self, forKey: .sizes)) ?? base.sizes
         patterns = (try? c.decode([PenLinePattern].self, forKey: .patterns)) ?? base.patterns
         activeSize = (try? c.decode(Int.self, forKey: .activeSize)) ?? base.activeSize
@@ -312,6 +316,8 @@ final class PenSettingsStore {
             current.fillOpacity = defaults.fillOpacity
             current.reactToRotation = defaults.reactToRotation
             current.straightTape = defaults.straightTape
+            current.pencilPressure = defaults.pencilPressure
+            current.pencilTilt = defaults.pencilTilt
         }
     }
 }
@@ -328,5 +334,7 @@ struct InkAppearance: Codable, Equatable {
     var markerOpacity = 1.0
     var tapeRevealed = false
     var straightTape = false
+    var pencilPressure = true
+    var pencilTilt = true
     var reactToRotation = true
 }

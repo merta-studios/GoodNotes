@@ -31,9 +31,9 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: view) }
         return UISelectionFeedbackGenerator()
     }()
-    private func selectedOption() {
-        optionFeedback.selectionChanged()
-        optionFeedback.prepare()
+    private func selectedOption(_ source: UIView? = nil, pencil: Bool = false) {
+        if let source, let onInteraction { onInteraction(source, pencil) }
+        else { optionFeedback.selectionChanged(); optionFeedback.prepare() }
     }
 
     init(family: PenFamily, section: Section, store: PenSettingsStore) {
@@ -108,6 +108,14 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         label.textColor = AppTheme.ink
         append(label, height: 24)
     }
+    private func explanation(_ text: String) {
+        let label = UILabel()
+        label.text = text
+        label.numberOfLines = 0
+        label.font = AppTheme.futuraDemi(12)
+        label.textColor = AppTheme.ink
+        append(label, height: 64)
+    }
     private func preview(_ options: PenFamilyOptions, sizeIndex: Int? = nil) {
         let preview = PenWavePreview()
         preview.family = family
@@ -129,6 +137,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         }
         preview.backgroundColor = .clear
         preview.widthMM = options.sizes[sizeIndex ?? options.activeSize]
+        preview.pressure = options.subtype.pressure
         previewView = preview
         append(preview, height: family == .tape ? 76 : 112)
     }
@@ -254,7 +263,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             button.addAction(UIAction { [weak self, weak row] _ in
                 guard let self, let row else { return }
                 guard self.store.options(self.family).patterns[index] != pattern else { return }
-                self.selectedOption()
+                self.selectedOption(button, pencil: button.wasPressedByPencil)
                 self.store.edit(self.family) { $0.patterns[index] = pattern }
                 for (cardIndex, card) in row.arrangedSubviews.enumerated() {
                     guard let card = card as? AccessoryButton else { continue }
@@ -282,7 +291,9 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         let caption = UILabel(frame: CGRect(x: 6, y: 0, width: 314, height: 25))
         func updateCaption(_ value: Double) {
             let measurement: String
-            if label == "Druckempfindlichkeit" { measurement = "Stufe \(Int(value) + 1) von 5" }
+            if label == "Druckempfindlichkeit" {
+                measurement = ["Minimal", "25%", "50%", "75%", "Maximal"][max(0, min(4, Int(value)))]
+            }
             else if label == "Rundung der Spitze" { measurement = "Stufe \(Int(value) + 1) von 4" }
             else if range.upperBound == 100 { measurement = "\(Int(value))%" }
             else { measurement = String(format: "%.2f mm", value) }
@@ -398,12 +409,12 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         caption.textColor = AppTheme.ink
         caption.adjustsFontSizeToFitWidth = true
         row.addSubview(caption)
-        let control = UISwitch(frame: CGRect(x: 270, y: 8, width: 51, height: 31))
+        let control = PencilSwitch(frame: CGRect(x: 270, y: 8, width: 51, height: 31))
         control.isOn = value
         control.isEnabled = enabled
         control.accessibilityLabel = label
         control.addAction(UIAction { [weak self] _ in
-            self?.selectedOption()
+            self?.selectedOption(control, pencil: control.wasPressedByPencil)
             action(control.isOn)
         }, for: .valueChanged)
         row.addSubview(control)
@@ -417,7 +428,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         button.isEnabled = enabled
         button.alpha = enabled ? 1 : 0.42
         button.addAction(UIAction { [weak self] _ in
-            self?.selectedOption()
+            self?.selectedOption(button, pencil: button.wasPressedByPencil)
             action()
         }, for: .touchUpInside)
         append(button, height: 50)
@@ -428,18 +439,54 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             let options = store.options(family)
             if case .tool = section {
                 previewView?.widthMM = options.sizes[options.activeSize]
+                previewView?.pressure = options.subtype.pressure
             }
             onChange?() // The dock's size glyph refreshes immediately on every drag.
+            if details { refreshDetailControls() }
         } else {
             onChange?()
-            rebuild()
+            if details { refreshDetailControls() }
+            else { rebuild() }
+        }
+    }
+
+    // Preserve each settings row and the scroll position while toggling. Only
+    // enabled states change; rebuilding the stack made options jump to the top.
+    private func refreshDetailControls() {
+        let options = store.options(family)
+        for row in stack.arrangedSubviews {
+            for subview in row.subviews {
+                if let control = subview as? PencilSwitch {
+                    let label = control.accessibilityLabel ?? ""
+                    let enabled = label != "An anderen Formen ausrichten" || options.drawAndHold
+                    let fillEnabled = label != "Ausfüllen" || options.drawAndHold
+                    control.isEnabled = enabled && fillEnabled
+                    switch label {
+                    case "Zeichnen und Halten": control.isOn = options.drawAndHold
+                    case "An anderen Formen ausrichten": control.isOn = options.alignShapes
+                    case "Ausfüllen": control.isOn = options.fill
+                    default: break
+                    }
+                    if label == "An anderen Formen ausrichten" || label == "Ausfüllen" {
+                        row.alpha = control.isEnabled ? 1 : 0.45
+                    }
+                } else if let control = subview as? FeedbackSlider,
+                          control.accessibilityLabel == "Deckkraft" {
+                    control.isEnabled = options.drawAndHold && options.fill
+                    row.alpha = control.isEnabled ? 1 : 0.42
+                    control.value = Float(options.fillOpacity * 10)
+                }
+            }
         }
     }
     private func confirm(_ title: String, action: @escaping () -> Void) {
         let alert = UIAlertController(title: title, message: "Das kann nicht rückgängig gemacht werden!",
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: title, style: .destructive) { _ in action() })
+        alert.addAction(UIAlertAction(title: title, style: .destructive) { [weak self] _ in
+            self?.selectedOption()
+            action()
+        })
         present(alert, animated: true)
     }
     private func rebuild() {
@@ -542,6 +589,14 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             fillControls(options)
             resetRow()
         } else if family == .pencil {
+            title("Apple Pencil Features")
+            explanation("Diese Features sind nur verfügbar, wenn du einen Apple Pencil besitzt. Aufdrücken funktioniert als Ausnahme beim Apple Pencil USB-C nicht.")
+            toggle("Auf Aufdrücken reagieren", value: options.pencilPressure) { [weak self] on in
+                self?.edit { $0.pencilPressure = on }
+            }
+            toggle("Mit Stiftneigung schraffieren", value: options.pencilTilt) { [weak self] on in
+                self?.edit { $0.pencilTilt = on }
+            }
             toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
                 self?.edit { $0.setHold(on) }
             }
@@ -687,6 +742,7 @@ private final class PenWavePreview: UIView {
     var kind = "ballpoint" { didSet { setNeedsDisplay() } }
     var color: UIColor = .black { didSet { setNeedsDisplay() } }
     var widthMM: Double = 0.9 { didSet { setNeedsDisplay() } }
+    var pressure = 2 { didSet { setNeedsDisplay() } }
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 25 else { return }
         let y = bounds.midY
@@ -702,7 +758,8 @@ private final class PenWavePreview: UIView {
             let fraction: CGFloat = CGFloat(i) / 36
             let angle: CGFloat = fraction * 2 * .pi
             let x: CGFloat = startX + span * fraction
-            let waveY: CGFloat = y + sin(angle) * amplitude
+            let rise: CGFloat = family == .marker && kind == "rounded" ? 22 * fraction : 0
+            let waveY: CGFloat = y + sin(angle) * amplitude - rise
             points.append(CGPoint(x: x, y: waveY))
         }
         ctx.saveGState()
@@ -726,8 +783,8 @@ private final class PenWavePreview: UIView {
             // tapering toward a ninety-degree Pencil Pro roll.
             ctx.setFillColor(UIColor(red: 0.97, green: 0.82, blue: 0.20, alpha: 0.5).cgColor)
             if kind == "rounded" {
-                let rolls = points.indices.map { CGFloat($0) / 36 * .pi / 2 }
-                let widths = points.indices.map { i in 32 - CGFloat(i) / 36 * 21 }
+                let rolls = points.indices.map { CGFloat($0) / 36 * .pi / 4 }
+                let widths = points.indices.map { i in 34 - CGFloat(i) / 36 * 7 }
                 ctx.addPath(MarkerNib.sweptPath(points: points, widths: widths, rolls: rolls))
                 ctx.fillPath()
             } else {
@@ -740,11 +797,25 @@ private final class PenWavePreview: UIView {
             }
         } else if family == .pencil {
             ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
-            for (i, point) in points.enumerated() {
-                let t = CGFloat(i) / 36
-                PencilGrain.draw(in: ctx, at: point, diameter: max(8, width * 1.7),
+            for i in 0..<points.count * 3 {
+                let t = CGFloat(i) / CGFloat(points.count * 3 - 1)
+                let step = t * 36
+                let a = min(35, Int(step))
+                let point = CGPoint(x: points[a].x + (points[a + 1].x - points[a].x) * (step - CGFloat(a)),
+                                    y: points[a].y + (points[a + 1].y - points[a].y) * (step - CGFloat(a)))
+                PencilGrain.draw(in: ctx, at: point, diameter: max(3, width * (1.5 - 0.65 * t)),
                     altitude: .pi / 2 - t * .pi / 3, azimuth: .pi / 4,
-                    force: 0.92 - 0.78 * t, seed: UInt64(i + 1) &* 0x9e3779b97f4a7c15)
+                    force: 0.48 - 0.20 * t, seed: UInt64(i + 1) &* 0x9e3779b97f4a7c15)
+            }
+        } else if kind == "brush" && family == .main {
+            ctx.setStrokeColor(color.resolvedColor(with: traitCollection).cgColor)
+            ctx.setLineCap(.round)
+            for i in 1..<points.count {
+                let t = CGFloat(i) / 36
+                let bulge = sin(.pi * t)
+                let factor = 0.4 + CGFloat(pressure) / 4 * 2.8 * bulge
+                ctx.setLineWidth(max(1.2, width * factor))
+                ctx.move(to: points[i - 1]); ctx.addLine(to: points[i]); ctx.strokePath()
             }
         } else {
             ctx.setStrokeColor(color.resolvedColor(with: traitCollection).cgColor)

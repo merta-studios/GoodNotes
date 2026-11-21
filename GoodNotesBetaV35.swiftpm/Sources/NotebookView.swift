@@ -366,9 +366,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        if tool != .eraser && tool != .lasso {
-            lastNonEraserTool = tool
-        }
+        // Retain the stored subordinate tool: the initial main-pen selection
+        // must not overwrite it before the first eraser/double-tap.
         penDock.mainKind = penSettings.options(.main).activeKind
         penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
         isMultipleTouchEnabled = true
@@ -416,10 +415,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBar.addSubview(floatingIcon)
         floatingBar.addSubview(penDock)
         configurePenDock()
-        let dockHold = UILongPressGestureRecognizer(target: self, action: #selector(dragFloating(_:)))
-        dockHold.minimumPressDuration = 0.32
-        // A slightly moving finger must not fail the hold before it arms.
-        dockHold.allowableMovement = 56
+        // A pan arms as soon as a deliberate drag begins. The old long-press
+        // failed whenever the user moved Bar 3 before its timer fired.
+        let dockHold = UIPanGestureRecognizer(target: self, action: #selector(dragFloating(_:)))
+        dockHold.maximumNumberOfTouches = 1
         dockHold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
                                       NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         floatingBar.addGestureRecognizer(dockHold)
@@ -697,8 +696,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     @objc private func selectLasso(_ sender: ToolButton) { select(.lasso, from: sender) }
     @objc private func selectPen(_ sender: ToolButton) {
-        // The main-pen slot first selects the family; only a second tap on
-        // an already active main pen toggles its dock.
+        // From another family the first tap selects the main pen; a second
+        // tap on the selected family folds/unfolds Bar 3.
         select(.fineliner, from: sender)
     }
     @objc private func selectEraser(_ sender: ToolButton) { select(.eraser, from: sender) }
@@ -732,7 +731,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return
         }
-        if newTool != .eraser && newTool != .lasso {
+        if newTool != .eraser && newTool != .lasso && newTool != .fineliner {
+            // Choosing the main pen temporarily must not forget the last
+            // subordinate tool across erasing or a subsequent app launch.
             lastNonEraserTool = newTool
             UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.lastDrawingTool)
         }
@@ -1603,10 +1604,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func recordCompletedGesture() {
         guard let before = pendingHistoryBefore else { return }
         pendingHistoryBefore = nil
-        if tool == .drawShape, let index = page.strokes.indices.last,
-           let shape = ShapeRecognition.recognize(page.strokes[index].samples,
-                                                  pageWidth: pageFrame.width) {
-            page.strokes[index].setShape(shape)
+        if tool == .drawShape, let index = page.strokes.indices.last {
+            let samples = page.strokes[index].samples
+            let recognized = ShapeRecognition.recognize(samples, pageWidth: pageFrame.width)
+            let first = samples.first?.point
+            let last = samples.last?.point
+            let extent = SelectionGeometry.bounds(of: [page.strokes[index]])
+            let nearStart: Bool
+            if let first, let last, let extent, samples.count >= 8 {
+                let distance = hypot((last.x - first.x) * pageFrame.width,
+                                     (last.y - first.y) * pageFrame.height)
+                let reach = max(extent.width * pageFrame.width,
+                                extent.height * pageFrame.height)
+                nearStart = distance < 15 && reach > 24
+            } else { nearStart = false }
+            if nearStart, recognized == nil ||
+                recognized?.kind == .line || recognized?.kind == .curve {
+                // A narrow closed contour need not resemble a preset shape.
+                // Keep its genuine points and an implicit closing edge.
+                page.strokes[index].isClosedFragment = true
+                page.strokes[index].wasPrecisionClipped = true
+                reportSnap(first)
+            } else if let recognized { page.strokes[index].setShape(recognized) }
         }
         if tool == .highlighter && penSettings.options(.marker).straightLine,
            let index = page.strokes.indices.last,
@@ -3215,7 +3234,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         true
     }
 
-    @objc private func dragFloating(_ hold: UILongPressGestureRecognizer) {
+    @objc private func dragFloating(_ hold: UIPanGestureRecognizer) {
         let point = hold.location(in: self)
         switch hold.state {
         case .began:
@@ -3227,7 +3246,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .changed:
             let dx = point.x - dockHoldOrigin.x, dy = point.y - dockHoldOrigin.y
             let distance = hypot(dx, dy)
-            let threshold: CGFloat = 18
+            let threshold: CGFloat = 0
             guard distance >= threshold else { return }
             draggingFloating = true
             let target = CGPoint(x: dockHoldCenter.x + dx * (distance - threshold) / distance,
@@ -3523,10 +3542,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let step = max(1, stroke.samples.count / (stroke.tool == .pencil ? 350 : 700))
         var sourceIndices = Array(stride(from: 0, to: stroke.samples.count, by: step))
         if let last = stroke.samples.indices.last, sourceIndices.last != last { sourceIndices.append(last) }
-        let rawPoints = sourceIndices.map { index in
+        var rawPoints = sourceIndices.map { index in
             let sample = stroke.samples[index]
             return CGPoint(x: frame.minX + CGFloat(sample.x) * frame.width,
                            y: frame.minY + CGFloat(sample.y) * frame.height)
+        }
+        // Smooth the straight tape's final direction over recent Pencil
+        // samples instead of allowing a single jittery tip to rotate it.
+        if stroke.tool == .tape && appearance.straightTape && rawPoints.count > 4 {
+            let count = min(9, rawPoints.count - 1)
+            let tail = rawPoints.suffix(count)
+            let averageX = tail.reduce(CGFloat(0)) { $0 + $1.x } / CGFloat(count)
+            let averageY = tail.reduce(CGFloat(0)) { $0 + $1.y } / CGFloat(count)
+            rawPoints[rawPoints.count - 1] = CGPoint(x: averageX, y: averageY)
         }
         let points: [CGPoint]
         if appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 {
@@ -3579,7 +3607,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let shortestTurn: CGFloat = atan2(sin(angleDelta), cos(angleDelta))
                     let azimuth: CGFloat = CGFloat(start.azimuth) + shortestTurn * fraction
                     PencilGrain.draw(in: ctx, at: center, diameter: width,
-                        altitude: altitude, azimuth: azimuth, force: softenedForce,
+                        altitude: appearance.pencilTilt ? altitude : .pi / 2,
+                        azimuth: azimuth,
+                        force: appearance.pencilPressure ? softenedForce : 0.35,
                         seed: PencilGrain.seed(x: nx, y: ny, sequence: index * 7 + part),
                         opacity: preview ? 0.5 : 1)
                 }
@@ -3624,8 +3654,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             let tapePoints = appearance.straightTape && rawPoints.count > 1 ?
                 [rawPoints[0], rawPoints[rawPoints.count - 1]] : rawPoints
-            let tapeRolls = appearance.straightTape && rolls.count > 1 ?
-                [rolls[0], rolls[rolls.count - 1]] : rolls
+            let tapeRolls: [CGFloat]
+            if appearance.straightTape && tapePoints.count > 1 {
+                if appearance.reactToRotation {
+                    // Pencil Pro's initial roll is locked for the entire tape.
+                    tapeRolls = [rolls[0], rolls[0]]
+                } else {
+                    // Without Pencil rotation, the nib follows the drawn line.
+                    let start = tapePoints[0], end = tapePoints[1]
+                    let angle = atan2(end.y - start.y, end.x - start.x)
+                    tapeRolls = [angle, angle]
+                }
+            } else { tapeRolls = rolls }
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             // Linked shadow: the exact footprint, displaced below the tape.
             ctx.saveGState()
@@ -3675,7 +3715,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     CGFloat(stroke.samples[sourceIndices[index]].altitude) : 1
                 let nibFactor = stroke.tool == .pencil ?
                     (0.52 + pressure * 0.25 + (1 - min(1, tilt / 1.57)) * 0.18) :
-                    appearance.kind == "brush" ? 0.4 + pressure * sensitivity * 2.1 :
+                    appearance.kind == "brush" ? 0.32 + pressure * sensitivity * 3.2 :
                     0.65 + pressure * sensitivity * 1.15
                 let roll = stroke.samples.indices.contains(sourceIndices[index]) ?
                     CGFloat(stroke.samples[sourceIndices[index]].roll) : 0
@@ -3797,10 +3837,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for index in 0..<count {
             let stroke = page.strokes[index]
             if excludingIDs.contains(stroke.id) { continue }
-            // Only real OPEN contour endpoints attract the Pencil. Never
-            // magnetize a point in the middle of an edge or at an arbitrary
-            // circle/rectangle grip (including sampled Bézier vertices).
-            if !InkGeometry.isClosedContour(stroke) {
+            // Recognized shapes expose only their real discrete anchors,
+            // including rectangles, circles and ellipses. Never snap to an
+            // arbitrary Bézier sample along an edge.
+            if let shape = stroke.shape {
+                for anchor in shape.anchors() { consider(anchor) }
+            } else if !InkGeometry.isClosedContour(stroke) {
                 if let first = stroke.samples.first { consider(first.point) }
                 if let last = stroke.samples.last { consider(last.point) }
             }
@@ -3932,6 +3974,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              rounding: subtype.rounding,
                              markerOpacity: tool == .highlighter ? 0.5 : 1,
                              straightTape: options.straightTape,
+                             pencilPressure: options.pencilPressure,
+                             pencilTilt: options.pencilTilt,
                              reactToRotation: options.reactToRotation)
     }
 
@@ -3947,15 +3991,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if page.strokes.isEmpty { page.strokes.append(InkStroke(tool: tool, samples: [],
                     appearance: currentAppearance())) }
                 if let template = heldShape {
-                    // A moving projection onto an oval/circle edge is not a
-                    // discrete snap: emitting haptics for it causes a buzz.
-                    let anchor: CGPoint?
-                    if template.kind == .circle || template.kind == .ellipse {
-                        anchor = nil
-                    } else {
-                        let latched: CGPoint? = latchedSnap(to: point, radius: 21)
-                        anchor = latched ?? nearestShapeAnchor(to: point, excludingCurrent: true)
-                    }
+                    // Discrete anchors work for circles/ellipses too; do not
+                    // project to every point along an edge (which would buzz).
+                    let latched: CGPoint? = latchedSnap(to: point, radius: 21)
+                    let anchor: CGPoint? = latched ?? nearestShapeAnchor(to: point,
+                        excludingCurrent: true)
                     reportSnap(anchor)
                     let target = anchor ?? point
                     let delta = CGPoint(x: target.x - holdPoint.x,
@@ -4009,6 +4049,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     next.y = Double(anchor.y)
                     strokeStartSnap = nil
                 }
+                if tool == .drawShape && penSettings.options(.shape).alignShapes &&
+                    page.strokes[page.strokes.count - 1].samples.count > 8 {
+                    let anchor = nearestShapeAnchor(to: next.point, excludingCurrent: true)
+                    if let anchor {
+                        next.x = Double(anchor.x); next.y = Double(anchor.y)
+                        reportSnap(anchor)
+                    }
+                }
                 if let last = page.strokes[page.strokes.count - 1].samples.last,
                    hypot((next.x - last.x) * Double(pageSize.width),
                          (next.y - last.y) * Double(pageSize.height)) < 0.08 { continue }
@@ -4016,8 +4064,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // update the trailing ink BEFORE lift, never at completion.
                 page.strokes[page.strokes.count - 1].samples.append(next)
                 liveRawSamples.append(next)
-                let stabilization = penSettings.options(activePenFamily).subtype.stabilization
+                let stabilization = tool == .tape ? 90 :
+                    penSettings.options(activePenFamily).subtype.stabilization
                 if stabilization > 0 { stabilizeCurrentStroke(amount: stabilization) }
+                if tool == .drawShape && liveRawSamples.count > 8,
+                   let first = page.strokes.last?.samples.first?.point {
+                    let travelled = liveRawSamples.contains { sample in
+                        hypot((sample.x - first.x) * pageFrame.width,
+                              (sample.y - first.y) * pageFrame.height) > 30
+                    }
+                    if travelled {
+                        let close = hypot((point.x - first.x) * pageFrame.width,
+                                          (point.y - first.y) * pageFrame.height) < 15
+                        reportSnap(close ? first : nil)
+                    }
+                }
                 if tool == .drawShape, update.timestamp - lastShapePreviewTime >= 0.09 {
                     lastShapePreviewTime = update.timestamp
                     previewShape = ShapeRecognition.recognize(page.strokes[page.strokes.count - 1].samples,
@@ -4197,7 +4258,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 lastShapePreviewTime = 0
                 lastSnapAnchor = nil
                 strokeStartSnap = penSettings.options(activePenFamily).alignShapes &&
-                    penSettings.options(activePenFamily).drawAndHold
+                    (penSettings.options(activePenFamily).drawAndHold || tool == .drawShape)
                     ? nearestShapeAnchor(to: normalized(touch.location(in: self)),
                                          excludingCurrent: false) : nil
                 // Joining a new stroke at an old endpoint is silent; only
@@ -4226,7 +4287,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // Large contacts and touches around an active/hovering tip
                 // are palm contacts; retain normal one-/two-finger navigation
                 // when the Pencil is elsewhere or has been put down.
-                guard touch.majorRadius < 19 && !nearPencil else { continue }
+                // UIKit already distinguishes Pencil from direct touches.
+                // Reject a broad palm near the hovering tip, not an ordinary
+                // second finger trying to pinch while Pencil is nearby.
+                guard touch.majorRadius < 34 &&
+                    !(nearPencil && touch.majorRadius > 23) else { continue }
                 fingerDown[touch] = location
                 if startSelectionTransform(touch, at: location) {
                     schedulePasteHold(touch, point: location)

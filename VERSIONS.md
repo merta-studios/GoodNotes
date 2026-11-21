@@ -1,6 +1,6 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 34** (`VERSION` ist maßgeblich).
+**Aktuelle Version: 35** (`VERSION` ist maßgeblich).
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
@@ -53,5 +53,7 @@
 | 32 | `GoodNotesBetaV32.swiftpm` | [#37](https://github.com/merta-studios/GoodNotes/pull/37) | Swift-Typprüfung durch aufgeteilte Ausdrücke entlastet; private hochgeladene Farbpaletten-Screenshots aus dem Repository entfernt (Farbwerte bleiben erhalten). |
 | 33 | `GoodNotesBetaV33.swiftpm` | [#38](https://github.com/merta-studios/GoodNotes/pull/38) | Überlange Typprüfung in `NotebookView.swift` durch explizite Dock-Breiten, getrennte Formgriff-Bearbeitung und kurze Auswahl-/Zeichenausdrücke entlastet. |
 | 34 | `GoodNotesBetaV34.swiftpm` | [#39](https://github.com/merta-studios/GoodNotes/pull/39) | Durch iOS-SDK-Compilerdiagnose ermittelte V31-Typprüfungsblockade bei `NotebookView.swift:81` behoben: Lasso-/Radierer-Popover-Elemente ohne heterogene Array-Verkettung zusammengesetzt; macOS-iOS-Typprüfung ergänzt. |
+
+| 35 | `GoodNotesBetaV35.swiftpm` | [#40](https://github.com/merta-studios/GoodNotes/pull/40) | Navigation/Bar 3, Form-Snapping, Stiftoptionen/Haptik, Buntstift, Tape, Textmarker und Pinsel überarbeitet; Original-G04-Icon übernommen. |
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.
