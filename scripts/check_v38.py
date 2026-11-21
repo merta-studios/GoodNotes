@@ -21,7 +21,7 @@ for text in ('Stärke nach Geschwindigkeit einstellen',
              'Nur mit kompatiblem Apple Pencil Pro', 'FountainNib.sweptPath(',
              'optionFeedback.selectionChanged()'):
     assert text in settings, text
-assert 'min(42, max(5,' in (p / 'PencilGrain.swift').read_text()
+assert 'min(28, max(5,' in (p / 'PencilGrain.swift').read_text()
 assert 'previewQuality: true' in (p / 'PenDockView.swift').read_text()
 assert (p / 'FountainNib.swift').exists()
 assets = root / 'GoodNotesBetaV38.swiftpm/Resources/ToolIcons.xcassets'

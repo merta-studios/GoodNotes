@@ -3755,7 +3755,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let width = max(0.7, CGFloat(mm / 148) * frame.width)
         // Limit drawing work for extremely long gestures without dropping
         // endpoints. Short handwriting retains every captured Pencil sample.
-        let step = max(1, stroke.samples.count / (stroke.tool == .pencil ? 350 : 700))
+        let step = max(1, stroke.samples.count / (stroke.tool == .pencil ? 140 : 700))
         var sourceIndices = Array(stride(from: 0, to: stroke.samples.count, by: step))
         if let last = stroke.samples.indices.last, sourceIndices.last != last { sourceIndices.append(last) }
         var rawPoints = sourceIndices.map { index in
