@@ -34,7 +34,7 @@ enum FountainNib {
             let tangent = atan2(b.y - a.y, b.x - a.x)
             // A circular nib ignores rotation. A wider oval is dramatically
             // anisotropic; only an opted-in Pencil Pro rotates the major axis.
-            let axis = rotates && rounding > 0 ? rolls[i] : -.pi / 4
+            let axis = rotates && rounding > 0 ? rolls[i] : 0
             let angle = axis - tangent
             let minor = 1 - 0.88 * oval
             let projected = sqrt(pow(sin(angle), 2) + pow(minor * cos(angle), 2))

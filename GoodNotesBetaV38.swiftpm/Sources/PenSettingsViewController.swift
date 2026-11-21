@@ -299,7 +299,13 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             if label == "Druckempfindlichkeit" {
                 measurement = ["Minimal", "25%", "50%", "75%", "Maximal"][max(0, min(4, Int(value)))]
             }
-            else if label == "Rundung der Spitze" { measurement = "Stufe \(Int(value) + 1) von 4" }
+            else if label == "Rundung der Spitze" {
+                measurement = ["Rund", "33%", "66%", "Breit"][max(0, min(3, Int(value)))]
+            }
+            else if label == "Schärfe der Spitze" {
+                let index = max(0, min(4, Int(value / 25)))
+                measurement = ["Stumpf (Rund)", "25%", "50%", "75%", "Scharf"][index]
+            }
             else if range.upperBound == 100 { measurement = "\(Int(value))%" }
             else { measurement = String(format: "%.2f mm", value) }
             caption.text = label == "Stärke des Stiftes" ? label : label + "  " + measurement

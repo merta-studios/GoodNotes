@@ -1739,7 +1739,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 nearStart = distance < 15 && reach > 24
             } else { nearStart = false }
             if let polygon, recognized == nil || recognized?.kind == .polyline ||
-                recognized?.kind == .line || recognized?.kind == .curve {
+                recognized?.kind == .line || recognized?.kind == .curve ||
+                (recognized?.kind != .rectangle && polygon.vertices.count >= 6) {
                 page.strokes[index].setShape(ShapeChains.snappingEndpoints(polygon,
                     to: existingAnchors, pageWidth: pageFrame.width))
                 reportSnap(page.strokes[index].shape?.end)
@@ -4791,7 +4792,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       activePencil == nil && !cancelled && !pasteMenuVisible && !gestureHadMultipleFingers &&
                       hypot(touch.location(in: self).x - start.x,
                             touch.location(in: self).y - start.y) < 8 {
-                if containsPage(start) {
+                if containsPage(start), preparedTool == nil {
                     if !toggleTape(at: normalized(start)) {
                         let hit = SelectionGeometry.hitShape(normalized(start), strokes: page.strokes,
                             radius: 14 / max(1, pageFrame.width))
@@ -4814,7 +4815,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         fingerHoldTimer?.invalidate()
         resetPinchReference()
-        if (releasedFinger || releasedPencil) && fingers.isEmpty {
+        if (releasedFinger || releasedPencil) && fingers.isEmpty && !recognizerPinching {
             gesturePan = pan
             gestureZoom = zoom
             startSpring()
