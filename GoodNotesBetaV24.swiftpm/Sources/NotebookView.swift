@@ -17,6 +17,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var penPanel: (UIViewController & BubbleHostedPanel)?
     private weak var penSource: UIView?
     private var penSelectionOnly = false
+    private weak var closingPenView: UIView?
+    private var penBubbleEpoch = 0
     private let popoverTitle = UILabel()
     private let popoverClose = GlassCloseButton(frame: .zero)
     private let popoverBack = GlassBackButton(frame: .zero)
@@ -2716,6 +2718,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                               from source: UIView, forSelection: Bool = false) {
         guard penPanel == nil, let owner = window?.rootViewController else { return }
         closePopover(animated: false)
+        penBubbleEpoch += 1
         penPanel = panel
         penSource = source
         penSelectionOnly = forSelection
@@ -2728,7 +2731,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penBubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
         // A previous closing animation can still be in flight when another
         // opener is tapped: never briefly show two panels in one bubble.
-        penBubble.contentView.subviews.forEach { $0.isHidden = true }
+        closingPenView?.isHidden = true
         penBubble.contentView.contentOffset = .zero
         penBubble.contentView.addSubview(panel.view)
         panel.didMove(toParent: owner)
@@ -2803,12 +2806,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penSource = nil
         panel.onBubbleDismiss = nil
         panel.onBubbleSizeChange = nil
+        penBubbleEpoch += 1
+        let closingEpoch = penBubbleEpoch
+        closingPenView = panel.view
         let finish = {
             panel.willMove(toParent: nil)
             panel.view.removeFromSuperview()
             panel.removeFromParent()
-            // A new bubble may have opened while this one was shrinking.
-            guard self.penPanel == nil else { return }
+            // A newer show/close cycle owns the shell now; never hide it or
+            // its scroll indicators when an older animation completes.
+            guard self.penBubbleEpoch == closingEpoch else { return }
+            self.closingPenView = nil
             self.penBubble.isHidden = true
             self.penBubble.alpha = 1
             self.penBubble.transform = .identity
