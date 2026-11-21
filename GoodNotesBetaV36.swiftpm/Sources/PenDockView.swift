@@ -465,7 +465,17 @@ final class PenDockView: UIView {
             let fraction = CGFloat(mm / family.sizeRange.upperBound)
             let thickness = max(CGFloat(2), min(CGFloat(15), fraction * 14))
             let rect = CGRect(x: 3, y: 14 - thickness / 2, width: 22, height: thickness)
-            if (family == .main || family == .shape) && state.patterns[index] != .solid {
+            if family == .pencil {
+                // The control previews the actual graphite grain, not a
+                // smooth solid line. Width only changes the footprint.
+                let diameter = 2.5 + CGFloat(mm / 2) * 9
+                for step in 0..<12 {
+                    PencilGrain.draw(in: ctx,
+                        at: CGPoint(x: 3 + CGFloat(step) * 2, y: 14),
+                        diameter: diameter, altitude: .pi / 2, azimuth: 0,
+                        force: 0.48, seed: UInt64(step + 1) &* 0x9e3779b97f4a7c15)
+                }
+            } else if (family == .main || family == .shape) && state.patterns[index] != .solid {
                 ctx.setStrokeColor(UIColor { traits in
                     traits.userInterfaceStyle == .dark ? .white : .black
                 }.resolvedColor(with: traitCollection).cgColor)

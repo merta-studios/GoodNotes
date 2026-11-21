@@ -11,7 +11,7 @@ enum MarkerNib {
     static func outline(at center: CGPoint, inkWidth: CGFloat, roll: CGFloat) -> [CGPoint] {
         let halfLength = length(for: inkWidth) / 2
         let halfHeight = height(for: inkWidth) / 2
-        let radius = min(halfHeight * 0.48, halfLength * 0.18)
+        let radius = min(halfHeight * 0.88, halfLength * 0.30)
         let cosine = cos(roll), sine = sin(roll)
         // A modest corner fillet makes the zero-roll mark read as an already
         // started rectangle, while the same sweep is used by ink and hover.

@@ -199,11 +199,12 @@ struct PenFamilyOptions: Codable, Equatable {
     }
     mutating func setHold(_ enabled: Bool) {
         drawAndHold = enabled
-        if !enabled { fill = false }
+        if !enabled { fill = false; fillOpacity = 0 }
     }
     mutating func setFill(_ enabled: Bool) {
         fill = enabled && drawAndHold
-        if fill && fillOpacity == 0 { fillOpacity = 1 }
+        if fill { if fillOpacity == 0 { fillOpacity = 1 } }
+        else { fillOpacity = 0 }
     }
     mutating func setFillOpacity(_ step: Int) {
         fillOpacity = max(0, min(10, step))
