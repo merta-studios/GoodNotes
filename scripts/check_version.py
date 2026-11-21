@@ -19,7 +19,10 @@ manifest = (project / "Package.swift").read_text()
 assert manifest.count(f'name: "{name}"') == 2, "Package and application names differ from VERSION"
 assert f'displayVersion: "{number}"' in manifest, "Display version differs from VERSION"
 assert f'bundleVersion: "{number}"' in manifest, "Bundle version differs from VERSION"
-assert f'bundleIdentifier: "de.mertastudios.goodnotes.betav{number}"' in manifest
+# From V30 onward the V29 identifier is deliberately stable: changing it on
+# every Playgrounds release created a new iOS preferences sandbox.
+identifier = f"de.mertastudios.goodnotes.betav{number if number < 30 else 29}"
+assert f'bundleIdentifier: "{identifier}"' in manifest
 assert f"struct {name}App: App" in (project / "Sources" / f"{name}App.swift").read_text()
 assert f"**Aktuelle Version: {number}**" in (root / "VERSIONS.md").read_text()
 extra_plist = re.search(r'additionalInfoPlistContentFilePath: "([^"]+)"', manifest)

@@ -18,7 +18,7 @@ button = (sources / "EraserControls.swift").read_text()
 assert "if withinLasso && kind == .lasso { lassoAdvancedButton.isHidden = false }" in view
 assert "lassoPageEpoch += 1" in view
 assert "lassoPageEpoch == pageEpoch && self.openPopover == kind" in view
-assert view.index("positionPopover(animated: withinLasso)") < view.index("for item in incoming {\n                item.alpha = 1")
+assert view.index("positionPopover(animated: withinLasso && kind != .lassoAdvanced,") < view.index("for item in incoming {\n                item.alpha = 1")
 
 # Sample indices are fixed at selection time and used for hit testing, drawing,
 # and editing; no per-move recalculation after the first dragged point moves.
@@ -42,12 +42,12 @@ all_reset = palette.split('self.confirm("Alle Farbfelder zurücksetzen")')[1].sp
 assert "defaults.colors.indices.contains(selectedIndex)" in all_reset
 assert all_reset.index("PopoverChrome.dismiss(self)") < all_reset.index("self.onChange?()")
 assert "self.refresh()" in all_reset
-assert "replacement.isHidden = true" in settings and "replacement.isHidden = false" in settings
-assert settings.index("replacement.contentOffset = CGPoint(x: 0, y: min(oldOffset.y,") < settings.index("replacement.isHidden = false")
-assert "let width: CGFloat = dragging ? 70 : 42" in settings
-assert "let height: CGFloat = dragging ? 94 : 42" in settings
+assert "self.buildNibOptions(options)" in settings and "self.scroll.contentOffset" in settings
+assert "self.stack.removeArrangedSubview(row)" in settings
+assert "let width: CGFloat = dragging ? 82 : 42" in settings
+assert "let height: CGFloat = dragging ? 110 : 42" in settings
 assert "self.thumb.layer.cornerRadius = width / 2" in settings
-assert "self.caption.frame = CGRect(x: 2, y: 8" in settings
+assert "self.caption.frame = CGRect(x: 2, y: self.dragging ? 24 : 8" in settings
 
 # Pan centers only after release and aims at a constant release target while
 # zoom settles, while normal one-finger momentum can still update its target.
@@ -69,8 +69,8 @@ assert "length(for: inkWidth) * 0.18" in marker
 assert "static func sweptPath(points: [CGPoint], inkWidth: CGFloat, rolls: [CGFloat])" in marker
 assert "hull(previous + current)" in marker and "path.closeSubpath()" in marker
 assert view.count("MarkerNib.sweptPath(") == 3  # tap, full stroke, hover
-assert "appearance.reactToRotation ? CGFloat(stroke.samples[index].roll) : 0" in view
-assert "previewOverlay.nibRoll = penSettings.options(.marker).reactToRotation ? currentNibRoll : 0" in view
+assert "appearance.reactToRotation ? -CGFloat(stroke.samples[index].roll) : 0" in view
+assert "previewOverlay.nibRoll = penSettings.options(.marker).reactToRotation ? -currentNibRoll : 0" in view
 assert "currentNibRoll = recognizer.rollAngle" in view
 assert "currentNibRoll = touch.rollAngle" in view
 assert 'stroke.tool == .highlighter && appearance.kind == "rounded"' in view

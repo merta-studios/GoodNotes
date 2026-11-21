@@ -83,6 +83,9 @@ final class PenDockView: UIView {
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (dock: Self, _: UITraitCollection) in
             dock.updateArtwork()
+            // CAShapeLayer stores a resolved CGColor, not a dynamic UIColor.
+            // Recreate the plus ring after a live appearance change.
+            dock.rebuildColors()
             for (index, button) in dock.sizes.enumerated() {
                 button.setImage(dock.sizeGlyph(index: index), for: .normal)
                 button.isSelectedMode = dock.state.activeSize == index
@@ -423,7 +426,8 @@ final class PenDockView: UIView {
             let dashed = CAShapeLayer()
             dashed.path = UIBezierPath(roundedRect: plusCircle.bounds,
                 cornerRadius: plusCircle.layer.cornerRadius).cgPath
-            dashed.strokeColor = UIColor.systemGray3.cgColor
+            dashed.strokeColor = UIColor { $0.userInterfaceStyle == .dark ? .white : .systemGray3 }
+                .resolvedColor(with: traitCollection).cgColor
             dashed.fillColor = UIColor.clear.cgColor
             dashed.lineWidth = 1.5
             dashed.lineDashPattern = [3, 2]
@@ -431,7 +435,7 @@ final class PenDockView: UIView {
             let plus = UIImageView(image: UIImage(systemName: "plus", withConfiguration:
                 UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
             plus.frame = CGRect(x: 5, y: 5, width: 10, height: 10)
-            plus.tintColor = .systemGray3
+            plus.tintColor = UIColor { $0.userInterfaceStyle == .dark ? .white : .systemGray3 }
             plusCircle.addSubview(plus)
             add.addSubview(plusCircle)
             add.accessibilityLabel = "Farbe hinzufügen"

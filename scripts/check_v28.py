@@ -134,7 +134,7 @@ assert "max(frame.width, frame.height)" in view
 assert "renderInk(current, in: ctx, frame: frame, preview: false)" in view
 assert "let ghost = UIView" in dock and "colorsScroll.canCancelContentTouches = true" in dock
 assert "button.highlightsSurface = false" in dock
-assert "sliderRefreshTask" in settings and "oldScroll.removeFromSuperview()" in settings
+assert "sliderRefreshTask" in settings and "self.buildNibOptions(options)" in settings
 assert "holdRemoval = Timer.scheduledTimer" in palette and 'UIAlertAction(title: "Farbe löschen"'  in palette
 assert "NSLayoutConstraint.activate([" in settings and "button.setLabel(title, destructive: destructive)" in settings
 assert "return 387 + count * 37" in dock
@@ -171,8 +171,8 @@ assert "undoStack.append(HistoryEntry(before: before, after: page.strokes))" in 
 assert "page.strokes[last].samples[index].x = base.x" in view
 assert "let writing = activePencil != nil && tool != .lasso" in view
 assert "settlingID" not in view and "settlingLink" not in view
-assert "y: y - 22" in settings and "let width: CGFloat = dragging ? 70 : 42" in settings
-assert "let height: CGFloat = dragging ? 94 : 42" in settings and "append(sample, height: 56)" not in settings
+assert "y: y - 22" in settings and "let width: CGFloat = dragging ? 82 : 42" in settings
+assert "let height: CGFloat = dragging ? 110 : 42" in settings and "append(sample, height: 56)" not in settings
 assert "patternCards(options.patterns[index]" in settings
 assert "protocol BubbleHostedPanel" in (sources / "PopoverChrome.swift").read_text()
 assert "showPenPanel(panel, from: source" in view and "PopoverChrome.present(" not in view
@@ -187,7 +187,7 @@ for folder in bw:
     assert metadata["images"][0]["scale"] == "3x"
     raw = (folder / metadata["images"][0]["filename"]).read_bytes()
     assert raw[:8] == b"\x89PNG\r\n\x1a\n"
-    assert struct.unpack(">II", raw[16:24]) == (256, 256)
+    assert struct.unpack(">II", raw[16:24]) == ((192, 192) if folder.stem.startswith("BWDrawShape") else (256, 256))
     assert raw[25] == 6  # RGBA, transparent padding.
     assert (source / (folder.stem + ".svg")).is_file()
 
@@ -198,10 +198,10 @@ assert "private func drawCachedInk" in view and "let canAppend =" in view
 assert "page.strokes[start..<stableCount]" in view
 assert "if tool == .eraser { invalidateInkLayers() }" in view
 assert "joinConnectedLines() -> Bool" in view and "joinConnectedLines() {" not in view
-assert "stroke.samples.count / 700" in view
+assert "stroke.samples.count / (stroke.tool == .pencil ? 350 : 700)" in view
 assert "private func stabilizeCurrentStroke" in view and "liveRawSamples.count == page.strokes[last].samples.count" in view
 assert "private var lastNonEraserTool" in view and "PreferenceKey.lastDrawingTool" in view
-assert "newTool != .lasso && newTool != .drawShape" in view
+assert "newTool != .eraser && newTool != .lasso" in view
 assert "canvasFeedback.alignmentOccurred(at: location)" in view
 assert "override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool" in view
 assert "shouldReceive touch: UITouch" in view and "penDock.colorsScroll.bounds.contains(point)" in view
@@ -234,7 +234,7 @@ assert "appendColor(at: options.colors.count - 1)" in dock and "swatches.removeL
 assert "UIColor { $0.userInterfaceStyle == .dark ? .white : .black }" in settings
 assert "patternCards(options.patterns[index], at: index)" in settings
 assert "caption.text = String(format: \"%.2f mm\"" in settings
-assert "let height: CGFloat = dragging ? 94 : 42" in settings
+assert "let height: CGFloat = dragging ? 110 : 42" in settings
 assert 'UIAlertAction(title: "Farbe löschen", style: .destructive)' in palette
 assert "store.options(family).presets.swapAt" not in palette  # Mutate through store.edit.
 assert "o.presets.swapAt(index, next)" in palette
@@ -243,7 +243,7 @@ assert "for step in 1...9" in palette and "penSelectionOnly ? DockEdge.top" in v
 assert "SelectionListViewController(entries: entries)" in view and "preferredContentSize" in selection_list
 assert "panel.popoverPresentationController?.permittedArrowDirections = below ? [.up] : [.down]" in view
 assert "count - 2 * radius - 2" in view
-assert "let snapped = nearestShapeAnchor(to: point" in view
+assert "let snapped = locked ?? nearestShapeAnchor(to: point" in view
 assert "$0.wasPrecisionClipped" in geometry and "var wasPrecisionClipped" in model
 assert "for degree in stride(from: 0, through: 87, by: 3)" in recognition
 assert "scrubRedoMode ? redoStack" in view and "performRedo(steps: steps)" in view
@@ -257,7 +257,7 @@ theme = (sources / "AppTheme.swift").read_text()
 assert "static let toolHover" in theme and "AppTheme.toolHover" in eraser
 assert "plate.backgroundColor = AppTheme.toolHover" in view
 assert "lassoButton.frame.midX - 20" in view and "penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)" in view
-assert "UIColor(white: 0.39, alpha: 1)" in view
+assert "selectedTile.backgroundColor = .white" in view
 assert "let needsRebuild = swatches.isEmpty || familyChanged" in dock
 assert "PenFamily.allCases.map { PenDockView.preferredWidth(colorCount:" in view
 assert "selectionPill.backgroundColor = AppTheme.penSelection" in dock
@@ -266,7 +266,7 @@ assert "button.selectedSurfaceColor = AppTheme.penSelection" in settings
 assert "selectedSurfaceColor = AppTheme.penSelection" in eraser
 assert 'BlattwerkArtwork.fixed(image + "Color"' in settings
 assert "oldRows.forEach { $0.alpha = 0 }" in settings
-assert "newStack.insertArrangedSubview(kept, at: index)" in settings
+assert "self.stack.removeArrangedSubview(row)" in settings and "self.buildNibOptions(options)" in settings
 assert "contentView = BubbleScrollView()" in eraser and "contentView.contentSize" in view
 assert "let height = min(desiredHeight" in view
 assert "panel.loadViewIfNeeded()" in view and "penBubble.pinAnimationToPointer()" in view
@@ -278,7 +278,7 @@ assert 'sourceView = menuButton ?? selectionBar' in view and 'style.contentInset
 assert 'colorDivider.frame = CGRect' in actions
 assert 'stroke.appearance.fillOpacity >= 0.1' in geometry
 assert '$0.shape != nil || $0.wasPrecisionClipped' in shape
-assert 'arc.setShape(InkShape(kind: .curve' in shape
+assert 'simplifiedFragment(segment, tolerance: 0.00055)' in shape
 assert 'guard edges.count == 4, Set(edges).count == 4' in recognition
 assert 'let straight = bestAngle < 5' in recognition
 assert 'let reach: CGFloat = touch.type == .pencil ? 19 : 27' in view
@@ -315,7 +315,7 @@ assert 'let ratio = max(0.04, (ux * width * width + vy * height * height) /' in 
 # Strokes, thickness grip and viewport release use non-discontinuous paths.
 assert 'liveRawSamples.append(next)' in view
 assert 'settledSamples(' not in view and 'beginSettlingStroke(' not in view
-assert 'let width: CGFloat = dragging ? 70 : 42' in settings and 'let height: CGFloat = dragging ? 94 : 42' in settings
+assert 'let width: CGFloat = dragging ? 82 : 42' in settings and 'let height: CGFloat = dragging ? 110 : 42' in settings
 assert 'append(sample, height: 56)' not in settings
 assert 'usingSpringWithDamping: 0.82' in view
 assert 'panVelocity.x *= 0.95' in view
@@ -325,7 +325,7 @@ print('OK: follow-up bubble, haptic, selection, thickness and motion contracts')
 assert 'self.selectedTile.frame = target.frame.insetBy(dx: 1, dy: 1)' in view
 assert 'selectedTile.frame = selectedButton.frame' in view
 assert 'if item === self.lassoAdvancedButton' in view
-assert 'self.lassoAdvancedButton.center.x = actionOrigin.x - direction * travel' in view
+assert 'self.lassoDepartingButton?.center.x = actionOrigin.x - direction * travel' in view
 assert 'if !onOpener && !onTool { self.closePenPanel(animated: true) }' in view
 assert 'let panelWidth = max(1, width - (side ? 16 : 8))' in view
 assert 'preferredContentSize = CGSize(width: 352, height: min(700, total + 76))' in settings
@@ -360,7 +360,7 @@ print('OK: V28 numerical shell insets and bounded live smoothing')
 # an extra right/bottom inset after the preferred content size has been set.
 assert 'panel.view.autoresizingMask = []' in view
 assert 'penBubble.contentView.contentInsetAdjustmentBehavior = .never' in view
-assert settings.count('contentInsetAdjustmentBehavior = .never') >= 3
+assert settings.count('contentInsetAdjustmentBehavior = .never') >= 2
 assert 'grid.contentInsetAdjustmentBehavior = .never' in palette
 assert 'pageWindow.frame = CGRect(x: 10, y: 68, width: view.bounds.width - 20' in settings
 assert 'pageWindow.frame = CGRect(x: 8, y: addingFromDock ? 60 : 102' in palette
@@ -379,7 +379,7 @@ assert 'guard pageSize.width > 0 else { return 0 }' in view
 assert 'UISelectionFeedbackGenerator(view: grid)' in palette
 assert 'self.lassoAdvancedButton.isHidden = true' in view
 assert 'self.patternImage(option, selected: card.isSelectedMode)' in settings
-assert 'replacement.contentOffset = CGPoint(x: 0, y: min(oldOffset.y,' in settings
+assert 'self.scroll.contentOffset = CGPoint(x: 0, y: min(offset.y,' in settings
 for action in ('Copy', 'Cut', 'Delete', 'Duplicate', 'Paste', 'Recolor', 'Resize'):
     assert (assets / f'B01{action}.imageset' / 'Contents.json').exists()
     assert f'B01{action}' in actions or f'B01{action}' in view
@@ -411,7 +411,7 @@ assert 'reorderCanvas.alignmentOccurred(at: center)' in palette
 assert 'state.colors != defaults.colors' in palette and 'state.presets != defaults.presets' in palette
 assert 'Ausgewähltes Farbfeld zurücksetzen' in palette and 'Alle Farbfelder zurücksetzen' in palette
 assert 'PenFamilyOptions.defaults(family)' in palette
-assert 'dragging ? 70 : 42' in settings and 'dragging ? 94 : 42' in settings
+assert 'dragging ? 82 : 42' in settings and 'dragging ? 110 : 42' in settings
 assert 'height * (self.dragging ? 0.73 : 0.5)' in settings
 assert 'card.isSelectedMode = card === button' in settings
 assert 'fingers.count >= 2 || zoom < 1 ||' in view

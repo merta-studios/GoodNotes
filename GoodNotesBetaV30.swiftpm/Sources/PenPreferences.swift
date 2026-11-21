@@ -93,6 +93,24 @@ struct PenSubtypeOptions: Codable, Equatable {
     var alignShapes = true
     var fill = false
     var fillOpacity = 0
+
+    // Older beta JSON lacks some of these keys; decoding one missing subtype
+    // must not discard the entire saved palette dictionary on app restart.
+    private enum CodingKeys: String, CodingKey {
+        case stabilization, sharpness, pressure, rounding, drawAndHold, alignShapes, fill, fillOpacity
+    }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stabilization = (try? c.decode(Int.self, forKey: .stabilization)) ?? 0
+        sharpness = (try? c.decode(Int.self, forKey: .sharpness)) ?? 50
+        pressure = (try? c.decode(Int.self, forKey: .pressure)) ?? 2
+        rounding = (try? c.decode(Int.self, forKey: .rounding)) ?? 1
+        drawAndHold = (try? c.decode(Bool.self, forKey: .drawAndHold)) ?? true
+        alignShapes = (try? c.decode(Bool.self, forKey: .alignShapes)) ?? true
+        fill = (try? c.decode(Bool.self, forKey: .fill)) ?? false
+        fillOpacity = (try? c.decode(Int.self, forKey: .fillOpacity)) ?? 0
+    }
 }
 
 struct PenFamilyOptions: Codable, Equatable {
@@ -112,6 +130,40 @@ struct PenFamilyOptions: Codable, Equatable {
     var activeColor = 0
     var presets: [String] = PenPalette.standard
     var paletteIsOriginal = true
+
+    // Family-specific fallbacks matter when an older marker/tape profile is
+    // missing sizes or colors: main-pen defaults would silently change it.
+    static let familyCodingKey = CodingUserInfoKey(rawValue: "penFamily")!
+    private enum CodingKeys: String, CodingKey {
+        case activeKind, subtypes, drawAndHold, alignShapes, straightLine, fill, fillOpacity,
+             reactToRotation, straightTape, sizes, patterns, activeSize, colors, activeColor,
+             presets, paletteIsOriginal
+    }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let family = (decoder.userInfo[Self.familyCodingKey] as? PenFamily) ?? .main
+        let base = Self.defaults(family)
+        activeKind = (try? c.decode(String.self, forKey: .activeKind)) ?? base.activeKind
+        subtypes = (try? c.decode([String: PenSubtypeOptions].self, forKey: .subtypes)) ?? base.subtypes
+        drawAndHold = (try? c.decode(Bool.self, forKey: .drawAndHold)) ?? base.drawAndHold
+        alignShapes = (try? c.decode(Bool.self, forKey: .alignShapes)) ?? base.alignShapes
+        straightLine = (try? c.decode(Bool.self, forKey: .straightLine)) ?? base.straightLine
+        fill = (try? c.decode(Bool.self, forKey: .fill)) ?? base.fill
+        fillOpacity = (try? c.decode(Int.self, forKey: .fillOpacity)) ?? base.fillOpacity
+        reactToRotation = (try? c.decode(Bool.self, forKey: .reactToRotation)) ?? base.reactToRotation
+        straightTape = (try? c.decode(Bool.self, forKey: .straightTape)) ?? base.straightTape
+        sizes = (try? c.decode([Double].self, forKey: .sizes)) ?? base.sizes
+        patterns = (try? c.decode([PenLinePattern].self, forKey: .patterns)) ?? base.patterns
+        activeSize = (try? c.decode(Int.self, forKey: .activeSize)) ?? base.activeSize
+        colors = (try? c.decode([String].self, forKey: .colors)) ?? base.colors
+        activeColor = (try? c.decode(Int.self, forKey: .activeColor)) ?? base.activeColor
+        presets = (try? c.decode([String].self, forKey: .presets)) ?? base.presets
+        paletteIsOriginal = (try? c.decode(Bool.self, forKey: .paletteIsOriginal)) ?? base.paletteIsOriginal
+        if sizes.count != 3 { sizes = base.sizes }
+        if colors.count < 3 { colors = base.colors }
+        normalize()
+    }
 
     static func defaults(_ family: PenFamily) -> Self {
         var result = Self()
@@ -169,7 +221,21 @@ final class PenSettingsStore {
     private(set) var values: [String: PenFamilyOptions]
     init() {
         let saved = UserDefaults.standard.data(forKey: key)
-        values = saved.flatMap { try? JSONDecoder().decode([String: PenFamilyOptions].self, from: $0) } ?? [:]
+        if let saved, let parsed = try? JSONSerialization.jsonObject(with: saved) as? [String: Any] {
+            // Decode families independently: one damaged or older family does
+            // not wipe all the others. Keep the original V15 defaults key.
+            var restored: [String: PenFamilyOptions] = [:]
+            for family in PenFamily.allCases {
+                guard let raw = parsed[family.rawValue],
+                      let bytes = try? JSONSerialization.data(withJSONObject: raw) else { continue }
+                let decoder = JSONDecoder()
+                decoder.userInfo[PenFamilyOptions.familyCodingKey] = family
+                if let option = try? decoder.decode(PenFamilyOptions.self, from: bytes) {
+                    restored[family.rawValue] = option
+                }
+            }
+            values = restored
+        } else { values = [:] }
         for family in PenFamily.allCases where values[family.rawValue] == nil {
             values[family.rawValue] = PenFamilyOptions.defaults(family)
         }

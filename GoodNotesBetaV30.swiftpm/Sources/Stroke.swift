@@ -181,6 +181,8 @@ struct InkStroke: Codable, Identifiable, Equatable {
     var samples: [StrokeSample]
     var shape: InkShape? = nil
     var wasPrecisionClipped = false
+    var wasShapeFragment = false // Its samples ARE its real editable vertices.
+    var isClosedFragment = false // Implicit final straight edge, no duplicate vertex.
     var appearance = InkAppearance()
 
     mutating func setShape(_ newShape: InkShape) {
@@ -256,6 +258,33 @@ enum InkGeometry {
         return entry < exit ? entry...exit : nil
     }
 
+    // Remove intermediate points only when their physical distance from the
+    // actual straight edge is subpixel. Rectangle sides then retain just their
+    // real corners and cut endpoints; there are no hidden grip-less samples.
+    static func simplifiedFragment(_ samples: [StrokeSample], tolerance: CGFloat) -> [StrokeSample] {
+        guard samples.count > 2 else { return samples }
+        var kept: Set<Int> = [0, samples.count - 1]
+        var intervals = [(0, samples.count - 1)]
+        while let (start, end) = intervals.popLast() {
+            guard end > start + 1 else { continue }
+            let a = samples[start].point, b = samples[end].point
+            let from = CGPoint(x: a.x, y: a.y * pageAspect)
+            let to = CGPoint(x: b.x, y: b.y * pageAspect)
+            var farthest = start, error: CGFloat = 0
+            for index in (start + 1)..<end {
+                let p = samples[index].point
+                let deviation = distance(CGPoint(x: p.x, y: p.y * pageAspect), to: from, to)
+                if deviation > error { error = deviation; farthest = index }
+            }
+            if error > tolerance {
+                kept.insert(farthest)
+                intervals.append((start, farthest))
+                intervals.append((farthest, end))
+            }
+        }
+        return kept.sorted().map { samples[$0] }
+    }
+
     static func erasePrecision(_ strokes: [InkStroke], at point: CGPoint,
                                radius: CGFloat) -> [InkStroke] {
         let center = CGPoint(x: point.x, y: point.y * pageAspect)
@@ -270,7 +299,7 @@ enum InkGeometry {
                     sample.time = Double(offset) / 96
                     return sample
                 }
-            } ?? stroke.samples
+            } ?? (stroke.isClosedFragment ? stroke.samples + Array(stroke.samples.prefix(1)) : stroke.samples)
             guard let first = samples.first else { result.append(stroke); continue }
             if samples.count == 1 {
                 let dx = CGFloat(first.x) - center.x
@@ -298,35 +327,18 @@ enum InkGeometry {
             }
             if !hit { result.append(stroke); continue }
             if current.count > 1 { pieces.append(current) }
-            // Preserve the source tool, not only the default fineliner, on
-            // every new fragment. Shape handles no longer apply after a cut.
-            for samples in pieces {
-                // Circle/oval arcs become editable quadratic Bézier sections;
-                // keep each section under ~120° so the fitted curve stays on
-                // the erased outline rather than cutting across the interior.
-                if let kind = stroke.shape?.kind,
-                   (kind == .circle || kind == .ellipse || kind == .curve),
-                   samples.count >= 7 {
-                    let sections = max(1, (samples.count - 2) / 28 + 1)
-                    for part in 0..<sections {
-                        let start = part * (samples.count - 1) / sections
-                        let end = (part + 1) * (samples.count - 1) / sections
-                        guard end > start + 1 else { continue }
-                        let mid = (start + end) / 2
-                        var arc = InkStroke(tool: stroke.tool,
-                            samples: Array(samples[start...end]), appearance: stroke.appearance)
-                        arc.setShape(InkShape(kind: .curve, start: samples[start].point,
-                            end: samples[end].point, middle: samples[mid].point))
-                        arc.wasPrecisionClipped = true
-                        arc.appearance.fillOpacity = 0 // An open arc cannot be filled.
-                        result.append(arc)
-                    }
-                } else {
-                    var piece = InkStroke(tool: stroke.tool, samples: samples, appearance: stroke.appearance)
-                    piece.wasPrecisionClipped = true
-                    piece.appearance.fillOpacity = 0
-                    result.append(piece)
-                }
+            // No fitted Béziers after cutting a recognized shape. Store ONLY
+            // the essential vertices, including both exact eraser endpoints.
+            for segment in pieces {
+                let fromShape = stroke.shape != nil || stroke.wasShapeFragment
+                let vertices = fromShape ? simplifiedFragment(segment, tolerance: 0.00055) : segment
+                guard vertices.count >= 2 else { continue }
+                var piece = InkStroke(tool: stroke.tool, samples: vertices,
+                                      appearance: stroke.appearance)
+                piece.wasPrecisionClipped = true
+                piece.wasShapeFragment = fromShape
+                piece.appearance.fillOpacity = 0 // Open fragments cannot be filled.
+                result.append(piece)
             }
         }
         return result
@@ -338,6 +350,10 @@ enum InkGeometry {
                                   radius: CGFloat) -> [InkStroke] {
         let center = CGPoint(x: point.x, y: point.y * pageAspect)
         return strokes.filter { stroke in
+            if stroke.isClosedFragment, let first = stroke.samples.first?.point,
+               let last = stroke.samples.last?.point,
+               distance(center, to: CGPoint(x: last.x, y: last.y * pageAspect),
+                        CGPoint(x: first.x, y: first.y * pageAspect)) <= radius { return false }
             for (index, sample) in stroke.samples.enumerated() {
                 let current = CGPoint(x: CGFloat(sample.x),
                                       y: CGFloat(sample.y) * pageAspect)
