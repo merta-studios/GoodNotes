@@ -3,8 +3,8 @@ from pathlib import Path
 import re
 
 root = Path(__file__).resolve().parent.parent
-assert (root / 'VERSION').read_text().strip() == '32'
-project = root / 'GoodNotesBetaV32.swiftpm'
+assert int((root / 'VERSION').read_text().strip()) >= 32
+project = root / f"GoodNotesBetaV{(root / 'VERSION').read_text().strip()}.swiftpm"
 view = (project / 'Sources/NotebookView.swift').read_text()
 shape = (project / 'Sources/Stroke.swift').read_text()
 settings = (project / 'Sources/PenSettingsViewController.swift').read_text()
