@@ -327,6 +327,19 @@ enum InkGeometry {
             }
             if !hit { result.append(stroke); continue }
             if current.count > 1 { pieces.append(current) }
+            // A closed rectangle is a cyclic contour, not two unrelated
+            // strokes at the old first vertex. Join the tail and head around
+            // the untouched seam so one erasure leaves ONE editable form.
+            let closed = stroke.isClosedFragment ||
+                (stroke.shape.map { [.rectangle, .circle, .ellipse].contains($0.kind) ||
+                    ($0.kind == .polyline && $0.vertices.count > 2 &&
+                     hypot($0.vertices[0].x - $0.vertices.last!.x,
+                           $0.vertices[0].y - $0.vertices.last!.y) < 0.02) } ?? false)
+            if closed && pieces.count > 1 {
+                let tail = pieces.removeLast()
+                let head = pieces.removeFirst()
+                pieces.insert(tail + Array(head.dropFirst()), at: 0)
+            }
             // No fitted Béziers after cutting a recognized shape. Store ONLY
             // the essential vertices, including both exact eraser endpoints.
             for segment in pieces {

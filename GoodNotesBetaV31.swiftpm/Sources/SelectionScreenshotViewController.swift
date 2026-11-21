@@ -102,7 +102,10 @@ final class SelectionScreenshotViewController: UIViewController, UIScrollViewDel
             bottom: 0, right: 0)
     }
 
-    @objc private func close() { dismiss(animated: true) }
+    @objc private func close() {
+        closeButton.feedback(in: view)
+        dismiss(animated: true)
+    }
 
     @objc private func share() {
         let controller = UIActivityViewController(activityItems: [image], applicationActivities: nil)

@@ -28,7 +28,7 @@ enum PenFamily: String, CaseIterable, Codable {
         case .marker: return "Highlighter"
         case .pencil: return "PencilTool"
         case .tape: return "TapeTool"
-        case .shape: return "DrawShape"
+        case .shape: return "BWDrawShape"
         }
     }
     var usesPastels: Bool { self == .marker || self == .tape }

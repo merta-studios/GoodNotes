@@ -10,6 +10,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     private let section: Section
     private let store: PenSettingsStore
     var onChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
     var onRemoveTapes: (() -> Void)?
     var onChooseKind: ((AccessoryButton) -> Void)?
     var hasTapes = false
@@ -111,7 +112,11 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         let preview = PenWavePreview()
         preview.family = family
         preview.kind = options.activeKind
-        preview.color = UIColor { $0.userInterfaceStyle == .dark ? .white : .black }
+        let swatch = options.colors[options.activeColor]
+        preview.color = family == .pencil && swatch == "1D1B1C" ?
+            UIColor { $0.userInterfaceStyle == .dark ? .white : PenPalette.color(swatch) } :
+            (family == .pencil || family == .tape ? PenPalette.color(swatch) :
+             UIColor { $0.userInterfaceStyle == .dark ? .white : .black })
         preview.backgroundColor = .clear
         preview.widthMM = options.sizes[sizeIndex ?? options.activeSize]
         previewView = preview
@@ -288,7 +293,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             control = thickness
             currentValue = { thickness.value }
         } else {
-            let system = UISlider(frame: CGRect(x: 6, y: 28, width: 314, height: 29))
+            let system = FeedbackSlider(frame: CGRect(x: 6, y: 28, width: 314, height: 29))
             system.minimumValue = Float(range.lowerBound)
             system.maximumValue = Float(range.upperBound)
             system.value = Float(value)
@@ -312,14 +317,29 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         else { feedback = UISelectionFeedbackGenerator() }
         var lastValue = value
         var lastFeedbackValue = value
+        var skipInitialValueFeedback = false
         feedback.prepare()
+        control.addAction(UIAction { [weak self, weak control] _ in
+            guard let self, let control else { return }
+            skipInitialValueFeedback = true
+            lastFeedbackValue = Double(currentValue())
+            let pencil = (control as? PenThicknessSlider)?.wasPressedByPencil ??
+                (control as? FeedbackSlider)?.wasPressedByPencil ?? false
+            self.onInteraction?(control, pencil)
+        }, for: .touchDown)
         control.addAction(UIAction { [weak self] _ in
             let raw = Double(currentValue())
             let result = steps > 0 ? (raw * Double(steps) / range.upperBound).rounded() *
                 range.upperBound / Double(steps) : raw
-            if (steps > 0 && result != lastValue) ||
-               (steps == 0 && abs(result - lastFeedbackValue) >= 0.05) {
-                feedback.selectionChanged(); feedback.prepare()
+            if skipInitialValueFeedback {
+                skipInitialValueFeedback = false
+                lastFeedbackValue = result
+            } else if (steps > 0 && result != lastValue) ||
+                      (steps == 0 && abs(result - lastFeedbackValue) >= 0.05) {
+                let pencil = (control as? PenThicknessSlider)?.wasPressedByPencil ??
+                    (control as? FeedbackSlider)?.wasPressedByPencil ?? false
+                if pencil { self?.onInteraction?(control, true) }
+                else { feedback.selectionChanged(); feedback.prepare() }
                 lastFeedbackValue = result
             }
             lastValue = result
@@ -541,7 +561,10 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             }
         }
     }
-    @objc private func closePanel() { PopoverChrome.dismiss(self) }
+    @objc private func closePanel() {
+        onInteraction?(close, close.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
     // Changing a nib never moves the preview, title, glass buttons or type
     // cards. Fade ONLY the option rows out to the surface color, resize the
     // popover, then fade in the new rows below the stationary cards.
@@ -621,8 +644,14 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         guard details != next else { return }
         transitionContent(forward: next) { details = next }
     }
-    @objc private func showDetails() { transitionPage(to: true) }
-    @objc private func backPage() { transitionPage(to: false) }
+    @objc private func showDetails() {
+        onInteraction?(optionsButton, optionsButton.wasPressedByPencil)
+        transitionPage(to: true)
+    }
+    @objc private func backPage() {
+        onInteraction?(back, back.wasPressedByPencil)
+        transitionPage(to: false)
+    }
 }
 
 private final class PenWavePreview: UIView {
@@ -633,32 +662,73 @@ private final class PenWavePreview: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 25 else { return }
         let y = bounds.midY
-        let width = max(2.5, min(17, CGFloat(widthMM) * 4.0))
-        ctx.saveGState()
-        ctx.setStrokeColor(color.resolvedColor(with: traitCollection).cgColor)
-        if family == .tape {
-            ("Hide Content" as NSString).draw(at: CGPoint(x: 12, y: y - 11), withAttributes: [
-                .font: AppTheme.futuraDemi(14), .foregroundColor: AppTheme.ink])
-            ctx.setAlpha(0.68)
-            ctx.setLineWidth(max(12, width))
-            ctx.setLineCap(.butt)
-        } else if family == .marker {
-            ctx.setAlpha(0.52)
-            ctx.setLineWidth(kind == "rounded" ? max(8, width) : max(6, width * 0.72))
-            ctx.setLineCap(kind == "rounded" ? .butt : .round)
-        } else {
-            ctx.setLineWidth(family == .pencil ? max(2, width * 0.6) : width)
-            ctx.setLineCap(kind == "fountain" ? .butt : .round)
+        let width = max(2.5, min(22, CGFloat(widthMM) * 4.0))
+        let startX: CGFloat = family == .tape ? 128 : family == .marker ? 24 : 12
+        let endX = bounds.maxX - (family == .marker ? 24 : 12)
+        guard endX > startX else { return }
+        let points: [CGPoint] = (0...36).map { i in
+            let t = CGFloat(i) / 36
+            return CGPoint(x: startX + (endX - startX) * t,
+                           y: y + sin(t * 2 * .pi) * (family == .marker ? 10 : 16))
         }
-        let start = CGPoint(x: family == .tape ? 128 : 8, y: y)
-        ctx.beginPath()
-        ctx.move(to: start)
-        let span = bounds.maxX - 8 - start.x
-        ctx.addCurve(to: CGPoint(x: bounds.maxX - 8, y: y),
-            control1: CGPoint(x: start.x + span * 0.25, y: y + 98),
-            control2: CGPoint(x: start.x + span * 0.67, y: y - 98))
-        ctx.strokePath()
+        ctx.saveGState()
+        if family == .tape {
+            ("Hide Content" as NSString).draw(at: CGPoint(x: 7, y: y - 11), withAttributes: [
+                .font: AppTheme.futuraDemi(14), .foregroundColor: AppTheme.ink])
+            let rolls = points.indices.map { CGFloat($0) / 36 * .pi / 2 }
+            let shape = TapeNib.sweptPath(points: points, height: max(22, width * 1.5), rolls: rolls)
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: 3)
+            ctx.addPath(shape)
+            ctx.setFillColor(UIColor.gray.withAlphaComponent(0.28).cgColor)
+            ctx.fillPath()
+            ctx.restoreGState()
+            ctx.addPath(shape)
+            ctx.setFillColor(color.cgColor)
+            ctx.fillPath()
+        } else if family == .marker {
+            // The marker preview is yellow, not gray. Round shows its broad
+            // actual tip; rounded demonstrates a rectangle-like initial nib
+            // tapering toward a ninety-degree Pencil Pro roll.
+            ctx.setFillColor(UIColor(red: 0.97, green: 0.82, blue: 0.20, alpha: 0.5).cgColor)
+            if kind == "rounded" {
+                let rolls = points.indices.map { CGFloat($0) / 36 * .pi / 2 }
+                let widths = points.indices.map { i in 32 - CGFloat(i) / 36 * 21 }
+                ctx.addPath(MarkerNib.sweptPath(points: points, widths: widths, rolls: rolls))
+                ctx.fillPath()
+            } else {
+                ctx.setStrokeColor(UIColor(red: 0.97, green: 0.82, blue: 0.20, alpha: 0.5).cgColor)
+                ctx.setLineWidth(32)
+                ctx.setLineCap(.round)
+                ctx.move(to: points[0])
+                for point in points.dropFirst() { ctx.addLine(to: point) }
+                ctx.strokePath()
+            }
+        } else if family == .pencil {
+            ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
+            for (i, point) in points.enumerated() {
+                let t = CGFloat(i) / 36
+                PencilGrain.draw(in: ctx, at: point, diameter: max(8, width * 1.7),
+                    altitude: .pi / 2 - t * .pi / 3, azimuth: .pi / 4,
+                    force: 0.92 - 0.78 * t, seed: UInt64(i + 1) &* 0x9e3779b97f4a7c15)
+            }
+        } else {
+            ctx.setStrokeColor(color.resolvedColor(with: traitCollection).cgColor)
+            ctx.setLineWidth(width)
+            ctx.setLineCap(kind == "fountain" ? .butt : .round)
+            ctx.move(to: points[0])
+            for point in points.dropFirst() { ctx.addLine(to: point) }
+            ctx.strokePath()
+        }
         ctx.restoreGState()
+    }
+}
+
+private final class FeedbackSlider: UISlider {
+    private(set) var wasPressedByPencil = false
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
     }
 }
 
@@ -671,6 +741,7 @@ private final class PenThicknessSlider: UIControl {
     private let thumb = UIView()
     private let caption = UILabel()
     private let inkDot = UIView()
+    private(set) var wasPressedByPencil = false
     private var dragging = false {
         didSet {
             caption.isHidden = false
@@ -743,6 +814,8 @@ private final class PenThicknessSlider: UIControl {
         sendActions(for: .valueChanged)
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        sendActions(for: .touchDown)
         if let first = touches.first { update(first) }
         dragging = true // Animate up from the thumb's new resting position.
     }

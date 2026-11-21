@@ -70,7 +70,7 @@ assert "static func sweptPath(points: [CGPoint], inkWidth: CGFloat, rolls: [CGFl
 assert "hull(previous + current)" in marker and "path.closeSubpath()" in marker
 assert view.count("MarkerNib.sweptPath(") == 3  # tap, full stroke, hover
 assert "appearance.reactToRotation ? -CGFloat(stroke.samples[index].roll) : 0" in view
-assert "previewOverlay.nibRoll = penSettings.options(.marker).reactToRotation ? -currentNibRoll : 0" in view
+assert "previewOverlay.nibRoll = (tool == .tape ? penSettings.options(.tape).reactToRotation :" in view
 assert "currentNibRoll = recognizer.rollAngle" in view
 assert "currentNibRoll = touch.rollAngle" in view
 assert 'stroke.tool == .highlighter && appearance.kind == "rounded"' in view

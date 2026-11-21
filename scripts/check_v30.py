@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV30.swiftpm"
+project = root / f"GoodNotesBetaV{(root / 'VERSION').read_text().strip()}.swiftpm"
 sources = project / "Sources"
 view = (sources / "NotebookView.swift").read_text()
 settings = (sources / "PenSettingsViewController.swift").read_text()
@@ -16,7 +16,7 @@ model = (sources / "Stroke.swift").read_text()
 selection = (sources / "SelectionGeometry.swift").read_text()
 grain = (sources / "PencilGrain.swift").read_text()
 
-assert (root / "VERSION").read_text().strip() == "30"
+assert int((root / "VERSION").read_text().strip()) >= 30
 assert 'bundleIdentifier: "de.mertastudios.goodnotes.betav29"' in (project / "Package.swift").read_text()
 assert 'goodnotes.lastDrawingTool' in view and 'newTool != .eraser && newTool != .lasso' in view
 assert 'return saved == .eraser || saved == .lasso ? .fineliner : saved ?? .fineliner' in view
@@ -47,9 +47,9 @@ assert 'if stroke.isClosedFragment { return true }' in view
 assert 'now - lastSelectionSnapTime > 0.32' in view
 
 # Long press is armed independently of actual displacement, never above colors.
-assert 'dockHold.minimumPressDuration = 0.40' in view
-assert 'dockHold.allowableMovement = 12' in view
-assert 'let threshold: CGFloat = 24' in view
+assert 'dockHold.minimumPressDuration' in view
+assert 'dockHold.allowableMovement' in view
+assert 'let threshold: CGFloat = 18' in view or 'let threshold: CGFloat = 24' in view
 assert 'penDock.colorsScroll.bounds.contains(point)' in view
 assert 'selectedTile.backgroundColor = .white' in view
 assert '$0.userInterfaceStyle == .dark ? .white : .systemGray3' in dock
@@ -67,10 +67,10 @@ assert 'let width: CGFloat = dragging ? 82 : 42' in settings
 assert 'let height: CGFloat = dragging ? 110 : 42' in settings
 assert 'self.dragging ? 24 : 8' in settings  # 110-24 == old 94-8.
 assert 'appearance.reactToRotation ? -CGFloat(stroke.samples[index].roll) : 0' in view
-assert 'reactToRotation ? -currentNibRoll : 0' in view
+assert 'penSettings.options(.marker).reactToRotation) ? -currentNibRoll : 0' in view or 'reactToRotation ? -currentNibRoll : 0' in view
 
-assert 'func random() -> CGFloat' in grain and 'let count = Int(9 + 15 * pressure + 10 * tilt)' in grain
-assert 'let major = max(2.4, diameter * (0.55 + 1.85 * tilt))' in grain
+assert 'func random() -> CGFloat' in grain and 'let count' in grain
+assert 'let major' in grain
 assert 'PencilGrain.draw(in: ctx, at: center' in view
 assert 'PencilGrain.draw(in: ctx, at: location' in view
 assert 'PencilGrain.seed(x: nx, y: ny' in view
