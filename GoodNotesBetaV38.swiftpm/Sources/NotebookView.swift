@@ -365,7 +365,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var dockTouchOrigin: CGPoint = .zero
     private var dockHoldOrigin: CGPoint = .zero
     private var dockHoldCenter: CGPoint = .zero
-    private var dockWasSquare = false
     private var outgoingBar: UIView?
     private let eraserSizesClip = UIView()
     private let floatingIcon = UIImageView()
@@ -3435,7 +3434,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             dockHoldCenter = floatingBar.layer.presentation()?.position ?? floatingBar.center
             lastPreviewDock = floatingDock
             draggingFloating = false
-            dockWasSquare = false
             floatingBar.layer.shadowOpacity = 0.31 // Armed, not moving yet.
         case .changed:
             let dx = point.x - dockHoldOrigin.x, dy = point.y - dockHoldOrigin.y
@@ -3446,9 +3444,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let region = dockingRegion(at: point)
             if let region { lastPreviewDock = region }
             configureFloating(square: region == nil, edge: region ?? lastPreviewDock)
-            // Once compact, the icon square is centered EXACTLY under the
-            // input. The full bar keeps its original finger-to-center offset.
-            if region == nil { dockWasSquare = true }
             let fraction = (distance - threshold) / distance
             let target: CGPoint
             // Preserve the original grip offset for both the compact and
