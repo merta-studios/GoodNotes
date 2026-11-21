@@ -1,8 +1,10 @@
 import UIKit
 
-// A native popover shell with the same custom HSV picker as the Lasso. The
-// preset grid supports rearranging by long drag and removal by stationary hold.
-final class PenPaletteViewController: UIViewController, UIColorPickerViewControllerDelegate {
+// A child panel in the shared AccessoryBubble, with the Lasso HSV picker.
+// The preset grid supports long-drag sorting and confirmed hold removal.
+final class PenPaletteViewController: UIViewController, UIColorPickerViewControllerDelegate, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
     private let family: PenFamily
     private let store: PenSettingsStore
     private let addingFromDock: Bool
@@ -47,7 +49,6 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         self.store = store
         self.addingFromDock = addingFromDock
         super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .popover
         preferredContentSize = CGSize(width: 345, height: 350)
         let state = store.options(family)
         customColor = PenPalette.color(state.colors[state.activeColor])
@@ -56,7 +57,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = AppTheme.surface
+        view.backgroundColor = .clear // Shared AccessoryBubble draws the sole surface.
         view.layer.cornerRadius = 22
         view.clipsToBounds = false // Let native Glass edges and the popover shadow breathe.
         pageWindow.clipsToBounds = true
@@ -115,15 +116,15 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
-        titleLabel.frame = CGRect(x: 70, y: 27, width: w - 140, height: 33)
-        close.frame = CGRect(x: w - 64, y: 20, width: 50, height: 50)
-        back.frame = CGRect(x: 14, y: 20, width: 50, height: 50)
+        titleLabel.frame = CGRect(x: 70, y: 15, width: w - 140, height: 33)
+        close.frame = CGRect(x: w - 64, y: 9, width: 50, height: 50)
+        back.frame = CGRect(x: 14, y: 9, width: 50, height: 50)
         optionsButton.frame = back.frame
-        tabs.frame = CGRect(x: 20, y: 76, width: w - 40, height: 34)
+        tabs.frame = CGRect(x: 20, y: 67, width: w - 40, height: 34)
         let fillHeight: CGFloat = selectionFill == nil || settingPage ? 0 : 55
-        pageWindow.frame = CGRect(x: 20, y: addingFromDock ? 74 : 120,
+        pageWindow.frame = CGRect(x: 20, y: addingFromDock ? 64 : 110,
                                   width: w - 40,
-                                  height: max(0, view.bounds.height - (addingFromDock ? 88 : 132) - fillHeight))
+                                  height: max(0, view.bounds.height - (addingFromDock ? 78 : 122) - fillHeight))
         fillLabel.frame = CGRect(x: 24, y: view.bounds.height - 76,
                                  width: w - 48, height: 26)
         fillSlider.frame = CGRect(x: 24, y: view.bounds.height - 49,
@@ -170,6 +171,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         let presetHeight = (addingFromDock ? 91 : 142) + CGFloat(min(3, rows)) * 48
         preferredContentSize = CGSize(width: 345, height: settingPage ? 256 :
             (custom.isHidden ? presetHeight : 540) + (selectionFill == nil ? 0 : 66))
+        onBubbleSizeChange?()
         layoutGrid()
     }
     @objc private func updateFill(_ slider: UISlider) {
@@ -362,28 +364,37 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
             let col = max(0, min(7, Int((p.x / cell).rounded())))
             let target = max(0, min(store.options(family).presets.count - 1,
                                     Int(p.y / 48) * 8 + col))
-            if target != current {
+            // Every crossed vacant cell gets its own swap and selection
+            // feedback, even if the Pencil jumps across multiple cells.
+            var index = current
+            while index != target {
                 holdRemoval?.invalidate(); holdRemoval = nil
+                let next = index + (target > index ? 1 : -1)
                 store.edit(family) { o in
-                    o.presets.swapAt(current, target)
+                    o.presets.swapAt(index, next)
                     o.paletteIsOriginal = false
                 }
-                // Keep the active gesture on its original button: rebuilding
-                // the entire grid here cancelled dragging after one swap.
+                // Keep the original button in the active gesture; replacing
+                // the grid during the drag would cancel all later crossings.
                 let buttons = grid.subviews.compactMap { $0 as? AccessoryButton }
-                if let other = buttons.first(where: { $0.tag == target }) {
+                if let other = buttons.first(where: { $0.tag == next }) {
                     let former = button.frame
                     let destination = other.frame
                     UIView.animate(withDuration: 0.16) { other.frame = former }
                     button.frame = destination
-                    other.tag = current
-                    button.tag = target
+                    other.tag = index
+                    button.tag = next
                 }
-                dragIndex = target
+                index = next
+                dragIndex = next
                 dragged = true
                 if #available(iOS 17.5, *), recognizer.view?.traitCollection.userInterfaceIdiom == .pad {
-                    UISelectionFeedbackGenerator(view: grid).selectionChanged()
-                } else { UISelectionFeedbackGenerator().selectionChanged() }
+                    let feedback = UISelectionFeedbackGenerator(view: grid)
+                    feedback.selectionChanged(); feedback.prepare()
+                } else {
+                    let feedback = UISelectionFeedbackGenerator()
+                    feedback.selectionChanged(); feedback.prepare()
+                }
             }
         case .ended, .cancelled, .failed:
             holdRemoval?.invalidate(); holdRemoval = nil

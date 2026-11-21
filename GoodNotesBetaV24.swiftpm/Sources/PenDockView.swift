@@ -51,6 +51,7 @@ final class PenDockView: UIView {
             button.accessibilityLabel = kind.title
             button.layer.cornerRadius = 10
             button.selectedSurfaceColor = .clear // Green pill is behind the selected icon.
+            button.hoverSurfaceColor = .clear // One gray hover layer, not a second shade.
             button.addTarget(self, action: #selector(pressedFamily(_:)), for: .touchUpInside)
             familyButtons.append((kind, button))
             addSubview(button)
@@ -263,7 +264,8 @@ final class PenDockView: UIView {
         divider.frame = CGRect(x: x + 1, y: 7, width: 1, height: bounds.height - 14)
         x += 11
         for button in sizes {
-            position(button, in: CGRect(x: x, y: y, width: 36, height: 38))
+            position(button, in: CGRect(x: x, y: (bounds.height - 36) / 2,
+                                        width: 36, height: 36))
             x += 41
         }
         colorsScroll.frame = CGRect(x: x + 5, y: 3,
@@ -306,7 +308,7 @@ final class PenDockView: UIView {
         }
         UIView.animate(withDuration: 0.17, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.familyHoverPill.alpha = hovering ? 0.75 : 0
+            self.familyHoverPill.alpha = hovering ? 1 : 0
         }
     }
 
@@ -498,9 +500,12 @@ final class PenDockView: UIView {
             if let host = window { dragGhost?.center = gesture.location(in: host) }
             let x = gesture.location(in: colorsScroll).x
             let target = min(state.colors.count - 1, max(0, Int(x / 37)))
-            if target != reorderIndex {
-                onReorder?(reorderIndex, target, source)
-                reorderIndex = target
+            // Traverse every newly vacated slot, even when Pencil coalesces
+            // several cells into one move. One selection haptic per cell.
+            while target != reorderIndex {
+                let next = reorderIndex + (target > reorderIndex ? 1 : -1)
+                onReorder?(reorderIndex, next, source)
+                reorderIndex = next
             }
         case .ended, .cancelled, .failed:
             let ghost = dragGhost
