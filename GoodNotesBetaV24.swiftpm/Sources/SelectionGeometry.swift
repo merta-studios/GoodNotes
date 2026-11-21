@@ -81,6 +81,31 @@ enum SelectionGeometry {
                     radius: CGFloat, includePen: Bool) -> UUID? {
         let target = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
         for stroke in strokes.reversed() where includePen || stroke.tool != .fineliner {
+            if stroke.appearance.fillOpacity >= 0.1, let shape = stroke.shape {
+                let inside: Bool
+                switch shape.kind {
+                case .circle, .ellipse:
+                    let dx = point.x - shape.start.x
+                    let dy = (point.y - shape.start.y) * InkGeometry.pageAspect
+                    let rx = shape.kind == .circle ?
+                        hypot(shape.end.x - shape.start.x,
+                              (shape.end.y - shape.start.y) * InkGeometry.pageAspect) :
+                        abs(shape.end.x - shape.start.x)
+                    let ry = shape.kind == .circle ? rx :
+                        abs(shape.end.y - shape.start.y) * InkGeometry.pageAspect
+                    inside = rx > 0 && ry > 0 &&
+                        (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry) <= 1
+                case .rectangle, .polyline:
+                    let outline = shape.kind == .rectangle ? shape.corners : shape.vertices
+                    inside = outline.count >= 3 &&
+                        (shape.kind == .rectangle ||
+                         hypot(outline[0].x - outline.last!.x,
+                               outline[0].y - outline.last!.y) < 0.02) &&
+                        contains(point, polygon: outline)
+                default: inside = false
+                }
+                if inside { return stroke.id }
+            }
             for (i, sample) in stroke.samples.enumerated() {
                 let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * InkGeometry.pageAspect)
                 if hypot(target.x - p.x, target.y - p.y) <= radius { return stroke.id }

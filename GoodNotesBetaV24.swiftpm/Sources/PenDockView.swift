@@ -37,11 +37,11 @@ final class PenDockView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        selectionPill.backgroundColor = UIColor(red: 0.43, green: 0.67, blue: 0.46, alpha: 1)
+        selectionPill.backgroundColor = AppTheme.penSelection
         selectionPill.layer.cornerRadius = 10
         selectionPill.isUserInteractionEnabled = false
         addSubview(selectionPill)
-        familyHoverPill.backgroundColor = AppTheme.hover
+        familyHoverPill.backgroundColor = AppTheme.toolHover
         familyHoverPill.layer.cornerRadius = 12
         familyHoverPill.alpha = 0
         familyHoverPill.isUserInteractionEnabled = false
@@ -91,6 +91,7 @@ final class PenDockView: UIView {
         let changingFamily = familyChanged && window != nil && bounds.width > 0
         if changingFamily { layoutIfNeeded() }
         let previousPill = selectionPill.layer.presentation()?.frame ?? selectionPill.frame
+        let oldSlots = Dictionary(uniqueKeysWithValues: familyButtons.map { ($0.0, ($0.1.bounds, $0.1.center)) })
         let addedColor = !familyChanged && options.colors.count == state.colors.count + 1
         outgoingRight?.removeFromSuperview()
         outgoingRight = nil
@@ -108,7 +109,9 @@ final class PenDockView: UIView {
             sizes.forEach { $0.alpha = 0 }
             colorsScroll.alpha = 0
         }
-        let needsRebuild = familyChanged || state.colors.count != options.colors.count
+        // Initial main-family display must still create the swatches: family
+        // and count already match the defaults before the first layout.
+        let needsRebuild = swatches.isEmpty || familyChanged || state.colors.count != options.colors.count
         let refreshSizes = familyChanged || state.sizes != options.sizes ||
             state.activeSize != options.activeSize || sizes.first?.image(for: .normal) == nil
         family = newFamily
@@ -151,10 +154,20 @@ final class PenDockView: UIView {
         }
         if changingFamily {
             let targetPill = selectionPill.frame
+            let targetSlots = Dictionary(uniqueKeysWithValues: familyButtons.map { ($0.0, ($0.1.bounds, $0.1.center)) })
             selectionPill.frame = previousPill
+            for (kind, button) in familyButtons {
+                if let original = oldSlots[kind] { button.bounds = original.0; button.center = original.1 }
+            }
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
                 self.selectionPill.frame = targetPill
+                for (kind, button) in self.familyButtons {
+                    if let slot = targetSlots[kind] {
+                        button.bounds = slot.0; button.center = slot.1
+                        button.layoutIfNeeded()
+                    }
+                }
                 self.outgoingRight?.alpha = 0
             } completion: { _ in
                 self.outgoingRight?.removeFromSuperview()
@@ -186,10 +199,11 @@ final class PenDockView: UIView {
     }
 
     // Grow with the palette until 7.5 swatches; only then scroll.
-    func preferredWidth() -> CGFloat {
-        let count = min(7.5, CGFloat(state.colors.count + (state.colors.count < 13 ? 1 : 0)))
+    static func preferredWidth(colorCount: Int) -> CGFloat {
+        let count = min(7.5, CGFloat(colorCount + (colorCount < 13 ? 1 : 0)))
         return 387 + count * 37
     }
+    func preferredWidth() -> CGFloat { Self.preferredWidth(colorCount: state.colors.count) }
 
     private func position(_ button: UIView, in slot: CGRect) {
         // The whole dock rotates at the side edges and each control rotates
@@ -227,16 +241,24 @@ final class PenDockView: UIView {
                 arrow.isUserInteractionEnabled = false
                 arrow.frame = CGRect(x: width - (side ? 12 : 18), y: 16,
                                      width: side ? 9 : 12, height: 7)
-                if existing == nil {
-                    button.addSubview(arrow)
-                    arrow.alpha = 0
-                    arrow.transform = CGAffineTransform(scaleX: 0.35, y: 0.35)
-                    UIView.animate(withDuration: 0.22) {
+                if existing == nil { button.addSubview(arrow); arrow.alpha = 0
+                    arrow.transform = CGAffineTransform(scaleX: 0.35, y: 0.35) }
+                if existing == nil || arrow.alpha < 0.99 {
+                    UIView.animate(withDuration: 0.22, delay: 0,
+                                   options: [.beginFromCurrentState, .allowUserInteraction]) {
                         arrow.alpha = 1
                         arrow.transform = .identity
                     }
                 }
-            } else { button.viewWithTag(501)?.removeFromSuperview() }
+            } else if let arrow = button.viewWithTag(501) {
+                UIView.animate(withDuration: 0.22, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    arrow.alpha = 0
+                    arrow.transform = CGAffineTransform(scaleX: 0.35, y: 0.35)
+                } completion: { _ in
+                    if kind != self.family { arrow.removeFromSuperview() }
+                }
+            }
         }
         divider.frame = CGRect(x: x + 1, y: 7, width: 1, height: bounds.height - 14)
         x += 11
@@ -307,6 +329,16 @@ final class PenDockView: UIView {
         }
     }
 
+    func animateRemoval(at index: Int, completion: @escaping () -> Void) {
+        guard swatches.indices.contains(index) else { completion(); return }
+        let button = swatches[index]
+        UIView.animate(withDuration: 0.21, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            button.alpha = 0
+            button.transform = button.restingTransform.scaledBy(x: 0.12, y: 0.12)
+        } completion: { _ in completion() }
+    }
+
     private func updateColorDots() {
         for (index, button) in swatches.enumerated() where state.colors.indices.contains(index) {
             guard let swatch = button as? PenSwatchButton, let dot = swatch.dot else { continue }
@@ -371,7 +403,8 @@ final class PenDockView: UIView {
 
     private func appendAddButton() {
             let add = PenSwatchButton(frame: .zero)
-            add.hoverSurfaceColor = AppTheme.hover.withAlphaComponent(0.14)
+            add.hoverSurfaceColor = AppTheme.hover.withAlphaComponent(0.10)
+            add.pressedSurfaceColor = AppTheme.pressed.withAlphaComponent(0.12)
             add.tag = -1
             add.layer.cornerRadius = 10
             let plusCircle = UIView(frame: CGRect(x: 7, y: 7, width: 20, height: 20))

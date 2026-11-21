@@ -20,14 +20,20 @@ final class SelectionListViewController: UIViewController {
         view.backgroundColor = AppTheme.surface
         view.layer.cornerRadius = 20
         let scroll = UIScrollView(frame: view.bounds.insetBy(dx: 8, dy: 8))
+        scroll.alwaysBounceVertical = true
         scroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(scroll)
         for (index, item) in entries.enumerated() {
             let button = AccessoryButton(frame: CGRect(x: 4, y: CGFloat(index) * 43,
                 width: 208, height: 41))
+            var style = UIButton.Configuration.plain()
+            style.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 8)
+            style.imagePadding = 8
+            style.baseForegroundColor = item.0 == .delete ? .systemRed : AppTheme.ink
+            button.configuration = style
             button.tag = index
             button.contentHorizontalAlignment = .left
-            button.setTitle("  \(item.1)", for: .normal)
+            button.setTitle(item.1, for: .normal)
             button.setImage(UIImage(systemName: item.2), for: .normal)
             button.setTitleColor(item.0 == .delete ? .systemRed : AppTheme.ink, for: .normal)
             button.tintColor = item.0 == .delete ? .systemRed : AppTheme.ink

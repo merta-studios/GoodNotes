@@ -5,7 +5,7 @@ import UIKit
 // deprecated UIButton image-state flags (size rings draw their own content).
 class AccessoryButton: UIButton {
     var isPencilHovered = false { didSet { if oldValue != isPencilHovered { refreshSurface(animated: true) } } }
-    var isSelectedMode = false { didSet { if oldValue != isSelectedMode { refreshSurface() } } }
+    var isSelectedMode = false { didSet { if oldValue != isSelectedMode { refreshSurface(animated: true) } } }
     var restingColor: UIColor = .clear { didSet { refreshSurface() } }
     var highlightsSurface = true { didSet { refreshSurface() } }
     var selectedSurfaceColor: UIColor? { didSet { refreshSurface() } }
@@ -67,6 +67,43 @@ class AccessoryButton: UIButton {
     }
 }
 
+final class RoundedActionButton: AccessoryButton {
+    private let titleText = UILabel()
+    private let arrow = UIImageView(image: UIImage(systemName: "chevron.right",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
+    var showsArrow = false { didSet { arrow.isHidden = !showsArrow } }
+    func setLabel(_ title: String, destructive: Bool = false) {
+        titleText.text = title
+        titleText.textColor = destructive ? .systemRed : AppTheme.ink
+        accessibilityLabel = title
+    }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        restingColor = AppTheme.modeRest
+        hoverSurfaceColor = AppTheme.hover
+        pressedSurfaceColor = AppTheme.pressed
+        layer.cornerRadius = 19
+        titleText.font = AppTheme.futuraDemi(16)
+        titleText.adjustsFontSizeToFitWidth = true
+        titleText.minimumScaleFactor = 0.8
+        titleText.isUserInteractionEnabled = false
+        addSubview(titleText)
+        arrow.tintColor = .black
+        arrow.contentMode = .scaleAspectFit
+        arrow.isUserInteractionEnabled = false
+        arrow.isHidden = true
+        addSubview(arrow)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        titleText.frame = CGRect(x: 17, y: 0, width: bounds.width - (showsArrow ? 50 : 34),
+                                 height: bounds.height)
+        arrow.frame = CGRect(x: bounds.width - 34, y: (bounds.height - 17) / 2,
+                             width: 17, height: 17)
+    }
+}
+
 // Fixed-size artwork lives in an image view, never UIButton.Configuration:
 // the source files are 64pt raster assets and must NOT grow to their intrinsic
 // size when a toolbar button changes selection state.
@@ -103,6 +140,7 @@ final class EraserModeButton: AccessoryButton {
     override init(frame: CGRect) {
         super.init(frame: frame)
         restingColor = AppTheme.modeRest
+        selectedSurfaceColor = AppTheme.penSelection
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
         text.font = AppTheme.futuraDemi(11)
@@ -151,6 +189,7 @@ final class EraserModeChoice: AccessoryButton {
         self.mode = mode
         super.init(frame: .zero)
         restingColor = AppTheme.modeRest
+        selectedSurfaceColor = AppTheme.penSelection
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
         caption.font = AppTheme.futuraDemi(14)
@@ -246,7 +285,7 @@ final class AccessoryBubble: UIView {
     var pointerX: CGFloat = 55 { didSet { setNeedsLayout() } }
     var pointerY: CGFloat = 55 { didSet { setNeedsLayout() } }
     private let shape = CAShapeLayer()
-    let contentView = UIView()
+    let contentView = UIScrollView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -263,6 +302,9 @@ final class AccessoryBubble: UIView {
         shape.shadowOffset = CGSize(width: 0, height: 8)
         layer.insertSublayer(shape, at: 0)
         contentView.backgroundColor = .clear
+        contentView.showsVerticalScrollIndicator = true
+        contentView.alwaysBounceVertical = false
+        contentView.clipsToBounds = true
         // Content sits inside the body; masking here clipped native glass controls.
         addSubview(contentView)
     }
@@ -531,8 +573,9 @@ final class PreparedBarButton: AccessoryButton {
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = false
+        highlightsSurface = false // The single shared hover halo is the only painted surface.
         hoverHalo.isUserInteractionEnabled = false
-        hoverHalo.backgroundColor = AppTheme.hover
+        hoverHalo.backgroundColor = AppTheme.toolHover
         hoverHalo.layer.cornerRadius = 10
         hoverHalo.alpha = 0
         addSubview(hoverHalo)
@@ -553,7 +596,8 @@ final class PreparedBarButton: AccessoryButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         pressFlash.frame = bounds
-        hoverHalo.frame = bounds.insetBy(dx: -3, dy: -3)
+        hoverHalo.frame = CGRect(x: (bounds.width - 42) / 2, y: (bounds.height - 42) / 2,
+                                 width: 42, height: 42)
         let size = min(iconSize, bounds.width - 6, bounds.height - 6)
         glyph.frame = CGRect(x: (bounds.width - size) / 2,
                              y: (bounds.height - size) / 2 - (iconSize < 22 ? 2 : 0),
