@@ -261,8 +261,18 @@ enum InkGeometry {
         let center = CGPoint(x: point.x, y: point.y * pageAspect)
         var result: [InkStroke] = []
         for stroke in strokes {
-            guard let first = stroke.samples.first else { result.append(stroke); continue }
-            if stroke.samples.count == 1 {
+            let samples = stroke.shape.map { shape -> [StrokeSample] in
+                let template = stroke.samples.first ?? StrokeSample(x: 0, y: 0, time: 0,
+                    force: 0, altitude: 0, azimuth: 0)
+                return shape.points().enumerated().map { offset, point in
+                    var sample = template
+                    sample.x = Double(point.x); sample.y = Double(point.y)
+                    sample.time = Double(offset) / 96
+                    return sample
+                }
+            } ?? stroke.samples
+            guard let first = samples.first else { result.append(stroke); continue }
+            if samples.count == 1 {
                 let dx = CGFloat(first.x) - center.x
                 let dy = CGFloat(first.y) * pageAspect - center.y
                 if hypot(dx, dy) >= radius { result.append(stroke) }
@@ -271,8 +281,8 @@ enum InkGeometry {
             var current = [first]
             var pieces: [[StrokeSample]] = []
             var hit = false
-            for index in 1..<stroke.samples.count {
-                let a = stroke.samples[index - 1], b = stroke.samples[index]
+            for index in 1..<samples.count {
+                let a = samples[index - 1], b = samples[index]
                 if let cut = coveredInterval(a, b, center: center, radius: radius) {
                     hit = true
                     if cut.lowerBound > 0 { current.append(interpolate(a, b, at: cut.lowerBound)) }
@@ -324,13 +334,17 @@ enum InkGeometry {
     }
 
     static func erase(_ strokes: [InkStroke], at point: CGPoint, radius: CGFloat = eraserRadius) -> [InkStroke] {
+        // Shape outlines need interpolated entry/exit points too. The coarse
+        // sample-discarding eraser otherwise removes a whole rectangle side.
+        let shapes = strokes.filter { $0.shape != nil }
+        let clippedShapes = erasePrecision(shapes, at: point, radius: radius)
         let physicalPoint = CGPoint(x: point.x, y: point.y * pageAspect)
         let atRightEdge: Bool = abs(physicalPoint.x - 1) <= radius
         let atLeftEdge: Bool = abs(physicalPoint.x) <= radius
         let atBottomEdge: Bool = abs(physicalPoint.y - pageAspect) <= radius
         let atTopEdge: Bool = abs(physicalPoint.y) <= radius
         var result: [InkStroke] = []
-        for stroke in strokes {
+        for stroke in strokes where stroke.shape == nil {
             var fragment: [StrokeSample] = []
             var fragments: [[StrokeSample]] = []
             var hit = false
@@ -371,6 +385,6 @@ enum InkGeometry {
                 if !kept.isEmpty { result.append(InkStroke(tool: stroke.tool, samples: kept, appearance: stroke.appearance)) }
             }
         }
-        return result
+        return result + clippedShapes
     }
 }

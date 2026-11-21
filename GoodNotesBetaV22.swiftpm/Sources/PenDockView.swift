@@ -26,6 +26,7 @@ final class PenDockView: UIView {
     private var orientation: CGFloat = 0
     private var family: PenFamily = .main
     private var state = PenFamilyOptions.defaults(.main)
+    private var hoveringSelectedFamily = false
     private var isReordering = false
     private var reorderIndex = 0
     private weak var draggingSwatch: AccessoryButton?
@@ -34,7 +35,9 @@ final class PenDockView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        selectionPill.backgroundColor = AppTheme.selected
+        selectionPill.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .black : UIColor(red: 0.48, green: 0.72, blue: 0.49, alpha: 1)
+        }
         selectionPill.layer.cornerRadius = 10
         selectionPill.isUserInteractionEnabled = false
         addSubview(selectionPill)
@@ -53,14 +56,16 @@ final class PenDockView: UIView {
             let button = AccessoryButton(frame: .zero)
             button.tag = index
             button.layer.cornerRadius = 10
-            button.selectedSurfaceColor = .systemGray4
+            button.selectedSurfaceColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark ? .black : .systemGray4
+            }
             button.pressedSurfaceColor = .systemGray5
             button.addTarget(self, action: #selector(pressedSize(_:)), for: .touchUpInside)
             sizes.append(button)
             addSubview(button)
         }
         colorsScroll.showsHorizontalScrollIndicator = false
-        colorsScroll.alwaysBounceHorizontal = true
+        colorsScroll.alwaysBounceHorizontal = false
         colorsScroll.delaysContentTouches = false
         colorsScroll.canCancelContentTouches = true
         colorsScroll.panGestureRecognizer.allowedTouchTypes = [
@@ -68,7 +73,12 @@ final class PenDockView: UIView {
             NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         addSubview(colorsScroll)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
-            (dock: Self, _: UITraitCollection) in dock.updateArtwork()
+            (dock: Self, _: UITraitCollection) in
+            dock.updateArtwork()
+            for (index, button) in dock.sizes.enumerated() {
+                button.setImage(dock.sizeGlyph(index: index), for: .normal)
+                button.isSelectedMode = dock.state.activeSize == index
+            }
         }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -146,13 +156,10 @@ final class PenDockView: UIView {
         }
     }
 
-    // Always use the minimum palette width (three swatches plus Add).
-    // Further colors scroll within this fixed Bar-3 width for every family.
+    // Grow with the palette until 7.5 swatches; only then scroll.
     func preferredWidth() -> CGFloat {
-        let toolWidth: CGFloat = 5 * 43 + 5
-        let sizeWidth: CGFloat = 3 * 41 + 9
-        let paletteWidth: CGFloat = 4 * 37 + 12
-        return toolWidth + sizeWidth + paletteWidth
+        let count = min(7.5, CGFloat(state.colors.count + (state.colors.count < 13 ? 1 : 0)))
+        return 387 + count * 37
     }
 
     private func position(_ button: UIView, in slot: CGRect) {
@@ -165,11 +172,16 @@ final class PenDockView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let y = (bounds.height - 36) / 2
+        let y = (bounds.height - 38) / 2
+        let side = abs(abs(orientation) - .pi / 2) < 0.01
         var x: CGFloat = 7
         for (kind, button) in familyButtons {
-            let width: CGFloat = kind == family ? 53 : 36
-            let slot = CGRect(x: x, y: y, width: width, height: 36)
+            let width: CGFloat = kind == family ? (side ? 41 : 53) : 38
+            button.iconSize = side ? 23 : 30
+            button.iconTrailingSpace = kind == family ? (side ? 10 : 16) : 0
+            let height: CGFloat = side && kind == family ? 41 : 38
+            let slot = CGRect(x: x, y: (bounds.height - height) / 2,
+                              width: width, height: height)
             position(button, in: slot)
             x += width + 5
             if kind == family {
@@ -184,7 +196,8 @@ final class PenDockView: UIView {
                 arrow.tintColor = .white
                 arrow.contentMode = .scaleAspectFit
                 arrow.isUserInteractionEnabled = false
-                arrow.frame = CGRect(x: width - 18, y: 15, width: 12, height: 7)
+                arrow.frame = CGRect(x: width - (side ? 12 : 18), y: 16,
+                                     width: side ? 9 : 12, height: 7)
                 if existing == nil {
                     button.addSubview(arrow)
                     arrow.alpha = 0
@@ -199,7 +212,7 @@ final class PenDockView: UIView {
         divider.frame = CGRect(x: x + 1, y: 7, width: 1, height: bounds.height - 14)
         x += 11
         for button in sizes {
-            position(button, in: CGRect(x: x, y: y, width: 36, height: 36))
+            position(button, in: CGRect(x: x, y: y, width: 36, height: 38))
             x += 41
         }
         colorsScroll.frame = CGRect(x: x + 5, y: 3,
@@ -209,6 +222,8 @@ final class PenDockView: UIView {
                                         width: 34, height: 34))
         }
         colorsScroll.contentSize = CGSize(width: CGFloat(swatches.count) * 37, height: 40)
+        colorsScroll.isScrollEnabled = CGFloat(swatches.count) > 7.5 &&
+            colorsScroll.contentSize.width > colorsScroll.bounds.width + 1
     }
 
     private var interactiveButtons: [AccessoryButton] {
@@ -228,6 +243,14 @@ final class PenDockView: UIView {
         for button in interactiveButtons {
             let p = button.convert(point, from: self)
             button.isPencilHovered = active && !button.isHidden && button.bounds.contains(p)
+        }
+        let hovering = active && (familyButtons.first { $0.0 == family }?.1.isPencilHovered ?? false)
+        guard hovering != hoveringSelectedFamily else { return }
+        hoveringSelectedFamily = hovering
+        UIView.animate(withDuration: 0.17, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.selectionPill.transform = hovering ? CGAffineTransform(scaleX: 1.05, y: 1.06) : .identity
+            self.selectionPill.alpha = hovering ? 0.82 : 1
         }
     }
 
@@ -315,7 +338,7 @@ final class PenDockView: UIView {
         }
         if state.colors.count < 13 {
             let add = PenSwatchButton(frame: .zero)
-            add.highlightsSurface = false
+            add.hoverSurfaceColor = AppTheme.hover.withAlphaComponent(0.14)
             add.tag = -1
             add.layer.cornerRadius = 10
             let plusCircle = UIView(frame: CGRect(x: 7, y: 7, width: 20, height: 20))
@@ -349,7 +372,9 @@ final class PenDockView: UIView {
             let ctx = UIGraphicsGetCurrentContext()!
             // Thickness has its own neutral ink; changing the swatch must not
             // recolor the thickness controls.
-            ctx.setFillColor(UIColor.black.cgColor)
+            ctx.setFillColor(UIColor { traits in
+                traits.userInterfaceStyle == .dark ? .white : .black
+            }.resolvedColor(with: traitCollection).cgColor)
             let mm = state.sizes[index]
             let fraction = CGFloat(mm / family.sizeRange.upperBound)
             let thickness = max(CGFloat(2), min(CGFloat(15), fraction * 14))
@@ -443,17 +468,22 @@ final class PenSwatchButton: AccessoryButton {
     private func refreshDot() {
         guard let dot else { return }
         if selectionRing.superlayer == nil {
-            selectionRing.path = UIBezierPath(roundedRect: CGRect(x: 4, y: 4,
-                width: 26, height: 26), cornerRadius: dot.layer.cornerRadius + 3).cgPath
+            selectionRing.path = UIBezierPath(roundedRect: dot.frame.insetBy(dx: -3, dy: -3),
+                cornerRadius: dot.layer.cornerRadius + 3).cgPath
             selectionRing.strokeColor = UIColor.systemGray2.cgColor
             selectionRing.fillColor = UIColor.clear.cgColor
             selectionRing.lineWidth = 3
             layer.addSublayer(selectionRing)
         }
         selectionRing.isHidden = !isActiveSwatch
-        dot.layer.borderWidth = isPencilHovered ? 3 : 0.7
-        dot.layer.borderColor = (isPencilHovered ? UIColor.systemGray2 :
-            UIColor.black.withAlphaComponent(0.2)).cgColor
+        dot.layer.borderWidth = 0.7
+        dot.layer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
+        if isPencilHovered {
+            selectionRing.isHidden = false
+            selectionRing.strokeColor = UIColor.systemGray2.cgColor
+        } else {
+            selectionRing.strokeColor = UIColor.systemGray2.cgColor
+        }
         UIView.animate(withDuration: 0.15, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             dot.transform = self.isHighlighted ? CGAffineTransform(scaleX: 1.25, y: 1.25) : .identity

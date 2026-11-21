@@ -105,7 +105,7 @@ final class SelectionOverlay: UIView {
             ctx.setStrokeColor(UIColor.white.cgColor)
             ctx.setLineWidth(1.7)
             ctx.strokeEllipse(in: circle)
-            UIImage(systemName: "rotate.right", withConfiguration:
+            UIImage(systemName: "arrow.triangle.2.circlepath", withConfiguration:
                 UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))?
                 .withTintColor(.white, renderingMode: .alwaysOriginal)
                 .draw(in: circle.insetBy(dx: 5, dy: 5))

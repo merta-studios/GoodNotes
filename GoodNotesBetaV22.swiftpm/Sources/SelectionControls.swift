@@ -94,14 +94,7 @@ final class SelectionActionBar: UIView {
                                          .resize: "Größe anpassen",
                                          .menu: "Weitere Aktionen"][action]
             button.layer.cornerRadius = 18 // A round gray hover, never a rectangle.
-            if action == .menu {
-                button.showsMenuAsPrimaryAction = true
-                button.menu = UIMenu(children: [UIDeferredMenuElement { [weak self] complete in
-                    complete(self?.menuProvider?().children ?? [])
-                }])
-            } else {
-                button.addTarget(self, action: #selector(pressed(_:)), for: .touchUpInside)
-            }
+            button.addTarget(self, action: #selector(pressed(_:)), for: .touchUpInside)
             buttons.append((action, button))
             addSubview(button)
         }

@@ -1,13 +1,13 @@
-"""V21 source, preference, geometry and original asset contracts.
+"""V22 source, preference, geometry and original asset contracts.
 
-Run with python3 scripts/check_v21.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v22.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV21.swiftpm"
+project = root / "GoodNotesBetaV22.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -43,7 +43,7 @@ assert "for kind in PenFamily.allCases" in dock
 assert "onFamily?(family, family == self.family, button)" in dock
 assert "onReorder?(reorderIndex, target, source)" in dock
 assert "onReorderEnd?()" in dock
-assert "let paletteWidth: CGFloat = 4 * 37 + 12" in dock and "state.colors.count < 13" in dock
+assert "min(7.5, CGFloat(state.colors.count" in dock and "colorsScroll.isScrollEnabled" in dock
 assert "preview(options)" in settings and "GlassCloseButton" in settings
 assert "GlassBackButton" in settings and "setHold(on)" in settings
 assert "self.confirm(" in settings and "Alle Tapes entfernen" in settings
@@ -127,19 +127,38 @@ assert "drawCachedInk(in: ctx, frame: frame)" in view and "invalidateInkLayers()
 assert "ShapeRecognition.recognize(page.strokes[index].samples" in view
 assert "private func transitionPage(to next: Bool)" in settings
 assert "private func transitionContent(forward: Bool" in palette
-assert "let penToPen =" in view and "!penToPen" in view
+assert "let previous = tool == .lasso ? nil :" in view and "newTool != .lasso {" in view
 assert "format.scale = window?.screen.scale ?? 2" in view
 assert "max(frame.width, frame.height)" in view
 assert "renderInk(current, in: ctx, frame: frame, preview: false)" in view
 assert "let ghost = UIView" in dock and "colorsScroll.canCancelContentTouches = true" in dock
 assert "button.highlightsSurface = false" in dock
 assert "sliderRefreshTask" in settings and "old.removeFromSuperview()" in settings
-assert "UIAlertController(title: \"Farbe\"" in palette
+assert "holdRemoval = Timer.scheduledTimer" in palette and "button.transform = CGAffineTransform(scaleX: 0.1" in palette
 assert "NSLayoutConstraint.activate([" in settings and "button.accessibilityLabel = caption.text" in settings
-assert "let toolWidth: CGFloat" in dock and "let paletteWidth: CGFloat" in dock
-assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V21 upgrade.
+assert "return 387 + count * 37" in dock
+assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V22 upgrade.
+# V22: the requested palette reference sequence was already used in V21.
+assert '"E05048", "E78B42", "EECB4B", "6EC35E"' in prefs
+assert '"EEAEAF", "F2CBA4", "F2E094", "BAE7AC"' in prefs
+assert '"Farbpalette", "Angepasst"' in palette
+assert "holdRemoval = Timer.scheduledTimer" in palette and "hold.minimumPressDuration = 0.52" in palette
+assert "selectionFill" in palette and "onSelectionFill?(step)" in palette
+assert "forSelection ? [.up, .down]" in view and "fillSelection(_ step: Int)" in view
+assert "subtypes[activeKind == \"rounded\" ? \"round\" : activeKind]" in prefs
+assert "let corners = fitted.map { pagePoint($0) }" in (sources / "ShapeRecognition.swift").read_text()
+assert "let clippedShapes = erasePrecision(shapes" in model and "return result + clippedShapes" in model
+assert "path.addLine(to: CGPoint(x: tipX, y: bounds.minY))" in eraser
+assert "tail.close(); path.append(tail)" not in eraser
+assert "angle = nearest" in view and "(base + angle) / step" in view
+assert "shape.end = corners[handle]" in view and "shape.corners[handle] = target" in view
+assert "UIColor { traits in" in dock and "traits.userInterfaceStyle == .dark ? .white : .black" in dock
+assert "button.restingColor = AppTheme.modeRest" in view
+assert "arrow.triangle.2.circlepath" in (sources / "SelectionOverlay.swift").read_text()
+assert "transitionNib(forward: newIndex >= oldIndex)" in settings
+assert "old.transform = CGAffineTransform(translationX: -direction * distance" in settings
 
-# V21: no runtime bitmap generation or network fetch; bundled 256px artwork.
+# V22: no runtime bitmap generation or network fetch; bundled 256px artwork.
 artwork = (sources / "BlattwerkArtwork.swift").read_text()
 assert 'selected ? "Color"' in artwork and '"White" : "Black"' in artwork
 assert "button.isSelectedMode = isActive" in dock and "button.selectedSurfaceColor = .clear" in dock
@@ -154,7 +173,7 @@ assert "y: y - 28" in settings and "dragging ? 18 : 12" in settings
 assert "y: y + 80" in settings and "isSizePreview" in settings
 assert "view.layer.shadowOpacity" in settings and "view.layer.shadowOpacity" in palette
 assert "shape.strokeColor" in eraser and "floatingBar.layer.shadowOpacity" in view
-assert "dot.layer.borderWidth = isPencilHovered ? 3 : 0.7" in dock
+assert "selectionRing.isHidden = false" in dock and "dot.frame.insetBy(dx: -3, dy: -3)" in dock
 source = root / "Design/BlattwerkIcons"
 assert (source / "generate.py").is_file() and (source / "STILGUIDE.md").is_file()
 bw = list(assets.glob("BW*.imageset"))
@@ -169,14 +188,14 @@ for folder in bw:
     assert (source / (folder.stem + ".svg")).is_file()
 
 
-# V21 regressions: source contracts only; check performance and haptics on iPad.
+# V22 regressions: source contracts only; check performance and haptics on iPad.
 assert "InkGeometry.eraserRadius * 0.5 * eraserSizeFactors" in view
 assert "private func drawCachedInk" in view and "let canAppend =" in view
 assert "page.strokes[start..<stableCount]" in view
 assert "if tool == .eraser { invalidateInkLayers() }" in view
 assert "joinConnectedLines() -> Bool" in view and "invalidateInkLayers() // An earlier cached stroke" in view
 assert "stroke.samples.count / 700" in view
-assert "private func stabilizeCurrentStroke" in view and "baseFollow * (1 - Double(stabilization) / 125)" in view
+assert "private func stabilizeCurrentStroke" in view and "baseFollow * (1 - Double(stabilization) / 108)" in view
 assert "private var lastNonEraserTool" in view and "PreferenceKey.lastDrawingTool" in view
 assert "newTool != .lasso && newTool != .drawShape" in view
 assert "canvasFeedback.alignmentOccurred(at: location)" in view
@@ -190,4 +209,4 @@ assert "let columns = 8" in palette and "if wasDragged { self.onChange?(); self.
 for icon in ("ballpoint", "fountain", "brush", "highlighter", "marker-round",
              "marker-rounded", "pencil-tool", "tape-tool"):
     assert (root / "Design" / f"{icon}.svg").is_file()
-print("OK: V21 tool, UIKit migration, delegate, preferences and asset source contracts")
+print("OK: V22 tool, UIKit migration, delegate, preferences and asset source contracts")

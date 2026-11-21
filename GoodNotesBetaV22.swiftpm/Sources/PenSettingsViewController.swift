@@ -40,8 +40,6 @@ final class PenSettingsViewController: UIViewController {
         view.backgroundColor = AppTheme.surface
         view.layer.cornerRadius = 20
         view.clipsToBounds = false // Let native Glass edges and the popover shadow breathe.
-        view.layer.borderWidth = 0.8
-        view.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
         view.layer.shadowColor = UIColor.black.cgColor
         view.layer.shadowOpacity = 0.18
         view.layer.shadowRadius = 14
@@ -68,7 +66,6 @@ final class PenSettingsViewController: UIViewController {
         scroll.addSubview(stack)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (panel: Self, _: UITraitCollection) in
-            panel.view.layer.borderColor = AppTheme.border.resolvedColor(with: panel.traitCollection).cgColor
             panel.rebuild()
         }
         rebuild()
@@ -77,7 +74,6 @@ final class PenSettingsViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         header.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 74)
-        view.layer.shadowPath = UIBezierPath(roundedRect: view.bounds, cornerRadius: 20).cgPath
         heading.frame = CGRect(x: 66, y: 18, width: view.bounds.width - 132, height: 38)
         back.frame = CGRect(x: 12, y: 12, width: 50, height: 50)
         optionsButton.frame = back.frame
@@ -160,7 +156,11 @@ final class PenSettingsViewController: UIViewController {
                 guard let self else { return }
                 guard self.store.options(self.family).activeKind != kind else { return }
                 self.onChooseKind?(button)
-                self.transitionNib {
+                let oldKind = self.store.options(self.family).activeKind
+                let order = self.family == .main ? ["fountain", "ballpoint", "brush"] : ["round", "rounded"]
+                let oldIndex = order.firstIndex(of: oldKind) ?? 0
+                let newIndex = order.firstIndex(of: kind) ?? 0
+                self.transitionNib(forward: newIndex >= oldIndex) {
                     self.store.edit(self.family) { $0.activeKind = kind }
                     self.onChange?()
                 }
@@ -449,7 +449,7 @@ final class PenSettingsViewController: UIViewController {
         }
     }
     @objc private func closePanel() { dismiss(animated: true) }
-    private func transitionNib(_ change: () -> Void) {
+    private func transitionNib(forward: Bool, _ change: () -> Void) {
         view.layoutIfNeeded()
         let old = scroll
         let oldTitle = heading.text
@@ -467,16 +467,21 @@ final class PenSettingsViewController: UIViewController {
         let newTitle = heading.text
         heading.text = oldTitle
         view.layoutIfNeeded()
+        let distance = pageWindow.bounds.width
+        let direction: CGFloat = forward ? 1 : -1
         replacement.alpha = 0
+        replacement.transform = CGAffineTransform(translationX: direction * distance, y: 0)
         view.isUserInteractionEnabled = false
         UIView.transition(with: heading, duration: 0.22,
                           options: [.transitionCrossDissolve, .beginFromCurrentState]) {
             self.heading.text = newTitle
         }
-        UIView.animate(withDuration: 0.26, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        UIView.animate(withDuration: 0.52, delay: 0,
+                       options: [.curveEaseInOut, .beginFromCurrentState]) {
             old.alpha = 0
+            old.transform = CGAffineTransform(translationX: -direction * distance, y: 0)
             replacement.alpha = 1
+            replacement.transform = .identity
         } completion: { _ in
             old.removeFromSuperview()
             self.view.isUserInteractionEnabled = true
