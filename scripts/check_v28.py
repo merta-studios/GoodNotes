@@ -259,7 +259,7 @@ assert "plate.backgroundColor = AppTheme.toolHover" in view
 assert "lassoButton.frame.midX - 20" in view and "penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)" in view
 assert "selectedTile.backgroundColor = .white" in view
 assert "let needsRebuild = swatches.isEmpty || familyChanged" in dock
-assert "PenFamily.allCases.map { PenDockView.preferredWidth(colorCount:" in view
+assert "for family in PenFamily.allCases" in view and "PenDockView.preferredWidth(colorCount: colorCount)" in view
 assert "selectionPill.backgroundColor = AppTheme.penSelection" in dock
 assert "button.bounds = slot.0; button.center = slot.1" in dock
 assert "button.selectedSurfaceColor = AppTheme.penSelection" in settings

@@ -31,7 +31,7 @@ assert 'for anchor in shape.anchors()' not in view
 assert 'let step = max(1, points.count / 256)' not in view
 assert 'let snapRadius: CGFloat = closingFragment ? 25 : 15' in view
 assert 'mergingFragment = (candidate.id, end)' in view
-assert 'let joined = a + Array(b.dropFirst())' in view
+assert 'let joined: [StrokeSample] = leading + Array(trailing.dropFirst())' in view
 assert 'clippedHandleIndices = Array(joined.indices)' in view
 assert 'selectionPath = joined.map(\\.point)' in view
 assert 'page.strokes[index].isClosedFragment = true' in view
