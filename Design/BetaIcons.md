@@ -1,6 +1,6 @@
 # Beta-Icons für die aktuelle Lasso-Auswahl (V26)
 
-Quelle: [merta-studios/BlattwerkIcons/Beta](https://github.com/merta-studios/BlattwerkIcons/tree/main/Beta), Verzeichnis `Blattwerk-Beta.xcassets/`. Die Original-PNGs `@3x` wurden unverändert als jeweils gleichnamig zugeordnete `3x`-Imagesets in `GoodNotesBetaV26.swiftpm/Resources/ToolIcons.xcassets/` übernommen. Sie bleiben Beta-Assets; es wurde nichts in `Normal/` verschoben oder am Icon-Repository geändert.
+Quelle: [merta-studios/BlattwerkIcons/Beta](https://github.com/merta-studios/BlattwerkIcons/tree/main/Beta), Verzeichnis `Blattwerk-Beta.xcassets/`. Die Original-PNGs `@3x` wurden unverändert als jeweils gleichnamig zugeordnete `3x`-Imagesets in `GoodNotesBetaV27.swiftpm/Resources/ToolIcons.xcassets/` übernommen. Sie bleiben Beta-Assets; es wurde nichts in `Normal/` verschoben oder am Icon-Repository geändert.
 
 | Aktuelle Aktion | Beta-Quelle | App-Imageset |
 | --- | --- | --- |
