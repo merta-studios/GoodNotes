@@ -10,3 +10,7 @@ __pycache__/
 .venv/
 .arena/
 image-search/
+
+# Private, user-supplied palette screenshots (only their color values are code)
+Design/References/IMG_0631.jpeg
+Design/References/IMG_0632.jpeg

@@ -214,6 +214,27 @@ enum InkGeometry {
     static let eraserRadius: CGFloat = 0.028
     static let pageAspect: CGFloat = 210 / 148
 
+    // A named, explicitly typed predicate keeps the two canvas callers and
+    // precision eraser consistent without asking the iPad compiler to infer
+    // a nested optional/map/array/hypot expression inside their hot paths.
+    static func isClosedContour(_ stroke: InkStroke) -> Bool {
+        if stroke.isClosedFragment { return true }
+        guard let shape = stroke.shape else { return false }
+        switch shape.kind {
+        case .rectangle, .circle, .ellipse:
+            return true
+        case .polyline:
+            guard shape.vertices.count > 2,
+                  let first = shape.vertices.first,
+                  let last = shape.vertices.last else { return false }
+            let dx: CGFloat = first.x - last.x
+            let dy: CGFloat = first.y - last.y
+            return hypot(dx, dy) < 0.02
+        case .line, .curve:
+            return false
+        }
+    }
+
     static func distance(_ point: CGPoint, to a: CGPoint, _ b: CGPoint) -> CGFloat {
         let dx = b.x - a.x, dy = b.y - a.y
         let lengthSquared = dx * dx + dy * dy
@@ -330,11 +351,7 @@ enum InkGeometry {
             // A closed rectangle is a cyclic contour, not two unrelated
             // strokes at the old first vertex. Join the tail and head around
             // the untouched seam so one erasure leaves ONE editable form.
-            let closed = stroke.isClosedFragment ||
-                (stroke.shape.map { [.rectangle, .circle, .ellipse].contains($0.kind) ||
-                    ($0.kind == .polyline && $0.vertices.count > 2 &&
-                     hypot($0.vertices[0].x - $0.vertices.last!.x,
-                           $0.vertices[0].y - $0.vertices.last!.y) < 0.02) } ?? false)
+            let closed: Bool = isClosedContour(stroke)
             if closed && pieces.count > 1 {
                 let tail = pieces.removeLast()
                 let head = pieces.removeFirst()

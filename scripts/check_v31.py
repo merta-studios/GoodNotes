@@ -1,8 +1,9 @@
 """V31 source/asset contracts. Not a UIKit build or Pencil/palm hardware test."""
 from pathlib import Path
 root = Path(__file__).resolve().parent.parent
-assert (root / 'VERSION').read_text().strip() == '31'
-src = root / 'GoodNotesBetaV31.swiftpm/Sources'
+assert int((root / 'VERSION').read_text().strip()) >= 31
+project = root / f"GoodNotesBetaV{(root / 'VERSION').read_text().strip()}.swiftpm"
+src = project / 'Sources'
 view = (src / 'NotebookView.swift').read_text()
 shape = (src / 'Stroke.swift').read_text()
 settings = (src / 'PenSettingsViewController.swift').read_text()
@@ -11,7 +12,7 @@ nib = (src / 'MarkerNib.swift').read_text()
 tape = (src / 'TapeNib.swift').read_text()
 grain = (src / 'PencilGrain.swift').read_text()
 dock = (src / 'PenDockView.swift').read_text()
-assets = root / 'GoodNotesBetaV31.swiftpm/Resources/ToolIcons.xcassets'
+assets = project / 'Resources/ToolIcons.xcassets'
 
 # Pencil priority: discard preexisting pan; reject palms and nearby touches.
 assert 'fingers.removeAll()' in view and 'gesturePan = pan; gestureZoom = zoom' in view

@@ -90,7 +90,7 @@ assert "PHPhotoLibrary.requestAuthorization(for: .addOnly)" in screenshot
 assert "UIActivityViewController(activityItems: [image]" in screenshot
 assert "UIButton.Configuration.glass()" in eraser
 
-# Pixel dimensions/JSON linkage, and original colour references kept with source.
+# Pixel dimensions/JSON linkage. Original private palette images stay out of the repository.
 for name in ("Ballpoint", "Fountain", "Brush", "Highlighter", "MarkerRound",
              "MarkerRounded", "PencilTool", "TapeTool", "DrawShape"):
     folder = assets / f"{name}.imageset"
@@ -101,7 +101,7 @@ for name in ("Ballpoint", "Fountain", "Brush", "Highlighter", "MarkerRound",
         assert raw[:8] == b"\x89PNG\r\n\x1a\n"
         assert struct.unpack(">II", raw[16:24]) == (192, 192)
 for name in ("IMG_0631.jpeg", "IMG_0632.jpeg"):
-    assert (root / "Design/References" / name).is_file()
+    assert not (root / "Design/References" / name).exists()
 
 # iPad compiler feedback: no deprecated image-state/inset APIs, menu delegate
 # takes a nonoptional animator, and Bar 3 no longer relies on a large mixed
@@ -208,7 +208,7 @@ assert "shouldReceive touch: UITouch" in view and "penDock.colorsScroll.bounds.c
 assert "position(button, in: slot)" in dock and "button.center = target" in dock
 assert "selectionPill.frame = slot" in dock and "let needsRebuild =" in dock
 assert "class PenThicknessSlider: UIControl" in settings and "transitionNib" in settings
-assert "let points: [CGPoint] = (0...36).map" in settings
+assert "points.reserveCapacity(37)" in settings and "for i in 0...36" in settings
 assert "let columns = 8" in palette and "if wasDragged { self.onChange?(); self.refresh() }" in palette
 for icon in ("ballpoint", "fountain", "brush", "highlighter", "marker-round",
              "marker-rounded", "pencil-tool", "tape-tool"):
@@ -231,7 +231,7 @@ assert "selectionPill.backgroundColor = AppTheme.penSelection" in dock
 assert "let previousPill = selectionPill.layer.presentation()?.frame" in dock
 assert "let right = UIView(frame: CGRect(x: divider.frame.maxX" in dock
 assert "appendColor(at: options.colors.count - 1)" in dock and "swatches.removeLast()" in dock
-assert "UIColor { $0.userInterfaceStyle == .dark ? .white : .black }" in settings
+assert "trait.userInterfaceStyle == .dark ? .white : .black" in settings
 assert "patternCards(options.patterns[index], at: index)" in settings
 assert "caption.text = String(format: \"%.2f mm\"" in settings
 assert "let height: CGFloat = dragging ? 110 : 42" in settings

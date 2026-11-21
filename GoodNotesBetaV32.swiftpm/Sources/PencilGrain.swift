@@ -23,7 +23,9 @@ enum PencilGrain {
         let radius = max(2.5, diameter * 0.68)
         let major = radius * (1 + 1.05 * tilt)
         let minor = radius * (1 - 0.13 * tilt)
-        let count = min(110, Int((22 + diameter * 1.7 + 24 * pressure) * (1 + 0.22 * tilt)))
+        let baseCount: CGFloat = 22 + diameter * 1.7 + 24 * pressure
+        let tiltFactor: CGFloat = 1 + 0.22 * tilt
+        let count: Int = min(110, Int(baseCount * tiltFactor))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
         func random() -> CGFloat {

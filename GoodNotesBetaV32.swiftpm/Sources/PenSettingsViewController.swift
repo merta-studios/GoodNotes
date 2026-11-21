@@ -113,10 +113,20 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         preview.family = family
         preview.kind = options.activeKind
         let swatch = options.colors[options.activeColor]
-        preview.color = family == .pencil && swatch == "1D1B1C" ?
-            UIColor { $0.userInterfaceStyle == .dark ? .white : PenPalette.color(swatch) } :
-            (family == .pencil || family == .tape ? PenPalette.color(swatch) :
-             UIColor { $0.userInterfaceStyle == .dark ? .white : .black })
+        // Separate the dynamic color provider from nested ternaries so the
+        // iPad compiler type-checks each ink choice independently.
+        if family == .pencil && swatch == "1D1B1C" {
+            preview.color = UIColor { trait in
+                if trait.userInterfaceStyle == .dark { return .white }
+                return PenPalette.color(swatch)
+            }
+        } else if family == .pencil || family == .tape {
+            preview.color = PenPalette.color(swatch)
+        } else {
+            preview.color = UIColor { trait in
+                trait.userInterfaceStyle == .dark ? .white : .black
+            }
+        }
         preview.backgroundColor = .clear
         preview.widthMM = options.sizes[sizeIndex ?? options.activeSize]
         previewView = preview
@@ -323,21 +333,39 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             guard let self, let control else { return }
             skipInitialValueFeedback = true
             lastFeedbackValue = Double(currentValue())
-            let pencil = (control as? PenThicknessSlider)?.wasPressedByPencil ??
-                (control as? FeedbackSlider)?.wasPressedByPencil ?? false
+            let pencil: Bool
+            if let thickness = control as? PenThicknessSlider {
+                pencil = thickness.wasPressedByPencil
+            } else if let slider = control as? FeedbackSlider {
+                pencil = slider.wasPressedByPencil
+            } else {
+                pencil = false
+            }
             self.onInteraction?(control, pencil)
         }, for: .touchDown)
         control.addAction(UIAction { [weak self] _ in
             let raw = Double(currentValue())
-            let result = steps > 0 ? (raw * Double(steps) / range.upperBound).rounded() *
-                range.upperBound / Double(steps) : raw
+            let result: Double
+            if steps > 0 {
+                let stepCount: Double = Double(steps)
+                let scaled: Double = raw * stepCount / range.upperBound
+                result = scaled.rounded() * range.upperBound / stepCount
+            } else {
+                result = raw
+            }
             if skipInitialValueFeedback {
                 skipInitialValueFeedback = false
                 lastFeedbackValue = result
             } else if (steps > 0 && result != lastValue) ||
                       (steps == 0 && abs(result - lastFeedbackValue) >= 0.05) {
-                let pencil = (control as? PenThicknessSlider)?.wasPressedByPencil ??
-                    (control as? FeedbackSlider)?.wasPressedByPencil ?? false
+                let pencil: Bool
+                if let thickness = control as? PenThicknessSlider {
+                    pencil = thickness.wasPressedByPencil
+                } else if let slider = control as? FeedbackSlider {
+                    pencil = slider.wasPressedByPencil
+                } else {
+                    pencil = false
+                }
                 if pencil { self?.onInteraction?(control, true) }
                 else { feedback.selectionChanged(); feedback.prepare() }
                 lastFeedbackValue = result
@@ -666,10 +694,16 @@ private final class PenWavePreview: UIView {
         let startX: CGFloat = family == .tape ? 128 : family == .marker ? 24 : 12
         let endX = bounds.maxX - (family == .marker ? 24 : 12)
         guard endX > startX else { return }
-        let points: [CGPoint] = (0...36).map { i in
-            let t = CGFloat(i) / 36
-            return CGPoint(x: startX + (endX - startX) * t,
-                           y: y + sin(t * 2 * .pi) * (family == .marker ? 10 : 16))
+        let amplitude: CGFloat = family == .marker ? 10 : 16
+        let span: CGFloat = endX - startX
+        var points: [CGPoint] = []
+        points.reserveCapacity(37)
+        for i in 0...36 {
+            let fraction: CGFloat = CGFloat(i) / 36
+            let angle: CGFloat = fraction * 2 * .pi
+            let x: CGFloat = startX + span * fraction
+            let waveY: CGFloat = y + sin(angle) * amplitude
+            points.append(CGPoint(x: x, y: waveY))
         }
         ctx.saveGState()
         if family == .tape {
