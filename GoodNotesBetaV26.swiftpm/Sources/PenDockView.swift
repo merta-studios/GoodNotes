@@ -42,7 +42,7 @@ final class PenDockView: UIView {
         selectionPill.isUserInteractionEnabled = false
         addSubview(selectionPill)
         familyHoverPill.backgroundColor = AppTheme.toolHover
-        familyHoverPill.layer.cornerRadius = 12
+        familyHoverPill.layer.cornerRadius = 10
         familyHoverPill.alpha = 0
         familyHoverPill.isUserInteractionEnabled = false
         insertSubview(familyHoverPill, belowSubview: selectionPill)
@@ -298,13 +298,16 @@ final class PenDockView: UIView {
             let p = button.convert(point, from: self)
             button.isPencilHovered = active && !button.isHidden && button.bounds.contains(p)
         }
-        let hovered = familyButtons.first { $0.1.isPencilHovered }?.1
+        let hovered = familyButtons.first { $0.0 != family && $0.1.isPencilHovered }?.1
         let hovering = active && hovered != nil
         guard hovering != hoveringSelectedFamily ||
             (hovering && hovered.map({ familyHoverPill.frame.midX != $0.center.x }) == true) else { return }
         hoveringSelectedFamily = hovering
         if let hovered {
-            familyHoverPill.frame = hovered.frame.insetBy(dx: -3, dy: -3)
+            let size = selectionPill.bounds.size == .zero ? hovered.bounds.size :
+                selectionPill.bounds.size
+            familyHoverPill.frame = CGRect(x: hovered.center.x - size.width / 2,
+                y: hovered.center.y - size.height / 2, width: size.width, height: size.height)
         }
         UIView.animate(withDuration: 0.17, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -453,7 +456,18 @@ final class PenDockView: UIView {
             let fraction = CGFloat(mm / family.sizeRange.upperBound)
             let thickness = max(CGFloat(2), min(CGFloat(15), fraction * 14))
             let rect = CGRect(x: 3, y: 14 - thickness / 2, width: 22, height: thickness)
-            if family == .marker { ctx.fillEllipse(in: rect) }
+            if (family == .main || family == .shape) && state.patterns[index] != .solid {
+                ctx.setStrokeColor(UIColor { traits in
+                    traits.userInterfaceStyle == .dark ? .white : .black
+                }.resolvedColor(with: traitCollection).cgColor)
+                ctx.setLineWidth(thickness)
+                ctx.setLineCap(.round)
+                let step = state.patterns[index] == .dotted ? CGFloat(0.1) : max(3, thickness * 1.5)
+                ctx.setLineDash(phase: 0, lengths: [step, max(3, thickness)])
+                ctx.move(to: CGPoint(x: 4, y: 14))
+                ctx.addLine(to: CGPoint(x: 24, y: 14))
+                ctx.strokePath()
+            } else if family == .marker { ctx.fillEllipse(in: rect) }
             else if family == .tape { ctx.fill(rect) }
             else {
                 let path = UIBezierPath(roundedRect: rect, cornerRadius: thickness / 2)

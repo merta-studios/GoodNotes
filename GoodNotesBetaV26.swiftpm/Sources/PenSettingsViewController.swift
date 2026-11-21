@@ -26,13 +26,21 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     private weak var previewView: PenWavePreview?
     private var adjustingSlider = false
     private var sliderRefreshTask: DispatchWorkItem?
+    private lazy var optionFeedback: UISelectionFeedbackGenerator = {
+        if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: view) }
+        return UISelectionFeedbackGenerator()
+    }()
+    private func selectedOption() {
+        optionFeedback.selectionChanged()
+        optionFeedback.prepare()
+    }
 
     init(family: PenFamily, section: Section, store: PenSettingsStore) {
         self.family = family
         self.section = section
         self.store = store
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 380, height: 290)
+        preferredContentSize = CGSize(width: 352, height: 290)
     }
     required init?(coder: NSCoder) { fatalError("Use init(family:section:store:)") }
 
@@ -57,6 +65,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         optionsButton.addTarget(self, action: #selector(showDetails), for: .touchUpInside)
         header.addSubview(optionsButton)
         scroll.alwaysBounceVertical = true
+        scroll.contentInsetAdjustmentBehavior = .never
         pageWindow.addSubview(scroll)
         stack.axis = .vertical
         stack.spacing = 10
@@ -75,8 +84,8 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         back.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
         optionsButton.frame = back.frame
         close.frame = CGRect(x: view.bounds.width - 64, y: 10, width: 50, height: 50)
-        pageWindow.frame = CGRect(x: 20, y: 72, width: view.bounds.width - 40,
-                                  height: max(0, view.bounds.height - 86))
+        pageWindow.frame = CGRect(x: 10, y: 68, width: view.bounds.width - 20,
+                                  height: max(0, view.bounds.height - 76))
         scroll.frame = pageWindow.bounds
         stack.frame = CGRect(x: 0, y: 0, width: scroll.bounds.width,
                              height: contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing)
@@ -84,7 +93,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     }
 
     private func append(_ view: UIView, height: CGFloat) {
-        view.frame = CGRect(x: 0, y: 0, width: 350, height: height)
+        view.frame = CGRect(x: 0, y: 0, width: max(1, preferredContentSize.width - 20), height: height)
         stack.addArrangedSubview(view)
         contentHeight += height
         view.heightAnchor.constraint(equalToConstant: height).isActive = true
@@ -149,7 +158,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 guard self.store.options(self.family).activeKind != kind else { return }
-                self.onChooseKind?(button)
+                self.onChooseKind?(button) // Already requests Pencil/finger feedback in NotebookView.
                 let oldKind = self.store.options(self.family).activeKind
                 let order = self.family == .main ? ["fountain", "ballpoint", "brush"] : ["round", "rounded"]
                 let oldIndex = order.firstIndex(of: oldKind) ?? 0
@@ -210,13 +219,19 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                 icon.heightAnchor.constraint(equalToConstant: 28),
                 label.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 3),
                 label.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -3),
-                label.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -8)
+                label.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -12)
             ])
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
-                self.store.edit(self.family) { $0.patterns[index] = pattern }
-                self.onChange?()
-                self.rebuild() // Repaint both strokes and labels with the new selection.
+                guard self.store.options(self.family).patterns[index] != pattern else { return }
+                self.selectedOption()
+                UIView.transition(with: self.pageWindow, duration: 0.24,
+                                  options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                    self.store.edit(self.family) { $0.patterns[index] = pattern }
+                    self.onChange?()
+                    self.rebuild() // Keep the scroll and fade the changed cards in place.
+                    self.view.layoutIfNeeded()
+                }
             }, for: .touchUpInside)
             row.addArrangedSubview(button)
         }
@@ -228,7 +243,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                         action: @escaping (Double) -> Void) {
         let row = UIView()
         row.alpha = enabled ? 1 : 0.42
-        let caption = UILabel(frame: CGRect(x: 8, y: 0, width: 326, height: 25))
+        let caption = UILabel(frame: CGRect(x: 6, y: 0, width: 314, height: 25))
         func updateCaption(_ value: Double) {
             let measurement: String
             if label == "Druckempfindlichkeit" { measurement = "Stufe \(Int(value) + 1) von 5" }
@@ -244,15 +259,15 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         let control: UIControl
         let currentValue: () -> Float
         if label == "Stärke des Stiftes" {
-            let thickness = PenThicknessSlider(frame: CGRect(x: 8, y: 43,
-                width: 326, height: 102))
+            let thickness = PenThicknessSlider(frame: CGRect(x: 6, y: 43,
+                width: 314, height: 102))
             thickness.minimumValue = Float(range.lowerBound)
             thickness.maximumValue = Float(range.upperBound)
             thickness.value = Float(value)
             control = thickness
             currentValue = { thickness.value }
         } else {
-            let system = UISlider(frame: CGRect(x: 8, y: 28, width: 326, height: 29))
+            let system = UISlider(frame: CGRect(x: 6, y: 28, width: 314, height: 29))
             system.minimumValue = Float(range.lowerBound)
             system.maximumValue = Float(range.upperBound)
             system.value = Float(value)
@@ -275,11 +290,17 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         if #available(iOS 17.5, *) { feedback = UISelectionFeedbackGenerator(view: view) }
         else { feedback = UISelectionFeedbackGenerator() }
         var lastValue = value
+        var lastFeedbackValue = value
+        feedback.prepare()
         control.addAction(UIAction { [weak self] _ in
             let raw = Double(currentValue())
             let result = steps > 0 ? (raw * Double(steps) / range.upperBound).rounded() *
                 range.upperBound / Double(steps) : raw
-            if steps > 0 && result != lastValue { feedback.selectionChanged() }
+            if (steps > 0 && result != lastValue) ||
+               (steps == 0 && abs(result - lastFeedbackValue) >= 0.05) {
+                feedback.selectionChanged(); feedback.prepare()
+                lastFeedbackValue = result
+            }
             lastValue = result
             self?.adjustingSlider = true
             action(result)
@@ -302,19 +323,22 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         row.backgroundColor = AppTheme.hover.withAlphaComponent(0.22)
         row.layer.cornerRadius = 10
         row.alpha = enabled ? 1 : 0.45
-        let caption = UILabel(frame: CGRect(x: 11, y: 5, width: 260, height: 32))
+        let caption = UILabel(frame: CGRect(x: 11, y: 8, width: 250, height: 32))
         caption.font = AppTheme.futuraDemi(14)
         caption.text = label
         caption.textColor = AppTheme.ink
         caption.adjustsFontSizeToFitWidth = true
         row.addSubview(caption)
-        let control = UISwitch(frame: CGRect(x: 283, y: 5, width: 51, height: 31))
+        let control = UISwitch(frame: CGRect(x: 270, y: 8, width: 51, height: 31))
         control.isOn = value
         control.isEnabled = enabled
         control.accessibilityLabel = label
-        control.addAction(UIAction { _ in action(control.isOn) }, for: .valueChanged)
+        control.addAction(UIAction { [weak self] _ in
+            self?.selectedOption()
+            action(control.isOn)
+        }, for: .valueChanged)
         row.addSubview(control)
-        append(row, height: 42)
+        append(row, height: 48)
     }
     private func actionRow(_ title: String, chevron: Bool = false, enabled: Bool = true,
                            destructive: Bool = false, action: @escaping () -> Void) {
@@ -323,8 +347,11 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         button.showsArrow = chevron
         button.isEnabled = enabled
         button.alpha = enabled ? 1 : 0.42
-        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        append(button, height: 44)
+        button.addAction(UIAction { [weak self] _ in
+            self?.selectedOption()
+            action()
+        }, for: .touchUpInside)
+        append(button, height: 50)
     }
     private func edit(_ change: (inout PenFamilyOptions) -> Void) {
         store.edit(family, change)
@@ -421,9 +448,9 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         }
         // Popover height changes as the nib mode changes; long pages scroll.
         let total = contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing
-        // pageWindow starts at 72; its bottom inset is 14. Nothing else is
+        // pageWindow starts at 68; its bottom inset is 8. Nothing else is
         // reserved below the final option row. Long pages scroll internally.
-        preferredContentSize = CGSize(width: 380, height: min(700, total + 86))
+        preferredContentSize = CGSize(width: 352, height: min(700, total + 76))
         view.setNeedsLayout()
         onBubbleSizeChange?()
     }
@@ -499,6 +526,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         let fixedCount = min(2, stack.arrangedSubviews.count) // Preview + types.
         let fixed = Array(stack.arrangedSubviews.prefix(fixedCount))
         let oldRows = Array(stack.arrangedSubviews.dropFirst(fixedCount))
+        let oldOffset = scroll.contentOffset
         view.isUserInteractionEnabled = false
         UIView.animate(withDuration: 0.13, delay: 0,
                        options: [.beginFromCurrentState]) {
@@ -509,6 +537,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             let oldStack = self.stack
             let replacement = UIScrollView(frame: self.pageWindow.bounds)
             replacement.alwaysBounceVertical = true
+            replacement.contentInsetAdjustmentBehavior = .never
             let newStack = UIStackView()
             newStack.axis = .vertical
             newStack.spacing = 10
@@ -544,6 +573,8 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             }
             for row in newStack.arrangedSubviews.dropFirst(fixedCount) { row.alpha = 0 }
             self.view.layoutIfNeeded()
+            replacement.contentOffset = CGPoint(x: 0, y: min(oldOffset.y,
+                max(0, replacement.contentSize.height - replacement.bounds.height)))
             oldScroll.removeFromSuperview()
             UIView.animate(withDuration: 0.20, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -557,6 +588,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         let old = scroll
         let replacement = UIScrollView()
         replacement.alwaysBounceVertical = true
+        replacement.contentInsetAdjustmentBehavior = .never
         let newStack = UIStackView()
         newStack.axis = .vertical
         newStack.spacing = 10
@@ -688,7 +720,8 @@ private final class PenThicknessSlider: UIControl {
             self.caption.frame = CGRect(x: target.midX - 36, y: target.minY - 25,
                                         width: 72, height: 20)
             self.caption.alpha = self.dragging ? 1 : 0
-            let dot: CGFloat = 11
+            let dot: CGFloat = max(5, min(25, 5 + CGFloat(value - minimumValue) /
+                CGFloat(max(0.001, maximumValue - minimumValue)) * 20))
             self.inkDot.frame = CGRect(x: (width - dot) / 2, y: (height - dot) / 2,
                                        width: dot, height: dot)
             self.inkDot.layer.cornerRadius = dot / 2

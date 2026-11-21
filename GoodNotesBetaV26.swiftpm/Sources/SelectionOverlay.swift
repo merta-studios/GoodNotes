@@ -87,7 +87,7 @@ final class SelectionOverlay: UIView {
             ctx.move(to: corners[0])
             for p in corners.dropFirst() { ctx.addLine(to: p) }
             ctx.closePath(); ctx.strokePath()
-            if let rotate = rotationHandle() {
+            if (!manipulating || activeHandle == -1), let rotate = rotationHandle() {
                 let top = CGPoint(x: (corners[0].x + corners[1].x) / 2,
                                   y: (corners[0].y + corners[1].y) / 2)
                 ctx.move(to: top); ctx.addLine(to: rotate); ctx.strokePath()
