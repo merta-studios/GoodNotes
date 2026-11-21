@@ -3,10 +3,12 @@ on:
   push:
     paths:
       - 'GoodNotesBetaV*.swiftpm/Sources/**'
+      - 'VERSIONS.md'
       - '.github/workflows/ios-typecheck.yml'
   pull_request:
     paths:
       - 'GoodNotesBetaV*.swiftpm/Sources/**'
+      - 'VERSIONS.md'
       - '.github/workflows/ios-typecheck.yml'
 
 jobs:
