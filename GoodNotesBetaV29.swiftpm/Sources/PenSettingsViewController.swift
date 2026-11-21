@@ -553,6 +553,9 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             let replacement = UIScrollView(frame: self.pageWindow.bounds)
             replacement.alwaysBounceVertical = true
             replacement.contentInsetAdjustmentBehavior = .never
+            // The rebuilt page must never flash at offset zero while its
+            // popover is resizing. Reveal it only at the old scroll offset.
+            replacement.isHidden = true
             let newStack = UIStackView()
             newStack.axis = .vertical
             newStack.spacing = 10
@@ -590,6 +593,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             self.view.layoutIfNeeded()
             replacement.contentOffset = CGPoint(x: 0, y: min(oldOffset.y,
                 max(0, replacement.contentSize.height - replacement.bounds.height)))
+            replacement.isHidden = false
             oldScroll.removeFromSuperview()
             UIView.animate(withDuration: 0.20, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -723,15 +727,15 @@ private final class PenThicknessSlider: UIControl {
         let x = 16 + fraction * max(1, bounds.width - 32)
         // The white grip expands upward to a FIXED size during a drag;
         // the ink dot stays in the lower half and the mm value appears above.
-        let width: CGFloat = dragging ? 64 : 42
-        let height: CGFloat = dragging ? 78 : 42
-        let bottom = bounds.midY + 21
+        let width: CGFloat = dragging ? 70 : 42
+        let height: CGFloat = dragging ? 94 : 42
+        let bottom = bounds.midY + (dragging ? 25 : 21)
         let target = CGRect(x: x - width / 2, y: bottom - height, width: width, height: height)
         caption.text = String(format: "%.2f mm", Double(value))
         let changes = {
             self.thumb.frame = target
-            self.thumb.layer.cornerRadius = self.dragging ? 22 : width / 2
-            self.caption.frame = CGRect(x: 2, y: 10, width: width - 4, height: 20)
+            self.thumb.layer.cornerRadius = width / 2
+            self.caption.frame = CGRect(x: 2, y: 8, width: width - 4, height: 20)
             self.caption.alpha = self.dragging ? 1 : 0
             let dot: CGFloat = max(5, min(22, 5 + CGFloat(self.value - self.minimumValue) /
                 CGFloat(max(0.001, self.maximumValue - self.minimumValue)) * 17))
