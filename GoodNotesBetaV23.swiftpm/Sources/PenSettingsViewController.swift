@@ -38,15 +38,11 @@ final class PenSettingsViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = AppTheme.surface
-        view.layer.cornerRadius = 20
+        view.layer.cornerRadius = 22
         view.clipsToBounds = false // Let native Glass edges and the popover shadow breathe.
-        view.layer.shadowColor = UIColor.black.cgColor
-        view.layer.shadowOpacity = 0.18
-        view.layer.shadowRadius = 14
-        view.layer.shadowOffset = CGSize(width: 0, height: 6)
         pageWindow.clipsToBounds = true
         view.addSubview(pageWindow)
-        header.backgroundColor = AppTheme.surface
+        header.backgroundColor = .clear
         view.addSubview(header)
         heading.font = AppTheme.futuraDemi(19)
         heading.textAlignment = .center
@@ -74,12 +70,12 @@ final class PenSettingsViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         header.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 74)
-        heading.frame = CGRect(x: 66, y: 18, width: view.bounds.width - 132, height: 38)
-        back.frame = CGRect(x: 12, y: 12, width: 50, height: 50)
+        heading.frame = CGRect(x: 66, y: 26, width: view.bounds.width - 132, height: 38)
+        back.frame = CGRect(x: 14, y: 20, width: 50, height: 50)
         optionsButton.frame = back.frame
-        close.frame = CGRect(x: view.bounds.width - 62, y: 12, width: 50, height: 50)
-        pageWindow.frame = CGRect(x: 14, y: 78, width: view.bounds.width - 28,
-                                  height: view.bounds.height - 90)
+        close.frame = CGRect(x: view.bounds.width - 64, y: 20, width: 50, height: 50)
+        pageWindow.frame = CGRect(x: 20, y: 88, width: view.bounds.width - 40,
+                                  height: view.bounds.height - 102)
         scroll.frame = pageWindow.bounds
         stack.frame = CGRect(x: 0, y: 0, width: scroll.bounds.width,
                              height: contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing)
@@ -103,15 +99,11 @@ final class PenSettingsViewController: UIViewController {
         let preview = PenWavePreview()
         preview.family = family
         preview.kind = options.activeKind
-        preview.color = PenPalette.color(options.colors[options.activeColor])
+        preview.color = UIColor { $0.userInterfaceStyle == .dark ? .white : .black }
         preview.backgroundColor = .clear
         preview.widthMM = options.sizes[options.activeSize]
         previewView = preview
-        let isSizePreview: Bool
-        if case .size(_) = section { isSizePreview = true }
-        else { isSizePreview = false }
-        append(preview, height: isSizePreview || family == .main ||
-            family == .marker || family == .tape ? 76 : 48)
+        append(preview, height: family == .tape ? 76 : 112)
     }
     private func types(_ options: PenFamilyOptions) {
         let kinds: [(String, String, String)] = family == .main ? [
@@ -169,6 +161,58 @@ final class PenSettingsViewController: UIViewController {
         }
         append(row, height: 89)
     }
+    private func patternCards(_ selected: PenLinePattern, at index: Int) {
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.spacing = 8
+        row.distribution = .fillEqually
+        for pattern in PenLinePattern.allCases {
+            let button = AccessoryButton(frame: .zero)
+            button.restingColor = AppTheme.modeRest
+            button.isSelectedMode = selected == pattern
+            button.accessibilityLabel = pattern.title
+            let icon = UIImageView()
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.contentMode = .scaleAspectFit
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 28))
+            icon.image = renderer.image { image in
+                let ctx = image.cgContext
+                ctx.setStrokeColor((selected == pattern ? UIColor.white : AppTheme.ink)
+                    .resolvedColor(with: traitCollection).cgColor)
+                ctx.setLineWidth(3.2)
+                ctx.setLineCap(.round)
+                if pattern == .dashed { ctx.setLineDash(phase: 0, lengths: [11, 7]) }
+                if pattern == .dotted { ctx.setLineDash(phase: 0, lengths: [0.1, 8]) }
+                ctx.move(to: CGPoint(x: 5, y: 14))
+                ctx.addLine(to: CGPoint(x: 55, y: 14))
+                ctx.strokePath()
+            }
+            button.addSubview(icon)
+            let label = UILabel()
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.text = pattern.title
+            label.font = AppTheme.futuraDemi(10)
+            label.textAlignment = .center
+            label.adjustsFontSizeToFitWidth = true
+            label.textColor = selected == pattern ? .white : AppTheme.ink
+            button.addSubview(label)
+            NSLayoutConstraint.activate([
+                icon.topAnchor.constraint(equalTo: button.topAnchor, constant: 10),
+                icon.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 60),
+                icon.heightAnchor.constraint(equalToConstant: 28),
+                label.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 3),
+                label.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -3),
+                label.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -8)
+            ])
+            button.addAction(UIAction { [weak self] _ in
+                self?.edit { $0.patterns[index] = pattern }
+            }, for: .touchUpInside)
+            row.addArrangedSubview(button)
+        }
+        append(row, height: 84)
+    }
+
     private func slider(_ label: String, value: Double, range: ClosedRange<Double>,
                         steps: Int = 0, enabled: Bool = true,
                         action: @escaping (Double) -> Void) {
@@ -181,7 +225,7 @@ final class PenSettingsViewController: UIViewController {
             else if label == "Rundung der Spitze" { measurement = "Stufe \(Int(value) + 1) von 4" }
             else if range.upperBound == 100 { measurement = "\(Int(value))%" }
             else { measurement = String(format: "%.2f mm", value) }
-            caption.text = label + "  " + measurement
+            caption.text = label == "Stärke des Stiftes" ? label : label + "  " + measurement
         }
         updateCaption(value)
         caption.font = AppTheme.futuraDemi(14)
@@ -190,8 +234,8 @@ final class PenSettingsViewController: UIViewController {
         let control: UIControl
         let currentValue: () -> Float
         if label == "Stärke des Stiftes" {
-            let thickness = PenThicknessSlider(frame: CGRect(x: 8, y: 29,
-                width: 326, height: 60))
+            let thickness = PenThicknessSlider(frame: CGRect(x: 8, y: 40,
+                width: 326, height: 78))
             thickness.minimumValue = Float(range.lowerBound)
             thickness.maximumValue = Float(range.upperBound)
             thickness.value = Float(value)
@@ -240,7 +284,7 @@ final class PenSettingsViewController: UIViewController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: task)
         }, for: .valueChanged)
         row.addSubview(control)
-        append(row, height: label == "Stärke des Stiftes" ? 96 : 62)
+        append(row, height: label == "Stärke des Stiftes" ? 121 : 62)
     }
     private func toggle(_ label: String, enabled: Bool = true, value: Bool,
                         action: @escaping (Bool) -> Void) {
@@ -320,7 +364,6 @@ final class PenSettingsViewController: UIViewController {
         back.isHidden = !details
         optionsButton.isHidden = details || sizing == nil
         if let index = sizing {
-            preview(options)
             if details {
                 actionRow("Strich zurücksetzen", destructive: true) { [weak self] in
                     guard let self else { return }
@@ -333,12 +376,7 @@ final class PenSettingsViewController: UIViewController {
                 }
             } else {
                 if family == .main || family == .shape {
-                    let segment = UISegmentedControl(items: PenLinePattern.allCases.map(\.title))
-                    segment.selectedSegmentIndex = PenLinePattern.allCases.firstIndex(of: options.patterns[index]) ?? 0
-                    segment.addAction(UIAction { [weak self] _ in
-                        self?.edit { $0.patterns[index] = PenLinePattern.allCases[segment.selectedSegmentIndex] }
-                    }, for: .valueChanged)
-                    append(segment, height: 38)
+                    patternCards(options.patterns[index], at: index)
                 }
                 slider("Stärke des Stiftes", value: options.sizes[index], range: family.sizeRange) { [weak self] mm in
                     self?.edit { $0.sizes[index] = (mm * 20).rounded() / 20 }
@@ -382,7 +420,7 @@ final class PenSettingsViewController: UIViewController {
         }
         // Popover height changes as the nib mode changes; long pages scroll.
         let total = contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing
-        preferredContentSize = CGSize(width: 380, height: min(670, total + 96))
+        preferredContentSize = CGSize(width: 380, height: min(670, total + 110))
         view.setNeedsLayout()
     }
     private func detailOptions(_ options: PenFamilyOptions) {
@@ -448,7 +486,7 @@ final class PenSettingsViewController: UIViewController {
             }
         }
     }
-    @objc private func closePanel() { dismiss(animated: true) }
+    @objc private func closePanel() { PopoverChrome.dismiss(self) }
     private func transitionNib(forward: Bool, _ change: () -> Void) {
         view.layoutIfNeeded()
         let old = scroll
@@ -535,7 +573,7 @@ private final class PenWavePreview: UIView {
         let y = bounds.midY
         let width = max(2.5, min(17, CGFloat(widthMM) * 4.0))
         ctx.saveGState()
-        ctx.setStrokeColor(color.cgColor)
+        ctx.setStrokeColor(color.resolvedColor(with: traitCollection).cgColor)
         if family == .tape {
             ("Hide Content" as NSString).draw(at: CGPoint(x: 12, y: y - 11), withAttributes: [
                 .font: AppTheme.futuraDemi(14), .foregroundColor: AppTheme.ink])
@@ -555,8 +593,8 @@ private final class PenWavePreview: UIView {
         ctx.move(to: start)
         let span = bounds.maxX - 8 - start.x
         ctx.addCurve(to: CGPoint(x: bounds.maxX - 8, y: y),
-            control1: CGPoint(x: start.x + span * 0.25, y: y + 80),
-            control2: CGPoint(x: start.x + span * 0.67, y: y - 80))
+            control1: CGPoint(x: start.x + span * 0.25, y: y + 98),
+            control2: CGPoint(x: start.x + span * 0.67, y: y - 98))
         ctx.strokePath()
         ctx.restoreGState()
     }
@@ -565,17 +603,64 @@ private final class PenWavePreview: UIView {
 // Dedicated thickness control: the track grows physically from left to right
 // and the large, accessible handle follows the Pencil without rebuilding UI.
 private final class PenThicknessSlider: UIControl {
-    var minimumValue: Float = 0.1 { didSet { setNeedsDisplay() } }
-    var maximumValue: Float = 2 { didSet { setNeedsDisplay() } }
-    var value: Float = 0.9 { didSet { setNeedsDisplay() } }
-    private var dragging = false { didSet { setNeedsDisplay() } }
+    var minimumValue: Float = 0.1 { didSet { setNeedsDisplay(); layoutThumb() } }
+    var maximumValue: Float = 2 { didSet { setNeedsDisplay(); layoutThumb() } }
+    var value: Float = 0.9 { didSet { setNeedsDisplay(); layoutThumb() } }
+    private let thumb = UIView()
+    private let caption = UILabel()
+    private var dragging = false {
+        didSet {
+            caption.isHidden = false
+            layoutThumb(animated: true)
+        }
+    }
     override init(frame: CGRect) {
         super.init(frame: frame)
         isAccessibilityElement = true
         accessibilityTraits = [.adjustable]
         backgroundColor = .clear
+        thumb.backgroundColor = .white
+        thumb.layer.borderWidth = 1
+        thumb.layer.borderColor = UIColor.systemGray2.cgColor
+        thumb.layer.shadowColor = UIColor.black.cgColor
+        thumb.layer.shadowOpacity = 0.26
+        thumb.layer.shadowRadius = 4
+        thumb.layer.shadowOffset = CGSize(width: 0, height: 2)
+        thumb.isUserInteractionEnabled = false
+        addSubview(thumb)
+        caption.font = AppTheme.futuraDemi(11)
+        caption.textColor = .black
+        caption.textAlignment = .center
+        caption.adjustsFontSizeToFitWidth = true
+        caption.minimumScaleFactor = 0.7
+        caption.alpha = 0
+        thumb.addSubview(caption)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutThumb()
+    }
+    private func layoutThumb(animated: Bool = false) {
+        let fraction = CGFloat((value - minimumValue) / max(0.001, maximumValue - minimumValue))
+        let x = 16 + fraction * max(1, bounds.width - 32)
+        let base = 18 + 10 * fraction
+        let width = dragging ? max(38, base * 1.6) : base
+        let height = dragging ? width * 2 : base
+        let bottom = bounds.midY + base / 2
+        let target = CGRect(x: x - width / 2, y: bottom - height, width: width, height: height)
+        caption.text = String(format: "%.2f mm", Double(value))
+        let changes = {
+            self.thumb.frame = target
+            self.thumb.layer.cornerRadius = width / 2
+            self.caption.frame = CGRect(x: 2, y: 8, width: width - 4, height: 20)
+            self.caption.alpha = self.dragging ? 1 : 0
+        }
+        if animated {
+            UIView.animate(withDuration: 0.17, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
+        } else { changes() }
+    }
     private func update(_ touch: UITouch) {
         let fraction = max(0, min(1, (touch.location(in: self).x - 16) / max(1, bounds.width - 32)))
         let next = minimumValue + Float(fraction) * (maximumValue - minimumValue)
@@ -584,8 +669,8 @@ private final class PenThicknessSlider: UIControl {
         sendActions(for: .valueChanged)
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        dragging = true
         if let first = touches.first { update(first) }
+        dragging = true // Animate up from the thumb's new resting position.
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let first = touches.first { update(first) }
@@ -606,29 +691,14 @@ private final class PenThicknessSlider: UIControl {
         sendActions(for: .valueChanged)
     }
     override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let left: CGFloat = 16, right = bounds.maxX - 16, y = bounds.midY
         let track = UIBezierPath()
         track.move(to: CGPoint(x: left, y: y - 1))
-        track.addLine(to: CGPoint(x: right, y: y - 28))
-        track.addLine(to: CGPoint(x: right, y: y + 28))
+        track.addLine(to: CGPoint(x: right, y: y - 22))
+        track.addLine(to: CGPoint(x: right, y: y + 22))
         track.addLine(to: CGPoint(x: left, y: y + 1))
         track.close()
         UIColor.systemGray3.setFill()
         track.fill()
-        let t = CGFloat((value - minimumValue) / max(0.001, maximumValue - minimumValue))
-        let center = CGPoint(x: left + t * (right - left), y: y)
-        let radius: CGFloat = dragging ? 18 : 12
-        ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 4,
-                      color: UIColor.black.withAlphaComponent(0.26).cgColor)
-        UIColor.white.setFill()
-        ctx.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius,
-                                   width: radius * 2, height: radius * 2))
-        ctx.restoreGState()
-        ctx.setStrokeColor(UIColor.systemGray2.cgColor)
-        ctx.setLineWidth(1)
-        ctx.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius,
-                                     width: radius * 2, height: radius * 2))
     }
 }

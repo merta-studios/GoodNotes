@@ -73,7 +73,7 @@ enum SelectionGeometry {
     // A tap in any tool only picks an explicitly recognized/editable shape,
     // independent of the filter that controls freehand lasso contents.
     static func hitShape(_ point: CGPoint, strokes: [InkStroke], radius: CGFloat) -> UUID? {
-        hit(point, strokes: strokes.filter { $0.shape != nil },
+        hit(point, strokes: strokes.filter { $0.shape != nil || $0.wasPrecisionClipped },
             radius: radius, includePen: true)
     }
 
