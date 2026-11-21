@@ -403,13 +403,13 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         row.backgroundColor = AppTheme.hover.withAlphaComponent(0.22)
         row.layer.cornerRadius = 10
         row.alpha = enabled ? 1 : 0.45
-        let caption = UILabel(frame: CGRect(x: 11, y: 8, width: 250, height: 32))
+        let caption = UILabel(frame: CGRect(x: 11, y: 8, width: 232, height: 32))
         caption.font = AppTheme.futuraDemi(14)
         caption.text = label
         caption.textColor = AppTheme.ink
         caption.adjustsFontSizeToFitWidth = true
         row.addSubview(caption)
-        let control = PencilSwitch(frame: CGRect(x: 270, y: 8, width: 51, height: 31))
+        let control = PencilSwitch(frame: CGRect(x: 250, y: 8, width: 51, height: 31))
         control.isOn = value
         control.isEnabled = enabled
         control.accessibilityLabel = label
@@ -437,10 +437,13 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         store.edit(family, change)
         if adjustingSlider {
             let options = store.options(family)
-            if case .tool = section {
-                previewView?.widthMM = options.sizes[options.activeSize]
-                previewView?.pressure = options.subtype.pressure
+            let index: Int
+            switch section {
+            case .tool: index = options.activeSize
+            case .size(let selected): index = selected
             }
+            previewView?.widthMM = options.sizes[index]
+            previewView?.pressure = options.subtype.pressure
             onChange?() // The dock's size glyph refreshes immediately on every drag.
             if details { refreshDetailControls() }
         } else {
@@ -475,6 +478,9 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                     control.isEnabled = options.drawAndHold && options.fill
                     row.alpha = control.isEnabled ? 1 : 0.42
                     control.value = Float(options.fillOpacity * 10)
+                    if let caption = row.subviews.compactMap({ $0 as? UILabel }).first {
+                        caption.text = "Deckkraft  \(options.fillOpacity * 10)%"
+                    }
                 }
             }
         }
@@ -522,6 +528,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                 if family == .main || family == .shape {
                     patternCards(options.patterns[index], at: index)
                 }
+                if family == .pencil { preview(options, sizeIndex: index) }
                 slider("Stärke des Stiftes", value: options.sizes[index], range: family.sizeRange) { [weak self] mm in
                     self?.edit { $0.sizes[index] = (mm * 20).rounded() / 20 }
                 }
@@ -561,6 +568,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             } else if (family == .main && options.activeKind == "brush") {
                 slider("Druckempfindlichkeit", value: Double(settings.pressure), range: 0...4,
                        steps: 4) { [weak self] v in self?.edit { $0.updateSubtype { $0.pressure = Int(v) } } }
+                explanation("Dieses Feature funktioniert nur, wenn du einen Apple Pencil besitzt. Ist es ein Apple Pencil USB-C, funktioniert dieses Feature als Ausnahme leider nicht.")
             }
             if family == .main || family == .marker {
                 slider("Stiftstabilisierung", value: Double(settings.stabilization), range: 0...100,
@@ -597,6 +605,10 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             toggle("Mit Stiftneigung schraffieren", value: options.pencilTilt) { [weak self] on in
                 self?.edit { $0.pencilTilt = on }
             }
+            let separator = UIView()
+            separator.backgroundColor = AppTheme.border
+            append(separator, height: 1)
+            title("Sonstiges")
             toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
                 self?.edit { $0.setHold(on) }
             }
@@ -758,14 +770,19 @@ private final class PenWavePreview: UIView {
             let fraction: CGFloat = CGFloat(i) / 36
             let angle: CGFloat = fraction * 2 * .pi
             let x: CGFloat = startX + span * fraction
-            let rise: CGFloat = family == .marker && kind == "rounded" ? 22 * fraction : 0
-            let waveY: CGFloat = y + sin(angle) * amplitude - rise
-            points.append(CGPoint(x: x, y: waveY))
+            let rounded = family == .marker && kind == "rounded"
+            let ease = fraction * fraction * (3 - 2 * fraction)
+            let rise: CGFloat = rounded ? 22 * ease : 0
+            let wave: CGFloat = rounded ? sin(angle) * amplitude * (1 - fraction) * (1 - fraction) :
+                sin(angle) * amplitude
+            points.append(CGPoint(x: x, y: y + wave - rise))
         }
         ctx.saveGState()
         if family == .tape {
-            ("Hide Content" as NSString).draw(at: CGPoint(x: 7, y: y - 11), withAttributes: [
-                .font: AppTheme.futuraDemi(14), .foregroundColor: AppTheme.ink])
+            ("Hide Content" as NSString).draw(at: CGPoint(x: 4, y: y - 16), withAttributes: [
+                .font: UIFont(name: "Noteworthy-Bold", size: 22) ??
+                    UIFont.italicSystemFont(ofSize: 22),
+                .foregroundColor: UIColor.systemGray])
             let rolls = points.indices.map { CGFloat($0) / 36 * .pi / 2 }
             let shape = TapeNib.sweptPath(points: points, height: max(22, width * 1.5), rolls: rolls)
             ctx.saveGState()
@@ -783,8 +800,10 @@ private final class PenWavePreview: UIView {
             // tapering toward a ninety-degree Pencil Pro roll.
             ctx.setFillColor(UIColor(red: 0.97, green: 0.82, blue: 0.20, alpha: 0.5).cgColor)
             if kind == "rounded" {
-                let rolls = points.indices.map { CGFloat($0) / 36 * .pi / 4 }
-                let widths = points.indices.map { i in 34 - CGFloat(i) / 36 * 7 }
+                let rolls = points.indices.map { i in
+                    sin(CGFloat(i) / 36 * .pi) * .pi / 8
+                }
+                let widths = points.indices.map { i in 34 - CGFloat(i) / 36 * 5 }
                 ctx.addPath(MarkerNib.sweptPath(points: points, widths: widths, rolls: rolls))
                 ctx.fillPath()
             } else {
@@ -801,22 +820,25 @@ private final class PenWavePreview: UIView {
                 let t = CGFloat(i) / CGFloat(points.count * 3 - 1)
                 let step = t * 36
                 let a = min(35, Int(step))
+                let irregular = sin(t * 79) * 0.75 + sin(t * 37) * 0.55
                 let point = CGPoint(x: points[a].x + (points[a + 1].x - points[a].x) * (step - CGFloat(a)),
-                                    y: points[a].y + (points[a + 1].y - points[a].y) * (step - CGFloat(a)))
-                PencilGrain.draw(in: ctx, at: point, diameter: max(3, width * (1.5 - 0.65 * t)),
-                    altitude: .pi / 2 - t * .pi / 3, azimuth: .pi / 4,
-                    force: 0.48 - 0.20 * t, seed: UInt64(i + 1) &* 0x9e3779b97f4a7c15)
+                                    y: points[a].y + (points[a + 1].y - points[a].y) * (step - CGFloat(a)) + irregular)
+                let diameter = max(2.8, width * (1.35 + 0.10 * sin(t * 23)))
+                PencilGrain.draw(in: ctx, at: point, diameter: diameter,
+                    altitude: .pi / 2 - t * .pi / 3, azimuth: atan2(points[a + 1].y - points[a].y,
+                        points[a + 1].x - points[a].x),
+                    force: 0.42 + 0.10 * sin(t * 16),
+                    seed: UInt64(i + 1) &* 0x9e3779b97f4a7c15)
             }
         } else if kind == "brush" && family == .main {
-            ctx.setStrokeColor(color.resolvedColor(with: traitCollection).cgColor)
-            ctx.setLineCap(.round)
-            for i in 1..<points.count {
+            let widths: [CGFloat] = points.indices.map { i in
                 let t = CGFloat(i) / 36
-                let bulge = sin(.pi * t)
-                let factor = 0.4 + CGFloat(pressure) / 4 * 2.8 * bulge
-                ctx.setLineWidth(max(1.2, width * factor))
-                ctx.move(to: points[i - 1]); ctx.addLine(to: points[i]); ctx.strokePath()
+                let force = 0.12 + 0.8 * pow(max(0, sin(.pi * t)), 1.25)
+                return width * BrushNib.widthFactor(pressure: force, sensitivity: pressure)
             }
+            ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
+            ctx.addPath(BrushNib.sweptPath(points: points, widths: widths))
+            ctx.fillPath()
         } else {
             ctx.setStrokeColor(color.resolvedColor(with: traitCollection).cgColor)
             ctx.setLineWidth(width)

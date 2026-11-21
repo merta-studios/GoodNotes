@@ -21,6 +21,20 @@ enum TapeNib {
         return outline
     }
 
+    static func stabilizedRolls(_ rolls: [CGFloat]) -> [CGFloat] {
+        guard let first = rolls.first else { return [] }
+        var eased = first
+        var result: [CGFloat] = []
+        result.reserveCapacity(rolls.count)
+        for roll in rolls {
+            // Unwrap around 2π before low-pass filtering: a rotating Pencil
+            // must not jump between +π and -π, or wobble at every sample.
+            eased += atan2(sin(roll - eased), cos(roll - eased)) * 0.09
+            result.append(eased)
+        }
+        return result
+    }
+
     static func sweptPath(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> CGPath {
         let path = CGMutablePath()
         var previous: [CGPoint] = []
