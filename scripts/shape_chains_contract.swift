@@ -9,6 +9,14 @@ struct InkShape: Equatable {
     var end: CGPoint
     var vertices: [CGPoint] = []
 }
+enum ShapeRecognition {
+    static func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
+        guard points.count > 2 else { return points }
+        // Contract fixture keeps genuine polygon corners; the app's RDP is
+        // tested separately by the iOS source typecheck.
+        return points
+    }
+}
 func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
 func line(_ start: CGPoint, _ end: CGPoint) -> InkShape {
     InkShape(kind: .line, start: start, end: end)
@@ -26,3 +34,12 @@ let collinear = ShapeChains.joining(line(a, b), with: line(b, p(0.8, 0.1)), page
 assert(collinear.vertices.count == 2)
 assert(ShapeChains.joining(ab, with: line(p(0.8, 0.8), p(0.9, 0.8)), pageWidth: 800) == nil)
 print("OK: multi-segment closure, reversed ends, weak corners and non-neighbors")
+
+let foreign = p(0.1, 0.1)
+let near = p(0.102, 0.101)
+let polygon = InkShape(kind: .polyline, start: near, end: p(0.105, 0.102),
+                       vertices: [near, b, c, p(0.105, 0.102)])
+let snapped = ShapeChains.snappingEndpoints(polygon, to: [foreign], pageWidth: 800)
+assert(snapped.vertices.first == snapped.vertices.last && snapped.vertices.first == foreign)
+let oneGesture = ShapeChains.contour([a, b, c, p(0.102, 0.102)], pageWidth: 800)!
+assert(oneGesture.vertices.count == 4 && oneGesture.vertices.first == oneGesture.vertices.last)
