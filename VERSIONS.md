@@ -62,4 +62,4 @@
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.
 
-| 38 | `GoodNotesBetaV38.swiftpm` | PR folgt | Bedienung, neue Platzhalterwerkzeuge und Füller |
+| 38 | `GoodNotesBetaV38.swiftpm` | [#43](https://github.com/merta-studios/GoodNotes/pull/43) | Bedienung, neue Platzhalterwerkzeuge und Füller |
