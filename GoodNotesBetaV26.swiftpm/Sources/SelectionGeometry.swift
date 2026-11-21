@@ -5,6 +5,37 @@ import UIKit
 enum LassoMode: String, Equatable { case freehand, rectangle }
 
 enum SelectionGeometry {
+    // Douglas–Peucker in page-aspect coordinates: preserve meaningful corners
+    // while avoiding a grip for every sampled point of an erased fragment.
+    static func editableIndices(of stroke: InkStroke) -> [Int] {
+        let points = stroke.samples.map(\.point)
+        guard points.count > 2 else { return Array(points.indices) }
+        var kept: Set<Int> = [0, points.count - 1]
+        var intervals = [(0, points.count - 1)]
+        while let (start, end) = intervals.popLast() {
+            guard end > start + 1 else { continue }
+            let a = CGPoint(x: points[start].x, y: points[start].y * InkGeometry.pageAspect)
+            let b = CGPoint(x: points[end].x, y: points[end].y * InkGeometry.pageAspect)
+            var farthest = start, distance: CGFloat = 0
+            for index in (start + 1)..<end {
+                let p = CGPoint(x: points[index].x, y: points[index].y * InkGeometry.pageAspect)
+                let deviation = InkGeometry.distance(p, to: a, b)
+                if deviation > distance { distance = deviation; farthest = index }
+            }
+            if distance > 0.003 {
+                kept.insert(farthest)
+                intervals.append((start, farthest))
+                intervals.append((farthest, end))
+            }
+        }
+        return kept.sorted()
+    }
+
+    static func editablePoints(of stroke: InkStroke) -> [CGPoint] {
+        let indices = editableIndices(of: stroke)
+        return indices.map { stroke.samples[$0].point }
+    }
+
     static func bounds(of strokes: [InkStroke]) -> CGRect? {
         let points = strokes.flatMap { $0.samples.map(\.point) }
         guard let first = points.first else { return nil }

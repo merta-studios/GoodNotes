@@ -22,6 +22,18 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     private let fillSlider = UISlider()
     private var fillTicks: [UIView] = []
     private let fillFeedback = UISelectionFeedbackGenerator()
+    private lazy var reorderFeedback: UISelectionFeedbackGenerator = {
+        if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: grid) }
+        return UISelectionFeedbackGenerator()
+    }()
+    private lazy var optionFeedback: UISelectionFeedbackGenerator = {
+        if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: view) }
+        return UISelectionFeedbackGenerator()
+    }()
+    private func selectedOption() {
+        optionFeedback.selectionChanged()
+        optionFeedback.prepare()
+    }
     private let titleLabel = UILabel()
     private let close = GlassCloseButton(frame: .zero)
     private let back = GlassBackButton(frame: .zero)
@@ -87,6 +99,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         tabs.addTarget(self, action: #selector(changeTab), for: .valueChanged)
         view.addSubview(tabs)
         grid.showsVerticalScrollIndicator = false
+        grid.contentInsetAdjustmentBehavior = .never
         grid.delaysContentTouches = false
         contentHolder.addSubview(grid)
         contentHolder.addSubview(custom)
@@ -120,15 +133,15 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         close.frame = CGRect(x: w - 64, y: 9, width: 50, height: 50)
         back.frame = CGRect(x: 14, y: 9, width: 50, height: 50)
         optionsButton.frame = back.frame
-        tabs.frame = CGRect(x: 20, y: 67, width: w - 40, height: 34)
+        tabs.frame = CGRect(x: 8, y: 63, width: w - 16, height: 34)
         let fillHeight: CGFloat = selectionFill == nil || settingPage ? 0 : 55
-        pageWindow.frame = CGRect(x: 20, y: addingFromDock ? 64 : 110,
-                                  width: w - 40,
-                                  height: max(0, view.bounds.height - (addingFromDock ? 78 : 122) - fillHeight))
-        fillLabel.frame = CGRect(x: 24, y: view.bounds.height - 66,
-                                 width: w - 48, height: 26)
-        fillSlider.frame = CGRect(x: 24, y: view.bounds.height - 39,
-                                  width: w - 48, height: 30)
+        pageWindow.frame = CGRect(x: 8, y: addingFromDock ? 60 : 102,
+                                  width: w - 16,
+                                  height: max(0, view.bounds.height - (addingFromDock ? 68 : 110) - fillHeight))
+        fillLabel.frame = CGRect(x: 12, y: view.bounds.height - 66,
+                                 width: w - 24, height: 26)
+        fillSlider.frame = CGRect(x: 12, y: view.bounds.height - 39,
+                                  width: w - 24, height: 30)
         fillTicks.forEach { $0.removeFromSuperview() }
         fillTicks.removeAll()
         if selectionFill != nil && !settingPage {
@@ -168,11 +181,11 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         if let selectionFill { fillLabel.text = "Ausfüllen: \(selectionFill * 10)%" }
         fillSlider.setValue(Float(selectionFill ?? 0), animated: false)
         let rows = (store.options(family).presets.count + (addingFromDock ? 0 : 1) + 7) / 8
-        // 64/110pt header + actual 48pt grid rows + 12pt breathing room.
+        // Header and actual 48pt grid rows with no phantom bottom rows.
         // The custom picker ends at 395pt inside its page window.
-        let presetHeight = (addingFromDock ? 82 : 128) + CGFloat(min(3, rows)) * 48
-        preferredContentSize = CGSize(width: 345, height: settingPage ? 216 :
-            (custom.isHidden ? presetHeight : 520) + (selectionFill == nil ? 0 : 55))
+        let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48
+        preferredContentSize = CGSize(width: 345, height: settingPage ? 220 :
+            (custom.isHidden ? presetHeight : 508) + (selectionFill == nil ? 0 : 55))
         onBubbleSizeChange?()
         layoutGrid()
     }
@@ -281,21 +294,24 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         grid.contentSize = CGSize(width: width, height: CGFloat((state.presets.count + 7) / 8) * 48 + 10)
     }
     private func makeAction(_ text: String, row: Int, enabled: Bool, action: @escaping () -> Void) {
-        let button = RoundedActionButton(frame: CGRect(x: 6, y: CGFloat(row) * 42 + 8,
-            width: grid.bounds.width - 12, height: 42))
+        let button = RoundedActionButton(frame: CGRect(x: 2, y: CGFloat(row) * 50 + 4,
+            width: grid.bounds.width - 4, height: 50))
         button.layer.maskedCorners = row == 0 ?
             [.layerMinXMinYCorner, .layerMaxXMinYCorner] :
             [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         if row > 0 {
-            let separator = UIView(frame: CGRect(x: 6, y: CGFloat(row) * 42 + 8,
-                                                 width: grid.bounds.width - 12, height: 1))
+            let separator = UIView(frame: CGRect(x: 2, y: CGFloat(row) * 50 + 4,
+                                                 width: grid.bounds.width - 4, height: 1))
             separator.backgroundColor = AppTheme.border
             grid.addSubview(separator)
         }
         button.setLabel(text, destructive: true)
         button.isEnabled = enabled
         button.alpha = enabled ? 1 : 0.42
-        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        button.addAction(UIAction { [weak self] _ in
+            self?.selectedOption()
+            action()
+        }, for: .touchUpInside)
         grid.addSubview(button)
     }
     private func confirm(_ title: String, action: @escaping () -> Void) {
@@ -306,6 +322,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         present(alert, animated: true)
     }
     @objc private func choosePreset(_ sender: AccessoryButton) {
+        selectedOption()
         let color = store.options(family).presets[sender.tag]
         if addingFromDock {
             store.edit(family) { o in
@@ -325,6 +342,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         switch recognizer.state {
         case .began:
             dragIndex = button.tag; dragged = false
+            reorderFeedback.prepare()
             holdStart = recognizer.location(in: grid)
             holdRemoval?.invalidate()
             holdRemoval = Timer.scheduledTimer(withTimeInterval: 0.76, repeats: false) { [weak self, weak button] _ in
@@ -390,13 +408,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
                 index = next
                 dragIndex = next
                 dragged = true
-                if #available(iOS 17.5, *), recognizer.view?.traitCollection.userInterfaceIdiom == .pad {
-                    let feedback = UISelectionFeedbackGenerator(view: grid)
-                    feedback.selectionChanged(); feedback.prepare()
-                } else {
-                    let feedback = UISelectionFeedbackGenerator()
-                    feedback.selectionChanged(); feedback.prepare()
-                }
+                reorderFeedback.selectionChanged()
+                reorderFeedback.prepare()
             }
         case .ended, .cancelled, .failed:
             holdRemoval?.invalidate(); holdRemoval = nil
@@ -494,6 +507,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         }
     }
     @objc private func changeTab() {
+        selectedOption()
         transitionContent(forward: tabs.selectedSegmentIndex == 1) { addingPreset = false }
     }
     @objc private func optionsPage() {

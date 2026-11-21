@@ -719,12 +719,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         animatingLassoWidth = true
         selectedTile.frame = previousTileFrame
         lassoButton.frame = previousLassoFrame
-        lassoHoverFrame.frame = CGRect(x: previousLassoFrame.midX - 21, y: 2, width: 42, height: 42)
+        lassoHoverFrame.frame = CGRect(x: previousLassoFrame.midX - 20, y: 2, width: 40, height: 40)
         lassoChevron.isHidden = false
         lassoChevron.alpha = newTool == .lasso ? 0 : 1
         UIView.animate(withDuration: 0.27, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.lassoButton.frame = targetLassoFrame
-            self.lassoHoverFrame.frame = CGRect(x: targetLassoFrame.midX - 21, y: 2, width: 42, height: 42)
+            self.lassoHoverFrame.frame = CGRect(x: targetLassoFrame.midX - 20, y: 2, width: 40, height: 40)
             self.lassoChevron.alpha = newTool == .lasso ? 1 : 0
         } completion: { _ in
             self.animatingLassoWidth = false
@@ -742,7 +742,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             newTool == .lasso ? lassoButton : penButton
         UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.selectedTile.frame = target.frame
+            self.selectedTile.frame = target.frame.insetBy(dx: 1, dy: 1)
         }
         updateSelectedTilePress()
         updateHoverCursor()
@@ -1003,6 +1003,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoCloseLoopSwitch.addTarget(self, action: #selector(changeLassoClosing(_:)), for: .valueChanged)
         lassoColorButton.backgroundColor = lassoColor
         lassoColorButton.restingColor = lassoColor
+        lassoColorButton.hoverSurfaceColor = lassoColor
         lassoColorButton.layer.borderWidth = 1.5
         lassoColorButton.layer.borderColor = AppTheme.border.cgColor
         lassoColorButton.accessibilityLabel = "Farbe des Lassos wählen"
@@ -1065,6 +1066,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func updateLassoColor(_ color: UIColor) {
         lassoColor = color
         lassoColorButton.restingColor = color
+        lassoColorButton.hoverSurfaceColor = color
         selectionOverlay.inkColor = color
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
@@ -1103,6 +1105,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.lassoRotationSwitch.isOn = true
             self.lassoCloseLoopSwitch.isOn = false
             self.lassoColorButton.restingColor = self.lassoColor
+            self.lassoColorButton.hoverSurfaceColor = self.lassoColor
             self.selectionOverlay.inkColor = self.lassoColor
             self.lassoModeChoices.forEach { $0.setSelected($0.mode == .freehand) }
             self.updateLassoIcon()
@@ -1187,6 +1190,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 for item in incoming { item.alpha = 1; item.transform = .identity }
             } completion: { _ in
+                // Restore only while hidden; the released UIKit button must not
+                // animate its center back into the visible outgoing page.
+                self.lassoAdvancedButton.isHidden = kind != .lasso
                 self.lassoAdvancedButton.center = actionOrigin
                 if kind == .lassoAdvanced && self.lassoMode == .rectangle {
                     for item in [self.lassoCloseLoopLabel, self.lassoCloseLoopSwitch,
@@ -1687,7 +1693,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let id = selectionDirectShape,
            let stroke = page.strokes.first(where: { $0.id == id }) {
             selectionOverlay.shapeHandles = stroke.shape?.anchors() ??
-                (stroke.wasPrecisionClipped ? stroke.samples.map(\.point) : [])
+                (stroke.wasPrecisionClipped ? SelectionGeometry.editablePoints(of: stroke) : [])
         } else { selectionOverlay.shapeHandles = [] }
         selectionOverlay.resizeMode = selectionResize
         let visible = lassoPoints.count >= 2 || !selectedIDs.isEmpty
@@ -1866,7 +1872,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let directHandles = selectionDirectShape.flatMap { id -> [CGPoint]? in
             guard let stroke = page.strokes.first(where: { $0.id == id }) else { return nil }
             return (stroke.shape?.anchors() ?? (stroke.wasPrecisionClipped ?
-                stroke.samples.map(\.point) : [])).map(selectionOverlay.screen)
+                SelectionGeometry.editablePoints(of: stroke) : [])).map(selectionOverlay.screen)
         } ?? []
         let handles = selectionResize ? selectionOverlay.resizeHandles() : directHandles
         let visibleHandles = selectionResize ? selectionOverlay.visibleResizeHandleIndices() :
@@ -2000,7 +2006,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if handle < 4 { // Corners keep aspect ratio about their opposite corner.
                 let ux = (hiU - loU) / width
                 let vy = (hiV - loV) / height
-                let ratio = abs(ux - 1) >= abs(vy - 1) ? ux : vy
+                // Project the finger delta onto the diagonal. Switching
+                // dominant axes mid-drag produces a visible size jump.
+                let ratio = max(0.04, (ux * width * width + vy * height * height) /
+                    (width * width + height * height))
                 if [0, 3].contains(handle) { loU = width * (1 - ratio) }
                 else { hiU = width * ratio }
                 if [0, 1].contains(handle) { loV = height * (1 - ratio) }
@@ -2032,10 +2041,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         page.strokes = transformBefore.map { original in
             guard selectedIDs.contains(original.id) else { return original }
             if directHandle, original.wasPrecisionClipped, original.shape == nil,
-               let handle = transformHandle, original.samples.indices.contains(handle) {
+               let handle = transformHandle {
+                let indices = SelectionGeometry.editableIndices(of: original)
+                guard indices.indices.contains(handle) else { return original }
                 var edited = original
-                edited.samples[handle].x = Double(point.x)
-                edited.samples[handle].y = Double(point.y)
+                edited.samples[indices[handle]].x = Double(point.x)
+                edited.samples[indices[handle]].y = Double(point.y)
                 return edited
             }
             if directHandle, var shape = original.shape, let handle = transformHandle {
@@ -2129,7 +2140,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     keepShape = abs(scaleX - scaleY) < 0.001
                 } else { keepShape = true }
             } else { keepShape = false }
-            return SelectionGeometry.transformed(original, by: apply, keepShape: keepShape)
+            var transformed = SelectionGeometry.transformed(original, by: apply,
+                keepShape: keepShape)
+            if selectionResize, let handle = transformHandle, handle < 4, !rotate {
+                transformed.appearance.widthMM = original.appearance.widthMM *
+                    Double(max(0.04, abs(scaleX)))
+            }
+            return transformed
         }
         selectionPath = transformPathSnapshot.map(apply)
         if directHandle, let id = selectionDirectShape,
@@ -2343,7 +2360,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 var attributes: UIMenuElement.Attributes = []
                 if disabled { attributes.insert(.disabled) }
                 if destructive { attributes.insert(.destructive) }
-                return UIAction(title: title, image: UIImage(systemName: symbol),
+                let beta: [SelectionAction: String] = [
+                    .cut: "B01Cut", .copy: "B01Copy", .duplicate: "B01Duplicate",
+                    .paste: "B01Paste", .resize: "B01Resize", .delete: "B01Delete"
+                ]
+                let icon = beta[action].flatMap { UIImage(named: $0) }?
+                    .withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: symbol)
+                return UIAction(title: title, image: icon,
                                 attributes: attributes) { [weak self] _ in
                     guard let self else { return }
                     if action == .paste {
@@ -2648,7 +2671,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onBubbleDismiss = { [weak self] in self?.closePenPanel() }
         owner.addChild(panel)
         panel.loadViewIfNeeded() // Resolve the actual height before showing.
+        panel.view.autoresizingMask = []
         panel.onBubbleSizeChange = { [weak self] in self?.layoutPenPanel(animated: true) }
+        penBubble.contentView.contentInsetAdjustmentBehavior = .never
         penBubble.isHidden = false
         penBubble.alpha = 0
         penBubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
@@ -2945,14 +2970,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                     y: (secondBarHeight - buttonSize) / 2,
                                     width: buttonSize, height: buttonSize)
         if !animatingLassoWidth {
-            lassoHoverFrame.frame = CGRect(x: lassoButton.frame.midX - 21, y: 2,
-                                           width: 42, height: 42)
+            lassoHoverFrame.frame = CGRect(x: lassoButton.frame.midX - 20, y: 2,
+                                           width: 40, height: 40)
         }
-        penHoverFrame.frame = penButton.frame
-        eraserHoverFrame.frame = eraserButton.frame
+        penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)
+        eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: 1, dy: 1)
         let selectedButton = tool == .lasso ? lassoButton :
             tool == .eraser ? eraserButton : penButton
-        selectedTile.frame = selectedButton.frame
+        selectedTile.frame = selectedButton.frame.insetBy(dx: 1, dy: 1)
         // Fixed 2:1 sibling of the movable bar; never receives the dock pan.
         let historyWidth = 2 * barHeight
         if scrubOriginal == nil && !restoringHistoryBar {
@@ -3994,8 +4019,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func panLimit(_ dimension: CGFloat, viewport: CGFloat) -> CGFloat {
-        guard pageSize.width * zoom > canvasRect.width ||
-              pageSize.height * zoom > canvasRect.height else { return 0 }
+        guard pageSize.width > 0 else { return 0 }
         // As soon as ANY edge is no longer fully visible, EACH edge may reach
         // the center of the viewport, independently of zoom or aspect ratio.
         // The other edge stays at or past the center: the sheet cannot disappear.
@@ -4012,14 +4036,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
         if requested > maximumZoom {
             let excess = requested - maximumZoom
-            let resistance: CGFloat = 0.34
+            let resistance: CGFloat = 0.48
             return maximumZoom + resistance * excess / (resistance + excess)
         }
         guard requested < 1 else { return requested }
         // Same diminishing resistance as dragging past a page boundary: the
         // whole sheet can compress a little, but cannot be zoomed out freely.
         let excess = 1 - requested
-        let resistance: CGFloat = 0.12
+        let resistance: CGFloat = 0.20
         return 1 - resistance * excess / (resistance + excess)
     }
 
@@ -4027,7 +4051,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         func softened(_ value: CGFloat, limit: CGFloat) -> CGFloat {
             guard abs(value) > limit else { return value }
             let excess = abs(value) - limit
-            let resistance: CGFloat = 66
+            let resistance: CGFloat = 94
             return (value < 0 ? -1 : 1) * (limit + resistance * excess / (resistance + excess))
         }
         return CGPoint(x: softened(point.x, limit: panLimit(pageSize.width, viewport: canvasRect.width)),
@@ -4061,10 +4085,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             panVelocity.y *= 0.95
         } else { panVelocity = .zero }
         let targetZoom = min(maximumZoom, max(1, zoom))
-        zoom += (targetZoom - zoom) * 0.14
+        zoom += (targetZoom - zoom) * 0.20
         let target = constrained(pan)
-        pan.x += (target.x - pan.x) * 0.14
-        pan.y += (target.y - pan.y) * 0.14
+        pan.x += (target.x - pan.x) * 0.20
+        pan.y += (target.y - pan.y) * 0.20
         if abs(targetZoom - zoom) < 0.0003 &&
            hypot(target.x - pan.x, target.y - pan.y) < 0.25 &&
            hypot(panVelocity.x, panVelocity.y) < 8 {

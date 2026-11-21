@@ -1,13 +1,13 @@
-"""V25 source contracts, including the preserved V24 regressions.
+"""V26 source contracts, including the preserved V24 regressions.
 
-Run with python3 scripts/check_v25.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v26.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV25.swiftpm"
+project = root / "GoodNotesBetaV26.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -255,7 +255,7 @@ list_menu = (sources / "SelectionListViewController.swift").read_text()
 theme = (sources / "AppTheme.swift").read_text()
 assert "static let toolHover" in theme and "AppTheme.toolHover" in eraser
 assert "plate.backgroundColor = AppTheme.toolHover" in view
-assert "lassoButton.frame.midX - 21" in view and "penHoverFrame.frame = penButton.frame" in view
+assert "lassoButton.frame.midX - 20" in view and "penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)" in view
 assert "UIColor(white: 0.39, alpha: 1)" in view
 assert "let needsRebuild = swatches.isEmpty || familyChanged" in dock
 assert "PenFamily.allCases.map { PenDockView.preferredWidth(colorCount:" in view
@@ -269,7 +269,7 @@ assert "newStack.insertArrangedSubview(kept, at: index)" in settings
 assert "contentView = BubbleScrollView()" in eraser and "contentView.contentSize" in view
 assert "let height = min(desiredHeight" in view
 assert "panel.loadViewIfNeeded()" in view and "penBubble.pinAnimationToPointer()" in view
-assert "let presetHeight = (addingFromDock ? 82 : 128)" in palette
+assert "let presetHeight = (addingFromDock ? 76 : 116)" in palette
 assert 'animate(index, remove)' in palette and 'animateRemoval(at index:' in dock
 assert 'o.presets.swapAt(index, next)' in palette and 'UISelectionFeedbackGenerator(view: grid)' in palette
 assert 'let railTarget = CGRect' in view and 'self.historyBar.frame = railTarget' in view
@@ -281,7 +281,7 @@ assert 'arc.setShape(InkShape(kind: .curve' in shape
 assert 'guard edges.count == 4, Set(edges).count == 4' in recognition
 assert 'let straight = bestAngle < 5' in recognition
 assert '(touch.type == .pencil ? 10 : 27)' in view
-assert 'if let rotate = rotationHandle() {' in overlay
+assert 'let rotate = rotationHandle() {' in overlay
 assert 'template.kind == .circle || template.kind == .ellipse' in view
 assert 'joinConnectedLines() {' not in view
 assert 'RoundedActionButton' in settings and 'RoundedActionButton' in palette
@@ -308,9 +308,9 @@ assert 'canvasFeedback.prepare()' in view and 'legacyFeedback.prepare()' in view
 # The direct point mode permits entering the resize mode; eraser fragments
 # expose their sample vertices; an overlapping selection bar is never placed.
 assert 'let noResize = selectionResize\n' in view
-assert 'stroke.wasPrecisionClipped ? stroke.samples.map(\\.point) : []' in view
+assert 'SelectionGeometry.editablePoints(of: stroke)' in view
 assert 'guard let placement else { setSelectionBarVisible(false); return }' in view
-assert 'let ratio = abs(ux - 1) >= abs(vy - 1) ? ux : vy' in view
+assert 'let ratio = max(0.04, (ux * width * width + vy * height * height) /' in view
 # Strokes, thickness grip and viewport release use non-discontinuous paths.
 assert 'liveRawSamples.append(next)' in view
 assert 'settledSamples(' not in view and 'beginSettlingStroke(' not in view
@@ -321,24 +321,24 @@ assert 'panVelocity.x *= 0.95' in view
 print('OK: follow-up bubble, haptic, selection, thickness and motion contracts')
 
 # V25: new release and targeted corrections (source-level, not a device test).
-assert 'self.selectedTile.frame = target.frame' in view
+assert 'self.selectedTile.frame = target.frame.insetBy(dx: 1, dy: 1)' in view
 assert 'selectedTile.frame = selectedButton.frame' in view
 assert 'if item === self.lassoAdvancedButton' in view
 assert 'self.lassoAdvancedButton.center.x = actionOrigin.x - direction * travel' in view
 assert 'if !onOpener && !onTool { self.closePenPanel(animated: true) }' in view
 assert 'let panelWidth = max(1, width - (side ? 16 : 8))' in view
-assert 'preferredContentSize = CGSize(width: 380, height: min(700, total + 86))' in settings
-assert 'height: settingPage ? 216 :' in palette and '(custom.isHidden ? presetHeight : 520)' in palette
+assert 'preferredContentSize = CGSize(width: 352, height: min(700, total + 76))' in settings
+assert 'height: settingPage ? 220 :' in palette and '(custom.isHidden ? presetHeight : 508)' in palette
 assert '#if compiler(>=6.0)' in eraser and '#if compiler(>=6.2)' not in eraser
 assert '#if compiler(>=6.0)' in screenshot
 assert 'let secondWeight = 0.25 + Double(amount) * 0.007' in view
 assert 'settlingID' not in view and 'settlingFrom' not in view
 assert 'undoStack.append(HistoryEntry(before: before, after: page.strokes))' in view
-print('OK: V25 window sizing, native glass path and live stabilization')
+print('OK: V26 window sizing, native glass path and live stabilization')
 
 # Numerical geometry for the shared shell: no 10pt shrink in side docks,
 # no more than 12pt shell padding at the right or 16pt below content.
-for panel_width in (345, 380):
+for panel_width in (345, 352):
     for edge in ("top", "bottom", "left", "right"):
         side = edge in ("left", "right")
         shell_width = panel_width + (16 if side else 8)
@@ -347,10 +347,49 @@ for panel_width in (345, 380):
         assert actual == panel_width
         assert shell_width - (left + actual) in (4, 12)
 for content_height in (78, 164, 245, 394, 600, 780):
-    view_height = min(700, content_height + 86)
-    assert view_height - (72 + content_height) == 14 or view_height == 700
+    view_height = min(700, content_height + 76)
+    assert view_height - (68 + content_height) == 8 or view_height == 700
 assert 'let padY: CGFloat = pointer == .top ? 12 : 0' in view
 assert 'let width = min(panel.preferredContentSize.width + (side ? 16 : 8)' in view
 assert 'page.strokes[last].samples[index].y = base.y' in view
 assert 'liveRawSamples.removeAll(keepingCapacity: true)' in view
-print('OK: V25 numerical shell insets and bounded live smoothing')
+print('OK: V26 numerical shell insets and bounded live smoothing')
+
+# V26 source contracts: the embedded scroll views and shell cannot introduce
+# an extra right/bottom inset after the preferred content size has been set.
+assert 'panel.view.autoresizingMask = []' in view
+assert 'penBubble.contentView.contentInsetAdjustmentBehavior = .never' in view
+assert settings.count('contentInsetAdjustmentBehavior = .never') >= 3
+assert 'grid.contentInsetAdjustmentBehavior = .never' in palette
+assert 'pageWindow.frame = CGRect(x: 10, y: 68, width: view.bounds.width - 20' in settings
+assert 'pageWindow.frame = CGRect(x: 8, y: addingFromDock ? 60 : 102' in palette
+assert 'max(1, preferredContentSize.width - 20)' in settings
+assert 'reorderFeedback.selectionChanged()' in palette
+assert 'self.selectedOption()' in settings and 'self?.selectedOption()' in palette
+assert 'let dot: CGFloat = max(5, min(25,' in settings
+assert 'state.patterns[index] != .solid' in dock and 'ctx.setLineDash' in dock
+assert 'let hovered = familyButtons.first { $0.0 != family' in dock
+assert 'lassoColorButton.hoverSurfaceColor = color' in view
+assert '(!manipulating || activeHandle == -1), let rotate = rotationHandle()' in overlay
+assert 'SelectionGeometry.editableIndices(of: original)' in view
+assert 'transformed.appearance.widthMM = original.appearance.widthMM *' in view
+assert 'let ratio = max(0.04, (ux * width * width + vy * height * height) /' in view
+assert 'guard pageSize.width > 0 else { return 0 }' in view
+assert 'UISelectionFeedbackGenerator(view: grid)' in palette
+assert 'self.lassoAdvancedButton.isHidden = kind != .lasso' in view
+assert 'UIView.transition(with: self.pageWindow' in settings
+assert 'replacement.contentOffset = CGPoint(x: 0, y: min(oldOffset.y,' in settings
+for action in ('Copy', 'Cut', 'Delete', 'Duplicate', 'Paste', 'Recolor', 'Resize'):
+    assert (assets / f'B01{action}.imageset' / 'Contents.json').exists()
+    assert f'B01{action}' in actions or f'B01{action}' in view
+assert not list(assets.glob('B01*Layers*'))
+# Diagonal projection is continuous where the old dominant-axis switch
+# jumped, including the point where horizontal and vertical deltas cross.
+def corner_ratio(width, height, ux, vy):
+    return max(0.04, (ux * width * width + vy * height * height) /
+               (width * width + height * height))
+for width, height in ((1, 1), (1, 3), (5, 2)):
+    assert corner_ratio(width, height, 1, 1) == 1
+    assert abs(corner_ratio(width, height, 1.1, 1.099) -
+               corner_ratio(width, height, 1.099, 1.1)) < 0.002
+print('OK: V26 panel bounds, live options, icons, selection grips and smooth resize')

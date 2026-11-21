@@ -53,7 +53,7 @@ class AccessoryButton: UIButton {
             x: isHighlighted ? 0.94 : 1, y: isHighlighted ? 0.94 : 1)
         // Rebuilding swatches and rotating the dock must not enqueue dozens of
         // overlapping animations. Only a real hover/press gets a short fade.
-        if animated && window != nil {
+        if animated && window != nil && !isHighlighted {
             UIView.animate(withDuration: 0.13, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.backgroundColor = color

@@ -22,6 +22,14 @@ private enum SelectionGlyph {
                 }
             }.withRenderingMode(.alwaysTemplate)
         }
+        let names: [SelectionAction: String] = [
+            .recolor: "B01Recolor", .copy: "B01Copy", .duplicate: "B01Duplicate",
+            .resize: "B01Resize", .cut: "B01Cut", .paste: "B01Paste",
+            .delete: "B01Delete"
+        ]
+        if let name = names[action], let image = UIImage(named: name) {
+            return image.withRenderingMode(.alwaysOriginal)
+        }
         if action == .delete { return UIImage(systemName: "trash") }
         if action != .copy && action != .duplicate && action != .resize { return nil }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
@@ -112,6 +120,10 @@ final class SelectionActionBar: UIView {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
         let image = renderer.image { renderer in
             let ctx = renderer.cgContext
+            SelectionGlyph.image(for: .recolor)?.draw(in: CGRect(x: 0, y: 0, width: 28, height: 28))
+            ctx.saveGState()
+            ctx.translateBy(x: 17, y: 17)
+            ctx.scaleBy(x: 0.36, y: 0.36)
             if unique.count <= 1 {
                 ctx.setFillColor(PenPalette.color(unique.first ?? "1D1B1C").cgColor)
                 ctx.fillEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
@@ -130,10 +142,7 @@ final class SelectionActionBar: UIView {
             ctx.setStrokeColor(UIColor.systemGray.cgColor)
             ctx.setLineWidth(1.2)
             ctx.strokeEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
-            let arrow = UIImage(systemName: "chevron.down", withConfiguration:
-                UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))?
-                .withTintColor(.white, renderingMode: .alwaysOriginal)
-            arrow?.draw(in: CGRect(x: 8, y: 10, width: 12, height: 9))
+            ctx.restoreGState()
         }
         button.setImage(image.withRenderingMode(.alwaysOriginal), for: .normal)
     }
