@@ -65,6 +65,8 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         optionsButton.addTarget(self, action: #selector(showDetails), for: .touchUpInside)
         header.addSubview(optionsButton)
         scroll.alwaysBounceVertical = true
+        scroll.delaysContentTouches = false
+        scroll.canCancelContentTouches = true
         scroll.contentInsetAdjustmentBehavior = .never
         pageWindow.addSubview(scroll)
         stack.axis = .vertical
@@ -126,10 +128,14 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         row.axis = .horizontal
         row.spacing = 8
         row.distribution = .fillEqually
+        if family == .main { row.alignment = .center }
         for (kind, caption, image) in kinds {
             let button = AccessoryButton(frame: .zero)
             button.restingColor = AppTheme.modeRest
             button.selectedSurfaceColor = AppTheme.penSelection
+            if family == .main {
+                button.heightAnchor.constraint(equalTo: button.widthAnchor).isActive = true
+            }
             button.isSelectedMode = options.activeKind == kind
             button.accessibilityLabel = caption
             let glyph = UIImageView(image: BlattwerkArtwork.fixed(image + "Color",
@@ -148,9 +154,9 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             button.addSubview(label)
             NSLayoutConstraint.activate([
                 glyph.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                glyph.topAnchor.constraint(equalTo: button.topAnchor, constant: 15),
-                glyph.widthAnchor.constraint(equalToConstant: 58),
-                glyph.heightAnchor.constraint(equalToConstant: 58),
+                glyph.topAnchor.constraint(equalTo: button.topAnchor, constant: family == .main ? 12 : 15),
+                glyph.widthAnchor.constraint(equalToConstant: family == .main ? 48 : 58),
+                glyph.heightAnchor.constraint(equalToConstant: family == .main ? 48 : 58),
                 label.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 4),
                 label.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4),
                 label.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -14)
@@ -438,6 +444,17 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         } else {
             if family == .main || family == .marker || family == .pencil || family == .tape { preview(options) }
             if family == .main || family == .marker { types(options) }
+            buildNibOptions(options)
+        }
+        // Popover height changes as the nib mode changes; long pages scroll.
+        let total = contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing
+        // pageWindow starts at 68; its bottom inset is 8. Nothing else is
+        // reserved below the final option row. Long pages scroll internally.
+        preferredContentSize = CGSize(width: 352, height: min(700, total + 76))
+        view.setNeedsLayout()
+        onBubbleSizeChange?()
+    }
+    private func buildNibOptions(_ options: PenFamilyOptions) {
             let settings = options.subtype
             if family == .main && options.activeKind == "fountain" {
                 slider("Schärfe der Spitze", value: Double(settings.sharpness), range: 0...100,
@@ -460,14 +477,6 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             actionRow("Einstellungen", chevron: true) { [weak self] in
                 self?.transitionPage(to: true)
             }
-        }
-        // Popover height changes as the nib mode changes; long pages scroll.
-        let total = contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing
-        // pageWindow starts at 68; its bottom inset is 8. Nothing else is
-        // reserved below the final option row. Long pages scroll internally.
-        preferredContentSize = CGSize(width: 352, height: min(700, total + 76))
-        view.setNeedsLayout()
-        onBubbleSizeChange?()
     }
     private func detailOptions(_ options: PenFamilyOptions) {
         if family == .marker {
@@ -538,66 +547,42 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     // popover, then fade in the new rows below the stationary cards.
     private func transitionNib(forward: Bool, _ change: @escaping () -> Void) {
         view.layoutIfNeeded()
-        let fixedCount = min(2, stack.arrangedSubviews.count) // Preview + types.
-        let fixed = Array(stack.arrangedSubviews.prefix(fixedCount))
+        let fixedCount = min(2, stack.arrangedSubviews.count)
         let oldRows = Array(stack.arrangedSubviews.dropFirst(fixedCount))
-        let oldOffset = scroll.contentOffset
+        let offset = scroll.contentOffset
         view.isUserInteractionEnabled = false
-        UIView.animate(withDuration: 0.13, delay: 0,
-                       options: [.beginFromCurrentState]) {
+        UIView.animate(withDuration: 0.13, delay: 0, options: [.beginFromCurrentState]) {
             oldRows.forEach { $0.alpha = 0 }
         } completion: { _ in
             change()
-            let oldScroll = self.scroll
-            let oldStack = self.stack
-            let replacement = UIScrollView(frame: self.pageWindow.bounds)
-            replacement.alwaysBounceVertical = true
-            replacement.contentInsetAdjustmentBehavior = .never
-            // The rebuilt page must never flash at offset zero while its
-            // popover is resizing. Reveal it only at the old scroll offset.
-            replacement.isHidden = true
-            let newStack = UIStackView()
-            newStack.axis = .vertical
-            newStack.spacing = 10
-            replacement.addSubview(newStack)
-            self.pageWindow.addSubview(replacement)
-            self.scroll = replacement
-            self.stack = newStack
-            self.rebuild() // preferredContentSize changes between the two fades.
-            // Reuse the actual preview and cards instead of fading a copy.
-            for (index, kept) in fixed.enumerated() {
-                guard newStack.arrangedSubviews.indices.contains(index) else { continue }
-                let fresh = newStack.arrangedSubviews[index]
-                newStack.removeArrangedSubview(fresh)
-                fresh.removeFromSuperview()
-                oldStack.removeArrangedSubview(kept)
-                kept.removeFromSuperview()
-                newStack.insertArrangedSubview(kept, at: index)
+            // Keep the SAME scroll view, preview and type cards throughout.
+            // Replacing the whole scroll hierarchy reintroduced its rows at
+            // offset zero, visibly sliding down from the top on every change.
+            for row in oldRows {
+                self.stack.removeArrangedSubview(row)
+                row.removeFromSuperview()
             }
-            if let preview = fixed.first as? PenWavePreview {
-                preview.kind = self.store.options(self.family).activeKind
-                self.previewView = preview
-            }
-            if fixed.count > 1, let cards = fixed[1] as? UIStackView {
-                let kind = self.store.options(self.family).activeKind
-                for card in cards.arrangedSubviews.compactMap({ $0 as? AccessoryButton }) {
-                    card.isSelectedMode = card.accessibilityLabel ==
-                        (kind == "fountain" ? "Füller" : kind == "brush" ? "Pinsel" :
-                         kind == "ballpoint" ? "Kugelschreiber" : kind == "round" ? "Rund" : "Abgerundet")
-                    if let text = card.subviews.compactMap({ $0 as? UILabel }).first {
-                        text.textColor = card.isSelectedMode ? .white : AppTheme.ink
-                    }
-                }
-            }
-            for row in newStack.arrangedSubviews.dropFirst(fixedCount) { row.alpha = 0 }
+            self.contentHeight = self.stack.arrangedSubviews.reduce(0) { $0 + $1.bounds.height }
+            let options = self.store.options(self.family)
+            self.heading.text = self.family == .main ?
+                (options.activeKind == "fountain" ? "Füller" :
+                 options.activeKind == "brush" ? "Pinsel" : "Kugelschreiber") : self.family.title
+            self.previewView?.kind = options.activeKind
+            self.buildNibOptions(options)
+            let rows = Array(self.stack.arrangedSubviews.dropFirst(fixedCount))
+            rows.forEach { $0.alpha = 0 }
+            let total = self.contentHeight + CGFloat(max(0, self.stack.arrangedSubviews.count - 1)) * self.stack.spacing
+            self.preferredContentSize = CGSize(width: 352, height: min(700, total + 76))
+            self.view.setNeedsLayout()
+            self.onBubbleSizeChange?()
             self.view.layoutIfNeeded()
-            replacement.contentOffset = CGPoint(x: 0, y: min(oldOffset.y,
-                max(0, replacement.contentSize.height - replacement.bounds.height)))
-            replacement.isHidden = false
-            oldScroll.removeFromSuperview()
-            UIView.animate(withDuration: 0.20, delay: 0,
+            self.scroll.contentOffset = CGPoint(x: 0, y: min(offset.y,
+                max(0, self.scroll.contentSize.height - self.scroll.bounds.height)))
+            // The shell finishes its 0.24s size animation while the new rows
+            // are invisible; only THEN do they fade in at their final y.
+            UIView.animate(withDuration: 0.20, delay: 0.25,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
-                for row in newStack.arrangedSubviews.dropFirst(fixedCount) { row.alpha = 1 }
+                rows.forEach { $0.alpha = 1 }
             } completion: { _ in self.view.isUserInteractionEnabled = true }
         }
     }
@@ -727,15 +712,16 @@ private final class PenThicknessSlider: UIControl {
         let x = 16 + fraction * max(1, bounds.width - 32)
         // The white grip expands upward to a FIXED size during a drag;
         // the ink dot stays in the lower half and the mm value appears above.
-        let width: CGFloat = dragging ? 70 : 42
-        let height: CGFloat = dragging ? 94 : 42
+        let width: CGFloat = dragging ? 82 : 42
+        let height: CGFloat = dragging ? 110 : 42
         let bottom = bounds.midY + (dragging ? 25 : 21)
         let target = CGRect(x: x - width / 2, y: bottom - height, width: width, height: height)
         caption.text = String(format: "%.2f mm", Double(value))
         let changes = {
             self.thumb.frame = target
             self.thumb.layer.cornerRadius = width / 2
-            self.caption.frame = CGRect(x: 2, y: 8, width: width - 4, height: 20)
+            self.caption.frame = CGRect(x: 2, y: self.dragging ? 24 : 8,
+                                        width: width - 4, height: 20)
             self.caption.alpha = self.dragging ? 1 : 0
             let dot: CGFloat = max(5, min(22, 5 + CGFloat(self.value - self.minimumValue) /
                 CGFloat(max(0.001, self.maximumValue - self.minimumValue)) * 17))

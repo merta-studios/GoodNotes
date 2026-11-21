@@ -8,6 +8,9 @@ enum SelectionGeometry {
     // Douglas–Peucker in page-aspect coordinates: preserve meaningful corners
     // while avoiding a grip for every sampled point of an erased fragment.
     static func editableIndices(of stroke: InkStroke) -> [Int] {
+        // Shape fragments have already been simplified in the model: EVERY
+        // stored vertex has a corresponding grip, with no invisible extras.
+        if stroke.wasShapeFragment { return Array(stroke.samples.indices) }
         let points = stroke.samples.map(\.point)
         guard points.count > 2 else { return Array(points.indices) }
         var kept: Set<Int> = [0, points.count - 1]
@@ -112,6 +115,8 @@ enum SelectionGeometry {
                     radius: CGFloat, includePen: Bool) -> UUID? {
         let target = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
         for stroke in strokes.reversed() where includePen || stroke.tool != .fineliner {
+            if stroke.isClosedFragment && stroke.appearance.fillOpacity >= 0.1 &&
+               contains(point, polygon: stroke.samples.map(\.point)) { return stroke.id }
             if stroke.appearance.fillOpacity >= 0.1, let shape = stroke.shape {
                 let inside: Bool
                 switch shape.kind {
@@ -136,6 +141,12 @@ enum SelectionGeometry {
                 default: inside = false
                 }
                 if inside { return stroke.id }
+            }
+            if stroke.isClosedFragment, let first = stroke.samples.first?.point,
+               let last = stroke.samples.last?.point,
+               InkGeometry.distance(target, to: CGPoint(x: last.x, y: last.y * InkGeometry.pageAspect),
+                                    CGPoint(x: first.x, y: first.y * InkGeometry.pageAspect)) <= radius {
+                return stroke.id
             }
             for (i, sample) in stroke.samples.enumerated() {
                 let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * InkGeometry.pageAspect)
