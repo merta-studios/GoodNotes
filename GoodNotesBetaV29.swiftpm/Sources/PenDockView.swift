@@ -52,7 +52,7 @@ final class PenDockView: UIView {
             button.layer.cornerRadius = 10
             button.selectedSurfaceColor = .clear // Green pill is behind the selected icon.
             button.hoverSurfaceColor = .clear // One gray hover layer, not a second shade.
-            button.pressedSurfaceColor = .clear // Never overlay the green pill with gray.
+            button.pressedSurfaceColor = kind == family ? .clear : AppTheme.pressed
             button.addTarget(self, action: #selector(pressFamily(_:)), for: .touchDown)
             button.addTarget(self, action: #selector(releaseFamily(_:)),
                 for: [.touchUpInside, .touchUpOutside, .touchCancel])
@@ -127,6 +127,7 @@ final class PenDockView: UIView {
             button.iconSize = 30
             button.iconTrailingSpace = isActive ? 16 : 0
             button.isSelectedMode = isActive
+            button.pressedSurfaceColor = isActive ? .clear : AppTheme.pressed
             button.accessibilityLabel = kind.title + (isActive ? ", ausgewählt" : "")
         }
         updateArtwork()

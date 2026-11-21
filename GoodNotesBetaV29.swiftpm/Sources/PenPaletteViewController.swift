@@ -223,8 +223,12 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
                         options.colors = defaults.colors
                         options.activeColor = min(options.activeColor, defaults.colors.count - 1)
                     }
+                    // A removed source must be detached before Bar 3 rebuilds;
+                    // otherwise its window loses its anchor and jumps to (0,0).
+                    if defaults.colors.indices.contains(selectedIndex) {
+                        self.refresh()
+                    } else { PopoverChrome.dismiss(self) }
                     self.onChange?()
-                    self.refresh()
                 }
             }
             makeAction("Ausgewähltes Farbfeld zurücksetzen", row: 1,
@@ -240,8 +244,10 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
                             options.activeColor = min(index, options.colors.count - 1)
                         }
                     }
+                    if !defaults.colors.indices.contains(selectedIndex) {
+                        PopoverChrome.dismiss(self)
+                    } else { self.refresh() }
                     self.onChange?()
-                    self.refresh()
                 }
             }
             makeAction("Ausgewähltes Farbfeld entfernen", row: 2,

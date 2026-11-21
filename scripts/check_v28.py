@@ -7,7 +7,7 @@ import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV28.swiftpm"
+project = root / f"GoodNotesBetaV{(root / 'VERSION').read_text().strip()}.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -171,8 +171,8 @@ assert "undoStack.append(HistoryEntry(before: before, after: page.strokes))" in 
 assert "page.strokes[last].samples[index].x = base.x" in view
 assert "let writing = activePencil != nil && tool != .lasso" in view
 assert "settlingID" not in view and "settlingLink" not in view
-assert "y: y - 22" in settings and "let width: CGFloat = dragging ? 64 : 42" in settings
-assert "let height: CGFloat = dragging ? 78 : 42" in settings and "append(sample, height: 56)" not in settings
+assert "y: y - 22" in settings and "let width: CGFloat = dragging ? 70 : 42" in settings
+assert "let height: CGFloat = dragging ? 94 : 42" in settings and "append(sample, height: 56)" not in settings
 assert "patternCards(options.patterns[index]" in settings
 assert "protocol BubbleHostedPanel" in (sources / "PopoverChrome.swift").read_text()
 assert "showPenPanel(panel, from: source" in view and "PopoverChrome.present(" not in view
@@ -234,7 +234,7 @@ assert "appendColor(at: options.colors.count - 1)" in dock and "swatches.removeL
 assert "UIColor { $0.userInterfaceStyle == .dark ? .white : .black }" in settings
 assert "patternCards(options.patterns[index], at: index)" in settings
 assert "caption.text = String(format: \"%.2f mm\"" in settings
-assert "let height: CGFloat = dragging ? 78 : 42" in settings
+assert "let height: CGFloat = dragging ? 94 : 42" in settings
 assert 'UIAlertAction(title: "Farbe löschen", style: .destructive)' in palette
 assert "store.options(family).presets.swapAt" not in palette  # Mutate through store.edit.
 assert "o.presets.swapAt(index, next)" in palette
@@ -281,7 +281,7 @@ assert '$0.shape != nil || $0.wasPrecisionClipped' in shape
 assert 'arc.setShape(InkShape(kind: .curve' in shape
 assert 'guard edges.count == 4, Set(edges).count == 4' in recognition
 assert 'let straight = bestAngle < 5' in recognition
-assert '(touch.type == .pencil ? 10 : 27)' in view
+assert 'let reach: CGFloat = touch.type == .pencil ? 19 : 27' in view
 assert 'let rotate = rotationHandle() {' in overlay
 assert 'template.kind == .circle || template.kind == .ellipse' in view
 assert 'joinConnectedLines() {' not in view
@@ -309,13 +309,13 @@ assert 'canvasFeedback.prepare()' in view and 'legacyFeedback.prepare()' in view
 # The direct point mode permits entering the resize mode; eraser fragments
 # expose their sample vertices; an overlapping selection bar is never placed.
 assert 'let noResize = selectionResize\n' in view
-assert 'SelectionGeometry.editablePoints(of: stroke)' in view
+assert 'SelectionGeometry.editableIndices(of: stroke)' in view
 assert 'guard let placement else { setSelectionBarVisible(false); return }' in view
 assert 'let ratio = max(0.04, (ux * width * width + vy * height * height) /' in view
 # Strokes, thickness grip and viewport release use non-discontinuous paths.
 assert 'liveRawSamples.append(next)' in view
 assert 'settledSamples(' not in view and 'beginSettlingStroke(' not in view
-assert 'let width: CGFloat = dragging ? 64 : 42' in settings and 'let height: CGFloat = dragging ? 78 : 42' in settings
+assert 'let width: CGFloat = dragging ? 70 : 42' in settings and 'let height: CGFloat = dragging ? 94 : 42' in settings
 assert 'append(sample, height: 56)' not in settings
 assert 'usingSpringWithDamping: 0.82' in view
 assert 'panVelocity.x *= 0.95' in view
@@ -372,12 +372,12 @@ assert 'state.patterns[index] != .solid' in dock and 'ctx.setLineDash' in dock
 assert 'let hovered = familyButtons.first { $0.0 != family' in dock
 assert 'lassoColorButton.hoverSurfaceColor = color' in view
 assert '(!manipulating || activeHandle == -1), let rotate = rotationHandle()' in overlay
-assert 'SelectionGeometry.editableIndices(of: original)' in view
+assert 'clippedHandleIndices.indices.contains(handle)' in view
 assert 'transformed.appearance.widthMM = original.appearance.widthMM *' in view
 assert 'let ratio = max(0.04, (ux * width * width + vy * height * height) /' in view
 assert 'guard pageSize.width > 0 else { return 0 }' in view
 assert 'UISelectionFeedbackGenerator(view: grid)' in palette
-assert 'if kind == .lassoAdvanced { self.lassoAdvancedButton.isHidden = true }' in view
+assert 'self.lassoAdvancedButton.isHidden = true' in view
 assert 'self.patternImage(option, selected: card.isSelectedMode)' in settings
 assert 'replacement.contentOffset = CGPoint(x: 0, y: min(oldOffset.y,' in settings
 for action in ('Copy', 'Cut', 'Delete', 'Duplicate', 'Paste', 'Recolor', 'Resize'):
@@ -405,18 +405,18 @@ print('OK: V28 explicit closure capture and unused dock variable removed')
 assert 'item.alpha = 0' not in view.split('if withinLasso {\n            let actionOrigin')[1].split('completion:')[0]
 assert 'self.lassoAdvancedButton.center = actionOrigin' in view
 assert 'let side: CGFloat = 38' in dock and 'width: side, height: side' in dock
-assert 'button.pressedSurfaceColor = .clear' in dock and 'self.selectionPill.transform' in dock
+assert 'button.pressedSurfaceColor = isActive ? .clear : AppTheme.pressed' in dock and 'self.selectionPill.transform' in dock
 assert 'state.patterns != options.patterns' in dock
 assert 'reorderCanvas.alignmentOccurred(at: center)' in palette
 assert 'state.colors != defaults.colors' in palette and 'state.presets != defaults.presets' in palette
 assert 'Ausgewähltes Farbfeld zurücksetzen' in palette and 'Alle Farbfelder zurücksetzen' in palette
 assert 'PenFamilyOptions.defaults(family)' in palette
-assert 'dragging ? 64 : 42' in settings and 'dragging ? 78 : 42' in settings
+assert 'dragging ? 70 : 42' in settings and 'dragging ? 94 : 42' in settings
 assert 'height * (self.dragging ? 0.73 : 0.5)' in settings
 assert 'card.isSelectedMode = card === button' in settings
-assert 'zoom < 1 || pageSize.width * zoom > canvasRect.width' in view
-assert 'restingPanTarget()' in view and 'let resistance: CGFloat = 52' in view
-assert 'if !selectedIDs.isEmpty && grip.contains(where:' in view
+assert 'fingers.count >= 2 || zoom < 1 ||' in view
+assert 'restingPanTarget(at: targetZoom)' in view and 'let resistance: CGFloat = 52' in view
+assert 'if !selectedIDs.isEmpty && (onSelection || grip.contains(where:' in view
 assert 'item(.recolor, "Farbe ändern", "paintpalette")' in view
 assert '(.recolor, "Farbe ändern", "paintpalette")' in view
 assert 'BWMoreGreen' in actions and 'B01Recolor' in list_menu
