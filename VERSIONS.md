@@ -42,6 +42,6 @@
 | 22 | `GoodNotesBetaV22.swiftpm` | [#26](https://github.com/merta-studios/GoodNotes/pull/26) | Paletten- und Bar-3-Layout, Kontur-Popover, Stiftwechsel, Live-Stabilisierung, gedrehte Formen, Formradierer und Lasso-Ausfüllen. |
 
 | 23 | `GoodNotesBetaV23.swiftpm` | [#27](https://github.com/merta-studios/GoodNotes/pull/27) | Bar-2-Hover, Popover-Konturen/Animation, Palettenbedienung, Bar-3-Wechsel, Pencil-Spitze, Vierecke und Auswahl-/History-Gesten überarbeitet. |
-| 24 | `GoodNotesBetaV24.swiftpm` | folgt | Bar‑2‑Hover, Bar‑3‑Breite/Typanimationen, Popover/Farben, Verlauf, Lasso und Form-/Radierfragmente überarbeitet. |
+| 24 | `GoodNotesBetaV24.swiftpm` | [#28](https://github.com/merta-studios/GoodNotes/pull/28) | Bar‑2‑Hover, Bar‑3‑Breite/Typanimationen, Popover/Farben, Verlauf, Lasso und Form-/Radierfragmente überarbeitet. |
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.
