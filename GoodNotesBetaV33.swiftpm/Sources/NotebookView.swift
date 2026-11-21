@@ -78,19 +78,38 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let eraserModeDescription = UILabel()
     private enum PopoverKind: Equatable { case modes, controls, lasso, lassoAdvanced }
     private var lassoItems: [UIView] {
-        lassoModeChoices.map { $0 as UIView } + [lassoFilterHeading, lassoFilterLabel,
-            lassoFilterSwitch, lassoFilterHoverRow, lassoFilterIcon, lassoAdvancedButton] +
-            extraLassoLabels + extraLassoIcons + extraLassoSwitches + extraLassoRows
+        // Do not concatenate arrays of mixed UIKit subclasses in a single
+        // expression: Swift Playgrounds times out on the type inference here.
+        var items: [UIView] = []
+        for choice in lassoModeChoices { items.append(choice) }
+        items.append(lassoFilterHeading)
+        items.append(lassoFilterLabel)
+        items.append(lassoFilterSwitch)
+        items.append(lassoFilterHoverRow)
+        items.append(lassoFilterIcon)
+        items.append(lassoAdvancedButton)
+        for label in extraLassoLabels { items.append(label) }
+        for icon in extraLassoIcons { items.append(icon) }
+        for toggle in extraLassoSwitches { items.append(toggle) }
+        for row in extraLassoRows { items.append(row) }
+        return items
     }
     private var lassoAdvancedItems: [UIView] {
-        [lassoRotationLabel, lassoRotationSwitch, lassoRotationHoverRow,
-         lassoRotationExplanation, lassoCloseLoopLabel, lassoCloseLoopSwitch,
-         lassoCloseLoopHoverRow, lassoColorHoverRow, lassoColorLabel, lassoColorButton, lassoResetButton]
+        let items: [UIView] = [lassoRotationLabel, lassoRotationSwitch, lassoRotationHoverRow,
+            lassoRotationExplanation, lassoCloseLoopLabel, lassoCloseLoopSwitch,
+            lassoCloseLoopHoverRow, lassoColorHoverRow, lassoColorLabel, lassoColorButton,
+            lassoResetButton]
+        return items
     }
     private var settingsItems: [UIView] {
-        [filterHeading, filterLabel, filterIcon, filterSwitch, filterHoverRow, filterHint, settingsDivider,
-         clearPageButton, autoLabel, autoSwitch, autoHoverRow, resetEraserButton] +
-            extraEraserLabels + extraEraserIcons + extraEraserSwitches + extraEraserRows
+        var items: [UIView] = [filterHeading, filterLabel, filterIcon, filterSwitch,
+            filterHoverRow, filterHint, settingsDivider, clearPageButton,
+            autoLabel, autoSwitch, autoHoverRow, resetEraserButton]
+        for label in extraEraserLabels { items.append(label) }
+        for icon in extraEraserIcons { items.append(icon) }
+        for toggle in extraEraserSwitches { items.append(toggle) }
+        for row in extraEraserRows { items.append(row) }
+        return items
     }
     private var openPopover: PopoverKind?
     private let historyBar = UIView()
