@@ -66,12 +66,17 @@ final class BarContainerView: UIView {
     weak var penButton: UIButton?
     weak var eraserButton: UIButton?
     var extraButtons: [UIButton] = []
+    weak var preparedToolsScroll: UIScrollView?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
         for button in ([lassoButton, penButton, eraserButton].compactMap({ $0 }) + extraButtons) where !button.isHidden {
             let local = button.convert(point, from: self)
             if button.bounds.contains(local) { return button.hitTest(local, with: event) }
+        }
+        if let scroll = preparedToolsScroll, !scroll.isHidden {
+            let local = scroll.convert(point, from: self)
+            if scroll.bounds.contains(local) { return scroll.hitTest(local, with: event) }
         }
         return nil
     }

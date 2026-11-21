@@ -600,6 +600,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         extraToolsScroll.showsHorizontalScrollIndicator = false
         extraToolsScroll.alwaysBounceHorizontal = true
         lowerBar.addSubview(extraToolsScroll)
+        barContainer.preparedToolsScroll = extraToolsScroll
         for (kind, button) in preparedButtons {
             button.setArtwork(BlattwerkArtwork.image(kind.icon, selected: false,
                 traits: UITraitCollection(userInterfaceStyle: .light)))
