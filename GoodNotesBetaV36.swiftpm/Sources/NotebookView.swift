@@ -2172,7 +2172,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                   handle: Int, toward point: CGPoint,
                                   touch: UITouch) -> InkStroke {
         var shape = originalShape
-        let locked: CGPoint? = latchedSnap(to: point, radius: 20)
+        let locked: CGPoint? = latchedSnap(to: point, radius: 34)
         let snapped = locked ?? nearestShapeAnchor(to: point, excludingCurrent: false,
                                                    excludingIDs: selectedIDs)
         reportSnap(snapped)
@@ -2183,7 +2183,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let dx = target.x - fixed.x
             let dy = (target.y - fixed.y) * InkGeometry.pageAspect
             let length = hypot(dx, dy)
-            if length > 0.001 {
+            // A real shape endpoint wins over the 45-degree angle guide.
+            // Previously the guide silently displaced an already snapped tip.
+            if snapped == nil && length > 0.001 {
                 let direction = atan2(dy, dx)
                 let sector = Int((direction / (.pi / 4)).rounded())
                 let snapped = CGFloat(sector) * .pi / 4

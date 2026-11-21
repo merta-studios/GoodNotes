@@ -15,6 +15,7 @@ for marker in (
     'UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.lastDrawingTool)',
     'let canDragInside = selectionDirectShape == nil || filledShape',
     'let reach = 25 / max(1, pageFrame.width)',
+    'if snapped == nil && length > 0.001',
     'if width < 14 || height < 14 || width * height < 200',
     'let target = region == nil ? point',
     'pow(distance / previousDistance, 1.4)',
