@@ -720,8 +720,8 @@ private final class PenThicknessSlider: UIControl {
             self.caption.frame = CGRect(x: target.midX - 36, y: target.minY - 25,
                                         width: 72, height: 20)
             self.caption.alpha = self.dragging ? 1 : 0
-            let dot: CGFloat = max(5, min(25, 5 + CGFloat(value - minimumValue) /
-                CGFloat(max(0.001, maximumValue - minimumValue)) * 20))
+            let dot: CGFloat = max(5, min(25, 5 + CGFloat(self.value - self.minimumValue) /
+                CGFloat(max(0.001, self.maximumValue - self.minimumValue)) * 20))
             self.inkDot.frame = CGRect(x: (width - dot) / 2, y: (height - dot) / 2,
                                        width: dot, height: dot)
             self.inkDot.layer.cornerRadius = dot / 2

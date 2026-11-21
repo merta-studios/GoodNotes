@@ -1,13 +1,13 @@
-"""V26 source contracts, including the preserved V24 regressions.
+"""V27 source contracts, including the preserved V24 regressions.
 
-Run with python3 scripts/check_v26.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v27.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV26.swiftpm"
+project = root / "GoodNotesBetaV27.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -334,7 +334,7 @@ assert '#if compiler(>=6.0)' in screenshot
 assert 'let secondWeight = 0.25 + Double(amount) * 0.007' in view
 assert 'settlingID' not in view and 'settlingFrom' not in view
 assert 'undoStack.append(HistoryEntry(before: before, after: page.strokes))' in view
-print('OK: V26 window sizing, native glass path and live stabilization')
+print('OK: V27 window sizing, native glass path and live stabilization')
 
 # Numerical geometry for the shared shell: no 10pt shrink in side docks,
 # no more than 12pt shell padding at the right or 16pt below content.
@@ -353,9 +353,9 @@ assert 'let padY: CGFloat = pointer == .top ? 12 : 0' in view
 assert 'let width = min(panel.preferredContentSize.width + (side ? 16 : 8)' in view
 assert 'page.strokes[last].samples[index].y = base.y' in view
 assert 'liveRawSamples.removeAll(keepingCapacity: true)' in view
-print('OK: V26 numerical shell insets and bounded live smoothing')
+print('OK: V27 numerical shell insets and bounded live smoothing')
 
-# V26 source contracts: the embedded scroll views and shell cannot introduce
+# V27 source contracts: the embedded scroll views and shell cannot introduce
 # an extra right/bottom inset after the preferred content size has been set.
 assert 'panel.view.autoresizingMask = []' in view
 assert 'penBubble.contentView.contentInsetAdjustmentBehavior = .never' in view
@@ -392,4 +392,10 @@ for width, height in ((1, 1), (1, 3), (5, 2)):
     assert corner_ratio(width, height, 1, 1) == 1
     assert abs(corner_ratio(width, height, 1.1, 1.099) -
                corner_ratio(width, height, 1.099, 1.1)) < 0.002
-print('OK: V26 panel bounds, live options, icons, selection grips and smooth resize')
+print('OK: V27 panel bounds, live options, icons, selection grips and smooth resize')
+
+# V27: warning/compile diagnostics reported by Swift Playgrounds.
+assert 'let y = (bounds.height - 38) / 2' not in dock
+assert 'CGFloat(self.value - self.minimumValue)' in settings
+assert 'self.maximumValue - self.minimumValue' in settings
+print('OK: V27 explicit closure capture and unused dock variable removed')

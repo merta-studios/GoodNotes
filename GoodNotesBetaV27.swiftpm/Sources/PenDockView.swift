@@ -216,7 +216,6 @@ final class PenDockView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let y = (bounds.height - 38) / 2
         let side = abs(abs(orientation) - .pi / 2) < 0.01
         var x: CGFloat = 7
         for (kind, button) in familyButtons {
