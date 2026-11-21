@@ -469,11 +469,14 @@ final class PenDockView: UIView {
                 // The control previews the actual graphite grain, not a
                 // smooth solid line. Width only changes the footprint.
                 let diameter = 2.5 + CGFloat(mm / 2) * 9
-                for step in 0..<12 {
+                for step in 0..<10 {
+                    let t = CGFloat(step) / 9
+                    let jitter = sin(CGFloat(step) * 7.3) * 0.65
                     PencilGrain.draw(in: ctx,
-                        at: CGPoint(x: 3 + CGFloat(step) * 2, y: 14),
+                        at: CGPoint(x: 3 + t * 22, y: 14 + jitter),
                         diameter: diameter, altitude: .pi / 2, azimuth: 0,
-                        force: 0.48, seed: UInt64(step + 1) &* 0x9e3779b97f4a7c15)
+                        force: 0.38 + 0.06 * sin(t * 12),
+                        seed: UInt64(step + 1) &* 0x9e3779b97f4a7c15)
                 }
             } else if (family == .main || family == .shape) && state.patterns[index] != .solid {
                 ctx.setStrokeColor(UIColor { traits in

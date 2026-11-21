@@ -32,8 +32,15 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         return UISelectionFeedbackGenerator()
     }()
     private func selectedOption(_ source: UIView? = nil, pencil: Bool = false) {
-        if let source, let onInteraction { onInteraction(source, pencil) }
-        else { optionFeedback.selectionChanged(); optionFeedback.prepare() }
+        if let source, let onInteraction {
+            onInteraction(source, pencil)
+            // The pencil's canvas feedback and UIKit selection feedback are
+            // distinct APIs; request both for switch commits on Pencil Pro.
+            if pencil && source is PencilSwitch {
+                optionFeedback.selectionChanged()
+                optionFeedback.prepare()
+            }
+        } else { optionFeedback.selectionChanged(); optionFeedback.prepare() }
     }
 
     init(family: PenFamily, section: Section, store: PenSettingsStore) {
@@ -759,7 +766,7 @@ private final class PenWavePreview: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 25 else { return }
         let y = bounds.midY
         let width = max(2.5, min(22, CGFloat(widthMM) * 4.0))
-        let startX: CGFloat = family == .tape ? 128 : family == .marker ? 24 : 12
+        let startX: CGFloat = family == .tape ? 109 : family == .marker ? 24 : 12
         let endX = bounds.maxX - (family == .marker ? 24 : 12)
         guard endX > startX else { return }
         let amplitude: CGFloat = family == .marker ? 10 : 16
@@ -779,9 +786,9 @@ private final class PenWavePreview: UIView {
         }
         ctx.saveGState()
         if family == .tape {
-            ("Hide Content" as NSString).draw(at: CGPoint(x: 4, y: y - 16), withAttributes: [
-                .font: UIFont(name: "Noteworthy-Bold", size: 22) ??
-                    UIFont.italicSystemFont(ofSize: 22),
+            ("Hide Content" as NSString).draw(at: CGPoint(x: 20, y: y - 14), withAttributes: [
+                .font: UIFont(name: "Noteworthy-Bold", size: 18) ??
+                    UIFont.italicSystemFont(ofSize: 18),
                 .foregroundColor: UIColor.systemGray])
             let rolls = points.indices.map { CGFloat($0) / 36 * .pi / 2 }
             let shape = TapeNib.sweptPath(points: points, height: max(22, width * 1.5), rolls: rolls)
@@ -800,8 +807,11 @@ private final class PenWavePreview: UIView {
             // tapering toward a ninety-degree Pencil Pro roll.
             ctx.setFillColor(UIColor(red: 0.97, green: 0.82, blue: 0.20, alpha: 0.5).cgColor)
             if kind == "rounded" {
+                // A vertical nib at the final point makes the visible end
+                // horizontal; zero roll made it look ninety degrees wrong.
                 let rolls = points.indices.map { i in
-                    sin(CGFloat(i) / 36 * .pi) * .pi / 8
+                    let t = CGFloat(i) / 36
+                    return (t * t * (3 - 2 * t)) * .pi / 2
                 }
                 let widths = points.indices.map { i in 34 - CGFloat(i) / 36 * 5 }
                 ctx.addPath(MarkerNib.sweptPath(points: points, widths: widths, rolls: rolls))
@@ -816,8 +826,8 @@ private final class PenWavePreview: UIView {
             }
         } else if family == .pencil {
             ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
-            for i in 0..<points.count * 3 {
-                let t = CGFloat(i) / CGFloat(points.count * 3 - 1)
+            for i in 0..<points.count * 2 {
+                let t = CGFloat(i) / CGFloat(points.count * 2 - 1)
                 let step = t * 36
                 let a = min(35, Int(step))
                 let irregular = sin(t * 79) * 0.75 + sin(t * 37) * 0.55
@@ -827,7 +837,7 @@ private final class PenWavePreview: UIView {
                 PencilGrain.draw(in: ctx, at: point, diameter: diameter,
                     altitude: .pi / 2 - t * .pi / 3, azimuth: atan2(points[a + 1].y - points[a].y,
                         points[a + 1].x - points[a].x),
-                    force: 0.42 + 0.10 * sin(t * 16),
+                    force: 0.36 + 0.11 * sin(t * 16),
                     seed: UInt64(i + 1) &* 0x9e3779b97f4a7c15)
             }
         } else if kind == "brush" && family == .main {

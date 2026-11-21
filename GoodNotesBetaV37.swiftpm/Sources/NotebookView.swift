@@ -299,6 +299,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var hoverGrainSequence = 0
     private var lastPinchCenter: CGPoint?
     private var lastPinchDistance: CGFloat?
+    private var canvasPinch: UIPinchGestureRecognizer?
+    private var recognizerPinching = false
+    private var recognizerPinchCenter: CGPoint = .zero
     private var activePencil: UITouch?
     private var strokeStart: TimeInterval = 0
     private var lastEraserPoint: CGPoint?
@@ -331,6 +334,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var dockTouchOrigin: CGPoint = .zero
     private var dockHoldOrigin: CGPoint = .zero
     private var dockHoldCenter: CGPoint = .zero
+    private var dockWasSquare = false
     private var outgoingBar: UIView?
     private let eraserSizesClip = UIView()
     private let floatingIcon = UIImageView()
@@ -424,10 +428,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBar.addSubview(floatingIcon)
         floatingBar.addSubview(penDock)
         configurePenDock()
-        // A pan arms as soon as a deliberate drag begins. The old long-press
-        // failed whenever the user moved Bar 3 before its timer fired.
-        let dockHold = UIPanGestureRecognizer(target: self, action: #selector(dragFloating(_:)))
-        dockHold.maximumNumberOfTouches = 1
+        // The custom recognizer does not cancel a button tap on minor Pencil
+        // slip: it only begins after a real 32-point drag.
+        let dockHold = DockDragRecognizer(target: self, action: #selector(dragFloating(_:)))
         dockHold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
                                       NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         floatingBar.addGestureRecognizer(dockHold)
@@ -596,6 +599,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         addGestureRecognizer(hover)
         // Ancestor recognizer also sees Pencil contact on child buttons/bars.
         // It never cancels their touches or tool selection.
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handleCanvasPinch(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pinch.cancelsTouchesInView = false
+        pinch.delaysTouchesBegan = false
+        pinch.delegate = self
+        canvasPinch = pinch
+        addGestureRecognizer(pinch)
         let pose = PencilPoseRecognizer()
         pose.cancelsTouchesInView = false
         pose.delaysTouchesBegan = false
@@ -705,9 +715,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     @objc private func selectLasso(_ sender: ToolButton) { select(.lasso, from: sender) }
     @objc private func selectPen(_ sender: ToolButton) {
-        // Eraser -> restore the remembered subordinate tool. A tap while a
-        // subordinate tool is active chooses the main pen; only another tap
-        // on the already active main pen folds/unfolds Bar 3.
+        // Do not route the already selected main button through the generic
+        // "same tool" branch: a hosted panel or other popover used to consume
+        // the tap before the dock could be toggled.
+        if tool == .fineliner && activePencil == nil {
+            buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+            closePenPanel(animated: false)
+            closePopover(animated: false)
+            setFloatingHidden(!floatingHidden)
+            return
+        }
+        // Eraser -> remembered subordinate; another inking tool -> main.
         let target: DrawingTool = tool == .eraser ? lastNonEraserTool : .fineliner
         select(target, from: sender)
     }
@@ -1579,31 +1597,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func joinConnectedLines() -> Bool {
-        guard page.strokes.count >= 2,
-              let newest = page.strokes.last, let newLine = newest.shape,
-              newLine.kind == .line else { return false }
-        let tolerance = 8 / max(1, pageFrame.width)
-        func close(_ a: CGPoint, _ b: CGPoint) -> Bool {
-            hypot(a.x - b.x, (a.y - b.y) * InkGeometry.pageAspect) < tolerance
-        }
+        guard page.strokes.count >= 2, let newest = page.strokes.last,
+              let current = newest.shape else { return false }
         for index in page.strokes.indices.dropLast().reversed() {
             let old = page.strokes[index]
-            guard old.tool == newest.tool, old.appearance == newest.appearance,
-                  let previous = old.shape, previous.kind == .line else { continue }
-            var vertices: [CGPoint]?
-            if close(previous.end, newLine.start) {
-                vertices = [previous.start, previous.end, newLine.end]
-            } else if close(previous.start, newLine.start) {
-                vertices = [previous.end, previous.start, newLine.end]
-            } else if close(previous.end, newLine.end) {
-                vertices = [previous.start, previous.end, newLine.start]
-            } else if close(previous.start, newLine.end) {
-                vertices = [previous.end, previous.start, newLine.start]
-            }
-            guard let vertices else { continue }
-            var combined = InkStroke(tool: old.tool, samples: [], appearance: old.appearance)
-            combined.setShape(InkShape(kind: .polyline, start: vertices[0],
-                end: vertices[2], vertices: vertices))
+            guard old.tool == .drawShape, old.appearance == newest.appearance,
+                  let previous = old.shape,
+                  let shape = ShapeChains.joining(previous, with: current,
+                                                  pageWidth: pageFrame.width) else { continue }
+            var combined = InkStroke(tool: .drawShape, samples: [], appearance: old.appearance)
+            combined.setShape(shape)
             page.strokes.removeLast()
             page.strokes.remove(at: index)
             page.strokes.append(combined)
@@ -1636,15 +1639,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes[index].isClosedFragment = true
                 page.strokes[index].wasPrecisionClipped = true
                 reportSnap(first)
-            } else if let recognized { page.strokes[index].setShape(recognized) }
+            } else if var recognized {
+                if recognized.kind == .polyline {
+                    let corners = ShapeChains.strongCorners(recognized.vertices,
+                        pageWidth: pageFrame.width)
+                    if corners.count >= 2 {
+                        recognized.vertices = corners
+                        recognized.start = corners[0]
+                        recognized.end = corners[corners.count - 1]
+                    }
+                }
+                page.strokes[index].setShape(recognized)
+            }
+            if penSettings.options(.shape).alignShapes {
+                // A newly completed segment may join an already joined chain,
+                // repeatedly, including the last edge closing a polygon.
+                for _ in 0..<min(64, page.strokes.count) {
+                    if !joinConnectedLines() { break }
+                }
+            }
         }
         if tool == .highlighter && penSettings.options(.marker).straightLine,
            let index = page.strokes.indices.last,
            let shape = ShapeRecognition.recognize(page.strokes[index].samples,
                                                 pageWidth: pageFrame.width),
            shape.kind == .line { page.strokes[index].setShape(shape) }
-        // Each stroke is stabilized and committed independently. Alignment
-        // may snap an endpoint but must never merge the two stroke histories.
+        // A connected Draw Shape chain is committed as ONE undo step from
+        // the pre-gesture snapshot; unrelated ink remains independent.
         previewShape = nil
         guard before != page.strokes else { return }
         if tool == .eraser { invalidateInkLayers() }
@@ -3162,7 +3183,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.hasTapes = page.strokes.contains { $0.tool == .tape }
         panel.onChange = { [weak self] in self?.refreshPenUI() }
         panel.onInteraction = { [weak self] button, pencil in
-            self?.interactionFeedback(button, pencil: pencil)
+            guard let self else { return }
+            if pencil, button is PencilSwitch {
+                let center = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
+                let position = button.convert(center, to: self)
+                if #available(iOS 17.5, *) {
+                    self.canvasFeedback.pathCompleted(at: position)
+                    self.canvasFeedback.prepare()
+                } else {
+                    self.shapeFeedback.impactOccurred()
+                    self.shapeFeedback.prepare()
+                }
+            } else { self.interactionFeedback(button, pencil: pencil) }
         }
         panel.onChooseKind = { [weak self] button in
             self?.buttonFeedback(button, wasPencil: button.wasPressedByPencil)
@@ -3250,6 +3282,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
+        if let canvasPinch, gestureRecognizer === canvasPinch {
+            let point = touch.location(in: self)
+            return touch.type == .direct && canvasRect.contains(point) &&
+                !floatingBar.frame.contains(point) &&
+                !historyBar.frame.contains(point) &&
+                !(penPanel != nil && penBubble.frame.contains(point))
+        }
         guard gestureRecognizer.view === floatingBar else { return true }
         // Color scroller/swatches own ALL their touches, including short lists,
         // reorder holds and the plus button. Never arm docking over colors.
@@ -3260,11 +3299,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        // UIKit arms the pan after its normal movement threshold; taps remain taps.
-        true
+        if let canvasPinch, gestureRecognizer === canvasPinch {
+            return activePencil == nil && scrubOriginal == nil
+        }
+        return true
     }
 
-    @objc private func dragFloating(_ hold: UIPanGestureRecognizer) {
+    @objc private func dragFloating(_ hold: DockDragRecognizer) {
         let point = hold.location(in: self)
         switch hold.state {
         case .began:
@@ -3272,11 +3313,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             dockHoldCenter = floatingBar.layer.presentation()?.position ?? floatingBar.center
             lastPreviewDock = floatingDock
             draggingFloating = false
+            dockWasSquare = false
             floatingBar.layer.shadowOpacity = 0.31 // Armed, not moving yet.
         case .changed:
             let dx = point.x - dockHoldOrigin.x, dy = point.y - dockHoldOrigin.y
             let distance = hypot(dx, dy)
-            let threshold: CGFloat = 0
+            let threshold: CGFloat = 32
             guard distance > threshold else { return }
             draggingFloating = true
             let region = dockingRegion(at: point)
@@ -3284,8 +3326,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             configureFloating(square: region == nil, edge: region ?? lastPreviewDock)
             // Once compact, the icon square is centered EXACTLY under the
             // input. The full bar keeps its original finger-to-center offset.
-            let target = region == nil ? point :
-                CGPoint(x: dockHoldCenter.x + dx, y: dockHoldCenter.y + dy)
+            if region == nil { dockWasSquare = true }
+            let fraction = (distance - threshold) / distance
+            let target: CGPoint
+            if dockWasSquare { target = point }
+            else { target = CGPoint(x: dockHoldCenter.x + dx * fraction,
+                                    y: dockHoldCenter.y + dy * fraction) }
             floatingBar.center = target
         case .ended, .cancelled, .failed:
             floatingBar.layer.shadowOpacity = 0.20
@@ -3654,7 +3700,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if points.count == 1 {
             // A tap is a real mark, including the marker/pencil: strokePath on
             // a move-only path draws nothing. Keep the dot in Undo history.
-            let diameter = stroke.tool == .tape ? max(7, width) : width
+            let diameter: CGFloat
+            if stroke.tool == .tape { diameter = max(7, width) }
+            else if stroke.tool == .fineliner && appearance.kind == "brush" {
+                diameter = max(0.7, width * BrushNib.widthFactor(
+                    pressure: CGFloat(stroke.samples[0].force), sensitivity: appearance.pressure))
+            } else { diameter = width }
             if stroke.tool == .tape ||
                (stroke.tool == .highlighter && appearance.kind == "rounded") {
                 if stroke.tool == .highlighter {
@@ -3733,7 +3784,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ctx.addPath(MarkerNib.sweptPath(points: points, inkWidth: width, rolls: rolls))
             ctx.fillPath()
         } else if stroke.tool == .fineliner && appearance.kind == "brush" {
-            var eased: CGFloat = 0.24
+            // The first cap uses the actual initial Pencil force, not the
+            // later low-pass default; subsequent samples recover gradually.
+            var eased: CGFloat = CGFloat(stroke.samples[sourceIndices[0]].force)
             var widths: [CGFloat] = []
             widths.reserveCapacity(points.count)
             for index in points.indices {
@@ -4243,6 +4296,44 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    @objc private func handleCanvasPinch(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            guard activePencil == nil else { return }
+            stopSpring()
+            if transformTouch != nil { finishSelectionTransform(cancelled: true) }
+            fingerHoldTimer?.invalidate()
+            gestureHadMultipleFingers = true
+            recognizerPinching = true
+            gesturePan = pan
+            gestureZoom = zoom
+            recognizerPinchCenter = gesture.location(in: self)
+        case .changed:
+            guard recognizerPinching else { return }
+            let center = gesture.location(in: self)
+            let scale = max(0.2, min(5, gesture.scale))
+            let pageX = (recognizerPinchCenter.x - canvasRect.midX - gesturePan.x) / zoom
+            let pageY = (recognizerPinchCenter.y - canvasRect.midY - gesturePan.y) / zoom
+            gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * pow(scale, 1.6)))
+            zoom = rubberBandZoom(gestureZoom)
+            gesturePan = CGPoint(x: center.x - canvasRect.midX - pageX * zoom,
+                                 y: center.y - canvasRect.midY - pageY * zoom)
+            pan = rubberBand(gesturePan)
+            recognizerPinchCenter = center
+            gesture.scale = 1
+            panVelocity = .zero
+            setNeedsDisplay()
+            updateHoverCursor()
+            updateSelectionOverlay()
+        case .ended, .cancelled, .failed:
+            recognizerPinching = false
+            gestureZoom = zoom
+            gesturePan = pan
+            if fingers.isEmpty { startSpring() }
+        default: break
+        }
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         stopSpring()
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
@@ -4405,7 +4496,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let oldFingers = fingers
         for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
         let positions = Array(fingers.values)
-        if positions.count >= 2 {
+        if positions.count >= 2 && !recognizerPinching {
             panVelocity = .zero
             let center = CGPoint(x: (positions[0].x + positions[1].x) / 2,
                                  y: (positions[0].y + positions[1].y) / 2)
@@ -4425,7 +4516,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             lastPinchCenter = center
             lastPinchDistance = distance
-        } else if positions.count == 1, let touch = fingers.keys.first,
+        } else if positions.count == 1, !recognizerPinching, let touch = fingers.keys.first,
                   let before = oldFingers[touch], let after = fingers[touch] {
             let dx = (after.x - before.x) * 1.08
             let dy = (after.y - before.y) * 1.08

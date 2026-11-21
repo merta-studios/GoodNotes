@@ -23,9 +23,14 @@ enum PencilGrain {
         let radius = max(1.8, diameter * 0.90)
         let major = radius * (1 + 3.0 * tilt)
         let minor = radius * (1 - 0.37 * tilt)
-        let baseCount: CGFloat = 18 + diameter * 0.5 + 37 * pressure
-        let tiltFactor: CGFloat = 1 + 0.16 * tilt
-        let count: Int = min(125, Int(baseCount * tiltFactor))
+        // A larger footprint needs proportional AREA coverage. The old nearly
+        // constant count packed tiny tips dark and left wide tips washed out.
+        // Pressure changes density and opacity independently of selected mm.
+        let footprint = max(2, diameter)
+        let density: CGFloat = 18 + 30 * pressure
+        let tiltFactor: CGFloat = 1 + 0.7 * tilt
+        let count: Int = min(180, max(6,
+            Int(density * pow(footprint / 3, 2) * tiltFactor)))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
         func random() -> CGFloat {
@@ -46,8 +51,26 @@ enum PencilGrain {
             let dot: CGFloat = 0.48 + random() * 0.45
             let alpha = (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure)
             ctx.setAlpha(alpha * opacity)
-            ctx.fillEllipse(in: CGRect(x: x - dot, y: y - dot,
-                                       width: 2 * dot, height: 2 * dot))
+            if tilt > 0.16 {
+                // Graphite hatching follows the actual stroke tangent. Each
+                // grain is a small angled sliver rather than a round stamp.
+                let along = dot * (0.8 + 2.4 * tilt)
+                let across = dot * (1 - 0.45 * tilt)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: x - c * along - s * across,
+                                     y: y - s * along + c * across))
+                ctx.addLine(to: CGPoint(x: x + c * along - s * across,
+                                        y: y + s * along + c * across))
+                ctx.addLine(to: CGPoint(x: x + c * along + s * across,
+                                        y: y + s * along - c * across))
+                ctx.addLine(to: CGPoint(x: x - c * along + s * across,
+                                        y: y - s * along - c * across))
+                ctx.closePath()
+                ctx.fillPath()
+            } else {
+                ctx.fillEllipse(in: CGRect(x: x - dot, y: y - dot,
+                                           width: 2 * dot, height: 2 * dot))
+            }
         }
     }
 }

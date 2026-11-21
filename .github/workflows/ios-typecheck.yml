@@ -57,3 +57,12 @@ jobs:
             fi
           fi
           exit "$status"
+      - name: Run shape-chain geometry contract on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/shape_chains_contract.swift "$RUNNER_TEMP/main.swift"
+          xcrun swiftc -o "$RUNNER_TEMP/shape-contract" \
+            "$RUNNER_TEMP/main.swift" \
+            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/ShapeChains.swift"
+          "$RUNNER_TEMP/shape-contract"

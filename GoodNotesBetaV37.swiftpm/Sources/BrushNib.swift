@@ -6,7 +6,7 @@ enum BrushNib {
     static func widthFactor(pressure: CGFloat, sensitivity: Int) -> CGFloat {
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
         let force = max(0, min(1, pressure))
-        return 0.30 + (0.35 + 4.7 * level * level) * force
+        return 0.30 + (0.65 + 11.9 * level * level) * force
     }
 
     static func sweptPath(points: [CGPoint], widths: [CGFloat]) -> CGPath {
