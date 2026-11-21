@@ -125,16 +125,16 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         pageWindow.frame = CGRect(x: 20, y: addingFromDock ? 64 : 110,
                                   width: w - 40,
                                   height: max(0, view.bounds.height - (addingFromDock ? 78 : 122) - fillHeight))
-        fillLabel.frame = CGRect(x: 24, y: view.bounds.height - 76,
+        fillLabel.frame = CGRect(x: 24, y: view.bounds.height - 66,
                                  width: w - 48, height: 26)
-        fillSlider.frame = CGRect(x: 24, y: view.bounds.height - 49,
+        fillSlider.frame = CGRect(x: 24, y: view.bounds.height - 39,
                                   width: w - 48, height: 30)
         fillTicks.forEach { $0.removeFromSuperview() }
         fillTicks.removeAll()
         if selectionFill != nil && !settingPage {
             for step in 1...9 {
                 let tick = UIView(frame: CGRect(x: 39 + CGFloat(step) * (w - 78) / 10,
-                                              y: view.bounds.height - 21, width: 1.5, height: 5))
+                                              y: view.bounds.height - 11, width: 1.5, height: 5))
                 tick.backgroundColor = .systemGray3
                 view.addSubview(tick)
                 fillTicks.append(tick)
@@ -168,9 +168,11 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         if let selectionFill { fillLabel.text = "Ausfüllen: \(selectionFill * 10)%" }
         fillSlider.setValue(Float(selectionFill ?? 0), animated: false)
         let rows = (store.options(family).presets.count + (addingFromDock ? 0 : 1) + 7) / 8
-        let presetHeight = (addingFromDock ? 91 : 142) + CGFloat(min(3, rows)) * 48
-        preferredContentSize = CGSize(width: 345, height: settingPage ? 256 :
-            (custom.isHidden ? presetHeight : 540) + (selectionFill == nil ? 0 : 66))
+        // 64/110pt header + actual 48pt grid rows + 12pt breathing room.
+        // The custom picker ends at 395pt inside its page window.
+        let presetHeight = (addingFromDock ? 82 : 128) + CGFloat(min(3, rows)) * 48
+        preferredContentSize = CGSize(width: 345, height: settingPage ? 216 :
+            (custom.isHidden ? presetHeight : 520) + (selectionFill == nil ? 0 : 55))
         onBubbleSizeChange?()
         layoutGrid()
     }

@@ -42,7 +42,7 @@ final class SelectionScreenshotViewController: UIViewController, UIScrollViewDel
         closeButton.addTarget(self, action: #selector(close), for: .touchUpInside)
         header.addSubview(closeButton)
         func configure(_ button: UIButton, title: String, symbol: String) {
-            #if compiler(>=6.2)
+            #if compiler(>=6.0)
             var config: UIButton.Configuration
             if #available(iOS 26.0, *) { config = .glass() }
             else { config = .filled() }

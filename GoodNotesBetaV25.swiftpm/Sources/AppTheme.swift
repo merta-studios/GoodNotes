@@ -21,8 +21,9 @@ enum AppTheme {
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.31, alpha: 1) :
             UIColor(white: 0.89, alpha: 1)
     }
-    // One shared translucent gray over the green toolbar AND the white dock.
-    static let toolHover = UIColor(white: 0.78, alpha: 1) // Exact same gray in both appearances.
+    // The same dark translucent paint in both appearances. Never substitute
+    // a solid light gray in Dark Mode: the green bar remains visible through it.
+    static let toolHover = UIColor(white: 0.05, alpha: 0.27)
     static let penSelection = UIColor(red: 0.36, green: 0.61, blue: 0.40, alpha: 1)
     static let pressed = UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.43, alpha: 1) :

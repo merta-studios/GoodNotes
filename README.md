@@ -1,12 +1,12 @@
-# GoodNotesBetaV24 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV25 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV24.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV24.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV25.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV25.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
-Benötigt ein iPad mit aktuellem Swift Playgrounds und iPadOS 17 oder neuer. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
 
 ## Was diese Version kann
 
@@ -76,6 +76,14 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Undo/Redo heben die Auswahl auf; die Undo-Zeitleiste setzt die alte Leiste ohne Rückfederung zurück. Ein Pencil-Tap zeichnet einen echten Punkt (auch bei Textmarker, Tape und Bleistift). Die Zeichnung cached abgeschlossene Striche in Textmarker-/Tinten-/Tape-Ebenen, während der aktuelle Zug live gerendert wird. Stabilisierung besucht nur den jüngsten Samplebereich; Draw-Shape-Vorschau wird gedrosselt und beim Loslassen erneut vollständig erkannt.
 - Die Stift-/Paletten-Popovers schneiden Unterseiten an ihrer Seitenmaske ab und animieren sie über die gesamte Breite vor und zurück. Für jede Stiftfamilie gibt es eine Einstellungsunterseite mit nativer Zurück-Steuerung. Werkzeugkarten und Bar-3-Übergänge sind kompakter. Ein UIKit-Build und die Sicht-/Performanceprüfung auf einem iPad bleiben nötig.
 
+## Neu in Version 25
+
+- Hauptstift-/Marker-/Bleistift-/Tape-/Draw-Shape-, Dicken- und Farbfenster erhalten an den sichtbaren Inhalten bemessene Höhen und die volle Breite auch bei Seitendock. Außentippen spielt ihre Schließanimation; Lasso-/Radierertyp-Fenster bleiben in Größe und Design unverändert.
+- Bar-2-Auswahl entspricht wieder der Hoverfläche und verbreitert sich beim Lasso. Hover ist in beiden Modi dasselbe dunkle transparente Grau. Der Lasso-Weiter-Button bewegt sich mit dem Seiteninhalt statt entgegen der Richtung zu springen.
+- Live-Stabilisierung führt beide Glättungsphasen schon während des Zeichnens aus; nach dem Abheben gibt es keine zweite Strichkorrektur. Native Glasbuttons werden bei Swift Playground 4.7 nicht mehr durch eine zu strikte Compiler-Version auf den Fallback gezwungen.
+
+**Vor Ort zu prüfen:** Die Swift-Playgrounds-/iPadOS-26-Buildkonfiguration, Glas-Hover/-Press, Popupgrößen an allen Dockseiten und Pencil-Zeichnung sind unter Linux nicht ausführbar.
+
 ## Neu in Version 24
 
 - Bar‑2-Flächen teilen sich einen einzigen transparent-grauen Hoverton und bleiben mit Innenabstand quadratisch. Die Auswahl ist im Dark Mode dunkelgrau. Erstanzeige der Dock-Farben ist repariert; die fünf Stiftfamilien verwenden dieselbe maximale Dockbreite und eine dunklere grüne Typauswahl.
@@ -122,6 +130,6 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Farbkreise sind kleiner, die Farbauswahl zeigt einen hellen Selektionsrand, dezentes Rand-Hover und eine vergrößerte Farbfläche beim Drücken. Farben lassen sich mit sichtbarer Lücke und einem dem Pencil folgenden Farbfeld umsortieren; die Farbrolle unterstützt Pencil-/Finger-Panning. Stärken haben eine konstante neutrale Farbe und ein abgeschwächtes graues Auswahl-/Drückfeedback. Die Palettenkreise wurden ebenfalls verkleinert; Halten öffnet zuerst eine Aktion „Farbe entfernen“.
 - Stiftvorschauen sind flacher, länger und als durchgehende gerade Probe ohne graue Kachel gezeichnet. Der eckige Textmarker und Tape erhalten eigene Strichgeometrie, Bleistiftstriche weniger künstliches Jitter; Draw Shape zeigt den normalen Strich zusammen mit der transparenten Formvorschau. Ein Canvas-Bitmap wird niemals über seine Auflösung hinaus hochskaliert. Slider aktualisieren live ohne das gerade gezogene Control zu zerstören; Stift-Unterseiten gleiten als echte UIKit-Views statt pixeliger Screenshots. Gerätetest und iPad-UIKit-Build stehen weiterhin aus.
 
-`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV24.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
+`SpeicherBeispiel.goodnotes` ist ein ZIP-Archiv mit GoodNotes-eigenen Protobuf-Indizes/Notizen und einer A5-PDF-Vorlage (`/MediaBox [0 0 419.53 595.28]`). Unser noch **nicht gespeichertes** Modell in `GoodNotesBetaV25.swiftpm/Sources/Stroke.swift` hat eine A5-Seite mit geordneten Strichen (`UUID`, Werkzeug), optionalen Form-Handles und pro Strich Samples (normalisierte Blattkoordinaten auch außerhalb des Blatts, Zeit, Druck, Azimut, Neigung). Das bildet die Idee der vorhandenen Strichdaten nach, ist aber weder das GoodNotes-Format noch ein GoodNotes-Importer. Persistenz ist ausdrücklich eine spätere Ausbaustufe.
 
-Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v24.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV24.swiftpm/Resources/`.
+Die Ganzzahl der aktuellen Version steht in [`VERSION`](VERSION), die dazugehörige PR-Historie in [`VERSIONS.md`](VERSIONS.md). Vor der Freigabe prüfen `python3 scripts/check_version.py` und `python3 scripts/check_geometry.py` und `python3 scripts/check_v25.py` Versionsnummer/Assets und geometrische Verträge. Änderungen werden nach Prüfung automatisch als PR eröffnet und gemergt; auch ältere Versionen können über den jeweiligen PR-Merge-Commit wiederhergestellt werden. Projektregeln stehen in [AGENTS.md](AGENTS.md), Icon-Quellen in `Design/`, fertige App-Ressourcen in `GoodNotesBetaV25.swiftpm/Resources/`.

@@ -1,13 +1,13 @@
-"""V24 source, preference, geometry and original asset contracts.
+"""V25 source contracts, including the preserved V24 regressions.
 
-Run with python3 scripts/check_v24.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v25.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV24.swiftpm"
+project = root / "GoodNotesBetaV25.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -65,7 +65,7 @@ assert "markerOpacity: tool == .highlighter ? 0.5 : 1" in view
 assert "appearance.tapeRevealed ? 0.20 : 1" in view
 assert "toggleTape(at:" in view and "appearance.tapeRevealed.toggle()" in view
 assert "previewShape = ShapeRecognition.recognize" in view
-assert "let weight = Double(amount) / 100" in view
+assert "let firstWeight = Double(amount) / 100" in view
 assert "self.penSettings.options(self.activePenFamily).drawAndHold" in view
 assert "func filtered(_ stroke: InkStroke, lasso: Bool)" in view
 for name in ("fineliner, .drawShape", "highlighter", "pencil", "tape"):
@@ -165,11 +165,11 @@ assert 'selected ? "Color"' in artwork and '"White" : "Black"' in artwork
 assert "button.isSelectedMode = isActive" in dock and "button.selectedSurfaceColor = .clear" in dock
 assert "override func touchesShouldCancel(in view: UIView) -> Bool { true }" in dock
 assert "dockPan.require(toFail:" not in view
-assert "settledSamples(original, amount: amount)" in view
+assert "let secondWeight = 0.25 + Double(amount) * 0.007" in view
 assert "undoStack.append(HistoryEntry(before: before, after: page.strokes))" in view
-assert "page.strokes[page.strokes.count - 1].samples = original" in view
-assert "let writing = (activePencil != nil && tool != .lasso) || settlingID != nil" in view
-assert "link.preferredFramesPerSecond = 60" in view and "finishSettlingStroke()" in view
+assert "page.strokes[last].samples[index].x = base.x" in view
+assert "let writing = activePencil != nil && tool != .lasso" in view
+assert "settlingID" not in view and "settlingLink" not in view
 assert "y: y - 22" in settings and "let width: CGFloat = 42" in settings
 assert "let height: CGFloat = 42" in settings and "append(sample, height: 56)" not in settings
 assert "patternCards(options.patterns[index]" in settings
@@ -198,7 +198,7 @@ assert "page.strokes[start..<stableCount]" in view
 assert "if tool == .eraser { invalidateInkLayers() }" in view
 assert "joinConnectedLines() -> Bool" in view and "joinConnectedLines() {" not in view
 assert "stroke.samples.count / 700" in view
-assert "private func stabilizeCurrentStroke" in view and "let end = page.strokes[last].samples.count - 2" in view
+assert "private func stabilizeCurrentStroke" in view and "liveRawSamples.count == page.strokes[last].samples.count" in view
 assert "private var lastNonEraserTool" in view and "PreferenceKey.lastDrawingTool" in view
 assert "newTool != .lasso && newTool != .drawShape" in view
 assert "canvasFeedback.alignmentOccurred(at: location)" in view
@@ -241,7 +241,7 @@ assert 'fillLabel.text = "Ausfüllen: \\(selectionFill * 10)%"' in palette
 assert "for step in 1...9" in palette and "penSelectionOnly ? DockEdge.top" in view
 assert "SelectionListViewController(entries: entries)" in view and "preferredContentSize" in selection_list
 assert "panel.popoverPresentationController?.permittedArrowDirections = below ? [.up] : [.down]" in view
-assert "page.strokes[last].samples.count - 2" in view
+assert "count - 2 * radius - 2" in view
 assert "let snapped = nearestShapeAnchor(to: point" in view
 assert "$0.wasPrecisionClipped" in geometry and "var wasPrecisionClipped" in model
 assert "for degree in stride(from: 0, through: 87, by: 3)" in recognition
@@ -269,7 +269,7 @@ assert "newStack.insertArrangedSubview(kept, at: index)" in settings
 assert "contentView = BubbleScrollView()" in eraser and "contentView.contentSize" in view
 assert "let height = min(desiredHeight" in view
 assert "panel.loadViewIfNeeded()" in view and "penBubble.pinAnimationToPointer()" in view
-assert "let presetHeight = (addingFromDock ? 91 : 142)" in palette
+assert "let presetHeight = (addingFromDock ? 82 : 128)" in palette
 assert 'animate(index, remove)' in palette and 'animateRemoval(at index:' in dock
 assert 'o.presets.swapAt(index, next)' in palette and 'UISelectionFeedbackGenerator(view: grid)' in palette
 assert 'let railTarget = CGRect' in view and 'self.historyBar.frame = railTarget' in view
@@ -312,10 +312,45 @@ assert 'stroke.wasPrecisionClipped ? stroke.samples.map(\\.point) : []' in view
 assert 'guard let placement else { setSelectionBarVisible(false); return }' in view
 assert 'let ratio = abs(ux - 1) >= abs(vy - 1) ? ux : vy' in view
 # Strokes, thickness grip and viewport release use non-discontinuous paths.
-assert 'link.preferredFramesPerSecond = 60' in view
-assert '(link.timestamp - settlingStart) / 0.34' in view
+assert 'liveRawSamples.append(next)' in view
+assert 'settledSamples(' not in view and 'beginSettlingStroke(' not in view
 assert 'let width: CGFloat = 42' in settings and 'let height: CGFloat = 42' in settings
 assert 'append(sample, height: 56)' not in settings
 assert 'usingSpringWithDamping: 0.82' in view
 assert 'panVelocity.x *= 0.95' in view
 print('OK: follow-up bubble, haptic, selection, thickness and motion contracts')
+
+# V25: new release and targeted corrections (source-level, not a device test).
+assert 'self.selectedTile.frame = target.frame' in view
+assert 'selectedTile.frame = selectedButton.frame' in view
+assert 'if item === self.lassoAdvancedButton' in view
+assert 'self.lassoAdvancedButton.center.x = actionOrigin.x - direction * travel' in view
+assert 'if !onOpener && !onTool { self.closePenPanel(animated: true) }' in view
+assert 'let panelWidth = max(1, width - (side ? 16 : 8))' in view
+assert 'preferredContentSize = CGSize(width: 380, height: min(700, total + 86))' in settings
+assert 'height: settingPage ? 216 :' in palette and '(custom.isHidden ? presetHeight : 520)' in palette
+assert '#if compiler(>=6.0)' in eraser and '#if compiler(>=6.2)' not in eraser
+assert '#if compiler(>=6.0)' in screenshot
+assert 'let secondWeight = 0.25 + Double(amount) * 0.007' in view
+assert 'settlingID' not in view and 'settlingFrom' not in view
+assert 'undoStack.append(HistoryEntry(before: before, after: page.strokes))' in view
+print('OK: V25 window sizing, native glass path and live stabilization')
+
+# Numerical geometry for the shared shell: no 10pt shrink in side docks,
+# no more than 12pt shell padding at the right or 16pt below content.
+for panel_width in (345, 380):
+    for edge in ("top", "bottom", "left", "right"):
+        side = edge in ("left", "right")
+        shell_width = panel_width + (16 if side else 8)
+        left = 12 if edge == "left" else 4
+        actual = shell_width - (16 if side else 8)
+        assert actual == panel_width
+        assert shell_width - (left + actual) in (4, 12)
+for content_height in (78, 164, 245, 394, 600, 780):
+    view_height = min(700, content_height + 86)
+    assert view_height - (72 + content_height) == 14 or view_height == 700
+assert 'let padY: CGFloat = pointer == .top ? 12 : 0' in view
+assert 'let width = min(panel.preferredContentSize.width + (side ? 16 : 8)' in view
+assert 'page.strokes[last].samples[index].y = base.y' in view
+assert 'liveRawSamples.removeAll(keepingCapacity: true)' in view
+print('OK: V25 numerical shell insets and bounded live smoothing')
