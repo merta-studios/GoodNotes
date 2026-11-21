@@ -301,9 +301,32 @@ enum InkGeometry {
             // Preserve the source tool, not only the default fineliner, on
             // every new fragment. Shape handles no longer apply after a cut.
             for samples in pieces {
-                var piece = InkStroke(tool: stroke.tool, samples: samples, appearance: stroke.appearance)
-                piece.wasPrecisionClipped = true
-                result.append(piece)
+                // Circle/oval arcs become editable quadratic Bézier sections;
+                // keep each section under ~120° so the fitted curve stays on
+                // the erased outline rather than cutting across the interior.
+                if let kind = stroke.shape?.kind,
+                   (kind == .circle || kind == .ellipse || kind == .curve),
+                   samples.count >= 7 {
+                    let sections = max(1, (samples.count - 2) / 28 + 1)
+                    for part in 0..<sections {
+                        let start = part * (samples.count - 1) / sections
+                        let end = (part + 1) * (samples.count - 1) / sections
+                        guard end > start + 1 else { continue }
+                        let mid = (start + end) / 2
+                        var arc = InkStroke(tool: stroke.tool,
+                            samples: Array(samples[start...end]), appearance: stroke.appearance)
+                        arc.setShape(InkShape(kind: .curve, start: samples[start].point,
+                            end: samples[end].point, middle: samples[mid].point))
+                        arc.wasPrecisionClipped = true
+                        arc.appearance.fillOpacity = 0 // An open arc cannot be filled.
+                        result.append(arc)
+                    }
+                } else {
+                    var piece = InkStroke(tool: stroke.tool, samples: samples, appearance: stroke.appearance)
+                    piece.wasPrecisionClipped = true
+                    piece.appearance.fillOpacity = 0
+                    result.append(piece)
+                }
             }
         }
         return result
@@ -336,7 +359,7 @@ enum InkGeometry {
     static func erase(_ strokes: [InkStroke], at point: CGPoint, radius: CGFloat = eraserRadius) -> [InkStroke] {
         // Shape outlines need interpolated entry/exit points too. The coarse
         // sample-discarding eraser otherwise removes a whole rectangle side.
-        let shapes = strokes.filter { $0.shape != nil }
+        let shapes = strokes.filter { $0.shape != nil || $0.wasPrecisionClipped }
         let clippedShapes = erasePrecision(shapes, at: point, radius: radius)
         let physicalPoint = CGPoint(x: point.x, y: point.y * pageAspect)
         let atRightEdge: Bool = abs(physicalPoint.x - 1) <= radius
@@ -344,7 +367,7 @@ enum InkGeometry {
         let atBottomEdge: Bool = abs(physicalPoint.y - pageAspect) <= radius
         let atTopEdge: Bool = abs(physicalPoint.y) <= radius
         var result: [InkStroke] = []
-        for stroke in strokes where stroke.shape == nil {
+        for stroke in strokes where stroke.shape == nil && !stroke.wasPrecisionClipped {
             var fragment: [StrokeSample] = []
             var fragments: [[StrokeSample]] = []
             var hit = false

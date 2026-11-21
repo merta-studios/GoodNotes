@@ -24,11 +24,12 @@ final class PopoverBubbleBackgroundView: UIPopoverBackgroundView {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
+        alpha = 0 // No native white flash before the custom pop animation.
         outline.lineWidth = 0.9
         outline.shadowColor = UIColor.black.cgColor
         outline.shadowOpacity = 0.18
-        outline.shadowRadius = 14
-        outline.shadowOffset = CGSize(width: 0, height: 6)
+        outline.shadowRadius = 15
+        outline.shadowOffset = CGSize(width: 0, height: 8)
         layer.addSublayer(outline)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (surface: Self, _: UITraitCollection) in surface.setNeedsLayout()
@@ -94,13 +95,39 @@ enum PopoverChrome {
         // UIKit's default presentation scales the popover's layout from zero.
         // Present at its final size first, then animate its entire container,
         // including the arrow and its shadow, exactly like AccessoryBubble.
+        panel.loadViewIfNeeded()
+        panel.view.layoutIfNeeded()
+        panel.view.alpha = 0
+        // Pre-layout ensures native UIKit has its final size before appearing;
+        // animate only the complete bubble from the arrow, never its contents.
         presenter.present(panel, animated: false) {
-            guard let surface = panel.popoverPresentationController?.containerView else { return }
+            guard let surface = panel.popoverPresentationController?.containerView else {
+                return
+            }
+            surface.layer.removeAllAnimations()
+            surface.layer.shadowOpacity = 0 // AccessoryBubble's sole, soft outline shadow.
+            surface.layoutIfNeeded()
             surface.alpha = 0
+            func showBackground(in view: UIView) {
+                if view is PopoverBubbleBackgroundView { view.alpha = 1 }
+                view.subviews.forEach(showBackground)
+            }
+            showBackground(in: surface)
+            panel.view.alpha = 1
+            let edge = panel.popoverPresentationController?.arrowDirection ?? .up
+            let anchor = CGPoint(x: edge == .left ? 0 : edge == .right ? 1 : 0.5,
+                                 y: edge == .up ? 0 : edge == .down ? 1 : 0.5)
+            let old = CGPoint(x: surface.bounds.width * surface.layer.anchorPoint.x,
+                              y: surface.bounds.height * surface.layer.anchorPoint.y)
+            let new = CGPoint(x: surface.bounds.width * anchor.x,
+                              y: surface.bounds.height * anchor.y)
+            surface.layer.position = CGPoint(x: surface.layer.position.x + new.x - old.x,
+                                             y: surface.layer.position.y + new.y - old.y)
+            surface.layer.anchorPoint = anchor
             surface.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
             UIView.animate(withDuration: 0.28, delay: 0,
                            usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
-                           options: [.allowUserInteraction]) {
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
                 surface.alpha = 1
                 surface.transform = .identity
             }

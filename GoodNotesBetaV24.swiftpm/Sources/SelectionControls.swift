@@ -76,6 +76,7 @@ final class SelectionActionBar: UIView {
     var onAction: ((SelectionAction) -> Void)?
     var menuProvider: (() -> UIMenu)?
     private(set) var buttons: [(SelectionAction, AccessoryButton)] = []
+    private let colorDivider = UIView()
     var resizing = false { didSet { setNeedsLayout() } }
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -83,6 +84,8 @@ final class SelectionActionBar: UIView {
         layer.borderWidth = 1
         layer.borderColor = AppTheme.border.cgColor
         layer.cornerRadius = 20
+        colorDivider.backgroundColor = AppTheme.border
+        addSubview(colorDivider)
         for action in [SelectionAction.recolor, .copy, .duplicate, .resize, .menu] {
             let button: AccessoryButton = action == .menu ? TransientMenuButton(frame: .zero) :
                 AccessoryButton(frame: .zero)
@@ -143,6 +146,7 @@ final class SelectionActionBar: UIView {
                                   width: 36, height: 36)
         }
         if resizing { buttons.first { $0.0 == .resize }?.1.isHidden = true }
+        colorDivider.frame = CGRect(x: 47, y: 9, width: 1, height: 22)
     }
     @objc private func pressed(_ sender: AccessoryButton) {
         guard let action = buttons.first(where: { $0.1 === sender })?.0 else { return }

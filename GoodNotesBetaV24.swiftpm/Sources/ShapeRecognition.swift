@@ -52,6 +52,7 @@ enum ShapeRecognition {
                                   size: CGFloat, pageWidth: CGFloat, end: CGPoint) -> InkShape? {
         var bestError = CGFloat.greatestFiniteMagnitude
         var fitted: [CGPoint] = []
+        var bestAngle: CGFloat = 0
         // Fit all four sides in physical page coordinates, including rotated rectangles.
         // Search physical orientations in three-degree steps. A fitted side
         // must not collapse to 0° just because one RDP edge is slightly shaky.
@@ -88,9 +89,28 @@ enum ShapeRecognition {
             }
             let minimumSupport = max(1, points.count / 48)
             if counts.contains(where: { $0 < minimumSupport }) { continue }
+            // Require a single traversal of each edge in cyclic order. A
+            // custom closed shape can accumulate support on all four bounds
+            // without actually being a four-sided figure.
+            var edges: [Int] = []
+            for p in points {
+                let u = p.x * ux + p.y * uy
+                let v = p.x * vx + p.y * vy
+                let distances = [abs(v - loV), abs(u - hiU), abs(v - hiV), abs(u - loU)]
+                guard let nearest = distances.indices.min(by: { distances[$0] < distances[$1] }),
+                      distances[nearest] < edgeTolerance * 1.5 else { continue }
+                if edges.last != nearest { edges.append(nearest) }
+            }
+            if edges.count > 1 && edges.first == edges.last { edges.removeLast() }
+            guard edges.count == 4, Set(edges).count == 4,
+                  (0..<4).allSatisfy({ (edges[($0 + 1) % 4] - edges[$0] + 4) % 4 == 1 }) ||
+                  (0..<4).allSatisfy({ (edges[$0] - edges[($0 + 1) % 4] + 4) % 4 == 1 }) else { continue }
             error /= CGFloat(points.count)
-            if error < bestError {
-                bestError = error
+            // Almost axis-aligned quadrilaterals should prefer exact axes.
+            let snapBias: CGFloat = min(angle, abs(.pi / 2 - angle)) < 5 * .pi / 180 ? 0.002 : 0
+            if error - snapBias < bestError {
+                bestError = error - snapBias
+                bestAngle = angle
                 let cornersUV = [CGPoint(x: loU, y: loV), CGPoint(x: hiU, y: loV),
                                  CGPoint(x: hiU, y: hiV), CGPoint(x: loU, y: hiV)]
                 fitted = cornersUV.map { uv in
@@ -100,7 +120,17 @@ enum ShapeRecognition {
             }
         }
         guard fitted.count == 4,
-              bestError < max(7 / pageWidth, size * 0.065) else { return nil }
+              bestError < max(5 / pageWidth, size * 0.038) else { return nil }
+        // A barely tilted quadrilateral is truly axis-aligned, not merely
+        // classified as straight while retaining a three-degree rotation.
+        let straight = bestAngle < 5 * .pi / 180 ||
+            abs(bestAngle - .pi / 2) < 5 * .pi / 180
+        if straight {
+            let x0 = points.map(\.x).min()!, x1 = points.map(\.x).max()!
+            let y0 = points.map(\.y).min()!, y1 = points.map(\.y).max()!
+            fitted = [CGPoint(x: x0, y: y0), CGPoint(x: x1, y: y0),
+                      CGPoint(x: x1, y: y1), CGPoint(x: x0, y: y1)]
+        }
         let corners = fitted.map { pagePoint($0) }
         let physicalEnd = physical(end)
         var handle = 0, nearest = CGFloat.greatestFiniteMagnitude

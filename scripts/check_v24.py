@@ -1,13 +1,13 @@
-"""V23 source, preference, geometry and original asset contracts.
+"""V24 source, preference, geometry and original asset contracts.
 
-Run with python3 scripts/check_v23.py; this is NOT an iOS/Swift build.
+Run with python3 scripts/check_v24.py; this is NOT an iOS/Swift build.
 """
 from pathlib import Path
 import json
 import struct
 
 root = Path(__file__).resolve().parent.parent
-project = root / "GoodNotesBetaV23.swiftpm"
+project = root / "GoodNotesBetaV24.swiftpm"
 sources = project / "Sources"
 assets = project / "Resources/ToolIcons.xcassets"
 view = (sources / "NotebookView.swift").read_text()
@@ -43,7 +43,7 @@ assert "for kind in PenFamily.allCases" in dock
 assert "onFamily?(family, family == self.family, button)" in dock
 assert "onReorder?(reorderIndex, target, source)" in dock
 assert "onReorderEnd?()" in dock
-assert "min(7.5, CGFloat(state.colors.count" in dock and "colorsScroll.isScrollEnabled" in dock
+assert "min(7.5, CGFloat(colorCount" in dock and "colorsScroll.isScrollEnabled" in dock
 assert "preview(options)" in settings and "GlassCloseButton" in settings
 assert "GlassBackButton" in settings and "setHold(on)" in settings
 assert "self.confirm(" in settings and "Alle Tapes entfernen" in settings
@@ -133,12 +133,12 @@ assert "max(frame.width, frame.height)" in view
 assert "renderInk(current, in: ctx, frame: frame, preview: false)" in view
 assert "let ghost = UIView" in dock and "colorsScroll.canCancelContentTouches = true" in dock
 assert "button.highlightsSurface = false" in dock
-assert "sliderRefreshTask" in settings and "old.removeFromSuperview()" in settings
+assert "sliderRefreshTask" in settings and "oldScroll.removeFromSuperview()" in settings
 assert "holdRemoval = Timer.scheduledTimer" in palette and 'UIAlertAction(title: "Farbe löschen"'  in palette
-assert "NSLayoutConstraint.activate([" in settings and "button.accessibilityLabel = caption.text" in settings
+assert "NSLayoutConstraint.activate([" in settings and "button.setLabel(title, destructive: destructive)" in settings
 assert "return 387 + count * 37" in dock
-assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V23 upgrade.
-# V23: the requested palette reference sequence was already used in V21.
+assert "goodnotes.penSettingsV15" in prefs  # Existing settings survive the V24 upgrade.
+# V24: the requested palette reference sequence was already used in V21.
 assert '"E05048", "E78B42", "EECB4B", "6EC35E"' in prefs
 assert '"EEAEAF", "F2CBA4", "F2E094", "BAE7AC"' in prefs
 assert '"Farbpalette", "Angepasst"' in palette
@@ -156,9 +156,9 @@ assert "UIColor { traits in" in dock and "traits.userInterfaceStyle == .dark ? .
 assert "button.restingColor = AppTheme.modeRest" in settings
 assert "arrow.triangle.2.circlepath" in (sources / "SelectionOverlay.swift").read_text()
 assert "transitionNib(forward: newIndex >= oldIndex)" in settings
-assert "old.transform = CGAffineTransform(translationX: -direction * distance" in settings
+assert "oldRows.forEach { $0.alpha = 0 }" in settings
 
-# V23: no runtime bitmap generation or network fetch; bundled 256px artwork.
+# V24: no runtime bitmap generation or network fetch; bundled 256px artwork.
 artwork = (sources / "BlattwerkArtwork.swift").read_text()
 assert 'selected ? "Color"' in artwork and '"White" : "Black"' in artwork
 assert "button.isSelectedMode = isActive" in dock and "button.selectedSurfaceColor = .clear" in dock
@@ -169,7 +169,7 @@ assert "undoStack.append(HistoryEntry(before: before, after: page.strokes))" in 
 assert "page.strokes[page.strokes.count - 1].samples = original" in view
 assert "let writing = (activePencil != nil && tool != .lasso) || settlingID != nil" in view
 assert "link.preferredFramesPerSecond = 30" in view and "finishSettlingStroke()" in view
-assert "y: y - 22" in settings and "height = dragging ? width * 2 : base" in settings
+assert "y: y - 22" in settings and "let height = dragging ? width * 2.1 : base" in settings
 assert "y: y + 98" in settings and "patternCards(options.patterns[index]" in settings
 assert "PopoverBubbleBackgroundView" in (sources / "PopoverChrome.swift").read_text()
 assert "shape.strokeColor" in eraser and "floatingBar.layer.shadowOpacity" in view
@@ -188,12 +188,12 @@ for folder in bw:
     assert (source / (folder.stem + ".svg")).is_file()
 
 
-# V23 regressions: source contracts only; check performance and haptics on iPad.
+# V24 regressions: source contracts only; check performance and haptics on iPad.
 assert "InkGeometry.eraserRadius * 0.5 * eraserSizeFactors" in view
 assert "private func drawCachedInk" in view and "let canAppend =" in view
 assert "page.strokes[start..<stableCount]" in view
 assert "if tool == .eraser { invalidateInkLayers() }" in view
-assert "joinConnectedLines() -> Bool" in view and "invalidateInkLayers() // An earlier cached stroke" in view
+assert "joinConnectedLines() -> Bool" in view and "joinConnectedLines() {" not in view
 assert "stroke.samples.count / 700" in view
 assert "private func stabilizeCurrentStroke" in view and "let end = page.strokes[last].samples.count - 2" in view
 assert "private var lastNonEraserTool" in view and "PreferenceKey.lastDrawingTool" in view
@@ -209,9 +209,9 @@ assert "let columns = 8" in palette and "if wasDragged { self.onChange?(); self.
 for icon in ("ballpoint", "fountain", "brush", "highlighter", "marker-round",
              "marker-rounded", "pencil-tool", "tape-tool"):
     assert (root / "Design" / f"{icon}.svg").is_file()
-print("OK: V23 tool, UIKit migration, delegate, preferences and asset source contracts")
+print("OK: V24 tool, UIKit migration, delegate, preferences and asset source contracts")
 
-# V23 contracts. These guard previously regressed behaviors; they are source
+# V24 contracts. These guard previously regressed behaviors; they are source
 # checks, not a substitute for a UIKit build and Pencil/iPad gesture tests.
 chrome = (sources / "PopoverChrome.swift").read_text()
 selection_list = (sources / "SelectionListViewController.swift").read_text()
@@ -223,24 +223,65 @@ assert '"Effizientes Löschen ohne Spuren zu hinterlassen."' in view
 assert '"Präzises Löschen für kleine Details."' in view
 assert '"Ganze Striche durch einmaliges Berühren löschen."' in view
 assert "hoverHalo.alpha = 0" in eraser and "self.hoverHalo.alpha = self.isPencilHovered" in eraser
-assert "selectionPill.backgroundColor = UIColor(red: 0.43" in dock
+assert "selectionPill.backgroundColor = AppTheme.penSelection" in dock
 assert "let previousPill = selectionPill.layer.presentation()?.frame" in dock
 assert "let right = UIView(frame: CGRect(x: divider.frame.maxX" in dock
 assert "appendColor(at: options.colors.count - 1)" in dock and "swatches.removeLast()" in dock
 assert "UIColor { $0.userInterfaceStyle == .dark ? .white : .black }" in settings
 assert "patternCards(options.patterns[index], at: index)" in settings
 assert "caption.text = String(format: \"%.2f mm\"" in settings
-assert "let height = dragging ? width * 2 : base" in settings
+assert "let height = dragging ? width * 2.1 : base" in settings
 assert 'UIAlertAction(title: "Farbe löschen", style: .destructive)' in palette
 assert "store.options(family).presets.swapAt" not in palette  # Mutate through store.edit.
 assert "o.presets.swapAt(current, target)" in palette
 assert 'fillLabel.text = "Ausfüllen: \\(selectionFill * 10)%"' in palette
 assert "for step in 1...9" in palette and "forSelection ? [.up, .down]" in view
 assert "SelectionListViewController(entries: entries)" in view and "preferredContentSize" in selection_list
-assert "panel.popoverPresentationController?.permittedArrowDirections = [.up, .down]" in view
+assert "panel.popoverPresentationController?.permittedArrowDirections = below ? [.up] : [.down]" in view
 assert "page.strokes[last].samples.count - 2" in view
 assert "let snapped = nearestShapeAnchor(to: point" in view
 assert "$0.wasPrecisionClipped" in geometry and "var wasPrecisionClipped" in model
 assert "for degree in stride(from: 0, through: 87, by: 3)" in recognition
 assert "scrubRedoMode ? redoStack" in view and "performRedo(steps: steps)" in view
-print("OK: V23 popover, palette, dock, selection and history regression contracts")
+print("OK: V24 popover, palette, dock, selection and history regression contracts")
+
+# V24 regressions: all state updates and edge cases are kept in one contract.
+shape = (sources / "Stroke.swift").read_text()
+overlay = (sources / "SelectionOverlay.swift").read_text()
+list_menu = (sources / "SelectionListViewController.swift").read_text()
+theme = (sources / "AppTheme.swift").read_text()
+assert "static let toolHover" in theme and "AppTheme.toolHover" in eraser
+assert "plate.backgroundColor = AppTheme.toolHover" in view
+assert "lassoButton.frame.midX - 21" in view and "penHoverFrame.frame = penButton.frame" in view
+assert "UIColor(white: 0.23, alpha: 1)" in view
+assert "let needsRebuild = swatches.isEmpty || familyChanged" in dock
+assert "PenFamily.allCases.map { PenDockView.preferredWidth(colorCount:" in view
+assert "selectionPill.backgroundColor = AppTheme.penSelection" in dock
+assert "button.bounds = slot.0; button.center = slot.1" in dock
+assert "button.selectedSurfaceColor = AppTheme.penSelection" in settings
+assert "selectedSurfaceColor = AppTheme.penSelection" in eraser
+assert 'BlattwerkArtwork.fixed(image + "Color"' in settings
+assert "oldRows.forEach { $0.alpha = 0 }" in settings
+assert "newStack.insertArrangedSubview(kept, at: index)" in settings
+assert "contentView = UIScrollView()" in eraser and "contentView.contentSize" in view
+assert "let height = min(desiredHeight" in view
+assert "panel.loadViewIfNeeded()" in chrome and "surface.layer.shadowOpacity = 0" in chrome
+assert "let presetHeight = (addingFromDock ? 91 : 142)" in palette
+assert 'animate(index, remove)' in palette and 'animateRemoval(at index:' in dock
+assert 'o.presets.swapAt(current, target)' in palette and 'UISelectionFeedbackGenerator(view: grid)' in palette
+assert 'let railTarget = CGRect' in view and 'self.historyBar.frame = railTarget' in view
+assert 'sourceView = menuButton ?? selectionBar' in view and 'style.contentInsets' in list_menu
+assert 'colorDivider.frame = CGRect' in actions
+assert 'stroke.appearance.fillOpacity >= 0.1' in geometry
+assert '$0.shape != nil || $0.wasPrecisionClipped' in shape
+assert 'arc.setShape(InkShape(kind: .curve' in shape
+assert 'guard edges.count == 4, Set(edges).count == 4' in recognition
+assert 'let straight = bestAngle < 5' in recognition
+assert '(touch.type == .pencil ? 10 : 27)' in view
+assert 'if let rotate = rotationHandle() {' in overlay
+assert 'template.kind == .circle || template.kind == .ellipse' in view
+assert 'joinConnectedLines() {' not in view
+assert 'RoundedActionButton' in settings and 'RoundedActionButton' in palette
+assert 'private let inkDot = UIView()' in settings
+assert 'thicknessPreview?.widthMM = options.sizes[index]' in settings
+print('OK: V24 first-display, colors, toolbar, type, erasing and edge-case contracts')
