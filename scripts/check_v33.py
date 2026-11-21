@@ -2,8 +2,8 @@
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
-assert (root / 'VERSION').read_text().strip() == '33'
-view = (root / 'GoodNotesBetaV33.swiftpm/Sources/NotebookView.swift').read_text()
+assert int((root / 'VERSION').read_text().strip()) >= 33
+view = (root / f"GoodNotesBetaV{(root / 'VERSION').read_text().strip()}.swiftpm/Sources/NotebookView.swift").read_text()
 
 # The old dock expression was a 3-way nested ternary around a map/max/optional
 # fallback and CGSize initializer; it must remain separated into typed values.
