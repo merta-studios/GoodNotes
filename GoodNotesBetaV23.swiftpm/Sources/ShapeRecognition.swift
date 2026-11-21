@@ -53,12 +53,11 @@ enum ShapeRecognition {
         var bestError = CGFloat.greatestFiniteMagnitude
         var fitted: [CGPoint] = []
         // Fit all four sides in physical page coordinates, including rotated rectangles.
-        for i in 1..<candidates.count {
-            let dx = candidates[i].x - candidates[i - 1].x
-            let dy = candidates[i].y - candidates[i - 1].y
-            let length = hypot(dx, dy)
-            if length < size * 0.13 { continue }
-            let ux = dx / length, uy = dy / length
+        // Search physical orientations in three-degree steps. A fitted side
+        // must not collapse to 0° just because one RDP edge is slightly shaky.
+        for degree in stride(from: 0, through: 87, by: 3) {
+            let angle = CGFloat(degree) * .pi / 180
+            let ux = cos(angle), uy = sin(angle)
             let vx = -uy, vy = ux
             var loU = CGFloat.greatestFiniteMagnitude, hiU = -CGFloat.greatestFiniteMagnitude
             var loV = CGFloat.greatestFiniteMagnitude, hiV = -CGFloat.greatestFiniteMagnitude
@@ -70,7 +69,7 @@ enum ShapeRecognition {
             }
             let spanU = hiU - loU, spanV = hiV - loV
             if min(spanU, spanV) < size * 0.13 { continue }
-            let edgeTolerance = max(5 / pageWidth, size * 0.045)
+            let edgeTolerance = max(6 / pageWidth, size * 0.055)
             var counts = [Int](repeating: 0, count: 4)
             var error: CGFloat = 0
             for p in points {
@@ -87,7 +86,7 @@ enum ShapeRecognition {
                 if lowU < edgeTolerance && v > loV + spanV * 0.2 && v < hiV - spanV * 0.2 { counts[2] += 1 }
                 if highU < edgeTolerance && v > loV + spanV * 0.2 && v < hiV - spanV * 0.2 { counts[3] += 1 }
             }
-            let minimumSupport = max(2, points.count / 24)
+            let minimumSupport = max(1, points.count / 48)
             if counts.contains(where: { $0 < minimumSupport }) { continue }
             error /= CGFloat(points.count)
             if error < bestError {
@@ -101,7 +100,7 @@ enum ShapeRecognition {
             }
         }
         guard fitted.count == 4,
-              bestError < max(6 / pageWidth, size * 0.055) else { return nil }
+              bestError < max(7 / pageWidth, size * 0.065) else { return nil }
         let corners = fitted.map { pagePoint($0) }
         let physicalEnd = physical(end)
         var handle = 0, nearest = CGFloat.greatestFiniteMagnitude
@@ -165,7 +164,7 @@ enum ShapeRecognition {
         guard size * pageWidth >= 12 else { return nil }
         let start = pagePoint(points[0]), end = pagePoint(points[points.count - 1])
         let closed = points.count >= 10 && min(maxX - minX, maxY - minY) * pageWidth > 16 &&
-                     distance(points[0], points[points.count - 1]) < size * 0.24
+                     distance(points[0], points[points.count - 1]) < size * 0.33
         let tolerance = max(2.5 / pageWidth, size * 0.018)
         if closed {
             let center = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)

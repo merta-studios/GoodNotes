@@ -416,7 +416,7 @@ final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerD
     }
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let delta = translation(in: view)
-        return delta.y > 0 && delta.y > abs(delta.x)
+        return delta.y > 2 && delta.y > abs(delta.x) * 0.6
     }
 }
 
@@ -526,14 +526,21 @@ final class PreparedBarButton: AccessoryButton {
     var onActivation: ((PreparedBarButton, Bool) -> Void)?
     var onHoverEntry: ((PreparedBarButton) -> Void)?
     private let pressFlash = UIView()
+    private let hoverHalo = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        clipsToBounds = false
+        hoverHalo.isUserInteractionEnabled = false
+        hoverHalo.backgroundColor = AppTheme.hover
+        hoverHalo.layer.cornerRadius = 10
+        hoverHalo.alpha = 0
+        addSubview(hoverHalo)
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
         addSubview(glyph)
-        hoverSurfaceColor = UIColor.black.withAlphaComponent(0.10)
-        pressedSurfaceColor = UIColor.black.withAlphaComponent(0.20)
+        hoverSurfaceColor = .clear
+        pressedSurfaceColor = .clear
         pressFlash.backgroundColor = UIColor.black.withAlphaComponent(0.22)
         pressFlash.layer.cornerRadius = 10
         pressFlash.alpha = 0
@@ -546,13 +553,24 @@ final class PreparedBarButton: AccessoryButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         pressFlash.frame = bounds
+        hoverHalo.frame = bounds.insetBy(dx: -3, dy: -3)
         let size = min(iconSize, bounds.width - 6, bounds.height - 6)
         glyph.frame = CGRect(x: (bounds.width - size) / 2,
                              y: (bounds.height - size) / 2 - (iconSize < 22 ? 2 : 0),
                              width: size, height: size)
     }
     override var isPencilHovered: Bool {
-        didSet { if isPencilHovered && !oldValue { onHoverEntry?(self) } }
+        didSet {
+            if isPencilHovered && !oldValue { onHoverEntry?(self) }
+            updateHalo()
+        }
+    }
+    override var isHighlighted: Bool { didSet { updateHalo() } }
+    private func updateHalo() {
+        UIView.animate(withDuration: 0.13, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.hoverHalo.alpha = self.isPencilHovered || self.isHighlighted ? 1 : 0
+        }
     }
     @objc private func activate() {
         onActivation?(self, wasPressedByPencil)
