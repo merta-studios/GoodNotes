@@ -483,7 +483,10 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         let alert = UIAlertController(title: title, message: "Das kann nicht rückgängig gemacht werden!",
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: title, style: .destructive) { _ in action() })
+        alert.addAction(UIAlertAction(title: title, style: .destructive) { [weak self] _ in
+            self?.selectedOption()
+            action()
+        })
         present(alert, animated: true)
     }
     private func rebuild() {
@@ -755,7 +758,8 @@ private final class PenWavePreview: UIView {
             let fraction: CGFloat = CGFloat(i) / 36
             let angle: CGFloat = fraction * 2 * .pi
             let x: CGFloat = startX + span * fraction
-            let waveY: CGFloat = y + sin(angle) * amplitude
+            let rise: CGFloat = family == .marker && kind == "rounded" ? 22 * fraction : 0
+            let waveY: CGFloat = y + sin(angle) * amplitude - rise
             points.append(CGPoint(x: x, y: waveY))
         }
         ctx.saveGState()

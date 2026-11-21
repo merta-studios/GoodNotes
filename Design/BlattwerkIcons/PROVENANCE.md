@@ -6,4 +6,4 @@ Die App enthält 47 unveränderte transparente 256×256-PNGs aus `AllIcons/256/`
 
 Die Schwarz-/Weiß-Masken enthalten dieselbe Alphageometrie; keine Icons werden zur Laufzeit generiert. Das bereits vorhandene Teilen-Icon bleibt bestehen, weil die Vorlage kein entsprechendes Motiv enthält.
 
-V35: `BWDrawShapeColor/Black/White.png` sind unveränderte `@3x`-PNGs aus `Normal/Blattwerk.xcassets/g04-formen-werkzeug-{farbe,schwarz,weiss}.imageset/` von https://github.com/merta-studios/BlattwerkIcons (abgerufen 2026-11-20); sie ersetzen die lokal abgeleitete V21-Variante im App-Asset, ohne Änderungen am Icon-Repository.
+V35: `BWDrawShapeColor/Black/White.png` sind unveränderte `@3x`-PNGs aus `Normal/Blattwerk.xcassets/g04-formen-werkzeug-{farbe,schwarz,weiss}.imageset/` von https://github.com/merta-studios/BlattwerkIcons (abgerufen 2026-11-20); sie ersetzen die lokal abgeleitete V21-Variante im App-Asset, ohne Änderungen am Icon-Repository. Das unbenutzte alte `DrawShape.imageset` wurde aus dem App-Katalog entfernt.

@@ -1606,22 +1606,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pendingHistoryBefore = nil
         if tool == .drawShape, let index = page.strokes.indices.last {
             let samples = page.strokes[index].samples
-            if let shape = ShapeRecognition.recognize(samples, pageWidth: pageFrame.width) {
-                page.strokes[index].setShape(shape)
-            } else if samples.count >= 8, let first = samples.first?.point,
-                      let last = samples.last?.point {
+            let recognized = ShapeRecognition.recognize(samples, pageWidth: pageFrame.width)
+            let first = samples.first?.point
+            let last = samples.last?.point
+            let extent = SelectionGeometry.bounds(of: [page.strokes[index]])
+            let nearStart: Bool
+            if let first, let last, let extent, samples.count >= 8 {
                 let distance = hypot((last.x - first.x) * pageFrame.width,
                                      (last.y - first.y) * pageFrame.height)
-                let extent = SelectionGeometry.bounds(of: [page.strokes[index]])
-                if distance < 15, let extent,
-                   max(extent.width * pageFrame.width, extent.height * pageFrame.height) > 24 {
-                    // Preserve the drawn contour instead of losing a closed
-                    // freeform when recognition finds no preset primitive.
-                    page.strokes[index].isClosedFragment = true
-                    page.strokes[index].wasPrecisionClipped = true
-                    reportSnap(first)
-                }
-            }
+                let reach = max(extent.width * pageFrame.width,
+                                extent.height * pageFrame.height)
+                nearStart = distance < 15 && reach > 24
+            } else { nearStart = false }
+            if nearStart, recognized == nil ||
+                recognized?.kind == .line || recognized?.kind == .curve {
+                // A narrow closed contour need not resemble a preset shape.
+                // Keep its genuine points and an implicit closing edge.
+                page.strokes[index].isClosedFragment = true
+                page.strokes[index].wasPrecisionClipped = true
+                reportSnap(first)
+            } else if let recognized { page.strokes[index].setShape(recognized) }
         }
         if tool == .highlighter && penSettings.options(.marker).straightLine,
            let index = page.strokes.indices.last,
