@@ -459,9 +459,38 @@ final class OutsidePopoverTouch: UIGestureRecognizer {
 // Standard UIKit switch visuals, with Pencil origin retained for feedback.
 final class PencilSwitch: UISwitch {
     var wasPressedByPencil = false
+    private let tactile = UIImpactFeedbackGenerator(style: .light)
+    private var pencilFeedbackStorage: UIFeedbackGenerator?
+    @available(iOS 17.5, *)
+    private var pencilFeedback: UICanvasFeedbackGenerator {
+        if let cached = pencilFeedbackStorage as? UICanvasFeedbackGenerator { return cached }
+        let generator = UICanvasFeedbackGenerator(view: self)
+        pencilFeedbackStorage = generator
+        return generator
+    }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addTarget(self, action: #selector(changedByUser), for: .valueChanged)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
+        tactile.prepare()
+        if wasPressedByPencil, #available(iOS 17.5, *) {
+            pencilFeedback.prepare()
+        }
         super.touchesBegan(touches, with: event)
+    }
+    @objc private func changedByUser() {
+        // Trigger from the switch's actual change, not a detached row after
+        // its settings page is rebuilt. UIKit/hardware decides if it is felt.
+        tactile.impactOccurred()
+        if wasPressedByPencil, #available(iOS 17.5, *) {
+            pencilFeedback.pathCompleted(at:
+                CGPoint(x: bounds.midX, y: bounds.midY))
+            pencilFeedback.prepare()
+        }
+        tactile.prepare()
     }
 }
 

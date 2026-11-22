@@ -121,7 +121,7 @@ final class PenDockView: UIView {
         // and count already match the defaults before the first layout.
         let needsRebuild = swatches.isEmpty || familyChanged || state.colors.count != options.colors.count
         let refreshSizes = familyChanged || state.sizes != options.sizes ||
-            state.patterns != options.patterns ||
+            state.patterns != options.patterns || state.activeKind != options.activeKind ||
             state.activeSize != options.activeSize || sizes.first?.image(for: .normal) == nil
         family = newFamily
         state = options
@@ -463,7 +463,9 @@ final class PenDockView: UIView {
             }.resolvedColor(with: traitCollection).cgColor)
             let mm = state.sizes[index]
             let fraction = CGFloat(mm / family.sizeRange.upperBound)
-            let thickness = max(CGFloat(2), min(CGFloat(15), fraction * 14))
+            let thickness = family == .marker ?
+                max(CGFloat(4), min(CGFloat(25), fraction * 25)) :
+                max(CGFloat(2), min(CGFloat(15), fraction * 14))
             let rect = CGRect(x: 3, y: 14 - thickness / 2, width: 22, height: thickness)
             if family == .pencil {
                 // The control previews the actual graphite grain, not a
@@ -494,11 +496,13 @@ final class PenDockView: UIView {
                 // Fixed horizontal span, true thickness vertically; small
                 // corner fillets rather than a capsule or stretched ellipse.
                 let rounded = UIBezierPath(roundedRect: rect,
-                    cornerRadius: min(3, thickness * 0.18))
+                    cornerRadius: min(6, thickness * 0.32))
                 ctx.addPath(rounded.cgPath)
                 ctx.fillPath()
             } else if family == .tape {
-                ctx.fillEllipse(in: rect)
+                let tapeWidth = 3 + 19 * fraction
+                ctx.fillEllipse(in: CGRect(x: 14 - tapeWidth / 2, y: 4,
+                                           width: tapeWidth, height: 20))
             } else if family == .marker {
                 let circle = CGRect(x: 14 - thickness / 2,
                                     y: 14 - thickness / 2,
