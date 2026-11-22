@@ -71,4 +71,4 @@ Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur W
 | 41 | `GoodNotesBetaV41.swiftpm` | [#46](https://github.com/merta-studios/GoodNotes/pull/46) | Werkzeug- und Formbedienung, Laserpointer und Rendering-Korrekturen; iPad-Test ausstehend. |
 
 | 42 | `GoodNotesBetaV42.swiftpm` | [#48](https://github.com/merta-studios/GoodNotes/pull/48) | Pencil-Bedienung, Auswahl und Notizzettel-Farbleiste; iPad-Test ausstehend. |
-| 43 | `GoodNotesBetaV43.swiftpm` | PR ausstehend | Geräte-Nachbesserungen: Bar-2-Stiftfamilie/Persistenz, Snap-Feedback, Dock-Drag, Auswahl- und Fensterbedienung, Füller/Buntstift, Laser, Pipettenhinweis und Notizzettel-Farben; Pencil-Test ausstehend. |
+| 43 | `GoodNotesBetaV43.swiftpm` | [#49](https://github.com/merta-studios/GoodNotes/pull/49) | Geräte-Nachbesserungen: Bar-2-Stiftfamilie/Persistenz, Snap-Feedback, Dock-Drag, Auswahl- und Fensterbedienung, Füller/Buntstift, Laser, Pipettenhinweis und Notizzettel-Farben; Pencil-Test ausstehend. |
