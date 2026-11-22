@@ -4375,8 +4375,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             for stroke in orderedLayerStrokes(strokes, layer: layer) {
                 // During transfer, selected ink floats above all notes. Its
                 // original parent remains unchanged until touch-up/Undo.
-                if transformTouch != nil && stroke.noteParent != nil &&
-                   selectedIDs.contains(stroke.id) { continue }
+                if transformTouch != nil && selectedIDs.contains(stroke.id) &&
+                   (stroke.noteParent != nil || dropTargetNoteID != nil &&
+                    StickyNoteGeometry.canAttach(stroke)) { continue }
                 if stroke.id == page.strokes.last?.id, tool == .drawShape,
                    activePencil != nil, let shape = previewShape {
                     var preview = stroke
@@ -4387,7 +4388,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         if transformTouch != nil {
-            for ink in selectedStrokes where ink.noteParent != nil {
+            for ink in selectedStrokes where ink.noteParent != nil ||
+                (dropTargetNoteID != nil && StickyNoteGeometry.canAttach(ink)) {
                 renderInk(ink, in: ctx, frame: frame, preview: false)
             }
         }
