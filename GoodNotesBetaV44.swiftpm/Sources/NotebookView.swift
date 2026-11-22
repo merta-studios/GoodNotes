@@ -3069,8 +3069,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if let parent = stroke.noteParent { copy.noteParent = noteIDs[parent] ?? parent }
                 copies.append(copy)
             }
+            // Select only objects that were explicitly selected before the
+            // duplicate. Children copied with their note remain grouped, while
+            // independently selected inner strokes remain movable afterward.
+            let copiedSelection = Set(zip(originals, copies).compactMap { source, copy in
+                selectedIDs.contains(source.id) || action == .paste && source.noteParent == nil
+                    ? copy.id : nil
+            })
             page.strokes += copies
-            selectedIDs = Set(copies.filter { $0.noteParent == nil }.map(\.id))
+            selectedIDs = copiedSelection
             if action == .paste || selectionPath.isEmpty {
                 if let box = SelectionGeometry.bounds(of: copies) {
                     selectionPath = [CGPoint(x: box.minX, y: box.minY),
