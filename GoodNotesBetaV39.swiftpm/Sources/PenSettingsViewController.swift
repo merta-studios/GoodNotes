@@ -549,7 +549,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                 }
             }
         } else if details {
-            if family == .main {
+            if family == .main && options.activeKind != "fountain" {
                 toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
                     self?.edit { $0.setHold(on) }
                 }

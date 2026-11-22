@@ -52,7 +52,7 @@ assert "abs(point.x - bottom.x) <= horizontalHalfSpan" in view
 assert "abs(point.y - bounds.midY) <= sideHalfSpan" in view
 assert "horizontalHalfSpan = dockSize.width / 2 + 70" in view
 assert "case .polyline:" in model and "static func simplify(" in fit
-assert "resizedRectangle(template, to: corner)" in view
+assert "resizedRectangle(template, to: target)" in view
 assert "shape.corners = corners" in view
 assert "shape.start = opposite" in view
 assert "shape.end = corners[handle]" in view and "projectionU" in view

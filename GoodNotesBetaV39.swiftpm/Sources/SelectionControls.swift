@@ -1,7 +1,8 @@
 import UIKit
 
 enum SelectionAction: Equatable, Hashable {
-    case recolor, duplicate, delete, resize, menu, cut, front, back, copy, paste, screenshot
+    case recolor, strokeSettings, pointsMode, duplicate, delete, resize, menu,
+         cut, front, back, copy, paste, screenshot
 }
 
 // Small original glyphs for the selection bar. The edit menu itself is UIKit's
@@ -39,6 +40,7 @@ enum SelectionGlyph {
                 image.draw(in: CGRect(x: 0, y: 0, width: 28, height: 28))
             }.withRenderingMode(.alwaysOriginal)
         }
+        if action == .strokeSettings { return UIImage(systemName: "lineweight") }
         if action == .delete { return UIImage(systemName: "trash") }
         if action != .copy && action != .duplicate && action != .resize { return nil }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
@@ -95,6 +97,17 @@ final class SelectionActionBar: UIView {
     private(set) var buttons: [(SelectionAction, AccessoryButton)] = []
     private let colorDivider = UIView()
     var resizing = false { didSet { setNeedsLayout() } }
+    var allowsStrokeSettings = false { didSet { setNeedsLayout() } }
+    var allowsPointsMode = false { didSet { setNeedsLayout() } }
+    var preferredWidth: CGFloat { CGFloat(visibleButtons.count) * 43 + 7 }
+    private var visibleButtons: [(SelectionAction, AccessoryButton)] {
+        buttons.filter { pair in
+            if pair.0 == .resize && resizing { return false }
+            if pair.0 == .strokeSettings && !allowsStrokeSettings { return false }
+            if pair.0 == .pointsMode && !allowsPointsMode { return false }
+            return true
+        }
+    }
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = AppTheme.surface
@@ -103,12 +116,15 @@ final class SelectionActionBar: UIView {
         layer.cornerRadius = 20
         colorDivider.backgroundColor = AppTheme.border
         addSubview(colorDivider)
-        for action in [SelectionAction.recolor, .copy, .duplicate, .resize, .menu] {
+        for action in [SelectionAction.recolor, .strokeSettings, .pointsMode, .copy, .duplicate, .resize, .menu] {
             let button: AccessoryButton = action == .menu ? TransientMenuButton(frame: .zero) :
                 AccessoryButton(frame: .zero)
             button.setImage(SelectionGlyph.image(for: action), for: .normal)
+            if action == .pointsMode { button.setTitle("⋮", for: .normal) }
             button.tintColor = AppTheme.ink
             button.accessibilityLabel = [SelectionAction.recolor: "Farbe ändern",
+                                         .strokeSettings: "Stiftdicke anpassen",
+                                         .pointsMode: "Punkte verschieben",
                                          .copy: "Kopieren",
                                          .duplicate: "Duplizieren",
                                          .resize: "Größe anpassen",
@@ -157,13 +173,13 @@ final class SelectionActionBar: UIView {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let shown = buttons.filter { !resizing || $0.0 != .resize }
+        let shown = visibleButtons
+        for (_, button) in buttons { button.isHidden = true }
         for (index, pair) in shown.enumerated() {
             pair.1.isHidden = false
             pair.1.frame = CGRect(x: 7 + CGFloat(index) * 43, y: 2,
                                   width: 36, height: 36)
         }
-        if resizing { buttons.first { $0.0 == .resize }?.1.isHidden = true }
         colorDivider.frame = CGRect(x: 47, y: 9, width: 1, height: 22)
     }
     @objc private func pressed(_ sender: AccessoryButton) {

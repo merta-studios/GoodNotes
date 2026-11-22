@@ -342,6 +342,7 @@ struct InkAppearance: Codable, Equatable {
     var markerOpacity = 1.0
     var tapeRevealed = false
     var straightTape = false
+    var straightMarker = false
     var pencilPressure = true
     var pencilTilt = true
     var reactToRotation = true
