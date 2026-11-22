@@ -13,7 +13,8 @@ assert 'dockGripOffset = .zero' in view and 'dockHoldOrigin = dockTouchOrigin' i
 assert 'final class PencilSwitch: UIControl' in switch and 'sendActions(for: .valueChanged)' in switch
 assert 'laserOverlay.contact = nil' in view
 assert 'ctx.addLines(between: points)' in view
-assert 'interior / total >= 0.23' in geometry
+assert 'SelectionCoverage.fraction(points: points' in geometry
+assert 'contains: containsCenter) >= 0.23' in geometry
 assert 'consumedWindowTouches.insert(touch)' in view
 assert 'window.addSubview(container)' in (p / 'PenPaletteViewController.swift').read_text()
 assert (p / 'NoteColorDock.swift').read_text().count('goodnotes.noteColorIndex') == 2

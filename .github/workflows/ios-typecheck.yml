@@ -75,4 +75,9 @@ jobs:
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/PenButtonTransition.swift"
           "$RUNNER_TEMP/pen-contract"
+          cp scripts/selection_coverage_contract.swift "$RUNNER_TEMP/main.swift"
+          xcrun swiftc -o "$RUNNER_TEMP/selection-contract" \
+            "$RUNNER_TEMP/main.swift" \
+            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/SelectionCoverage.swift"
+          "$RUNNER_TEMP/selection-contract"
           python3 scripts/check_v42.py

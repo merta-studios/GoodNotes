@@ -91,21 +91,8 @@ enum SelectionGeometry {
                 mode == .rectangle ? (p.x >= minX && p.x <= maxX &&
                     p.y >= minY && p.y <= maxY) : contains(p, polygon: polygon)
             }
-            if points.count == 1 { return containsCenter(points[0]) ? stroke.id : nil }
-            var total: CGFloat = 0
-            var interior: CGFloat = 0
-            for (a, b) in zip(points, points.dropFirst()) {
-                let length = hypot(b.x - a.x, (b.y - a.y) * InkGeometry.pageAspect)
-                guard length > 0 else { continue }
-                total += length
-                for part in 0..<8 {
-                    let t = (CGFloat(part) + 0.5) / 8
-                    let point = CGPoint(x: a.x + (b.x - a.x) * t,
-                                        y: a.y + (b.y - a.y) * t)
-                    if containsCenter(point) { interior += length / 8 }
-                }
-            }
-            guard total > 0, interior / total >= 0.23 else { return nil }
+            guard SelectionCoverage.fraction(points: points,
+                aspect: InkGeometry.pageAspect, contains: containsCenter) >= 0.23 else { return nil }
             return stroke.id
         })
     }
