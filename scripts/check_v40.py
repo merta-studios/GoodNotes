@@ -21,6 +21,13 @@ assert 'let paperTop = upperGreenBaseHeight + secondBarHeight + statusInset + 3'
 assert 'if width < 6 || height < 6 || width * height < 60' in view
 assert 'state.activeKind != options.activeKind' in (p / 'PenDockView.swift').read_text()
 assert 'picker?.setColor(color)' in (p / 'PenPaletteViewController.swift').read_text()
+assert 'eyedropperArrow.isHidden = false' in (p / 'PenPaletteViewController.swift').read_text()
+assert 'guard self.floatingVisibilityEpoch == epoch else { return }' in view
+assert 'let speedReduction = 0.75' in view
+assert 'selectedStrokes.contains { eligibleForStrokeSettings($0) }' in view
+assert 'if self.page.strokes[index].tool != .pencil' in view
+assert 'onBubbleDismiss?()' in (p / 'SelectionStrokeSettingsViewController.swift').read_text()
+assert 'UICanvasFeedbackGenerator(view: self).pathCompleted(at:' in (p / 'EraserControls.swift').read_text()
 assert 'let paintedRadius = radius + CGFloat(stroke.appearance.widthMM)' in (p / 'SelectionGeometry.swift').read_text()
 assert 'var fountainRotation = true' in (p / 'PenPreferences.swift').read_text()
 assert 'final class PenThicknessSlider' in (p / 'PenSettingsViewController.swift').read_text()

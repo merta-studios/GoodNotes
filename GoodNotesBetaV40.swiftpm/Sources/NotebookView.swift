@@ -367,7 +367,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var dockHoldOrigin: CGPoint = .zero
     private var dockHoldCenter: CGPoint = .zero
     private var dockGripOffset: CGPoint = .zero
-    private var draggingAsSquare = false
     private var outgoingBar: UIView?
     private let eraserSizesClip = UIView()
     private let floatingIcon = UIImageView()
@@ -782,10 +781,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func selectPrepared(_ kind: PreparedTool, from button: ToolButton) {
         guard activePencil == nil else { return }
         buttonFeedback(button, wasPencil: button.wasPressedByPencil)
+        let wasLaserOpen = openPopover == .laser
         closePenPanel(animated: false)
         closePopover(animated: false)
         if preparedTool == kind && kind == .laser {
-            showPopover(.laser)
+            if !wasLaserOpen { showPopover(.laser) }
             return
         }
         let oldTile = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
@@ -3553,7 +3553,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             dockHoldCenter = floatingBar.layer.presentation()?.position ?? floatingBar.center
             dockGripOffset = CGPoint(x: dockHoldCenter.x - dockHoldOrigin.x,
                                       y: dockHoldCenter.y - dockHoldOrigin.y)
-            draggingAsSquare = false
             lastPreviewDock = floatingDock
             draggingFloating = false
             floatingBar.layer.shadowOpacity = 0.31 // Armed, not moving yet.
@@ -3573,7 +3572,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let square = region == nil
             let target = square ? point :
                 CGPoint(x: point.x + dockGripOffset.x, y: point.y + dockGripOffset.y)
-            draggingAsSquare = square
             floatingBar.center = target
         case .ended, .cancelled, .failed:
             floatingBar.layer.shadowOpacity = 0.20

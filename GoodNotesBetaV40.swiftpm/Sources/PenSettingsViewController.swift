@@ -119,6 +119,13 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         label.textColor = AppTheme.ink
         append(label, height: 64)
     }
+    private func shortExplanation(_ text: String) {
+        let label = UILabel()
+        label.text = text
+        label.font = AppTheme.futuraDemi(12)
+        label.textColor = AppTheme.muted
+        append(label, height: 26)
+    }
     private func preview(_ options: PenFamilyOptions, sizeIndex: Int? = nil) {
         let preview = PenWavePreview()
         preview.family = family
@@ -603,7 +610,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                    value: options.subtype.fountainRotation) { [weak self] on in
                 self?.edit { $0.updateSubtype { $0.fountainRotation = on } }
             }
-            explanation("Nur mit kompatiblem Apple Pencil Pro")
+            shortExplanation("Nur mit kompatiblem Apple Pencil Pro")
             toggle("Stärke nach Geschwindigkeit einstellen",
                    value: options.subtype.speedPressure) { [weak self] on in
                 self?.edit { $0.updateSubtype { $0.speedPressure = on } }
