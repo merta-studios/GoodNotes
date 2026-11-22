@@ -800,11 +800,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         refreshSelection()
         layoutIfNeeded()
         selectedTile.frame = oldTile
+        if kind == .laser {
+            laserChevron.alpha = 0
+            laserChevron.transform = CGAffineTransform(scaleX: 0.4, y: 0.4)
+        }
         let destination = button.frame.insetBy(dx: 1, dy: 1)
         UIView.animate(withDuration: 0.27, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.selectedTile.frame = destination
             self.laserChevron.alpha = kind == .laser ? 1 : 0
+            self.laserChevron.transform = .identity
         } completion: { _ in
             self.animatingSelectedTile = false
             self.setNeedsLayout()
@@ -4067,10 +4072,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let secondIndex = sourceIndices[min(1, sourceIndices.count - 1)]
             let initialDistance = hypot(points[min(1, points.count - 1)].x - points[0].x,
                                         points[min(1, points.count - 1)].y - points[0].y)
+            let initialInterval = stroke.samples[secondIndex].time - stroke.samples[firstIndex].time
+            let initialSpeed = initialDistance / max(0.004, CGFloat(initialInterval))
+            let initialFast = min(1, max(0, (initialSpeed - 280) / 600))
             let initialForce = appearance.speedPressure ? FountainNib.speedForce(
-                distance: initialDistance,
-                interval: stroke.samples[secondIndex].time - stroke.samples[firstIndex].time) :
-                CGFloat(stroke.samples[firstIndex].force)
+                distance: initialDistance, interval: initialInterval) :
+                CGFloat(stroke.samples[firstIndex].force) * (1 - 0.75 * initialFast)
             var eased = initialForce
             for i in points.indices {
                 let currentIndex = sourceIndices[i]
@@ -4080,7 +4087,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let interval = stroke.samples[currentIndex].time - stroke.samples[previousIndex].time
                 let speed = distance / max(0.004, CGFloat(interval))
                 let raw = CGFloat(stroke.samples[currentIndex].force)
-                let speedReduction = min(0.36, max(0, (speed - 350) / 1800))
+                let speedReduction = 0.75 * min(1, max(0, (speed - 280) / 600))
                 let force = appearance.speedPressure ? FountainNib.speedForce(
                     distance: distance, interval: interval) : raw * (1 - speedReduction)
                 eased += (force - eased) * 0.16
@@ -5480,9 +5487,10 @@ private final class ToolPreviewOverlay: UIView {
                                               height: max(8, inkDiameter), rolls: [nibRoll]))
                 ctx.fillPath()
             } else if fountainNib {
-                let taper = 1 - CGFloat(fountainSharpness) / 100 * 0.94
-                let nibRadius = radius * FountainNib.widthFactor(force: 0.4,
-                    sensitivity: fountainPressure) * taper
+                // Hover represents a mid-stroke impression, not the tiny
+                // pointed cap at the beginning of a sharp fountain stroke.
+                let nibRadius = radius * FountainNib.widthFactor(force: 0.5,
+                    sensitivity: fountainPressure)
                 let minor = 1 - 0.88 * CGFloat(fountainRounding) / 3
                 ctx.saveGState()
                 ctx.translateBy(x: location.x, y: location.y)

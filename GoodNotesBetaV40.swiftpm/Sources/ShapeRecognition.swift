@@ -218,7 +218,7 @@ enum ShapeRecognition {
                 return sum + abs(r - 1)
             } / CGFloat(points.count)
             let aspectRatio = max(rx, ry) / max(0.00001, min(rx, ry))
-            if candidate.count >= 6 && normalizedError < 0.15 {
+            if candidate.count >= 5 && normalizedError < 0.12 {
                 let centerPage = pagePoint(center)
                 if aspectRatio < 1.18 {
                     let radius = (rx + ry) / 2
