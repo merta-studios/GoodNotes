@@ -5,13 +5,12 @@ import UIKit
 // retains the actual nib ellipse at ends, on turns, and on Pencil hover.
 enum FountainNib {
     static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {
-        // Neutral contact equals the configured width. Sensitivity changes
-        // the pressure range, not the baseline or the hover diameter.
+        // Pressure only adds width to the configured nib; raising sensitivity
+        // must never make the same force produce a thinner line.
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
         let physicalForce = max(0, min(1, force))
-        // Zero means nearly constant width; four gives a broad, visible
-        // force range. Never invert the displayed 0...4 sensitivity slider.
-        return max(0.20, 1 + (physicalForce - 0.42) * (0.18 + 5.1 * level))
+        let positiveGain = 0.12 + 2.55 * level
+        return 1 + physicalForce * positiveGain
     }
 
     static func speedForce(distance: CGFloat, interval: TimeInterval) -> CGFloat {

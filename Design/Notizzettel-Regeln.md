@@ -88,3 +88,14 @@ Der tatsächliche iPad-/Pencil-Test bleibt erforderlich; Quelltextprüfungen kö
 - Offen bleibt am unteren rechten Eck nur die dunkle Falte. Eingeklappt liegt das dunkle Dreieck nach innen; die dickere Umrandung darf nicht über das Dreieck gezogen werden.
 
 **Validierung:** Quelltext-Contracts und iOS-SDK-Typcheck sind kein Gerätetest. Mit Pencil/Finger auf dem iPad prüfen.
+
+## V51 – Punktmodus und Faltenform (neueste Vorgabe)
+
+Dieser Abschnitt ersetzt die widersprechenden früheren Faltenregeln für die Darstellung und präzisiert den Punkte-Modus; die V50-Tap-Regel für freie Handschrift bleibt bestehen.
+
+- Eine im Zettel zugeordnete geometrische Form lässt sich im Modus „Punkte verschieben“ direkt an ihrer tatsächlich getroffenen Linie als ganze Form bewegen.
+- Wird ein Punkt/Anker einer solchen Form gezogen, bleibt er innerhalb des Zettelrechtecks; die Form behält ihre Zettelzuordnung und darf durch diesen Griff nicht auf das Papier ausgegliedert werden.
+- Die Falte folgt der Skizze: genau das dunkle Dreieck mit den Eckpunkten oben links, oben rechts und unten links innerhalb des kleinen Faltquadrats. Beim offenen Zettel wird das helle komplementäre Dreieck entfernt; keine zweite helle Dreiecksfläche und keine Abrundung der Faltdiagonale.
+- Beim eingeklappten Zettel wird die kräftige Umrandung an der Falte ausgespart und nicht über das dunkle Faltdreieck gezeichnet. Die Faltdiagonale bleibt gerade und scharf; keine Rundung als Ersatz.
+
+**Validierung:** Diese Regeln müssen mit Formlinie/Anker und Zettelfalte auf dem iPad geprüft werden. Quelltext-Contracts und iOS-SDK-Typcheck sind kein Ersatz für den Pencil-/Gerätetest.
