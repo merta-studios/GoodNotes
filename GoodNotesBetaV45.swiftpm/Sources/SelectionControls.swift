@@ -30,12 +30,13 @@ enum SelectionGlyph {
             }.withRenderingMode(.alwaysTemplate)
         }
         let names: [SelectionAction: String] = [
-            .copy: "B01Copy", .duplicate: "B01Duplicate",
+            .copy: "B01Copy", .duplicate: "B01DuplicateGreen",
             .resize: "B01Resize", .cut: "B01Cut", .paste: "B01Paste",
             .delete: "B01Delete", .front: "B02Front", .back: "B02Back",
             .screenshot: "B04Screenshot"
         ]
-        if let name = names[action], let image = UIImage(named: name) {
+        if let name = names[action], let image = UIImage(named: name, in: .module,
+                                                           compatibleWith: nil) {
             return UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28)).image { _ in
                 image.draw(in: CGRect(x: 0, y: 0, width: 28, height: 28))
             }.withRenderingMode(.alwaysOriginal)

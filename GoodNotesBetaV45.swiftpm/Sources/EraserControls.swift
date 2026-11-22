@@ -580,19 +580,37 @@ final class UndoTimelineView: UIView {
 
 // Empty contextual bar, deliberately pass-through until actions are defined.
 final class EmptyRadialBar: UIView {
+    var direction: CGFloat = 0 { didSet { setNeedsDisplay() } }
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = AppTheme.surface
-        layer.borderColor = AppTheme.border.cgColor
-        layer.borderWidth = 1
-        layer.cornerRadius = 16
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowRadius = 12
-        layer.shadowOpacity = 0.22
-        layer.shadowOffset = CGSize(width: 0, height: 4)
+        backgroundColor = .clear
+        isOpaque = false
         isUserInteractionEnabled = false
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let radius = min(bounds.width, bounds.height) / 2 - 4
+        let inner = radius - 25
+        let chosen = Int((direction / (.pi / 2)).rounded()) & 3
+        for sector in 0..<4 {
+            let start = CGFloat(sector) * .pi / 2 - .pi / 4
+            let end = start + .pi / 2
+            let path = UIBezierPath()
+            path.addArc(withCenter: center, radius: radius, startAngle: start,
+                        endAngle: end, clockwise: true)
+            path.addArc(withCenter: center, radius: inner, startAngle: end,
+                        endAngle: start, clockwise: false)
+            path.close()
+            ctx.setFillColor((sector == chosen ? AppTheme.hover : AppTheme.surface).cgColor)
+            ctx.addPath(path.cgPath); ctx.fillPath()
+            ctx.setStrokeColor(AppTheme.border.cgColor)
+            ctx.setLineWidth(1)
+            ctx.addPath(path.cgPath); ctx.strokePath()
+        }
+    }
 }
 
 final class GlassBackButton: GlassCloseButton {

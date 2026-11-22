@@ -507,10 +507,11 @@ final class PenDockView: UIView {
                 ctx.scaleBy(x: scale, y: scale)
                 ctx.translateBy(x: -14, y: -14)
                 if family == .tape {
-                    // A single turned Tape nib is visibly oval; unlike a
-                    // short swept ribbon it matches the selected preview.
-                    ctx.addPath(TapeNib.sweptPath(points: [CGPoint(x: 14, y: 14)],
-                        height: max(8, previewWidth), rolls: [.pi / 3]))
+                    // Longer swept tape with the selected thickness, clipped
+                    // only at the button edge rather than shortened to a dot.
+                    ctx.addPath(TapeNib.sweptPath(points: [CGPoint(x: 4, y: 14),
+                        CGPoint(x: 24, y: 14)], height: max(8, previewWidth),
+                        rolls: [.pi / 3, .pi / 3]))
                 } else {
                     ctx.addPath(MarkerNib.sweptPath(points: [start, end],
                         inkWidth: previewWidth, rolls: [0, 0]))

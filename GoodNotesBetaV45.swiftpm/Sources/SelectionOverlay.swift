@@ -105,7 +105,8 @@ final class SelectionOverlay: UIView {
         let handles = resizeMode ? resizeHandles() : shapeHandles.map(screen)
         let visibleIndices = resizeMode ? visibleResizeHandleIndices() : Array(handles.indices)
         for index in visibleIndices where !manipulating || index == activeHandle {
-            drawHandle(at: handles[index], middle: resizeMode && index >= 4, in: ctx)
+            drawHandle(at: handles[index], middle: resizeMode && index >= 4,
+                       vertical: resizeMode && index >= 6, in: ctx)
         }
         if resizeMode, let rotate = rotationHandle(), !manipulating || activeHandle == -1 {
             let circle = CGRect(x: rotate.x - 12, y: rotate.y - 12, width: 24, height: 24)
@@ -122,13 +123,17 @@ final class SelectionOverlay: UIView {
         ctx.restoreGState()
     }
 
-    private func drawHandle(at p: CGPoint, middle: Bool, in ctx: CGContext) {
+    private func drawHandle(at p: CGPoint, middle: Bool, vertical: Bool,
+                            in ctx: CGContext) {
         ctx.setFillColor(inkColor.cgColor)
-        let box = middle ? CGRect(x: p.x - 8, y: p.y - 4, width: 16, height: 8) :
+        let box = middle ? CGRect(x: p.x - (vertical ? 4 : 8),
+            y: p.y - (vertical ? 8 : 4), width: vertical ? 8 : 16,
+            height: vertical ? 16 : 8) :
             CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)
-        ctx.fillEllipse(in: box)
+        let path = UIBezierPath(roundedRect: box, cornerRadius: middle ? 4 : 7)
+        ctx.addPath(path.cgPath); ctx.fillPath()
         ctx.setStrokeColor(UIColor.white.cgColor)
         ctx.setLineWidth(1.7)
-        ctx.strokeEllipse(in: box)
+        ctx.addPath(path.cgPath); ctx.strokePath()
     }
 }

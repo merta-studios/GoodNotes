@@ -26,8 +26,10 @@ enum PencilGrain {
         // Keep each cloud centered at the actual tip, including the first and
         // last stamp. Hatching comes from grain orientation, not a footprint
         // stretched along the path beyond its endpoints.
-        let major = radius * (1 + 2.3 * tilt)
-        let minor = radius * (1 - 0.28 * tilt)
+        // Tilt spreads small ROUND grains in a narrow hatch along the nib
+        // azimuth; the cloud must not become a broad blurry ellipse.
+        let major = radius * (1 + 3.3 * tilt)
+        let minor = radius * (0.68 - 0.18 * tilt)
         // A larger footprint needs proportional AREA coverage. The old nearly
         // constant count packed tiny tips dark and left wide tips washed out.
         // Pressure changes density and opacity independently of selected mm.
@@ -58,7 +60,7 @@ enum PencilGrain {
             let x = center.x + u * c - v * s
             let y = center.y + u * s + v * c
             let dot: CGFloat = previewQuality ? 0.48 + random() * 0.45 :
-                max(0.16, diameter * 0.13) * (0.7 + random() * 0.6)
+                0.34 * (0.7 + random() * 0.6)
             let alpha = previewQuality ?
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
                 (0.16 + random() * 0.23) * (0.15 + 1.65 * pow(pressure, 1.8))
