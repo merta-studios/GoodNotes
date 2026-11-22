@@ -66,7 +66,7 @@ Die folgenden Regeln beschreiben die vom Nutzer verlangte Semantik, nicht bloß 
 
 ## V48 – Geräte-Nachbesserungen (weiterhin zu testen)
 
-- Direkte Taps auf zugeordnete Handschrift im ausgeklappten Zettel wählen diese zuerst aus, auch wenn zuvor der ganze Zettel im Größenmodus gewählt war. Eine neue Auswahl zeigt nur ihre eigene Kontur, nicht die des zuvor gewählten Zettels.
+- Frühere V48-Regel (durch V50-Gerätefeedback ersetzt): Direkte Taps auf zugeordnete Handschrift wählten diese einzeln aus. Ab V50 gilt stattdessen: freie Handschrift wird per Tap nicht einzeln ausgewählt; geometrische Formen bleiben tappbar. Eine neue Formauswahl zeigt nur ihre eigene Kontur.
 - Das Ziehen der Auswahl per Pencil Pro darf beim Drehen und an Resize-Griffen das Überführen zu einem anderen ausgeklappten Zettel beziehungsweise zurück aufs Papier nicht abschalten. Inhalte des Zettels skalieren beim Resize des Zettels weiterhin nicht.
 - Die Rundungen und der Knick sind kleiner; die Ecke zeigt nur ein dunkleres Dreieck, keine helle zweite Fläche. Im eingeklappten Zustand folgt die Kontur der Diagonale statt über das Dreieck zu laufen.
 - Der Radierer bleibt an die beim Beginn bestimmte Region gebunden, darf am Rand des Zettels aber nicht auf einen wirkungslosen Radius schrumpfen; den Zettel selbst radiert er nie.
@@ -80,3 +80,11 @@ Die folgenden Regeln beschreiben die vom Nutzer verlangte Semantik, nicht bloß 
 - Die offene Fläche hat keinen ausgeschnittenen papierhellen zweiten Knick mehr: ein dunkleres Dreieck liegt auf dem durchgehenden Blatt. Die geschlossene Außenkontur läuft um die Ecke statt diagonal durch das Dreieck.
 
 Der tatsächliche iPad-/Pencil-Test bleibt erforderlich; Quelltextprüfungen können den Bericht des Nutzers nicht widerlegen.
+
+## V50 – Tap, Größenmodus und Falte (Gerätebefund)
+
+- Freie Handschrift **im Zettel** wird durch Tap niemals einzeln ausgewählt, auch nicht als normale gerade Linie. Nur geometrisch erkannte Objekte sind per Tap einzeln wählbar; ihre Lasso-Umkreisung bleibt davon unabhängig.
+- Finger-Tap und Pencil-Lasso-Tap auf einen offenen Zettel wählen das Blatt unmittelbar im Modus „Größe ändern“, auch nach einer anderen Auswahl. Interne Handschrift verdeckt dabei den Zettel-Tap nicht.
+- Offen bleibt am unteren rechten Eck nur die dunkle Falte. Eingeklappt liegt das dunkle Dreieck nach innen; die dickere Umrandung darf nicht über das Dreieck gezogen werden.
+
+**Validierung:** Quelltext-Contracts und iOS-SDK-Typcheck sind kein Gerätetest. Mit Pencil/Finger auf dem iPad prüfen.
