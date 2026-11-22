@@ -1820,7 +1820,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let samples = page.strokes[index].samples
             let recognized = ShapeRecognition.recognize(samples, pageWidth: pageFrame.width)
             let polygon = ShapeChains.contour(samples.map(\.point), pageWidth: pageFrame.width)
-            let existingAnchors: [CGPoint] = page.strokes.dropLast().flatMap { stroke in
+            let existingAnchors: [CGPoint] = page.strokes.dropLast().flatMap { stroke -> [CGPoint] in
                 guard stroke.tool == .drawShape, let shape = stroke.shape,
                       shape.kind == .line || shape.kind == .polyline else { return [] }
                 return [shape.start, shape.end]
