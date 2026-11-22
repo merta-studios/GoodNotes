@@ -7,9 +7,11 @@ enum FountainNib {
     static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {
         // Neutral contact equals the configured width. Sensitivity changes
         // the pressure range, not the baseline or the hover diameter.
-        let level = CGFloat(4 - max(0, min(4, sensitivity))) / 4
+        let level = CGFloat(max(0, min(4, sensitivity))) / 4
         let physicalForce = max(0, min(1, force))
-        return max(0.17, 1 + (physicalForce - 0.42) * (1.25 + 5.0 * level))
+        // Zero means nearly constant width; four gives a broad, visible
+        // force range. Never invert the displayed 0...4 sensitivity slider.
+        return max(0.20, 1 + (physicalForce - 0.42) * (0.18 + 5.1 * level))
     }
 
     static func speedForce(distance: CGFloat, interval: TimeInterval) -> CGFloat {
