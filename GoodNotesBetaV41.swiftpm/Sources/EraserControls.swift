@@ -460,6 +460,7 @@ final class OutsidePopoverTouch: UIGestureRecognizer {
 // the ONLY path that changes its value and emits feedback / valueChanged.
 final class PencilSwitch: UIControl {
     var wasPressedByPencil = false
+    var onTintColor: UIColor = AppTheme.penSelection { didSet { updateAppearance(animated: false) } }
     var isOn = false { didSet { updateAppearance(animated: window != nil) } }
     private let track = UIView()
     private let thumb = UIView()
@@ -501,7 +502,7 @@ final class PencilSwitch: UIControl {
     private func updateAppearance(animated: Bool) {
         accessibilityValue = isOn ? "Ein" : "Aus"
         let changes = {
-            self.track.backgroundColor = self.isOn ? AppTheme.penSelection : AppTheme.modeRest
+            self.track.backgroundColor = self.isOn ? self.onTintColor : AppTheme.modeRest
             self.track.layer.borderColor = AppTheme.border.cgColor
             self.thumb.backgroundColor = .white
             self.thumb.center.x = self.isOn ? self.bounds.width - self.bounds.height / 2 : self.bounds.height / 2
