@@ -37,7 +37,9 @@ enum PencilGrain {
         // This is executed for every stamp on every frame. Bounded work is
         // essential: the previous 180 grains × hundreds of points × redraws
         // made drawing lag even on a recent iPad.
-        let density: CGFloat = 2 + 34 * pow(pressure, 1.7)
+        let uprightSmall = 0.14 + 0.86 * min(1, pow(max(0.5, diameter) / 7, 1.4))
+        let pressureFactor = uprightSmall + (1 - uprightSmall) * tilt
+        let density: CGFloat = (2 + 34 * pow(pressure, 1.7)) * pressureFactor
         let tiltFactor: CGFloat = 1 + 2.0 * tilt
         let count: Int = previewQuality ? min(180, max(6, Int(
             (18 + 30 * pressure) * pow(footprint / 3, 2) * (1 + 0.7 * tilt)))) :
@@ -64,7 +66,7 @@ enum PencilGrain {
             let alpha = previewQuality ?
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
                 (0.16 + random() * 0.23) * (0.15 + 1.65 * pow(pressure, 1.8))
-            let smallUpright = 0.32 + 0.68 * min(1, diameter / 4)
+            let smallUpright = pressureFactor
             ctx.setAlpha(alpha * opacity * smallUpright * (1 + tilt * pressure * 0.8))
             // Tilt spreads ROUND grains along the Pencil azimuth; it must not
             // elongate individual grains or simply smear the existing dots.

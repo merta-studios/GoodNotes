@@ -509,9 +509,9 @@ final class PenDockView: UIView {
                 if family == .tape {
                     // Longer swept tape with the selected thickness, clipped
                     // only at the button edge rather than shortened to a dot.
-                    let ovalHeight = min(12, max(5, previewWidth * 0.48))
-                    ctx.addEllipse(in: CGRect(x: 2, y: 14 - ovalHeight / 2,
-                                                width: 24, height: ovalHeight))
+                    let ovalWidth = min(26, max(9, previewWidth * 1.05))
+                    ctx.addEllipse(in: CGRect(x: 14 - ovalWidth / 2, y: 10,
+                                                width: ovalWidth, height: 8))
                 } else {
                     ctx.addPath(MarkerNib.sweptPath(points: [start, end],
                         inkWidth: previewWidth, rolls: [0, 0]))

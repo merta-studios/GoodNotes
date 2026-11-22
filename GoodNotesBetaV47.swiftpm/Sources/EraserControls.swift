@@ -592,23 +592,41 @@ final class EmptyRadialBar: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let radius = min(bounds.width, bounds.height) / 2 - 38
+        let radius = min(bounds.width, bounds.height) / 2 - 33
         let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
-        let start = CGFloat(sector) * .pi / 2
+        // The previously free quarter, rotated by 180 degrees. The other
+        // three quarters have NO backing path or outline.
+        let start = CGFloat((sector + 1) & 3) * .pi / 2
         let end = start + .pi / 2
-        let arc = UIBezierPath(arcCenter: center, radius: radius,
-                              startAngle: start, endAngle: end, clockwise: false)
-        // Only ONE 90-degree arc exists. A stroked arc gives its two cut ends
-        // genuinely round caps rather than exposing the rest of the circle.
-        ctx.setLineCap(.round)
-        ctx.addPath(arc.cgPath)
-        ctx.setLineWidth(71)
+        let inner = radius - 27, outer = radius + 27 // ~20% thinner than V46
+        let corner: CGFloat = 6 // A gentle rounding, not full semicircle caps.
+        func point(_ r: CGFloat, _ t: CGFloat) -> CGPoint {
+            CGPoint(x: center.x + r * cos(t), y: center.y + r * sin(t))
+        }
+        let path = UIBezierPath()
+        path.move(to: point(inner, start + corner / inner))
+        path.addQuadCurve(to: point(inner + corner, start), controlPoint: point(inner, start))
+        path.addLine(to: point(outer - corner, start))
+        path.addQuadCurve(to: point(outer, start + corner / outer),
+                          controlPoint: point(outer, start))
+        path.addArc(withCenter: center, radius: outer,
+                    startAngle: start + corner / outer,
+                    endAngle: end - corner / outer, clockwise: false)
+        path.addQuadCurve(to: point(outer - corner, end), controlPoint: point(outer, end))
+        path.addLine(to: point(inner + corner, end))
+        path.addQuadCurve(to: point(inner, end - corner / inner),
+                          controlPoint: point(inner, end))
+        path.addArc(withCenter: center, radius: inner,
+                    startAngle: end - corner / inner,
+                    endAngle: start + corner / inner, clockwise: true)
+        path.close()
+        ctx.addPath(path.cgPath)
+        ctx.setFillColor(AppTheme.surface.cgColor)
+        ctx.fillPath()
+        ctx.addPath(path.cgPath)
         ctx.setStrokeColor(AppTheme.border.cgColor)
-        ctx.strokePath()
-        ctx.addPath(arc.cgPath)
-        ctx.setLineWidth(69)
-        ctx.setStrokeColor(AppTheme.surface.cgColor)
+        ctx.setLineWidth(1)
         ctx.strokePath()
     }
 }
