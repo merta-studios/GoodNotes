@@ -888,6 +888,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         clearSelection() // A Lasso selection never belongs to a prepared tool.
         let comingFromLasso = tool == .lasso && preparedTool == nil && kind == .laser
         let oldTile = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
+        if comingFromLasso { shrinkSelectedTile(from: oldTile) }
         let wasVisible = !floatingBar.isHidden && !floatingHidden
         let departing = wasVisible ? floatingBar.snapshotView(afterScreenUpdates: false) : nil
         departing?.bounds = floatingBar.bounds
@@ -1094,7 +1095,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBar.isHidden = newTool == .lasso
         if newTool != .lasso { configureFloating(square: false, edge: floatingDock) }
         let previousLassoFrame = lassoButton.layer.presentation()?.frame ?? lassoButton.frame
-        let previousTileFrame = selectedTile.frame
+        let previousTileFrame = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
+        if comingFromLaser { shrinkSelectedTile(from: previousTileFrame) }
         refreshSelection()
         penDock.mainKind = penSettings.options(.main).activeKind
         penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
@@ -3457,6 +3459,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              animator: any UIEditMenuInteractionAnimating) {
         pasteMenuVisible = false
         selectionMenuRequested = false
+    }
+
+    private func shrinkSelectedTile(from frame: CGRect) {
+        guard let ghost = selectedTile.snapshotView(afterScreenUpdates: false) else { return }
+        ghost.frame = frame
+        ghost.isUserInteractionEnabled = false
+        lowerBar.insertSubview(ghost, aboveSubview: selectedTile)
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            ghost.alpha = 0
+            ghost.transform = CGAffineTransform(scaleX: 0.70, y: 0.70)
+        } completion: { _ in ghost.removeFromSuperview() }
     }
 
     private func updateSelectedTilePress() {
