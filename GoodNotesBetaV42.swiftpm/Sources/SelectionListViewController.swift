@@ -6,6 +6,7 @@ final class SelectionListViewController: UIViewController {
     let entries: [(SelectionAction, String, String)]
     var canPaste = false
     var onChoice: ((SelectionAction) -> Void)?
+    var onActivation: ((UIView, Bool) -> Void)?
 
     init(entries: [(SelectionAction, String, String)]) {
         self.entries = entries
@@ -57,9 +58,7 @@ final class SelectionListViewController: UIViewController {
     @objc private func choose(_ button: AccessoryButton) {
         guard entries.indices.contains(button.tag) else { return }
         let action = entries[button.tag].0
-        if button.wasPressedByPencil, #available(iOS 17.5, *) {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } else { UISelectionFeedbackGenerator().selectionChanged() }
-        dismiss(animated: true) { [weak self] in self?.onChoice?(action) }
+        onActivation?(button, button.wasPressedByPencil)
+        dismiss(animated: false) { [weak self] in self?.onChoice?(action) }
     }
 }

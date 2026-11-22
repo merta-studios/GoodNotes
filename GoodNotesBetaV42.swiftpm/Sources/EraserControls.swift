@@ -448,10 +448,10 @@ class GlassCloseButton: UIButton {
 // Dismissal observes the beginning of any touch outside the window without
 // swallowing drawing, dragging, tool changes, or finger navigation.
 final class OutsidePopoverTouch: UIGestureRecognizer {
-    var outsideTouch: ((CGPoint) -> Void)?
+    var outsideTouch: ((UITouch, CGPoint) -> Void)?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        for touch in touches { outsideTouch?(touch.location(in: view)) }
+        for touch in touches { outsideTouch?(touch, touch.location(in: view)) }
         state = .failed
     }
 }
@@ -462,6 +462,7 @@ final class PencilSwitch: UIControl {
     var wasPressedByPencil = false
     var onTintColor: UIColor = AppTheme.penSelection { didSet { updateAppearance(animated: false) } }
     var isOn = false { didSet { updateAppearance(animated: window != nil) } }
+    private var hovered = false
     private let track = UIView()
     private let thumb = UIView()
     private let tactile = UIImpactFeedbackGenerator(style: .medium)
@@ -481,6 +482,8 @@ final class PencilSwitch: UIControl {
         thumb.isUserInteractionEnabled = false
         addSubview(track)
         addSubview(thumb)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(hoverChanged(_:)))
+        addGestureRecognizer(hover)
         updateAppearance(animated: false)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -493,7 +496,7 @@ final class PencilSwitch: UIControl {
                              height: max(12, bounds.height - 8))
         thumb.layer.cornerRadius = thumb.bounds.height / 2
         thumb.layer.shadowColor = UIColor.black.cgColor
-        thumb.layer.shadowOpacity = 0.19
+        thumb.layer.shadowOpacity = hovered ? 0.38 : 0.19
         thumb.layer.shadowRadius = 2
         thumb.layer.shadowOffset = CGSize(width: 0, height: 1)
         thumb.center = CGPoint(x: isOn ? bounds.width - bounds.height / 2 : bounds.height / 2,
@@ -506,11 +509,25 @@ final class PencilSwitch: UIControl {
             self.track.layer.borderColor = AppTheme.border.cgColor
             self.thumb.backgroundColor = .white
             self.thumb.center.x = self.isOn ? self.bounds.width - self.bounds.height / 2 : self.bounds.height / 2
+            self.track.transform = self.hovered ? CGAffineTransform(scaleX: 1.035, y: 1.07) : .identity
+            self.thumb.transform = self.hovered ? CGAffineTransform(scaleX: 1.12, y: 1.12) : .identity
             self.alpha = self.isEnabled ? 1 : 0.45
         }
-        if animated { UIView.animate(withDuration: 0.18, animations: changes) }
+        if animated { UIView.animate(withDuration: 0.11,
+            delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+            animations: changes) }
         else { changes() }
         setNeedsLayout()
+    }
+    @objc private func hoverChanged(_ gesture: UIHoverGestureRecognizer) {
+        let next = (gesture.state == .began || gesture.state == .changed) &&
+            gesture.altitudeAngle > 0
+        guard hovered != next else { return }
+        hovered = next
+        UIView.animate(withDuration: 0.13, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.updateAppearance(animated: false)
+        }
     }
     override var isEnabled: Bool { didSet { updateAppearance(animated: false) } }
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {

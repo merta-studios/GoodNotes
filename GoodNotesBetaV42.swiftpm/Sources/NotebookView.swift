@@ -158,7 +158,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
     private var preparedTool: PreparedTool? = PreparedTool(rawValue:
         UserDefaults.standard.string(forKey: "goodnotes.preparedTool") ?? "")
-    private let laserChevron = UIImageView(image: UIImage(systemName: "chevron.down"))
+    private let laserChevron = UIImageView(image: UIImage(systemName: "chevron.down",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)))
+    private let laserTypeButton = AccessoryButton(frame: .zero)
     private var laserPointMode = UserDefaults.standard.object(forKey: "goodnotes.laserPointMode") as? Bool ?? true
     private let laserChoices = [AccessoryButton(frame: .zero), AccessoryButton(frame: .zero)]
     private let laserOverlay = LaserOverlay(frame: .zero)
@@ -319,6 +321,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return .fineliner
     }()
     private var queuedTool: (tool: DrawingTool, pencil: Bool)?
+    private var consumedWindowTouches: Set<UITouch> = []
     private var pageSize: CGSize = .zero
     private var canvasRect: CGRect = .zero
     private var zoom: CGFloat = 1
@@ -360,6 +363,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var heldShape: InkShape?
     private var strokeStartSnap: CGPoint?
     private var lastSnapAnchor: CGPoint?
+    private var lastFeedbackSnapAnchor: CGPoint?
     private var angleSnapDirection: Int?
     private let shapeFeedback = UIImpactFeedbackGenerator(style: .medium)
     private var floatingDock: DockEdge = DockEdge(rawValue:
@@ -373,11 +377,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var dockHoldOrigin: CGPoint = .zero
     private var dockHoldCenter: CGPoint = .zero
     private var dockGripOffset: CGPoint = .zero
+    private var dockPreviewSquare = false
     private var outgoingBar: UIView?
     private let eraserSizesClip = UIView()
     private let floatingIcon = UIImageView()
     private let penSettings = PenSettingsStore()
     private let penDock = PenDockView()
+    private let noteDock = NoteColorDock()
     private var activePenFamily: PenFamily {
         PenFamily.allCases.first(where: { $0.drawingTool == tool }) ?? .main
     }
@@ -391,7 +397,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func dockSize(for edge: DockEdge) -> CGSize {
         let side: Bool = edge == .left || edge == .right
         if let preparedTool, preparedTool.hasEmptyDock {
-            return CGSize(width: min(bounds.width - 20, 320), height: barHeight)
+            return CGSize(width: min(bounds.width - 20, preparedTool == .note ? 374 : 320),
+                          height: barHeight)
         }
         if tool == .eraser {
             let limit: CGFloat = side ? 270 : 366
@@ -468,6 +475,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingIcon.isHidden = true
         floatingBar.addSubview(floatingIcon)
         floatingBar.addSubview(penDock)
+        floatingBar.addSubview(noteDock)
+        laserTypeButton.restingColor = AppTheme.modeRest
+        laserTypeButton.accessibilityLabel = "Laserpointer-Typ wählen"
+        laserTypeButton.addTarget(self, action: #selector(openLaserTypes(_:)), for: .touchUpInside)
+        floatingBar.addSubview(laserTypeButton)
+        noteDock.onSelect = { [weak self] _ in
+            guard let self else { return }
+            self.legacyFeedback.selectionChanged()
+            self.legacyFeedback.prepare()
+        }
         configurePenDock()
         // The custom recognizer does not cancel a button tap on minor Pencil
         // slip: it only begins after a real 32-point drag.
@@ -507,8 +524,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         addSubview(penBubble)
         let dismiss = OutsidePopoverTouch(target: nil, action: nil)
         dismiss.cancelsTouchesInView = false
-        dismiss.outsideTouch = { [weak self] point in
+        dismiss.outsideTouch = { [weak self] touch, point in
             guard let self else { return }
+            if touch.type == .pencil && self.containsPage(point) &&
+               (self.penPanel != nil || self.openPopover != nil) &&
+               !(self.penPanel != nil && self.penBubble.frame.contains(point)) &&
+               !(self.openPopover != nil && self.popover.frame.contains(point)) {
+                self.consumedWindowTouches.insert(touch)
+                self.closePenPanel(animated: true)
+                self.closePopover(animated: true)
+                return
+            }
             if self.penPanel != nil && !self.penBubble.frame.contains(point) {
                 // Let the current opener toggle on its own touch-up. A new
                 // toolbar control closes the old shell at touch-down.
@@ -792,11 +818,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func selectPrepared(_ kind: PreparedTool, from button: ToolButton) {
         guard activePencil == nil else { return }
         buttonFeedback(button, wasPencil: button.wasPressedByPencil)
-        let wasLaserOpen = openPopover == .laser
         closePenPanel(animated: false)
         closePopover(animated: false)
-        if preparedTool == kind && kind == .laser {
-            if !wasLaserOpen { showPopover(.laser) }
+        if preparedTool == kind {
+            if kind.hasEmptyDock { setFloatingHidden(!floatingHidden) }
+            if kind == .laser {
+                laserChevron.layer.removeAllAnimations()
+                laserChevron.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+                UIView.animate(withDuration: 0.18) { self.laserChevron.transform = .identity }
+            }
             return
         }
         let oldTile = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
@@ -854,35 +884,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.setNeedsLayout()
         }
         updateHoverCursor()
-        // Equipping Laser only selects the tool; the second tap opens it.
+        // Laser type selection lives in its Bar-3 button, not on repeated Bar-2 taps.
     }
 
     @objc private func selectPen(_ sender: ToolButton) {
-        if preparedTool != nil {
-            preparedTool = nil
-            UserDefaults.standard.removeObject(forKey: "goodnotes.preparedTool")
-            // The prepared item never used the drawing tool. Explicitly
-            // re-enter the main pen instead of treating this as a repeat tap.
-            tool = .eraser
-            select(.fineliner, from: sender)
-            return
-        }
-        // Do not route the already selected main button through the generic
-        // "same tool" branch: a hosted panel or other popover used to consume
-        // the tap before the dock could be toggled.
-        if tool == .fineliner && preparedTool == nil && activePencil == nil {
+        // Decide from the *actual* selected family before closing any window
+        // or changing tool. The Bar-2 tile is shared by every pen family.
+        if PenButtonTransition.action(current: tool.rawValue,
+                                      prepared: preparedTool != nil) == .toggleDock {
+            guard activePencil == nil else { return }
             buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
             closePenPanel(animated: false)
             closePopover(animated: false)
             window?.rootViewController?.presentedViewController?.dismiss(animated: false)
-            // A repeat tap belongs to the main family, not the last
-            // subordinate tool or a panel's prior selected state.
-            penDock.display(.main, options: penSettings.options(.main))
             setFloatingHidden(!floatingHidden)
-            return
+        } else {
+            // Includes marker, pencil, tape, Draw Shape, eraser and prepared
+            // tools: selecting Main MUST NOT also hide its dock.
+            select(.fineliner, from: sender)
         }
-        // Eraser -> remembered subordinate; another inking tool -> main.
-        select(.fineliner, from: sender)
     }
     @objc private func selectEraser(_ sender: ToolButton) { select(.eraser, from: sender) }
 
@@ -890,6 +910,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         pencilGesture: Bool = false) {
         guard scrubOriginal == nil else { return }
         let fromPencil = pencilGesture || button?.wasPressedByPencil == true
+        let previousInk = preparedTool == nil && tool != .eraser && tool != .lasso ? tool : nil
         if preparedTool != nil {
             preparedTool = nil
             UserDefaults.standard.removeObject(forKey: "goodnotes.preparedTool")
@@ -915,6 +936,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let button {
                 buttonFeedback(button, wasPencil: fromPencil)
                 if newTool == .lasso {
+                    floatingBar.isHidden = true // Lasso never owns Bar 3.
                     if openPopover == .lassoAdvanced { closePopover() }
                     else { showPopover(.lasso) }
                 }
@@ -922,11 +944,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return
         }
-        if newTool != .eraser && newTool != .lasso {
-            // Save the ACTUAL last inking family, including the main pen;
-            // placeholder tools must never overwrite this preference.
-            lastNonEraserTool = newTool
-            UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.lastDrawingTool)
+        let last = PenButtonTransition.remembered(previous: previousInk?.rawValue,
+                                                   target: newTool.rawValue)
+        if let last, let remembered = DrawingTool(rawValue: last) {
+            // Also save the family being left for the eraser; never persist
+            // the temporary .fineliner placeholder of a prepared tool.
+            lastNonEraserTool = remembered
+            UserDefaults.standard.set(remembered.rawValue, forKey: PreferenceKey.lastDrawingTool)
         }
         // A new tool always restores the dock, but its visibility is NOT saved.
         if floatingHidden { floatingHidden = false; floatingBar.isHidden = false }
@@ -1041,6 +1065,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         popover.contentView.addSubview(popoverBack)
         for (index, choice) in laserChoices.enumerated() {
             choice.setTitle(index == 0 ? "Punkt" : "Linie", for: .normal)
+            choice.setImage(LaserTypeArtwork.image(point: index == 0), for: .normal)
+            choice.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 5)
             choice.setTitleColor(AppTheme.ink, for: .normal)
             choice.titleLabel?.font = AppTheme.futuraDemi(16)
             choice.restingColor = AppTheme.modeRest
@@ -1322,6 +1348,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let lasso = lassoMode == .freehand ? "BWLasso" : "BWBoxLasso"
         lassoButton.setArtwork(BlattwerkArtwork.image(lasso,
             selected: tool == .lasso, traits: lightBar))
+        penButton.accessibilityLabel = preparedTool == nil && tool == .fineliner ?
+            "Haupt Stift – Leiste ein- oder ausfahren" : "Haupt Stift auswählen"
         penButton.setArtwork(BlattwerkArtwork.image("BWPen",
             selected: tool != .lasso && tool != .eraser, traits: lightBar))
         eraserButton.setArtwork(BlattwerkArtwork.image("BWEraser",
@@ -1617,14 +1645,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             filterLabel.frame = CGRect(x: left + 29, y: contentTop + 103, width: 190, height: 31)
             filterHoverRow.frame = CGRect(x: left - 8, y: contentTop + 98,
                                           width: width - 32 - contentLeft - contentRight, height: 42)
-            filterSwitch.frame = CGRect(x: right, y: contentTop + 101, width: 51, height: 31)
+            filterSwitch.frame = CGRect(x: right, y: contentTop + 101, width: 58, height: 34)
             for index in 0..<3 {
                 let rowY = contentTop + 143 + CGFloat(index) * 40
                 extraEraserRows[index].frame = CGRect(x: left - 8, y: rowY - 4,
                     width: width - 32 - contentLeft - contentRight, height: 39)
                 extraEraserIcons[index].frame = CGRect(x: left, y: rowY + 1, width: 23, height: 25)
                 extraEraserLabels[index].frame = CGRect(x: left + 29, y: rowY, width: 180, height: 29)
-                extraEraserSwitches[index].frame = CGRect(x: right, y: rowY, width: 51, height: 31)
+                extraEraserSwitches[index].frame = CGRect(x: right, y: rowY, width: 58, height: 34)
             }
             filterHint.frame = CGRect(x: left, y: contentTop + 268,
                                       width: width - 48 - contentLeft - contentRight, height: 23)
@@ -1635,7 +1663,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             autoLabel.frame = CGRect(x: left, y: contentTop + 354, width: 245, height: 29)
             autoHoverRow.frame = CGRect(x: left - 8, y: contentTop + 345,
                                         width: width - 32 - contentLeft - contentRight, height: 42)
-            autoSwitch.frame = CGRect(x: right, y: contentTop + 350, width: 51, height: 31)
+            autoSwitch.frame = CGRect(x: right, y: contentTop + 350, width: 58, height: 34)
             resetEraserButton.frame = CGRect(x: left, y: contentTop + 404,
                 width: width - 48 - contentLeft - contentRight, height: 40)
         } else if kind == .lasso {
@@ -1653,7 +1681,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lassoFilterHoverRow.frame = CGRect(x: left, y: contentTop + 209,
                 width: width - 2 * left - contentRight, height: 42)
             lassoFilterSwitch.frame = CGRect(x: width - 76 - contentRight,
-                                             y: contentTop + 211, width: 51, height: 31)
+                                             y: contentTop + 211, width: 58, height: 34)
             for index in 0..<3 {
                 let rowY = contentTop + 250 + CGFloat(index) * 42
                 extraLassoRows[index].frame = CGRect(x: left, y: rowY - 3,
@@ -1661,7 +1689,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 extraLassoIcons[index].frame = CGRect(x: left + 4, y: rowY + 1, width: 23, height: 25)
                 extraLassoLabels[index].frame = CGRect(x: left + 33, y: rowY, width: 180, height: 29)
                 extraLassoSwitches[index].frame = CGRect(x: width - 76 - contentRight,
-                    y: rowY, width: 51, height: 31)
+                    y: rowY, width: 58, height: 34)
             }
             lassoAdvancedButton.frame = CGRect(x: left, y: contentTop + 391,
                 width: width - 2 * left - contentRight, height: 44)
@@ -1671,7 +1699,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lassoRotationHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + 81,
                 width: width - 28 - contentLeft - contentRight, height: 42)
             lassoRotationSwitch.frame = CGRect(x: width - 77 - contentRight,
-                y: contentTop + 86, width: 51, height: 31)
+                y: contentTop + 86, width: 58, height: 34)
             lassoRotationExplanation.frame = CGRect(x: contentLeft + 22, y: contentTop + 134,
                 width: width - 44 - contentLeft - contentRight, height: 91)
             lassoCloseLoopLabel.frame = CGRect(x: contentLeft + 22, y: contentTop + 238,
@@ -1679,7 +1707,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lassoCloseLoopHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + 235,
                 width: width - 28 - contentLeft - contentRight, height: 48)
             lassoCloseLoopSwitch.frame = CGRect(x: width - 77 - contentRight,
-                y: contentTop + 244, width: 51, height: 31)
+                y: contentTop + 244, width: 58, height: 34)
             let colorY: CGFloat = lassoMode == .freehand ? 301 : 240
             let resetY: CGFloat = lassoMode == .freehand ? 365 : 305
             lassoColorHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + colorY - 5,
@@ -1730,6 +1758,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    @objc private func openLaserTypes(_ sender: AccessoryButton) {
+        interactionFeedback(sender, pencil: sender.wasPressedByPencil)
+        if openPopover == .laser { closePopover() } else { showPopover(.laser) }
+    }
+
     @objc private func selectLaserType(_ choice: AccessoryButton) {
         interactionFeedback(choice, pencil: choice.wasPressedByPencil)
         laserPointMode = choice.tag == 0
@@ -1738,6 +1771,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             button.isSelectedMode = (index == 0) == laserPointMode
         }
         laserOverlay.pointMode = laserPointMode
+        laserTypeButton.setTitle(laserPointMode ? "Punkt  ⌄" : "Linie  ⌄", for: .normal)
         laserOverlay.setNeedsDisplay()
     }
 
@@ -2350,7 +2384,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let handles = selectionResize ? selectionOverlay.resizeHandles() : directHandles
         let visibleHandles = selectionResize ? selectionOverlay.visibleResizeHandleIndices() :
             Array(handles.indices)
-        let reach: CGFloat = touch.type == .pencil ? 19 : 27
+        let reach: CGFloat = touch.type == .pencil ? 17 : 22
         transformHandle = visibleHandles.min { lhs, rhs in
             hypot(handles[lhs].x - screenPoint.x, handles[lhs].y - screenPoint.y) <
                 hypot(handles[rhs].x - screenPoint.x, handles[rhs].y - screenPoint.y)
@@ -2369,9 +2403,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let point = normalized(screenPoint)
         let insidePath = selectionPath.count >= 3 &&
             SelectionGeometry.contains(point, polygon: selectionPath)
-        let onDirectShape = selectionDirectShape != nil &&
-            SelectionGeometry.hitShape(point, strokes: selectedStrokes,
-                radius: 14 / max(1, pageFrame.width)) != nil
+        let onSelectedInk = SelectionGeometry.hit(point, strokes: selectedStrokes,
+            radius: 9 / max(1, pageFrame.width), includePen: true) != nil
         // A finger may grab near a grip even when the center of its contact
         // lies just outside the paper. Pencil retains the exact page hit rule.
         guard containsPage(screenPoint) || transformHandle != nil || transformRotation else { return false }
@@ -2381,9 +2414,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // its real ink or a grip unless it was explicitly filled.
         let filledShape = selectedStrokes.contains { $0.appearance.fillOpacity > 0 &&
             InkGeometry.isClosedContour($0) }
-        let canDragInside = selectionDirectShape == nil || filledShape
+        let canDragInside = filledShape
         guard transformHandle != nil || transformRotation ||
-              (canDragInside && insidePath) || onDirectShape else {
+              (canDragInside && insidePath) || onSelectedInk else {
             return false
         }
         transformTouch = touch
@@ -2396,6 +2429,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         closingFragment = false
         mergingFragment = nil
         lastSnapAnchor = nil
+        lastFeedbackSnapAnchor = nil
         barrelRotationActive = false
         lastPencilRoll = nil
         accumulatedRoll = 0
@@ -2806,12 +2840,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateSelectionOverlay()
     }
 
-    private func performSelectionAction(_ action: SelectionAction) {
+    private func selectionActionFeedback(_ source: UIView, pencil: Bool) {
+        let center = source.convert(CGPoint(x: source.bounds.midX, y: source.bounds.midY), to: self)
+        if pencil, #available(iOS 17.5, *) {
+            canvasFeedback.pathCompleted(at: center)
+            canvasFeedback.prepare()
+        } else {
+            legacyFeedback.selectionChanged()
+            legacyFeedback.prepare()
+        }
+    }
+
+    private func performSelectionAction(_ action: SelectionAction, feedback: Bool = true) {
         guard !selectedIDs.isEmpty || action == .paste else { return }
         let before = page.strokes
-        if let button = selectionBar.buttons.first(where: { $0.0 == action })?.1 {
-            if button.wasPressedByPencil { buttonFeedback(button, wasPencil: true) }
-            else { legacyFeedback.selectionChanged() }
+        if feedback, let button = selectionBar.buttons.first(where: { $0.0 == action })?.1 {
+            selectionActionFeedback(button, pencil: button.wasPressedByPencil)
         }
         switch action {
         case .pointsMode:
@@ -2847,6 +2891,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             let panel = SelectionListViewController(entries: entries)
             panel.canPaste = !clipboard.isEmpty
+            panel.onActivation = { [weak self] button, pencil in
+                self?.selectionActionFeedback(button, pencil: pencil)
+            }
             panel.onChoice = { [weak self] choice in
                 guard let self else { return }
                 if choice == .paste {
@@ -2854,7 +2901,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     self.pastePoint = CGPoint(x: (center?.midX ?? 0.5) + 18 / max(1, self.pageFrame.width),
                                               y: (center?.midY ?? 0.5) + 18 / max(1, self.pageFrame.height))
                 }
-                self.performSelectionAction(choice)
+                self.performSelectionAction(choice, feedback: false)
             }
             let below = selectionBar.frame.maxY + CGFloat(entries.count) * 43 + 30 < canvasRect.maxY
             let menuButton = selectionBar.buttons.first { $0.0 == .menu }?.1
@@ -3063,7 +3110,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         self.pastePoint = CGPoint(x: (center?.midX ?? 0.5) + 18 / max(1, self.pageFrame.width),
                                                   y: (center?.midY ?? 0.5) + 18 / max(1, self.pageFrame.height))
                     }
-                    self.performSelectionAction(action)
+                    self.selectionActionFeedback(self.selectionBar, pencil: false)
+                    self.performSelectionAction(action, feedback: false)
                 }
             }
             var specific: [UIMenuElement] = []
@@ -3131,7 +3179,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func refreshSelection() {
         selectedTile.isHidden = false
         laserChevron.isHidden = preparedTool != .laser
-        laserChevron.contentMode = .center
+        laserChevron.contentMode = .scaleAspectFit
         let light = UITraitCollection(userInterfaceStyle: .light)
         for (kind, button) in preparedButtons {
             let selected = kind == preparedTool
@@ -3230,6 +3278,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let showEraserControls = preparedTool == nil && tool == .eraser && !square
         penDock.isHidden = preparedTool != nil || square || tool == .eraser || tool == .lasso
         penDock.frame = floatingBar.bounds
+        noteDock.isHidden = preparedTool != .note || square
+        noteDock.frame = floatingBar.bounds
+        laserTypeButton.isHidden = preparedTool != .laser || square
+        laserTypeButton.frame = floatingBar.bounds.insetBy(dx: 9, dy: 6)
+        laserTypeButton.setTitle(laserPointMode ? "Punkt  ⌄" : "Linie  ⌄", for: .normal)
+        laserTypeButton.setTitleColor(AppTheme.ink, for: .normal)
+        laserTypeButton.titleLabel?.font = AppTheme.futuraDemi(15)
         floatingIcon.isHidden = !square
         modeButton.isHidden = !showEraserControls
         controlsButton.isHidden = !showEraserControls
@@ -3653,6 +3708,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             dockGripOffset = CGPoint(x: dockHoldCenter.x - dockHoldOrigin.x,
                                       y: dockHoldCenter.y - dockHoldOrigin.y)
             lastPreviewDock = floatingDock
+            dockPreviewSquare = false
             draggingFloating = false
             floatingBar.layer.shadowOpacity = 0.31 // Armed, not moving yet.
         case .changed:
@@ -3663,25 +3719,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             draggingFloating = true
             let region = dockingRegion(at: point)
             if let region { lastPreviewDock = region }
-            configureFloating(square: region == nil, edge: region ?? lastPreviewDock)
-            // The initial grab offset is measured at touch-down, not when the
-            // long-press timer fires or the 32pt threshold is crossed.
-            // The square is deliberately centered on the tip; on returning
-            // to the expanded preview reinstate that ORIGINAL offset.
             let square = region == nil
+            let exitingSquare = dockPreviewSquare && !square
+            dockPreviewSquare = square
+            configureFloating(square: square, edge: region ?? lastPreviewDock)
+            // During preview drag preserve the original touch-down offset.
+            // Once the square returns to preview, the tip is the new center:
+            // never animate back to the stale original offset.
+            if exitingSquare { dockGripOffset = .zero }
             let target = square ? point :
                 CGPoint(x: point.x + dockGripOffset.x, y: point.y + dockGripOffset.y)
-            if square {
-                floatingBar.layer.removeAllAnimations()
-                floatingBar.center = target
-            } else {
-                // Recover the original grab offset smoothly when crossing
-                // from a tip-centered square into a full-width preview.
-                UIView.animate(withDuration: 0.16, delay: 0,
-                               options: [.beginFromCurrentState, .allowUserInteraction]) {
-                    self.floatingBar.center = target
-                }
-            }
+            floatingBar.layer.removeAllAnimations()
+            floatingBar.center = target
         case .ended, .cancelled, .failed:
             floatingBar.layer.shadowOpacity = 0.20
             guard draggingFloating else { return }
@@ -3736,11 +3785,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let gap: CGFloat = bounds.width < 860 ? 3 : 5
         let lassoWidth: CGFloat = tool == .lasso && preparedTool == nil ? 56 : toolSide
         let laserWidth: CGFloat = preparedTool == .laser ? 56 : toolSide
-        let total = lassoWidth + laserWidth + toolSide * 7 + gap * 8
+        let total = lassoWidth + laserWidth + toolSide * 7 + gap * 9
         var x = (bounds.width - total) / 2
         let y = (secondBarHeight - toolSide) / 2
         if !animatingLassoWidth { lassoButton.frame = CGRect(x: x, y: y, width: lassoWidth, height: toolSide) }
-        x += lassoWidth + gap
+        x += lassoWidth + 2 * gap
         penButton.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
         x += toolSide + gap
         eraserButton.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
@@ -3759,7 +3808,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoChevron.frame = CGRect(x: lassoWidth - 18, y: (toolSide - 12) / 2,
                                     width: 12, height: 12)
         lassoDivider.isHidden = false
-        lassoDivider.frame = CGRect(x: penButton.frame.minX - gap / 2 - 0.5,
+        lassoDivider.frame = CGRect(x: penButton.frame.minX - gap - 0.5,
                                    y: 9, width: 1, height: 28)
         if !animatingLassoWidth {
             lassoHoverFrame.frame = CGRect(x: lassoButton.frame.midX - 20, y: 2,
@@ -4395,15 +4444,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func reportSnap(_ anchor: CGPoint?) {
-        if let previous = lastSnapAnchor, let anchor,
-           hypot((previous.x - anchor.x) * pageFrame.width,
-                 (previous.y - anchor.y) * pageFrame.height) < 18 { return }
-        guard anchor != lastSnapAnchor else { return }
+        // Feedback is one event per physical anchor per gesture. A temporary
+        // nil from a coalesced sample must NOT re-arm the same anchor and
+        // vibrate every ~0.3s while the tip remains parked there.
         lastSnapAnchor = anchor
         guard let anchor else { return }
-        let now = CACurrentMediaTime()
-        guard now - lastSelectionSnapTime > 0.32 else { return }
-        lastSelectionSnapTime = now
+        if let previous = lastFeedbackSnapAnchor,
+           hypot((previous.x - anchor.x) * pageFrame.width,
+                 (previous.y - anchor.y) * pageFrame.height) < 22 { return }
+        lastFeedbackSnapAnchor = anchor
         let frame = pageFrame
         let location = CGPoint(x: frame.minX + anchor.x * frame.width,
                                y: frame.minY + anchor.y * frame.height)
@@ -4633,7 +4682,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // Do not average away short turns in fast handwriting.
                 let isFastMainNib = tool == .fineliner &&
                     ["brush", "fountain"].contains(penSettings.options(.main).activeKind)
-                let adjusted = isFastMainNib || tool == .pencil ? min(25, stabilization) : stabilization
+                let fountain = tool == .fineliner && penSettings.options(.main).activeKind == "fountain"
+                let adjusted = fountain ? min(85, stabilization) :
+                    (isFastMainNib || tool == .pencil ? min(25, stabilization) : stabilization)
                 if adjusted > 0 { stabilizeCurrentStroke(amount: adjusted) }
                 if tool == .drawShape && liveRawSamples.count > 8,
                    let first = page.strokes.last?.samples.first?.point {
@@ -4818,6 +4869,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         stopSpring()
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if touch.type == .pencil {
+                if consumedWindowTouches.contains(touch) { continue }
+                let location = touch.location(in: self)
+                if containsPage(location) && (penPanel != nil || openPopover != nil) &&
+                   !(penPanel != nil && penBubble.frame.contains(location)) &&
+                   !(openPopover != nil && popover.frame.contains(location)) {
+                    consumedWindowTouches.insert(touch)
+                    closePenPanel(animated: true)
+                    closePopover(animated: true)
+                    continue
+                }
                 guard activePencil == nil, scrubOriginal == nil else { continue }
                 stopSpring()
                 fingerHoldTimer?.invalidate()
@@ -4837,11 +4898,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if preparedTool == .laser {
                     laserTouch = touch
                     laserOverlay.pointMode = laserPointMode
-                    laserOverlay.marks.append(LaserMark(points: [touch.location(in: self)],
-                                                       pointMode: laserPointMode))
+                    if laserPointMode {
+                        laserOverlay.contact = touch.location(in: self)
+                    } else {
+                        laserOverlay.marks.append(LaserMark(points: [touch.location(in: self)],
+                                                           pointMode: false))
+                        renewLaserExpiry()
+                    }
                     laserOverlay.hover = nil
                     laserOverlay.setNeedsDisplay()
-                    renewLaserExpiry()
                     continue
                 }
                 if preparedTool != nil { continue }
@@ -4874,13 +4939,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         let point = normalized(location)
                         let filledShape = selectedStrokes.contains { $0.appearance.fillOpacity > 0 &&
                             InkGeometry.isClosedContour($0) }
-                        let canGrabInterior = selectionDirectShape == nil || filledShape
+                        let canGrabInterior = filledShape
                         let onSelection = (canGrabInterior && selectionPath.count >= 3 &&
                             SelectionGeometry.contains(point, polygon: selectionPath)) ||
                             SelectionGeometry.hitShape(point, strokes: selectedStrokes,
-                                radius: 28 / max(1, pageFrame.width)) != nil
+                                radius: 10 / max(1, pageFrame.width)) != nil
                         if !selectedIDs.isEmpty && (onSelection || grip.contains(where: {
-                            hypot($0.x - location.x, $0.y - location.y) < 28
+                            hypot($0.x - location.x, $0.y - location.y) < 17
                         })) {
                             activePencil = nil
                             updateHistoryButtons()
@@ -4902,6 +4967,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewShape = nil
                 lastShapePreviewTime = 0
                 lastSnapAnchor = nil
+        lastFeedbackSnapAnchor = nil
                 strokeStartSnap = tool != .tape && penSettings.options(activePenFamily).alignShapes &&
                     (penSettings.options(activePenFamily).drawAndHold || tool == .drawShape)
                     ? nearestShapeAnchor(to: normalized(touch.location(in: self)),
@@ -4993,7 +5059,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     updateSelectionOverlay()
                 }
             } else if touch === laserTouch {
-                if !laserPointMode, !laserOverlay.marks.isEmpty {
+                if laserPointMode {
+                    laserOverlay.contact = touch.location(in: self)
+                    laserOverlay.setNeedsDisplay()
+                } else if !laserOverlay.marks.isEmpty {
                     laserOverlay.marks[laserOverlay.marks.count - 1].points.append(touch.location(in: self))
                     laserOverlay.setNeedsDisplay()
                     renewLaserExpiry()
@@ -5060,9 +5129,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let releasedFinger = touches.contains { fingers[$0] != nil }
         let releasedPencil = touches.contains { $0 === activePencil }
         for touch in touches {
+            if consumedWindowTouches.remove(touch) != nil { continue }
             if touch === laserTouch {
                 laserTouch = nil
-                renewLaserExpiry()
+                laserOverlay.contact = nil
+                laserOverlay.setNeedsDisplay()
+                if !laserPointMode { renewLaserExpiry() }
                 updateHoverCursor()
                 continue
             }
@@ -5086,6 +5158,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 heldShape = nil
                 strokeStartSnap = nil
                 lastSnapAnchor = nil
+        lastFeedbackSnapAnchor = nil
                 angleSnapDirection = nil
                 if tool != .eraser, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
                 if cancelled, let before = pendingHistoryBefore {
@@ -5312,6 +5385,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         laserOverlay.pointMode = laserPointMode
         laserOverlay.hover = preparedTool == .laser && hoverActive && laserTouch == nil &&
             !suppressPreview && containsPage(position) ? position : nil
+        if laserOverlay.hover != nil || laserOverlay.contact != nil { laserOverlay.alpha = 1 }
         laserOverlay.setNeedsDisplay()
         let showPreview = preparedTool == nil && tool != .lasso && !suppressPreview && containsPage(previewPosition) &&
             (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
@@ -5376,6 +5450,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         redoButton.isPencilHovered = activePencil == nil && hoverActive && !shadowContact &&
             redoButton.frame.contains(historyPoint)
         let accessoryPoint = floatingBar.convert(position, from: self)
+        laserTypeButton.isPencilHovered = hoverActive && !shadowContact &&
+            !laserTypeButton.isHidden && laserTypeButton.frame.contains(accessoryPoint)
         modeButton.isPencilHovered = hoverActive && !shadowContact &&
             !modeButton.isHidden && modeButton.frame.contains(accessoryPoint)
         controlsButton.isPencilHovered = hoverActive && !shadowContact &&
@@ -5427,6 +5503,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         penDock.hover(at: penDock.convert(position, from: self),
                       active: hoverActive && !shadowContact && !penDock.isHidden)
+        noteDock.hover(at: noteDock.convert(position, from: self),
+                       active: hoverActive && !shadowContact && !noteDock.isHidden)
         for button in selectionBar.buttons.map({ $0.1 }) {
             let point = button.convert(position, from: self)
             button.isPencilHovered = hoverActive && !button.isHidden &&
@@ -5649,7 +5727,7 @@ private final class ToolPreviewOverlay: UIView {
                 // Hover uses the configured width, independent of simulated
                 // pressure; it never enlarges when sensitivity increases.
                 let nibRadius = radius
-                let minor = 1 - 0.88 * CGFloat(fountainRounding) / 3
+                let minor: CGFloat = 0.72 // same constant body cross-section as FountainNib
                 ctx.saveGState()
                 ctx.translateBy(x: location.x, y: location.y)
                 ctx.rotate(by: fountainRoll)
@@ -5763,28 +5841,13 @@ private struct LaserMark {
 private final class LaserOverlay: UIView {
     var marks: [LaserMark] = []
     var hover: CGPoint?
+    var contact: CGPoint?
     var pointMode = true
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        for mark in marks {
-            if mark.pointMode {
-                if let point = mark.points.first { drawPoint(point, in: ctx) }
-            } else { drawLine(mark.points, in: ctx) }
-        }
-        if let hover {
-            ctx.saveGState()
-            ctx.setAlpha(0.72)
-            if pointMode { drawPoint(hover, in: ctx) }
-            else {
-                let wave = (0..<16).map { i in
-                    CGPoint(x: hover.x - 20 + CGFloat(i) * 2.5,
-                            y: hover.y + sin(CGFloat(i) * 0.6) * 2)
-                }
-                drawLine(wave, in: ctx)
-            }
-            ctx.restoreGState()
-        }
+        for mark in marks where !mark.pointMode { drawLine(mark.points, in: ctx) }
+        if let point = contact ?? hover { drawPoint(point, in: ctx) }
     }
 
     private func drawPoint(_ point: CGPoint, in ctx: CGContext) {
@@ -5801,21 +5864,21 @@ private final class LaserOverlay: UIView {
 
     private func drawLine(_ points: [CGPoint], in ctx: CGContext) {
         guard points.count > 1 else { return }
-        for index in 1..<points.count {
-            let alpha = max(0.12, CGFloat(index) / CGFloat(points.count - 1))
-            let a = points[index - 1], b = points[index]
-            ctx.saveGState()
-            ctx.setLineCap(.round)
-            ctx.setShadow(offset: .zero, blur: 9,
-                          color: UIColor.systemRed.withAlphaComponent(alpha).cgColor)
-            ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(alpha).cgColor)
-            ctx.setLineWidth(11)
-            ctx.move(to: a); ctx.addLine(to: b); ctx.strokePath()
-            ctx.setShadow(offset: .zero, blur: 0)
-            ctx.setStrokeColor(UIColor.white.withAlphaComponent(alpha).cgColor)
-            ctx.setLineWidth(5)
-            ctx.move(to: a); ctx.addLine(to: b); ctx.strokePath()
-            ctx.restoreGState()
-        }
+        // One continuous opaque white path, one red outline. Overlapping
+        // translucent per-segment stamps caused the striped "snake" effect.
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setShadow(offset: .zero, blur: 9, color: UIColor.systemRed.cgColor)
+        ctx.setStrokeColor(UIColor.systemRed.cgColor)
+        ctx.setLineWidth(11)
+        ctx.addLines(between: points)
+        ctx.strokePath()
+        ctx.setShadow(offset: .zero, blur: 0)
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(5)
+        ctx.addLines(between: points)
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 }

@@ -120,8 +120,13 @@ final class SelectionActionBar: UIView {
         for action in [SelectionAction.recolor, .strokeSettings, .pointsMode, .copy, .duplicate, .resize, .menu] {
             let button: AccessoryButton = action == .menu ? TransientMenuButton(frame: .zero) :
                 AccessoryButton(frame: .zero)
-            button.setImage(SelectionGlyph.image(for: action), for: .normal)
-            if action == .pointsMode { button.setTitle("⋮", for: .normal) }
+            let glyph = SelectionGlyph.image(for: action)
+            if action == .strokeSettings, let glyph {
+                let small = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28)).image { _ in
+                    glyph.draw(in: CGRect(x: 5, y: 5, width: 18, height: 18))
+                }
+                button.setImage(small.withRenderingMode(.alwaysOriginal), for: .normal)
+            } else { button.setImage(glyph, for: .normal) }
             button.tintColor = AppTheme.ink
             button.accessibilityLabel = [SelectionAction.recolor: "Farbe ändern",
                                          .strokeSettings: "Stricheinstellungen",
@@ -165,9 +170,17 @@ final class SelectionActionBar: UIView {
             ctx.setStrokeColor(UIColor.systemGray.cgColor)
             ctx.setLineWidth(1.2)
             ctx.strokeEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
+            let arrowColor: UIColor
+            if unique.count == 1 {
+                var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, opacity: CGFloat = 0
+                PenPalette.color(unique[0]).getRed(&red, green: &green,
+                    blue: &blue, alpha: &opacity)
+                arrowColor = (0.2126 * red + 0.7152 * green + 0.0722 * blue) > 0.65 ?
+                    .black : .white
+            } else { arrowColor = .white }
             let arrow = UIImage(systemName: "chevron.down", withConfiguration:
                 UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))?
-                .withTintColor(.white, renderingMode: .alwaysOriginal)
+                .withTintColor(arrowColor, renderingMode: .alwaysOriginal)
             arrow?.draw(in: CGRect(x: 8, y: 10, width: 12, height: 9))
         }
         button.setImage(image.withRenderingMode(.alwaysOriginal), for: .normal)
@@ -181,7 +194,8 @@ final class SelectionActionBar: UIView {
             pair.1.frame = CGRect(x: 7 + CGFloat(index) * 43, y: 2,
                                   width: 36, height: 36)
         }
-        colorDivider.frame = CGRect(x: 47, y: 9, width: 1, height: 22)
+        colorDivider.frame = CGRect(x: allowsStrokeSettings ? 90 : 47,
+                                    y: 9, width: 1, height: 22)
     }
     @objc private func pressed(_ sender: AccessoryButton) {
         guard let action = buttons.first(where: { $0.1 === sender })?.0 else { return }
