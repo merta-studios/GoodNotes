@@ -595,9 +595,9 @@ final class EmptyRadialBar: UIView {
         let radius = min(bounds.width, bounds.height) / 2 - 33
         let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
-        // The previously free quarter, rotated by 180 degrees. The other
-        // three quarters have NO backing path or outline.
-        let start = CGFloat((sector + 1) & 3) * .pi / 2
+        // The free quarter turns 90° left. Draw ONLY this quarter:
+        // explicit short segments avoid an arc API taking the other 270°.
+        let start = CGFloat((sector + 3) & 3) * .pi / 2
         let end = start + .pi / 2
         let inner = radius - 27, outer = radius + 27 // ~20% thinner than V46
         let corner: CGFloat = 6 // A gentle rounding, not full semicircle caps.
@@ -610,16 +610,20 @@ final class EmptyRadialBar: UIView {
         path.addLine(to: point(outer - corner, start))
         path.addQuadCurve(to: point(outer, start + corner / outer),
                           controlPoint: point(outer, start))
-        path.addArc(withCenter: center, radius: outer,
-                    startAngle: start + corner / outer,
-                    endAngle: end - corner / outer, clockwise: false)
+        for step in 1...24 {
+            let progress = CGFloat(step) / 24
+            path.addLine(to: point(outer,
+                start + corner / outer + progress * (.pi / 2 - 2 * corner / outer)))
+        }
         path.addQuadCurve(to: point(outer - corner, end), controlPoint: point(outer, end))
         path.addLine(to: point(inner + corner, end))
         path.addQuadCurve(to: point(inner, end - corner / inner),
                           controlPoint: point(inner, end))
-        path.addArc(withCenter: center, radius: inner,
-                    startAngle: end - corner / inner,
-                    endAngle: start + corner / inner, clockwise: true)
+        for step in 1...24 {
+            let progress = CGFloat(step) / 24
+            path.addLine(to: point(inner,
+                end - corner / inner - progress * (.pi / 2 - 2 * corner / inner)))
+        }
         path.close()
         ctx.addPath(path.cgPath)
         ctx.setFillColor(AppTheme.surface.cgColor)

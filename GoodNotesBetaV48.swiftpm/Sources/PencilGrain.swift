@@ -28,7 +28,7 @@ enum PencilGrain {
         // stretched along the path beyond its endpoints.
         // Tilt spreads small ROUND grains in a narrow hatch along the nib
         // azimuth; the cloud must not become a broad blurry ellipse.
-        let major = radius * (1 + 4.4 * tilt)
+        let major = radius * (1 + 2.4 * tilt)
         let minor = radius * (0.64 - 0.20 * tilt)
         // A larger footprint needs proportional AREA coverage. The old nearly
         // constant count packed tiny tips dark and left wide tips washed out.
@@ -39,10 +39,10 @@ enum PencilGrain {
         // made drawing lag even on a recent iPad.
         let uprightSmall = 0.14 + 0.86 * min(1, pow(max(0.5, diameter) / 7, 1.4))
         let pressureFactor = uprightSmall + (1 - uprightSmall) * tilt
-        let density: CGFloat = (2 + 34 * pow(pressure, 1.7)) * pressureFactor
-        let tiltFactor: CGFloat = 1 + 2.0 * tilt
+        let density: CGFloat = (3 + 16 * pow(pressure, 1.6)) * pressureFactor
+        let tiltFactor: CGFloat = 1 + 0.55 * tilt
         let count: Int = previewQuality ? min(180, max(6, Int(
-            (18 + 30 * pressure) * pow(footprint / 3, 2) * (1 + 0.7 * tilt)))) :
+            (18 + 15 * pressure) * pow(footprint / 3, 2) * (1 + 0.25 * tilt)))) :
             min(90, max(1, Int(density * pow(footprint / 4.2, 1.35) * tiltFactor)))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
@@ -64,10 +64,10 @@ enum PencilGrain {
             let dot: CGFloat = previewQuality ? (0.48 + random() * 0.45) * max(0.4, particleScale) :
                 0.34 * max(0.4, particleScale) * (0.7 + random() * 0.6)
             let alpha = previewQuality ?
-                (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
-                (0.16 + random() * 0.23) * (0.15 + 1.65 * pow(pressure, 1.8))
+                (0.11 + random() * 0.21) * (0.30 + 0.8 * pressure) :
+                (0.16 + random() * 0.23) * (0.24 + 0.8 * pow(pressure, 1.5))
             let smallUpright = pressureFactor
-            ctx.setAlpha(alpha * opacity * smallUpright * (1 + tilt * pressure * 0.8))
+            ctx.setAlpha(alpha * opacity * smallUpright * (1 + tilt * pressure * 0.24))
             // Tilt spreads ROUND grains along the Pencil azimuth; it must not
             // elongate individual grains or simply smear the existing dots.
             ctx.fillEllipse(in: CGRect(x: x - dot, y: y - dot,
