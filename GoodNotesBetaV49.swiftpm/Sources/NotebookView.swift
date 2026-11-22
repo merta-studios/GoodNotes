@@ -1008,7 +1008,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         layoutIfNeeded()
         let destination = button.frame.insetBy(dx: 1, dy: 1)
         if comingFromLasso {
-            let rowTarget = captureToolRow()
+            let rowTarget = captureToolRow(presentation: false)
             animateToolRow(from: rowStart, to: rowTarget)
             lassoChevron.isHidden = false
             lassoChevron.alpha = 1
@@ -1228,7 +1228,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             newTool == .eraser ? eraserButton : penButton
         let tileTarget = targetButton.frame.insetBy(dx: 1, dy: 1)
         if comingFromLaser {
-            let rowTarget = captureToolRow()
+            let rowTarget = captureToolRow(presentation: false)
             animateToolRow(from: rowStart, to: rowTarget)
             laserChevron.isHidden = false
             laserChevron.alpha = 1
@@ -3615,8 +3615,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return buttons + surfaces + [lassoDivider, lassoChevron, laserChevron]
     }
 
-    private func captureToolRow() -> [CGRect] {
-        toolRowViews.map { $0.layer.presentation()?.frame ?? $0.frame }
+    private func captureToolRow(presentation: Bool = true) -> [CGRect] {
+        toolRowViews.map { view in
+            presentation ? (view.layer.presentation()?.frame ?? view.frame) : view.frame
+        }
     }
 
     private func animateToolRow(from old: [CGRect], to target: [CGRect]) {
@@ -3656,6 +3658,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func updateSelectedTilePress() {
+        // Tool selection is morphing locally; don't let the incoming button's
+        // UIKit highlight restart an animation on the shared white tile.
+        if animatingSelectedTile { return }
         let selectedButton = preparedTool.flatMap { kind in
             preparedButtons.first(where: { $0.0 == kind })?.1
         } ?? (tool == .eraser ? eraserButton : tool == .lasso ? lassoButton : penButton)
