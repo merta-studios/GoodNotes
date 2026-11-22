@@ -203,6 +203,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let laserChoices = [AccessoryButton(frame: .zero), AccessoryButton(frame: .zero)]
     private let laserOverlay = LaserOverlay(frame: .zero)
     private weak var laserTouch: UITouch?
+    private weak var laserChromeCandidate: UITouch?
+    private var laserChromeStart: CGPoint = .zero
     private var laserExpiry: Timer?
     private var laserEpoch = 0
     private var laserFadeLink: CADisplayLink?
@@ -799,7 +801,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if self.preparedTool == .laser && !self.laserPointMode {
                 if contacting {
                     if touch === self.laserTouch { self.appendLaserLine(touch) }
-                    else if touch.phase == .began && self.openPopover == nil &&
+                    else if self.laserChromeCandidate === touch {
+                        let now = touch.location(in: self)
+                        if hypot(now.x - self.laserChromeStart.x,
+                                 now.y - self.laserChromeStart.y) > 10 {
+                            // A drag starting on an actual Bar-1/2 button is
+                            // laser ink; a tap remains a normal tool action.
+                            var view = touch.view
+                            while let current = view {
+                                if let control = current as? UIControl {
+                                    control.cancelTracking(with: nil)
+                                    break
+                                }
+                                view = current.superview
+                            }
+                            self.startLaserLine(touch)
+                            if let index = self.laserOverlay.marks.indices.last {
+                                self.laserOverlay.marks[index].points.insert(
+                                    self.laserChromeStart, at: 0)
+                            }
+                            self.laserChromeCandidate = nil
+                        }
+                    } else if touch.phase == .began && self.openPopover == nil &&
                             self.penPanel == nil && self.preparedPanelKind == nil {
                         var view = touch.view
                         var onButton = false
@@ -807,9 +830,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             if current is UIControl { onButton = true; break }
                             view = current.superview
                         }
-                        if !onButton { self.startLaserLine(touch) }
+                        if onButton {
+                            self.laserChromeCandidate = touch
+                            self.laserChromeStart = touch.location(in: self)
+                        } else { self.startLaserLine(touch) }
                     }
                 } else { self.endLaserLine(touch) }
+            }
+            if !contacting && self.laserChromeCandidate === touch {
+                self.laserChromeCandidate = nil
             }
             self.updateHoverCursor()
         }

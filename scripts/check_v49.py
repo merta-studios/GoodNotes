@@ -57,7 +57,6 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(4 -' in (p / 'FountainNib.swift').read_text()
 for name in ('NoteFold', 'NoteUnfold'):
     assert (root / f'GoodNotesBetaV49.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
-print('OK: V49 source integration; iPad/Pencil behavior NOT verified')
 assert 'let onCopy = selectionResize' in v
 assert 'let onFormerBar3 = formerBar3.contains(position)' in v
 assert 'kept.noteParent = stroke.noteParent' in v
@@ -83,8 +82,11 @@ assert 'if !animatingToolRow {' in v
 assert 'insertSubview(previewOverlay, belowSubview: floatingBar)' in v
 assert 'windowDismissalLiftObserved && !shadowContact' in v
 assert 'self.startLaserLine(touch)' in v and 'self.endLaserLine(touch)' in v
+assert 'control.cancelTracking(with: nil)' in v
 assert 'let hit: UUID? = SelectionGeometry.hit(point, strokes: [stroke],' in v
 assert 'let tapRadius: CGFloat = 5 /' in v
 assert 'let widePressed =' in (p / 'PencilGrain.swift').read_text()
 assert 'let force = sqrt(min(1' in v
 assert 'kept.noteParent = stroke.noteParent' in v
+
+print('OK: V49 source integration; iPad/Pencil behavior NOT verified')
