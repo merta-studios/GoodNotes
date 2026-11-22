@@ -502,15 +502,15 @@ final class PenDockView: UIView {
                 let end = CGPoint(x: 22, y: centerY)
                 ctx.saveGState()
                 ctx.translateBy(x: 14, y: 14)
-                let scale: CGFloat = family == .tape ? 0.48 :
+                let scale: CGFloat = family == .tape ? 0.64 :
                     index == 0 ? 0.52 : index == 2 ? 0.64 : 0.58
                 ctx.scaleBy(x: scale, y: scale)
                 ctx.translateBy(x: -14, y: -14)
                 if family == .tape {
                     // Longer swept tape with the selected thickness, clipped
                     // only at the button edge rather than shortened to a dot.
-                    ctx.addPath(TapeNib.sweptPath(points: [CGPoint(x: 4, y: 14),
-                        CGPoint(x: 24, y: 14)], height: max(8, previewWidth),
+                    ctx.addPath(TapeNib.sweptPath(points: [CGPoint(x: -3, y: 14),
+                        CGPoint(x: 31, y: 14)], height: max(8, previewWidth),
                         rolls: [.pi / 3, .pi / 3]))
                 } else {
                     ctx.addPath(MarkerNib.sweptPath(points: [start, end],

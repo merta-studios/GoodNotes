@@ -538,7 +538,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if !self.squeezeRing.isHidden && !self.squeezeRing.frame.contains(point) {
                 self.hideSqueezeRing() // Do not swallow this input.
             }
-            if self.preparedPanelKind != nil && !self.preparedPanel.frame.contains(point) {
+            if let kind = self.preparedPanelKind,
+               !self.preparedPanel.frame.contains(point),
+               !self.preparedButtons.contains(where: { entry in
+                   entry.0 == kind && entry.1.convert(entry.1.bounds, to: self).contains(point)
+               }) {
                 self.closePreparedPanel(restoreTool: true)
             }
             if touch.type == .pencil && self.containsPage(point) &&
@@ -4537,6 +4541,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     ctx.restoreGState()
                     ctx.addPath(nib)
                 }
+                ctx.fillPath()
+            } else if stroke.tool == .fineliner && appearance.kind == "fountain" {
+                let force = appearance.speedPressure ? CGFloat(0.5) :
+                    CGFloat(stroke.samples[0].force)
+                ctx.addPath(FountainNib.sweptPath(points: [first], forces: [force],
+                    rolls: [-CGFloat(stroke.samples[0].roll)], baseWidth: width,
+                    pressure: appearance.pressure, rounding: appearance.rounding,
+                    sharpness: appearance.sharpness, rotates: appearance.fountainRotation))
                 ctx.fillPath()
             } else {
                 ctx.fillEllipse(in: CGRect(x: first.x - diameter / 2,

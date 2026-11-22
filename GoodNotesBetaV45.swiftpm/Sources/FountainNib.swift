@@ -20,11 +20,25 @@ enum FountainNib {
                           baseWidth: CGFloat, pressure: Int, rounding: Int,
                           sharpness: Int, rotates: Bool) -> CGPath {
         let path = CGMutablePath()
-        guard points.count > 1, points.count == forces.count,
+        guard !points.isEmpty, points.count == forces.count,
               points.count == rolls.count else { return path }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
         let minor: CGFloat = 1 - 0.68 * oval // Round to narrow ellipse, body AND caps.
+        if points.count == 1 {
+            let radius = baseWidth * widthFactor(force: forces[0], sensitivity: pressure) / 2
+            let angle = rotates ? rolls[0] : 0
+            let c = cos(angle), s = sin(angle)
+            for step in 0..<24 {
+                let phase = CGFloat(step) * .pi / 12
+                let x = radius * cos(phase), y = radius * minor * sin(phase)
+                let point = CGPoint(x: points[0].x + x * c - y * s,
+                                    y: points[0].y + x * s + y * c)
+                if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            path.closeSubpath()
+            return path
+        }
         var length: [CGFloat] = [0]
         for i in 1..<points.count {
             length.append(length[i - 1] + hypot(points[i].x - points[i - 1].x,
