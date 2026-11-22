@@ -213,10 +213,11 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                 let order = self.family == .main ? ["fountain", "ballpoint", "brush"] : ["round", "rounded"]
                 let oldIndex = order.firstIndex(of: oldKind) ?? 0
                 let newIndex = order.firstIndex(of: kind) ?? 0
-                self.transitionNib(forward: newIndex >= oldIndex) {
-                    self.store.edit(self.family) { $0.activeKind = kind }
-                    self.onChange?()
-                }
+                // Commit on touch-up: the on-paper fountain hover must show
+                // the newly equipped nib NOW, not after the window fade.
+                self.store.edit(self.family) { $0.activeKind = kind }
+                self.onChange?()
+                self.transitionNib(forward: newIndex >= oldIndex) {}
             }, for: .touchUpInside)
             row.addArrangedSubview(button)
         }
