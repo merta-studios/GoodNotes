@@ -600,9 +600,9 @@ final class EmptyRadialBar: UIView {
             let end = start + .pi / 2
             let path = UIBezierPath()
             path.addArc(withCenter: center, radius: radius, startAngle: start,
-                        endAngle: end, clockwise: true)
+                        endAngle: end, clockwise: false)
             path.addArc(withCenter: center, radius: inner, startAngle: end,
-                        endAngle: start, clockwise: false)
+                        endAngle: start, clockwise: true)
             path.close()
             ctx.setFillColor((sector == chosen ? AppTheme.hover : AppTheme.surface).cgColor)
             ctx.addPath(path.cgPath); ctx.fillPath()

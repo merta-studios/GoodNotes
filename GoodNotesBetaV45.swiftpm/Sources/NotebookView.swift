@@ -5823,11 +5823,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .began, .changed:
             // Fresh airborne tracking recovers even if UIKit never forwarded
             // touchesEnded for a window-dismissal tap. Contact never revives it.
-            if !shadowContact && consumedWindowTouches.isEmpty {
+            guard recognizer.altitudeAngle > 0 else { return }
+            if !shadowContact {
+                // UIKit may send the window-dismissal touch only to its
+                // gesture recognizer. A fresh airborne Pencil pose is proof
+                // that this contact has ended; release any orphaned token.
+                consumedWindowTouches.removeAll()
                 suppressHoverUntilLift = false
                 pencilOnAccessory = false
             }
-            guard recognizer.altitudeAngle > 0, !suppressHoverUntilLift else { return }
+            guard !suppressHoverUntilLift else { return }
             if !hoverActive { hoverGrainSequence &+= 1 }
             hasSeenPencilHover = true
             pencilPosition = recognizer.location(in: self)
@@ -5866,8 +5871,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let suppressPreview = suppressHoverUntilLift || draggingFloating || pencilOnAccessory || overControls ||
             (shadowContact && activePencil == nil)
         laserOverlay.pointMode = laserPointMode
-        laserOverlay.hover = !suppressHoverUntilLift && preparedTool == .laser && hoverActive && laserTouch == nil &&
-            !suppressPreview && containsPage(position) ? position : nil
+        laserOverlay.hover = !suppressHoverUntilLift && preparedTool == .laser &&
+            hoverActive && laserTouch == nil ? position : nil // Includes Bars 1–3.
         // The mark opacity is independent of the live cursor and shadow.
         laserOverlay.setNeedsDisplay()
         let showPreview = preparedTool == nil && tool != .lasso && !suppressPreview && containsPage(previewPosition) &&
