@@ -1,7 +1,7 @@
-"""V51 integration checks, not a Pencil/iPad behavioral test."""
+"""V52 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV51.swiftpm/Sources'
+p = root / 'GoodNotesBetaV52.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 assert 'select(lastNonEraserTool, from: sender)' in v
 assert 'hold.initialLocation(in: self)' in v and 'dockFollowLink' in v
@@ -24,7 +24,7 @@ assert 'closePreparedPanel(restoreTool:' in v and 'showPreparedPanel(kind)' in v
 assert 'NoteColorDock.colors' in (p / 'StickyNoteColorPanel.swift').read_text()
 assert 'particleScale:' in (p / 'PencilGrain.swift').read_text()
 assert 'B01DuplicateGreen' in (p / 'SelectionControls.swift').read_text()
-# V51: check the guarded code paths as well as the retained V45 affordances.
+# V52: check the guarded code paths as well as the retained V45 affordances.
 assert 'if let kind = preparedPanelKind {' in v and 'opener = preparedButtons.first' in v
 assert 'self.consumedWindowTouches.insert(touch)' in v and 'self.suppressWindowHoverImmediately()' in v
 assert 'if stroke.isNote { return lasso && lassoIncludeNotes }' in v
@@ -55,12 +55,12 @@ assert 'let corner: CGFloat = 8' in (p / 'EraserControls.swift').read_text()
 tape_preview = (p / 'PenDockView.swift').read_text()
 assert 'let widthAtTen = min(25, 16 + min(10, millimeters) * 0.90)' in tape_preview
 assert 'let scale = millimeters <= 10 ? CGFloat(1) : max(0.62, 10 / millimeters)' in tape_preview
-assert 'let ovalHeight = max(2.2, 3.8 * scale)' in tape_preview
+assert 'let ovalHeight = max(1.6, 2.6 * scale)' in tape_preview
 assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_text()
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV51.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV52.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = stroke.noteParent' in v
@@ -109,36 +109,59 @@ assert 'view is UITextField || view is UITextView' in v
 assert 'selectedTile.frame = previousTileFrame' in v
 assert 'selectedTile.frame = oldTile' in v
 
-# V51: fountain preview is one real nib stamp, and both force/sensitivity
+# V52: fountain preview is one real nib stamp, and both force/sensitivity
 # increase width monotonically instead of thinning the configured baseline.
 fountain = (p / 'FountainNib.swift').read_text()
-assert 'let positiveGain = 0.12 + 2.55 * level' in fountain
+assert 'let positiveGain = 0.5 + 4.5 * level' in fountain
 assert 'return 1 + physicalForce * positiveGain' in fountain
+assert 'easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.62' in fountain
+assert 'let pressureStep = max(1.2, travel * 1.35)' in fountain
+assert 'eased += (force - eased) * 0.50' in v
 assert 'FountainNib.sweptPath(points: [location]' in v
 assert 'forces: [fountainForce]' in v
 assert 'let length = max(3, inkDiameter * 1.65)' not in v
 for force in (0.0, 0.1, 0.3, 0.42, 0.7, 1.0):
-    factors = [1 + force * (0.12 + 2.55 * level / 4) for level in range(5)]
+    factors = [1 + force * (0.5 + 4.5 * level / 4) for level in range(5)]
     assert factors == sorted(factors)
+for level in range(5):
+    factors = [1 + force * (0.5 + 4.5 * level / 4)
+               for force in (0.0, 0.1, 0.3, 0.42, 0.7, 1.0)]
+    assert factors == sorted(factors)
+assert all(1 + 0 * (0.5 + 4.5 * level / 4) == 1 for level in range(5))
 
-# V51: a note-owned shape's line is directly draggable, but anchor edits are
-# clamped and cannot transfer its parent. The fold follows the supplied sketch.
+# V52: point handles may leave a note while ownership and clipped rendering remain;
+# the paper sheet is continuous and only the original dark fold is overlaid.
 notes = (p / 'StickyNoteGeometry.swift').read_text()
 assert 'let directInkDrag = selectionDirectShape != nil && onSelectedInk' in v
-assert 'StickyNoteGeometry.clamp(point, to: parentNote)' in v
-assert 'editingNotePoint' in v and 'if !editingNotePoint && !transformRotation' in v
-assert 'StickyNoteGeometry.constrained(shape, to: parentNote)' in v
-assert 'foldCutoutTriangle' in notes and 'foldTriangle' in notes
+assert 'let directHandle = !selectionResize && transformHandle != nil && selectionDirectShape != nil' in v
+assert 'Note-owned anchors intentionally may leave the sheet' in v
+assert 'editingNoteShapeInPoints' in v and 'if !editingNoteShapeInPoints && !transformRotation' in v
+assert 'StickyNoteGeometry.clamp' not in v and 'StickyNoteGeometry.constrained' not in v
+assert 'note.isNote && rect(note).contains(point)' in notes
+assert 'foldCutoutTriangle' not in notes and 'foldTriangle' in notes
 assert 'CGPoint(x: rect.maxX - fold, y: rect.maxY - fold)' in notes
 assert 'CGPoint(x: rect.maxX, y: rect.maxY - fold)' in notes
 assert 'CGPoint(x: rect.maxX - fold, y: rect.maxY)' in notes
-assert 'body.usesEvenOddFillRule = true' in v
-assert 'ctx.clip(using: .evenOdd)' in v
-assert 'ctx.addPath(outline.cgPath)' in v
-assert 'remainder.append(UIBezierPath(rect: foldRect))' in v
-assert 'remainder.usesEvenOddFillRule = true' in v
-assert 'return x + y <= 1' in notes
+assert 'body.usesEvenOddFillRule = true' not in v
+assert 'remainder.append(UIBezierPath(rect: foldRect))' not in v
+assert 'return x + y <= 1' not in notes
 assert 'foldSizeInPage' in notes
 assert 'note.noteCollapsed ? CGFloat(9) : CGFloat(13)' in notes
 
-print('OK: V51 source integration; iPad/Pencil behavior NOT verified')
+# V52: every Draw Shape line path uses the same physical-length 45-degree guide.
+assert 'snappingRecognizedLine(line, touch: activePencil)' in v
+assert 'recognized.map { snappingRecognizedLine($0, touch: touch) }' in v
+assert 'snappedLineEnd(from: fixed, toward: target, touch: touch)' in v
+assert 'snappedLineEnd(from: template.start' in v
+assert 'angularDistance < .pi / 30' in v and 'length * pageFrame.width > 18' in v
+assert 'anchoredLine.end = endpointAnchor' in v
+assert 'private var lastLineSnap' not in v
+assert 'case 0, 3, 6: loU = movedU' in v and 'case 1, 2, 7: hiU = width + movedU' in v
+selection_overlay = (p / 'SelectionOverlay.swift').read_text()
+assert 'private func resizeHandleAngle(_ index: Int)' in selection_overlay
+assert 'ctx.rotate(by: angle)' in selection_overlay
+assert 'let box = middle ? CGRect(x: -12, y: -6, width: 24, height: 12)' in selection_overlay
+assert 'frame.height - barCornerRadius' in v
+assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
+
+print('OK: V52 source integration; iPad/Pencil behavior NOT verified')

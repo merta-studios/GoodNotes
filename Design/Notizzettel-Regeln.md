@@ -89,7 +89,7 @@ Der tatsächliche iPad-/Pencil-Test bleibt erforderlich; Quelltextprüfungen kö
 
 **Validierung:** Quelltext-Contracts und iOS-SDK-Typcheck sind kein Gerätetest. Mit Pencil/Finger auf dem iPad prüfen.
 
-## V51 – Punktmodus und Faltenform (neueste Vorgabe)
+## V51 – Punktmodus und Faltenform (historische Vorgabe, teilweise durch V52 ersetzt)
 
 Dieser Abschnitt ersetzt die widersprechenden früheren Faltenregeln für die Darstellung und präzisiert den Punkte-Modus; die V50-Tap-Regel für freie Handschrift bleibt bestehen.
 
@@ -99,3 +99,11 @@ Dieser Abschnitt ersetzt die widersprechenden früheren Faltenregeln für die Da
 - Beim eingeklappten Zettel wird die kräftige Umrandung an der Falte ausgespart und nicht über das dunkle Faltdreieck gezeichnet. Die Faltdiagonale bleibt gerade und scharf; keine Rundung als Ersatz.
 
 **Validierung:** Diese Regeln müssen mit Formlinie/Anker und Zettelfalte auf dem iPad geprüft werden. Quelltext-Contracts und iOS-SDK-Typcheck sind kein Ersatz für den Pencil-/Gerätetest.
+
+## V52 – Punkte außerhalb des Zettels und durchgehende Ecke
+
+Dieser Abschnitt ersetzt ausschließlich die V51-Begrenzung von Formankern und die unerwünschte inverse Ecke. Alle übrigen Zettelregeln gelten weiter, insbesondere Zuordnung, Clipping, Faltdreieck, Falzgröße und Falzschatten.
+
+- Im Modus „Punkte verschieben“ zieht Berühren der tatsächlich getroffenen Linie eine zugeordnete geometrische Form als Ganzes. Ein gezogener Anker darf beliebig über den Zettelrand hinausgehen; die Form behält jederzeit ihre `noteParent`-Zuordnung, wird am Zettel geclippt und beim Loslassen **nicht** auf das Papier ausgegliedert.
+- Die untere rechte Blattfläche bleibt sowohl im offenen als auch im eingeklappten Zustand durchgehend. Keine inverse, ausgesparte oder rechteckig maskierte Zweitecke am Falz. Das vorgesehene dunkle Dreieck in unveränderter Orientierung samt weichem Schatten bleibt als Overlay erhalten.
+- Quelltext-Contracts, geometrische Prüfungen und iOS-Typcheck ersetzen nicht den manuellen iPad-/Pencil-Test der Formlinie, frei beweglichen Anker, Clipping-/Zuordnung sowie offenen und eingeklappten Falte.

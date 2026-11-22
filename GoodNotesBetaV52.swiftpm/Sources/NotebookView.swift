@@ -260,7 +260,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPencilRoll: CGFloat?
     private var accumulatedRoll: CGFloat = 0
     private var barrelRotationActive = false
-    private var lastLineSnap: Int?
     private var lastRotationSnap: Int?
     private var lastShapePreviewTime: TimeInterval = 0
     private var previewShape: InkShape?
@@ -445,6 +444,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private enum DockEdge: String { case top, left, right, bottom }
     private var barHeight: CGFloat { 50 } // Room for square Bar-3 controls.
+    private var barCornerRadius: CGFloat { 23 } // Outward Bar-2 arcs reach this far below its body.
     private var upperGreenBaseHeight: CGFloat { 38.4 } // Keep bar 1 unchanged.
     private var secondBarHeight: CGFloat { 46 } // Larger toolbar and tool targets.
     // Compact eraser dock: contiguous size rings instead of three huge cells.
@@ -1136,6 +1136,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         closePreparedPanel(restoreTool: false)
         let fromPencil = pencilGesture || button?.wasPressedByPencil == true
         let comingFromLaser = preparedTool == .laser && newTool == .lasso
+        let comingFromImageOrObject =
+            (preparedTool == .images || preparedTool == .stickers) && newTool == .lasso
+        let returningToLasso = comingFromLaser || comingFromImageOrObject
         let rowStart = captureToolRow()
         let previousInk = preparedTool == nil && tool != .eraser && tool != .lasso ? tool : nil
         if preparedTool != nil {
@@ -1234,11 +1237,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let tileTarget = targetButton.frame.insetBy(dx: 1, dy: 1)
         let rowTarget = captureToolRow(presentation: false)
         animateToolRow(from: rowStart, to: rowTarget)
-        if comingFromLaser {
-            laserChevron.isHidden = false
-            laserChevron.alpha = 1
+        if returningToLasso {
             lassoChevron.isHidden = false
             lassoChevron.alpha = 0
+            if comingFromLaser {
+                laserChevron.isHidden = false
+                laserChevron.alpha = 1
+            }
         }
         selectedTile.frame = previousTileFrame
         selectedTile.alpha = 1
@@ -1248,9 +1253,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectedTile.frame = tileTarget
             self.selectedTile.alpha = 1
             self.selectedTile.transform = .identity
-            if comingFromLaser {
-                self.laserChevron.alpha = 0
+            if returningToLasso {
                 self.lassoChevron.alpha = 1
+                if comingFromLaser { self.laserChevron.alpha = 0 }
             }
         } completion: { _ in
             self.animatingSelectedTile = false
@@ -2188,6 +2193,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes[index].setShape(ShapeChains.snappingEndpoints(recognized,
                     to: existingAnchors, pageWidth: pageFrame.width))
             }
+            if let line = page.strokes[index].shape, line.kind == .line {
+                // Apply the guide after shape classification, so an optional
+                // contour/near-start branch cannot replace the snapped line.
+                page.strokes[index].setShape(snappingRecognizedLine(line, touch: activePencil))
+            }
             if penSettings.options(.shape).alignShapes {
                 // A newly completed segment may join an already joined chain,
                 // repeatedly, including the last edge closing a polygon.
@@ -2397,7 +2407,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         selectionOverlay.clipRect = pageFrame.intersection(CGRect(x: 0, y: clipTop,
             width: bounds.width, height: max(0, bounds.height - clipTop)))
         let owners = Set(selectedStrokes.compactMap(\.noteParent))
-        if dropTargetNoteID == nil && dragSourceNoteID == nil,
+        // Note-owned point grips may move outside the sheet; keep those handles
+        // visible on the paper while renderInk clips the actual form to its parent.
+        if selectionDirectShape == nil && dropTargetNoteID == nil && dragSourceNoteID == nil,
            owners.count == 1, let id = owners.first,
            selectedStrokes.allSatisfy({ $0.noteParent == id }),
            let note = page.strokes.first(where: { $0.id == id && $0.isNote }),
@@ -2822,7 +2834,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformBefore = page.strokes
         transformBounds = bounds
         transformPathSnapshot = selectionPath
-        lastLineSnap = nil
         lastRotationSnap = nil
         closingFragment = false
         mergingFragment = nil
@@ -2857,47 +2868,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                   handle: Int, toward point: CGPoint,
                                   touch: UITouch) -> InkStroke {
         var shape = originalShape
-        let parentNote = original.noteParent.flatMap { id in
-            page.strokes.first(where: { $0.id == id && $0.isNote })
-        }
-        func constrainToParent(_ point: CGPoint) -> CGPoint {
-            guard let parentNote else { return point }
-            return StickyNoteGeometry.clamp(point, to: parentNote)
-        }
         let canSnap = original.tool == .drawShape
         let locked: CGPoint? = canSnap ? latchedSnap(to: point, radius: 22) : nil
         let snapped = canSnap ? (locked ?? nearestShapeAnchor(to: point,
             excludingCurrent: false, excludingIDs: selectedIDs, family: .shape)) : nil
         reportSnap(snapped, tip: point)
-        var target = constrainToParent(snapped ?? point)
+        var target = snapped ?? point
         switch shape.kind {
         case .line:
             let fixed = handle == 0 ? shape.end : shape.start
-            let dx = target.x - fixed.x
-            let dy = (target.y - fixed.y) * InkGeometry.pageAspect
-            let length = hypot(dx, dy)
-            // A real shape endpoint wins over the 45-degree angle guide.
-            // Previously the guide silently displaced an already snapped tip.
-            if canSnap && snapped == nil && length > 0.001 {
-                let direction = atan2(dy, dx)
-                let sector = Int((direction / (.pi / 4)).rounded())
-                let snapped = CGFloat(sector) * .pi / 4
-                if abs(direction - snapped) < 0.14 {
-                    target = CGPoint(x: fixed.x + cos(snapped) * length,
-                        y: fixed.y + sin(snapped) * length / InkGeometry.pageAspect)
-                    if lastLineSnap != sector {
-                        lastLineSnap = sector
-                        let now = CACurrentMediaTime()
-                        if now - lastSelectionSnapTime > 0.32 {
-                            lastSelectionSnapTime = now
-                            if touch.type == .pencil, #available(iOS 17.5, *) {
-                                canvasFeedback.alignmentOccurred(at: touch.location(in: self))
-                            } else if touch.type == .direct { legacyFeedback.selectionChanged() }
-                        }
-                    }
-                } else { lastLineSnap = nil }
-            }
-            target = constrainToParent(target)
+            // Existing endpoint anchors win; otherwise restore the shared
+            // 45-degree snap used by live and held line previews.
+            if canSnap && snapped == nil {
+                target = snappedLineEnd(from: fixed, toward: target, touch: touch)
+            } else if snapped != nil { angleSnapDirection = nil }
             if handle == 0 { shape.start = target } else { shape.end = target }
         case .curve:
             if handle == 0 { shape.start = target }
@@ -2959,7 +2943,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 shape.end = shape.vertices.last ?? target
             }
         }
-        if let parentNote { shape = StickyNoteGeometry.constrained(shape, to: parentNote) }
+        // Note-owned anchors intentionally may leave the sheet; the parent
+        // relation stays intact and renderInk clips the geometry to the note.
         var edited = original
         edited.setShape(shape)
         return edited
@@ -3048,10 +3033,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let movedU = delta.x * unitU.x + delta.y * aspect * unitU.y
             let movedV = delta.x * unitV.x + delta.y * aspect * unitV.y
             loU = 0; hiU = width; loV = 0; hiV = height
-            if [0, 3, 6].contains(handle) { loU = movedU }
-            if [1, 2, 7].contains(handle) { hiU = width + movedU }
-            if [0, 1, 4].contains(handle) { loV = movedV }
-            if [2, 3, 5].contains(handle) { hiV = height + movedV }
+            // Side handles 6/7 edit local U; 4/5 edit local V. These axes
+            // come from the rotated selection frame, not the page's x/y axes.
+            switch handle {
+            case 0, 3, 6: loU = movedU
+            case 1, 2, 7: hiU = width + movedU
+            default: break
+            }
+            switch handle {
+            case 0, 1, 4: loV = movedV
+            case 2, 3, 5: hiV = height + movedV
+            default: break
+            }
             if handle < 4 { // Corners keep aspect ratio about their opposite corner.
                 let ux = (hiU - loU) / width
                 let vy = (hiV - loV) / height
@@ -3153,11 +3146,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 guard clippedHandleIndices.indices.contains(handle),
                       original.samples.indices.contains(clippedHandleIndices[handle]) else { return original }
                 var edited = original
-                var destination = closingTarget ?? point
-                if let parentID = original.noteParent,
-                   let parentNote = page.strokes.first(where: { $0.id == parentID && $0.isNote }) {
-                    destination = StickyNoteGeometry.clamp(destination, to: parentNote)
-                }
+                let destination = closingTarget ?? point
                 edited.samples[clippedHandleIndices[handle]].x = Double(destination.x)
                 edited.samples[clippedHandleIndices[handle]].y = Double(destination.y)
                 return edited
@@ -3185,14 +3174,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         page.strokes = updated
         dropTargetNoteID = nil
         dragSourceNoteID = nil
-        let editingNotePoint: Bool
-        if directHandle, let shapeID = selectionDirectShape,
+        let editingNoteShapeInPoints: Bool
+        if !selectionResize, let shapeID = selectionDirectShape,
            let source = transformBefore.first(where: { $0.id == shapeID }) {
-            editingNotePoint = source.noteParent != nil
+            editingNoteShapeInPoints = source.noteParent != nil
         } else {
-            editingNotePoint = false
+            editingNoteShapeInPoints = false
         }
-        if !editingNotePoint && !transformRotation &&
+        if !editingNoteShapeInPoints && !transformRotation &&
            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach) {
             let owners = Set(selectedStrokes.compactMap(\.noteParent))
             let source = owners.count == 1 ? owners.first : nil
@@ -4360,7 +4349,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let radius: CGFloat = 23 // Softer outward quarter-arcs, still tangent to the flat edge.
+        let radius = barCornerRadius // Softer outward quarter-arcs, still tangent to the flat edge.
         let statusInset = max(38, max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0) + 6)
         let upperHeight = upperGreenBaseHeight + statusInset
         let toolbarHeight = upperHeight + secondBarHeight
@@ -4691,20 +4680,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func notePath(_ rect: CGRect, collapsed: Bool) -> UIBezierPath {
         let corner: CGFloat = min((collapsed ? 4 : 9) * pageFrame.width / 720,
                                   rect.width / 4, rect.height / 4)
-        let body = UIBezierPath(roundedRect: rect, cornerRadius: corner)
-        guard !collapsed else { return body }
-        // Remove the lighter lower-right half rather than drawing two flaps.
-        // The dark triangle remains in the green-sketch orientation.
-        let cutout = StickyNoteGeometry.foldCutoutTriangle(
-            in: rect, size: noteFoldSize(rect, collapsed: false))
-        if cutout.count == 3 {
-            body.move(to: cutout[0])
-            body.addLine(to: cutout[1])
-            body.addLine(to: cutout[2])
-            body.close()
-            body.usesEvenOddFillRule = true
-        }
-        return body
+        // Both states retain a continuous rounded sheet. The folded triangle
+        // is a shaded overlay, never a complementary cutout in the paper.
+        return UIBezierPath(roundedRect: rect, cornerRadius: corner)
     }
 
     private func renderInk(_ stroke: InkStroke, in ctx: CGContext,
@@ -4745,9 +4723,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             color.setFill()
             notePath(noteRect, collapsed: stroke.noteCollapsed).fill()
             ctx.setShadow(offset: .zero, blur: 0)
-            // A single dark, sharp-edged triangle in the user's green-sketch
-            // orientation. The open note's pale complementary triangle is
-            // already absent from notePath; the collapsed icon keeps its body.
+            if stroke.noteCollapsed {
+                ctx.setStrokeColor(foldedColor.cgColor)
+                ctx.setLineWidth(2.4 * pageFrame.width / 720)
+                let inset = noteRect.insetBy(dx: 1.5, dy: 1.5)
+                let outline = UIBezierPath(roundedRect: inset,
+                    cornerRadius: min(3 * pageFrame.width / 720,
+                                      inset.width / 5, inset.height / 5))
+                // Draw the complete icon outline first; the shaded flap and
+                // its shadow then cover it naturally, without a reverse-corner mask.
+                ctx.addPath(outline.cgPath)
+                ctx.strokePath()
+            }
+            // Keep the one desired dark, sharp-edged triangle and its shadow.
             let fold = noteFoldSize(noteRect, collapsed: stroke.noteCollapsed)
             let triangle = StickyNoteGeometry.foldTriangle(in: noteRect, size: fold)
             ctx.saveGState()
@@ -4765,28 +4753,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             ctx.restoreGState()
             ctx.setShadow(offset: .zero, blur: 0)
-            if stroke.noteCollapsed {
-                ctx.setStrokeColor(foldedColor.cgColor)
-                ctx.setLineWidth(2.4 * pageFrame.width / 720)
-                let inset = noteRect.insetBy(dx: 1.5, dy: 1.5)
-                let outline = UIBezierPath(roundedRect: inset,
-                    cornerRadius: min(3 * pageFrame.width / 720,
-                                      inset.width / 5, inset.height / 5))
-                ctx.saveGState()
-                // Do not draw the inset border over the folded triangle. The
-                // mask leaves the flap's diagonal crisp instead of rounding it.
-                let foldRect = CGRect(x: noteRect.maxX - fold - 1,
-                                      y: noteRect.maxY - fold - 1,
-                                      width: fold + 3, height: fold + 3)
-                let remainder = UIBezierPath(rect: noteRect.insetBy(dx: -4, dy: -4))
-                remainder.append(UIBezierPath(rect: foldRect))
-                remainder.usesEvenOddFillRule = true
-                ctx.addPath(remainder.cgPath)
-                ctx.clip(using: .evenOdd)
-                ctx.addPath(outline.cgPath)
-                ctx.strokePath()
-                ctx.restoreGState()
-            }
             return
         }
         let mm = max(0.1, appearance.widthMM)
@@ -5001,7 +4967,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let raw = CGFloat(stroke.samples[currentIndex].force)
                 let force = appearance.speedPressure ? FountainNib.speedForce(
                     distance: distance, interval: interval) : raw
-                eased += (force - eased) * 0.33
+                eased += (force - eased) * 0.50
                 forces.append(eased)
                 rolls.append(-CGFloat(stroke.samples[currentIndex].roll))
             }
@@ -5264,7 +5230,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return shape
     }
 
-    private func snappedLineEnd(from start: CGPoint, toward target: CGPoint) -> CGPoint {
+    private func snappedLineEnd(from start: CGPoint, toward target: CGPoint,
+                                touch: UITouch? = nil) -> CGPoint {
         let dx = target.x - start.x
         let dy = (target.y - start.y) * InkGeometry.pageAspect
         let length = hypot(dx, dy)
@@ -5283,9 +5250,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if angleSnapDirection != direction {
             angleSnapDirection = direction
-            let location = CGPoint(x: pageFrame.minX + target.x * pageFrame.width,
-                                   y: pageFrame.minY + target.y * pageFrame.height)
-            if #available(iOS 17.5, *) {
+            let location = touch?.location(in: self) ?? CGPoint(
+                x: pageFrame.minX + target.x * pageFrame.width,
+                y: pageFrame.minY + target.y * pageFrame.height)
+            if touch?.type == .direct {
+                legacyFeedback.selectionChanged()
+                legacyFeedback.prepare()
+            } else if #available(iOS 17.5, *) {
                 canvasFeedback.alignmentOccurred(at: location)
                 canvasFeedback.prepare()
             } else {
@@ -5295,6 +5266,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         return CGPoint(x: start.x + length * cos(snappedAngle),
                        y: start.y + length * sin(snappedAngle) / InkGeometry.pageAspect)
+    }
+
+    private func snappingRecognizedLine(_ shape: InkShape, touch: UITouch?) -> InkShape {
+        guard shape.kind == .line else { return shape }
+        if penSettings.options(.shape).alignShapes,
+           let endpointAnchor = nearestShapeAnchor(to: shape.end, excludingCurrent: true,
+                                                   family: .shape) {
+            angleSnapDirection = nil
+            reportSnap(endpointAnchor, tip: shape.end)
+            var anchoredLine = shape
+            anchoredLine.end = endpointAnchor
+            return anchoredLine
+        }
+        var line = shape
+        line.end = snappedLineEnd(from: shape.start, toward: shape.end, touch: touch)
+        return line
     }
 
     private func eraseAt(_ point: CGPoint) {
@@ -5382,8 +5369,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     case .line:
                         let candidate = CGPoint(x: template.end.x + delta.x,
                                                 y: template.end.y + delta.y)
-                        if anchor != nil { angleSnapDirection = nil }
-                        shape.end = tool == .drawShape ? (anchor ?? candidate) : candidate
+                        if let anchor {
+                            angleSnapDirection = nil
+                            shape.end = anchor
+                        } else {
+                            shape.end = snappedLineEnd(from: template.start,
+                                                       toward: candidate, touch: touch)
+                        }
                     case .curve:
                         shape.end = anchor ?? CGPoint(x: template.end.x + delta.x,
                                                       y: template.end.y + delta.y)
@@ -5479,8 +5471,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 if tool == .drawShape, update.timestamp - lastShapePreviewTime >= 0.09 {
                     lastShapePreviewTime = update.timestamp
-                    previewShape = ShapeRecognition.recognize(page.strokes[page.strokes.count - 1].samples,
-                                                              pageWidth: pageFrame.width)
+                    let recognized = ShapeRecognition.recognize(
+                        page.strokes[page.strokes.count - 1].samples, pageWidth: pageFrame.width)
+                    previewShape = recognized.map { snappingRecognizedLine($0, touch: touch) }
                 } else if tool != .drawShape && penSettings.options(activePenFamily).drawAndHold && tool != .tape {
                     scheduleShapeHold(at: update.location(in: self))
                 }
@@ -5806,6 +5799,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hoverGrainSequence &+= 1
                 updateHistoryButtons()
                 strokeStart = touch.timestamp
+                angleSnapDirection = nil
                 lastEraserPoint = nil
                 eraserNoteID = tool == .eraser ? note(at: normalized(location))?.id : nil
                 if tool != .eraser {
@@ -5995,7 +5989,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func laserOcclusionRects() -> [CGRect] {
         var rects: [CGRect] = []
-        if !barContainer.isHidden { rects.append(barContainer.frame) }
+        if !barContainer.isHidden {
+            // barContainer includes the outward corner arcs' 23pt reach so they
+            // can render correctly. Laser masking stops at Bar 2's body edge,
+            // leaving the page directly below the toolbar drawable.
+            let frame = barContainer.frame
+            rects.append(CGRect(x: frame.minX, y: frame.minY, width: frame.width,
+                                height: max(0, frame.height - barCornerRadius)))
+        }
         if !floatingBar.isHidden { rects.append(floatingBar.frame) }
         if !historyBar.isHidden { rects.append(historyBar.frame) }
         if !selectionBar.isHidden { rects.append(selectionBar.frame) }
@@ -6132,15 +6133,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 strokeStartSnap = nil
                 lastSnapAnchor = nil
                 lastFeedbackSnapAnchor = nil
-                angleSnapDirection = nil
                 if tool != .eraser, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
                 if cancelled, let before = pendingHistoryBefore {
                     page.strokes = before
                     pendingHistoryBefore = nil
                     invalidateInkLayers()
                     setNeedsDisplay()
+                    angleSnapDirection = nil
                 } else {
                     recordCompletedGesture()
+                    angleSnapDirection = nil
                 }
                 activePencil = nil
                 liveRawSamples.removeAll(keepingCapacity: true)
