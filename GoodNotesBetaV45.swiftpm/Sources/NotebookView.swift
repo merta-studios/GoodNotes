@@ -6036,7 +6036,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         // Do not gate the shadow on a NONZERO roll: a perfectly upright
         // Pencil Pro reports zero roll and otherwise loses its shadow forever.
-        let showShadow = hasSeenPencilHover && (hoverActive || activePencil != nil || shadowContact)
+        let showShadow = hoverActive || activePencil != nil || shadowContact
         if showShadow {
             hoverOverlay.showShadow = true
             hoverOverlay.setNeedsDisplay()
