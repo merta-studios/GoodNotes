@@ -2,7 +2,7 @@ import UIKit
 
 enum SelectionAction: Equatable, Hashable {
     case recolor, strokeSettings, pointsMode, duplicate, delete, resize, menu,
-         cut, front, back, copy, paste, screenshot
+         cut, front, back, copy, paste, screenshot, fold, unfold
 }
 
 // Small original glyphs for the selection bar. The edit menu itself is UIKit's
