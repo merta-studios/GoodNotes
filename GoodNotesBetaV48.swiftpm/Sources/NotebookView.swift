@@ -6197,10 +6197,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // touchesEnded for a window-dismissal tap. Contact never revives it.
             guard recognizer.altitudeAngle > 0 else { return }
             if suppressHoverUntilLift {
-                // UIKit may send .changed during the SAME Pencil contact.
-                // Only a new airborne hover .began after lift can rearm it.
-                guard recognizer.state == .began && !shadowContact &&
-                      consumedWindowTouches.isEmpty else { return }
+                // A .changed pose during contact must not revive the preview.
+                // Conversely, UIKit can resume airborne hover with .changed
+                // (no new .began). The ancestor pose observer proves lift even
+                // when the window swallowed NotebookView.touchesEnded.
+                guard !shadowContact else { return }
+                consumedWindowTouches.removeAll()
                 suppressHoverUntilLift = false
             }
             if !shadowContact { pencilOnAccessory = false }
