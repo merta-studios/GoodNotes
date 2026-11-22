@@ -1,0 +1,70 @@
+import UIKit
+
+// One filled silhouette per stroke. Consecutive oval impressions are joined
+// with convex segment hulls; unlike a scalar brush-width projection, this
+// retains the actual nib ellipse at ends, on turns, and on Pencil hover.
+enum FountainNib {
+    static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {
+        BrushNib.widthFactor(pressure: force, sensitivity: sensitivity)
+    }
+
+    static func speedForce(distance: CGFloat, interval: TimeInterval) -> CGFloat {
+        let velocity = distance / max(0.004, CGFloat(interval))
+        return max(0.08, min(0.9, 0.85 - velocity / 850))
+    }
+
+    static func sweptPath(points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
+                          baseWidth: CGFloat, pressure: Int, rounding: Int,
+                          sharpness: Int, rotates: Bool) -> CGPath {
+        let path = CGMutablePath()
+        guard points.count > 1, points.count == forces.count,
+              points.count == rolls.count else { return path }
+        let oval = CGFloat(max(0, min(3, rounding))) / 3
+        let tip = CGFloat(max(0, min(100, sharpness))) / 100
+        let minor = 1 - 0.88 * oval
+        var length: [CGFloat] = [0]
+        for i in 1..<points.count {
+            length.append(length[i - 1] + hypot(points[i].x - points[i - 1].x,
+                                                 points[i].y - points[i - 1].y))
+        }
+        let total = length[length.count - 1]
+        let capLength = max(2, baseWidth * (0.6 + tip * 2.4))
+        var previous: [CGPoint] = []
+        var easedForce = max(0, min(1, forces[0]))
+        var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
+        for i in points.indices {
+            // Pressure changes cannot jump an entire nib width at a single
+            // coalesced sample. Easing also prevents sharp contour spikes.
+            easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.20
+            let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
+            let travel = i == 0 ? 0 : hypot(points[i].x - points[i - 1].x,
+                                            points[i].y - points[i - 1].y)
+            let diameter = i == 0 ? desired :
+                max(previousDiameter - max(0.7, travel * 0.5),
+                    min(previousDiameter + max(0.7, travel * 0.5), desired))
+            previousDiameter = diameter
+            let edge = min(length[i], total - length[i])
+            // Taper is capped rather than vanishing. Even the sharpest nib
+            // keeps rounded physical ends instead of a polygon spike.
+            let taper = 1 - tip * (1 - min(1, edge / capLength)) * 0.70
+            let major = max(0.35, diameter * taper) / 2
+            let angle = rotates ? rolls[i] : 0
+            let c = cos(angle), s = sin(angle)
+            var current: [CGPoint] = []
+            for step in 0..<24 {
+                let phase = CGFloat(step) * .pi / 12
+                let x = major * cos(phase), y = major * minor * sin(phase)
+                current.append(CGPoint(x: points[i].x + x * c - y * s,
+                                       y: points[i].y + x * s + y * c))
+            }
+            let polygon = previous.isEmpty ? current : MarkerNib.hull(previous + current)
+            if let first = polygon.first {
+                path.move(to: first)
+                for vertex in polygon.dropFirst() { path.addLine(to: vertex) }
+                path.closeSubpath()
+            }
+            previous = current
+        }
+        return path
+    }
+}

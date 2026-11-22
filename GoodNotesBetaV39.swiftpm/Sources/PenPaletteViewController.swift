@@ -2,7 +2,7 @@ import UIKit
 
 // A child panel in the shared AccessoryBubble, with the Lasso HSV picker.
 // The preset grid supports long-drag sorting and confirmed hold removal.
-final class PenPaletteViewController: UIViewController, UIColorPickerViewControllerDelegate, BubbleHostedPanel {
+final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     private let family: PenFamily
@@ -54,6 +54,8 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
     private let custom = UIView()
     private let addPreset = AccessoryButton(frame: .zero)
     private let eyedropper = AccessoryButton(frame: .zero)
+    private let eyedropperHint = UILabel()
+    private var screenEyedropper: ScreenEyedropper?
     private var picker: LassoColorPickerViewController?
     private var settingPage = false
     private var addingPreset = false
@@ -122,8 +124,19 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         eyedropper.setTitle("Pipette", for: .normal)
         eyedropper.setTitleColor(AppTheme.ink, for: .normal)
         eyedropper.titleLabel?.font = AppTheme.futuraDemi(14)
-        eyedropper.addTarget(self, action: #selector(openEyedropper), for: .touchUpInside)
+        eyedropper.addTarget(self, action: #selector(tappedEyedropper), for: .touchUpInside)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(eyedropperHeld(_:)))
+        hold.minimumPressDuration = 0.5
+        eyedropper.addGestureRecognizer(hold)
+        let drag = UIPanGestureRecognizer(target: self, action: #selector(eyedropperDragged(_:)))
+        eyedropper.addGestureRecognizer(drag)
         custom.addSubview(eyedropper)
+        eyedropperHint.text = "Halte die Taste gedrückt, um eine Farbe vom Bildschirm zu wählen!"
+        eyedropperHint.textColor = .systemRed
+        eyedropperHint.font = AppTheme.futuraDemi(12)
+        eyedropperHint.numberOfLines = 2
+        eyedropperHint.isHidden = true
+        custom.addSubview(eyedropperHint)
         let picker = LassoColorPickerViewController(color: customColor)
         picker.showsDoneButton = false
         picker.heading = "Farbe"
@@ -167,6 +180,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         custom.frame = contentHolder.bounds
         picker?.view.frame = CGRect(x: 0, y: 0, width: custom.bounds.width, height: 360)
         eyedropper.frame = CGRect(x: 7, y: 360, width: 105, height: 35)
+        eyedropperHint.frame = CGRect(x: 7, y: 399, width: custom.bounds.width - 14, height: 38)
         addPreset.frame = CGRect(x: 120, y: 360, width: custom.bounds.width - 127, height: 35)
         if abs(gridLayoutWidth - grid.bounds.width) > 1 {
             gridLayoutWidth = grid.bounds.width
@@ -194,7 +208,7 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         // The custom picker ends at 395pt inside its page window.
         let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48
         preferredContentSize = CGSize(width: 345, height: settingPage ? 322 :
-            (custom.isHidden ? presetHeight : 508) + (selectionFill == nil ? 0 : 55))
+            (custom.isHidden ? presetHeight : 552) + (selectionFill == nil ? 0 : 55))
         onBubbleSizeChange?()
         layoutGrid()
     }
@@ -536,15 +550,48 @@ final class PenPaletteViewController: UIViewController, UIColorPickerViewControl
         // selected swatch itself updates in place instead of being rebuilt.
         onChange?()
     }
-    @objc private func openEyedropper() {
-        let system = UIColorPickerViewController() // Its system eyedropper samples the visible screen.
-        system.selectedColor = customColor
-        system.supportsAlpha = false
-        system.delegate = self
-        present(system, animated: true)
+    @objc private func tappedEyedropper() {
+        guard screenEyedropper == nil else { return }
+        eyedropperHint.isHidden = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
+            self?.eyedropperHint.isHidden = true
+        }
     }
-    func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
-        customColorChanged(viewController.selectedColor)
+    private func beginEyedropper(_ recognizer: UIGestureRecognizer) {
+        guard screenEyedropper == nil, let window = view.window else { return }
+        eyedropperHint.isHidden = true
+        let overlay = ScreenEyedropper(window: window)
+        overlay.onFinish = { [weak self] color in self?.customColorChanged(color) }
+        screenEyedropper = overlay
+        overlay.move(to: recognizer.location(in: window))
+    }
+    private func moveEyedropper(_ recognizer: UIGestureRecognizer) {
+        guard let overlay = screenEyedropper, let window = view.window else { return }
+        overlay.move(to: recognizer.location(in: window))
+    }
+    private func endEyedropper() {
+        screenEyedropper?.finish()
+        screenEyedropper = nil
+    }
+    @objc private func eyedropperHeld(_ hold: UILongPressGestureRecognizer) {
+        switch hold.state {
+        case .began: beginEyedropper(hold)
+        case .changed: moveEyedropper(hold)
+        case .ended: endEyedropper()
+        case .cancelled, .failed:
+            screenEyedropper?.removeFromSuperview(); screenEyedropper = nil
+        default: break
+        }
+    }
+    @objc private func eyedropperDragged(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began: beginEyedropper(pan)
+        case .changed: moveEyedropper(pan)
+        case .ended: endEyedropper()
+        case .cancelled, .failed:
+            screenEyedropper?.removeFromSuperview(); screenEyedropper = nil
+        default: break
+        }
     }
     private func transitionContent(forward: Bool, change: () -> Void) {
         view.layoutIfNeeded()

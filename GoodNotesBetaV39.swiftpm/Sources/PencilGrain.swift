@@ -21,13 +21,17 @@ enum PencilGrain {
         let tilt = max(0, min(1, 1 - altitude / (.pi / 2)))
         // Upright: a CIRCLE, never a hatch. Tilt lengthens only the major
         // axis, and width changes the footprint/count, NOT dot diameter.
-        let radius = max(1.8, diameter * 0.90)
-        let major = radius * (1 + 3.0 * tilt)
-        let minor = radius * (1 - 0.37 * tilt)
+        let radius = previewQuality ? max(1.8, diameter * 0.90) :
+            max(0.5, diameter * 0.58)
+        // Inclination creates a broad, softly populated graphite footprint;
+        // the grains remain round. Hatching comes from repeated strokes, not
+        // a line-shaped single dot stretched along the tangent.
+        let major = radius * (previewQuality ? 1 + 3.0 * tilt : 1 + 0.75 * tilt)
+        let minor = radius * (previewQuality ? 1 - 0.37 * tilt : 1 + 0.35 * tilt)
         // A larger footprint needs proportional AREA coverage. The old nearly
         // constant count packed tiny tips dark and left wide tips washed out.
         // Pressure changes density and opacity independently of selected mm.
-        let footprint = max(2, diameter)
+        let footprint = previewQuality ? max(2, diameter) : max(0.6, diameter)
         // This is executed for every stamp on every frame. Bounded work is
         // essential: the previous 180 grains × hundreds of points × redraws
         // made drawing lag even on a recent iPad.
@@ -35,7 +39,7 @@ enum PencilGrain {
         let tiltFactor: CGFloat = 1 + 0.35 * tilt
         let count: Int = previewQuality ? min(180, max(6, Int(
             (18 + 30 * pressure) * pow(footprint / 3, 2) * (1 + 0.7 * tilt)))) :
-            min(28, max(5, Int(density * pow(footprint / 3, 1.15) * tiltFactor)))
+            min(80, max(3, Int(density * pow(footprint / 2, 2) * tiltFactor)))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
         func random() -> CGFloat {
@@ -53,14 +57,15 @@ enum PencilGrain {
             let v = sin(angle) * distance * minor
             let x = center.x + u * c - v * s
             let y = center.y + u * s + v * c
-            let dot: CGFloat = 0.48 + random() * 0.45
+            let dot: CGFloat = previewQuality ? 0.48 + random() * 0.45 :
+                max(0.23, min(0.72, diameter * 0.17)) * (0.7 + random() * 0.6)
             let alpha = previewQuality ?
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
                 (0.17 + random() * 0.28) * (0.30 + 1.3 * pressure)
             ctx.setAlpha(alpha * opacity)
-            if tilt > 0.16 {
-                // Graphite hatching follows the actual stroke tangent. Each
-                // grain is a small angled sliver rather than a round stamp.
+            if previewQuality && tilt > 0.16 {
+                // Preserve the already-approved Bar 3, thickness and main
+                // window previews byte-for-byte; only paper ink uses grains.
                 let along = dot * (0.8 + 2.4 * tilt)
                 let across = dot * (1 - 0.45 * tilt)
                 ctx.beginPath()
