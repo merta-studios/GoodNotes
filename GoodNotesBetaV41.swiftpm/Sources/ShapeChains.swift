@@ -47,7 +47,7 @@ enum ShapeChains {
         guard vertices.count >= 3 else { return nil }
         vertices = strongCorners(vertices, pageWidth: pageWidth)
         guard vertices.count >= 3 else { return nil }
-        let reach = 25 / pageWidth
+        let reach = 12 / pageWidth
         if distance(vertices[0], vertices[vertices.count - 1]) < reach {
             vertices[vertices.count - 1] = vertices[0]
         }
@@ -60,16 +60,15 @@ enum ShapeChains {
 
     static func snappingEndpoints(_ shape: InkShape, to anchors: [CGPoint],
                                   pageWidth: CGFloat) -> InkShape {
-        guard pageWidth > 0, shape.kind == .line || shape.kind == .polyline else { return shape }
+        guard pageWidth > 0, shape.kind == .polyline else { return shape }
         var result = shape
-        let reach = 25 / pageWidth
+        let reach = 15 / pageWidth
         func snap(_ point: CGPoint) -> CGPoint {
             anchors.min(by: { distance($0, point) < distance($1, point) }).flatMap {
                 distance($0, point) < reach ? $0 : nil
             } ?? point
         }
         let start = snap(shape.start), end = snap(shape.end)
-        if shape.kind == .line { result.start = start; result.end = end; return result }
         guard result.vertices.count >= 2 else { return shape }
         result.vertices[0] = start
         result.vertices[result.vertices.count - 1] = end
@@ -97,7 +96,7 @@ enum ShapeChains {
     static func joining(_ old: InkShape, with new: InkShape,
                         pageWidth: CGFloat) -> InkShape? {
         guard let a = openVertices(old), let b = openVertices(new), pageWidth > 0 else { return nil }
-        let reach = 25 / pageWidth
+        let reach = 15 / pageWidth
         let combined: [CGPoint]
         if distance(a[a.count - 1], b[0]) < reach {
             combined = a + Array(b.dropFirst())

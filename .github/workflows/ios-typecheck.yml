@@ -66,3 +66,6 @@ jobs:
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/ShapeChains.swift"
           "$RUNNER_TEMP/shape-contract"
+      - name: Run V41 source invariants
+        if: success()
+        run: python3 scripts/check_v41.py

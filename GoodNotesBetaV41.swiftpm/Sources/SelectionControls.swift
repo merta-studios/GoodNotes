@@ -40,7 +40,8 @@ enum SelectionGlyph {
                 image.draw(in: CGRect(x: 0, y: 0, width: 28, height: 28))
             }.withRenderingMode(.alwaysOriginal)
         }
-        if action == .strokeSettings { return UIImage(systemName: "lineweight") }
+        if action == .strokeSettings { return UIImage(named: "B05Thickness") }
+        if action == .pointsMode { return UIImage(named: "B05BezierPoints") }
         if action == .delete { return UIImage(systemName: "trash") }
         if action != .copy && action != .duplicate && action != .resize { return nil }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
@@ -123,7 +124,7 @@ final class SelectionActionBar: UIView {
             if action == .pointsMode { button.setTitle("⋮", for: .normal) }
             button.tintColor = AppTheme.ink
             button.accessibilityLabel = [SelectionAction.recolor: "Farbe ändern",
-                                         .strokeSettings: "Stiftdicke anpassen",
+                                         .strokeSettings: "Stricheinstellungen",
                                          .pointsMode: "Punkte verschieben",
                                          .copy: "Kopieren",
                                          .duplicate: "Duplizieren",
