@@ -491,12 +491,20 @@ final class PenDockView: UIView {
                 ctx.addLine(to: CGPoint(x: 24, y: 14))
                 ctx.strokePath()
             } else if family == .marker && state.activeKind == "rounded" {
-                ctx.fill(CGRect(x: rect.midX - max(3, thickness * 0.6),
-                                y: rect.midY - thickness / 2,
-                                width: max(6, thickness * 1.2), height: thickness))
+                // Fixed horizontal span, true thickness vertically; small
+                // corner fillets rather than a capsule or stretched ellipse.
+                let rounded = UIBezierPath(roundedRect: rect,
+                    cornerRadius: min(3, thickness * 0.18))
+                ctx.addPath(rounded.cgPath)
+                ctx.fillPath()
             } else if family == .tape {
                 ctx.fillEllipse(in: rect)
-            } else if family == .marker { ctx.fillEllipse(in: rect) }
+            } else if family == .marker {
+                let circle = CGRect(x: 14 - thickness / 2,
+                                    y: 14 - thickness / 2,
+                                    width: thickness, height: thickness)
+                ctx.fillEllipse(in: circle)
+            }
             else {
                 let path = UIBezierPath(roundedRect: rect, cornerRadius: thickness / 2)
                 ctx.addPath(path.cgPath)

@@ -4387,10 +4387,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             (target.y - template.start.y) * aspect))
                         shape.end = CGPoint(x: template.start.x + radius, y: template.start.y)
                     case .ellipse:
-                        shape.end = CGPoint(x: template.start.x + max(0.002,
-                                                   abs(target.x - template.start.x)),
-                                            y: template.start.y + max(0.002,
-                                                   abs(target.y - template.start.y)))
+                        // Keep the oval's aspect ratio while placing its
+                        // radial BOUNDARY, not its bounding-box corner, under
+                        // the Pencil. A diagonal drag would otherwise leave
+                        // the painted edge well behind the tip.
+                        let rx = max(0.002, abs(template.end.x - template.start.x))
+                        let ry = max(0.002, abs(template.end.y - template.start.y))
+                        let scale = max(0.02, hypot((target.x - template.start.x) / rx,
+                                                     (target.y - template.start.y) / ry))
+                        shape.end = CGPoint(x: template.start.x + rx * scale,
+                                            y: template.start.y + ry * scale)
                     case .polyline:
                         if !shape.vertices.isEmpty {
                             let last = shape.vertices.count - 1
