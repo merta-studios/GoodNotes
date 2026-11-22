@@ -1,6 +1,6 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 43** (`VERSION` ist maßgeblich).
+**Aktuelle Version: 44** (`VERSION` ist maßgeblich).
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
@@ -72,3 +72,5 @@ Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur W
 
 | 42 | `GoodNotesBetaV42.swiftpm` | [#48](https://github.com/merta-studios/GoodNotes/pull/48) | Pencil-Bedienung, Auswahl und Notizzettel-Farbleiste; iPad-Test ausstehend. |
 | 43 | `GoodNotesBetaV43.swiftpm` | [#49](https://github.com/merta-studios/GoodNotes/pull/49) | Geräte-Nachbesserungen: Bar-2-Stiftfamilie/Persistenz, Snap-Feedback, Dock-Drag, Auswahl- und Fensterbedienung, Füller/Buntstift, Laser, Pipettenhinweis und Notizzettel-Farben; Pencil-Test ausstehend. |
+
+| 44 | `GoodNotesBetaV44.swiftpm` | PR ausstehend | Notizzettel-Modell und Auswahl-/Squeeze-/Haptik-/Zeichenkorrekturen; Gerätevalidierung ausstehend. |

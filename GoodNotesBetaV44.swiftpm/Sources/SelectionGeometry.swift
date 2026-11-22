@@ -91,8 +91,12 @@ enum SelectionGeometry {
                 mode == .rectangle ? (p.x >= minX && p.x <= maxX &&
                     p.y >= minY && p.y <= maxY) : contains(p, polygon: polygon)
             }
+            if stroke.isNote {
+                let box = StickyNoteGeometry.rect(stroke)
+                if containsCenter(CGPoint(x: box.midX, y: box.midY)) { return stroke.id }
+            }
             guard SelectionCoverage.fraction(points: points,
-                aspect: InkGeometry.pageAspect, contains: containsCenter) >= 0.23 else { return nil }
+                aspect: InkGeometry.pageAspect, contains: containsCenter) >= 0.08 else { return nil }
             return stroke.id
         })
     }
@@ -108,6 +112,9 @@ enum SelectionGeometry {
                     radius: CGFloat, includePen: Bool) -> UUID? {
         let target = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
         for stroke in strokes.reversed() where includePen || stroke.tool != .fineliner {
+            if stroke.isNote && StickyNoteGeometry.contains(point, note: stroke) {
+                return stroke.id
+            }
             let paintedRadius = radius + CGFloat(stroke.appearance.widthMM) / 148 / 2
             if stroke.isClosedFragment && stroke.appearance.fillOpacity >= 0.1 &&
                contains(point, polygon: stroke.samples.map(\.point)) { return stroke.id }
@@ -163,6 +170,12 @@ enum SelectionGeometry {
             let p = f(sample.point)
             new.x = Double(p.x); new.y = Double(p.y)
             return new
+        }
+        if let open = stroke.noteOpenShape {
+            var shifted = open
+            shifted.start = f(open.start); shifted.end = f(open.end)
+            shifted.corners = open.corners.map(f)
+            copy.noteOpenShape = shifted
         }
         if keepShape, var shape = stroke.shape {
             shape.start = f(shape.start); shape.end = f(shape.end)

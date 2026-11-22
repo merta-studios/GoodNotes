@@ -591,8 +591,14 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             container.transform = .identity
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self, weak container] in
-            container?.removeFromSuperview()
-            if self?.detachedHint === container { self?.detachedHint = nil }
+            guard let container else { return }
+            UIView.animate(withDuration: 0.22, animations: {
+                container.alpha = 0
+                container.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            }, completion: { _ in
+                container.removeFromSuperview()
+                if self?.detachedHint === container { self?.detachedHint = nil }
+            })
         }
     }
     override func viewDidDisappear(_ animated: Bool) {

@@ -497,16 +497,20 @@ final class PenDockView: UIView {
                 // scale across all three sizes preserves their proportions;
                 // a short ribbon rather than an oval previews Tape.
                 let previewWidth = CGFloat(mm) * 3.2
-                let start = CGPoint(x: 6, y: 14)
-                let end = CGPoint(x: 22, y: 14)
+                let centerY: CGFloat = family == .marker ? 12.7 : 14
+                let start = CGPoint(x: 6, y: centerY)
+                let end = CGPoint(x: 22, y: centerY)
                 ctx.saveGState()
                 ctx.translateBy(x: 14, y: 14)
-                let scale: CGFloat = family == .tape ? 0.48 : 0.58
+                let scale: CGFloat = family == .tape ? 0.48 :
+                    index == 0 ? 0.52 : index == 2 ? 0.64 : 0.58
                 ctx.scaleBy(x: scale, y: scale)
                 ctx.translateBy(x: -14, y: -14)
                 if family == .tape {
-                    ctx.addPath(TapeNib.sweptPath(points: [start, end],
-                        height: max(8, previewWidth), rolls: [0, 0]))
+                    // A single turned Tape nib is visibly oval; unlike a
+                    // short swept ribbon it matches the selected preview.
+                    ctx.addPath(TapeNib.sweptPath(points: [CGPoint(x: 14, y: 14)],
+                        height: max(8, previewWidth), rolls: [.pi / 3]))
                 } else {
                     ctx.addPath(MarkerNib.sweptPath(points: [start, end],
                         inkWidth: previewWidth, rolls: [0, 0]))
@@ -627,7 +631,7 @@ final class PenSwatchButton: AccessoryButton {
                 cornerRadius: dot.layer.cornerRadius + 3).cgPath
             selectionRing.strokeColor = UIColor.systemGray2.cgColor
             selectionRing.fillColor = UIColor.clear.cgColor
-            selectionRing.lineWidth = 3
+            selectionRing.lineWidth = 2
             layer.addSublayer(selectionRing)
         }
         selectionRing.isHidden = !isActiveSwatch

@@ -5,7 +5,7 @@ import UIKit
 final class NoteColorDock: UIView {
     static let colors = ["F2B2B4", "F6CFA4", "F6E789", "BCF2A0", "B8ECEA",
                          "D1E4FC", "E7D8FB", "F4CDE7", "E3E2DC", "FEFEFE"]
-    var onSelect: ((Int) -> Void)?
+    var onSelect: ((Int, Bool) -> Void)?
     var selectedIndex: Int = {
         let value = UserDefaults.standard.integer(forKey: "goodnotes.noteColorIndex")
         return (0..<NoteColorDock.colors.count).contains(value) ? value : 0
@@ -47,16 +47,16 @@ final class NoteColorDock: UIView {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let scale = min(1, bounds.width / 381)
+        let scale = min(1, bounds.width / 389)
         let size = 34 * scale
         let gap = 3 * scale
-        let total = 10 * size + 9 * gap + 14 * scale
+        let total = 10 * size + 9 * gap + 22 * scale
         var x = (bounds.width - total) / 2
         for index in swatches.indices {
             if index == 9 {
-                divider.frame = CGRect(x: x - 7 * scale, y: 7,
-                    width: 1, height: bounds.height - 14)
-                x += 14 * scale
+                divider.frame = CGRect(x: x + 6 * scale, y: 11,
+                    width: 1, height: bounds.height - 22)
+                x += 22 * scale
             }
             let button = swatches[index]
             button.frame = CGRect(x: x, y: (bounds.height - size) / 2,
@@ -80,7 +80,7 @@ final class NoteColorDock: UIView {
         guard selectedIndex != button.tag else { return } // no palette on repeat
         selectedIndex = button.tag
         UserDefaults.standard.set(selectedIndex, forKey: "goodnotes.noteColorIndex")
-        onSelect?(selectedIndex)
+        onSelect?(selectedIndex, button.wasPressedByPencil)
     }
     func hover(at location: CGPoint, active: Bool) {
         for button in swatches {
@@ -102,8 +102,8 @@ enum LaserTypeArtwork {
                 ctx.setFillColor(UIColor.white.cgColor)
                 ctx.fillEllipse(in: CGRect(x: 17.5, y: 7.5, width: 7, height: 7))
             } else {
-                let points = (0..<13).map { i in
-                    CGPoint(x: CGFloat(i) * 3.2 + 2, y: 11 + sin(CGFloat(i) * 0.6) * 2)
+                let points = (0..<11).map { i in
+                    CGPoint(x: CGFloat(i) * 2.8 + 7, y: 11 + sin(CGFloat(i) * 0.6) * 2)
                 }
                 ctx.setStrokeColor(UIColor.systemRed.cgColor)
                 ctx.setLineWidth(9)
