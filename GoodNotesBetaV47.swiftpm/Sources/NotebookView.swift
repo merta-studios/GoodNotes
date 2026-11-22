@@ -6142,6 +6142,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let selectedHex = palette.colors[palette.activeColor]
             previewOverlay.inkColor = PenPalette.color(selectedHex)
             previewOverlay.eraserDiameter = 2 * eraserRadius
+            previewOverlay.eraserNoteClip = nil
+            previewOverlay.eraserOcclusions = []
+            if tool == .eraser {
+                let noteID = activePencil != nil ? eraserNoteID :
+                    note(at: normalized(previewPosition))?.id
+                let notes = page.strokes.filter(\.isNote)
+                func screenRect(_ note: InkStroke) -> CGRect {
+                    let box = StickyNoteGeometry.rect(note)
+                    return CGRect(x: pageFrame.minX + box.minX * pageFrame.width,
+                                  y: pageFrame.minY + box.minY * pageFrame.height,
+                                  width: box.width * pageFrame.width,
+                                  height: box.height * pageFrame.height)
+                }
+                if let noteID, let sheet = notes.first(where: { $0.id == noteID }) {
+                    previewOverlay.eraserNoteClip = screenRect(sheet)
+                } else {
+                    previewOverlay.eraserOcclusions = notes.map(screenRect)
+                }
+            }
             previewOverlay.isTouching = activePencil != nil && tool == .eraser
             previewOverlay.setNeedsDisplay()
         }
@@ -6447,6 +6466,8 @@ private final class ToolPreviewOverlay: UIView {
     var nibRoll: CGFloat = 0
     var inkColor: UIColor = UIColor(red: 0.13, green: 0.17, blue: 0.15, alpha: 1)
     var eraserDiameter: CGFloat = 20
+    var eraserNoteClip: CGRect?
+    var eraserOcclusions: [CGRect] = []
     var isTouching = false
 
     override func draw(_ rect: CGRect) {
@@ -6454,6 +6475,16 @@ private final class ToolPreviewOverlay: UIView {
               let ctx = UIGraphicsGetCurrentContext() else { return }
         ctx.saveGState()
         ctx.clip(to: paper)
+        if tool == .eraser {
+            if let eraserNoteClip { ctx.clip(to: eraserNoteClip) }
+            else if !eraserOcclusions.isEmpty {
+                let visible = UIBezierPath(rect: paper)
+                for note in eraserOcclusions { visible.append(UIBezierPath(rect: note)) }
+                visible.usesEvenOddFillRule = true
+                ctx.addPath(visible.cgPath)
+                ctx.clip(using: .evenOdd)
+            }
+        }
         ctx.setAllowsAntialiasing(true)
         ctx.setShouldAntialias(true)
         switch tool {

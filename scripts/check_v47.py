@@ -62,3 +62,5 @@ assert 'let onCopy = selectionResize' in v
 assert 'let onFormerBar3 = formerBar3.contains(position)' in v
 assert 'note(at: point)?.id == id' in v
 assert 'pageFrame.width / 720' in v
+assert 'previewOverlay.eraserNoteClip = screenRect(sheet)' in v
+assert 'ctx.clip(to: eraserNoteClip)' in v
