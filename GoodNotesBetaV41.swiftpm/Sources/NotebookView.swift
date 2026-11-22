@@ -800,19 +800,39 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let oldTile = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
+        let wasVisible = !floatingBar.isHidden && !floatingHidden
+        let departing = wasVisible ? floatingBar.snapshotView(afterScreenUpdates: false) : nil
+        departing?.bounds = floatingBar.bounds
+        departing?.center = floatingBar.layer.presentation()?.position ?? floatingBar.center
+        departing?.transform = floatingBar.transform
+        if let departing {
+            departing.isUserInteractionEnabled = false
+            insertSubview(departing, belowSubview: barContainer)
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           options: [.curveEaseInOut, .allowUserInteraction]) {
+                departing.center = self.offscreenCenter(for: self.floatingDock)
+            } completion: { _ in departing.removeFromSuperview() }
+        }
         preparedTool = kind
         tool = .fineliner // Placeholder selection is not an ink family.
         UserDefaults.standard.set(kind.rawValue, forKey: "goodnotes.preparedTool")
         UserDefaults.standard.set(kind.rawValue, forKey: PreferenceKey.tool)
         floatingHidden = false
-        let wasVisible = !floatingBar.isHidden
         floatingBar.isHidden = !kind.hasEmptyDock
         configureFloating(square: false, edge: floatingDock)
-        if kind.hasEmptyDock && !wasVisible {
+        if kind.hasEmptyDock {
+            floatingVisibilityEpoch += 1
+            let epoch = floatingVisibilityEpoch
+            animatingFloatingVisibility = true
+            floatingBar.layer.removeAllAnimations()
             floatingBar.center = offscreenCenter(for: floatingDock)
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.curveEaseInOut, .allowUserInteraction]) {
                 self.floatingBar.center = self.dockCenter(self.floatingDock)
+            } completion: { _ in
+                guard self.floatingVisibilityEpoch == epoch else { return }
+                self.animatingFloatingVisibility = false
+                self.setNeedsLayout()
             }
         }
         animatingSelectedTile = true
