@@ -22,7 +22,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         self.pattern = pattern
         self.showPatterns = showPatterns
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 352, height: showPatterns ? 325 : 225)
+        preferredContentSize = CGSize(width: 352, height: showPatterns ? 318 : 218)
     }
     required init?(coder: NSCoder) { fatalError("Use init(average:pattern:)") }
 
@@ -30,7 +30,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         super.viewDidLoad()
         view.backgroundColor = .clear
         heading.font = AppTheme.futuraDemi(20)
-        heading.text = "Stiftdicke anpassen"
+        heading.text = "Stricheinstellungen"
         heading.textAlignment = .center
         heading.textColor = AppTheme.ink
         view.addSubview(heading)

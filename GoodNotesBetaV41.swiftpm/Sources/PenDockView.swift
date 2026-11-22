@@ -464,7 +464,7 @@ final class PenDockView: UIView {
             let mm = state.sizes[index]
             let fraction = CGFloat(mm / family.sizeRange.upperBound)
             let thickness = family == .marker ?
-                max(CGFloat(4), min(CGFloat(25), fraction * 25)) :
+                max(CGFloat(4), min(CGFloat(26), fraction * 26)) :
                 max(CGFloat(2), min(CGFloat(15), fraction * 14))
             let rect = CGRect(x: 3, y: 14 - thickness / 2, width: 22, height: thickness)
             if family == .pencil {
@@ -492,17 +492,25 @@ final class PenDockView: UIView {
                 ctx.move(to: CGPoint(x: 4, y: 14))
                 ctx.addLine(to: CGPoint(x: 24, y: 14))
                 ctx.strokePath()
-            } else if family == .marker && state.activeKind == "rounded" {
-                // Fixed horizontal span, true thickness vertically; small
-                // corner fillets rather than a capsule or stretched ellipse.
-                let rounded = UIBezierPath(roundedRect: rect,
-                    cornerRadius: min(6, thickness * 0.32))
-                ctx.addPath(rounded.cgPath)
+            } else if (family == .marker && state.activeKind == "rounded") || family == .tape {
+                // A turned nib grows wider at large sizes. Fit the actual
+                // rotated bounds into the 28pt slot, including its height.
+                let logicalWidth = family == .tape ? 13 + thickness * 0.65 : 22 + thickness * 0.35
+                let logicalHeight = family == .tape ? 6 + thickness * 0.7 : thickness
+                let angle: CGFloat = .pi / 8
+                let outerWidth = logicalWidth * cos(angle) + logicalHeight * sin(angle)
+                let outerHeight = logicalWidth * sin(angle) + logicalHeight * cos(angle)
+                let scale = min(1, 26 / outerWidth, 26 / outerHeight)
+                ctx.saveGState()
+                ctx.translateBy(x: 14, y: 14)
+                ctx.rotate(by: angle)
+                ctx.scaleBy(x: scale, y: scale)
+                let nib = UIBezierPath(roundedRect: CGRect(x: -logicalWidth / 2,
+                    y: -logicalHeight / 2, width: logicalWidth, height: logicalHeight),
+                    cornerRadius: min(5, logicalHeight * 0.26))
+                ctx.addPath(nib.cgPath)
                 ctx.fillPath()
-            } else if family == .tape {
-                let tapeWidth = 3 + 19 * fraction
-                ctx.fillEllipse(in: CGRect(x: 14 - tapeWidth / 2, y: 4,
-                                           width: tapeWidth, height: 20))
+                ctx.restoreGState()
             } else if family == .marker {
                 let circle = CGRect(x: 14 - thickness / 2,
                                     y: 14 - thickness / 2,

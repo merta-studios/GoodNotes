@@ -19,13 +19,11 @@ enum PencilGrain {
                      previewQuality: Bool = false) {
         let pressure = max(0, min(1, force))
         let tilt = max(0, min(1, 1 - altitude / (.pi / 2)))
-        // Upright: a CIRCLE, never a hatch. Tilt lengthens only the major
-        // axis, and width changes the footprint/count, NOT dot diameter.
+        // Width changes the footprint/count, not individual grain thickness.
+        // A tilt also orients short graphite fibers along the Pencil axis.
         let radius = previewQuality ? max(1.8, diameter * 0.90) :
             max(0.5, diameter * 0.58)
-        // Inclination creates a broad, softly populated graphite footprint;
-        // the grains remain round. Hatching comes from repeated strokes, not
-        // a line-shaped single dot stretched along the tangent.
+        // Inclination creates a broad graphite footprint with directional fibers.
         let major = radius * (previewQuality ? 1 + 3.0 * tilt : 1 + 2.4 * tilt)
         let minor = radius * (previewQuality ? 1 - 0.37 * tilt : 1 - 0.22 * tilt)
         // A larger footprint needs proportional AREA coverage. The old nearly
@@ -39,7 +37,7 @@ enum PencilGrain {
         let tiltFactor: CGFloat = 1 - 0.22 * tilt
         let count: Int = previewQuality ? min(180, max(6, Int(
             (18 + 30 * pressure) * pow(footprint / 3, 2) * (1 + 0.7 * tilt)))) :
-            min(145, max(1, Int(density * pow(footprint / 3.1, 2.2) * tiltFactor)))
+            min(140, max(1, Int(density * pow(footprint / 4.2, 2.1) * tiltFactor)))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
         func random() -> CGFloat {
@@ -63,10 +61,8 @@ enum PencilGrain {
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
                 (0.17 + random() * 0.28) * (0.30 + 1.3 * pressure)
             ctx.setAlpha(alpha * opacity)
-            if previewQuality && tilt > 0.16 {
-                // Preserve the already-approved Bar 3, thickness and main
-                // window previews byte-for-byte; only paper ink uses grains.
-                let along = dot * (0.8 + 2.4 * tilt)
+            if tilt > 0.10 {
+                let along = dot * (0.9 + 3.2 * tilt)
                 let across = dot * (1 - 0.45 * tilt)
                 ctx.beginPath()
                 ctx.move(to: CGPoint(x: x - c * along - s * across,

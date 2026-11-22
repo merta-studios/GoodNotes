@@ -57,6 +57,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     private let eyedropperHint = UILabel()
     private let eyedropperArrow = CAShapeLayer()
     private var screenEyedropper: ScreenEyedropper?
+    private weak var detachedHint: UIView?
     private var picker: LassoColorPickerViewController?
     private var settingPage = false
     private var addingPreset = false
@@ -565,19 +566,39 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         // selected swatch itself updates in place instead of being rebuilt.
         onChange?()
     }
+    // Separate window-owned warning: neither clipped by the palette page nor
+    // dragged along with the popover's content/scrolling.
     @objc private func tappedEyedropper() {
-        guard screenEyedropper == nil else { return }
-        eyedropperHint.isHidden = false
-        eyedropperArrow.isHidden = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
-            self?.eyedropperHint.isHidden = true
-            self?.eyedropperArrow.isHidden = true
+        guard screenEyedropper == nil, let window = view.window else { return }
+        detachedHint?.removeFromSuperview()
+        let bubble = UILabel()
+        bubble.text = "Halte die Taste gedrückt, um eine Farbe vom Bildschirm zu wählen!"
+        bubble.textColor = .white
+        bubble.backgroundColor = .systemRed
+        bubble.layer.cornerRadius = 9
+        bubble.clipsToBounds = true
+        bubble.textAlignment = .center
+        bubble.font = AppTheme.futuraDemi(12)
+        bubble.numberOfLines = 2
+        bubble.isUserInteractionEnabled = false
+        let source = eyedropper.convert(eyedropper.bounds, to: window)
+        bubble.frame = CGRect(x: max(8, min(source.minX, window.bounds.width - 270)),
+                              y: min(window.bounds.height - 65, source.maxY + 7),
+                              width: 262, height: 52)
+        window.addSubview(bubble)
+        detachedHint = bubble
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self, weak bubble] in
+            bubble?.removeFromSuperview()
+            if self?.detachedHint === bubble { self?.detachedHint = nil }
         }
+    }
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        detachedHint?.removeFromSuperview()
     }
     private func beginEyedropper(_ recognizer: UIGestureRecognizer) {
         guard screenEyedropper == nil, let window = view.window else { return }
-        eyedropperHint.isHidden = true
-        eyedropperArrow.isHidden = true
+        detachedHint?.removeFromSuperview()
         let overlay = ScreenEyedropper(window: window)
         overlay.onFinish = { [weak self] color in self?.customColorChanged(color) }
         screenEyedropper = overlay

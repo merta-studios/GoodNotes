@@ -56,7 +56,7 @@ assert "resizedRectangle(template, to: target)" in view
 assert "shape.corners = corners" in view
 assert "shape.start = opposite" in view
 assert "shape.end = corners[handle]" in view and "projectionU" in view
-assert "snappedLineEnd(from: template.start, toward: candidate)" in view
+assert "shape.end = tool == .drawShape ? (anchor ?? candidate) : candidate" in view
 assert "if tool == .fineliner { reportSnap(strokeStartSnap) }" not in view
 assert "counts.contains(where: { $0 < minimumSupport })" in fit
 assert "sharpSingleCorner" in fit

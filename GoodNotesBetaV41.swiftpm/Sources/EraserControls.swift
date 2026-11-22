@@ -456,10 +456,15 @@ final class OutsidePopoverTouch: UIGestureRecognizer {
     }
 }
 
-// Standard UIKit switch visuals, with Pencil origin retained for feedback.
-final class PencilSwitch: UISwitch {
+// Dedicated pen-setting switch. A successful release inside this control is
+// the ONLY path that changes its value and emits feedback / valueChanged.
+final class PencilSwitch: UIControl {
     var wasPressedByPencil = false
-    private let tactile = UIImpactFeedbackGenerator(style: .light)
+    var onTintColor: UIColor = AppTheme.penSelection { didSet { updateAppearance(animated: false) } }
+    var isOn = false { didSet { updateAppearance(animated: window != nil) } }
+    private let track = UIView()
+    private let thumb = UIView()
+    private let tactile = UIImpactFeedbackGenerator(style: .medium)
     private var pencilFeedbackStorage: UIFeedbackGenerator?
     @available(iOS 17.5, *)
     private var pencilFeedback: UICanvasFeedbackGenerator {
@@ -470,27 +475,61 @@ final class PencilSwitch: UISwitch {
     }
     override init(frame: CGRect) {
         super.init(frame: frame)
-        addTarget(self, action: #selector(changedByUser), for: .valueChanged)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        track.isUserInteractionEnabled = false
+        thumb.isUserInteractionEnabled = false
+        addSubview(track)
+        addSubview(thumb)
+        updateAppearance(animated: false)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        wasPressedByPencil = touches.contains { $0.type == .pencil }
-        tactile.prepare()
-        if wasPressedByPencil, #available(iOS 17.5, *) {
-            pencilFeedback.prepare()
-        }
-        super.touchesBegan(touches, with: event)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        track.frame = bounds.insetBy(dx: 1, dy: 1)
+        track.layer.cornerRadius = track.bounds.height / 2
+        track.layer.borderWidth = 1
+        thumb.bounds = CGRect(x: 0, y: 0, width: max(12, bounds.height - 8),
+                             height: max(12, bounds.height - 8))
+        thumb.layer.cornerRadius = thumb.bounds.height / 2
+        thumb.layer.shadowColor = UIColor.black.cgColor
+        thumb.layer.shadowOpacity = 0.19
+        thumb.layer.shadowRadius = 2
+        thumb.layer.shadowOffset = CGSize(width: 0, height: 1)
+        thumb.center = CGPoint(x: isOn ? bounds.width - bounds.height / 2 : bounds.height / 2,
+                               y: bounds.midY)
     }
-    @objc private func changedByUser() {
-        // Trigger from the switch's actual change, not a detached row after
-        // its settings page is rebuilt. UIKit/hardware decides if it is felt.
+    private func updateAppearance(animated: Bool) {
+        accessibilityValue = isOn ? "Ein" : "Aus"
+        let changes = {
+            self.track.backgroundColor = self.isOn ? self.onTintColor : AppTheme.modeRest
+            self.track.layer.borderColor = AppTheme.border.cgColor
+            self.thumb.backgroundColor = .white
+            self.thumb.center.x = self.isOn ? self.bounds.width - self.bounds.height / 2 : self.bounds.height / 2
+            self.alpha = self.isEnabled ? 1 : 0.45
+        }
+        if animated { UIView.animate(withDuration: 0.18, animations: changes) }
+        else { changes() }
+        setNeedsLayout()
+    }
+    override var isEnabled: Bool { didSet { updateAppearance(animated: false) } }
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        guard isEnabled else { return false }
+        wasPressedByPencil = touch.type == .pencil
+        tactile.prepare()
+        if wasPressedByPencil, #available(iOS 17.5, *) { pencilFeedback.prepare() }
+        return true
+    }
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        guard let touch, bounds.contains(touch.location(in: self)), isEnabled else { return }
+        isOn.toggle()
         tactile.impactOccurred()
         if wasPressedByPencil, #available(iOS 17.5, *) {
-            pencilFeedback.pathCompleted(at:
-                CGPoint(x: bounds.midX, y: bounds.midY))
+            pencilFeedback.pathCompleted(at: CGPoint(x: bounds.midX, y: bounds.midY))
             pencilFeedback.prepare()
         }
         tactile.prepare()
+        sendActions(for: .valueChanged)
     }
 }
 

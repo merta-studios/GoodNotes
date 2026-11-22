@@ -35,7 +35,7 @@ enum FountainNib {
         for i in points.indices {
             // Pressure changes cannot jump an entire nib width at a single
             // coalesced sample. Easing also prevents sharp contour spikes.
-            easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.20
+            easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.38
             let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
             let travel = i == 0 ? 0 : hypot(points[i].x - points[i - 1].x,
                                             points[i].y - points[i - 1].y)
@@ -44,10 +44,9 @@ enum FountainNib {
                     min(previousDiameter + max(0.7, travel * 0.5), desired))
             previousDiameter = diameter
             let edge = min(length[i], total - length[i])
-            // Taper is capped rather than vanishing. Even the sharpest nib
-            // keeps rounded physical ends instead of a polygon spike.
-            let taper = 1 - tip * (1 - min(1, edge / capLength)) * 0.94
-            let major = max(0.35, diameter * taper) / 2
+            // The sharpest setting converges almost to a point at each end.
+            let taper = 1 - tip * (1 - min(1, edge / capLength)) * 0.998
+            let major = max(0.08, diameter * taper) / 2
             let angle = rotates ? rolls[i] : 0
             let c = cos(angle), s = sin(angle)
             var current: [CGPoint] = []
