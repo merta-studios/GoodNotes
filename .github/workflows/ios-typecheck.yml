@@ -66,6 +66,13 @@ jobs:
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/ShapeChains.swift"
           "$RUNNER_TEMP/shape-contract"
-      - name: Run V41 source invariants
-        if: success()
-        run: python3 scripts/check_v41.py
+      - name: Run V42 interaction contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/pen_button_contract.swift "$RUNNER_TEMP/main.swift"
+          xcrun swiftc -o "$RUNNER_TEMP/pen-contract" \
+            "$RUNNER_TEMP/main.swift" \
+            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/PenButtonTransition.swift"
+          "$RUNNER_TEMP/pen-contract"
+          python3 scripts/check_v42.py

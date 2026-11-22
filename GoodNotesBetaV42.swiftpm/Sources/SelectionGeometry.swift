@@ -83,39 +83,30 @@ enum SelectionGeometry {
         let minY = polygon.map(\.y).min() ?? 0, maxY = polygon.map(\.y).max() ?? 0
         return Set(strokes.compactMap { stroke -> UUID? in
             guard includePen || stroke.tool != .fineliner else { return nil }
-            let box = [CGPoint(x: minX, y: minY), CGPoint(x: maxX, y: minY),
-                       CGPoint(x: maxX, y: maxY), CGPoint(x: minX, y: maxY)]
-            let boundary = mode == .rectangle ? box : polygon
             let points = stroke.samples.map(\.point)
-            let inside = points.contains { p in
+            // A single contact between two ink strokes is NOT a group
+            // selection. Measure how much of the actual centerline lies in
+            // the contour, rather than accepting any one sample or edge hit.
+            func containsCenter(_ p: CGPoint) -> Bool {
                 mode == .rectangle ? (p.x >= minX && p.x <= maxX &&
-                                      p.y >= minY && p.y <= maxY) : contains(p, polygon: polygon)
+                    p.y >= minY && p.y <= maxY) : contains(p, polygon: polygon)
             }
-            if inside { return stroke.id }
-            // The selection intersects painted ink even if its centerline is
-            // just outside the polygon: include half the stroke's mm width.
-            let halfInk = CGFloat(stroke.appearance.widthMM) / 148 / 2
-            for point in points {
-                let physical = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
-                for index in boundary.indices {
-                    let a = boundary[index]
-                    let b = boundary[(index + 1) % boundary.count]
-                    let first = CGPoint(x: a.x, y: a.y * InkGeometry.pageAspect)
-                    let second = CGPoint(x: b.x, y: b.y * InkGeometry.pageAspect)
-                    if InkGeometry.distance(physical, to: first, second) <= halfInk {
-                        return stroke.id
-                    }
-                }
-            }
-            // Sparse strokes may cross the selection without a sample landing
-            // inside it. Select the entire stroke on any boundary intersection.
+            if points.count == 1 { return containsCenter(points[0]) ? stroke.id : nil }
+            var total: CGFloat = 0
+            var interior: CGFloat = 0
             for (a, b) in zip(points, points.dropFirst()) {
-                for index in boundary.indices where segmentsCross(a, b, boundary[index],
-                                                     boundary[(index + 1) % boundary.count]) {
-                    return stroke.id
+                let length = hypot(b.x - a.x, (b.y - a.y) * InkGeometry.pageAspect)
+                guard length > 0 else { continue }
+                total += length
+                for part in 0..<8 {
+                    let t = (CGFloat(part) + 0.5) / 8
+                    let point = CGPoint(x: a.x + (b.x - a.x) * t,
+                                        y: a.y + (b.y - a.y) * t)
+                    if containsCenter(point) { interior += length / 8 }
                 }
             }
-            return nil
+            guard total > 0, interior / total >= 0.23 else { return nil }
+            return stroke.id
         })
     }
 

@@ -54,8 +54,6 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     private let custom = UIView()
     private let addPreset = AccessoryButton(frame: .zero)
     private let eyedropper = AccessoryButton(frame: .zero)
-    private let eyedropperHint = UILabel()
-    private let eyedropperArrow = CAShapeLayer()
     private var screenEyedropper: ScreenEyedropper?
     private weak var detachedHint: UIView?
     private var picker: LassoColorPickerViewController?
@@ -133,19 +131,6 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         let drag = UIPanGestureRecognizer(target: self, action: #selector(eyedropperDragged(_:)))
         eyedropper.addGestureRecognizer(drag)
         custom.addSubview(eyedropper)
-        eyedropperHint.text = "Halte die Taste gedrückt, um eine Farbe vom Bildschirm zu wählen!"
-        eyedropperHint.textColor = .white
-        eyedropperHint.backgroundColor = .systemRed
-        eyedropperHint.layer.cornerRadius = 9
-        eyedropperHint.clipsToBounds = true
-        eyedropperHint.textAlignment = .center
-        eyedropperHint.font = AppTheme.futuraDemi(12)
-        eyedropperHint.numberOfLines = 2
-        eyedropperHint.isHidden = true
-        custom.addSubview(eyedropperHint)
-        eyedropperArrow.fillColor = UIColor.systemRed.cgColor
-        eyedropperArrow.isHidden = true
-        custom.layer.addSublayer(eyedropperArrow)
         let picker = LassoColorPickerViewController(color: customColor)
         picker.showsDoneButton = false
         picker.heading = "Farbe"
@@ -189,13 +174,6 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         custom.frame = contentHolder.bounds
         picker?.view.frame = CGRect(x: 0, y: 0, width: custom.bounds.width, height: 360)
         eyedropper.frame = CGRect(x: 7, y: 360, width: 105, height: 35)
-        eyedropperHint.frame = CGRect(x: 7, y: 408, width: custom.bounds.width - 14, height: 50)
-        let pointer = UIBezierPath()
-        pointer.move(to: CGPoint(x: 44, y: 408))
-        pointer.addLine(to: CGPoint(x: 52, y: 399))
-        pointer.addLine(to: CGPoint(x: 60, y: 408))
-        pointer.close()
-        eyedropperArrow.path = pointer.cgPath
         addPreset.frame = CGRect(x: 120, y: 360, width: custom.bounds.width - 127, height: 35)
         if abs(gridLayoutWidth - grid.bounds.width) > 1 {
             gridLayoutWidth = grid.bounds.width
@@ -223,7 +201,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         // The custom picker ends at 395pt inside its page window.
         let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48
         preferredContentSize = CGSize(width: 345, height: settingPage ? 322 :
-            (custom.isHidden ? presetHeight : 575) + (selectionFill == nil ? 0 : 55))
+            (custom.isHidden ? presetHeight : 515) + (selectionFill == nil ? 0 : 55))
         onBubbleSizeChange?()
         layoutGrid()
     }
@@ -566,30 +544,49 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         // selected swatch itself updates in place instead of being rebuilt.
         onChange?()
     }
-    // Separate window-owned warning: neither clipped by the palette page nor
-    // dragged along with the popover's content/scrolling.
+    // Window-level speech bubble OUTSIDE the palette panel, not a scrollable
+    // child of its color page. Keep the panel height independent of the hint.
     @objc private func tappedEyedropper() {
         guard screenEyedropper == nil, let window = view.window else { return }
         detachedHint?.removeFromSuperview()
-        let bubble = UILabel()
-        bubble.text = "Halte die Taste gedrückt, um eine Farbe vom Bildschirm zu wählen!"
-        bubble.textColor = .white
-        bubble.backgroundColor = .systemRed
-        bubble.layer.cornerRadius = 9
-        bubble.clipsToBounds = true
-        bubble.textAlignment = .center
-        bubble.font = AppTheme.futuraDemi(12)
-        bubble.numberOfLines = 2
-        bubble.isUserInteractionEnabled = false
+        let container = UIView()
+        container.isUserInteractionEnabled = false
+        let panel = view.convert(view.bounds, to: window)
         let source = eyedropper.convert(eyedropper.bounds, to: window)
-        bubble.frame = CGRect(x: max(8, min(source.minX, window.bounds.width - 270)),
-                              y: min(window.bounds.height - 65, source.maxY + 7),
-                              width: 262, height: 52)
-        window.addSubview(bubble)
-        detachedHint = bubble
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self, weak bubble] in
-            bubble?.removeFromSuperview()
-            if self?.detachedHint === bubble { self?.detachedHint = nil }
+        let below = panel.maxY + 70 < window.bounds.maxY
+        let y = below ? panel.maxY + 7 : panel.minY - 69
+        container.frame = CGRect(x: max(8, min(source.midX - 132, window.bounds.maxX - 272)),
+                                 y: max(8, y), width: 264, height: 62)
+        let tail = CAShapeLayer()
+        let triangle = UIBezierPath()
+        if below {
+            triangle.move(to: CGPoint(x: 27, y: 9))
+            triangle.addLine(to: CGPoint(x: 37, y: 0))
+            triangle.addLine(to: CGPoint(x: 47, y: 9))
+        } else {
+            triangle.move(to: CGPoint(x: 27, y: 53))
+            triangle.addLine(to: CGPoint(x: 37, y: 62))
+            triangle.addLine(to: CGPoint(x: 47, y: 53))
+        }
+        triangle.close()
+        tail.path = triangle.cgPath
+        tail.fillColor = UIColor.systemRed.cgColor
+        container.layer.addSublayer(tail)
+        let label = UILabel(frame: CGRect(x: 0, y: below ? 8 : 0, width: 264, height: 54))
+        label.text = "Halte die Taste gedrückt, um eine Farbe vom Bildschirm zu wählen!"
+        label.textColor = .white
+        label.backgroundColor = .systemRed
+        label.layer.cornerRadius = 9
+        label.clipsToBounds = true
+        label.textAlignment = .center
+        label.font = AppTheme.futuraDemi(12)
+        label.numberOfLines = 2
+        container.addSubview(label)
+        window.addSubview(container)
+        detachedHint = container
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self, weak container] in
+            container?.removeFromSuperview()
+            if self?.detachedHint === container { self?.detachedHint = nil }
         }
     }
     override func viewDidDisappear(_ animated: Bool) {

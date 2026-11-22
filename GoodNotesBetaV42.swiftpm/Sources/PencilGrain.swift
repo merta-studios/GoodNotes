@@ -23,9 +23,11 @@ enum PencilGrain {
         // A tilt also orients short graphite fibers along the Pencil axis.
         let radius = previewQuality ? max(1.8, diameter * 0.90) :
             max(0.5, diameter * 0.58)
-        // Inclination creates a broad graphite footprint with directional fibers.
-        let major = radius * (previewQuality ? 1 + 3.0 * tilt : 1 + 2.4 * tilt)
-        let minor = radius * (previewQuality ? 1 - 0.37 * tilt : 1 - 0.22 * tilt)
+        // Keep each cloud centered at the actual tip, including the first and
+        // last stamp. Hatching comes from grain orientation, not a footprint
+        // stretched along the path beyond its endpoints.
+        let major = radius * (previewQuality ? 1 + 3.0 * tilt : 1 + 0.45 * tilt)
+        let minor = radius * (previewQuality ? 1 - 0.37 * tilt : 1 + 0.20 * tilt)
         // A larger footprint needs proportional AREA coverage. The old nearly
         // constant count packed tiny tips dark and left wide tips washed out.
         // Pressure changes density and opacity independently of selected mm.
@@ -33,8 +35,8 @@ enum PencilGrain {
         // This is executed for every stamp on every frame. Bounded work is
         // essential: the previous 180 grains × hundreds of points × redraws
         // made drawing lag even on a recent iPad.
-        let density: CGFloat = 9 + 18 * pressure
-        let tiltFactor: CGFloat = 1 - 0.22 * tilt
+        let density: CGFloat = 2 + 34 * pow(pressure, 1.7)
+        let tiltFactor: CGFloat = 1 + 0.8 * tilt
         let count: Int = previewQuality ? min(180, max(6, Int(
             (18 + 30 * pressure) * pow(footprint / 3, 2) * (1 + 0.7 * tilt)))) :
             min(140, max(1, Int(density * pow(footprint / 4.2, 2.1) * tiltFactor)))
@@ -59,10 +61,10 @@ enum PencilGrain {
                 max(0.28, min(0.85, diameter * 0.17)) * (0.7 + random() * 0.6)
             let alpha = previewQuality ?
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
-                (0.17 + random() * 0.28) * (0.30 + 1.3 * pressure)
+                (0.16 + random() * 0.23) * (0.15 + 1.65 * pow(pressure, 1.8))
             ctx.setAlpha(alpha * opacity)
             if tilt > 0.10 {
-                let along = dot * (0.9 + 3.2 * tilt)
+                let along = dot * (0.9 + 1.8 * tilt)
                 let across = dot * (1 - 0.45 * tilt)
                 ctx.beginPath()
                 ctx.move(to: CGPoint(x: x - c * along - s * across,

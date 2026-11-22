@@ -311,7 +311,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             }
             else if label == "Schärfe der Spitze" {
                 let index = max(0, min(4, Int(value / 25)))
-                measurement = ["Stumpf (Rund)", "25%", "50%", "75%", "Scharf"][index]
+                measurement = ["Stumpf", "25%", "50%", "75%", "Scharf"][index]
             }
             else if range.upperBound == 100 { measurement = "\(Int(value))%" }
             else { measurement = String(format: "%.2f mm", value) }
@@ -427,7 +427,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         caption.textColor = AppTheme.ink
         caption.adjustsFontSizeToFitWidth = true
         row.addSubview(caption)
-        let control = PencilSwitch(frame: CGRect(x: 250, y: 8, width: 51, height: 31))
+        let control = PencilSwitch(frame: CGRect(x: 250, y: 8, width: 58, height: 34))
         control.isOn = value
         control.isEnabled = enabled
         control.accessibilityLabel = label

@@ -5,7 +5,10 @@ import UIKit
 // retains the actual nib ellipse at ends, on turns, and on Pencil hover.
 enum FountainNib {
     static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {
-        BrushNib.widthFactor(pressure: force, sensitivity: sensitivity)
+        // Neutral contact equals the configured width. Sensitivity changes
+        // the pressure range, not the baseline or the hover diameter.
+        let level = CGFloat(max(0, min(4, sensitivity))) / 4
+        return max(0.35, 1 + (max(0, min(1, force)) - 0.5) * (0.3 + 2.5 * level))
     }
 
     static func speedForce(distance: CGFloat, interval: TimeInterval) -> CGFloat {
@@ -21,14 +24,14 @@ enum FountainNib {
               points.count == rolls.count else { return path }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
-        let minor = 1 - 0.88 * oval
+        let minor: CGFloat = 0.72 // Rounding changes caps, never body width.
         var length: [CGFloat] = [0]
         for i in 1..<points.count {
             length.append(length[i - 1] + hypot(points[i].x - points[i - 1].x,
                                                  points[i].y - points[i - 1].y))
         }
         let total = length[length.count - 1]
-        let capLength = max(2, baseWidth * (0.8 + tip * 4.8))
+        let capLength = max(2, baseWidth * (0.8 + tip * 4.8 + oval * 1.2))
         var previous: [CGPoint] = []
         var easedForce = max(0, min(1, forces[0]))
         var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
@@ -45,7 +48,7 @@ enum FountainNib {
             previousDiameter = diameter
             let edge = min(length[i], total - length[i])
             // The sharpest setting converges almost to a point at each end.
-            let taper = 1 - tip * (1 - min(1, edge / capLength)) * 0.998
+            let taper = 1 - tip * (1 - min(1, edge / capLength)) * (0.998 - oval * 0.4)
             let major = max(0.08, diameter * taper) / 2
             let angle = rotates ? rolls[i] : 0
             let c = cos(angle), s = sin(angle)

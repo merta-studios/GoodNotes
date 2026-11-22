@@ -495,8 +495,10 @@ final class PenDockView: UIView {
             } else if (family == .marker && state.activeKind == "rounded") || family == .tape {
                 // A turned nib grows wider at large sizes. Fit the actual
                 // rotated bounds into the 28pt slot, including its height.
-                let logicalWidth = family == .tape ? 13 + thickness * 0.65 : 22 + thickness * 0.35
-                let logicalHeight = family == .tape ? 6 + thickness * 0.7 : thickness
+                // Width grows faster than height; once the rotated footprint
+                // reaches the slot edge, additional thickness shrinks HEIGHT.
+                let logicalWidth = 13 + thickness * 1.85
+                let logicalHeight = 12 + thickness * 0.25
                 let angle: CGFloat = .pi / 8
                 let outerWidth = logicalWidth * cos(angle) + logicalHeight * sin(angle)
                 let outerHeight = logicalWidth * sin(angle) + logicalHeight * cos(angle)
