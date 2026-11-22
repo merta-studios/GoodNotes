@@ -4824,8 +4824,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         else { roll = 0 }
         if tool == .fineliner && penSettings.options(.main).activeKind == "fountain",
            touch.maximumPossibleForce > 0 {
-            fountainHoverForce = penSettings.options(.main).subtype.speedPressure ? 0.5 :
-                min(1, max(0, touch.force / touch.maximumPossibleForce))
+            let force = min(1, max(0, touch.force / touch.maximumPossibleForce))
+            let last = page.strokes.last?.samples.last
+            let distance = last.map { old in
+                hypot((p.x - old.point.x) * pageFrame.width,
+                      (p.y - old.point.y) * pageFrame.height)
+            } ?? 0
+            let interval = last.map { max(0.004, touch.timestamp - strokeStart - $0.time) } ?? 0.016
+            let speed = distance / interval
+            if penSettings.options(.main).subtype.speedPressure {
+                fountainHoverForce = FountainNib.speedForce(distance: distance, interval: interval)
+            } else {
+                let reduction: CGFloat = 0.75 * min(1, max(0, (speed - 280) / 600))
+                fountainHoverForce = force * (1 - reduction)
+            }
         }
         return StrokeSample(x: Double(p.x), y: Double(p.y),
                             time: max(0, touch.timestamp - strokeStart),
