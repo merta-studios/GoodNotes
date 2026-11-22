@@ -507,12 +507,13 @@ final class PenDockView: UIView {
                 ctx.scaleBy(x: scale, y: scale)
                 ctx.translateBy(x: -14, y: -14)
                 if family == .tape {
-                    // Longer swept tape with the selected thickness, clipped
-                    // only at the button edge rather than shortened to a dot.
-                    let width = CGFloat(mm) <= 10 ? 16 + CGFloat(mm) * 0.90 :
-                        25 + (CGFloat(mm) - 10) * 0.50
-                    let ovalWidth = min(27.9, max(17, width))
-                    let ovalHeight = max(4.15, 4.8 - max(0, CGFloat(mm) - 10) * 0.10)
+                    // Tape widens up to 10 mm, then scales back down instead
+                    // of growing again. Its preview is deliberately flatter.
+                    let millimeters = CGFloat(mm)
+                    let scale = millimeters <= 10 ? CGFloat(1) : max(0.62, 10 / millimeters)
+                    let widthAtTen = min(25, 16 + min(10, millimeters) * 0.90)
+                    let ovalWidth = max(17, widthAtTen * scale)
+                    let ovalHeight = max(2.2, 3.8 * scale)
                     ctx.addEllipse(in: CGRect(x: 14 - ovalWidth / 2, y: 14 - ovalHeight / 2,
                                                 width: ovalWidth, height: ovalHeight))
                 } else {
