@@ -83,4 +83,4 @@ Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur W
 
 | 49 | `GoodNotesBetaV49.swiftpm` | [#55](https://github.com/merta-studios/GoodNotes/pull/55) | Nachbesserung nach erneuten iPad-/Pencil-Meldungen zu Dock, Haptik, Lasso/Laser, Vorschauen und Notizzettel; Geräteprüfung weiterhin erforderlich. |
 
-| 50 | `GoodNotesBetaV50.swiftpm` | PR ausstehend | Geräte-Nachbesserungen: Dock-Haltepunkt, Werkzeugwechsel, Füller, Tape, Laser, Hover und Zettel; Pencil-/iPad-Test ausstehend. |
+| 50 | `GoodNotesBetaV50.swiftpm` | [#56](https://github.com/merta-studios/GoodNotes/pull/56) | Geräte-Nachbesserungen: Dock-Haltepunkt, Werkzeugwechsel, Füller, Tape, Laser, Hover und Zettel; Pencil-/iPad-Test ausstehend. |
