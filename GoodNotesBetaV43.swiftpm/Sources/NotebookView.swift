@@ -154,13 +154,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             case .laser: return "BWLaser"
             }
         }
-        var hasEmptyDock: Bool { self == .text || self == .forms || self == .note || self == .laser }
+        var hasEmptyDock: Bool { self == .text || self == .forms || self == .note }
     }
     private var preparedTool: PreparedTool? = PreparedTool(rawValue:
         UserDefaults.standard.string(forKey: "goodnotes.preparedTool") ?? "")
     private let laserChevron = UIImageView(image: UIImage(systemName: "chevron.down",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .medium)))
-    private let laserTypeButton = AccessoryButton(frame: .zero)
     private var laserPointMode = UserDefaults.standard.object(forKey: "goodnotes.laserPointMode") as? Bool ?? true
     private let laserChoices = [AccessoryButton(frame: .zero), AccessoryButton(frame: .zero)]
     private let laserOverlay = LaserOverlay(frame: .zero)
@@ -475,10 +474,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBar.addSubview(floatingIcon)
         floatingBar.addSubview(penDock)
         floatingBar.addSubview(noteDock)
-        laserTypeButton.restingColor = AppTheme.modeRest
-        laserTypeButton.accessibilityLabel = "Laserpointer-Typ wählen"
-        laserTypeButton.addTarget(self, action: #selector(openLaserTypes(_:)), for: .touchUpInside)
-        floatingBar.addSubview(laserTypeButton)
         noteDock.onSelect = { [weak self] _ in
             guard let self else { return }
             self.legacyFeedback.selectionChanged()
@@ -822,9 +817,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard activePencil == nil else { return }
         buttonFeedback(button, wasPencil: button.wasPressedByPencil)
         closePenPanel(animated: false)
-        closePopover(animated: false)
         if preparedTool == kind {
-            if kind.hasEmptyDock { setFloatingHidden(!floatingHidden) }
+            if kind == .laser {
+                // Laser has no Bar 3. The selected Bar-2 button is the
+                // type-window opener; showPopover owns repeat-tap toggling.
+                showPopover(.laser)
+            } else {
+                closePopover(animated: false)
+                if kind.hasEmptyDock { setFloatingHidden(!floatingHidden) }
+            }
             if kind == .laser {
                 laserChevron.layer.removeAllAnimations()
                 laserChevron.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
@@ -837,6 +838,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return
         }
+        closePopover(animated: false)
         let oldTile = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
         let wasVisible = !floatingBar.isHidden && !floatingHidden
         let departing = wasVisible ? floatingBar.snapshotView(afterScreenUpdates: false) : nil
@@ -894,7 +896,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.setNeedsLayout()
         }
         updateHoverCursor()
-        // Laser type selection lives in its Bar-3 button, not on repeated Bar-2 taps.
+        // Laser type selection lives in the Bar-2 window; no Laser Bar 3.
     }
 
     @objc private func selectPen(_ sender: ToolButton) {
@@ -1772,11 +1774,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    @objc private func openLaserTypes(_ sender: AccessoryButton) {
-        interactionFeedback(sender, pencil: sender.wasPressedByPencil)
-        if openPopover == .laser { closePopover() } else { showPopover(.laser) }
-    }
-
     @objc private func selectLaserType(_ choice: AccessoryButton) {
         interactionFeedback(choice, pencil: choice.wasPressedByPencil)
         laserPointMode = choice.tag == 0
@@ -1785,7 +1782,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             button.isSelectedMode = (index == 0) == laserPointMode
         }
         laserOverlay.pointMode = laserPointMode
-        laserTypeButton.setTitle(laserPointMode ? "Punkt  ⌄" : "Linie  ⌄", for: .normal)
         laserOverlay.setNeedsDisplay()
     }
 
@@ -3297,11 +3293,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penDock.frame = floatingBar.bounds
         noteDock.isHidden = preparedTool != .note || square
         noteDock.frame = floatingBar.bounds
-        laserTypeButton.isHidden = preparedTool != .laser || square
-        laserTypeButton.frame = floatingBar.bounds.insetBy(dx: 9, dy: 6)
-        laserTypeButton.setTitle(laserPointMode ? "Punkt  ⌄" : "Linie  ⌄", for: .normal)
-        laserTypeButton.setTitleColor(AppTheme.ink, for: .normal)
-        laserTypeButton.titleLabel?.font = AppTheme.futuraDemi(15)
         floatingIcon.isHidden = !square
         modeButton.isHidden = !showEraserControls
         controlsButton.isHidden = !showEraserControls
@@ -5502,8 +5493,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         redoButton.isPencilHovered = activePencil == nil && hoverActive && !shadowContact &&
             redoButton.frame.contains(historyPoint)
         let accessoryPoint = floatingBar.convert(position, from: self)
-        laserTypeButton.isPencilHovered = hoverActive && !shadowContact &&
-            !laserTypeButton.isHidden && laserTypeButton.frame.contains(accessoryPoint)
         modeButton.isPencilHovered = hoverActive && !shadowContact &&
             !modeButton.isHidden && modeButton.frame.contains(accessoryPoint)
         controlsButton.isPencilHovered = hoverActive && !shadowContact &&
