@@ -592,25 +592,24 @@ final class EmptyRadialBar: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let radius = min(bounds.width, bounds.height) / 2 - 4
-        let inner = radius - 25
-        let normalized = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
-        let chosen = Int(normalized / (.pi / 2)) & 3
-        for sector in 0..<4 {
-            let start = CGFloat(sector) * .pi / 2
-            let end = start + .pi / 2
-            let path = UIBezierPath()
-            path.addArc(withCenter: center, radius: radius, startAngle: start,
-                        endAngle: end, clockwise: false)
-            path.addArc(withCenter: center, radius: inner, startAngle: end,
-                        endAngle: start, clockwise: true)
-            path.close()
-            ctx.setFillColor((sector == chosen ? AppTheme.hover : AppTheme.surface).cgColor)
-            ctx.addPath(path.cgPath); ctx.fillPath()
-            ctx.setStrokeColor(AppTheme.border.cgColor)
-            ctx.setLineWidth(1)
-            ctx.addPath(path.cgPath); ctx.strokePath()
-        }
+        let radius = min(bounds.width, bounds.height) / 2 - 38
+        let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+        let sector = Int(angle / (.pi / 2)) & 3
+        let start = CGFloat(sector) * .pi / 2
+        let end = start + .pi / 2
+        let arc = UIBezierPath(arcCenter: center, radius: radius,
+                              startAngle: start, endAngle: end, clockwise: false)
+        // Only ONE 90-degree arc exists. A stroked arc gives its two cut ends
+        // genuinely round caps rather than exposing the rest of the circle.
+        ctx.setLineCap(.round)
+        ctx.addPath(arc.cgPath)
+        ctx.setLineWidth(71)
+        ctx.setStrokeColor(AppTheme.border.cgColor)
+        ctx.strokePath()
+        ctx.addPath(arc.cgPath)
+        ctx.setLineWidth(69)
+        ctx.setStrokeColor(AppTheme.surface.cgColor)
+        ctx.strokePath()
     }
 }
 
