@@ -63,3 +63,12 @@ Die folgenden Regeln beschreiben die vom Nutzer verlangte Semantik, nicht bloß 
 - Ein einzelner Zettel innerhalb einer normalen Mehrfachauswahl kann ein-/ausgeklappt werden; danach wird die gesamte Auswahl entfernt.
 
 **Noch offen für den Gerätetest:** Die statischen Vertragsprüfungen belegen nicht, dass Touch-Weitergabe, Gesten, Resize und Layer-Reihenfolge im iPad-Renderer richtig sind.
+
+## V48 – Geräte-Nachbesserungen (weiterhin zu testen)
+
+- Direkte Taps auf zugeordnete Handschrift im ausgeklappten Zettel wählen diese zuerst aus, auch wenn zuvor der ganze Zettel im Größenmodus gewählt war. Eine neue Auswahl zeigt nur ihre eigene Kontur, nicht die des zuvor gewählten Zettels.
+- Das Ziehen der Auswahl per Pencil Pro darf beim Drehen und an Resize-Griffen das Überführen zu einem anderen ausgeklappten Zettel beziehungsweise zurück aufs Papier nicht abschalten. Inhalte des Zettels skalieren beim Resize des Zettels weiterhin nicht.
+- Die Rundungen und der Knick sind kleiner; die Ecke zeigt nur ein dunkleres Dreieck, keine helle zweite Fläche. Im eingeklappten Zustand folgt die Kontur der Diagonale statt über das Dreieck zu laufen.
+- Der Radierer bleibt an die beim Beginn bestimmte Region gebunden, darf am Rand des Zettels aber nicht auf einen wirkungslosen Radius schrumpfen; den Zettel selbst radiert er nie.
+
+**Geräteprüfung erforderlich:** Hit-Priorität, Pencil-Pro-Drehung, Papiergrenzen, Strich-Clipping, Radiermodus und Rückgängig an einem iPad nachstellen.
