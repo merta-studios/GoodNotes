@@ -4,7 +4,7 @@ import UIKit
 // swatches just for contrast in this popup, not the note or the Bar-3 palette.
 private final class NotePaletteSwatch: UIButton {
     var isActiveColor = false { didSet { updateOutline(animated: false) } }
-    private var hovered = false
+    private var isHovering = false
     private let checkmark = UIImageView(image: UIImage(systemName: "checkmark",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)))
 
@@ -17,7 +17,7 @@ private final class NotePaletteSwatch: UIButton {
         checkmark.tintColor = AppTheme.ink
         checkmark.isUserInteractionEnabled = false
         addSubview(checkmark)
-        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(trackHover(_:))))
         updateOutline(animated: false)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -25,19 +25,19 @@ private final class NotePaletteSwatch: UIButton {
         super.layoutSubviews()
         checkmark.frame = bounds.insetBy(dx: 11, dy: 11)
     }
-    @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) {
+    @objc private func trackHover(_ recognizer: UIHoverGestureRecognizer) {
         let active = recognizer.state == .began || recognizer.state == .changed
-        guard active != hovered else { return }
-        hovered = active
+        guard active != isHovering else { return }
+        isHovering = active
         updateOutline(animated: true)
     }
     private func updateOutline(animated: Bool) {
         checkmark.isHidden = !isActiveColor
         let changes = {
-            self.layer.borderWidth = self.isActiveColor ? 3.5 : self.hovered ? 2.5 : 1
-            self.layer.shadowOpacity = self.isActiveColor ? 0.28 : self.hovered ? 0.22 : 0.10
-            self.layer.shadowRadius = self.isActiveColor || self.hovered ? 5 : 2
-            self.transform = self.hovered ? CGAffineTransform(scaleX: 1.13, y: 1.13) : .identity
+            self.layer.borderWidth = self.isActiveColor ? 3.5 : self.isHovering ? 2.5 : 1
+            self.layer.shadowOpacity = self.isActiveColor ? 0.28 : self.isHovering ? 0.22 : 0.10
+            self.layer.shadowRadius = self.isActiveColor || self.isHovering ? 5 : 2
+            self.transform = self.isHovering ? CGAffineTransform(scaleX: 1.13, y: 1.13) : .identity
         }
         if animated { UIView.animate(withDuration: 0.15, delay: 0,
             options: [.beginFromCurrentState, .allowUserInteraction], animations: changes) }
