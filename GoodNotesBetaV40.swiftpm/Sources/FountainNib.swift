@@ -10,7 +10,7 @@ enum FountainNib {
 
     static func speedForce(distance: CGFloat, interval: TimeInterval) -> CGFloat {
         let velocity = distance / max(0.004, CGFloat(interval))
-        return max(0.08, min(0.9, 0.85 - velocity / 850))
+        return max(0.08, min(0.9, 0.60 - velocity / 2600))
     }
 
     static func sweptPath(points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
@@ -28,7 +28,7 @@ enum FountainNib {
                                                  points[i].y - points[i - 1].y))
         }
         let total = length[length.count - 1]
-        let capLength = max(2, baseWidth * (0.6 + tip * 2.4))
+        let capLength = max(2, baseWidth * (0.8 + tip * 4.8))
         var previous: [CGPoint] = []
         var easedForce = max(0, min(1, forces[0]))
         var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
@@ -46,7 +46,7 @@ enum FountainNib {
             let edge = min(length[i], total - length[i])
             // Taper is capped rather than vanishing. Even the sharpest nib
             // keeps rounded physical ends instead of a polygon spike.
-            let taper = 1 - tip * (1 - min(1, edge / capLength)) * 0.70
+            let taper = 1 - tip * (1 - min(1, edge / capLength)) * 0.94
             let major = max(0.35, diameter * taper) / 2
             let angle = rotates ? rolls[i] : 0
             let c = cos(angle), s = sin(angle)

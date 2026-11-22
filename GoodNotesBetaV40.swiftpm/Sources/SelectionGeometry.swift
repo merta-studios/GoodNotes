@@ -92,6 +92,21 @@ enum SelectionGeometry {
                                       p.y >= minY && p.y <= maxY) : contains(p, polygon: polygon)
             }
             if inside { return stroke.id }
+            // The selection intersects painted ink even if its centerline is
+            // just outside the polygon: include half the stroke's mm width.
+            let halfInk = CGFloat(stroke.appearance.widthMM) / 148 / 2
+            for point in points {
+                let physical = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
+                for index in boundary.indices {
+                    let a = boundary[index]
+                    let b = boundary[(index + 1) % boundary.count]
+                    let first = CGPoint(x: a.x, y: a.y * InkGeometry.pageAspect)
+                    let second = CGPoint(x: b.x, y: b.y * InkGeometry.pageAspect)
+                    if InkGeometry.distance(physical, to: first, second) <= halfInk {
+                        return stroke.id
+                    }
+                }
+            }
             // Sparse strokes may cross the selection without a sample landing
             // inside it. Select the entire stroke on any boundary intersection.
             for (a, b) in zip(points, points.dropFirst()) {
@@ -115,6 +130,7 @@ enum SelectionGeometry {
                     radius: CGFloat, includePen: Bool) -> UUID? {
         let target = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
         for stroke in strokes.reversed() where includePen || stroke.tool != .fineliner {
+            let paintedRadius = radius + CGFloat(stroke.appearance.widthMM) / 148 / 2
             if stroke.isClosedFragment && stroke.appearance.fillOpacity >= 0.1 &&
                contains(point, polygon: stroke.samples.map(\.point)) { return stroke.id }
             if stroke.appearance.fillOpacity >= 0.1, let shape = stroke.shape {
@@ -145,16 +161,16 @@ enum SelectionGeometry {
             if stroke.isClosedFragment, let first = stroke.samples.first?.point,
                let last = stroke.samples.last?.point,
                InkGeometry.distance(target, to: CGPoint(x: last.x, y: last.y * InkGeometry.pageAspect),
-                                    CGPoint(x: first.x, y: first.y * InkGeometry.pageAspect)) <= radius {
+                                    CGPoint(x: first.x, y: first.y * InkGeometry.pageAspect)) <= paintedRadius {
                 return stroke.id
             }
             for (i, sample) in stroke.samples.enumerated() {
                 let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * InkGeometry.pageAspect)
-                if hypot(target.x - p.x, target.y - p.y) <= radius { return stroke.id }
+                if hypot(target.x - p.x, target.y - p.y) <= paintedRadius { return stroke.id }
                 if i > 0 {
                     let q = stroke.samples[i - 1].point
                     let previous = CGPoint(x: q.x, y: q.y * InkGeometry.pageAspect)
-                    if InkGeometry.distance(target, to: previous, p) <= radius { return stroke.id }
+                    if InkGeometry.distance(target, to: previous, p) <= paintedRadius { return stroke.id }
                 }
             }
         }

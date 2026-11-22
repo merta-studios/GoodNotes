@@ -911,7 +911,7 @@ private final class FeedbackSlider: UISlider {
 
 // Dedicated thickness control: the track grows physically from left to right
 // and the large, accessible handle follows the Pencil without rebuilding UI.
-private final class PenThicknessSlider: UIControl {
+final class PenThicknessSlider: UIControl {
     var minimumValue: Float = 0.1 { didSet { setNeedsDisplay(); layoutThumb() } }
     var maximumValue: Float = 2 { didSet { setNeedsDisplay(); layoutThumb() } }
     var value: Float = 0.9 { didSet { setNeedsDisplay(); layoutThumb() } }

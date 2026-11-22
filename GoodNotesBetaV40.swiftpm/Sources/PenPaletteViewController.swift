@@ -55,6 +55,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     private let addPreset = AccessoryButton(frame: .zero)
     private let eyedropper = AccessoryButton(frame: .zero)
     private let eyedropperHint = UILabel()
+    private let eyedropperArrow = CAShapeLayer()
     private var screenEyedropper: ScreenEyedropper?
     private var picker: LassoColorPickerViewController?
     private var settingPage = false
@@ -132,11 +133,18 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         eyedropper.addGestureRecognizer(drag)
         custom.addSubview(eyedropper)
         eyedropperHint.text = "Halte die Taste gedrückt, um eine Farbe vom Bildschirm zu wählen!"
-        eyedropperHint.textColor = .systemRed
+        eyedropperHint.textColor = .white
+        eyedropperHint.backgroundColor = .systemRed
+        eyedropperHint.layer.cornerRadius = 9
+        eyedropperHint.clipsToBounds = true
+        eyedropperHint.textAlignment = .center
         eyedropperHint.font = AppTheme.futuraDemi(12)
         eyedropperHint.numberOfLines = 2
         eyedropperHint.isHidden = true
         custom.addSubview(eyedropperHint)
+        eyedropperArrow.fillColor = UIColor.systemRed.cgColor
+        eyedropperArrow.isHidden = true
+        custom.layer.addSublayer(eyedropperArrow)
         let picker = LassoColorPickerViewController(color: customColor)
         picker.showsDoneButton = false
         picker.heading = "Farbe"
@@ -180,7 +188,13 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         custom.frame = contentHolder.bounds
         picker?.view.frame = CGRect(x: 0, y: 0, width: custom.bounds.width, height: 360)
         eyedropper.frame = CGRect(x: 7, y: 360, width: 105, height: 35)
-        eyedropperHint.frame = CGRect(x: 7, y: 399, width: custom.bounds.width - 14, height: 38)
+        eyedropperHint.frame = CGRect(x: 7, y: 408, width: custom.bounds.width - 14, height: 50)
+        let pointer = UIBezierPath()
+        pointer.move(to: CGPoint(x: 44, y: 408))
+        pointer.addLine(to: CGPoint(x: 52, y: 399))
+        pointer.addLine(to: CGPoint(x: 60, y: 408))
+        pointer.close()
+        eyedropperArrow.path = pointer.cgPath
         addPreset.frame = CGRect(x: 120, y: 360, width: custom.bounds.width - 127, height: 35)
         if abs(gridLayoutWidth - grid.bounds.width) > 1 {
             gridLayoutWidth = grid.bounds.width
@@ -208,7 +222,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         // The custom picker ends at 395pt inside its page window.
         let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48
         preferredContentSize = CGSize(width: 345, height: settingPage ? 322 :
-            (custom.isHidden ? presetHeight : 552) + (selectionFill == nil ? 0 : 55))
+            (custom.isHidden ? presetHeight : 575) + (selectionFill == nil ? 0 : 55))
         onBubbleSizeChange?()
         layoutGrid()
     }
@@ -542,6 +556,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     }
     private func customColorChanged(_ color: UIColor) {
         customColor = color
+        picker?.setColor(color)
         guard !addingPreset else { return }
         let hex = PenPalette.hex(color)
         if let onSelectionColor { onSelectionColor(hex) }
@@ -553,13 +568,16 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     @objc private func tappedEyedropper() {
         guard screenEyedropper == nil else { return }
         eyedropperHint.isHidden = false
+        eyedropperArrow.isHidden = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
             self?.eyedropperHint.isHidden = true
+            self?.eyedropperArrow.isHidden = true
         }
     }
     private func beginEyedropper(_ recognizer: UIGestureRecognizer) {
         guard screenEyedropper == nil, let window = view.window else { return }
         eyedropperHint.isHidden = true
+        eyedropperArrow.isHidden = true
         let overlay = ScreenEyedropper(window: window)
         overlay.onFinish = { [weak self] color in self?.customColorChanged(color) }
         screenEyedropper = overlay

@@ -26,12 +26,12 @@ final class ScreenEyedropper: UIView {
         zoom.contentMode = .scaleAspectFill
         zoom.clipsToBounds = true
         loupe.addSubview(zoom)
-        loupe.layer.cornerRadius = 79
+        loupe.layer.cornerRadius = 110
         loupe.layer.borderColor = UIColor.systemGray3.cgColor
         loupe.layer.borderWidth = 2
         loupe.clipsToBounds = true
         addSubview(loupe)
-        preview.layer.cornerRadius = 13
+        preview.layer.cornerRadius = 7
         preview.layer.borderWidth = 2
         preview.layer.borderColor = UIColor.systemGray.cgColor
         addSubview(preview)
@@ -56,15 +56,15 @@ final class ScreenEyedropper: UIView {
         // Quartz drawing has a bottom-left origin; flip y in the draw above.
         picked = UIColor(red: CGFloat(rgba[0]) / 255, green: CGFloat(rgba[1]) / 255,
                          blue: CGFloat(rgba[2]) / 255, alpha: 1)
-        let center = CGPoint(x: min(bounds.width - 84, max(84, location.x)),
-                             y: min(bounds.height - 84, max(84, location.y)))
-        loupe.frame = CGRect(x: center.x - 79, y: center.y - 79, width: 158, height: 158)
+        let center = CGPoint(x: min(bounds.width - 115, max(115, location.x)),
+                             y: min(bounds.height - 115, max(115, location.y)))
+        loupe.frame = CGRect(x: center.x - 110, y: center.y - 110, width: 220, height: 220)
         zoom.frame = loupe.bounds
-        let box = CGRect(x: max(0, x - 21), y: max(0, y - 21), width: 42, height: 42)
+        let box = CGRect(x: max(0, x - 27), y: max(0, y - 27), width: 54, height: 54)
         if let crop = pixels.cropping(to: box) {
             zoom.image = UIImage(cgImage: crop, scale: resolution, orientation: .up)
         }
-        preview.frame = CGRect(x: center.x - 30, y: center.y - 20, width: 60, height: 40)
+        preview.frame = CGRect(x: center.x - 18, y: center.y - 18, width: 36, height: 36)
         preview.backgroundColor = picked
         bringSubviewToFront(preview)
     }

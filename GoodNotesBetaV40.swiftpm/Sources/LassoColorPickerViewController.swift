@@ -101,6 +101,15 @@ final class LassoColorPickerViewController: UIViewController {
         onChange?(UIColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1))
     }
 
+    func setColor(_ color: UIColor) {
+        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
+        guard isViewLoaded else { return }
+        hueSlider.value = Float(hue)
+        saturationSlider.value = Float(saturation)
+        brightnessSlider.value = Float(brightness)
+        refresh()
+    }
+
     private func refresh() {
         preview.backgroundColor = UIColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1)
         gradients[0].colors = (0...12).map { UIColor(hue: CGFloat($0) / 12,

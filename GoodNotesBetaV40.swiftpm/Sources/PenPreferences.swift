@@ -91,7 +91,7 @@ struct PenSubtypeOptions: Codable, Equatable {
     var pressure: Int = 2  // 0...4: Minimal through Maximal.
     var rounding: Int = 0  // 0...3: circular to very narrow ellipse.
     var speedPressure = false
-    var fountainRotation = false
+    var fountainRotation = true
     var drawAndHold = true
     var alignShapes = true
     var fill = false
@@ -111,7 +111,7 @@ struct PenSubtypeOptions: Codable, Equatable {
         pressure = (try? c.decode(Int.self, forKey: .pressure)) ?? 2
         rounding = (try? c.decode(Int.self, forKey: .rounding)) ?? 0
         speedPressure = (try? c.decode(Bool.self, forKey: .speedPressure)) ?? false
-        fountainRotation = (try? c.decode(Bool.self, forKey: .fountainRotation)) ?? false
+        fountainRotation = (try? c.decode(Bool.self, forKey: .fountainRotation)) ?? true
         drawAndHold = (try? c.decode(Bool.self, forKey: .drawAndHold)) ?? true
         alignShapes = (try? c.decode(Bool.self, forKey: .alignShapes)) ?? true
         fill = (try? c.decode(Bool.self, forKey: .fill)) ?? false
@@ -338,7 +338,7 @@ struct InkAppearance: Codable, Equatable {
     var pressure = 2
     var rounding = 0
     var speedPressure = false
-    var fountainRotation = false
+    var fountainRotation = true
     var markerOpacity = 1.0
     var tapeRevealed = false
     var straightTape = false

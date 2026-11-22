@@ -26,8 +26,8 @@ enum PencilGrain {
         // Inclination creates a broad, softly populated graphite footprint;
         // the grains remain round. Hatching comes from repeated strokes, not
         // a line-shaped single dot stretched along the tangent.
-        let major = radius * (previewQuality ? 1 + 3.0 * tilt : 1 + 0.75 * tilt)
-        let minor = radius * (previewQuality ? 1 - 0.37 * tilt : 1 + 0.35 * tilt)
+        let major = radius * (previewQuality ? 1 + 3.0 * tilt : 1 + 2.4 * tilt)
+        let minor = radius * (previewQuality ? 1 - 0.37 * tilt : 1 - 0.22 * tilt)
         // A larger footprint needs proportional AREA coverage. The old nearly
         // constant count packed tiny tips dark and left wide tips washed out.
         // Pressure changes density and opacity independently of selected mm.
@@ -36,10 +36,10 @@ enum PencilGrain {
         // essential: the previous 180 grains × hundreds of points × redraws
         // made drawing lag even on a recent iPad.
         let density: CGFloat = 9 + 18 * pressure
-        let tiltFactor: CGFloat = 1 + 0.35 * tilt
+        let tiltFactor: CGFloat = 1 - 0.22 * tilt
         let count: Int = previewQuality ? min(180, max(6, Int(
             (18 + 30 * pressure) * pow(footprint / 3, 2) * (1 + 0.7 * tilt)))) :
-            min(80, max(3, Int(density * pow(footprint / 2, 2) * tiltFactor)))
+            min(145, max(1, Int(density * pow(footprint / 3.1, 2.2) * tiltFactor)))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
         func random() -> CGFloat {
@@ -58,7 +58,7 @@ enum PencilGrain {
             let x = center.x + u * c - v * s
             let y = center.y + u * s + v * c
             let dot: CGFloat = previewQuality ? 0.48 + random() * 0.45 :
-                max(0.23, min(0.72, diameter * 0.17)) * (0.7 + random() * 0.6)
+                max(0.28, min(0.85, diameter * 0.17)) * (0.7 + random() * 0.6)
             let alpha = previewQuality ?
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
                 (0.17 + random() * 0.28) * (0.30 + 1.3 * pressure)

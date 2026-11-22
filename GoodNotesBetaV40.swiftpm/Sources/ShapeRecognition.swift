@@ -218,20 +218,29 @@ enum ShapeRecognition {
                 return sum + abs(r - 1)
             } / CGFloat(points.count)
             let aspectRatio = max(rx, ry) / max(0.00001, min(rx, ry))
-            if candidate.count >= 6 && normalizedError < 0.105 {
+            if candidate.count >= 6 && normalizedError < 0.15 {
                 let centerPage = pagePoint(center)
-                if aspectRatio < 1.25 {
+                if aspectRatio < 1.18 {
                     let radius = (rx + ry) / 2
                     return InkShape(kind: .circle, start: centerPage,
                                     end: CGPoint(x: centerPage.x + radius, y: centerPage.y))
                 }
                 // A near-circular oval stays a circle; only visibly elongated
                 // closed outlines become ellipses in physical page units.
-                if aspectRatio >= 1.25 {
+                if aspectRatio >= 1.18 {
                     return InkShape(kind: .ellipse, start: centerPage,
                         end: CGPoint(x: centerPage.x + rx,
                                      y: centerPage.y + ry / aspect))
                 }
+            }
+            // Triangle: exactly three strong direction changes and a real
+            // closed fourth vertex, regardless of which corner began the pen.
+            let corners = ShapeChains.strongCorners(candidate.map { pagePoint($0) },
+                                                    pageWidth: pageWidth)
+            if corners.count == 4,
+               distance(physical(corners[0]), physical(corners[3])) < 18 / pageWidth {
+                return InkShape(kind: .polyline, start: corners[0], end: corners[0],
+                                vertices: [corners[0], corners[1], corners[2], corners[0]])
             }
             if candidate.count >= 3,
                let fitted = rectangle(points, candidates: candidate, size: size,

@@ -108,7 +108,14 @@ enum ShapeChains {
         } else if distance(a[0], b[b.count - 1]) < reach {
             combined = Array(a.reversed()) + Array(b.reversed().dropFirst())
         } else { return nil }
+        // Preserve the join point at the start of a near-closed chain.
+        // strongCorners can remove the short final segment and erase the
+        // end-to-start snap before closure is evaluated.
+        let rawClosing = combined.count >= 4 &&
+            distance(combined[0], combined[combined.count - 1]) < reach
         var vertices = strongCorners(combined, pageWidth: pageWidth)
+        if rawClosing, let first = vertices.first, let last = vertices.last,
+           distance(first, last) >= reach { vertices.append(first) }
         let closing = vertices.count >= 4 &&
             distance(vertices[0], vertices[vertices.count - 1]) < reach
         if closing {

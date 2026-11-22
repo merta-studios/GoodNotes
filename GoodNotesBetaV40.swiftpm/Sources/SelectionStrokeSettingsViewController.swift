@@ -1,32 +1,33 @@
 import UIKit
 
-// Edits only eligible ballpoint and Draw Shape strokes. The preview updates
-// immediately; the caller records the whole interaction as one undo entry.
-final class SelectionStrokeSettingsViewController: UIViewController,
-                                                    UIPopoverPresentationControllerDelegate {
+// Same AccessoryBubble and thickness slider as Bar 3, hosted above Lasso.
+final class SelectionStrokeSettingsViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
     var onEdit: ((Double, PenLinePattern) -> Void)?
     var onFinish: (() -> Void)?
     private let heading = UILabel()
     private let close = GlassCloseButton(frame: .zero)
     private let value = UILabel()
-    private let slider = UISlider()
+    private let slider = PenThicknessSlider(frame: .zero)
     private let patterns = UISegmentedControl(items: PenLinePattern.allCases.map(\.title))
+    private let showPatterns: Bool
     private var finished = false
     private var average: Double
     private var pattern: PenLinePattern
 
-    init(average: Double, pattern: PenLinePattern) {
+    init(average: Double, pattern: PenLinePattern, showPatterns: Bool) {
         self.average = average
         self.pattern = pattern
+        self.showPatterns = showPatterns
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 352, height: 222)
-        modalPresentationStyle = .popover
+        preferredContentSize = CGSize(width: 352, height: showPatterns ? 255 : 200)
     }
     required init?(coder: NSCoder) { fatalError("Use init(average:pattern:)") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = AppTheme.surface
+        view.backgroundColor = .clear
         heading.font = AppTheme.futuraDemi(20)
         heading.text = "Stiftdicke anpassen"
         heading.textAlignment = .center
@@ -35,6 +36,7 @@ final class SelectionStrokeSettingsViewController: UIViewController,
         close.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
         view.addSubview(close)
         patterns.selectedSegmentIndex = PenLinePattern.allCases.firstIndex(of: pattern) ?? 0
+        patterns.isHidden = !showPatterns
         patterns.addTarget(self, action: #selector(changed), for: .valueChanged)
         patterns.accessibilityLabel = "Strichmuster"
         view.addSubview(patterns)
@@ -54,30 +56,26 @@ final class SelectionStrokeSettingsViewController: UIViewController,
         let w = view.bounds.width
         heading.frame = CGRect(x: 14, y: 16, width: w - 80, height: 33)
         close.frame = CGRect(x: w - 62, y: 8, width: 50, height: 50)
-        patterns.frame = CGRect(x: 18, y: 79, width: w - 36, height: 39)
-        value.frame = CGRect(x: 20, y: 131, width: w - 40, height: 25)
-        slider.frame = CGRect(x: 20, y: 161, width: w - 40, height: 38)
+        patterns.frame = CGRect(x: 18, y: 75, width: w - 36, height: 44)
+        let top: CGFloat = showPatterns ? 130 : 72
+        value.frame = CGRect(x: 20, y: top, width: w - 40, height: 25)
+        slider.frame = CGRect(x: 18, y: top + 30, width: w - 36, height: 102)
     }
     private func updateValue() {
         value.text = String(format: "Stärke des Stiftes: %.2f mm", average)
     }
     @objc private func changed() {
         average = Double(slider.value)
-        pattern = PenLinePattern.allCases[max(0, patterns.selectedSegmentIndex)]
+        pattern = showPatterns ? PenLinePattern.allCases[max(0, patterns.selectedSegmentIndex)] : .solid
         updateValue()
         onEdit?(average, pattern)
     }
-    private func finish() {
+    func finishChanges() {
         guard !finished else { return }
         finished = true
         onFinish?()
     }
     @objc private func closePanel() {
-        finish()
-        dismiss(animated: true)
-    }
-    func popoverPresentationControllerDidDismissPopover(
-        _ popoverPresentationController: UIPopoverPresentationController) {
-        finish()
+        onBubbleDismiss?()
     }
 }
