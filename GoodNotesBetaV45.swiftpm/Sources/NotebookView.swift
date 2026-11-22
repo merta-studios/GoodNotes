@@ -854,6 +854,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         buttonFeedback(button, wasPencil: button.wasPressedByPencil)
         closePenPanel(animated: false)
         if preparedTool == kind {
+            if kind == .images || kind == .stickers {
+                // A freshly restored session has a selected prepared tool
+                // but no transient window. Reopen it on the first tap.
+                if preparedPanelKind == nil {
+                    toolBeforePreparedPanel = lastNonEraserTool
+                    preparedBeforePreparedPanel = nil
+                    showPreparedPanel(kind)
+                } else { closePreparedPanel(restoreTool: true) }
+                return
+            }
             if kind == .laser {
                 // Laser has no Bar 3. The selected Bar-2 button is the
                 // type-window opener; showPopover owns repeat-tap toggling.
