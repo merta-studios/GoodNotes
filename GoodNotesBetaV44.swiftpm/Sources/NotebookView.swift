@@ -5266,6 +5266,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     schedulePasteHold(touch, point: location)
                     continue
                 }
+                // Deselect on touchdown, not on lift after a possible pan.
+                // Toolbar/window touches never reach this canvas path.
+                if tool == .lasso && !selectedIDs.isEmpty &&
+                   !selectionContains(normalized(location)) {
+                    clearSelection()
+                }
                 if fingers.isEmpty {
                     gestureHadMultipleFingers = false
                     gesturePan = pan; gestureZoom = zoom
