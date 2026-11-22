@@ -26,8 +26,8 @@ enum PencilGrain {
         // Inclination creates a broad, softly populated graphite footprint;
         // the grains remain round. Hatching comes from repeated strokes, not
         // a line-shaped single dot stretched along the tangent.
-        let major = radius * (1 + 0.75 * tilt)
-        let minor = radius * (1 + 0.35 * tilt)
+        let major = radius * (previewQuality ? 1 + 3.0 * tilt : 1 + 0.75 * tilt)
+        let minor = radius * (previewQuality ? 1 - 0.37 * tilt : 1 + 0.35 * tilt)
         // A larger footprint needs proportional AREA coverage. The old nearly
         // constant count packed tiny tips dark and left wide tips washed out.
         // Pressure changes density and opacity independently of selected mm.
@@ -63,8 +63,26 @@ enum PencilGrain {
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
                 (0.17 + random() * 0.28) * (0.30 + 1.3 * pressure)
             ctx.setAlpha(alpha * opacity)
-            ctx.fillEllipse(in: CGRect(x: x - dot, y: y - dot,
-                                       width: 2 * dot, height: 2 * dot))
+            if previewQuality && tilt > 0.16 {
+                // Preserve the already-approved Bar 3, thickness and main
+                // window previews byte-for-byte; only paper ink uses grains.
+                let along = dot * (0.8 + 2.4 * tilt)
+                let across = dot * (1 - 0.45 * tilt)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: x - c * along - s * across,
+                                     y: y - s * along + c * across))
+                ctx.addLine(to: CGPoint(x: x + c * along - s * across,
+                                        y: y + s * along + c * across))
+                ctx.addLine(to: CGPoint(x: x + c * along + s * across,
+                                        y: y + s * along - c * across))
+                ctx.addLine(to: CGPoint(x: x - c * along + s * across,
+                                        y: y - s * along - c * across))
+                ctx.closePath()
+                ctx.fillPath()
+            } else {
+                ctx.fillEllipse(in: CGRect(x: x - dot, y: y - dot,
+                                           width: 2 * dot, height: 2 * dot))
+            }
         }
     }
 }

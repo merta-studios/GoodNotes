@@ -58,10 +58,10 @@
 
 | 36 | `GoodNotesBetaV36.swiftpm` | [#41](https://github.com/merta-studios/GoodNotes/pull/41) | Pinch/Lasso/Form- und Stiftwechsel korrigiert; G01-Originalicon, Füll-UI, Marker, Buntstift, Tape und Pinsel verbessert. |
 
-| 37 | `GoodNotesBetaV39.swiftpm` | [#42](https://github.com/merta-studios/GoodNotes/pull/42) | Zweifinger-Zoom, Formketten und Dock-Geste sowie Stift-, Marker-, Buntstift-, Tape- und Pinselkorrekturen. |
+| 37 | `GoodNotesBetaV37.swiftpm` | [#42](https://github.com/merta-studios/GoodNotes/pull/42) | Zweifinger-Zoom, Formketten und Dock-Geste sowie Stift-, Marker-, Buntstift-, Tape- und Pinselkorrekturen. |
 
 Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur Wiederherstellung die tatsächliche PR-Nummer und ihren Merge-Commit über `gh pr view <Nummer> --json mergeCommit` ermitteln und dessen Dateistand auf dem *aktuellen* Arbeitsbranch als neuen PR gegen `main` bringen. Die Versionszahl und der Projektname werden dabei zurückgesetzt; die spätere Git-Historie bleibt zur Nachvollziehbarkeit erhalten. Doppelt vergebene Versionsnummern nach einer Wiederherstellung werden durch ihre PR-Nummern unterschieden.
 
-| 38 | `GoodNotesBetaV39.swiftpm` | [#43](https://github.com/merta-studios/GoodNotes/pull/43) | Bedienung, neue Platzhalterwerkzeuge und Füller |
+| 38 | `GoodNotesBetaV38.swiftpm` | [#43](https://github.com/merta-studios/GoodNotes/pull/43) | Bedienung, neue Platzhalterwerkzeuge und Füller |
 
-| 39 | `GoodNotesBetaV39.swiftpm` | PR folgt | Zeichen- und Auswahlkorrekturen |
+| 39 | `GoodNotesBetaV39.swiftpm` | [#44](https://github.com/merta-studios/GoodNotes/pull/44) | Formen und Formketten, Stift- und Dockbedienung, leeres Laser-Popover, Pipetten-Lupe, Lasso-Stiftdicke/Punktmodus sowie Buntstift-, Pinsel-, Füller- und Dickenansichten überarbeitet; iPad-Test steht aus. |

@@ -208,7 +208,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         // The custom picker ends at 395pt inside its page window.
         let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48
         preferredContentSize = CGSize(width: 345, height: settingPage ? 322 :
-            (custom.isHidden ? presetHeight : 508) + (selectionFill == nil ? 0 : 55))
+            (custom.isHidden ? presetHeight : 552) + (selectionFill == nil ? 0 : 55))
         onBubbleSizeChange?()
         layoutGrid()
     }

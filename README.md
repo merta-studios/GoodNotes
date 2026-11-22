@@ -1,4 +1,4 @@
-# GoodNotesBetaV36 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV39 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
