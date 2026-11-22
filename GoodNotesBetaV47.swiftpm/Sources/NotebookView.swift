@@ -859,9 +859,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func selectLasso(_ sender: ToolButton) { select(.lasso, from: sender) }
-    private func selectPrepared(_ kind: PreparedTool, from button: ToolButton) {
+    private func selectPrepared(_ kind: PreparedTool, from button: ToolButton,
+                                userInitiated: Bool = true) {
         guard activePencil == nil else { return }
-        if preparedPanelKind == kind { closePreparedPanel(restoreTool: true); return }
+        if preparedPanelKind == kind {
+            if userInitiated { buttonFeedback(button, wasPencil: button.wasPressedByPencil) }
+            closePreparedPanel(restoreTool: true)
+            return
+        }
         closePreparedPanel(restoreTool: false)
         if kind == .images || kind == .stickers {
             preparedBeforePreparedPanel = preparedTool == .images || preparedTool == .stickers ?
@@ -869,7 +874,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             toolBeforePreparedPanel = preparedTool == .images || preparedTool == .stickers ?
                 lastNonEraserTool : tool
         }
-        buttonFeedback(button, wasPencil: button.wasPressedByPencil)
+        if userInitiated { buttonFeedback(button, wasPencil: button.wasPressedByPencil) }
         closePenPanel(animated: false)
         if preparedTool == kind {
             if kind == .images || kind == .stickers {
@@ -1028,7 +1033,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if restoreTool && preparedTool == kind {
             // Images and objects are transient placeholders, never each
             // other's remembered tool. Returning is automatic: no button haptic.
-            select(toolBeforePreparedPanel)
+            if let previous = preparedBeforePreparedPanel, previous != .images,
+               previous != .stickers,
+               let button = preparedButtons.first(where: { $0.0 == previous })?.1 {
+                selectPrepared(previous, from: button, userInitiated: false)
+            } else { select(toolBeforePreparedPanel) }
         }
     }
 
