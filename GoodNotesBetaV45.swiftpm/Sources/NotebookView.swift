@@ -4428,6 +4428,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let appearance = stroke.appearance
         let color = PenPalette.color(appearance.color)
         if stroke.isNote {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            let foldedColor = UIColor(red: red * 0.87, green: green * 0.87,
+                                      blue: blue * 0.87, alpha: 1)
             let box = StickyNoteGeometry.rect(stroke)
             let noteRect = CGRect(x: frame.minX + box.minX * frame.width,
                 y: frame.minY + box.minY * frame.height,
@@ -4439,7 +4443,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 cornerRadius: stroke.noteCollapsed ? 6 : 13).fill()
             ctx.setShadow(offset: .zero, blur: 0)
             if stroke.noteCollapsed {
-                ctx.setStrokeColor(color.withAlphaComponent(0.82).cgColor)
+                ctx.setStrokeColor(foldedColor.cgColor)
                 ctx.setLineWidth(max(2.5, min(5, noteRect.width * 0.12)))
                 ctx.addPath(UIBezierPath(roundedRect: noteRect.insetBy(dx: 2, dy: 2),
                     cornerRadius: 5).cgPath)
@@ -4453,7 +4457,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             triangle.addLine(to: CGPoint(x: noteRect.maxX, y: noteRect.maxY))
             triangle.close()
             UIColor.white.setFill(); triangle.fill()
-            ctx.setFillColor(color.withAlphaComponent(0.76).cgColor)
+            ctx.setFillColor(foldedColor.cgColor)
             ctx.move(to: CGPoint(x: noteRect.maxX - fold, y: noteRect.maxY))
             ctx.addLine(to: CGPoint(x: noteRect.maxX - fold, y: noteRect.maxY - fold))
             ctx.addLine(to: CGPoint(x: noteRect.maxX, y: noteRect.maxY - fold))
