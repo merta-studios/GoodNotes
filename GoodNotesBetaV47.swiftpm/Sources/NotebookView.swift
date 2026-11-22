@@ -592,8 +592,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.updateHoverCursor()
                 return
             }
-            // All other dismissals occur at button action/gesture completion,
-            // not at touch-down: no close-and-reopen race is possible here.
+            // A finger outside every interactive surface still dismisses a
+            // popup without consuming navigation. Toolbar taps are deliberately
+            // excluded: only their touch-up may close or replace the window.
+            if touch.type != .pencil && !self.barContainer.frame.contains(point) &&
+               !self.floatingBar.frame.contains(point) &&
+               !self.historyBar.frame.contains(point) &&
+               !self.selectionBar.frame.contains(point) &&
+               !(self.penPanel != nil && self.penBubble.frame.contains(point)) &&
+               !(self.openPopover != nil && self.popover.frame.contains(point)) &&
+               !(self.preparedPanelKind != nil && self.preparedPanel.frame.contains(point)) {
+                self.closePenPanel(animated: true)
+                self.closePopover(animated: true)
+                self.closePreparedPanel(restoreTool: true)
+            }
         }
         addGestureRecognizer(dismiss)
         // The upper bar's real circular corners reveal the light green bar underneath.
