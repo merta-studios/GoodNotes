@@ -58,3 +58,7 @@ assert 'let level = CGFloat(4 -' in (p / 'FountainNib.swift').read_text()
 for name in ('NoteFold', 'NoteUnfold'):
     assert (root / f'GoodNotesBetaV47.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 print('OK: V47 source integration; iPad/Pencil behavior NOT verified')
+assert 'let onCopy = selectionResize' in v
+assert 'let onFormerBar3 = formerBar3.contains(position)' in v
+assert 'note(at: point)?.id == id' in v
+assert 'pageFrame.width / 720' in v

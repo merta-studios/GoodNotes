@@ -4498,12 +4498,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func noteFoldSize(_ rect: CGRect, collapsed: Bool) -> CGFloat {
-        min((collapsed ? 13 : 19) * pageSize.width / 720,
+        min((collapsed ? 13 : 19) * pageFrame.width / 720,
             rect.width / 3, rect.height / 3)
     }
 
     private func notePath(_ rect: CGRect, collapsed: Bool) -> UIBezierPath {
-        let corner: CGFloat = min((collapsed ? 6 : 13) * pageSize.width / 720,
+        let corner: CGFloat = min((collapsed ? 6 : 13) * pageFrame.width / 720,
                                   rect.width / 4, rect.height / 4)
         let path = UIBezierPath(roundedRect: rect, cornerRadius: corner)
         let fold = noteFoldSize(rect, collapsed: collapsed)
@@ -4574,9 +4574,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ctx.setShadow(offset: .zero, blur: 0)
             if stroke.noteCollapsed {
                 ctx.setStrokeColor(foldedColor.cgColor)
-                ctx.setLineWidth(3 * pageSize.width / 720)
+                ctx.setLineWidth(3 * pageFrame.width / 720)
                 ctx.addPath(UIBezierPath(roundedRect: noteRect.insetBy(dx: 2, dy: 2),
-                    cornerRadius: 5 * pageSize.width / 720).cgPath)
+                    cornerRadius: 5 * pageFrame.width / 720).cgPath)
                 ctx.strokePath()
             }
             return
@@ -5107,7 +5107,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var noteBounds: CGRect?
         if let id = eraserNoteID {
             guard let note = page.strokes.first(where: { $0.id == id }),
-                  StickyNoteGeometry.contains(point, note: note) else { return }
+                  note(at: point)?.id == id else { return }
             noteBounds = StickyNoteGeometry.rect(note)
         } else if note(at: point) != nil { return }
         page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
@@ -5539,7 +5539,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             !(ink.noteParent.map { selectedIDs.contains($0) } ?? false) &&
                             filtered(ink, lasso: true)
                         }
-                        if let hit = SelectionGeometry.hit(normalized(location),
+                        // Duplicate copies often overlap their originals by
+                        // 18pt. In resize mode, the copied frame/grips own the
+                        // touch: an old stroke beneath must not steal it.
+                        let onCopy = selectionResize && (selectionContains(normalized(location)) ||
+                            selectionOverlay.resizeHandles().contains {
+                                hypot($0.x - location.x, $0.y - location.y) < 22
+                            })
+                        if !onCopy, let hit = SelectionGeometry.hit(normalized(location),
                             strokes: unselected, radius: 9 / max(1, pageFrame.width),
                             includePen: true) {
                             selectSingleStroke(hit)
@@ -6085,8 +6092,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let suppressPreview = suppressHoverUntilLift || draggingFloating || pencilOnAccessory || overControls ||
             (shadowContact && activePencil == nil)
         laserOverlay.pointMode = laserPointMode
-        laserOverlay.hover = !suppressPreview && preparedTool == .laser &&
-            hoverActive && laserTouch == nil && containsPage(position) ? position : nil
+        // Bar 3 is absent for Laser. Its former strip is hoverable, but the
+        // actual Bar 1/2 chrome and any live window still suppress the dot.
+        let formerBar3 = CGRect(x: 0, y: barContainer.frame.maxY,
+                                width: bounds.width, height: barHeight)
+        let onFormerBar3 = formerBar3.contains(position) &&
+            !floatingBar.frame.contains(position) && !historyBar.frame.contains(position)
+        let laserBlocked = suppressHoverUntilLift || draggingFloating || pencilOnAccessory ||
+            (overControls && !onFormerBar3)
+        laserOverlay.hover = !laserBlocked && preparedTool == .laser &&
+            hoverActive && laserTouch == nil &&
+            (containsPage(position) || onFormerBar3) ? position : nil
         // The mark opacity is independent of the live cursor and shadow.
         laserOverlay.setNeedsDisplay()
         let showPreview = preparedTool == nil && tool != .lasso && !suppressPreview && containsPage(previewPosition) &&
