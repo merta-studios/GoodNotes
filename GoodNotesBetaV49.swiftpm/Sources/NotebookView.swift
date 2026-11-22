@@ -786,6 +786,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pose.onPose = { [weak self] touch, contacting in
             guard let self else { return }
             self.shadowContact = contacting
+            if contacting && touch.phase == .began && #available(iOS 17.5, *),
+               touch.view?.isDescendant(of: self.barContainer) == true ||
+               touch.view?.isDescendant(of: self.floatingBar) == true ||
+               touch.view?.isDescendant(of: self.historyBar) == true {
+                // Prepare on the actual Pencil contact, emit only on the
+                // button's successful release, never on an automatic switch.
+                self.canvasFeedback.prepare()
+            }
             if !contacting && self.suppressHoverUntilLift {
                 self.windowDismissalLiftObserved = true
             }
