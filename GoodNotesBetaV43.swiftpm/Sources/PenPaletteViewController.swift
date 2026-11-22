@@ -551,22 +551,22 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         detachedHint?.removeFromSuperview()
         let container = UIView()
         container.isUserInteractionEnabled = false
-        let panel = view.convert(view.bounds, to: window)
         let source = eyedropper.convert(eyedropper.bounds, to: window)
-        let below = panel.maxY + 70 < window.bounds.maxY
-        let y = below ? panel.maxY + 7 : panel.minY - 69
+        let below = source.maxY + 69 < window.bounds.maxY
+        let y = below ? source.maxY + 6 : source.minY - 68
         container.frame = CGRect(x: max(8, min(source.midX - 132, window.bounds.maxX - 272)),
                                  y: max(8, y), width: 264, height: 62)
+        let arrowX = max(12, min(252, source.midX - container.frame.minX))
         let tail = CAShapeLayer()
         let triangle = UIBezierPath()
         if below {
-            triangle.move(to: CGPoint(x: 27, y: 9))
-            triangle.addLine(to: CGPoint(x: 37, y: 0))
-            triangle.addLine(to: CGPoint(x: 47, y: 9))
+            triangle.move(to: CGPoint(x: arrowX - 10, y: 9))
+            triangle.addLine(to: CGPoint(x: arrowX, y: 0))
+            triangle.addLine(to: CGPoint(x: arrowX + 10, y: 9))
         } else {
-            triangle.move(to: CGPoint(x: 27, y: 53))
-            triangle.addLine(to: CGPoint(x: 37, y: 62))
-            triangle.addLine(to: CGPoint(x: 47, y: 53))
+            triangle.move(to: CGPoint(x: arrowX - 10, y: 53))
+            triangle.addLine(to: CGPoint(x: arrowX, y: 62))
+            triangle.addLine(to: CGPoint(x: arrowX + 10, y: 53))
         }
         triangle.close()
         tail.path = triangle.cgPath
@@ -584,6 +584,12 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         container.addSubview(label)
         window.addSubview(container)
         detachedHint = container
+        container.alpha = 0
+        container.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+        UIView.animate(withDuration: 0.18) {
+            container.alpha = 1
+            container.transform = .identity
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self, weak container] in
             container?.removeFromSuperview()
             if self?.detachedHint === container { self?.detachedHint = nil }

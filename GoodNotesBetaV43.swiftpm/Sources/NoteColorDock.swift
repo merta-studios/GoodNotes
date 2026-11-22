@@ -10,21 +10,30 @@ final class NoteColorDock: UIView {
         let value = UserDefaults.standard.integer(forKey: "goodnotes.noteColorIndex")
         return (0..<NoteColorDock.colors.count).contains(value) ? value : 0
     }() { didSet { updateSelection() } }
-    private var swatches: [AccessoryButton] = []
+    private var swatches: [PenSwatchButton] = []
     private let divider = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         for index in Self.colors.indices {
-            let button = AccessoryButton(frame: .zero)
+            let button = PenSwatchButton(frame: .zero)
             button.tag = index
-            button.restingColor = PenPalette.color(Self.colors[index])
-            button.pressedSurfaceColor = PenPalette.color(Self.colors[index])
-            button.hoverSurfaceColor = PenPalette.color(Self.colors[index])
-            button.layer.cornerRadius = 7
-            button.layer.borderWidth = 1
-            button.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
+            button.restingColor = .clear
+            button.highlightsSurface = false
+            button.layer.cornerRadius = 10
+            let dot = UIView(frame: CGRect(x: 7, y: 7, width: 20, height: 20))
+            dot.isUserInteractionEnabled = false
+            dot.backgroundColor = PenPalette.color(Self.colors[index])
+            dot.layer.cornerRadius = 4
+            dot.layer.borderWidth = 0.7
+            dot.layer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
+            dot.layer.shadowColor = UIColor.black.cgColor
+            dot.layer.shadowOffset = CGSize(width: 0, height: -1)
+            dot.layer.shadowOpacity = 0.13
+            dot.layer.shadowRadius = 1.5
+            button.addSubview(dot)
+            button.dot = dot
             button.accessibilityLabel = "Notizzettel-Farbe \(index + 1)"
             button.addTarget(self, action: #selector(chosen(_:)), for: .touchUpInside)
             swatches.append(button)
@@ -38,9 +47,9 @@ final class NoteColorDock: UIView {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let scale = min(1, bounds.width / 374)
-        let size = 27 * scale
-        let gap = 9 * scale
+        let scale = min(1, bounds.width / 381)
+        let size = 34 * scale
+        let gap = 3 * scale
         let total = 10 * size + 9 * gap + 14 * scale
         var x = (bounds.width - total) / 2
         for index in swatches.indices {
@@ -49,16 +58,22 @@ final class NoteColorDock: UIView {
                     width: 1, height: bounds.height - 14)
                 x += 14 * scale
             }
-            swatches[index].frame = CGRect(x: x, y: (bounds.height - size) / 2,
-                                           width: size, height: size)
+            let button = swatches[index]
+            button.frame = CGRect(x: x, y: (bounds.height - size) / 2,
+                                  width: size, height: size)
+            button.dot?.frame = CGRect(x: 7 * scale, y: 7 * scale,
+                                       width: 20 * scale, height: 20 * scale)
+            if let dot = button.dot {
+                button.selectionRing.path = UIBezierPath(roundedRect:
+                    dot.frame.insetBy(dx: -3 * scale, dy: -3 * scale),
+                    cornerRadius: dot.layer.cornerRadius + 3 * scale).cgPath
+            }
             x += size + gap
         }
     }
     private func updateSelection() {
         for (index, button) in swatches.enumerated() {
-            button.layer.borderWidth = index == selectedIndex ? 2.2 : 1
-            button.layer.borderColor = index == selectedIndex ?
-                AppTheme.penSelection.cgColor : UIColor.black.withAlphaComponent(0.10).cgColor
+            button.isActiveSwatch = index == selectedIndex
         }
     }
     @objc private func chosen(_ button: AccessoryButton) {
