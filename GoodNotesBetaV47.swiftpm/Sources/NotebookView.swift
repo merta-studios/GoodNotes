@@ -5116,7 +5116,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var noteBounds: CGRect?
         if let id = eraserNoteID {
             guard let note = page.strokes.first(where: { $0.id == id }),
-                  note(at: point)?.id == id else { return }
+                  self.note(at: point)?.id == id else { return }
             noteBounds = StickyNoteGeometry.rect(note)
         } else if note(at: point) != nil { return }
         page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
