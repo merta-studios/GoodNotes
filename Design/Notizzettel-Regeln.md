@@ -34,3 +34,13 @@ Die folgenden Regeln beschreiben die vom Nutzer verlangte Semantik, nicht bloß 
 ## Zuständigkeit und Tests
 
 - Änderungen müssen mindestens die Trennung von Seiteninhalt und Zettelinhalt, Startpunkt-Zuordnung, Sicht-Clipping, Layering, Hitregionen aller drei Modi, Gruppentransformation, Ein-/Ausgliederung und Undo zusammen prüfen. Quelltext-Contracts und iOS-Typcheck ersetzen keinen iPad-/Pencil-Test.
+
+## V45-Nachschärfungen (Gerätefeedback)
+
+- Erstgröße ca. 220 × 150 **Bildschirmpunkte zum Zeitpunkt des Erstellens**, auf die aktuelle Papierkoordinate umgerechnet; der Tap ist Mittelpunkt (am Papierrand begrenzen). Die eingeklappte Fläche ist halb so breit und halb so hoch wie der frühere Entwurf.
+- Ein- und Ausklappen zeichnen eine kleine umgelegte, leicht dunklere untere rechte Ecke; eingeklappt zusätzlich dickerer abgerundeter Rand.
+- Interne Inhalte dürfen nicht von der Blattgröße skaliert werden. Beim Verschieben/Größenändern folgt ihre Position nur der Verschiebung der **oberen linken Blattecke**. Beim Ziehen aus dem Zettel wird der Inhalt oberhalb der anderen Zettel gezeigt; erst nach dem Loslassen ändert sich seine Zuordnung.
+- Ein Lasso, dessen Kontur die Blattgrenze überschreitet, wählt Papier und Zettel, nicht interne Inhalte. Nur vollständig innen begonnene/geführte Konturen dürfen interne Inhalte wählen. Im normalen Modus ist Einklappen auch bei genau einem ausgeklappten Zettel möglich.
+- Bei ausschließlich ausgewählten Zetteln ist die Farbauswahl auf die zehn festen Bar-3-Farben beschränkt; in gemischter Auswahl ändert Umfärben nur Nicht-Zettel.
+
+**Testbedarf:** V45-Quellcode und iOS-SDK-Typprüfung sind kein Nachweis für Verhalten auf iPad/Pencil; alle obigen Gesten inklusive Fenster-/Hover-Rückkehr, Drag-Transfer und Undo am Gerät prüfen.

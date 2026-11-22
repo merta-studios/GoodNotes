@@ -594,9 +594,10 @@ final class EmptyRadialBar: UIView {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let radius = min(bounds.width, bounds.height) / 2 - 4
         let inner = radius - 25
-        let chosen = Int((direction / (.pi / 2)).rounded()) & 3
+        let normalized = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+        let chosen = Int(normalized / (.pi / 2)) & 3
         for sector in 0..<4 {
-            let start = CGFloat(sector) * .pi / 2 - .pi / 4
+            let start = CGFloat(sector) * .pi / 2
             let end = start + .pi / 2
             let path = UIBezierPath()
             path.addArc(withCenter: center, radius: radius, startAngle: start,

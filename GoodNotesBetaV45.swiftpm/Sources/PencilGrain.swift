@@ -59,7 +59,7 @@ enum PencilGrain {
             let v = sin(angle) * distance * minor
             let x = center.x + u * c - v * s
             let y = center.y + u * s + v * c
-            let dot: CGFloat = previewQuality ? 0.48 + random() * 0.45 :
+            let dot: CGFloat = previewQuality ? (0.48 + random() * 0.45) * max(0.4, particleScale) :
                 0.34 * max(0.4, particleScale) * (0.7 + random() * 0.6)
             let alpha = previewQuality ?
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
