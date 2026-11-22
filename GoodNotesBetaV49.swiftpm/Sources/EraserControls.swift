@@ -597,10 +597,10 @@ final class EmptyRadialBar: UIView {
         let sector = Int(angle / (.pi / 2)) & 3
         // The free quarter turns 90° left. Draw ONLY this quarter:
         // explicit short segments avoid an arc API taking the other 270°.
-        let start = CGFloat((sector + 3) & 3) * .pi / 2
+        let start = CGFloat((sector + 2) & 3) * .pi / 2
         let end = start + .pi / 2
         let inner = radius - 27, outer = radius + 27 // ~20% thinner than V46
-        let corner: CGFloat = 6 // A gentle rounding, not full semicircle caps.
+        let corner: CGFloat = 8 // Slightly softer quarter-ring corners.
         func point(_ r: CGFloat, _ t: CGFloat) -> CGPoint {
             CGPoint(x: center.x + r * cos(t), y: center.y + r * sin(t))
         }

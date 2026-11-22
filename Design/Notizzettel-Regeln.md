@@ -72,3 +72,11 @@ Die folgenden Regeln beschreiben die vom Nutzer verlangte Semantik, nicht bloß 
 - Der Radierer bleibt an die beim Beginn bestimmte Region gebunden, darf am Rand des Zettels aber nicht auf einen wirkungslosen Radius schrumpfen; den Zettel selbst radiert er nie.
 
 **Geräteprüfung erforderlich:** Hit-Priorität, Pencil-Pro-Drehung, Papiergrenzen, Strich-Clipping, Radiermodus und Rückgängig an einem iPad nachstellen.
+
+## V49 – Geräte-Nachbesserung (iPad-Test ausstehend)
+
+- Radieren bleibt an die Startregion gebunden, läuft aber beim Überfahren einer Zettelgrenze weiter: außerhalb gestartete Gesten bearbeiten weiterhin Papierinhalt, innerhalb gestartete weiterhin nur zugeordnete Zettelstriche. Aus dem Radierer entstandene Fragmente erben die Eltern-ID des Zettels.
+- Direkter Pencil- oder Finger-Tap auf zugeordnete Handschrift priorisiert den tatsächlich getroffenen Strich gegenüber der Zettelfläche, auch wenn bereits ein anderer Zettel ausgewählt ist. Winzige Striche bekommen eine sichtbare Auswahlkontur.
+- Die offene Fläche hat keinen ausgeschnittenen papierhellen zweiten Knick mehr: ein dunkleres Dreieck liegt auf dem durchgehenden Blatt. Die geschlossene Außenkontur läuft um die Ecke statt diagonal durch das Dreieck.
+
+Der tatsächliche iPad-/Pencil-Test bleibt erforderlich; Quelltextprüfungen können den Bericht des Nutzers nicht widerlegen.

@@ -9,7 +9,7 @@ enum FountainNib {
         // the pressure range, not the baseline or the hover diameter.
         let level = CGFloat(4 - max(0, min(4, sensitivity))) / 4
         let physicalForce = max(0, min(1, force))
-        return max(0.22, 1 + (physicalForce - 0.42) * (0.9 + 4.2 * level))
+        return max(0.17, 1 + (physicalForce - 0.42) * (1.25 + 5.0 * level))
     }
 
     static func speedForce(distance: CGFloat, interval: TimeInterval) -> CGFloat {

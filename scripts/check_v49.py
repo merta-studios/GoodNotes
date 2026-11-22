@@ -1,7 +1,7 @@
-"""V48 integration checks, not a Pencil/iPad behavioral test."""
+"""V49 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV48.swiftpm/Sources'
+p = root / 'GoodNotesBetaV49.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 assert 'select(lastNonEraserTool, from: sender)' in v
 assert 'hold.initialLocation(in: self)' in v and 'dockFollowLink' in v
@@ -24,7 +24,7 @@ assert 'closePreparedPanel(restoreTool:' in v and 'showPreparedPanel(kind)' in v
 assert 'NoteColorDock.colors' in (p / 'StickyNoteColorPanel.swift').read_text()
 assert 'particleScale:' in (p / 'PencilGrain.swift').read_text()
 assert 'B01DuplicateGreen' in (p / 'SelectionControls.swift').read_text()
-# V48: check the guarded code paths as well as the retained V45 affordances.
+# V49: check the guarded code paths as well as the retained V45 affordances.
 assert 'if let kind = preparedPanelKind {' in v and 'opener = preparedButtons.first' in v
 assert 'self.consumedWindowTouches.insert(touch)' in v and 'self.suppressWindowHoverImmediately()' in v
 assert 'if stroke.isNote { return lasso && lassoIncludeNotes }' in v
@@ -51,16 +51,16 @@ assert 'let parentID = transferring ? dropTargetNoteID : stroke.noteParent' in v
 assert 'insideInk ?? sourceNote.flatMap' in v
 assert 'let effectiveRadius: CGFloat = paintedRadius' in v
 assert 'let radius: CGFloat = 159' in v
-assert 'let corner: CGFloat = 6' in (p / 'EraserControls.swift').read_text()
-assert 'let ovalWidth = min(27, max(17' in (p / 'PenDockView.swift').read_text()
+assert 'let corner: CGFloat = 8' in (p / 'EraserControls.swift').read_text()
+assert 'let ovalWidth = min(28, max(17' in (p / 'PenDockView.swift').read_text()
 assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_text()
 assert 'let level = CGFloat(4 -' in (p / 'FountainNib.swift').read_text()
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV48.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
-print('OK: V48 source integration; iPad/Pencil behavior NOT verified')
+    assert (root / f'GoodNotesBetaV49.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+print('OK: V49 source integration; iPad/Pencil behavior NOT verified')
 assert 'let onCopy = selectionResize' in v
 assert 'let onFormerBar3 = formerBar3.contains(position)' in v
-assert 'note(at: point)?.id == id' in v
+assert 'kept.noteParent = stroke.noteParent' in v
 assert 'pageFrame.width / 720' in v
 assert 'previewOverlay.eraserNoteClip = screenRect(sheet)' in v
 assert 'ctx.clip(to: eraserNoteClip)' in v
@@ -73,3 +73,18 @@ assert 'dockPreviewWaitingForMotion' in v and 'dockPreviewHoldPoint' in v
 assert 'let internalHit = SelectionGeometry.hit' in v
 assert 'if !cancelled && !transformRotation' in v
 assert 'for step in 1...24' in (p / 'EraserControls.swift').read_text()
+
+# Device reports prompted these guards; this is NOT a physical Pencil test.
+assert 'canvasFeedback.pathCompleted(at: location)' in v
+assert 'guard !dockPreviewWaitingForMotion else { return }' in v
+assert 'let step = 1 - exp(-dt / 0.14)' in v
+assert 'animateToolRow(from: rowStart, to: rowTarget)' in v
+assert 'if !animatingToolRow {' in v
+assert 'insertSubview(previewOverlay, belowSubview: floatingBar)' in v
+assert 'windowDismissalLiftObserved && !shadowContact' in v
+assert 'self.startLaserLine(touch)' in v and 'self.endLaserLine(touch)' in v
+assert 'let hit: UUID? = SelectionGeometry.hit(point, strokes: [stroke],' in v
+assert 'let tapRadius: CGFloat = 5 /' in v
+assert 'let widePressed =' in (p / 'PencilGrain.swift').read_text()
+assert 'let force = sqrt(min(1' in v
+assert 'kept.noteParent = stroke.noteParent' in v
