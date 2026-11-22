@@ -79,4 +79,4 @@ Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur W
 | 46 | `GoodNotesBetaV46.swiftpm` | [#52](https://github.com/merta-studios/GoodNotes/pull/52) | Geräte-Nachbesserungen an Fenster-/Dock-/Hover-Pfaden, Lasso/Notizzettel, Laser, Radierer und Squeeze; iPad-Test erforderlich. |
 | 47 | `GoodNotesBetaV47.swiftpm` | [#53](https://github.com/merta-studios/GoodNotes/pull/53) | Gerätefeedback zu Fenster-Toggle, Dock, Zeichenwerkzeugen, Lasso/Notizzetteln, Laser und Squeeze; Pencil-Gerätetest weiterhin erforderlich. |
 
-| 48 | `GoodNotesBetaV48.swiftpm` | PR ausstehend | Geräte-Nachbesserungen für Bar-3-Fenster, Dock, Stifte, Laser/Lasso, Zettel, Radierer und Squeeze; iPad/Pencil-Test erforderlich. |
+| 48 | `GoodNotesBetaV48.swiftpm` | [#54](https://github.com/merta-studios/GoodNotes/pull/54) | Geräte-Nachbesserungen für Bar-3-Fenster, Dock, Stifte, Laser/Lasso, Zettel, Radierer und Squeeze; iPad/Pencil-Test erforderlich. |
