@@ -40,3 +40,5 @@ assert 'layoutPreparedPanel()' in v and 'private let preparedPanel = AccessoryBu
 assert 'layer.shadowOpacity' in (p / 'StickyNoteColorPanel.swift').read_text()
 assert 'highlightsSurface' not in (p / 'StickyNoteColorPanel.swift').read_text()
 assert 'radius: CGFloat = 187' in v and 'positionSqueezeRing(at: location)' in v
+assert 'UIImage(named: "BWNoteColor", in: .module' in v
+assert 'guard distance > threshold || draggingFloating else { return }' in v

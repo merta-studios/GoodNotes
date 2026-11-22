@@ -1403,7 +1403,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func setupExtraFilters() {
         noteLassoLabel.text = "Notizzettel"
         noteLassoLabel.font = AppTheme.futuraDemi(15)
-        noteLassoIcon.image = UIImage(named: "BWNote", in: .module, compatibleWith: nil)
+        noteLassoIcon.image = UIImage(named: "BWNoteColor", in: .module, compatibleWith: nil)
         noteLassoIcon.contentMode = .scaleAspectFit
         noteLassoSwitch.isOn = lassoIncludeNotes
         noteLassoSwitch.onTintColor = .systemGreen
@@ -4102,7 +4102,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let dx = point.x - dockHoldOrigin.x, dy = point.y - dockHoldOrigin.y
             let distance = hypot(dx, dy)
             let threshold: CGFloat = 32
-            guard distance > threshold else { return }
+            guard distance > threshold || draggingFloating else { return }
             draggingFloating = true
             let region = dockingRegion(at: point)
             if let region { lastPreviewDock = region }
