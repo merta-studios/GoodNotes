@@ -1029,7 +1029,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 buttonFeedback(button, wasPencil: fromPencil)
                 if newTool == .lasso {
                     floatingBar.isHidden = true // Lasso never owns Bar 3.
-                    if openPopover == .lassoAdvanced { closePopover() }
+                    if openPopover == .lassoAdvanced { closePopover(animated: false) }
                     else { showPopover(.lasso) }
                 }
                 else { setFloatingHidden(!floatingHidden) }
@@ -5336,7 +5336,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     } else {
                         laserOverlay.marks.append(LaserMark(points: [touch.location(in: self)],
                             pointMode: false, width: 11 + 5 * min(1, max(0, touch.force / max(0.1, touch.maximumPossibleForce)))))
-                        renewLaserExpiry()
+                        laserExpiry?.invalidate()
+                        laserFadeLink?.invalidate()
+                        laserFadeLink = nil
+                        laserOverlay.marksOpacity = 1 // Fade starts three seconds after lift.
                     }
                     laserOverlay.hover = nil
                     laserOverlay.setNeedsDisplay()
