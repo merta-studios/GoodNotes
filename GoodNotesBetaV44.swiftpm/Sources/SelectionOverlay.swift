@@ -11,6 +11,8 @@ final class SelectionOverlay: UIView {
     var shapeHandles: [CGPoint] = [] { didSet { setNeedsDisplay() } }
     var directShape = false { didSet { setNeedsDisplay() } }
     var resizeMode = false { didSet { setNeedsDisplay() } }
+    var allowsRotation = true { didSet { setNeedsDisplay() } }
+    var transferHighlight: CGRect? { didSet { setNeedsDisplay() } }
     var manipulating = false { didSet { setNeedsDisplay() } }
     var activeHandle: Int? { didSet { setNeedsDisplay() } }
     var inkColor: UIColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1) {
@@ -56,7 +58,7 @@ final class SelectionOverlay: UIView {
     }
 
     func rotationHandle() -> CGPoint? {
-        guard resizeMode, selectedPath.count == 4 else { return nil }
+        guard resizeMode, allowsRotation, selectedPath.count == 4 else { return nil }
         let corners = selectedPath.map(screen)
         let mid = CGPoint(x: (corners[0].x + corners[1].x) / 2,
                           y: (corners[0].y + corners[1].y) / 2)
@@ -69,6 +71,13 @@ final class SelectionOverlay: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(), !paper.isEmpty else { return }
         ctx.saveGState()
         ctx.clip(to: clipRect)
+        if let note = transferHighlight {
+            let target = screen(note)
+            ctx.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(6)
+            ctx.addPath(UIBezierPath(roundedRect: target, cornerRadius: 13).cgPath)
+            ctx.strokePath()
+        }
         let route = lasso.isEmpty ? selectedPath : lasso
         if !resizeMode && !directShape && route.count >= 2 {
             ctx.setStrokeColor(inkColor.cgColor)
@@ -96,7 +105,7 @@ final class SelectionOverlay: UIView {
         let handles = resizeMode ? resizeHandles() : shapeHandles.map(screen)
         let visibleIndices = resizeMode ? visibleResizeHandleIndices() : Array(handles.indices)
         for index in visibleIndices where !manipulating || index == activeHandle {
-            drawHandle(at: handles[index], in: ctx)
+            drawHandle(at: handles[index], middle: resizeMode && index >= 4, in: ctx)
         }
         if resizeMode, let rotate = rotationHandle(), !manipulating || activeHandle == -1 {
             let circle = CGRect(x: rotate.x - 12, y: rotate.y - 12, width: 24, height: 24)
@@ -113,11 +122,13 @@ final class SelectionOverlay: UIView {
         ctx.restoreGState()
     }
 
-    private func drawHandle(at p: CGPoint, in ctx: CGContext) {
+    private func drawHandle(at p: CGPoint, middle: Bool, in ctx: CGContext) {
         ctx.setFillColor(inkColor.cgColor)
-        ctx.fillEllipse(in: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14))
+        let box = middle ? CGRect(x: p.x - 8, y: p.y - 4, width: 16, height: 8) :
+            CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)
+        ctx.fillEllipse(in: box)
         ctx.setStrokeColor(UIColor.white.cgColor)
         ctx.setLineWidth(1.7)
-        ctx.strokeEllipse(in: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14))
+        ctx.strokeEllipse(in: box)
     }
 }

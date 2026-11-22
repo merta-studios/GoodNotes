@@ -466,14 +466,6 @@ final class PencilSwitch: UIControl {
     private let track = UIView()
     private let thumb = UIView()
     private let tactile = UIImpactFeedbackGenerator(style: .medium)
-    private var pencilFeedbackStorage: UIFeedbackGenerator?
-    @available(iOS 17.5, *)
-    private var pencilFeedback: UICanvasFeedbackGenerator {
-        if let cached = pencilFeedbackStorage as? UICanvasFeedbackGenerator { return cached }
-        let generator = UICanvasFeedbackGenerator(view: self)
-        pencilFeedbackStorage = generator
-        return generator
-    }
     override init(frame: CGRect) {
         super.init(frame: frame)
         isAccessibilityElement = true
@@ -533,19 +525,13 @@ final class PencilSwitch: UIControl {
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         guard isEnabled else { return false }
         wasPressedByPencil = touch.type == .pencil
-        tactile.prepare()
-        if wasPressedByPencil, #available(iOS 17.5, *) { pencilFeedback.prepare() }
+        if !wasPressedByPencil { tactile.prepare() }
         return true
     }
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
         guard let touch, bounds.contains(touch.location(in: self)), isEnabled else { return }
         isOn.toggle()
-        tactile.impactOccurred()
-        if wasPressedByPencil, #available(iOS 17.5, *) {
-            pencilFeedback.pathCompleted(at: CGPoint(x: bounds.midX, y: bounds.midY))
-            pencilFeedback.prepare()
-        }
-        tactile.prepare()
+        if !wasPressedByPencil { tactile.impactOccurred(); tactile.prepare() }
         sendActions(for: .valueChanged)
     }
 }
@@ -592,26 +578,21 @@ final class UndoTimelineView: UIView {
     }
 }
 
-// An intentionally empty, noninteractive radial shell for Pencil Pro squeeze.
-// No invented menu actions are exposed before the radial UX is defined.
+// Empty contextual bar, deliberately pass-through until actions are defined.
 final class EmptyRadialBar: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
-        isOpaque = false
+        backgroundColor = AppTheme.surface
+        layer.borderColor = AppTheme.border.cgColor
+        layer.borderWidth = 1
+        layer.cornerRadius = 16
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowRadius = 12
+        layer.shadowOpacity = 0.22
+        layer.shadowOffset = CGSize(width: 0, height: 4)
         isUserInteractionEnabled = false
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-    override func draw(_ rect: CGRect) {
-        let outer = UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2))
-        outer.append(UIBezierPath(ovalIn: bounds.insetBy(dx: 38, dy: 38)))
-        outer.usesEvenOddFillRule = true
-        AppTheme.surface.setFill()
-        outer.fill()
-        AppTheme.border.setStroke()
-        UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).stroke()
-        UIBezierPath(ovalIn: bounds.insetBy(dx: 38, dy: 38)).stroke()
-    }
 }
 
 final class GlassBackButton: GlassCloseButton {

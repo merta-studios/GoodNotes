@@ -184,6 +184,12 @@ struct InkStroke: Codable, Identifiable, Equatable {
     var wasShapeFragment = false // Its samples ARE its real editable vertices.
     var isClosedFragment = false // Implicit final straight edge, no duplicate vertex.
     var appearance = InkAppearance()
+    // A note is a first-class page item; its attached ink remains separate
+    // strokes so it can be selected and moved independently of the note.
+    var isNote = false
+    var noteParent: UUID? = nil
+    var noteCollapsed = false
+    var noteOpenShape: InkShape? = nil
 
     mutating func setShape(_ newShape: InkShape) {
         let template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,

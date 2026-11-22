@@ -24,7 +24,7 @@ enum FountainNib {
               points.count == rolls.count else { return path }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
-        let minor: CGFloat = 0.72 // Rounding changes caps, never body width.
+        let minor: CGFloat = 1 - 0.68 * oval // Round to narrow ellipse, body AND caps.
         var length: [CGFloat] = [0]
         for i in 1..<points.count {
             length.append(length[i - 1] + hypot(points[i].x - points[i - 1].x,

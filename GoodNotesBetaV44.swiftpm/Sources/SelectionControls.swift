@@ -2,7 +2,7 @@ import UIKit
 
 enum SelectionAction: Equatable, Hashable {
     case recolor, strokeSettings, pointsMode, duplicate, delete, resize, menu,
-         cut, front, back, copy, paste, screenshot
+         cut, front, back, copy, paste, screenshot, fold, unfold
 }
 
 // Small original glyphs for the selection bar. The edit menu itself is UIKit's
@@ -39,6 +39,10 @@ enum SelectionGlyph {
             return UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28)).image { _ in
                 image.draw(in: CGRect(x: 0, y: 0, width: 28, height: 28))
             }.withRenderingMode(.alwaysOriginal)
+        }
+        if action == .fold || action == .unfold {
+            return UIImage(named: action == .fold ? "NoteFold" : "NoteUnfold",
+                           in: .module, compatibleWith: nil)
         }
         if action == .strokeSettings { return UIImage(named: "B05Thickness") }
         if action == .pointsMode { return UIImage(named: "B05BezierPoints") }
@@ -100,10 +104,15 @@ final class SelectionActionBar: UIView {
     var resizing = false { didSet { setNeedsLayout() } }
     var allowsStrokeSettings = false { didSet { setNeedsLayout() } }
     var allowsPointsMode = false { didSet { setNeedsLayout() } }
+    var allowsResize = true { didSet { setNeedsLayout() } }
+    var noteAction: SelectionAction? { didSet { setNeedsLayout() } }
     var preferredWidth: CGFloat { CGFloat(visibleButtons.count) * 43 + 7 }
     private var visibleButtons: [(SelectionAction, AccessoryButton)] {
         buttons.filter { pair in
-            if pair.0 == .resize && resizing { return false }
+            if pair.0 == .resize && (resizing || !allowsResize) { return false }
+            if pair.0 == .fold || pair.0 == .unfold {
+                return pair.0 == noteAction
+            }
             if pair.0 == .strokeSettings && !allowsStrokeSettings { return false }
             if pair.0 == .pointsMode && !allowsPointsMode { return false }
             return true
@@ -117,7 +126,7 @@ final class SelectionActionBar: UIView {
         layer.cornerRadius = 20
         colorDivider.backgroundColor = AppTheme.border
         addSubview(colorDivider)
-        for action in [SelectionAction.recolor, .strokeSettings, .pointsMode, .copy, .duplicate, .resize, .menu] {
+        for action in [SelectionAction.recolor, .strokeSettings, .pointsMode, .copy, .duplicate, .resize, .fold, .unfold, .menu] {
             let button: AccessoryButton = action == .menu ? TransientMenuButton(frame: .zero) :
                 AccessoryButton(frame: .zero)
             let glyph = SelectionGlyph.image(for: action)
@@ -134,7 +143,8 @@ final class SelectionActionBar: UIView {
                                          .copy: "Kopieren",
                                          .duplicate: "Duplizieren",
                                          .resize: "Größe anpassen",
-                                         .menu: "Weitere Aktionen"][action]
+                                         .menu: "Weitere Aktionen",
+                                         .fold: "Einklappen", .unfold: "Ausklappen"][action]
             button.layer.cornerRadius = 18 // A round gray hover, never a rectangle.
             button.addTarget(self, action: #selector(pressed(_:)), for: .touchUpInside)
             buttons.append((action, button))
