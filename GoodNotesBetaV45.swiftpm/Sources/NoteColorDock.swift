@@ -105,13 +105,23 @@ enum LaserTypeArtwork {
                 let points = (0..<11).map { i in
                     CGPoint(x: CGFloat(i) * 2.8 + 7, y: 11 + sin(CGFloat(i) * 0.6) * 2)
                 }
-                ctx.setAlpha(0.62)
                 ctx.setStrokeColor(UIColor.systemRed.cgColor)
                 ctx.setLineWidth(9)
                 ctx.addLines(between: points); ctx.strokePath()
                 ctx.setStrokeColor(UIColor.white.cgColor)
                 ctx.setLineWidth(4)
                 ctx.addLines(between: points); ctx.strokePath()
+                // Fade the left end only; the right end remains fully bright.
+                ctx.saveGState()
+                ctx.setBlendMode(.destinationIn)
+                let stops = [UIColor.white.withAlphaComponent(0.12).cgColor,
+                             UIColor.white.cgColor] as CFArray
+                if let mask = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: stops, locations: [0, 1]) {
+                    ctx.drawLinearGradient(mask, start: CGPoint(x: 5, y: 11),
+                        end: CGPoint(x: 36, y: 11), options: [])
+                }
+                ctx.restoreGState()
             }
         }.withRenderingMode(.alwaysOriginal)
     }
