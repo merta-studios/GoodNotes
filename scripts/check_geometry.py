@@ -1,4 +1,4 @@
-"""Numerical V24 layout regression checks (not an iOS/Swift compiler).
+"""Numerical layout regression checks (not an iOS/Swift compiler).
 
 Run from the repository root: python3 scripts/check_geometry.py
 These assert the reference geometry and source contracts; visual/device
@@ -56,7 +56,8 @@ assert "resizedRectangle(template, to: target)" in view
 assert "shape.corners = corners" in view
 assert "shape.start = opposite" in view
 assert "shape.end = corners[handle]" in view and "projectionU" in view
-assert "shape.end = tool == .drawShape ? (anchor ?? candidate) : candidate" in view
+assert "shape.end = snappedLineEnd(from: template.start," in view
+assert "if let anchor {" in view
 assert "if tool == .fineliner { reportSnap(strokeStartSnap) }" not in view
 assert "counts.contains(where: { $0 < minimumSupport })" in fit
 assert "sharpSingleCorner" in fit
@@ -69,7 +70,8 @@ assert "pencilOnAccessory || overControls" in view
 assert "if !hit { result.append(stroke); continue }" in model
 assert "canvasFeedback.alignmentOccurred(at: location)" in view
 assert not (root / "Design/BarCornerReference.jpeg").exists()
-assert "let radius: CGFloat = 23" in view
+assert "private var barCornerRadius: CGFloat { 23 }" in view
+assert "let radius = barCornerRadius" in view
 
 # Existing axis-aligned shapes may still cross their opposite corner in all
 # quadrants; the new rotated-fit case below must not lose that behavior.
@@ -169,5 +171,5 @@ assert abs(89*pi/180) < pi/2 <= abs(90*pi/180)
 assert max(0, abs(89*pi/180) - pi/2) == 0
 assert abs(max(0, abs(100*pi/180) - pi/2) - 10*pi/180) < 1e-10
 assert "angle = accumulatedRoll < 0 ? beyond : -beyond" in view
-assert "let snapped = CGFloat(sector) * .pi / 4" in view  # Only form line handles.
+assert "let snappedAngle = CGFloat(direction) * eighthTurn" in view  # Shared 45-degree line guide.
 print("OK: bar arcs, docks, canvas, rotated corner resize, snapping, history and geometry")

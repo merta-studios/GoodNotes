@@ -507,13 +507,13 @@ final class PenDockView: UIView {
                 ctx.scaleBy(x: scale, y: scale)
                 ctx.translateBy(x: -14, y: -14)
                 if family == .tape {
-                    // Tape widens up to 10 mm, then scales back down instead
-                    // of growing again. Its preview is deliberately flatter.
+                    // Tape widens only through 10 mm, then scales back down.
+                    // Keep the dock sample visibly flatter than the earlier oval.
                     let millimeters = CGFloat(mm)
                     let scale = millimeters <= 10 ? CGFloat(1) : max(0.62, 10 / millimeters)
                     let widthAtTen = min(25, 16 + min(10, millimeters) * 0.90)
                     let ovalWidth = max(17, widthAtTen * scale)
-                    let ovalHeight = max(2.2, 3.8 * scale)
+                    let ovalHeight = max(1.6, 2.6 * scale)
                     ctx.addEllipse(in: CGRect(x: 14 - ovalWidth / 2, y: 14 - ovalHeight / 2,
                                                 width: ovalWidth, height: ovalHeight))
                 } else {

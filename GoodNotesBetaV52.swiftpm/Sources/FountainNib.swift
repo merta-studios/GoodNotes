@@ -5,11 +5,12 @@ import UIKit
 // retains the actual nib ellipse at ends, on turns, and on Pencil hover.
 enum FountainNib {
     static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {
-        // Pressure only adds width to the configured nib; raising sensitivity
-        // must never make the same force produce a thinner line.
+        // Make the full sensitivity range visible: even the lightest setting
+        // has a real response, while maximum sensitivity gives Pencil force a
+        // substantially wider dynamic range without changing the zero-force base.
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
         let physicalForce = max(0, min(1, force))
-        let positiveGain = 0.12 + 2.55 * level
+        let positiveGain = 0.5 + 4.5 * level
         return 1 + physicalForce * positiveGain
     }
 
@@ -54,13 +55,14 @@ enum FountainNib {
         for i in points.indices {
             // Pressure changes cannot jump an entire nib width at a single
             // coalesced sample. Easing also prevents sharp contour spikes.
-            easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.38
+            easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.62
             let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
             let travel = i == 0 ? 0 : hypot(points[i].x - points[i - 1].x,
                                             points[i].y - points[i - 1].y)
+            let pressureStep = max(1.2, travel * 1.35)
             let diameter = i == 0 ? desired :
-                max(previousDiameter - max(1.0, travel * 0.85),
-                    min(previousDiameter + max(1.0, travel * 0.85), desired))
+                max(previousDiameter - pressureStep,
+                    min(previousDiameter + pressureStep, desired))
             previousDiameter = diameter
             let edge = min(length[i], total - length[i])
             // The sharpest setting converges almost to a point at each end.

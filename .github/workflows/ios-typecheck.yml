@@ -80,4 +80,6 @@ jobs:
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/SelectionCoverage.swift"
           "$RUNNER_TEMP/selection-contract"
-          python3 scripts/check_v51.py
+          python3 scripts/check_version.py
+          python3 scripts/check_geometry.py
+          python3 scripts/check_v52.py

@@ -48,6 +48,19 @@ final class SelectionOverlay: UIView {
                     middle(c[3], c[0]), middle(c[1], c[2])]
     }
 
+    private func resizeHandleAngle(_ index: Int) -> CGFloat {
+        guard (4...7).contains(index), selectedPath.count == 4 else { return 0 }
+        let c = selectedPath.map(screen)
+        let edge: (CGPoint, CGPoint)
+        switch index {
+        case 4: edge = (c[0], c[1]) // top edge
+        case 5: edge = (c[2], c[3]) // bottom edge
+        case 6: edge = (c[3], c[0]) // left edge
+        default: edge = (c[1], c[2]) // right edge
+        }
+        return atan2(edge.1.y - edge.0.y, edge.1.x - edge.0.x)
+    }
+
     func visibleResizeHandleIndices() -> [Int] {
         let p = resizeHandles()
         guard p.count == 8 else { return [] }
@@ -105,8 +118,9 @@ final class SelectionOverlay: UIView {
         let handles = resizeMode ? resizeHandles() : shapeHandles.map(screen)
         let visibleIndices = resizeMode ? visibleResizeHandleIndices() : Array(handles.indices)
         for index in visibleIndices where !manipulating || index == activeHandle {
-            drawHandle(at: handles[index], middle: resizeMode && index >= 4,
-                       vertical: resizeMode && index >= 6, in: ctx)
+            let middle = resizeMode && index >= 4
+            let angle = middle ? resizeHandleAngle(index) : 0
+            drawHandle(at: handles[index], middle: middle, angle: angle, in: ctx)
         }
         if resizeMode, let rotate = rotationHandle(), !manipulating || activeHandle == -1 {
             let circle = CGRect(x: rotate.x - 12, y: rotate.y - 12, width: 24, height: 24)
@@ -123,17 +137,19 @@ final class SelectionOverlay: UIView {
         ctx.restoreGState()
     }
 
-    private func drawHandle(at p: CGPoint, middle: Bool, vertical: Bool,
+    private func drawHandle(at p: CGPoint, middle: Bool, angle: CGFloat,
                             in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.translateBy(x: p.x, y: p.y)
+        if middle { ctx.rotate(by: angle) }
         ctx.setFillColor(inkColor.cgColor)
-        let box = middle ? CGRect(x: p.x - (vertical ? 6 : 12),
-            y: p.y - (vertical ? 12 : 6), width: vertical ? 12 : 24,
-            height: vertical ? 24 : 12) :
-            CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)
+        let box = middle ? CGRect(x: -12, y: -6, width: 24, height: 12) :
+            CGRect(x: -7, y: -7, width: 14, height: 14)
         let path = UIBezierPath(roundedRect: box, cornerRadius: middle ? 6 : 7)
         ctx.addPath(path.cgPath); ctx.fillPath()
         ctx.setStrokeColor(UIColor.white.cgColor)
         ctx.setLineWidth(1.7)
         ctx.addPath(path.cgPath); ctx.strokePath()
+        ctx.restoreGState()
     }
 }
