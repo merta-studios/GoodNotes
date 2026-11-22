@@ -39,7 +39,7 @@ enum PencilGrain {
         let tiltFactor: CGFloat = 1 + 0.8 * tilt
         let count: Int = previewQuality ? min(180, max(6, Int(
             (18 + 30 * pressure) * pow(footprint / 3, 2) * (1 + 0.7 * tilt)))) :
-            min(140, max(1, Int(density * pow(footprint / 4.2, 2.1) * tiltFactor)))
+            min(90, max(1, Int(density * pow(footprint / 4.2, 1.35) * tiltFactor)))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
         func random() -> CGFloat {

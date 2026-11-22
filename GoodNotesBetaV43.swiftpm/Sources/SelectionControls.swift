@@ -123,7 +123,7 @@ final class SelectionActionBar: UIView {
             let glyph = SelectionGlyph.image(for: action)
             if action == .strokeSettings, let glyph {
                 let small = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28)).image { _ in
-                    glyph.draw(in: CGRect(x: 5, y: 5, width: 18, height: 18))
+                    glyph.draw(in: CGRect(x: 3, y: 3, width: 22, height: 22))
                 }
                 button.setImage(small.withRenderingMode(.alwaysOriginal), for: .normal)
             } else { button.setImage(glyph, for: .normal) }

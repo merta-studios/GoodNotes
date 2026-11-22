@@ -66,7 +66,7 @@ jobs:
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/ShapeChains.swift"
           "$RUNNER_TEMP/shape-contract"
-      - name: Run V42 interaction contracts
+      - name: Run current interaction contracts
         shell: bash
         run: |
           set -euo pipefail
@@ -80,4 +80,4 @@ jobs:
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/SelectionCoverage.swift"
           "$RUNNER_TEMP/selection-contract"
-          python3 scripts/check_v42.py
+          python3 scripts/check_v43.py

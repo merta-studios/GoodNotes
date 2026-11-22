@@ -1,10 +1,10 @@
-// Kept independent of UIKit so the Bar-2 decision and last-family rule can
-// execute in the macOS contract as well as in NotebookView's real tap path.
+// Bar 2 represents every Bar-3 drawing family, not just the main nib.
+// This pure decision is called by NotebookView's real button action.
 enum PenButtonTransition {
     enum Action: Equatable { case toggleDock, selectMain }
 
     static func action(current: String, prepared: Bool) -> Action {
-        !prepared && current == "fineliner" ? .toggleDock : .selectMain
+        !prepared && !["eraser", "lasso"].contains(current) ? .toggleDock : .selectMain
     }
 
     static func remembered(previous: String?, target: String) -> String? {

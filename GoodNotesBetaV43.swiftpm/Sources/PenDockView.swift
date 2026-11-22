@@ -493,24 +493,24 @@ final class PenDockView: UIView {
                 ctx.addLine(to: CGPoint(x: 24, y: 14))
                 ctx.strokePath()
             } else if (family == .marker && state.activeKind == "rounded") || family == .tape {
-                // A turned nib grows wider at large sizes. Fit the actual
-                // rotated bounds into the 28pt slot, including its height.
-                // Width grows faster than height; once the rotated footprint
-                // reaches the slot edge, additional thickness shrinks HEIGHT.
-                let logicalWidth = 13 + thickness * 1.85
-                let logicalHeight = 12 + thickness * 0.25
-                let angle: CGFloat = .pi / 8
-                let outerWidth = logicalWidth * cos(angle) + logicalHeight * sin(angle)
-                let outerHeight = logicalWidth * sin(angle) + logicalHeight * cos(angle)
-                let scale = min(1, 26 / outerWidth, 26 / outerHeight)
+                // Use the very same swept nib as actual ink. One constant
+                // scale across all three sizes preserves their proportions;
+                // a short ribbon rather than an oval previews Tape.
+                let previewWidth = CGFloat(mm) * 3.2
+                let start = CGPoint(x: 6, y: 14)
+                let end = CGPoint(x: 22, y: 14)
                 ctx.saveGState()
                 ctx.translateBy(x: 14, y: 14)
-                ctx.rotate(by: angle)
+                let scale: CGFloat = family == .tape ? 0.48 : 0.58
                 ctx.scaleBy(x: scale, y: scale)
-                let nib = UIBezierPath(roundedRect: CGRect(x: -logicalWidth / 2,
-                    y: -logicalHeight / 2, width: logicalWidth, height: logicalHeight),
-                    cornerRadius: min(5, logicalHeight * 0.26))
-                ctx.addPath(nib.cgPath)
+                ctx.translateBy(x: -14, y: -14)
+                if family == .tape {
+                    ctx.addPath(TapeNib.sweptPath(points: [start, end],
+                        height: max(8, previewWidth), rolls: [0, 0]))
+                } else {
+                    ctx.addPath(MarkerNib.sweptPath(points: [start, end],
+                        inkWidth: previewWidth, rolls: [0, 0]))
+                }
                 ctx.fillPath()
                 ctx.restoreGState()
             } else if family == .marker {

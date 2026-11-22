@@ -48,7 +48,8 @@ enum FountainNib {
             previousDiameter = diameter
             let edge = min(length[i], total - length[i])
             // The sharpest setting converges almost to a point at each end.
-            let taper = 1 - tip * (1 - min(1, edge / capLength)) * (0.998 - oval * 0.4)
+            let capProgress = min(1, edge / capLength)
+            let taper = 1 - tip * (1 - capProgress) * (0.998 - oval * 0.85)
             let major = max(0.08, diameter * taper) / 2
             let angle = rotates ? rolls[i] : 0
             let c = cos(angle), s = sin(angle)
