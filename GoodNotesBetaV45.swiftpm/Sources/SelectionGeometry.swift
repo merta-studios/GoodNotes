@@ -95,6 +95,12 @@ enum SelectionGeometry {
                 let box = StickyNoteGeometry.rect(stroke)
                 if containsCenter(CGPoint(x: box.midX, y: box.midY)) { return stroke.id }
             }
+            // A contour wholly INSIDE a filled shape selects its fill; an
+            // unfilled outline still requires contact with the actual line.
+            if stroke.appearance.fillOpacity >= 0.1, let center = polygon.first,
+               hit(center, strokes: [stroke], radius: 0, includePen: true) == stroke.id {
+                return stroke.id
+            }
             guard SelectionCoverage.fraction(points: points,
                 aspect: InkGeometry.pageAspect, contains: containsCenter) >= 0.08 else { return nil }
             return stroke.id

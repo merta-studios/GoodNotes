@@ -50,13 +50,13 @@ final class NoteColorDock: UIView {
         let scale = min(1, bounds.width / 389)
         let size = 34 * scale
         let gap = 3 * scale
-        let total = 10 * size + 9 * gap + 22 * scale
+        let total = 10 * size + 9 * gap + 18 * scale
         var x = (bounds.width - total) / 2
         for index in swatches.indices {
             if index == 9 {
-                divider.frame = CGRect(x: x + 6 * scale, y: 11,
+                divider.frame = CGRect(x: x + 5 * scale, y: 11,
                     width: 1, height: bounds.height - 22)
-                x += 22 * scale
+                x += 18 * scale
             }
             let button = swatches[index]
             button.frame = CGRect(x: x, y: (bounds.height - size) / 2,
@@ -111,6 +111,17 @@ enum LaserTypeArtwork {
                 ctx.setStrokeColor(UIColor.white.cgColor)
                 ctx.setLineWidth(4)
                 ctx.addLines(between: points); ctx.strokePath()
+                // Fade the left end only; the right end remains fully bright.
+                ctx.saveGState()
+                ctx.setBlendMode(.destinationIn)
+                let stops = [UIColor.white.withAlphaComponent(0.12).cgColor,
+                             UIColor.white.cgColor] as CFArray
+                if let mask = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: stops, locations: [0, 1]) {
+                    ctx.drawLinearGradient(mask, start: CGPoint(x: 5, y: 11),
+                        end: CGPoint(x: 36, y: 11), options: [])
+                }
+                ctx.restoreGState()
             }
         }.withRenderingMode(.alwaysOriginal)
     }
