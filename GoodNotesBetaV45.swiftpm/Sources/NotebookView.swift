@@ -68,6 +68,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let preparedPanelClose = GlassCloseButton(frame: .zero)
     private var preparedPanelKind: PreparedTool?
     private var toolBeforePreparedPanel: DrawingTool = .fineliner
+    private var preparedBeforePreparedPanel: PreparedTool?
     private let undoTimeline = UndoTimelineView(frame: .zero)
     private var scrubStart: CGPoint = .zero
     private var scrubCount = 0
@@ -847,7 +848,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if preparedPanelKind == kind { closePreparedPanel(restoreTool: true); return }
         closePreparedPanel(restoreTool: false)
         if kind == .images || kind == .stickers {
-            toolBeforePreparedPanel = preparedTool == nil ? tool : lastNonEraserTool
+            preparedBeforePreparedPanel = preparedTool
+            toolBeforePreparedPanel = tool
         }
         buttonFeedback(button, wasPencil: button.wasPressedByPencil)
         closePenPanel(animated: false)
@@ -959,7 +961,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard let kind = preparedPanelKind else { return }
         preparedPanelKind = nil
         preparedPanel.isHidden = true
-        if restoreTool && preparedTool == kind { select(toolBeforePreparedPanel) }
+        if restoreTool && preparedTool == kind {
+            if let previous = preparedBeforePreparedPanel, previous != kind,
+               let button = preparedButtons.first(where: { $0.0 == previous })?.1 {
+                selectPrepared(previous, from: button)
+            } else { select(toolBeforePreparedPanel) }
+        }
     }
 
     @objc private func closePreparedPanelButton(_ sender: GlassCloseButton) {
@@ -2927,7 +2934,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                transformHandle != nil, !rotate, selectedIDs.contains(parentID),
                let oldNote = transformBefore.first(where: { $0.id == parentID }) {
                 let old = StickyNoteGeometry.rect(oldNote).origin
-                let moved = apply(old)
+                let resizedNote = SelectionGeometry.transformed(oldNote, by: apply,
+                    keepShape: true)
+                let moved = StickyNoteGeometry.rect(resizedNote).origin
                 return SelectionGeometry.translated(original,
                     dx: moved.x - old.x, dy: moved.y - old.y)
             }
