@@ -26,8 +26,8 @@ Die folgenden Regeln beschreiben die vom Nutzer verlangte Semantik, nicht bloß 
 
 ## Ein- und Ausklappen
 
-- Ist im Größenmodus **genau ein ausgeklappter Zettel** ausgewählt, bietet Auswahlbar und „…“-Menü **Einklappen** (Blattwerk Beta/B02 `b02-einklappen-gruen.png`); Aktion klappt ein und löscht die Auswahl.
-- Ist im Normalmodus **genau ein eingeklappter Zettel** ausgewählt, bieten Bar und Menü **Ausklappen** (Blattwerk Beta/B02 `b02-ausklappen-gruen.png`); Aktion klappt aus und löscht die Auswahl.
+- Ist im Größenmodus **genau ein ausgeklappter Zettel** ausgewählt, bietet Auswahlbar und „…“-Menü **Einklappen** (Blattwerk Beta/B02 `b02-einklappen-pfeile-gruen.png`); Aktion klappt ein und löscht die Auswahl.
+- Ist im Normalmodus **genau ein eingeklappter Zettel** ausgewählt, bieten Bar und Menü **Ausklappen** (Blattwerk Beta/B02 `b02-ausklappen-pfeile-gruen.png`); Aktion klappt aus und löscht die Auswahl.
 - Ein einzelner eingeklappter Zettel bietet **keine** Aktion „Größe ändern“. Bei Gruppenauswahl mit anderen größenänderbaren Objekten bleibt die Aktion verfügbar, entfernt aber den eingeklappten Zettel beim Wechsel in den Größenmodus aus der Auswahl.
 - Finger-Tap in jedem Werkzeug bzw. Pencil-Tap im Lasso auf einen eingeklappten Zettel klappt ihn alternativ aus. Ein- und Ausklappen beenden stets die Auswahl.
 
@@ -54,3 +54,12 @@ Die folgenden Regeln beschreiben die vom Nutzer verlangte Semantik, nicht bloß 
 - Die Auswahl-Farbpalette zeigt ausschließlich die zehn unveränderlichen Zettelfarben; nur die Darstellung der Swatches ist leicht vertieft. Hover verstärkt den Rand, ohne die Farbe grau zu überdecken; ausgewählte Farbe(n) sind markiert.
 
 **V46-Prüfgrenze:** lokale Contracts und Swift-Typprüfung prüfen keine Bedienung mit Pencil am iPad. Fenster-Hit-Tests, Zettel/Ink-Hitregionen, Radierregion, Palette und Lasso-Drag sind am Gerät separat nachzuprüfen.
+
+## V47 – Gerätefeedback
+
+- Pencil-Lasso innerhalb eines offenen Zettels kann internen Inhalt umkreisen/verschieben; erst ein leerer Tap wählt das Blatt. Sehr kleine Umkreisungen verhalten sich wie ein Tap auf ihre Mitte.
+- Beim Verschieben auf einen Zettel wird die Vorschau sofort an dessen Rand geclippt. Beim Herausziehen wird sie hinter den Zetteln angezeigt; beim Loslassen auf Papier ist die Elternreferenz entfernt. Radieren ist auf die am Start bestimmte Region beschränkt, einschließlich der Radierfläche am Blattrand.
+- Die Knick- und Eckradien sind in Bezug auf die Papiergröße definiert, nicht in der aktuellen Bildschirm-/Zoomgröße. Die Falte bleibt bei beiden Zuständen erkennbar. Ein- und Ausklappen nutzen die vom Nutzer vorgegebenen Pfeil-Icons aus `merta-studios/BlattwerkIcons`, Beta/PNG/256/B02.
+- Ein einzelner Zettel innerhalb einer normalen Mehrfachauswahl kann ein-/ausgeklappt werden; danach wird die gesamte Auswahl entfernt.
+
+**Noch offen für den Gerätetest:** Die statischen Vertragsprüfungen belegen nicht, dass Touch-Weitergabe, Gesten, Resize und Layer-Reihenfolge im iPad-Renderer richtig sind.

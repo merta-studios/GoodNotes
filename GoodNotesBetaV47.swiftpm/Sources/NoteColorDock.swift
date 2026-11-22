@@ -47,8 +47,8 @@ final class NoteColorDock: UIView {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let scale = min(1, bounds.width / 389)
-        let size = 34 * scale
+        let scale = min(1, bounds.width / 393)
+        let size = 35 * scale
         let gap = 3 * scale
         let total = 10 * size + 9 * gap + 16 * scale
         var x = (bounds.width - total) / 2
