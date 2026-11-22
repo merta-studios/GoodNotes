@@ -4831,7 +4831,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       (p.y - old.point.y) * pageFrame.height)
             } ?? 0
             let interval = last.map { max(0.004, touch.timestamp - strokeStart - $0.time) } ?? 0.016
-            let speed = distance / interval
+            let speed = distance / CGFloat(interval)
             if penSettings.options(.main).subtype.speedPressure {
                 fountainHoverForce = FountainNib.speedForce(distance: distance, interval: interval)
             } else {
