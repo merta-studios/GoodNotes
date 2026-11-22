@@ -303,7 +303,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UserDefaults.standard.string(forKey: PreferenceKey.lastDrawingTool) ?? "")
         // Erasing can restore Draw Shape too; only the eraser and the
         // non-drawing lasso are excluded from the remembered drawing tool.
-        if let saved, saved != .eraser && saved != .lasso && saved != .fineliner { return saved }
+        if let saved, saved != .eraser && saved != .lasso { return saved }
         let selected = DrawingTool(rawValue:
             UserDefaults.standard.string(forKey: PreferenceKey.tool) ?? "")
         // Migrate an older selected family even if the remembered key was
@@ -882,12 +882,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         if newTool != .eraser && newTool != .lasso {
-            // Every drawing family, including the main pen, is remembered
-            // for Pencil double-tap and automatic eraser deselection.
-            if newTool != .fineliner {
-                lastNonEraserTool = newTool
-                UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.lastDrawingTool)
-            }
+            // Save the ACTUAL last inking family, including the main pen;
+            // placeholder tools must never overwrite this preference.
+            lastNonEraserTool = newTool
+            UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.lastDrawingTool)
         }
         // A new tool always restores the dock, but its visibility is NOT saved.
         if floatingHidden { floatingHidden = false; floatingBar.isHidden = false }
