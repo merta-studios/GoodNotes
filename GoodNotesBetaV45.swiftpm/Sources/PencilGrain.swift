@@ -16,7 +16,7 @@ enum PencilGrain {
     static func draw(in ctx: CGContext, at center: CGPoint, diameter: CGFloat,
                      altitude: CGFloat, azimuth: CGFloat, force: CGFloat,
                      seed initial: UInt64, opacity: CGFloat = 1,
-                     previewQuality: Bool = false) {
+                     previewQuality: Bool = false, particleScale: CGFloat = 1) {
         let pressure = max(0, min(1, force))
         let tilt = max(0, min(1, 1 - altitude / (.pi / 2)))
         // Width changes the footprint/count, not individual grain thickness.
@@ -60,7 +60,7 @@ enum PencilGrain {
             let x = center.x + u * c - v * s
             let y = center.y + u * s + v * c
             let dot: CGFloat = previewQuality ? 0.48 + random() * 0.45 :
-                0.34 * (0.7 + random() * 0.6)
+                0.34 * max(0.4, particleScale) * (0.7 + random() * 0.6)
             let alpha = previewQuality ?
                 (0.11 + random() * 0.21) * (0.20 + 1.65 * pressure) :
                 (0.16 + random() * 0.23) * (0.15 + 1.65 * pow(pressure, 1.8))

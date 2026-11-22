@@ -870,6 +870,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         closePopover(animated: false)
         clearSelection() // A Lasso selection never belongs to a prepared tool.
+        let comingFromLasso = tool == .lasso && preparedTool == nil && kind == .laser
         let oldTile = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
         let wasVisible = !floatingBar.isHidden && !floatingHidden
         let departing = wasVisible ? floatingBar.snapshotView(afterScreenUpdates: false) : nil
@@ -909,8 +910,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         animatingSelectedTile = true
         refreshSelection()
         layoutIfNeeded()
-        selectedTile.frame = oldTile
-        if kind == .laser {
+        selectedTile.frame = comingFromLasso ? button.frame.insetBy(dx: 1, dy: 1) : oldTile
+        if comingFromLasso {
+            selectedTile.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+            selectedTile.alpha = 0
+        } else if kind == .laser {
             selectedTile.alpha = 0.5
             laserChevron.alpha = 0
             laserChevron.transform = CGAffineTransform(scaleX: 0.4, y: 0.4)
@@ -919,6 +923,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         UIView.animate(withDuration: 0.27, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.selectedTile.frame = destination
+            self.selectedTile.transform = .identity
             self.laserChevron.alpha = kind == .laser ? 1 : 0
             self.laserChevron.transform = .identity
             self.selectedTile.alpha = 1
@@ -964,9 +969,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                       prepared: preparedTool != nil) == .toggleDock {
             guard activePencil == nil else { return }
             buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
-            closePenPanel(animated: false)
-            closePopover(animated: false)
-            window?.rootViewController?.presentedViewController?.dismiss(animated: false)
+            if penPanel != nil { closePenPanel(animated: false); return }
+            if openPopover != nil { closePopover(animated: false); return }
+            if let presented = window?.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+                return
+            }
             setFloatingHidden(!floatingHidden)
         } else {
             // Return from Lasso, eraser or prepared tools to the last Bar-3
@@ -981,6 +989,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard scrubOriginal == nil else { return }
         closePreparedPanel(restoreTool: false)
         let fromPencil = pencilGesture || button?.wasPressedByPencil == true
+        let comingFromLaser = preparedTool == .laser && newTool == .lasso
         let previousInk = preparedTool == nil && tool != .eraser && tool != .lasso ? tool : nil
         if preparedTool != nil {
             preparedTool = nil
@@ -1099,9 +1108,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let target = newTool == .eraser ? eraserButton :
             newTool == .lasso ? lassoButton : penButton
         animatingSelectedTile = true
+        if comingFromLaser {
+            // Laser and Lasso are not neighbors: never slide the white tile
+            // across unrelated tools. Morph it locally at the destination.
+            selectedTile.frame = target.frame.insetBy(dx: 1, dy: 1)
+            selectedTile.alpha = 0
+            selectedTile.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        }
         UIView.animate(withDuration: 0.27, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.selectedTile.frame = target.frame.insetBy(dx: 1, dy: 1)
+            self.selectedTile.alpha = 1
+            self.selectedTile.transform = .identity
         } completion: { _ in
             self.animatingSelectedTile = false
             self.setNeedsLayout()
@@ -4458,9 +4476,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let start = stroke.samples[sourceIndices[max(0, index - 1)]]
                 let previous = points[max(0, index - 1)]
                 let length = hypot(points[index].x - previous.x, points[index].y - previous.y)
-                let spacing: CGFloat = max(3.0, width * 0.72)
+                let pixelScale = frame.width / max(1, pageSize.width)
+                let spacing: CGFloat = max(1.5 * pixelScale, min(width * 0.32, 4 * pixelScale))
                 let estimatedSteps: Int = Int(ceil(length / spacing))
-                let subdivisions: Int = index == 0 ? 0 : max(1, min(6, estimatedSteps))
+                let subdivisions: Int = index == 0 ? 0 : max(1, min(12, estimatedSteps))
                 for part in (index == 0 ? 0 : 1)...subdivisions {
                     let fraction = index == 0 ? CGFloat(0) : CGFloat(part) / CGFloat(subdivisions)
                     let center = CGPoint(x: previous.x + (points[index].x - previous.x) * fraction,
@@ -4481,7 +4500,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         azimuth: azimuth,
                         force: appearance.pencilPressure ? softenedForce : 0.35,
                         seed: PencilGrain.seed(x: nx, y: ny, sequence: index * 7 + part),
-                        opacity: preview ? 0.5 : 1, previewQuality: preview)
+                        opacity: preview ? 0.5 : 1, previewQuality: preview,
+                        particleScale: pixelScale)
                 }
             }
             ctx.restoreGState()
@@ -5868,6 +5888,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             previewOverlay.pencilAltitude = hoverOverlay.altitude
             previewOverlay.pencilAzimuth = hoverOverlay.azimuth
             previewOverlay.grainSeed = UInt64(bitPattern: Int64(hoverGrainSequence))
+            previewOverlay.grainZoom = zoom
             previewOverlay.markerRectangular = tool == .highlighter &&
                 penSettings.options(.marker).activeKind == "rounded"
             let rotationFamily: PenFamily = tool == .tape ? .tape : .marker
@@ -6167,6 +6188,7 @@ private final class ToolPreviewOverlay: UIView {
     var pencilAltitude: CGFloat = .pi / 2
     var pencilAzimuth: CGFloat = 0
     var grainSeed: UInt64 = 0
+    var grainZoom: CGFloat = 1
     var tool: DrawingTool = .fineliner
     var inkDiameter: CGFloat = 1.8
     var markerRectangular = false
@@ -6195,7 +6217,7 @@ private final class ToolPreviewOverlay: UIView {
                 ctx.setFillColor(inkColor.cgColor)
                 PencilGrain.draw(in: ctx, at: location, diameter: inkDiameter,
                     altitude: pencilAltitude, azimuth: pencilAzimuth, force: 0.18,
-                    seed: grainSeed)
+                    seed: grainSeed, particleScale: grainZoom)
                 break
             }
             let radius = inkDiameter / 2
