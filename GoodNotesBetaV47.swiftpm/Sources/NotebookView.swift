@@ -4126,8 +4126,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // Capture the visible offset BEFORE changing bounds/rotation.
                 // On re-entry, glide back to the touch-down offset rather than
                 // restarting from a stale zero or teleporting to the target.
+                let wasSquare = dockPreviewSquare
                 let visible = floatingBar.layer.presentation()?.position ?? floatingBar.center
-                dockVisualOffset = CGPoint(x: visible.x - point.x, y: visible.y - point.y)
+                // On the exact square→preview sample, the preview starts
+                // centered on the CURRENT input, not one input sample behind.
+                // Only subsequent frames ease toward the original grip.
+                dockVisualOffset = wasSquare && !square ? .zero :
+                    CGPoint(x: visible.x - point.x, y: visible.y - point.y)
                 dockPreviewSquare = square
                 dockPreviewEdge = previewEdge
                 configureFloating(square: square, edge: previewEdge)

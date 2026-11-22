@@ -64,3 +64,4 @@ assert 'note(at: point)?.id == id' in v
 assert 'pageFrame.width / 720' in v
 assert 'previewOverlay.eraserNoteClip = screenRect(sheet)' in v
 assert 'ctx.clip(to: eraserNoteClip)' in v
+assert 'dockVisualOffset = wasSquare && !square ? .zero' in v
