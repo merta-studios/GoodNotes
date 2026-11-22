@@ -126,11 +126,11 @@ final class SelectionOverlay: UIView {
     private func drawHandle(at p: CGPoint, middle: Bool, vertical: Bool,
                             in ctx: CGContext) {
         ctx.setFillColor(inkColor.cgColor)
-        let box = middle ? CGRect(x: p.x - (vertical ? 4 : 8),
-            y: p.y - (vertical ? 8 : 4), width: vertical ? 8 : 16,
-            height: vertical ? 16 : 8) :
+        let box = middle ? CGRect(x: p.x - (vertical ? 6 : 12),
+            y: p.y - (vertical ? 12 : 6), width: vertical ? 12 : 24,
+            height: vertical ? 24 : 12) :
             CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)
-        let path = UIBezierPath(roundedRect: box, cornerRadius: middle ? 4 : 7)
+        let path = UIBezierPath(roundedRect: box, cornerRadius: middle ? 6 : 7)
         ctx.addPath(path.cgPath); ctx.fillPath()
         ctx.setStrokeColor(UIColor.white.cgColor)
         ctx.setLineWidth(1.7)

@@ -44,3 +44,13 @@ Die folgenden Regeln beschreiben die vom Nutzer verlangte Semantik, nicht bloß 
 - Bei ausschließlich ausgewählten Zetteln ist die Farbauswahl auf die zehn festen Bar-3-Farben beschränkt; in gemischter Auswahl ändert Umfärben nur Nicht-Zettel.
 
 **Testbedarf:** V45-Quellcode und iOS-SDK-Typprüfung sind kein Nachweis für Verhalten auf iPad/Pencil; alle obigen Gesten inklusive Fenster-/Hover-Rückkehr, Drag-Transfer und Undo am Gerät prüfen.
+
+## V46 – präzisierte Auswahl und Darstellung
+
+- Der Lasso-Filter „Notizzettel“ steuert, ob die Zettel selbst per Lasso wählbar sind; es gibt keinen analogen Radiererfilter und das Zettelobjekt ist niemals radierbar. Eine Radiergeste ist ab ihrem Start bis zum Ende entweder an genau einen Zettel oder an die Papierregion außerhalb aller Zettel gebunden.
+- Nach einer abgewählten internen Auswahl darf ein Tap auf äußere Schrift keine unsichtbare interne Auswahl mit Bar hinterlassen. Der Tap auf einen anderen Zettel wählt diesen regulär im Größenmodus. Eine neue Lasso-Geste außerhalb der aktiven Auswahl beginnt unmittelbar beim gleichen Pencil-Down.
+- Eine normale Gruppenauswahl mit genau einem Zettel kann diesen ein- bzw. ausklappen; die Aktion hebt danach die Auswahl auf. Mehrere Zettel gleichzeitig bieten die Aktion nicht an.
+- Falt- und Eckrundung bleiben bei einer Größenänderung konstant (nur bei sehr kleinen Rechtecken geometrisch begrenzt). Offene und geschlossene Ecken bekommen keine weiße Lücke: die dunklere Falte bedeckt den ausgeschnittenen Bereich, mit leicht verstärktem Schatten.
+- Die Auswahl-Farbpalette zeigt ausschließlich die zehn unveränderlichen Zettelfarben; nur die Darstellung der Swatches ist leicht vertieft. Hover verstärkt den Rand, ohne die Farbe grau zu überdecken; ausgewählte Farbe(n) sind markiert.
+
+**V46-Prüfgrenze:** lokale Contracts und Swift-Typprüfung prüfen keine Bedienung mit Pencil am iPad. Fenster-Hit-Tests, Zettel/Ink-Hitregionen, Radierregion, Palette und Lasso-Drag sind am Gerät separat nachzuprüfen.
