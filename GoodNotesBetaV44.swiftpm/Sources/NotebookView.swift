@@ -2427,8 +2427,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let internalIDs = SelectionGeometry.selectedIDs(in: internalInk,
             polygon: polygon, mode: lassoMode, includePen: true)
         let paperStrokes = page.strokes.filter { $0.noteParent == nil && filtered($0, lasso: true) }
-        let ids = internalIDs.isEmpty ? SelectionGeometry.selectedIDs(in: paperStrokes,
+        var ids = internalIDs.isEmpty ? SelectionGeometry.selectedIDs(in: paperStrokes,
             polygon: polygon, mode: lassoMode, includePen: true) : internalIDs
+        // An empty contour started inside a note selects that sheet, even
+        // when the contour is too small to surround its center.
+        if internalIDs.isEmpty, let source { ids.insert(source) }
         if ids.isEmpty { clearSelection(); return }
         selectedIDs = ids
         selectionDirectShape = nil
