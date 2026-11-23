@@ -295,8 +295,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var inkLayers: [CGLayer?] = [nil, nil, nil, nil]
     private var inkLayerCount = -1
     private var strokeIndex: [UUID: Int] = [:]
+    private var strokeIndicesByID: [UUID: [Int]] = [:]
     private var layerBuckets: [[Int]] = [[], [], [], []]
     private var strokeBoundsCache: [UUID: CGRect] = [:]
+    // Grid coordinates are page-normalized, projected onto a canonical 720pt
+    // reference page. This keeps its 96-unit cells stable across zoom/rotation;
+    // canvas queries are converted back to these same reference coordinates.
+    private let spatialReferenceWidth: CGFloat = 720
+    private var spatialCell: CGFloat = 96
+    private var spatialGrid: [Int: [UUID]] = [:]
+    private var spatialAlwaysIDs: Set<UUID> = []
     private var inkLayerSize: CGSize = .zero
     private var inkLayerScale: CGFloat = 0
     // Raw samples of the current gesture only. Both smoothing passes are
@@ -424,8 +432,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// Invalidate the bounded tail that smoothing or the current nib can alter.
     private func invalidateInkTail() {
-        guard tool != .eraser, let stroke = page.strokes.last,
-              !stroke.samples.isEmpty else {
+        // Erasing invalidates its interpolated local sweep in eraseAtPoints;
+        // invalidating the whole view here would defeat the spatial draw query.
+        if tool == .eraser { return }
+        guard let stroke = page.strokes.last, !stroke.samples.isEmpty else {
             invalidateInk(bounds)
             return
         }
@@ -4963,11 +4973,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
-        // Transient edits keep the established live renderer. Ordinary draws
-        // only read retained layers and paint the active stroke tail.
+        // Transient edits keep the established live renderer. Erasing alone
+        // limits candidates to the dirty region; geometry-wide edits stay full.
         let scale = cacheScale(for: frame.size)
+        if activePencil != nil && tool == .eraser {
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true,
+                    limitedTo: dirty)
+            return
+        }
         if scrubOriginal != nil || transformTouch != nil || recognizerPinching ||
-           fingers.count >= 2 || (activePencil != nil && tool == .eraser) {
+           fingers.count >= 2 {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
@@ -5152,11 +5167,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rebuildStrokeIndex() {
         strokeIndex.removeAll(keepingCapacity: true)
         strokeIndex.reserveCapacity(page.strokes.count)
+        strokeIndicesByID.removeAll(keepingCapacity: true)
+        strokeIndicesByID.reserveCapacity(page.strokes.count)
         strokeBoundsCache.removeAll(keepingCapacity: true)
         strokeBoundsCache.reserveCapacity(page.strokes.count)
+        spatialGrid.removeAll(keepingCapacity: true)
+        spatialAlwaysIDs.removeAll(keepingCapacity: true)
         for i in 0..<4 { layerBuckets[i].removeAll(keepingCapacity: true) }
+
+        let referenceFrame = CGRect(origin: .zero,
+            size: CGSize(width: spatialReferenceWidth,
+                         height: spatialReferenceWidth * InkGeometry.pageAspect))
         for (i, stroke) in page.strokes.enumerated() {
             if strokeIndex[stroke.id] == nil { strokeIndex[stroke.id] = i }
+            strokeIndicesByID[stroke.id, default: []].append(i)
             let layer = min(3, max(0, inkLayer(for: stroke)))
             layerBuckets[layer].append(i)
 
@@ -5180,13 +5204,113 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else if strokeBoundsCache[stroke.id] == nil || !bounds.isNull {
                 strokeBoundsCache[stroke.id] = bounds
             }
+
+            // Notes, tape shadows, and folds can extend beyond sample centers;
+            // include their IDs for every dirty query. Their bounds are still
+            // indexed, while shape geometry uses its exact sampled outline.
+            if stroke.isNote || stroke.tool == .tape {
+                spatialAlwaysIDs.insert(stroke.id)
+            }
+            let padded = spatialBounds(for: stroke, referenceFrame: referenceFrame)
+            guard !padded.isNull, !padded.isEmpty else { continue }
+            let minCellX = Int(floor(padded.minX / spatialCell))
+            let maxCellX = Int(floor(padded.maxX / spatialCell))
+            let minCellY = Int(floor(padded.minY / spatialCell))
+            let maxCellY = Int(floor(padded.maxY / spatialCell))
+            for cellY in minCellY...maxCellY {
+                for cellX in minCellX...maxCellX {
+                    let centerX = (CGFloat(cellX) + 0.5) * spatialCell
+                    let centerY = (CGFloat(cellY) + 0.5) * spatialCell
+                    spatialGrid[cellKey(centerX, centerY), default: []].append(stroke.id)
+                }
+            }
         }
+    }
+
+    private func cellKey(_ x: CGFloat, _ y: CGFloat) -> Int {
+        let cx = Int(floor(x / spatialCell)), cy = Int(floor(y / spatialCell))
+        return (cx &* 73_856_093) ^ (cy &* 19_349_663)
+    }
+
+    /// Normal strokes and shapes use padded sampled geometry. Tape and notes
+    /// retain dirtyRect's page-wide bound because their shadows/folds are not
+    /// reliably represented by their sample centers.
+    private func spatialBounds(for stroke: InkStroke, referenceFrame: CGRect) -> CGRect {
+        guard stroke.shape != nil, !stroke.isNote, stroke.tool != .tape else {
+            return dirtyRect(for: stroke, frame: referenceFrame)
+        }
+        guard let first = stroke.samples.first else { return .null }
+        var minX = CGFloat(first.x), maxX = CGFloat(first.x)
+        var minY = CGFloat(first.y), maxY = CGFloat(first.y)
+        for sample in stroke.samples.dropFirst() {
+            minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
+            minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
+        }
+        let a = canvasPoint(Double(minX), Double(minY), frame: referenceFrame)
+        let b = canvasPoint(Double(maxX), Double(maxY), frame: referenceFrame)
+        let pad = inkPadding(for: stroke, frame: referenceFrame)
+        let width = max(abs(b.x - a.x) + 2 * pad, inkWidth(for: stroke, frame: referenceFrame) * 4)
+        let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: referenceFrame) * 4)
+        return CGRect(x: (a.x + b.x - width) / 2,
+                      y: (a.y + b.y - height) / 2, width: width, height: height)
+    }
+
+    /// Returns a conservative superset of IDs whose padded page bounds touch a
+    /// canvas dirty rect. The query pad is 64 actual canvas points, converted
+    /// to the same normalized 720pt reference coordinates used by the grid.
+    private func strokeIDs(near canvasRect: CGRect) -> Set<UUID> {
+        guard !canvasRect.isNull, !canvasRect.isEmpty else {
+            return Set(strokeIndicesByID.keys)
+        }
+        let frame = pageFrame
+        guard frame.width > 0, frame.height > 0 else {
+            return Set(strokeIndicesByID.keys)
+        }
+        let padded = canvasRect.insetBy(dx: -64, dy: -64)
+        let scaleX = spatialReferenceWidth / frame.width
+        let scaleY = spatialReferenceWidth * InkGeometry.pageAspect / frame.height
+        let query = CGRect(
+            x: (padded.minX - frame.minX) * scaleX,
+            y: (padded.minY - frame.minY) * scaleY,
+            width: padded.width * scaleX,
+            height: padded.height * scaleY)
+        let minCellX = Int(floor(query.minX / spatialCell))
+        let maxCellX = Int(floor(query.maxX / spatialCell))
+        let minCellY = Int(floor(query.minY / spatialCell))
+        let maxCellY = Int(floor(query.maxY / spatialCell))
+        var result = spatialAlwaysIDs
+        for cellY in minCellY...maxCellY {
+            for cellX in minCellX...maxCellX {
+                let centerX = (CGFloat(cellX) + 0.5) * spatialCell
+                let centerY = (CGFloat(cellY) + 0.5) * spatialCell
+                if let ids = spatialGrid[cellKey(centerX, centerY)] {
+                    result.formUnion(ids)
+                }
+            }
+        }
+        return result
     }
 
     // One renderer for the canvas and the screenshot: no UI chrome/handles are
     // captured in the exported paper image.
     private func drawInk(in ctx: CGContext, frame: CGRect,
-                         includePredictedGhost: Bool = false) {
+                         includePredictedGhost: Bool = false,
+                         limitedTo dirty: CGRect? = nil) {
+        var limitedBuckets: [[Int]]?
+        if let dirty {
+            let candidateIDs = strokeIDs(near: dirty)
+            var candidateIndices: [Int] = []
+            for id in candidateIDs {
+                candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
+            }
+            candidateIndices.sort()
+            var buckets: [[Int]] = [[], [], [], []]
+            for index in candidateIndices where page.strokes.indices.contains(index) {
+                let layer = min(3, max(0, inkLayer(for: page.strokes[index])))
+                buckets[layer].append(index)
+            }
+            limitedBuckets = buckets
+        }
         ctx.saveGState()
         ctx.clip(to: frame)
         ctx.setAllowsAntialiasing(true)
@@ -5202,7 +5326,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     renderInk(ink, in: ctx, frame: frame, preview: false)
                 }
             }
-            let strokes = layerBuckets[layer].map { page.strokes[$0] }
+            let positions = limitedBuckets?[layer] ?? layerBuckets[layer]
+            let strokes = positions.map { page.strokes[$0] }
             for stroke in orderedLayerStrokes(strokes, layer: layer) {
                 // During transfer, selected ink floats above all notes. Its
                 // original parent remains unchanged until touch-up/Undo.
@@ -5875,6 +6000,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return line
     }
 
+    private func eraserSweepRect(for points: [CGPoint], frame: CGRect) -> CGRect {
+        guard let first = points.first else { return .null }
+        var minX = first.x, maxX = first.x
+        var minY = first.y, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        // Cover the physical eraser and any nib/shadow spread at its edge.
+        let padding = eraserRadius + 64
+        return CGRect(x: frame.minX + minX * frame.width - padding,
+                      y: frame.minY + minY * frame.height - padding,
+                      width: (maxX - minX) * frame.width + 2 * padding,
+                      height: (maxY - minY) * frame.height + 2 * padding)
+    }
+
     private func eraseAtPoints(_ points: [CGPoint]) {
         guard !points.isEmpty else { return }
         if let id = eraserNoteID {
@@ -5924,6 +6065,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         rebuildStrokeIndex()
+        invalidateInk(eraserSweepRect(for: points, frame: pageFrame))
     }
 
     private func currentAppearance() -> InkAppearance {
