@@ -294,6 +294,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Their contexts are updated in place; panning only repositions them.
     private var inkLayers: [CGLayer?] = [nil, nil, nil, nil]
     private var inkLayerCount = -1
+    private var strokeIndex: [UUID: Int] = [:]
+    private var layerBuckets: [[Int]] = [[], [], [], []]
     private var inkLayerSize: CGSize = .zero
     private var inkLayerScale: CGFloat = 0
     // Raw samples of the current gesture only. Both smoothing passes are
@@ -2497,6 +2499,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             page.strokes = count == 0 ? original :
                 (scrubRedoMode ? redoStack[redoStack.count - count].after :
                     undoStack[undoStack.count - count].before)
+            rebuildStrokeIndex()
             invalidateInk(bounds)
             for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
                                through: count, by: count > previousCount ? 1 : -1) where step > 0 {
@@ -2510,6 +2513,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let original = scrubOriginal else { return }
             let steps = gesture.state == .ended ? scrubCount : 0
             page.strokes = original
+            rebuildStrokeIndex()
             scrubOriginal = nil
             scrubCount = 0
             scrubTravel = 0
@@ -2553,6 +2557,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             redoStack.append(entry)
             if redoStack.count > 30 { redoStack.removeFirst() }
         }
+        rebuildStrokeIndex()
         invalidateInkLayers()
         rebuildInkLayers()
         updateHistoryButtons()
@@ -2574,6 +2579,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             undoStack.append(entry)
             if undoStack.count > 30 { undoStack.removeFirst() }
         }
+        rebuildStrokeIndex()
         invalidateInkLayers()
         rebuildInkLayers()
         updateHistoryButtons()
@@ -3627,6 +3633,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     ? copy.id : nil
             })
             page.strokes += copies
+            rebuildStrokeIndex()
             selectedIDs = copiedSelection
             // Build the controls from COPIES; never leave the stale old
             // contour between the copy commit and the new resize handles.
@@ -4837,6 +4844,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// Rebuilds invalidated layers outside draw(); used for undo/edit/viewport changes.
     private func rebuildInkLayers() {
+        rebuildStrokeIndex()
         commitStrokeToCache(nil)
     }
 
@@ -4914,8 +4922,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // rebuild path clears them; normal commits clip the new stroke itself.
         var rebuilt: [CGLayer?] = [nil, nil, nil, nil]
         for layerIndex in 0...3 {
-            let strokes = page.strokes.filter { inkLayer(for: $0) == layerIndex }
-            guard !strokes.isEmpty else { continue }
+            let positions = layerBuckets[layerIndex]
+            guard !positions.isEmpty else { continue }
+            let strokes = positions.map { page.strokes[$0] }
             guard let layer = makeInkLayer(size: size, scale: scale),
                   let bitmap = layer.context else {
                 invalidateInkLayers()
@@ -4952,6 +4961,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return 1
     }
 
+    private func rebuildStrokeIndex() {
+        strokeIndex.removeAll(keepingCapacity: true)
+        strokeIndex.reserveCapacity(page.strokes.count)
+        for i in 0..<4 { layerBuckets[i].removeAll(keepingCapacity: true) }
+        for (i, stroke) in page.strokes.enumerated() {
+            if strokeIndex[stroke.id] == nil { strokeIndex[stroke.id] = i }
+            let layer = min(3, max(0, inkLayer(for: stroke)))
+            layerBuckets[layer].append(i)
+        }
+    }
+
     // One renderer for the canvas and the screenshot: no UI chrome/handles are
     // captured in the exported paper image.
     private func drawInk(in ctx: CGContext, frame: CGRect,
@@ -4971,7 +4991,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     renderInk(ink, in: ctx, frame: frame, preview: false)
                 }
             }
-            let strokes = page.strokes.filter { inkLayer(for: $0) == layer }
+            let strokes = layerBuckets[layer].map { page.strokes[$0] }
             for stroke in orderedLayerStrokes(strokes, layer: layer) {
                 // During transfer, selected ink floats above all notes. Its
                 // original parent remains unchanged until touch-up/Undo.
@@ -5027,8 +5047,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             (dropTargetNoteID != nil || dragSourceNoteID != nil)
         let parentID = transferring ? dropTargetNoteID : stroke.noteParent
         if let parentID {
-            guard let parent = page.strokes.first(where: { $0.id == parentID && $0.isNote }),
-                  !parent.noteCollapsed else { return }
+            guard let index = strokeIndex[parentID], index < page.strokes.count,
+                  page.strokes[index].isNote,
+                  !page.strokes[index].noteCollapsed else { return }
+            let parent = page.strokes[index]
             let box = StickyNoteGeometry.rect(parent)
             let clip = CGRect(x: frame.minX + box.minX * frame.width,
                               y: frame.minY + box.minY * frame.height,
@@ -5647,6 +5669,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return kept
             }
         }
+        rebuildStrokeIndex()
     }
 
     private func currentAppearance() -> InkAppearance {
@@ -6177,6 +6200,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         })?.id
                     }
                     page.strokes.append(ink)
+                    rebuildStrokeIndex()
                     if #available(iOS 17.5, *) { canvasFeedback.prepare() }
                     else { shapeFeedback.prepare() }
                 }
@@ -6334,8 +6358,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if endedTool == .eraser {
             rebuildInkLayers()
         } else if endedTool != .lasso {
-            if let strokeID, let stroke = page.strokes.first(where: { $0.id == strokeID }) {
-                commitStrokeToCache(stroke)
+            rebuildStrokeIndex()
+            if let strokeID, let index = strokeIndex[strokeID],
+               index < page.strokes.count, page.strokes[index].id == strokeID {
+                commitStrokeToCache(page.strokes[index])
             } else {
                 rebuildInkLayers()
             }

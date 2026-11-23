@@ -74,7 +74,7 @@ assert "bitmap.clip(to: dirty)" in commit
 assert "makeInkLayer(size: size, scale: scale)" in commit
 assert "renderInk(stroke, in: bitmap, frame: localFrame, preview: false)" in commit
 assert "UIGraphicsImageRenderer" not in cached_draw
-assert "commitStrokeToCache(stroke)" in method_body(
+assert "commitStrokeToCache(page.strokes[index])" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
 assert "commitStrokeToCache(nil)" in source
 
