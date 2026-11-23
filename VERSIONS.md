@@ -1,9 +1,10 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 58** (`VERSION` ist maßgeblich).
+**Aktuelle Version: 59** (`VERSION` ist maßgeblich).
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
+| 59 | `GoodNotesBetaV59.swiftpm` | PR folgt | Build-Fehler aus V58 behoben: kein `as? CGImage` auf `layer.contents` mehr (Swift-Fehler „will always succeed“), Vergleich über das selbst zugewiesene Bitmap. Keine Verhaltensänderung; iPad-Test ausstehend. |
 | 58 | `GoodNotesBetaV58.swiftpm` | [#69](https://github.com/merta-studios/GoodNotes/pull/69) | Pan/Pinch/Zoom kompositieren die Seite als eine GPU-Ebene statt sie pro Frame neu zu rastern; eine Lasso-Verschiebung transformiert ein einmal gerastertes Auswahlbild; Radieren bleibt auf den Sweep begrenzt. iPad-Test ausstehend. |
 | 57 | `GoodNotesBetaV57.swiftpm` | [#68](https://github.com/merta-studios/GoodNotes/pull/68) | Zoom/Pan zeigen das feste CGLayer-Backing statt alte Vektorstriche erneut zu rasterisieren; Änderungen reparieren nur den geänderten Bereich samt räumlich gefundenen Überlappungen. iPad-Test ausstehend. |
 | 56 | `GoodNotesBetaV56.swiftpm` | [#67](https://github.com/merta-studios/GoodNotes/pull/67) | Verzögert viewportabhängige Rasterarbeit bis zum Ende von Pinch/Pan und nutzt räumliche Kandidaten für lokale Trefferprüfungen; iPad-Leistungsmessung ausstehend. |
