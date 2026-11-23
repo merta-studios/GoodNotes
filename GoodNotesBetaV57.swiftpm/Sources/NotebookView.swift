@@ -325,20 +325,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // never re-rasterize the page.
     private var inkLayerSize: CGSize = .zero
     private var inkLayerScale: CGFloat = 0
-    // A pending re-raster of the page at the current viewport size. It runs in
-    // bounded slices inside draw(), so one frame never costs more than the
-    // slice, no matter how many strokes the page holds.
-    private var inkBake: InkBake? = nil
-    private struct InkBake {
-        var layers: [CGLayer?] = [nil, nil, nil, nil]
-        let size: CGSize
-        let scale: CGFloat
-        let strokeCount: Int
-        // Stroke indices per layer, in the exact order the raster needs them.
-        var work: [[Int]] = [[], [], [], []]
-        var layerIndex = 0
-        var cursor = 0
-    }
     // Raw samples of the current gesture only. Both smoothing passes are
     // computed from these, so repeated Pencil updates never compound blur.
     private var liveRawSamples: [StrokeSample] = []
@@ -383,21 +369,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// Conservative stroke bounds for cache commits and non-live mutations.
     private func dirtyRect(for stroke: InkStroke, frame: CGRect) -> CGRect {
-        guard let first = stroke.samples.first else { return .null }
-        // These paths include a nib footprint, fold/shadow, or whole-shape geometry
-        // not safely bounded by sample centers alone.
-        if stroke.isNote || stroke.tool == .tape || stroke.shape != nil {
-            return frame.insetBy(dx: -8, dy: -8)
+        if stroke.isNote {
+            let note = StickyNoteGeometry.rect(stroke)
+            let rect = CGRect(x: frame.minX + note.minX * frame.width,
+                              y: frame.minY + note.minY * frame.height,
+                              width: note.width * frame.width,
+                              height: note.height * frame.height)
+            // The note sheet and folded corner have a small fixed shadow.
+            return rect.insetBy(dx: -12, dy: -12)
         }
+        let points = stroke.shape?.points() ?? stroke.samples.map(\.point)
+        guard let first = points.first else { return .null }
         var minX = first.x, maxX = first.x
         var minY = first.y, maxY = first.y
-        for sample in stroke.samples.dropFirst() {
-            minX = min(minX, sample.x); maxX = max(maxX, sample.x)
-            minY = min(minY, sample.y); maxY = max(maxY, sample.y)
+        for point in points.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
         }
-        let a = canvasPoint(minX, minY, frame: frame)
-        let b = canvasPoint(maxX, maxY, frame: frame)
-        let pad = inkPadding(for: stroke, frame: frame)
+        let a = canvasPoint(Double(minX), Double(minY), frame: frame)
+        let b = canvasPoint(Double(maxX), Double(maxY), frame: frame)
+        // Tape casts a small offset shadow; all nibs and shape strokes are
+        // otherwise covered by inkPadding. Never widen a one-stroke change to
+        // the whole page merely because it is a shape or tape.
+        let pad = inkPadding(for: stroke, frame: frame) +
+            (stroke.tool == .tape ? 8 : 0)
         let width = max(abs(b.x - a.x) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
         let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
         return CGRect(x: (a.x + b.x - width) / 2,
@@ -496,8 +491,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         inkLayerSize = .zero
         inkLayerScale = 0
         inkLayers = [nil, nil, nil, nil]
-        // A pending re-raster describes strokes that no longer exist.
-        inkBake = nil
     }
     private struct HistoryEntry {
         let before: [InkStroke]
@@ -1049,7 +1042,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         previewOverlay.contentScaleFactor = contentScaleFactor
         hoverOverlay.contentScaleFactor = contentScaleFactor
         laserOverlay.contentScaleFactor = contentScaleFactor
-        if pageSize.width > 0 { rebuildInkLayers() }
+        if pageSize.width > 0 && inkLayerCount < 0 { rebuildInkLayers() }
         setNeedsDisplay()
     }
 
@@ -2501,14 +2494,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             scrubCount = count
             layoutUndoTimeline(animateSnap: count != previousCount)
             guard count != previousCount else { return }
+            let previousPage = page.strokes
             page.strokes = count == 0 ? original :
                 (scrubRedoMode ? redoStack[redoStack.count - count].after :
                     undoStack[undoStack.count - count].before)
-            // The scrub shows another history state; a pending re-raster
-            // describes the current strokes and is dropped.
-            inkBake = nil
             rebuildStrokeIndex()
-            invalidateInk(bounds)
+            let dirty = changedRegion(before: previousPage, after: page.strokes)
+            if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: previousPage.count) {
+                rebuildInkLayers()
+            }
             for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
                                through: count, by: count > previousCount ? 1 : -1) where step > 0 {
                 if scrubIsPencil, #available(iOS 17.5, *) {
@@ -2520,8 +2514,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .ended, .cancelled, .failed:
             guard let original = scrubOriginal else { return }
             let steps = gesture.state == .ended ? scrubCount : 0
+            let displayedPage = page.strokes
             page.strokes = original
             rebuildStrokeIndex()
+            if displayedPage != original {
+                let dirty = changedRegion(before: displayedPage, after: original)
+                if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: displayedPage.count) {
+                    rebuildInkLayers()
+                }
+            }
             scrubOriginal = nil
             scrubCount = 0
             scrubTravel = 0
@@ -2604,12 +2605,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard frame.width > 0, frame.height > 0,
               inkLayerCount == previousStrokeCount,
               inkLayerSize.width > 0, inkLayerSize.height > 0 else { return false }
-        // The page content changed: a pending re-raster described the old
-        // strokes and is dropped. The viewport re-raster is scheduled again.
-        inkBake = nil
-        // The retained raster may be baked for another viewport size. The
-        // region is scaled into the raster's own page space; its pixels keep
-        // their resolution and are re-baked for the viewport separately.
+        // The shared page backing is repaired in place; unrelated strokes
+        // remain as already-rasterized pixels.
+        // Convert the dirty page-space region into the fixed backing's pixel
+        // coordinates. Its resolution is deliberately independent of zoom.
         let localFrame = CGRect(origin: .zero, size: inkLayerSize)
         let regionScale = CGSize(width: inkLayerSize.width / frame.width,
                                  height: inkLayerSize.height / frame.height)
@@ -2623,19 +2622,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return true
         }
 
+        let normalizedRegion = CGRect(x: region.minX / frame.width,
+                                      y: region.minY / frame.height,
+                                      width: region.width / frame.width,
+                                      height: region.height / frame.height)
+        let localCandidates = strokes(intersecting: normalizedRegion)
         for layerIndex in 0...3 {
-            let strokes = layerBuckets[layerIndex].map { page.strokes[$0] }
-            let intersecting = orderedLayerStrokes(strokes, layer: layerIndex).filter {
+            let candidates = localCandidates.filter { inkLayer(for: $0) == layerIndex }
+            let intersecting = orderedLayerStrokes(candidates, layer: layerIndex).filter {
                 dirtyRect(for: $0, frame: localFrame).intersects(rasterRegion)
             }
             let layer: CGLayer
             if let existing = inkLayers[layerIndex] {
                 layer = existing
-            } else if !intersecting.isEmpty, intersecting.count == strokes.count,
+            } else if !intersecting.isEmpty,
                       let created = makeInkLayer(size: inkLayerSize,
                                                  scale: inkLayerScale) {
                 layer = created
-            } else if !intersecting.isEmpty || !strokes.isEmpty {
+            } else if !intersecting.isEmpty {
                 return false
             } else {
                 continue
@@ -2654,9 +2658,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         inkLayerCount = page.strokes.count
         invalidateInk(region.offsetBy(dx: frame.minX, dy: frame.minY))
-        // The repaired region is correct; the viewport resolution is still
-        // settled separately, so the page is re-baked for the current size.
-        scheduleInkBake()
+        // Keep the existing backing resolution across zoom changes. The view
+        // scales this shared raster; unchanged page content is never re-baked.
         return true
     }
 
@@ -3111,10 +3114,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 selectionFeedback.prepare()
             } else { legacyFeedback.selectionChanged(); legacyFeedback.prepare() }
         }
-        let dirty = dirtyRect(for: page.strokes[index], frame: pageFrame)
-        invalidateInkLayers()
-        rebuildInkLayers()
-        invalidateInk(dirty)
+        let dirty = dirtyRect(for: page.strokes[index],
+                              frame: CGRect(origin: .zero, size: pageFrame.size))
+        if !rebakeInkRegion(dirty, previousStrokeCount: page.strokes.count) {
+            rebuildInkLayers()
+        }
         return true
     }
 
@@ -3363,7 +3367,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // Freeze the page raster for the duration of this live edit; a pending
         // viewport bake must not consume partially transformed model strokes.
-        inkBake = nil
         transformTouch = touch
         transformStart = normalized(screenPoint)
         transformBefore = page.strokes
@@ -3828,18 +3831,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectionOverlay.activeHandle = nil
         }
         if !cancelled { commitSelectionMutation(before) }
-        else {
-            invalidateInkLayers()
-            rebuildInkLayers()
-        }
+        // Cancellation restores the pre-gesture page; retained pixels were
+        // never changed during the live selection overlay.
         invalidateInk(bounds)
         updateSelectionOverlay()
     }
 
-    private func commitSelectionMutation(_ before: [InkStroke]) {
+    private func commitSelectionMutation(_ before: [InkStroke],
+                                         rasterAlreadyUpdated: Bool = false) {
         guard before != page.strokes else { return }
-        invalidateInkLayers()
-        rebuildInkLayers()
+        if !rasterAlreadyUpdated {
+            rebuildStrokeIndex()
+            let dirty = changedRegion(before: before, after: page.strokes)
+            if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: before.count) {
+                rebuildInkLayers()
+            }
+        }
         undoStack.append(HistoryEntry(before: before, after: page.strokes))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll()
@@ -4052,18 +4059,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let ids = Set(eligible.map(\.id))
         panel.onEdit = { [weak self] mm, pattern in
             guard let self else { return }
+            let previous = self.page.strokes
+            let previousCount = previous.count
             for index in self.page.strokes.indices where ids.contains(self.page.strokes[index].id) {
                 self.page.strokes[index].appearance.widthMM = (mm * 20).rounded() / 20
                 if self.page.strokes[index].tool != .pencil {
                     self.page.strokes[index].appearance.pattern = pattern
                 }
             }
-            self.invalidateInkLayers()
-            self.rebuildInkLayers()
-            self.invalidateInk(self.bounds)
+            self.rebuildStrokeIndex()
+            let dirty = self.changedRegion(before: previous, after: self.page.strokes)
+            if dirty.isNull || !self.rebakeInkRegion(dirty, previousStrokeCount: previousCount) {
+                self.rebuildInkLayers()
+            }
             self.updateSelectionOverlay()
         }
-        panel.onFinish = { [weak self] in self?.commitSelectionMutation(before) }
+        panel.onFinish = { [weak self] in
+            self?.commitSelectionMutation(before, rasterAlreadyUpdated: true)
+        }
         let button = selectionBar.buttons.first { $0.0 == .strokeSettings }?.1
         showPenPanel(panel, from: button ?? selectionBar, forSelection: true)
     }
@@ -5049,7 +5062,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let width = min(availableWidth, availableHeight * 148 / 210)
             pageSize = CGSize(width: width, height: width * 210 / 148)
             if fingers.isEmpty { pan = constrained(pan); gesturePan = pan }
-            rebuildInkLayers()
+            if inkLayerCount < 0 { rebuildInkLayers() }
             setNeedsDisplay()
             updateHoverCursor()
         }
@@ -5067,14 +5080,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         CGRect(x: canvasRect.midX + pan.x - pageSize.width * zoom / 2,
                y: canvasRect.midY + pan.y - pageSize.height * zoom / 2,
                width: pageSize.width * zoom, height: pageSize.height * zoom)
-    }
-
-    /// A viewport/content gesture owns frame time. Resume a pending viewport
-    /// raster only after the finger/Pencil gesture and its spring have settled.
-    private var pageGestureInProgress: Bool {
-        recognizerPinching || !fingers.isEmpty || transformTouch != nil ||
-            lassoTouch != nil || scrubOriginal != nil || spring != nil ||
-            (activePencil != nil && tool == .eraser)
     }
 
     private func smoothStroke(_ points: [CGPoint]) -> [CGPoint] {
@@ -5111,10 +5116,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
-        // A pending re-raster advances in bounded slices here: the frame cost
-        // never depends on the number of strokes on the page. Pause during
-        // direct manipulation so background raster work cannot steal its frames.
-        if !pageGestureInProgress { advanceInkBake(budget: 0.004) }
+        // Existing ink is a retained page backing; gestures only transform or
+        // composite those pixels. The vector strokes are rendered for live
+        // input and when their own cached region is changed.
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
         if rect.intersects(paperZone) {
@@ -5149,12 +5153,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             drawSelectionTransform(in: ctx, frame: frame, dirty: dirty)
             return
         }
-        // History scrub changes the entire document snapshot; keep its exact
-        // renderer until a history-specific retained snapshot cache exists.
-        if scrubOriginal != nil {
-            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
-            return
-        }
         // The retained raster is usable whenever it still describes the page.
         // Its SIZE may differ from the viewport: the pixels are then scaled,
         // which is the only permitted difference while zooming or panning.
@@ -5175,9 +5173,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if rasterMatchesViewport {
                     ctx.draw(layer, at: frame.origin)
                 } else {
-                    // The raster was baked for another zoom level. Scaling the
-                    // retained pixels keeps the frame free of page work; the
-                    // settled viewport re-bakes them at full resolution.
+                    // Scale the immutable page backing for this viewport.
+                    // Its vector strokes are not replayed during navigation.
                     ctx.saveGState()
                     ctx.translateBy(x: frame.minX, y: frame.minY)
                     ctx.scaleBy(x: frame.width / inkLayerSize.width,
@@ -5321,12 +5318,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         bitmap.setLineJoin(.round)
     }
 
-    /// Rebuilds invalidated layers outside draw(); used for undo/edit/viewport changes.
+    /// Full fallback for startup or edits whose changed region cannot be
+    /// bounded safely. Normal single-stroke changes repaint only their region.
     private func rebuildInkLayers() {
         rebuildStrokeIndex()
-        // This path replaces the retained pixels in one go; a pending re-raster
-        // for another viewport size would contradict it.
-        inkBake = nil
         commitStrokeToCache(nil)
     }
 
@@ -5341,189 +5336,68 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func rebuildInkLayersIfNeeded(includeStrokeCount: Bool = true) {
-        let frame = pageFrame
-        let scale = cacheScale(for: frame.size)
-        let countChanged = includeStrokeCount && inkLayerCount != page.strokes.count
-        guard countChanged || inkLayerSize != frame.size || inkLayerScale != scale else { return }
-        // During pinch/pan and the release spring, the target viewport changes
-        // every frame. Rebuilding the ordered per-layer work lists here used
-        // to walk and sort the entire page on every frame, then discard that
-        // work at the next zoom tick. Keep scaling the retained raster; queue
-        // exactly one bake for the settled viewport after the gesture ends.
-        if !countChanged && pageGestureInProgress { return }
-        if countChanged {
-            // The page content itself changed: the retained pixels cannot be
-            // reused, so the raster is replaced in one go.
-            rebuildInkLayers()
-            return
-        }
-        // Only the viewport moved. The retained pixels stay correct and are
-        // re-baked for the new size in bounded slices.
-        scheduleInkBake()
+        // A viewport change is only a transform of the retained backing. Do
+        // not schedule page-wide vector rasterization after pinch, pan, spring,
+        // orientation, or layout changes. Only a caller explicitly reporting
+        // a changed page count may request a complete rebuild.
+        guard includeStrokeCount, inkLayerCount != page.strokes.count else { return }
+        rebuildInkLayers()
     }
 
-    /// Schedules a re-raster of the page at the current viewport size. The
-    /// work runs inside draw() in bounded slices; until it finishes the
-    /// retained pixels stay on screen, scaled to the current frame.
-    private func scheduleInkBake() {
-        let frame = pageFrame
-        let size = frame.size
-        let scale = cacheScale(for: frame.size)
-        guard size.width > 0, size.height > 0 else { return }
-        if inkLayerCount == page.strokes.count, inkLayerSize == size,
-           inkLayerScale == scale {
-            // The retained raster already is the current one.
-            inkBake = nil
-            return
-        }
-        if let bake = inkBake, bake.size == size, bake.scale == scale { return }
-        var work: [[Int]] = [[], [], [], []]
-        for layerIndex in 0...3 {
-            work[layerIndex] = orderedLayerIndices(layerBuckets[layerIndex],
-                                                   layer: layerIndex)
-        }
-        inkBake = InkBake(size: size, scale: scale,
-                          strokeCount: page.strokes.count, work: work)
-        // The bake advances inside draw(); make sure a frame is scheduled.
-        invalidateInk(bounds)
-    }
-
-    /// Renders the next slice of the pending re-raster. The cost of one frame
-    /// is the slice, never the stroke count of the page.
-    @discardableResult
-    private func advanceInkBake(budget: CFTimeInterval) -> Bool {
-        guard var bake = inkBake else { return false }
-        let deadline = CACurrentMediaTime() + budget
-        let localFrame = CGRect(origin: .zero, size: bake.size)
-        var rendered = false
-        while bake.layerIndex < 4 {
-            let list = bake.work[bake.layerIndex]
-            if bake.cursor >= list.count {
-                bake.layerIndex += 1
-                bake.cursor = 0
-                continue
-            }
-            if bake.layers[bake.layerIndex] == nil {
-                guard let layer = makeInkLayer(size: bake.size, scale: bake.scale),
-                      let bitmap = layer.context else {
-                    inkBake = nil
-                    return false
-                }
-                prepareInkContext(bitmap)
-                bake.layers[bake.layerIndex] = layer
-            }
-            guard let bitmap = bake.layers[bake.layerIndex]?.context else {
-                inkBake = nil
-                return false
-            }
-            while bake.cursor < list.count {
-                let index = list[bake.cursor]
-                bake.cursor += 1
-                if page.strokes.indices.contains(index) {
-                    renderInk(page.strokes[index], in: bitmap, frame: localFrame,
-                              preview: false)
-                }
-                rendered = true
-                if CACurrentMediaTime() >= deadline { break }
-            }
-            if CACurrentMediaTime() >= deadline { break }
-        }
-        if bake.layerIndex >= 4 {
-            bake = renderAppendedStrokes(bake)
-            inkLayers = bake.layers
-            inkLayerCount = page.strokes.count
-            inkLayerSize = bake.size
-            inkLayerScale = bake.scale
-            inkBake = nil
-            invalidateInk(bounds)
-            return true
-        }
-        inkBake = bake
-        if rendered { invalidateInk(bounds) }
-        return rendered
-    }
-
-    /// Adds strokes that were appended while the bake was running. They are
-    /// rare (a stroke drawn during a zoom) and keep the new raster complete.
-    private func renderAppendedStrokes(_ bake: InkBake) -> InkBake {
-        var result = bake
-        guard page.strokes.count > bake.strokeCount else { return result }
-        let localFrame = CGRect(origin: .zero, size: bake.size)
-        for layerIndex in 0...3 {
-            let appended = layerBuckets[layerIndex].filter { $0 >= bake.strokeCount }
-            guard !appended.isEmpty else { continue }
-            if result.layers[layerIndex] == nil {
-                guard let layer = makeInkLayer(size: bake.size, scale: bake.scale),
-                      let bitmap = layer.context else { continue }
-                prepareInkContext(bitmap)
-                result.layers[layerIndex] = layer
-            }
-            guard let bitmap = result.layers[layerIndex]?.context else { continue }
-            for index in appended {
-                guard page.strokes.indices.contains(index) else { continue }
-                renderInk(page.strokes[index], in: bitmap, frame: localFrame,
-                          preview: false)
-            }
-        }
-        return result
-    }
-
-    /// Incrementally paints one completed stroke into its persistent layer.
-    /// A nil stroke rebuilds all layers after a non-append mutation.
+    /// Adds a completed stroke to the retained raster. Viewport size and zoom
+    /// never determine whether existing strokes are rasterized again.
     private func commitStrokeToCache(_ stroke: InkStroke?) {
         let frame = pageFrame
-        let size = frame.size
-        let scale = cacheScale(for: size)
-        guard size.width > 0, size.height > 0 else {
+        guard frame.width > 0, frame.height > 0 else {
             invalidateInkLayers()
             invalidateInk(bounds)
             return
         }
+        let size = inkLayerSize.width > 0 && inkLayerSize.height > 0
+            ? inkLayerSize : frame.size
+        let scale = inkLayerScale > 0 ? inkLayerScale : cacheScale(for: size)
         let localFrame = CGRect(origin: .zero, size: size)
-        // The retained raster may be baked for another viewport size. A new
-        // stroke must not be mixed into it at two resolutions: the pending
-        // re-raster takes it, and the live tail keeps it on screen until then.
-        if stroke != nil, inkLayerCount >= 0,
-           inkLayerSize != size || inkLayerScale != scale {
-            scheduleInkBake()
-            invalidateInk(bounds)
-            return
-        }
-        let canAppend: Bool
+
         if let stroke, let last = page.strokes.last,
            last.id == stroke.id, inkLayerCount >= 0,
-           inkLayerCount == page.strokes.count - 1,
-           inkLayerSize == size, inkLayerScale == scale,
-           inkLayer(for: stroke) != 3 {
-            canAppend = true
-        } else {
-            canAppend = false
-        }
-
-        if canAppend, let stroke {
-            let layerIndex = inkLayer(for: stroke)
-            guard let layer = inkLayers[layerIndex] ?? makeInkLayer(size: size, scale: scale),
-                  let bitmap = layer.context else {
-                invalidateInkLayers()
-                invalidateInk(bounds)
+           inkLayerCount == page.strokes.count - 1 {
+            if inkLayer(for: stroke) == 3 {
+                // Notes and their children have special within-layer ordering.
+                // Repair only this stroke's footprint rather than rebuilding
+                // every backing in the document.
+                let dirty = dirtyRect(for: stroke,
+                                      frame: CGRect(origin: .zero, size: frame.size))
+                if rebakeInkRegion(dirty, previousStrokeCount: inkLayerCount) { return }
+            } else {
+                let layerIndex = inkLayer(for: stroke)
+                guard let layer = inkLayers[layerIndex] ?? makeInkLayer(size: size, scale: scale),
+                      let bitmap = layer.context else {
+                    invalidateInkLayers()
+                    invalidateInk(bounds)
+                    return
+                }
+                let dirty = dirtyRect(for: stroke, frame: localFrame)
+                bitmap.saveGState()
+                bitmap.clip(to: dirty)
+                prepareInkContext(bitmap)
+                renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+                bitmap.restoreGState()
+                inkLayers[layerIndex] = layer
+                inkLayerCount = page.strokes.count
+                inkLayerSize = size
+                inkLayerScale = scale
+                let sx = frame.width / size.width, sy = frame.height / size.height
+                let viewDirty = CGRect(x: frame.minX + dirty.minX * sx,
+                                       y: frame.minY + dirty.minY * sy,
+                                       width: dirty.width * sx,
+                                       height: dirty.height * sy)
+                invalidateInk(viewDirty)
                 return
             }
-            let dirty = dirtyRect(for: stroke, frame: localFrame)
-            bitmap.saveGState()
-            bitmap.clip(to: dirty)
-            prepareInkContext(bitmap)
-            renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
-            bitmap.restoreGState()
-            inkLayers[layerIndex] = layer
-            inkLayerCount = page.strokes.count
-            inkLayerSize = size
-            inkLayerScale = scale
-            invalidateInk(dirtyRect(for: stroke, frame: frame))
-            return
         }
 
-        // The persistent contexts keep every old pixel in place. Only this
-        // rebuild path clears them; normal commits clip the new stroke itself.
+        // Unknown structural edits retain the safe full fallback. Normal
+        // selection, eraser, history and tape edits use rebakeInkRegion instead.
         var rebuilt: [CGLayer?] = [nil, nil, nil, nil]
         for layerIndex in 0...3 {
             let positions = layerBuckets[layerIndex]
@@ -6541,7 +6415,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         eraserDirtyRegion = changedRegion
-        if !eraserWorkingStrokes.isEmpty { inkBake = nil }
         var liveDirty = eraserSweepRect(for: points, frame: frame,
                                         inkPadding: changedInkPadding)
         if !changedShapeBounds.isNull {
@@ -7460,8 +7333,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     finishEraserPreview(cancelled: true)
                     page.strokes = before
                     pendingHistoryBefore = nil
-                    invalidateInkLayers()
-                    rebuildInkLayers()
+                    // Eraser preview was staged only in eraserWorkingStrokes;
+                    // the retained page backing still matches this snapshot.
                     invalidateInk(bounds)
                     angleSnapDirection = nil
                 } else {
@@ -7562,7 +7435,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gestureZoom = zoom
             startSpring()
         }
-        if inkBake != nil && !pageGestureInProgress { invalidateInk(bounds) }
     }
 
     private func resetPinchReference() {
