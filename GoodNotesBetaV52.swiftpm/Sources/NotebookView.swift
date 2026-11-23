@@ -4764,7 +4764,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let bootstrap = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1),
                                                 format: format)
         _ = bootstrap.image { renderer in
-            created = CGLayer(context: renderer.cgContext, size: size, auxiliaryInfo: nil)
+            created = CGLayer(renderer.cgContext, size: size, auxiliaryInfo: nil)
         }
         guard let created, let bitmap = created.context else { return nil }
         bitmap.clear(CGRect(origin: .zero, size: size))
