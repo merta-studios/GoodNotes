@@ -350,5 +350,13 @@ assert "in page.strokes " not in snap and "in page.strokes{" not in snap, (
     "the merge search iterates the page")
 assert "first(where:" not in snap, "the merge region searches linearly"
 
+
+# P20: the note drop target inside the per-frame drag path reads the note index.
+edit_start = view.index("func updatedStroke(_ original: InkStroke) -> InkStroke {")
+edit_end = view.index("invalidateTransformFrame()", edit_start)
+frame_body = view[edit_start:edit_end]
+assert "page.strokes.last(where:" not in frame_body, "the note drop target scans the page"
+assert "note(at: point)" in frame_body, "the note drop target uses the note index"
+
 print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
       "12 radial-from-first comparisons and evaluated sweep coverage cases")

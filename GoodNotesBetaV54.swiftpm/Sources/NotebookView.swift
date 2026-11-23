@@ -3994,9 +3994,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach) {
             let owners = Set(selectedStrokes.compactMap(\.noteParent))
             let source = owners.count == 1 ? owners.first : nil
-            let target = page.strokes.last(where: {
-                $0.isNote && !$0.noteCollapsed && StickyNoteGeometry.contains(point, note: $0)
-            })?.id
+            // Same "last matching note wins" rule as `note(at:)`, but from the
+            // note index: this runs on every frame of a note drag.
+            let target = note(at: point)?.id
             if target != source { dropTargetNoteID = target; dragSourceNoteID = source }
         }
         selectionPath = transformPathSnapshot.map(apply)
