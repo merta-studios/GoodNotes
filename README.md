@@ -25,6 +25,8 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 
 ## Neu in Version 58
 
+- **CI-Hinweis:** Der GitHub-Actions-Job `iOS interaction contracts` konnte am 2026-11-23 nicht starten, weil GitHub den Job wegen eines Abrechnungs-/Ausgabenlimits des Kontos ablehnt („The job was not started because recent account payments have failed or your spending limit needs to be increased“). Alle Prüfungen laufen identisch lokal und wurden dort ausgeführt; der Workflow selbst ist unverändert.
+
 - Die Seite wird als **eine** kompositierte Ebene angezeigt. Pan, Pinch, Zoom und der Nachlauf bewegen und skalieren nur noch diese Ebene; pro Frame wird keine Seitenfläche und kein alter Vektorstrich mehr gezeichnet. Die vier `CGLayer`-Flächen werden nur noch nach einer echten Änderung einmal zu einem Bitmap zusammengefasst.
 - Eine Lasso-Verschiebung rastert die Auswahl beim Aufsetzen **einmal** und transformiert danach nur dieses Bitmap. Vorher wurden bei jedem Pencil-Sample alle ausgewählten Striche neu gezeichnet. Punkt-/Formgriffe und Notizzettel behalten den exakten Vektorpfad.
 - Das Radieren übermalt nur noch den eigenen Sweep über der Seitenebene statt der ganzen Seite; der Verlaufsscan der Textfelder läuft nicht mehr pro Gestenframe, und die Farbanalyse der Palette wird zwischengespeichert.
