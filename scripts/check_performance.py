@@ -10,7 +10,10 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 version = (root / "VERSION").read_text().strip()
-source = (root / f"GoodNotesBetaV{version}.swiftpm/Sources/NotebookView.swift").read_text()
+sources = root / f"GoodNotesBetaV{version}.swiftpm/Sources"
+source = (sources / "NotebookView.swift").read_text()
+tape_source = (sources / "TapeNib.swift").read_text()
+marker_source = (sources / "MarkerNib.swift").read_text()
 
 # P2 source-shape checks: the smoother reuses a tail buffer and retains its
 # current weights. This does not measure actual allocation or timing changes.
@@ -71,9 +74,67 @@ assert "bitmap.clip(to: dirty)" in commit
 assert "makeInkLayer(size: size, scale: scale)" in commit
 assert "renderInk(stroke, in: bitmap, frame: localFrame, preview: false)" in commit
 assert "UIGraphicsImageRenderer" not in cached_draw
-assert "commitStrokeToCache(stroke)" in method_body(
+assert "commitStrokeToCache(page.strokes[index])" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
 assert "commitStrokeToCache(nil)" in source
+
+# S2.5 keeps the retained renderer at extreme zoom by lowering only the cache
+# raster scale; live strokes still use the screen-space drawing context.
+cache_scale = method_body("private func cacheScale(for size: CGSize)",
+                          "private func rebuildInkLayersIfNeeded(")
+assert "return min(displayScale, 4096 / maxDimension)" in cache_scale
+assert "live ink remains" in cache_scale
+assert "cacheScale(for: frame.size)" in cached_draw
+assert "max(frame.width, frame.height) * scale > 4096" not in cached_draw
+assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
+assert "let scale = cacheScale(for: size)" in commit
+assert "max(size.width, size.height) * scale <= 4096" not in commit
+assert "cacheScale(for: frame.size)" in method_body(
+    "private func rebuildInkLayersIfNeeded(", "private func commitStrokeToCache(")
+
+# P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
+# but rasterize only one grain cloud per captured source point.
+pencil_render = method_body("if stroke.tool == .pencil && !stroke.isClosedFragment {",
+                            "if points.count == 1 {")
+assert "let subdivisions: Int = index == 0 ? 0 : 1" in pencil_render
+assert "estimatedSteps" not in pencil_render
+assert "PencilGrain.draw(in: ctx" in pencil_render
+assert "PencilGrainAtlas" not in source
+
+# P4 source-shape checks: preserve endpoints and associated pose/width while
+# decimating Tape and rounded-marker sweep inputs before their per-pair hulls.
+assert "enum StrokePointDecimator" in tape_source
+assert "StrokePointDecimator.indices(points, minDistance: minDistance)" in tape_source
+assert "let minDistance = max(1.5, height * 0.12)" in tape_source
+assert "index == points.count - 1 ||" in tape_source
+assert "roll: rolls.indices.contains(index) ? rolls[index] : 0" in tape_source
+assert "StrokePointDecimator.indices(points, minDistance: minDistance)" in marker_source
+assert "height(for: maximumWidth) * 0.12" in marker_source
+assert "widths.indices.contains(index) ? widths[index] : 5" in marker_source
+
+# P7 predicted touches are a disposable canvas-only ghost. They are converted
+# after real/coalesced samples, never appended to the page, and cleared on lift.
+live_pencil = method_body("private func drawPencil(", "private func stabilizeCurrentStroke(")
+assert "let previousPrediction = clearPredictedGhost()" in live_pencil
+assert "event?.predictedTouches(for: touch)" in live_pencil
+assert "predictedGhostSamples = tool == .eraser ? []" in live_pencil
+assert "ghost.samples.append(contentsOf: predictedGhostSamples)" in source
+assert "page.strokes[page.strokes.count - 1].samples.append(contentsOf: predictedGhostSamples)" not in source
+assert "private var predictedGhostInk: InkStroke?" in source
+assert "private func clearPredictedGhost() -> CGRect" in source
+assert "predictedGhostInk = nil" in method_body("private func clearPredictedGhost()",
+                                                 "private func predictedInkBounds(")
+assert "renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55)" in source
+cached_draw = method_body("private func drawCachedInk(",
+                          "    /// A small UIKit renderer supplies")
+assert "drawPredictedGhost(in: ctx, frame: frame)" in cached_draw
+assert "drawInk(in: ctx, frame: frame, includePredictedGhost: true)" in cached_draw
+canvas_ink = method_body("private func drawInk(in ctx: CGContext, frame: CGRect,",
+                         "private func noteFoldSize(")
+assert "includePredictedGhost: Bool = false" in canvas_ink
+finish = method_body("private func finishTouches(", "private func resetPinchReference(")
+assert finish.count("let stalePrediction = clearPredictedGhost()") == 2
+assert finish.count("invalidateInk(stalePrediction)") == 2
 
 # P11 source-shape checks: update the farthest displacement FROM FIRST, not
 # the distance between consecutive samples. These checks do not establish
@@ -121,4 +182,4 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: S1/S2 source checks, P2/P11 contracts, and 12 radial-from-first comparisons")
+print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11 source contracts, plus 12 radial-from-first comparisons")

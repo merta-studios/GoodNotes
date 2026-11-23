@@ -1,5 +1,24 @@
 import UIKit
 
+/// Keeps the endpoints while dropping points whose visual displacement is
+/// below the nib-width-dependent antialiasing tolerance.
+enum StrokePointDecimator {
+    static func indices(_ points: [CGPoint], minDistance: CGFloat) -> [Int] {
+        guard points.count > 2 else { return Array(points.indices) }
+        var kept = [0]
+        kept.reserveCapacity(points.count)
+        for index in 1..<points.count {
+            let previous = points[kept[kept.count - 1]]
+            let point = points[index]
+            if index == points.count - 1 ||
+               hypot(point.x - previous.x, point.y - previous.y) >= minDistance {
+                kept.append(index)
+            }
+        }
+        return kept
+    }
+}
+
 // A narrow, tall oval Pencil footprint. One swept silhouette gives the tape
 // a continuous opaque ribbon; the shadow is exactly the SAME path translated.
 enum TapeNib {
@@ -36,9 +55,12 @@ enum TapeNib {
     }
 
     static func sweptPath(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> CGPath {
+        let minDistance = max(1.5, height * 0.12)
+        let keptIndices = StrokePointDecimator.indices(points, minDistance: minDistance)
         let path = CGMutablePath()
         var previous: [CGPoint] = []
-        for (index, point) in points.enumerated() {
+        for index in keptIndices {
+            let point = points[index]
             let current = outline(at: point, height: height,
                                   roll: rolls.indices.contains(index) ? rolls[index] : 0)
             let polygon = previous.isEmpty ? current : MarkerNib.hull(previous + current)
