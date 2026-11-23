@@ -945,6 +945,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Slot -> origin, so a fragment of a fragment stays O(1) instead of walking
     // the origins above.
     private var eraseFragmentSlotOrigin: [Int: Int] = [:]
+    // Fragment slots live in page.strokes but are emitted through their origin
+    // group, so the ordered rebuild must not copy them a second time.
+    private var eraseFragmentSlots = Set<Int>()
     private var spring: CADisplayLink?
     private var springPanTarget: CGPoint = .zero
     private var springFreezePanTarget = false
@@ -2709,7 +2712,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var ordered: [InkStroke] = []
         ordered.reserveCapacity(page.strokes.count)
         for index in page.strokes.indices {
-            if !eraserVacatedSlots.contains(index) { ordered.append(page.strokes[index]) }
+            if !eraserVacatedSlots.contains(index) && !eraseFragmentSlots.contains(index) {
+                ordered.append(page.strokes[index])
+            }
             for piece in eraseFragmentsByOrigin[index] ?? [] {
                 ordered.append(piece.stroke)
             }
@@ -5601,6 +5606,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             renderInk(page.strokes[index], in: ctx, frame: frame, preview: false)
         }
         ctx.restoreGState()
+        // The full-view invalidation used to refresh these two views on every
+        // frame by accident. They move with the page, so keep that behaviour.
+        updateLaserVisibleRegion()
+        previewOverlay.setNeedsDisplay()
     }
 
     /// A small UIKit renderer supplies the same scale/color-space context used
@@ -6956,9 +6965,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         if !pieces.isEmpty { eraseBackups[original.id] = original }
+        // A split fragment already holds a position inside its origin group;
+        // the first piece takes exactly that position.
+        let inherited = fragmentPosition(of: index, origin: origin)
         vacateEraseSlot(at: index, original: original)
         page.strokes[index] = InkStroke(tool: original.tool, samples: [])
-        for piece in pieces { appendErasedFragment(piece, origin: origin) }
+        var first = true
+        for piece in pieces {
+            appendErasedFragment(piece, origin: origin,
+                                 at: first ? inherited : nil)
+            first = false
+        }
     }
 
     /// Keeps a surviving slot consistent without touching any other stroke.
@@ -6984,6 +7001,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// drag's own slot is dereferenced; every other ID keeps its entries.
     private func vacateEraseSlot(at index: Int, original: InkStroke) {
         // The note index has to stay in step with the slots the page drops.
+        if let origin = eraseFragmentSlotOrigin[index],
+           var group = eraseFragmentsByOrigin[origin] {
+            group.removeAll { $0.slot == index }
+            eraseFragmentsByOrigin[origin] = group.isEmpty ? nil : group
+        }
+        eraseFragmentSlotOrigin.removeValue(forKey: index)
         if original.isNote { noteSlots.removeAll { $0 == index } }
         if let parent = original.noteParent, var children = noteChildSlots[parent] {
             children.removeAll { $0 == index }
@@ -7013,10 +7036,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     /// Appends a fragment with the same index maintenance a fresh stroke gets.
-    private func appendErasedFragment(_ piece: InkStroke, origin: Int) {
+    private func appendErasedFragment(_ piece: InkStroke, origin: Int,
+                                      at position: Int? = nil) {
         let index = page.strokes.count
-        eraseFragmentsByOrigin[origin, default: []].append((index, piece))
+        // A fragment that is split again takes the group position of the
+        // fragment it replaces, exactly like the former flatMap replaced that
+        // element in place. The position is captured BEFORE the slot is
+        // vacated, because vacating removes it from the group.
+        if let position, var group = eraseFragmentsByOrigin[origin],
+           position <= group.count {
+            group.insert((index, piece), at: position)
+            eraseFragmentsByOrigin[origin] = group
+        } else {
+            eraseFragmentsByOrigin[origin, default: []].append((index, piece))
+        }
         eraseFragmentSlotOrigin[index] = origin
+        eraseFragmentSlots.insert(index)
         page.strokes.append(piece)
         if piece.isNote { noteSlots.append(index) }
         if let parent = piece.noteParent {
@@ -7074,6 +7109,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// Position of a fragment inside its origin group, if it is one.
+    private func fragmentPosition(of slot: Int, origin: Int) -> Int? {
+        guard eraseFragmentSlotOrigin[slot] != nil,
+              let group = eraseFragmentsByOrigin[origin] else { return nil }
+        return group.firstIndex { $0.slot == slot }
+    }
+
     /// The page position whose paint order a slot owns. A fragment made from a
     /// fragment keeps the position of the stroke its chain started from.
     private func paintOrigin(of index: Int) -> Int {
@@ -7085,6 +7127,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func finalizeEraseDrag() {
         let fragments = eraseFragmentsByOrigin
         let vacated = eraserVacatedSlots
+        let fragmentSlots = eraseFragmentSlots
         resetEraseDragState()
         guard !vacated.isEmpty || !fragments.isEmpty else { return }
         // One ordered rebuild on lift: a surviving original keeps its position,
@@ -7094,7 +7137,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var ordered: [InkStroke] = []
         ordered.reserveCapacity(page.strokes.count)
         for index in page.strokes.indices {
-            if !vacated.contains(index) { ordered.append(page.strokes[index]) }
+            if !vacated.contains(index) && !fragmentSlots.contains(index) {
+                ordered.append(page.strokes[index])
+            }
             if let pieces = fragments[index] {
                 ordered.append(contentsOf: pieces.map(\.stroke))
             }
@@ -7109,6 +7154,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         eraseBackups.removeAll(keepingCapacity: true)
         eraseFragmentsByOrigin.removeAll(keepingCapacity: true)
         eraseFragmentSlotOrigin.removeAll(keepingCapacity: true)
+        eraseFragmentSlots.removeAll(keepingCapacity: true)
     }
 
     private func currentAppearance() -> InkAppearance {
