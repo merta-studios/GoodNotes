@@ -298,6 +298,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Raw samples of the current gesture only. Both smoothing passes are
     // computed from these, so repeated Pencil updates never compound blur.
     private var liveRawSamples: [StrokeSample] = []
+    private var liveStrokeMaxNormalizedExtent: CGFloat = 0
+    private var liveStrokeFarthestDelta = CGPoint.zero
     // Reused by the live two-pass smoother; capacity stabilizes after its first tail.
     private var stabilizeScratch: [StrokeSample] = []
     private func invalidateInkLayers() {
@@ -5450,6 +5452,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // update the trailing ink BEFORE lift, never at completion.
                 page.strokes[page.strokes.count - 1].samples.append(next)
                 liveRawSamples.append(next)
+                if tool == .drawShape, let first = liveRawSamples.first?.point,
+                   let current = liveRawSamples.last {
+                    let dx = CGFloat(current.x) - first.x
+                    let dy = (CGFloat(current.y) - first.y) * InkGeometry.pageAspect
+                    let extent = hypot(dx, dy)
+                    if extent > liveStrokeMaxNormalizedExtent {
+                        liveStrokeMaxNormalizedExtent = extent
+                        liveStrokeFarthestDelta = CGPoint(x: dx, y: dy)
+                    }
+                }
                 let stabilization = tool == .tape ? 90 :
                     penSettings.options(activePenFamily).subtype.stabilization
                 // Do not average away short turns in fast handwriting.
@@ -5461,10 +5473,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if adjusted > 0 { stabilizeCurrentStroke(amount: adjusted) }
                 if tool == .drawShape && liveRawSamples.count > 8,
                    let first = page.strokes.last?.samples.first?.point {
-                    let travelled = liveRawSamples.contains { sample in
-                        hypot((sample.x - first.x) * pageFrame.width,
-                              (sample.y - first.y) * pageFrame.height) > 30
-                    }
+                    // The farthest normalized sample is updated on append;
+                    // rescale that delta here so zoom during contact retains
+                    // the prior screen-space 30pt test without rescanning ink.
+                    let travelled = hypot(liveStrokeFarthestDelta.x * pageFrame.width,
+                                          liveStrokeFarthestDelta.y * pageFrame.height) > 30
                     if travelled {
                         let close = hypot((point.x - first.x) * pageFrame.width,
                                           (point.y - first.y) * pageFrame.height) < 15
@@ -5788,6 +5801,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 holdTimer = nil
                 pendingHistoryBefore = page.strokes
                 liveRawSamples.removeAll(keepingCapacity: true)
+                liveStrokeMaxNormalizedExtent = 0
+                liveStrokeFarthestDelta = .zero
                 heldShape = nil
                 previewShape = nil
                 lastShapePreviewTime = 0
@@ -6150,6 +6165,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 activePencil = nil
                 liveRawSamples.removeAll(keepingCapacity: true)
+                liveStrokeMaxNormalizedExtent = 0
+                liveStrokeFarthestDelta = .zero
                 updateHistoryButtons()
                 lastEraserPoint = nil
                 eraserNoteID = nil
