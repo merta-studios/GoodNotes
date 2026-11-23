@@ -296,6 +296,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var inkLayerCount = -1
     private var strokeIndex: [UUID: Int] = [:]
     private var layerBuckets: [[Int]] = [[], [], [], []]
+    private var strokeBoundsCache: [UUID: CGRect] = [:]
     private var inkLayerSize: CGSize = .zero
     private var inkLayerScale: CGFloat = 0
     // Raw samples of the current gesture only. Both smoothing passes are
@@ -4964,11 +4965,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rebuildStrokeIndex() {
         strokeIndex.removeAll(keepingCapacity: true)
         strokeIndex.reserveCapacity(page.strokes.count)
+        strokeBoundsCache.removeAll(keepingCapacity: true)
+        strokeBoundsCache.reserveCapacity(page.strokes.count)
         for i in 0..<4 { layerBuckets[i].removeAll(keepingCapacity: true) }
         for (i, stroke) in page.strokes.enumerated() {
             if strokeIndex[stroke.id] == nil { strokeIndex[stroke.id] = i }
             let layer = min(3, max(0, inkLayer(for: stroke)))
             layerBuckets[layer].append(i)
+
+            var bounds = CGRect.null
+            if let first = stroke.samples.first {
+                var minX = CGFloat(first.x), maxX = CGFloat(first.x)
+                var minY = CGFloat(first.y), maxY = CGFloat(first.y)
+                for sample in stroke.samples.dropFirst() {
+                    minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
+                    minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
+                }
+                bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            }
+            if let previous = strokeBoundsCache[stroke.id], !previous.isNull, !bounds.isNull {
+                let minX = min(previous.minX, bounds.minX)
+                let minY = min(previous.minY, bounds.minY)
+                let maxX = max(previous.maxX, bounds.maxX)
+                let maxY = max(previous.maxY, bounds.maxY)
+                strokeBoundsCache[stroke.id] = CGRect(x: minX, y: minY,
+                    width: maxX - minX, height: maxY - minY)
+            } else if strokeBoundsCache[stroke.id] == nil || !bounds.isNull {
+                strokeBoundsCache[stroke.id] = bounds
+            }
         }
     }
 
@@ -5664,12 +5688,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return line
     }
 
-    private func eraseAt(_ point: CGPoint) {
+    private func eraseAtPoints(_ points: [CGPoint]) {
+        guard !points.isEmpty else { return }
         if let id = eraserNoteID {
             guard page.strokes.contains(where: { $0.id == id && $0.isNote }) else { return }
         }
         // A drag across a note boundary keeps its STARTING ink region.
         // The note is never an eraser target; the other region isn't either.
+        // Visit the page array once for this touch update, then apply its
+        // interpolated points to only the candidate strokes.
         page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
             // A stroke cannot cross ownership boundaries during one erase.
             if stroke.isNote || stroke.noteParent != eraserNoteID { return [stroke] }
@@ -5677,18 +5704,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if !filtered(stroke, lasso: false) { return [stroke] }
             let paintedRadius = eraserRadiusInPage +
                 CGFloat(max(0.1, stroke.appearance.widthMM) / 148) / 2
-            // Ownership and the start region keep erasure local to this
-            // sheet. Shrinking the radius by the distance to its border used
-            // to make the eraser entirely inert at the edge.
+            // Bounds are in normalized page coordinates; expand vertically in
+            // the inverse page-aspect scale used by the eraser geometry.
+            if let bounds = strokeBoundsCache[stroke.id], !bounds.isNull {
+                let paddedBounds = bounds.insetBy(dx: -paintedRadius,
+                    dy: -paintedRadius / InkGeometry.pageAspect)
+                if !points.contains(where: { paddedBounds.contains($0) }) { return [stroke] }
+            }
+            // Ownership, filtering, and bounds all precede geometry work.
+            // Keep the original physical-radius and page-edge behavior intact.
             let effectiveRadius: CGFloat = paintedRadius
-            let pieces: [InkStroke]
-            switch eraserMode {
-            case .stroke:
-                pieces = InkGeometry.eraseWholeStrokes([stroke], at: point, radius: effectiveRadius)
-            case .precision:
-                pieces = InkGeometry.erasePrecision([stroke], at: point, radius: effectiveRadius)
-            case .standard:
-                pieces = InkGeometry.erase([stroke], at: point, radius: effectiveRadius)
+            var pieces = [stroke]
+            for point in points {
+                switch eraserMode {
+                case .stroke:
+                    pieces = InkGeometry.eraseWholeStrokes(pieces, at: point,
+                                                           radius: effectiveRadius)
+                case .precision:
+                    pieces = InkGeometry.erasePrecision(pieces, at: point,
+                                                        radius: effectiveRadius)
+                case .standard:
+                    pieces = InkGeometry.erase(pieces, at: point, radius: effectiveRadius)
+                }
+                if pieces.isEmpty { break }
             }
             // InkGeometry creates new fragments: without this, erasing note
             // handwriting silently reassigns its survivors to the paper.
@@ -5882,17 +5920,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             } else {
                 // Page-width units yield a physically round eraser at every zoom.
+                var erasePoints: [CGPoint] = []
                 if let last = lastEraserPoint {
                     let distance = hypot(point.x - last.x, (point.y - last.y) * InkGeometry.pageAspect)
-                    let count = min(240, max(1, Int(ceil(distance / (eraserRadiusInPage / 2)))))
+                    let count = min(64, max(1, Int(ceil(distance / (eraserRadiusInPage / 2)))))
+                    erasePoints.reserveCapacity(count)
                     for step in 1...count {
                         let t = CGFloat(step) / CGFloat(count)
-                        eraseAt(CGPoint(x: last.x + (point.x - last.x) * t,
-                                       y: last.y + (point.y - last.y) * t))
+                        erasePoints.append(CGPoint(x: last.x + (point.x - last.x) * t,
+                                                   y: last.y + (point.y - last.y) * t))
                     }
                 } else {
-                    eraseAt(point)
+                    erasePoints.append(point)
                 }
+                eraseAtPoints(erasePoints)
                 lastEraserPoint = point
                 previewOverlay.location = update.location(in: self)
             }
