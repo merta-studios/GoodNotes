@@ -4770,10 +4770,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
         // Transient edits keep the established live renderer. Ordinary draws
         // only read retained layers and paint the active stroke tail.
-        let scale = window?.screen.scale ?? 2
+        let scale = cacheScale(for: frame.size)
         if scrubOriginal != nil || transformTouch != nil || recognizerPinching ||
-           fingers.count >= 2 || max(frame.width, frame.height) * scale > 4096 ||
-           (activePencil != nil && tool == .eraser) {
+           fingers.count >= 2 || (activePencil != nil && tool == .eraser) {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
@@ -4841,9 +4840,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         commitStrokeToCache(nil)
     }
 
+    private func cacheScale(for size: CGSize) -> CGFloat {
+        let displayScale = window?.screen.scale ?? 2
+        let maxDimension = max(size.width, size.height)
+        guard maxDimension > 0 else { return displayScale }
+        // Retain one bounded CGLayer surface instead of falling back to a full
+        // page render. At extreme zoom cached ink may soften; live ink remains
+        // rendered directly at the view's display scale.
+        return min(displayScale, 4096 / maxDimension)
+    }
+
     private func rebuildInkLayersIfNeeded(includeStrokeCount: Bool = true) {
         let frame = pageFrame
-        let scale = window?.screen.scale ?? 2
+        let scale = cacheScale(for: frame.size)
         let countChanged = includeStrokeCount && inkLayerCount != page.strokes.count
         guard countChanged || inkLayerSize != frame.size || inkLayerScale != scale else { return }
         rebuildInkLayers()
@@ -4861,9 +4870,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 #endif
         let frame = pageFrame
         let size = frame.size
-        let scale = window?.screen.scale ?? 2
-        guard size.width > 0, size.height > 0,
-              max(size.width, size.height) * scale <= 4096 else {
+        let scale = cacheScale(for: size)
+        guard size.width > 0, size.height > 0 else {
             invalidateInkLayers()
             invalidateInk(bounds)
             return

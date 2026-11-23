@@ -78,6 +78,20 @@ assert "commitStrokeToCache(stroke)" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
 assert "commitStrokeToCache(nil)" in source
 
+# S2.5 keeps the retained renderer at extreme zoom by lowering only the cache
+# raster scale; live strokes still use the screen-space drawing context.
+cache_scale = method_body("private func cacheScale(for size: CGSize)",
+                          "private func rebuildInkLayersIfNeeded(")
+assert "return min(displayScale, 4096 / maxDimension)" in cache_scale
+assert "live ink remains" in cache_scale
+assert "cacheScale(for: frame.size)" in cached_draw
+assert "max(frame.width, frame.height) * scale > 4096" not in cached_draw
+assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
+assert "let scale = cacheScale(for: size)" in commit
+assert "max(size.width, size.height) * scale <= 4096" not in commit
+assert "cacheScale(for: frame.size)" in method_body(
+    "private func rebuildInkLayersIfNeeded(", "private func commitStrokeToCache(")
+
 # P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
 # but rasterize only one grain cloud per captured source point.
 pencil_render = method_body("if stroke.tool == .pencil && !stroke.isClosedFragment {",
@@ -168,4 +182,4 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: S1/S2 and P2/P3/P4/P7/P11 source contracts, plus 12 radial-from-first comparisons")
+print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11 source contracts, plus 12 radial-from-first comparisons")
