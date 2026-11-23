@@ -356,7 +356,7 @@ edit_start = view.index("func updatedStroke(_ original: InkStroke) -> InkStroke 
 edit_end = view.index("invalidateTransformFrame()", edit_start)
 frame_body = view[edit_start:edit_end]
 assert "page.strokes.last(where:" not in frame_body, "the note drop target scans the page"
-assert "note(at: point)" in frame_body, "the note drop target uses the note index"
+assert "openNote(at: point)" in frame_body, "the note drop target uses the note index"
 
 
 # P21: the note grouping used by every draw and every bake slice must not scan
@@ -367,6 +367,16 @@ for name in ("orderedLayerStrokes(_ strokes: [InkStroke]", "orderedLayerIndices(
     body = view[start:end]
     assert "filter {" not in body, f"{name} filters the layer per note"
     assert "children[" in body, f"{name} builds a child index"
+
+
+# P20: attaching ink to a sheet keeps the former "open note only" rule and must
+# not fall back to the unfiltered lookup.
+assert "openNote(at: point)" in view and "openNote(at: tip)" in view
+assert "note(at: point)?.id" not in view and "note(at: tip)?.id" not in view
+open_start = view.index("private func openNote(at point: CGPoint) -> InkStroke?")
+open_end = view.index("\n    }", open_start)
+assert "noteCollapsed" in view[open_start:open_end], "openNote ignores collapsed sheets"
+assert "noteSlots.reversed()" in view[open_start:open_end], "openNote scans the page"
 
 print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
       "12 radial-from-first comparisons and evaluated sweep coverage cases")

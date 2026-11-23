@@ -3381,6 +3381,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// The last note sheet containing the point, decided from the note index
     /// instead of scanning the page. Same last-match rule as before.
+    /// The sheet a stroke would be attached to: the same order as `note(at:)`,
+    /// but a collapsed sheet never takes new ink. This is exactly the former
+    /// `last(where: { $0.isNote && !$0.noteCollapsed && contains })` rule.
+    private func openNote(at point: CGPoint) -> InkStroke? {
+        for index in noteSlots.reversed() where page.strokes.indices.contains(index) {
+            let stroke = page.strokes[index]
+            if stroke.isNote && !stroke.noteCollapsed &&
+                StickyNoteGeometry.contains(point, note: stroke) {
+                return stroke
+            }
+        }
+        return nil
+    }
+
     private func note(at point: CGPoint) -> InkStroke? {
         for index in noteSlots.reversed() where page.strokes.indices.contains(index) {
             let stroke = page.strokes[index]
@@ -3996,7 +4010,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let source = owners.count == 1 ? owners.first : nil
             // Same "last matching note wins" rule as `note(at:)`, but from the
             // note index: this runs on every frame of a note drag.
-            let target = note(at: point)?.id
+            let target = openNote(at: point)?.id
             if target != source { dropTargetNoteID = target; dragSourceNoteID = source }
         }
         selectionPath = transformPathSnapshot.map(apply)
@@ -7738,7 +7752,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         let tip = normalized(location)
                         // Same rule as `note(at:)`; the note index replaces a
                         // page-wide scan on every new stroke.
-                        ink.noteParent = note(at: tip)?.id
+                        ink.noteParent = openNote(at: tip)?.id
                     }
                     page.strokes.append(ink)
                     rebuildStrokeIndex()
