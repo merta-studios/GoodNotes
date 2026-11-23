@@ -8201,9 +8201,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     if found.noteCollapsed { toggleNote(found.id) }
                     else {
                         let internalHit = SelectionGeometry.hit(normalized(start),
-                            strokes: page.strokes.filter {
-                                $0.noteParent == found.id && tappableNoteGeometry($0)
-                            }, radius: 12 / max(1, pageFrame.width), includePen: true)
+                            strokes: noteChildSlotIndices(of: found.id).map {
+                                page.strokes[$0]
+                            }.filter { tappableNoteGeometry($0) },
+                            radius: 12 / max(1, pageFrame.width), includePen: true)
                         select(.lasso)
                         if let internalHit { selectSingleStroke(internalHit) }
                         else {
@@ -8217,9 +8218,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     } else {
                         let note = note(at: normalized(start))
                         let insideInk = note.flatMap { sheet in
-                            SelectionGeometry.hit(normalized(start), strokes: page.strokes.filter {
-                                $0.noteParent == sheet.id && tappableNoteGeometry($0)
-                            }, radius: 12 / max(1, pageFrame.width), includePen: true)
+                            SelectionGeometry.hit(normalized(start),
+                                strokes: noteChildSlotIndices(of: sheet.id).map {
+                                    page.strokes[$0]
+                                }.filter { tappableNoteGeometry($0) },
+                                radius: 12 / max(1, pageFrame.width), includePen: true)
                         }
                         let hit = insideInk ?? note.flatMap { lassoIncludeNotes ? $0.id : nil } ??
                             SelectionGeometry.hitShape(normalized(start),

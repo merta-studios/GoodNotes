@@ -397,5 +397,12 @@ assert "rebuildStrokeIndex()" in transfer, "a completed transfer leaves the note
 assert "transformBefore.filter { selectedIDs.contains($0.id) }" not in view
 assert "for index in transformTouchedSlots where page.strokes.indices.contains(index)" in view
 
+
+# P20: the five note-ink hit tests must not filter the page for one owner.
+assert view.count("noteChildSlotIndices(of:") == 5, "a note-ink hit test still filters the page"
+assert "page.strokes.filter {\n                                $0.noteParent =" not in view
+assert "page.strokes.filter { $0.noteParent == " not in view or \
+    "page.strokes.filter { $0.noteParent == nil" in view
+
 print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
       "12 radial-from-first comparisons and evaluated sweep coverage cases")
