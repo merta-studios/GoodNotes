@@ -3537,10 +3537,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformInkIDs = Set(transformIndices.map { transformBefore[$0].id })
         transformBounds = bounds
         transformPathSnapshot = selectionPath
-        if !prepareSelectionBaseCache() {
-            transformLiveBounds = currentTransformLiveBounds(frame: pageFrame)
-            liveEditRegion = transformLiveBounds
-            liveEditNeedsFullPage = true
+        guard prepareSelectionBaseCache() else {
+            // Do not enter a drag whose every frame would need a full-page
+            // fallback; leave the selection intact and let the touch pan.
+            clearSelectionBaseCache()
+            transformTouch = nil
+            transformBefore.removeAll(keepingCapacity: true)
+            transformHandle = nil
+            transformRotation = false
+            return false
         }
         lastRotationSnap = nil
         closingFragment = false
