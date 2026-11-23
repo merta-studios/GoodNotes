@@ -3997,10 +3997,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             invalidateInk(bounds)
             return
         }
-        // The overlay and the handle layer are separate views, so the window is
-        // bounded by its content: the transformed ink of this frame and of the
-        // previous one, plus the grip radius between them.
-        let window = union.insetBy(dx: -26, dy: -26)
+        // The overlay draws the contour and the grips in its own views, but the
+        // paper behind them still has to be cleared when they move, so the
+        // window also covers the selection path and the grip radius.
+        var window = union.insetBy(dx: -26, dy: -26)
+        if selectionPath.count >= 2 {
+            var minX = selectionPath[0].x, maxX = selectionPath[0].x
+            var minY = selectionPath[0].y, maxY = selectionPath[0].y
+            for point in selectionPath.dropFirst() {
+                minX = min(minX, point.x); maxX = max(maxX, point.x)
+                minY = min(minY, point.y); maxY = max(maxY, point.y)
+            }
+            let frame = pageFrame
+            let pathRect = CGRect(
+                x: frame.minX + minX * frame.width,
+                y: frame.minY + minY * frame.height,
+                width: (maxX - minX) * frame.width,
+                height: (maxY - minY) * frame.height).insetBy(dx: -22, dy: -22)
+            window = window.union(pathRect)
+        }
         var repaint = window
         if !transformPaintedUnion.isNull { repaint = repaint.union(transformPaintedUnion) }
         transformPaintedUnion = window
@@ -8330,20 +8345,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             previewOverlay.eraserNoteClip = nil
             previewOverlay.eraserOcclusions = []
             if tool == .eraser {
+                // Both lookups come from the note index: this runs in every
+                // frame of a pan or pinch, so a page scan here would make the
+                // cursor cost grow with the document.
                 let noteID = activePencil != nil ? eraserNoteID :
                     note(at: normalized(previewPosition))?.id
-                let notes = page.strokes.filter(\.isNote)
-                func screenRect(_ note: InkStroke) -> CGRect {
-                    let box = StickyNoteGeometry.rect(note)
-                    return CGRect(x: pageFrame.minX + box.minX * pageFrame.width,
-                                  y: pageFrame.minY + box.minY * pageFrame.height,
-                                  width: box.width * pageFrame.width,
-                                  height: box.height * pageFrame.height)
+                let frame = pageFrame
+                func screenRect(_ index: Int) -> CGRect? {
+                    guard page.strokes.indices.contains(index) else { return nil }
+                    let box = StickyNoteGeometry.rect(page.strokes[index])
+                    return CGRect(x: frame.minX + box.minX * frame.width,
+                                  y: frame.minY + box.minY * frame.height,
+                                  width: box.width * frame.width,
+                                  height: box.height * frame.height)
                 }
-                if let noteID, let sheet = notes.first(where: { $0.id == noteID }) {
-                    previewOverlay.eraserNoteClip = screenRect(sheet)
+                if let noteID, let slot = indexedNoteIndex(withID: noteID),
+                   let rect = screenRect(slot) {
+                    previewOverlay.eraserNoteClip = rect
                 } else {
-                    previewOverlay.eraserOcclusions = notes.map(screenRect)
+                    previewOverlay.eraserOcclusions = noteSlots.compactMap(screenRect)
                 }
             }
             previewOverlay.isTouching = activePencil != nil && tool == .eraser

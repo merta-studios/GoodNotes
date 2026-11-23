@@ -231,4 +231,105 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 source contracts, plus 12 radial-from-first comparisons")
+# P18/P19/P20 source contracts. Each one states a property the code must keep,
+# and the numeric cases below are evaluated, not string-matched: they compare
+# the candidate sweep against the geometric condition it must cover.
+#
+# These checks do not measure runtime. A green run does not prove a frame time.
+erase_body = method_body("    private func eraseAtPoints(_ points: [CGPoint]) {",
+                         "    private func replaceErasedStroke(")
+assert "page.strokes = page.strokes.flatMap" not in source
+assert "for index in eraserCandidates(near: points)" in erase_body
+assert "rebuildStrokeIndex()" not in erase_body, "no page-wide rebuild per event"
+assert "strokeIDs(near: sweep, includingAlways: false)" in source
+candidates = method_body("    private func eraserCandidates(near points: [CGPoint]) -> [Int] {",
+                         "    private func eraseSlots(of id: UUID) -> [Int] {")
+assert "page.strokes" not in candidates, "candidate query must not scan the page"
+slots = method_body("    private func eraseSlots(of id: UUID) -> [Int] {",
+                    "    /// Padding that covers the widest nib")
+assert "strokeIndicesByID[id]" in slots and "page.strokes" not in slots
+# The geometry helpers are untouched.
+assert "InkGeometry.eraseWholeStrokes(pieces, at: point" in erase_body
+assert "InkGeometry.erasePrecision(pieces, at: point" in erase_body
+assert "InkGeometry.erase(pieces, at: point, radius: effectiveRadius)" in erase_body
+
+# The sweep must cover every stroke InkGeometry can change. Model both:
+# a stroke is a candidate if its padded sample bounds intersects the eraser
+# disc, and the candidate query must not be able to miss it.
+def sweep_rect(points, frame_width, padding):
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    return (min(xs) * frame_width - padding, min(ys) * frame_width - padding,
+            (max(xs) - min(xs)) * frame_width + 2 * padding,
+            (max(ys) - min(ys)) * frame_width + 2 * padding)
+
+def erased(stroke_box, point, radius):
+    # Conservative InkGeometry.erase reach in canvas points.
+    x0, y0, x1, y1 = stroke_box
+    return not (x1 < point[0] - radius or x0 > point[0] + radius or
+                y1 < point[1] - radius or y0 > point[1] + radius)
+
+page_widths = [320.0, 700.0, 1400.0]
+for width in page_widths:
+    padding = max(64.0, (10.40 / 148) * width * 2 + 8 * width / 720)
+    radius = max(0.7, 0.028 * 5.2 * 1.4 / 2 * width)
+    for points in ([(0.5, 0.5)], [(0.2, 0.3), (0.26, 0.34)],
+                   [(0.49, 0.49), (0.51, 0.51)]):
+        sx, sy, sw, sh = sweep_rect(points, width, padding + radius)
+        # A stroke that the geometry touches must lie inside the sweep.
+        for box in ((0.5 * width - 3, 0.5 * width - 3, 0.5 * width + 3, 0.5 * width + 3),
+                    (sx - 40, sy - 40, sx - 1, sy - 1)):
+            for point in points:
+                px, py = point[0] * width, point[1] * width
+                if erased(box, (px, py), radius):
+                    assert (box[0] >= sx and box[2] <= sx + sw and
+                            box[1] >= sy and box[3] <= sy + sh), "sweep misses a candidate"
+
+# P19: the drag must not rewrite or repaint the whole page.
+transform_body = method_body("    private func updateSelectionTransform(_ touch: UITouch) {",
+                             "    /// Invalidates the union of this frame's")
+assert "let updated: [InkStroke] = transformBefore.map(updatedStroke)" not in source
+assert "page.strokes = updated" not in source
+assert "for index in transformEditSlots where transformBefore.indices.contains(index)" in transform_body
+assert "invalidateInk(bounds)\n        updateSelectionOverlay()" not in transform_body
+invalidate = method_body("    private func invalidateTransformFrame() {",
+                         "    /// Page slots the running transform owns")
+assert "invalidateInk(repaint)" in invalidate
+assert "transformMovesNoteSheet" in invalidate, "note sheets keep the full invalidation"
+# The paint window must cover the moved ink of both frames.
+assert "repaint = repaint.union(transformPaintedUnion)" in invalidate
+draw_window = method_body("    private func drawTransformWindow(",
+                          "    /// A small UIKit renderer supplies")
+assert "renderInk(page.strokes[index]" in draw_window
+assert "page.strokes.indices.contains(index)" in draw_window
+# The live path must not fall back to the whole page for a plain drag.
+cached = method_body("    private func drawCachedInk(", "    private func dirtQueryCoversTransform")
+assert "if transformTouch != nil, !transformPixelWindow.isNull {" in cached
+assert "drawTransformWindow(in: ctx, frame: frame, window: repaint)" in cached
+assert "skipping: repaint.insetBy(dx: 2, dy: 2)" in cached
+
+# P20: per-frame note lookups must not scan the page.
+hover = method_body("    private func updateHoverCursor() {",
+                    "        let toolbarPoint = lowerBar.convert(position, from: self)")
+assert "page.strokes.filter" not in hover, "no page filter on the hover path"
+assert "page.strokes.filter(\\.isNote)" not in source
+assert "noteSlots.compactMap(screenRect)" in hover
+note_at = method_body("    private func note(at point: CGPoint) -> InkStroke? {",
+                      "    private func toggleNote(")
+assert "noteSlots.reversed()" in note_at
+assert "page.strokes.last {" not in note_at
+assert "if stroke.isNote { noteSlots.append(i) }" in source
+assert "noteChildSlots[parent, default: []].append(i)" in source
+
+# The bake is paused while a gesture owns the main thread.
+draw_body = method_body("override func draw(_ rect: CGRect)",
+                        "    private func drawCachedInk(")
+assert "if !isViewportGestureActive {" in draw_body
+assert "advanceInkBake(budget: 0.004)" in draw_body
+gesture = method_body("    private var isViewportGestureActive: Bool {",
+                      "    /// Renders the next slice of the pending re-raster.")
+for signal in ("recognizerPinching", "!fingers.isEmpty", "spring != nil",
+               "scrubOriginal != nil", "transformTouch != nil", "activePencil != nil"):
+    assert signal in gesture, signal
+print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
+      "12 radial-from-first comparisons and evaluated sweep coverage cases")

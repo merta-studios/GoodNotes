@@ -65,7 +65,7 @@ assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'survivor.noteParent = stroke.noteParent' in v
 assert 'pageFrame.width / 720' in v
-assert 'previewOverlay.eraserNoteClip = screenRect(sheet)' in v
+assert 'previewOverlay.eraserNoteClip = rect' in v
 assert 'ctx.clip(to: eraserNoteClip)' in v
 assert 'if wasSquare && !square { dockGripOffset = .zero }' in v
 assert 'setDockCenterImmediately(point)' in v
