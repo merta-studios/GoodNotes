@@ -378,5 +378,19 @@ open_end = view.index("\n    }", open_start)
 assert "noteCollapsed" in view[open_start:open_end], "openNote ignores collapsed sheets"
 assert "noteSlots.reversed()" in view[open_start:open_end], "openNote scans the page"
 
+
+# P20: the lasso/tape note-ink lookups use the index, and the index entry is
+# only trusted while the slot still names that owner.
+assert "noteChildSlotIndices(of: sheet.id)" in view
+assert "noteChildSlotIndices(of: note.id)" in view
+assert "noteChildSlotIndices(of: id)" in view
+helper_start = view.index("private func noteChildSlotIndices(of noteID: UUID) -> [Int] {")
+helper_end = view.index("\n    }", helper_start)
+helper = view[helper_start:helper_end]
+assert "page.strokes[$0].noteParent == noteID" in helper, "an index hint is trusted blindly"
+transfer = view[view.index("(dropTargetNoteID != nil || dragSourceNoteID != nil) {"):]
+transfer = transfer[:transfer.index("dropTargetNoteID = nil")]
+assert "rebuildStrokeIndex()" in transfer, "a completed transfer leaves the note index stale"
+
 print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
       "12 radial-from-first comparisons and evaluated sweep coverage cases")

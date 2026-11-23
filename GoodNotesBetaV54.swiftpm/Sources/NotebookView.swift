@@ -3484,10 +3484,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             (lassoPoints.count < 4 || lassoMode == .rectangle) {
             let sourceNote = note(at: end)
             let insideInk = sourceNote.flatMap { note in
-                SelectionGeometry.hit(end, strokes: page.strokes.filter {
-                    $0.noteParent == note.id && tappableNoteGeometry($0) &&
-                        filtered($0, lasso: true)
-                }, radius: 10 / max(1, pageFrame.width), includePen: true)
+                SelectionGeometry.hit(end, strokes: noteChildSlotIndices(of: note.id).map {
+                    page.strokes[$0]
+                }.filter { tappableNoteGeometry($0) && filtered($0, lasso: true) },
+                    radius: 10 / max(1, pageFrame.width), includePen: true)
             }
             if insideInk == nil && toggleTape(at: end, pencil: true) { return }
             let hit = insideInk ?? sourceNote?.id ?? SelectionGeometry.hitShape(end,
@@ -3526,7 +3526,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         let source = note(at: first).flatMap { $0.noteCollapsed ? nil : $0.id }
-        let internalInk = source.map { id in page.strokes.filter { $0.noteParent == id } } ?? []
+        let internalInk = source.map { id in
+            noteChildSlotIndices(of: id).map { page.strokes[$0] }
+        } ?? []
         // Crossing the note edge selects the note and paper, not its ink.
         let staysInside = source.flatMap { id in
             indexedStroke(withID: id)
@@ -4108,6 +4110,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return result
     }
 
+    /// Slots of the ink that belongs to one note sheet, from the note index.
+    /// An entry is only trusted while the slot still names this owner, so a
+    /// reassignment that has not rebuilt the index degrades instead of lying.
+    private func noteChildSlotIndices(of noteID: UUID) -> [Int] {
+        let cached = noteChildSlots[noteID] ?? []
+        guard !cached.isEmpty else {
+            // No entry at all: only a full scan can prove the sheet is empty.
+            var scanned: [Int] = []
+            for index in page.strokes.indices where page.strokes[index].noteParent == noteID {
+                scanned.append(index)
+            }
+            return scanned
+        }
+        return cached.filter {
+            page.strokes.indices.contains($0) && page.strokes[$0].noteParent == noteID
+        }
+    }
+
     /// IDs of the ink that belongs to one note sheet, from the note index.
     private func noteChildIDs(of noteID: UUID) -> [UUID] {
         var ids: [UUID] = []
@@ -4164,6 +4184,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             for index in page.strokes.indices where selectedIDs.contains(page.strokes[index].id) {
                 page.strokes[index].noteParent = dropTargetNoteID
             }
+            // The ink changed owner, so the note index is rebuilt once on lift.
+            rebuildStrokeIndex()
         }
         dropTargetNoteID = nil
         dragSourceNoteID = nil
@@ -7684,9 +7706,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     }
                     if let sheet = note(at: normalized(location)), !sheet.noteCollapsed,
                        let inkID = SelectionGeometry.hit(normalized(location),
-                            strokes: page.strokes.filter {
-                                $0.noteParent == sheet.id && tappableNoteGeometry($0)
-                            }, radius: 10 / max(1, pageFrame.width), includePen: true),
+                            strokes: noteChildSlotIndices(of: sheet.id).map {
+                                page.strokes[$0]
+                            }.filter { tappableNoteGeometry($0) },
+                            radius: 10 / max(1, pageFrame.width), includePen: true),
                        !selectedIDs.contains(inkID) {
                         selectSingleStroke(inkID)
                         activePencil = nil
