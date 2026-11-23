@@ -75,6 +75,15 @@ assert "commitStrokeToCache(stroke)" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
 assert "commitStrokeToCache(nil)" in source
 
+# P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
+# but rasterize only one grain cloud per captured source point.
+pencil_render = method_body("if stroke.tool == .pencil && !stroke.isClosedFragment {",
+                            "if points.count == 1 {")
+assert "let subdivisions: Int = index == 0 ? 0 : 1" in pencil_render
+assert "estimatedSteps" not in pencil_render
+assert "PencilGrain.draw(in: ctx" in pencil_render
+assert "PencilGrainAtlas" not in source
+
 # P11 source-shape checks: update the farthest displacement FROM FIRST, not
 # the distance between consecutive samples. These checks do not establish
 # UIKit behavior or device performance.

@@ -5065,11 +5065,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let end = stroke.samples[sourceIndices[index]]
                 let start = stroke.samples[sourceIndices[max(0, index - 1)]]
                 let previous = points[max(0, index - 1)]
-                let length = hypot(points[index].x - previous.x, points[index].y - previous.y)
                 let pixelScale = frame.width / max(1, pageSize.width)
-                let spacing: CGFloat = max(1.5 * pixelScale, min(width * 0.32, 4 * pixelScale))
-                let estimatedSteps: Int = Int(ceil(length / spacing))
-                let subdivisions: Int = index == 0 ? 0 : max(1, min(12, estimatedSteps))
+                // Safe P3 fallback: keep the existing deterministic grain
+                // renderer and stamp once per captured point, not up to 12
+                // interpolated subdivisions along each sample pair.
+                let subdivisions: Int = index == 0 ? 0 : 1
                 for part in (index == 0 ? 0 : 1)...subdivisions {
                     let fraction = index == 0 ? CGFloat(0) : CGFloat(part) / CGFloat(subdivisions)
                     let center = CGPoint(x: previous.x + (points[index].x - previous.x) * fraction,
