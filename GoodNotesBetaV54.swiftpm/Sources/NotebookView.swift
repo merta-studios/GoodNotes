@@ -246,6 +246,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var transformStart: CGPoint = .zero
     private var transformBounds: CGRect = .zero
     private var transformBefore: [InkStroke] = []
+    // The drag resolves a handful of strokes by ID every frame. Look them up in
+    // the snapshot dictionary instead of searching the whole array each time.
+    private var transformSourceByID: [UUID: InkStroke] = [:]
+    // Selected strokes in page order, so the rotation reference keeps the
+    // "first selected stroke" meaning of the former page-wide search.
+    private var transformSelectionSnapshots: [InkStroke] = []
+    // Every fragment slot on the page in PAINT ORDER, so the endpoint merge
+    // search keeps the "first fragment in page order wins" result of the former
+    // page-wide loop without walking 5.000 strokes per frame.
+    private var transformFragmentSlots: [Int] = []
     // Slots the running transform owns. Only these are rewritten per frame;
     // every other page slot keeps its value untouched.
     private var transformTouchedSlots: [Int] = []
@@ -3604,6 +3614,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformStart = normalized(screenPoint)
         transformBefore = page.strokes
         transformTouchedSlots = transformSlots(for: selectedIDs)
+        // Both lookups below are built once per drag, not per frame.
+        transformSourceByID = [:]
+        transformSourceByID.reserveCapacity(transformTouchedSlots.count)
+        for index in transformTouchedSlots where page.strokes.indices.contains(index) {
+            transformSourceByID[page.strokes[index].id] = page.strokes[index]
+        }
+        transformFragmentSlots = []
+        for index in page.strokes.indices where page.strokes[index].wasShapeFragment {
+            transformFragmentSlots.append(index)
+        }
+        transformSelectionSnapshots = transformBefore.filter { selectedIDs.contains($0.id) }
         transformPaintedUnion = .null
         transformPixelWindow = .null
         transformMovesNoteSheet = transformTouchedSlots.contains {
@@ -3766,7 +3787,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if rotate && (selectionResize || barrelRotationActive) {
             let step = CGFloat.pi / 4
-            let reference = transformBefore.first(where: { selectedIDs.contains($0.id) })?
+            let reference = transformSelectionSnapshots.first?
                 .shape?.corners
             let axes = reference?.count == 4 ? (reference ?? frame) : frame
             let base = axes.count == 4 ? atan2(
@@ -3865,7 +3886,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var closingTarget: CGPoint?
         mergingFragment = nil
         if directHandle, let handle = transformHandle, let id = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == id }),
+           let source = transformSourceByID[id],
            source.wasShapeFragment && !source.isClosedFragment && source.samples.count >= 4,
            clippedHandleIndices.indices.contains(handle) {
             let vertex = clippedHandleIndices[handle]
@@ -3879,8 +3900,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     // A second erased contour may contribute either of its
                     // endpoints. Attach the two chains as ONE fragment.
                     let reach: CGFloat = lastSnapAnchor == nil ? 15 : 25
-                    for candidate in page.strokes where candidate.id != id &&
-                        candidate.wasShapeFragment && !candidate.isClosedFragment {
+                    for candidateSlot in transformFragmentSlots {
+                        guard page.strokes.indices.contains(candidateSlot) else { continue }
+                        let candidate = page.strokes[candidateSlot]
+                        guard candidate.id != id, !candidate.isClosedFragment else { continue }
                         for end in [0, candidate.samples.count - 1] where end >= 0 {
                             let anchor = candidate.samples[end].point
                             if hypot((point.x - anchor.x) * pageFrame.width,
@@ -3899,7 +3922,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Do not clear the shape's latched anchor before its 20pt hysteresis
         // check below. Only fragment endpoints use this separate snap path.
         if directHandle, let id = selectionDirectShape,
-           transformBefore.first(where: { $0.id == id })?.wasShapeFragment == true {
+           transformSourceByID[id]?.wasShapeFragment == true {
             reportSnap(closingTarget, tip: point)
         }
         func updatedStroke(_ original: InkStroke) -> InkStroke {
@@ -3911,7 +3934,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // their original coordinates relative to the note's top left.
             if let parentID = original.noteParent, selectionResize,
                transformHandle != nil, !rotate, selectedIDs.contains(parentID),
-               let oldNote = transformBefore.first(where: { $0.id == parentID }) {
+               let oldNote = transformSourceByID[parentID] {
                 let old = StickyNoteGeometry.rect(oldNote).origin
                 let resizedNote = SelectionGeometry.transformed(oldNote, by: apply,
                     keepShape: true)
@@ -3962,7 +3985,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dragSourceNoteID = nil
         let editingNoteShapeInPoints: Bool
         if !selectionResize, let shapeID = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == shapeID }) {
+           let source = transformSourceByID[shapeID] {
             editingNoteShapeInPoints = source.noteParent != nil
         } else {
             editingNoteShapeInPoints = false
@@ -4134,6 +4157,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         mergingFragment = nil
         transformTouch = nil
         transformBefore.removeAll()
+        transformSourceByID.removeAll()
+        transformSelectionSnapshots.removeAll()
+        transformFragmentSlots.removeAll()
         transformTouchedSlots.removeAll(keepingCapacity: true)
         transformEditSlots.removeAll(keepingCapacity: true)
         transformPaintedUnion = .null

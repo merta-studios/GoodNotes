@@ -331,5 +331,24 @@ gesture = method_body("    private var isViewportGestureActive: Bool {",
 for signal in ("recognizerPinching", "!fingers.isEmpty", "spring != nil",
                "scrubOriginal != nil", "transformTouch != nil", "activePencil != nil"):
     assert signal in gesture, signal
+
+# P19: the frame loop must not search the page snapshot for a stroke it can
+# look up directly, and the fragment merge search must use a prepared slot list.
+view = (root / "GoodNotesBetaV54.swiftpm" / "Sources" / "NotebookView.swift").read_text()
+loop_start = view.index("func updatedStroke(_ original: InkStroke) -> InkStroke {")
+loop_end = view.index("for index in transformEditSlots where transformBefore.indices.contains(index)")
+frame_loop = view[loop_start:loop_end]
+assert "transformBefore.first(where:" not in frame_loop, "the frame loop searches the snapshot"
+assert "transformSourceByID[" in frame_loop, "the frame loop resolves strokes by dictionary"
+# Stable window: from the reach constant to the closing decision.
+snap_start = view.index("let reach: CGFloat = lastSnapAnchor == nil ? 15 : 25")
+snap_end = view.index("closingFragment = closingTarget != nil && mergingFragment == nil", snap_start)
+snap = view[snap_start:snap_end]
+assert "transformFragmentSlots" in snap, "the merge search lost its prepared slot list"
+assert "for candidate in page.strokes" not in snap, "the merge search scans the page"
+assert "in page.strokes " not in snap and "in page.strokes{" not in snap, (
+    "the merge search iterates the page")
+assert "first(where:" not in snap, "the merge region searches linearly"
+
 print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
       "12 radial-from-first comparisons and evaluated sweep coverage cases")
