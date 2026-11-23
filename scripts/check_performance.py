@@ -415,5 +415,10 @@ assert "stroke.shape != nil" in helper and "stroke.isClosedFragment" in helper
 assert view.count("} ?? SelectionGeometry.hitShape(") == 2, (
     "a body hit lost its fallback to the exact page query")
 
+
+# P22: the pencil-down steal check is bounded to the tip when the grid can answer.
+assert "bodyHitCandidates(at: normalized(location)" in view
+assert "?? page.strokes\n" in view, "the steal check lost its exact fallback"
+
 print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
       "12 radial-from-first comparisons and evaluated sweep coverage cases")

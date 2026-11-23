@@ -7739,7 +7739,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     // the old selection's large interior/handle hit region.
                     if !selectedIDs.isEmpty {
                         let selectedParents = Set(selectedStrokes.compactMap(\.noteParent))
-                        let unselected = page.strokes.filter { ink in
+                        // Only the strokes under the tip can steal the touch.
+                        // When the grid cannot answer exactly, the whole page
+                        // is used exactly as before.
+                        let tipRadius = 9 / max(1, pageFrame.width)
+                        let nearby = bodyHitCandidates(at: normalized(location),
+                                                       radius: tipRadius) ?? page.strokes
+                        let unselected = nearby.filter { ink in
                             !selectedIDs.contains(ink.id) && !selectedParents.contains(ink.id) &&
                             !(ink.noteParent.map { selectedIDs.contains($0) } ?? false) &&
                             filtered(ink, lasso: true) &&
