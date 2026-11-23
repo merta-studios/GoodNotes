@@ -5452,18 +5452,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // limits candidates to the dirty region; geometry-wide edits stay full.
         if activePencil != nil && tool == .eraser {
             // The page layer underlays every pixel except this sweep, so only
-            // the sweep's candidates are re-rendered here. Blank sheet first:
-            // the underlay there still shows the pre-erase pixels.
-            let sheet = frame.intersection(dirty)
-            if !sheet.isNull && !sheet.isEmpty {
-                ctx.saveGState()
-                ctx.clip(to: sheet)
-                UIColor.white.setFill() // The sheet remains white even in Dark Mode.
-                ctx.fill(sheet)
-                ctx.restoreGState()
-            }
-            drawInk(in: ctx, frame: frame, includePredictedGhost: true,
-                    limitedTo: dirty)
+            // the sweep's candidates are re-rendered here - in the same stable
+            // layer order as always. The sheet is repainted first on the range
+            // that carries paper under ink (marker and ink layers); notes keep
+            // their own opaque sheet and shadow.
+            drawErasedSweep(in: ctx, frame: frame, dirty: dirty)
             return
         }
         // Selection edits keep the retained page raster. Only the source
@@ -5533,6 +5526,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         ctx.restoreGState()
+    }
+
+    /// Re-render one eraser sweep above the composited page layer.
+    private func drawErasedSweep(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
+        let region = frame.intersection(dirty)
+        guard !region.isNull, !region.isEmpty else { return }
+        // Markers and ink are painted onto paper, so that part of the sweep has
+        // to start from a blank sheet. Completely transparent tape must not be
+        // erased into a white patch over plain paper / the desk.
+        let changedMarkers = eraserWorkingStrokes.contains { _, pieces in
+            pieces.contains { !$0.isNote && $0.noteParent == nil &&
+                ($0.tool == .highlighter || $0.tool == .fineliner ||
+                 $0.tool == .pencil || $0.tool == .drawShape) }
+        }
+        if changedMarkers {
+            ctx.saveGState()
+            ctx.clip(to: region)
+            UIColor.white.setFill() // The sheet remains white even in Dark Mode.
+            ctx.fill(region)
+            ctx.restoreGState()
+        }
+        drawInk(in: ctx, frame: frame, includePredictedGhost: true, limitedTo: dirty)
     }
 
     /// Paint only ink that the composited page layer does not contain: strokes

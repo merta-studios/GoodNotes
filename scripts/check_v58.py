@@ -136,6 +136,13 @@ eraser = method_body("private func eraseAtPoints(",
                      "private func finishEraserPreview(")
 assert "strokeIDs(near: sweep, includingAlways: true)" in eraser
 assert "if let previous {" in eraser
+# The erase sweep is repainted above the page layer; it may only whiten paper
+# where a paper-backed layer actually changed (opaque tape/notes keep theirs).
+sweep = method_body("private func drawErasedSweep(",
+                    "    /// Paint only ink that the composited page layer does not contain:")
+assert "if changedMarkers {" in sweep
+assert "$0.tool == .highlighter" in sweep and "$0.tool == .pencil" in sweep
+assert "drawInk(in: ctx, frame: frame, includePredictedGhost: true, limitedTo: dirty)" in sweep
 assert "rebuildStrokeIndex()" not in eraser
 assert "page.strokes = page.strokes.flatMap" not in eraser
 
