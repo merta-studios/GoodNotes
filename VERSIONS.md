@@ -1,6 +1,6 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 57** (`VERSION` ist maßgeblich).
+**Aktuelle Version: 57** (`VERSION` ist maßgeblich). Der vollständige V57-Stand aus PR [#68](https://github.com/merta-studios/GoodNotes/pull/68) wurde mit Wiederherstellungs-PR [#73](https://github.com/merta-studios/GoodNotes/pull/73) erneut aktiviert; die V58-/V59-Snapshots bleiben in der GitHub-Historie erhalten.
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
