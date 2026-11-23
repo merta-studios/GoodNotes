@@ -5362,6 +5362,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if stroke.tool == .pencil { ctx.setAlpha(alpha * 0.72) }
             ctx.setLineCap(.round) // Even the first live Fountain segment is round.
             var lengthAlong: CGFloat = 0
+            let rasterAlpha = stroke.tool == .pencil ? alpha * 0.72 : alpha
+            let canBatch = rasterAlpha >= 0.999
+            let widthTolerance: CGFloat = 0.05
+            var batchedWidth: CGFloat = -1
+            var batch = CGMutablePath()
+            @inline(__always) func flushBatch() {
+                guard batchedWidth > 0, !batch.isEmpty else { return }
+                ctx.setLineWidth(batchedWidth)
+                ctx.addPath(batch)
+                ctx.drawPath(using: .stroke)
+                batch = CGMutablePath()
+            }
             for index in points.indices.dropFirst() {
                 let pressure = stroke.samples.indices.contains(sourceIndices[index]) ?
                     CGFloat(stroke.samples[sourceIndices[index]].force) : 0.5
@@ -5377,7 +5389,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let fountain = appearance.kind == "fountain" ?
                     (1 + abs(cos(roll)) * CGFloat(appearance.sharpness) / 180) *
                     (1.07 - CGFloat(appearance.rounding) * 0.045) : 1
-                ctx.setLineWidth(max(0.6, width * nibFactor * fountain))
+                let newWidth = max(0.6, width * nibFactor * fountain)
                 let segment = hypot(points[index].x - points[index - 1].x,
                                     points[index].y - points[index - 1].y)
                 lengthAlong += segment
@@ -5385,9 +5397,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     (appearance.pattern == .dashed && Int(lengthAlong / max(1, width * 4)) % 2 == 0) ||
                     (appearance.pattern == .dotted && Int(lengthAlong / max(1, width * 2)) % 3 == 0)
                 if paint {
-                    ctx.move(to: points[index - 1]); ctx.addLine(to: points[index]); ctx.strokePath()
+                    if canBatch {
+                        if abs(newWidth - batchedWidth) > widthTolerance {
+                            flushBatch()
+                            batchedWidth = newWidth
+                        }
+                        batch.move(to: points[index - 1])
+                        batch.addLine(to: points[index])
+                    } else {
+                        // Flush each translucent segment individually so its
+                        // overlapping joints retain V53's original opacity.
+                        batchedWidth = newWidth
+                        batch.move(to: points[index - 1])
+                        batch.addLine(to: points[index])
+                        flushBatch()
+                    }
                 }
                 if stroke.tool == .pencil && index % 7 == 0 {
+                    // Flush any opaque line batch before changing alpha for grain.
+                    flushBatch()
                     // A light, pressure-dependent graphite grain follows the
                     // actual stroke tangent. No loose random dashes or a
                     // second heavy per-sample rendering pass.
@@ -5406,6 +5434,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     ctx.setAlpha(alpha * 0.72)
                 }
             }
+            flushBatch()
         } else {
             if appearance.pattern == .dashed { ctx.setLineDash(phase: 0, lengths: [width*3, width*2]) }
             if appearance.pattern == .dotted { ctx.setLineDash(phase: 0, lengths: [0.1, width*2.3]) }
