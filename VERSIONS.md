@@ -87,4 +87,4 @@ Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur W
 
 | 51 | `GoodNotesBetaV51.swiftpm` | [#57](https://github.com/merta-studios/GoodNotes/pull/57) | Geräte-Nachbesserungen für Dock-Rückkehr, Füller-Hover/Druck, Tape-Vorschau, Laser-Sperrflächen und Zettel-Punktbearbeitung/Falte; iPad/Pencil-Test ausstehend. |
 | 52 | `GoodNotesBetaV52.swiftpm` | [#58](https://github.com/merta-studios/GoodNotes/pull/58) | Füller-Druckbereich, Tape-Vorschau, Snap-Raster, rotierte Auswahlgriffe, Laser-Abdeckung und Zettel-Anker/Falz nachgeschärft; iPad/Pencil-Test ausstehend. |
-| 53 | `GoodNotesBetaV53.swiftpm` | PR offen | Dirty-Rects und inkrementell aktualisierte CGLayer-Ink-Caches; iPad/Pencil- und Instruments-Messungen ausstehend. |
+| 53 | `GoodNotesBetaV53.swiftpm` | [#59](https://github.com/merta-studios/GoodNotes/pull/59) | Dirty-Rects und inkrementell aktualisierte CGLayer-Ink-Caches; iPad/Pencil- und Instruments-Messungen ausstehend. |
