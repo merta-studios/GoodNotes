@@ -2549,9 +2549,108 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    private func changedRegion(before: [InkStroke], after: [InkStroke]) -> CGRect {
+        let localFrame = CGRect(origin: .zero, size: pageFrame.size)
+        var beforeByID: [UUID: [InkStroke]] = [:]
+        var afterByID: [UUID: [InkStroke]] = [:]
+        beforeByID.reserveCapacity(before.count)
+        afterByID.reserveCapacity(after.count)
+        for stroke in before { beforeByID[stroke.id, default: []].append(stroke) }
+        for stroke in after { afterByID[stroke.id, default: []].append(stroke) }
+        guard beforeByID.values.allSatisfy({ $0.count == 1 }),
+              afterByID.values.allSatisfy({ $0.count == 1 }) else { return .null }
+        let beforeOrder = before.map(\.id).filter { afterByID[$0] != nil }
+        let afterOrder = after.map(\.id).filter { beforeByID[$0] != nil }
+        // Reordering unchanged strokes can alter translucent compositing even
+        // when their individual values are identical; do a full rebuild then.
+        guard beforeOrder == afterOrder else { return .null }
+        var identifiers = Set(beforeByID.keys)
+        identifiers.formUnion(afterByID.keys)
+
+        var region = CGRect.null
+        var foundChange = false
+        func include(_ stroke: InkStroke) -> Bool {
+            let dirty = dirtyRect(for: stroke, frame: localFrame)
+            guard !dirty.isNull, !dirty.isEmpty else { return false }
+            region = region.isNull ? dirty : region.union(dirty)
+            return true
+        }
+        for id in identifiers {
+            let old = beforeByID[id] ?? []
+            let new = afterByID[id] ?? []
+            for index in 0..<max(old.count, new.count) {
+                let previous: InkStroke? = index < old.count ? old[index] : nil
+                let current: InkStroke? = index < new.count ? new[index] : nil
+                if let previous, let current, previous == current { continue }
+                foundChange = true
+                if let previous, !include(previous) { return .null }
+                if let current, !include(current) { return .null }
+            }
+        }
+        // A no-op history entry has no dirty region; keep the safe full fallback.
+        return foundChange ? region : .null
+    }
+
+    /// Clears and re-renders the current cached layers inside a local-page region.
+    private func rebakeInkRegion(_ region: CGRect, previousStrokeCount: Int) -> Bool {
+#if DEBUG
+        let perfStart = CACurrentMediaTime()
+        defer {
+            record(&commitTimes, since: perfStart)
+            updatePerfHUD()
+        }
+#endif
+        let frame = pageFrame
+        let scale = cacheScale(for: frame.size)
+        guard frame.width > 0, frame.height > 0,
+              inkLayerCount == previousStrokeCount,
+              inkLayerSize == frame.size, inkLayerScale == scale else { return false }
+        let localFrame = CGRect(origin: .zero, size: frame.size)
+        let clippedRegion = region.intersection(localFrame)
+        guard !clippedRegion.isNull, !clippedRegion.isEmpty else {
+            inkLayerCount = page.strokes.count
+            return true
+        }
+
+        for layerIndex in 0...3 {
+            let strokes = layerBuckets[layerIndex].map { page.strokes[$0] }
+            let intersecting = orderedLayerStrokes(strokes, layer: layerIndex).filter {
+                dirtyRect(for: $0, frame: localFrame).intersects(region)
+            }
+            let layer: CGLayer
+            if let existing = inkLayers[layerIndex] {
+                layer = existing
+            } else if !intersecting.isEmpty, intersecting.count == strokes.count,
+                      let created = makeInkLayer(size: frame.size, scale: scale) {
+                layer = created
+            } else if !intersecting.isEmpty || !strokes.isEmpty {
+                return false
+            } else {
+                continue
+            }
+            guard let bitmap = layer.context else { return false }
+            bitmap.saveGState()
+            bitmap.clip(to: clippedRegion)
+            bitmap.clear(clippedRegion)
+            prepareInkContext(bitmap)
+            for stroke in intersecting {
+                renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+            }
+            bitmap.restoreGState()
+            inkLayers[layerIndex] = layer
+        }
+
+        inkLayerCount = page.strokes.count
+        inkLayerSize = frame.size
+        inkLayerScale = scale
+        invalidateInk(region.offsetBy(dx: frame.minX, dy: frame.minY))
+        return true
+    }
+
     private func performUndo(steps: Int) {
         guard activePencil == nil, steps > 0, !undoStack.isEmpty else { return }
         clearSelection()
+        let before = page.strokes
         for _ in 0..<min(steps, undoStack.count) {
             let entry = undoStack.removeLast()
             page.strokes = entry.before
@@ -2559,8 +2658,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if redoStack.count > 30 { redoStack.removeFirst() }
         }
         rebuildStrokeIndex()
-        invalidateInkLayers()
-        rebuildInkLayers()
+        let dirty = changedRegion(before: before, after: page.strokes)
+        if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: before.count) {
+            invalidateInkLayers()
+            rebuildInkLayers()
+        }
         updateHistoryButtons()
         updateHoverCursor()
     }
@@ -2574,6 +2676,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func performRedo(steps: Int) {
         guard activePencil == nil, steps > 0, !redoStack.isEmpty else { return }
         clearSelection()
+        let before = page.strokes
         for _ in 0..<min(steps, redoStack.count) {
             let entry = redoStack.removeLast()
             page.strokes = entry.after
@@ -2581,8 +2684,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if undoStack.count > 30 { undoStack.removeFirst() }
         }
         rebuildStrokeIndex()
-        invalidateInkLayers()
-        rebuildInkLayers()
+        let dirty = changedRegion(before: before, after: page.strokes)
+        if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: before.count) {
+            invalidateInkLayers()
+            rebuildInkLayers()
+        }
         updateHistoryButtons()
         updateHoverCursor()
     }
