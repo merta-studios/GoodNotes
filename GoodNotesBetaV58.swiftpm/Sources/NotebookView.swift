@@ -365,6 +365,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Current on-screen footprint of the moved selection. Compared against the
     // footprint it started in so a leaving selection is repainted only once.
     private var transformLiveSelectionRect: CGRect = .null
+    private var transformPreviousSelectionRect: CGRect = .null
     // True when a sample changes real geometry (point/shape handles or a note
     // sheet) rather than merely placing the selection. Frozen at touch-down so
     // the move path never rescans the selection.
@@ -3480,6 +3481,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             transformBackdropLayers[layerIndex] = layer
         }
         transformBackdropReady = true
+        transformLiveSelectionRect = .null
+        transformPreviousSelectionRect = .null
         prepareSelectionRaster()
     }
 
@@ -4020,13 +4023,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // The moved footprint is derived from the cached selection rectangle and
         // its affine transform: four corners instead of every selected sample.
+        // Invalidate only what this sample actually moved: the selection's
+        // previous footprint, its current one, and - on the first update - the
+        // footprint it is leaving. A long drag therefore costs two selection
+        // rectangles per sample instead of one growing union.
         if !transformSelectionRect.isNull {
             let canvas = transformSelectionRect.offsetBy(dx: pageFrame.minX,
                                                          dy: pageFrame.minY)
             let moved = canvas.applying(transformLiveAffine).insetBy(dx: -24, dy: -24)
+            var dirty = moved
+            if !transformLiveSelectionRect.isNull {
+                dirty = dirty.union(transformLiveSelectionRect)
+            }
+            transformPreviousSelectionRect = transformLiveSelectionRect
             transformLiveSelectionRect = moved
-            transformDirtyRect = transformDirtyRect.isNull ? moved :
-                transformDirtyRect.union(moved)
+            transformDirtyRect = dirty
         }
         // Only geometry that moves needs new pixels. When the whole edit is a
         // run-time affine transform of the cached selection bitmap, the layer
@@ -4105,6 +4116,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformLiveAffine = .identity
         transformLiveInvalidRect = .null
         transformLiveSelectionRect = .null
+        transformPreviousSelectionRect = .null
         transformPreviewIndices.removeAll(keepingCapacity: true)
         transformPreviewIndicesByLayer = [[], [], [], []]
         transformPreviewIDs.removeAll(keepingCapacity: true)
@@ -5597,18 +5609,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                         frame: CGRect) {
         let clipRect = dirty
         guard !clipRect.isNull, !clipRect.isEmpty else { return }
-        // Once the selection has completely left the footprint it started in,
-        // that whole footprint is already correct on the transient layer and
-        // never has to be touched again. Shrinking it keeps a long drag
-        // proportional to the selection, not to the distance travelled.
-        if !transformLiveSelectionRect.isNull, !transformLiveAffine.isIdentity {
-            let footprint = transformBackdropRect.offsetBy(dx: frame.minX, dy: frame.minY)
-            if !footprint.intersects(transformLiveSelectionRect) {
-                transformBackdropRect = .null
-                transformDirtyRect = .null
-                return
-            }
-        }
+        // The backdrop is kept for the whole gesture: the transient layer is
+        // repainted piecewise, so any rect that still shows the gesture's
+        // starting pixels must be reconstructible. Once the selection has left
+        // it, `sourceClip` simply intersects to nothing.
         let sourceRect = transformBackdropRect.offsetBy(dx: frame.minX, dy: frame.minY)
         let sheet = frame.intersection(bounds)
         let sourceClip = sourceRect.intersection(clipRect).intersection(sheet)
