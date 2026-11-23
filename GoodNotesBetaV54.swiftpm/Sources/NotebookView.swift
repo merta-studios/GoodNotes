@@ -7712,10 +7712,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         appearance: currentAppearance())
                     if StickyNoteGeometry.canAttach(ink) {
                         let tip = normalized(location)
-                        ink.noteParent = page.strokes.last(where: {
-                            $0.isNote && !$0.noteCollapsed &&
-                            StickyNoteGeometry.contains(tip, note: $0)
-                        })?.id
+                        // Same rule as `note(at:)`; the note index replaces a
+                        // page-wide scan on every new stroke.
+                        ink.noteParent = note(at: tip)?.id
                     }
                     page.strokes.append(ink)
                     rebuildStrokeIndex()

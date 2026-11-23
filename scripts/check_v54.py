@@ -6,7 +6,8 @@ v = (p / 'NotebookView.swift').read_text()
 assert 'select(lastNonEraserTool, from: sender)' in v
 assert 'hold.initialLocation(in: self)' in v and 'dockFollowLink' in v
 assert 'StickyNoteGeometry.make(at:' in v
-assert 'noteParent = page.strokes.last(where:' in v
+assert 'ink.noteParent = note(at: tip)?.id' in v
+assert 'for index in noteSlots.reversed()' in v and 'StickyNoteGeometry.contains(point, note: stroke)' in v
 assert 'dropTargetNoteID' in v and 'drawCachedInk' in v
 assert 'if stroke.isNote || stroke.noteParent != nil { return 3 }' in v
 assert 'suppressHoverUntilLift' in v
