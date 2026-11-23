@@ -29,7 +29,7 @@ jobs:
           extension Bundle { static let module: Bundle = .main }
           SWIFT
           set +e
-          xcrun swiftc -typecheck -parse-as-library \
+          xcrun swiftc -typecheck -parse-as-library -D DEBUG \
             -target arm64-apple-ios17.0-simulator \
             -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             -Xfrontend -warn-long-expression-type-checking=1000 \

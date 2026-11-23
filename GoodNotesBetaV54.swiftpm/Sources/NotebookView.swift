@@ -346,6 +346,46 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var drawTimes: [Double] = []
     private var touchTimes: [Double] = []
     private var commitTimes: [Double] = []
+
+    private enum ProfiledGesture: String, CaseIterable {
+        case pinch = "Pinch"
+        case pan = "Pan"
+        case selectionDrag = "Selection drag"
+        case eraser = "Eraser"
+    }
+
+    private struct GestureProfile {
+        let gesture: ProfiledGesture
+        let strokeCountAtStart: Int
+        let startedAt: CFTimeInterval
+        var strokeCountAtEnd = 0
+        var elapsedMS = 0.0
+        var frameCount = 0
+        var frameTotalMS = 0.0
+        var frameMaxMS = 0.0
+        var fullPageRenderCount = 0
+        var fullPageRenderTotalMS = 0.0
+        var fullPageRenderMaxMS = 0.0
+        var touchUpdateCount = 0
+        var touchUpdateTotalMS = 0.0
+        var touchUpdateMaxMS = 0.0
+        var eraserPassCount = 0
+        var eraserPassTotalMS = 0.0
+        var eraserPassMaxMS = 0.0
+        var hoverUpdateCount = 0
+        var hoverUpdateTotalMS = 0.0
+        var hoverUpdateMaxMS = 0.0
+        var noteLookupCount = 0
+        var noteLookupTotalMS = 0.0
+        var noteLookupMaxMS = 0.0
+        var hoverNoteFilterCount = 0
+        var hoverNoteFilterTotalMS = 0.0
+        var hoverNoteFilterMaxMS = 0.0
+    }
+
+    private var gestureProfileCaptureEnabled = false
+    private var activeGestureProfile: GestureProfile?
+    private var completedGestureProfiles: [GestureProfile] = []
 #endif
 
     /// Coalesce canvas invalidations while asking UIKit to redraw only their union.
@@ -507,6 +547,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             },
             UIAction(title: "Audit O(n)", image: UIImage(systemName: "chart.bar")) { [weak self] _ in
                 self?.auditStrokeCountIndependence()
+            },
+            UIAction(title: "Start 4-gesture capture", image: UIImage(systemName: "record.circle")) { [weak self] _ in
+                self?.startGestureProfileCapture()
+            },
+            UIAction(title: "Share gesture report", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                self?.shareGestureProfileReport()
             }
         ])
         perfMenuButton.showsMenuAsPrimaryAction = true
@@ -515,13 +561,191 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updatePerfHUD()
     }
 
+    private func startGestureProfileCapture() {
+        gestureProfileCaptureEnabled = true
+        activeGestureProfile = nil
+        completedGestureProfiles.removeAll(keepingCapacity: true)
+        updatePerfHUD()
+    }
+
+    private func beginGestureProfile(_ gesture: ProfiledGesture) {
+        guard gestureProfileCaptureEnabled else { return }
+        if activeGestureProfile?.gesture == gesture { return }
+        if activeGestureProfile != nil { finishActiveGestureProfile() }
+        activeGestureProfile = GestureProfile(gesture: gesture,
+            strokeCountAtStart: page.strokes.count, startedAt: CACurrentMediaTime())
+    }
+
+    private func finishGestureProfile(_ gesture: ProfiledGesture) {
+        guard activeGestureProfile?.gesture == gesture else { return }
+        finishActiveGestureProfile()
+    }
+
+    private func finishActiveGestureProfile() {
+        guard var profile = activeGestureProfile else { return }
+        profile.strokeCountAtEnd = page.strokes.count
+        profile.elapsedMS = (CACurrentMediaTime() - profile.startedAt) * 1000
+        completedGestureProfiles.append(profile)
+        activeGestureProfile = nil
+        if ProfiledGesture.allCases.allSatisfy({ gesture in
+            completedGestureProfiles.contains(where: { $0.gesture == gesture })
+        }) {
+            gestureProfileCaptureEnabled = false
+        }
+        updatePerfHUD()
+    }
+
+    private func recordGestureFrame(since start: CFTimeInterval) {
+        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
+        let elapsed = (CACurrentMediaTime() - start) * 1000
+        profile.frameCount += 1
+        profile.frameTotalMS += elapsed
+        profile.frameMaxMS = max(profile.frameMaxMS, elapsed)
+        activeGestureProfile = profile
+    }
+
+    private func recordFullPageRender(since start: CFTimeInterval) {
+        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
+        let elapsed = (CACurrentMediaTime() - start) * 1000
+        profile.fullPageRenderCount += 1
+        profile.fullPageRenderTotalMS += elapsed
+        profile.fullPageRenderMaxMS = max(profile.fullPageRenderMaxMS, elapsed)
+        activeGestureProfile = profile
+    }
+
+    private func recordGestureTouchUpdate(since start: CFTimeInterval) {
+        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
+        let elapsed = (CACurrentMediaTime() - start) * 1000
+        profile.touchUpdateCount += 1
+        profile.touchUpdateTotalMS += elapsed
+        profile.touchUpdateMaxMS = max(profile.touchUpdateMaxMS, elapsed)
+        activeGestureProfile = profile
+    }
+
+    private func recordEraserPass(since start: CFTimeInterval) {
+        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
+        let elapsed = (CACurrentMediaTime() - start) * 1000
+        profile.eraserPassCount += 1
+        profile.eraserPassTotalMS += elapsed
+        profile.eraserPassMaxMS = max(profile.eraserPassMaxMS, elapsed)
+        activeGestureProfile = profile
+    }
+
+    private func recordHoverUpdate(since start: CFTimeInterval) {
+        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
+        let elapsed = (CACurrentMediaTime() - start) * 1000
+        profile.hoverUpdateCount += 1
+        profile.hoverUpdateTotalMS += elapsed
+        profile.hoverUpdateMaxMS = max(profile.hoverUpdateMaxMS, elapsed)
+        activeGestureProfile = profile
+    }
+
+    private func recordNoteLookup(since start: CFTimeInterval) {
+        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
+        let elapsed = (CACurrentMediaTime() - start) * 1000
+        profile.noteLookupCount += 1
+        profile.noteLookupTotalMS += elapsed
+        profile.noteLookupMaxMS = max(profile.noteLookupMaxMS, elapsed)
+        activeGestureProfile = profile
+    }
+
+    private func recordHoverNoteFilter(since start: CFTimeInterval) {
+        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
+        let elapsed = (CACurrentMediaTime() - start) * 1000
+        profile.hoverNoteFilterCount += 1
+        profile.hoverNoteFilterTotalMS += elapsed
+        profile.hoverNoteFilterMaxMS = max(profile.hoverNoteFilterMaxMS, elapsed)
+        activeGestureProfile = profile
+    }
+
+    private func gestureProfileReport() -> String {
+        func average(_ total: Double, _ count: Int) -> Double {
+            count == 0 ? 0 : total / Double(count)
+        }
+        var lines = ["GoodNotes gesture performance profile",
+                     "Captured: \(ISO8601DateFormatter().string(from: Date()))",
+                     "Canvas draw callbacks (render work, not display-link cadence) are timed as UIView draw(_:) duration.",
+                     "Full-page rendering means drawInk(limitedTo: nil).",
+                     "Auxiliary probes measure updateHoverCursor, note(at:), and its full-page note filter.", ""]
+        for (index, profile) in completedGestureProfiles.enumerated() {
+            lines.append("\(index + 1). \(profile.gesture.rawValue)")
+            lines.append(String(format: "  strokes: start %ld, end %ld; gesture duration %.2f ms",
+                                profile.strokeCountAtStart, profile.strokeCountAtEnd, profile.elapsedMS))
+            lines.append(String(format: "  canvas draw callbacks: %ld; draw ms avg %.3f, max %.3f",
+                                profile.frameCount, average(profile.frameTotalMS, profile.frameCount),
+                                profile.frameMaxMS))
+            lines.append(String(format: "  full-page drawInk: %ld calls; total %.3f ms, avg %.3f, max %.3f",
+                                profile.fullPageRenderCount, profile.fullPageRenderTotalMS,
+                                average(profile.fullPageRenderTotalMS, profile.fullPageRenderCount),
+                                profile.fullPageRenderMaxMS))
+            lines.append(String(format: "  Pencil update callbacks: %ld; total %.3f ms, avg %.3f, max %.3f",
+                                profile.touchUpdateCount, profile.touchUpdateTotalMS,
+                                average(profile.touchUpdateTotalMS, profile.touchUpdateCount),
+                                profile.touchUpdateMaxMS))
+            lines.append(String(format: "  eraseAtPoints: %ld calls; total %.3f ms, avg %.3f, max %.3f",
+                                profile.eraserPassCount, profile.eraserPassTotalMS,
+                                average(profile.eraserPassTotalMS, profile.eraserPassCount),
+                                profile.eraserPassMaxMS))
+            lines.append(String(format: "  updateHoverCursor: %ld calls; total %.3f ms, avg %.3f, max %.3f",
+                                profile.hoverUpdateCount, profile.hoverUpdateTotalMS,
+                                average(profile.hoverUpdateTotalMS, profile.hoverUpdateCount),
+                                profile.hoverUpdateMaxMS))
+            lines.append(String(format: "  note(at:) page scans: %ld calls; total %.3f ms, avg %.3f, max %.3f",
+                                profile.noteLookupCount, profile.noteLookupTotalMS,
+                                average(profile.noteLookupTotalMS, profile.noteLookupCount),
+                                profile.noteLookupMaxMS))
+            lines.append(String(format: "  eraser hover full-page note filters: %ld calls; total %.3f ms, avg %.3f, max %.3f",
+                                profile.hoverNoteFilterCount, profile.hoverNoteFilterTotalMS,
+                                average(profile.hoverNoteFilterTotalMS, profile.hoverNoteFilterCount),
+                                profile.hoverNoteFilterMaxMS))
+            lines.append("")
+        }
+        if completedGestureProfiles.isEmpty {
+            lines.append("No completed gesture samples yet. Start capture, then perform pinch, pan, selection drag, and eraser once each.")
+        }
+        if gestureProfileCaptureEnabled {
+            lines.append("Capture still active: some of the four gesture types are not recorded yet.")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func shareGestureProfileReport() {
+        let report = gestureProfileReport()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GoodNotes-Gesture-Profile.txt")
+        do {
+            try Data(report.utf8).write(to: url, options: .atomic)
+        } catch {
+            let alert = UIAlertController(title: "Report unavailable", message: error.localizedDescription,
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            presentingViewController?.present(alert, animated: true)
+            return
+        }
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = self
+            popover.sourceRect = perfMenuButton.frame
+            popover.permittedArrowDirections = [.up, .down]
+        }
+        presentingViewController?.present(activity, animated: true)
+    }
+
+    private var presentingViewController: UIViewController? {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let controller = current as? UIViewController { return controller }
+            responder = current.next
+        }
+        return nil
+    }
+
     private func record(_ samples: inout [Double], since start: CFTimeInterval) {
         samples.append((CACurrentMediaTime() - start) * 1000)
         if samples.count > 60 { samples.removeFirst(samples.count - 60) }
     }
 
     private func updatePerfHUDFrame() {
-        let height: CGFloat = 58
+        let height: CGFloat = 76
         let y = max(8, canvasRect.maxY - height - 8)
         let labelWidth = min(300, max(1, bounds.width - 54))
         perfLabel.frame = CGRect(x: 8, y: y, width: labelWidth, height: height)
@@ -534,10 +758,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
         }
         func maximum(_ values: [Double]) -> Double { values.max() ?? 0 }
+        let capturedKinds = ProfiledGesture.allCases.filter { gesture in
+            completedGestureProfiles.contains(where: { $0.gesture == gesture })
+        }.count
+        let profileStatus = gestureProfileCaptureEnabled
+            ? "gesture capture \(capturedKinds)/4 — perform missing gestures"
+            : completedGestureProfiles.isEmpty ? "gesture capture idle" :
+                "gesture profile ready \(capturedKinds)/4 — share from menu"
         perfLabel.text = String(format:
-            "draw %.2f/%.2f ms  touch %.2f/%.2f ms\ncommit %.2f/%.2f ms  strokes %ld  zoom %.2f",
+            "draw %.2f/%.2f ms  touch %.2f/%.2f ms\ncommit %.2f/%.2f ms  strokes %ld  zoom %.2f\n%@",
             average(drawTimes), maximum(drawTimes), average(touchTimes), maximum(touchTimes),
-            average(commitTimes), maximum(commitTimes), page.strokes.count, Double(zoom))
+            average(commitTimes), maximum(commitTimes), page.strokes.count, Double(zoom), profileStatus)
         updatePerfHUDFrame()
     }
 
@@ -3312,7 +3543,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func note(at point: CGPoint) -> InkStroke? {
-        page.strokes.last { $0.isNote && StickyNoteGeometry.contains(point, note: $0) }
+#if DEBUG
+        let profileNoteLookup = gestureProfileCaptureEnabled && activeGestureProfile != nil
+        let noteLookupStart = profileNoteLookup ? CACurrentMediaTime() : 0
+        defer { if profileNoteLookup { recordNoteLookup(since: noteLookupStart) } }
+#endif
+        return page.strokes.last { $0.isNote && StickyNoteGeometry.contains(point, note: $0) }
     }
 
     private func toggleNote(_ id: UUID) {
@@ -3976,6 +4212,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         invalidateInk(bounds)
         updateSelectionOverlay()
+#if DEBUG
+        finishGestureProfile(.selectionDrag)
+#endif
     }
 
     private func commitSelectionMutation(_ before: [InkStroke]) {
@@ -5245,6 +5484,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let perfStart = CACurrentMediaTime()
         defer {
             record(&drawTimes, since: perfStart)
+            recordGestureFrame(since: perfStart)
             updatePerfHUD()
         }
 #endif
@@ -5769,6 +6009,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func drawInk(in ctx: CGContext, frame: CGRect,
                          includePredictedGhost: Bool = false,
                          limitedTo dirty: CGRect? = nil) {
+#if DEBUG
+        let profileFullPageRender = dirty == nil && gestureProfileCaptureEnabled &&
+            activeGestureProfile != nil
+        let fullPageRenderStart = profileFullPageRender ? CACurrentMediaTime() : 0
+        defer {
+            if profileFullPageRender { recordFullPageRender(since: fullPageRenderStart) }
+        }
+#endif
         var limitedBuckets: [[Int]]?
         if let dirty {
             let candidateIDs = strokeIDs(near: dirty)
@@ -6619,6 +6867,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let perfStart = CACurrentMediaTime()
         defer {
             record(&touchTimes, since: perfStart)
+            recordGestureTouchUpdate(since: perfStart)
             updatePerfHUD()
         }
 #endif
@@ -6787,7 +7036,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 } else {
                     erasePoints.append(point)
                 }
+#if DEBUG
+                let eraserPassStart = gestureProfileCaptureEnabled && activeGestureProfile?.gesture == .eraser
+                    ? CACurrentMediaTime() : 0
+#endif
                 eraseAtPoints(erasePoints)
+#if DEBUG
+                if gestureProfileCaptureEnabled && activeGestureProfile?.gesture == .eraser {
+                    recordEraserPass(since: eraserPassStart)
+                }
+#endif
                 lastEraserPoint = point
                 previewOverlay.location = update.location(in: self)
             }
@@ -6916,6 +7174,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             fingerHoldTimer?.invalidate()
             gestureHadMultipleFingers = true
             recognizerPinching = true
+#if DEBUG
+            beginGestureProfile(.pinch)
+#endif
             gesturePan = pan
             gestureZoom = zoom
             recognizerPinchCenter = gesture.location(in: self)
@@ -6939,6 +7200,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateSelectionOverlay()
         case .ended, .cancelled, .failed:
             recognizerPinching = false
+#if DEBUG
+            finishGestureProfile(.pinch)
+#endif
             gestureZoom = zoom
             gesturePan = pan
             if fingers.isEmpty { startSpring() }
@@ -7065,6 +7329,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         continue
                     }
                     if startSelectionTransform(touch, at: location) {
+#if DEBUG
+                        beginGestureProfile(.selectionDrag)
+#endif
                         schedulePasteHold(touch, point: location)
                     } else {
                         // A nearby selected grip must never turn into a fresh
@@ -7107,6 +7374,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // Joining a new stroke at an old endpoint is silent; only
                 // dragging an endpoint INTO an anchor gives snap feedback.
                 activePencil = touch
+#if DEBUG
+                if tool == .eraser { beginGestureProfile(.eraser) }
+#endif
                 hoverGrainSequence &+= 1
                 updateHistoryButtons()
                 strokeStart = touch.timestamp
@@ -7165,6 +7435,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     clearSelection()
                 }
                 if startSelectionTransform(touch, at: location) {
+#if DEBUG
+                    beginGestureProfile(.selectionDrag)
+#endif
                     schedulePasteHold(touch, point: location)
                     continue
                 }
@@ -7232,6 +7505,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let oldFingers = fingers
         for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
         let positions = Array(fingers.values)
+#if DEBUG
+        if positions.count >= 2 { beginGestureProfile(.pinch) }
+#endif
         if positions.count >= 2 && canvasPinch == nil && !recognizerPinching {
             panVelocity = .zero
             let center = CGPoint(x: (positions[0].x + positions[1].x) / 2,
@@ -7255,6 +7531,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastPinchDistance = distance
         } else if positions.count == 1, !recognizerPinching, let touch = fingers.keys.first,
                   let before = oldFingers[touch], let after = fingers[touch] {
+#if DEBUG
+            if touch !== transformTouch { beginGestureProfile(.pan) }
+#endif
             let dx = (after.x - before.x) * 1.08
             let dy = (after.y - before.y) * 1.08
             gesturePan.x += dx
@@ -7302,6 +7581,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
 #if DEBUG
+        if endedActivePencil && endedTool == .eraser { finishGestureProfile(.eraser) }
         appendPerfCSV(toolName: endedTool.rawValue)
 #endif
     }
@@ -7314,6 +7594,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             eraserCachedStrokeCount = -1
         }
 #if DEBUG
+        if cancelledTool == .eraser { finishGestureProfile(.eraser) }
         appendPerfCSV(toolName: cancelledTool.rawValue)
 #endif
     }
@@ -7586,6 +7867,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         fingerHoldTimer?.invalidate()
         resetPinchReference()
+#if DEBUG
+        if fingers.isEmpty && !recognizerPinching {
+            finishGestureProfile(.pan)
+            finishGestureProfile(.pinch)
+        }
+#endif
         if (releasedFinger || releasedPencil) && fingers.isEmpty && !recognizerPinching {
             gesturePan = pan
             gestureZoom = zoom
@@ -7770,6 +8057,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func updateHoverCursor() {
+#if DEBUG
+        let profileHoverUpdate = gestureProfileCaptureEnabled && activeGestureProfile != nil
+        let hoverUpdateStart = profileHoverUpdate ? CACurrentMediaTime() : 0
+        defer { if profileHoverUpdate { recordHoverUpdate(since: hoverUpdateStart) } }
+#endif
         let position = hoverOverlay.location
         let previewPosition = activePencil != nil && tool == .eraser
             ? previewOverlay.location : position
@@ -7823,7 +8115,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if tool == .eraser {
                 let noteID = activePencil != nil ? eraserNoteID :
                     note(at: normalized(previewPosition))?.id
+#if DEBUG
+                let profileHoverNoteFilter = gestureProfileCaptureEnabled && activeGestureProfile != nil
+                let hoverNoteFilterStart = profileHoverNoteFilter ? CACurrentMediaTime() : 0
+#endif
                 let notes = page.strokes.filter(\.isNote)
+#if DEBUG
+                if profileHoverNoteFilter { recordHoverNoteFilter(since: hoverNoteFilterStart) }
+#endif
                 func screenRect(_ note: InkStroke) -> CGRect {
                     let box = StickyNoteGeometry.rect(note)
                     return CGRect(x: pageFrame.minX + box.minX * pageFrame.width,
