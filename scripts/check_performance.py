@@ -84,13 +84,27 @@ cache_scale = method_body("private func cacheScale(for size: CGSize)",
                           "private func rebuildInkLayersIfNeeded(")
 assert "return min(displayScale, 4096 / maxDimension)" in cache_scale
 assert "live ink remains" in cache_scale
-assert "cacheScale(for: frame.size)" in cached_draw
 assert "max(frame.width, frame.height) * scale > 4096" not in cached_draw
 assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
 assert "let scale = cacheScale(for: size)" in commit
 assert "max(size.width, size.height) * scale <= 4096" not in commit
 assert "cacheScale(for: frame.size)" in method_body(
     "private func rebuildInkLayersIfNeeded(", "private func commitStrokeToCache(")
+# P16 viewport tolerance: the retained raster may be baked for another zoom
+# level, so the read path must NOT require the viewport size, and a pinch or a
+# two-finger pan must not force a full page render any more. The raster scale
+# is now consulted by the re-raster that follows the settled viewport.
+assert "cacheScale(for: frame.size)" in method_body(
+    "private func scheduleInkBake(", "private func advanceInkBake(")
+assert "inkLayerSize == frame.size, inkLayerScale == scale else" not in cached_draw
+assert "recognizerPinching" not in cached_draw
+assert "fingers.count >= 2" not in cached_draw
+assert "ctx.draw(layer, at: frame.origin)" in cached_draw
+assert "ctx.draw(layer, at: .zero)" in cached_draw
+assert "ctx.scaleBy(x: frame.width / inkLayerSize.width," in cached_draw
+# The re-raster for a settled viewport runs in bounded slices inside draw().
+assert "advanceInkBake(budget:" in method_body(
+    "override func draw(_ rect: CGRect)", "private func drawCachedInk(")
 
 # P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
 # but rasterize only one grain cloud per captured source point.
@@ -135,6 +149,41 @@ assert "includePredictedGhost: Bool = false" in canvas_ink
 finish = method_body("private func finishTouches(", "private func resetPinchReference(")
 assert finish.count("let stalePrediction = clearPredictedGhost()") == 2
 assert finish.count("invalidateInk(stalePrediction)") == 2
+
+# P17 source-shape checks: selection lookups no longer walk the whole page.
+# The ID index is only trusted while every recorded slot still holds that ID,
+# so a page mutation that has not rebuilt the index falls back to a scan
+# instead of addressing a stale stroke. These checks prove neither hit-test
+# parity nor the actual complexity of a page.
+lookups = method_body("    // MARK: - Lasso, whole-stroke selection and editing",
+                      "    private func updateSelectionOverlay()")
+assert "page.strokes.filter { selectedIDs.contains($0.id) }" not in source
+assert "private func strokeIndices(of id: UUID) -> [Int]" in lookups
+assert "strokeIndicesByID[id]" in lookups
+assert "cached.allSatisfy({ page.strokes.indices.contains($0) && page.strokes[$0].id == id })" in lookups
+assert "for index in page.strokes.indices where page.strokes[index].id == id" in lookups
+assert "private func indexOfStroke(withID id: UUID) -> Int?" in lookups
+assert "strokeIndex[id]" in lookups
+assert "private func indexedStroke(withID id: UUID) -> InkStroke?" in lookups
+assert "private func indexedNote(withID id: UUID) -> InkStroke?" in lookups
+assert "private func indexedNoteIndex(withID id: UUID) -> Int?" in lookups
+# The selection keeps page order: the former filter walked page.strokes, so
+# the index form must sort the collected indices instead of trusting Set order.
+selection = method_body("    private var selectedStrokes: [InkStroke] {",
+                        "    private func updateSelectionOverlay()")
+assert "guard !selectedIDs.isEmpty else { return [] }" in selection
+assert "indices.append(contentsOf: strokeIndices(of: id))" in selection
+assert "if indices.count > 1 { indices.sort() }" in selection
+assert "return indices.map { page.strokes[$0] }" in selection
+assert "for id in selectedIDs" in selection
+# Every former whole-page ID scan on the selection and hit-test paths is gone.
+assert source.count("page.strokes.first(where: { $0.id ==") == 0
+assert source.count("page.strokes.firstIndex(where: { $0.id ==") == 0
+assert "page.strokes.firstIndex(where: { $0.id == id && $0.isNote })" not in source
+assert "let stroke = indexedStroke(withID: id)\n        selectionDirectShape" in source
+assert "if indexedStroke(withID: hit)?.isNote == true {" in source
+assert "guard let index = indexOfStroke(withID: id) else { return }" in source
+assert "let note = indexedStroke(withID: source)," in source
 
 # P11 source-shape checks: update the farthest displacement FROM FIRST, not
 # the distance between consecutive samples. These checks do not establish
@@ -182,4 +231,4 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11 source contracts, plus 12 radial-from-first comparisons")
+print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 source contracts, plus 12 radial-from-first comparisons")

@@ -305,8 +305,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var spatialCell: CGFloat = 96
     private var spatialGrid: [Int: [UUID]] = [:]
     private var spatialAlwaysIDs: Set<UUID> = []
+    // The retained page raster describes page.strokes[0..<inkLayerCount] and
+    // was baked at `inkLayerSize` points with `inkLayerScale` device pixels per
+    // point. Its SIZE is deliberately independent of the viewport: a raster
+    // baked for another zoom level is drawn scaled, so zooming and panning
+    // never re-rasterize the page.
     private var inkLayerSize: CGSize = .zero
     private var inkLayerScale: CGFloat = 0
+    // A pending re-raster of the page at the current viewport size. It runs in
+    // bounded slices inside draw(), so one frame never costs more than the
+    // slice, no matter how many strokes the page holds.
+    private var inkBake: InkBake? = nil
+    private struct InkBake {
+        var layers: [CGLayer?] = [nil, nil, nil, nil]
+        let size: CGSize
+        let scale: CGFloat
+        let strokeCount: Int
+        // Stroke indices per layer, in the exact order the raster needs them.
+        var work: [[Int]] = [[], [], [], []]
+        var layerIndex = 0
+        var cursor = 0
+    }
     // Raw samples of the current gesture only. Both smoothing passes are
     // computed from these, so repeated Pencil updates never compound blur.
     private var liveRawSamples: [StrokeSample] = []
@@ -795,6 +814,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         inkLayerSize = .zero
         inkLayerScale = 0
         inkLayers = [nil, nil, nil, nil]
+        // A pending re-raster describes strokes that no longer exist.
+        inkBake = nil
     }
     private struct HistoryEntry {
         let before: [InkStroke]
@@ -2801,6 +2822,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             page.strokes = count == 0 ? original :
                 (scrubRedoMode ? redoStack[redoStack.count - count].after :
                     undoStack[undoStack.count - count].before)
+            // The scrub shows another history state; a pending re-raster
+            // describes the current strokes and is dropped.
+            inkBake = nil
             rebuildStrokeIndex()
             invalidateInk(bounds)
             for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
@@ -2902,12 +2926,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 #endif
         let frame = pageFrame
-        let scale = cacheScale(for: frame.size)
         guard frame.width > 0, frame.height > 0,
               inkLayerCount == previousStrokeCount,
-              inkLayerSize == frame.size, inkLayerScale == scale else { return false }
-        let localFrame = CGRect(origin: .zero, size: frame.size)
-        let clippedRegion = region.intersection(localFrame)
+              inkLayerSize.width > 0, inkLayerSize.height > 0 else { return false }
+        // The page content changed: a pending re-raster described the old
+        // strokes and is dropped. The viewport re-raster is scheduled again.
+        inkBake = nil
+        // The retained raster may be baked for another viewport size. The
+        // region is scaled into the raster's own page space; its pixels keep
+        // their resolution and are re-baked for the viewport separately.
+        let localFrame = CGRect(origin: .zero, size: inkLayerSize)
+        let regionScale = CGSize(width: inkLayerSize.width / frame.width,
+                                 height: inkLayerSize.height / frame.height)
+        let rasterRegion = CGRect(x: region.minX * regionScale.width,
+                                  y: region.minY * regionScale.height,
+                                  width: region.width * regionScale.width,
+                                  height: region.height * regionScale.height)
+        let clippedRegion = rasterRegion.intersection(localFrame)
         guard !clippedRegion.isNull, !clippedRegion.isEmpty else {
             inkLayerCount = page.strokes.count
             return true
@@ -2916,13 +2951,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for layerIndex in 0...3 {
             let strokes = layerBuckets[layerIndex].map { page.strokes[$0] }
             let intersecting = orderedLayerStrokes(strokes, layer: layerIndex).filter {
-                dirtyRect(for: $0, frame: localFrame).intersects(region)
+                dirtyRect(for: $0, frame: localFrame).intersects(rasterRegion)
             }
             let layer: CGLayer
             if let existing = inkLayers[layerIndex] {
                 layer = existing
             } else if !intersecting.isEmpty, intersecting.count == strokes.count,
-                      let created = makeInkLayer(size: frame.size, scale: scale) {
+                      let created = makeInkLayer(size: inkLayerSize,
+                                                 scale: inkLayerScale) {
                 layer = created
             } else if !intersecting.isEmpty || !strokes.isEmpty {
                 return false
@@ -2942,9 +2978,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         inkLayerCount = page.strokes.count
-        inkLayerSize = frame.size
-        inkLayerScale = scale
         invalidateInk(region.offsetBy(dx: frame.minX, dy: frame.minY))
+        // The repaired region is correct; the viewport resolution is still
+        // settled separately, so the page is re-baked for the current size.
+        scheduleInkBake()
         return true
     }
 
@@ -3011,8 +3048,62 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     // MARK: - Lasso, whole-stroke selection and editing
 
+    // Every index-based lookup below trusts `strokeIndicesByID` only when the
+    // recorded slot still holds the requested ID. A page mutation that has not
+    // rebuilt the index yet therefore degrades to the old linear scan instead
+    // of returning a wrong or missing stroke.
+    private func strokeIndices(of id: UUID) -> [Int] {
+        if let cached = strokeIndicesByID[id], !cached.isEmpty,
+           cached.allSatisfy({ page.strokes.indices.contains($0) && page.strokes[$0].id == id }) {
+            return cached
+        }
+        var scanned: [Int] = []
+        for index in page.strokes.indices where page.strokes[index].id == id {
+            scanned.append(index)
+        }
+        return scanned
+    }
+
+    private func indexOfStroke(withID id: UUID) -> Int? {
+        if let index = strokeIndex[id], page.strokes.indices.contains(index),
+           page.strokes[index].id == id {
+            return index
+        }
+        return strokeIndices(of: id).first
+    }
+
+    /// First note sheet carrying `id`, matching the former
+    /// `firstIndex(where: { $0.id == id && $0.isNote })` order exactly.
+    private func indexedNoteIndex(withID id: UUID) -> Int? {
+        for index in strokeIndices(of: id) where page.strokes[index].isNote {
+            return index
+        }
+        return nil
+    }
+
+    private func indexedStroke(withID id: UUID) -> InkStroke? {
+        guard let index = indexOfStroke(withID: id) else { return nil }
+        return page.strokes[index]
+    }
+
+    /// First note sheet carrying `id`, matching the former
+    /// `first(where: { $0.id == id && $0.isNote })` order exactly.
+    private func indexedNote(withID id: UUID) -> InkStroke? {
+        guard let index = indexedNoteIndex(withID: id) else { return nil }
+        return page.strokes[index]
+    }
+
+    /// Selected strokes in page order. Reading the order index avoids walking
+    /// the whole page for every overlay and hit-test pass; the sort keeps the
+    /// pre-existing ordering contract of the former `filter`.
     private var selectedStrokes: [InkStroke] {
-        page.strokes.filter { selectedIDs.contains($0.id) }
+        guard !selectedIDs.isEmpty else { return [] }
+        var indices: [Int] = []
+        indices.reserveCapacity(selectedIDs.count)
+        for id in selectedIDs { indices.append(contentsOf: strokeIndices(of: id)) }
+        guard !indices.isEmpty else { return [] }
+        if indices.count > 1 { indices.sort() }
+        return indices.map { page.strokes[$0] }
     }
 
     private func updateSelectionOverlay() {
@@ -3026,7 +3117,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if selectionDirectShape == nil && dropTargetNoteID == nil && dragSourceNoteID == nil,
            owners.count == 1, let id = owners.first,
            selectedStrokes.allSatisfy({ $0.noteParent == id }),
-           let note = page.strokes.first(where: { $0.id == id && $0.isNote }),
+           let note = indexedNote(withID: id),
            !note.noteCollapsed {
             let box = StickyNoteGeometry.rect(note)
             let clipped = CGRect(x: pageFrame.minX + box.minX * pageFrame.width,
@@ -3035,15 +3126,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionOverlay.clipRect = selectionOverlay.clipRect.intersection(clipped)
         }
         selectionOverlay.transferHighlight = (dropTargetNoteID ?? dragSourceNoteID).flatMap { id in
-            page.strokes.first(where: { $0.id == id && $0.isNote }).map(StickyNoteGeometry.rect)
+            indexedNote(withID: id).map(StickyNoteGeometry.rect)
         }
         selectionOverlay.inkColor = lassoColor
         selectionOverlay.closeWhileDrawing = lassoMode == .rectangle || closeLassoWhileDrawing
         selectionOverlay.directShape = selectionDirectShape != nil
         selectionOverlay.lasso = lassoPoints
         selectionOverlay.selectedPath = selectionPath
-        if let id = selectionDirectShape,
-           let stroke = page.strokes.first(where: { $0.id == id }) {
+        if let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
             selectionOverlay.shapeHandles = stroke.shape?.anchors() ??
                 (stroke.wasPrecisionClipped ? clippedHandleIndices.compactMap {
                     stroke.samples.indices.contains($0) ? stroke.samples[$0].point : nil
@@ -3184,7 +3274,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func selectSingleStroke(_ id: UUID) {
         selectedIDs = [id]
         selectionResize = false
-        let stroke = page.strokes.first(where: { $0.id == id })
+        let stroke = indexedStroke(withID: id)
         selectionDirectShape = stroke?.isNote == true ? nil :
             stroke?.tool != .tape && (stroke?.shape != nil || stroke?.wasPrecisionClipped == true ||
             stroke?.isClosedFragment == true) ? id : nil
@@ -3226,7 +3316,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func toggleNote(_ id: UUID) {
-        guard let index = page.strokes.firstIndex(where: { $0.id == id && $0.isNote }) else { return }
+        guard let index = indexedNoteIndex(withID: id) else { return }
         let before = page.strokes
         page.strokes[index] = StickyNoteGeometry.toggle(page.strokes[index])
         clearSelection()
@@ -3313,7 +3403,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let hit = insideInk ?? sourceNote?.id ?? SelectionGeometry.hitShape(end,
                 strokes: page.strokes.filter { $0.noteParent == nil },
                 radius: 10 / max(1, pageFrame.width))
-            if let hit, let stroke = page.strokes.first(where: { $0.id == hit }),
+            if let hit, let stroke = indexedStroke(withID: hit),
                (stroke.isNote || filtered(stroke, lasso: true)) {
                 if stroke.isNote && stroke.noteCollapsed { toggleNote(hit) }
                 else {
@@ -3349,7 +3439,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let internalInk = source.map { id in page.strokes.filter { $0.noteParent == id } } ?? []
         // Crossing the note edge selects the note and paper, not its ink.
         let staysInside = source.flatMap { id in
-            page.strokes.first(where: { $0.id == id })
+            indexedStroke(withID: id)
         }.map { note in polygon.allSatisfy { StickyNoteGeometry.contains($0, note: note) } } ?? false
         let internalIDs = staysInside ? SelectionGeometry.selectedIDs(in: internalInk,
             polygon: polygon, mode: lassoMode, includePen: true) : []
@@ -3359,7 +3449,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // An empty contour started inside a note selects that sheet, even
         // when the contour is too small to surround its center.
         if internalIDs.isEmpty, let source,
-           let note = page.strokes.first(where: { $0.id == source }),
+           let note = indexedStroke(withID: source),
            filtered(note, lasso: true) { ids.insert(source) }
         if ids.isEmpty { clearSelection(); return }
         selectedIDs = ids
@@ -3390,8 +3480,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               !selectedIDs.isEmpty,
               let bounds = SelectionGeometry.bounds(of: selectedStrokes) else { return false }
         var directHandles: [CGPoint] = []
-        if let id = selectionDirectShape,
-           let stroke = page.strokes.first(where: { $0.id == id }) {
+        if let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
             let anchors: [CGPoint]
             if let shape = stroke.shape {
                 anchors = shape.anchors()
@@ -3807,8 +3896,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if target != source { dropTargetNoteID = target; dragSourceNoteID = source }
         }
         selectionPath = transformPathSnapshot.map(apply)
-        if directHandle, let id = selectionDirectShape,
-           let stroke = page.strokes.first(where: { $0.id == id }) {
+        if directHandle, let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
         }
         invalidateInk(bounds)
@@ -3821,8 +3909,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func joinFragmentsIfPossible(_ target: (id: UUID, endpoint: Int)) {
         guard let id = selectionDirectShape, let handle = transformHandle else { return }
         guard clippedHandleIndices.indices.contains(handle) else { return }
-        guard let index = page.strokes.firstIndex(where: { $0.id == id }) else { return }
-        guard let other = page.strokes.first(where: { $0.id == target.id }) else { return }
+        guard let index = indexOfStroke(withID: id) else { return }
+        guard let other = indexedStroke(withID: target.id) else { return }
         let vertex: Int = clippedHandleIndices[handle]
         let source: InkStroke = page.strokes[index]
         guard vertex == 0 || vertex == source.samples.count - 1 else { return }
@@ -3844,7 +3932,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         else if let target = mergingFragment { joinFragmentsIfPossible(target) }
         else if closingFragment, let id = selectionDirectShape,
                 let handle = transformHandle, clippedHandleIndices.indices.contains(handle),
-                let index = page.strokes.firstIndex(where: { $0.id == id }) {
+                let index = indexOfStroke(withID: id) {
             let vertex = clippedHandleIndices[handle]
             if page.strokes[index].samples.indices.contains(vertex) &&
                page.strokes[index].samples.count >= 4 {
@@ -3871,8 +3959,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformBefore.removeAll()
         transformHandle = nil
         transformRotation = false
-        if let id = selectionDirectShape,
-           let stroke = page.strokes.first(where: { $0.id == id }),
+        if let id = selectionDirectShape, let stroke = indexedStroke(withID: id),
            stroke.shape == nil && !stroke.wasPrecisionClipped {
             selectionDirectShape = nil
             clippedHandleIndices = []
@@ -5168,6 +5255,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
+        // A pending re-raster advances in bounded slices here: the frame cost
+        // never depends on the number of strokes on the page.
+        advanceInkBake(budget: 0.004)
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
         if rect.intersects(paperZone) {
@@ -5185,7 +5275,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
         // Transient edits keep the established live renderer. Erasing alone
         // limits candidates to the dirty region; geometry-wide edits stay full.
-        let scale = cacheScale(for: frame.size)
 #if DEBUG
         // The audit cannot fabricate UIKit's private UITouch; force the exact
         // limited eraser-render call while leaving the document/tool untouched.
@@ -5200,35 +5289,56 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     limitedTo: dirty)
             return
         }
-        if scrubOriginal != nil || transformTouch != nil || recognizerPinching ||
-           fingers.count >= 2 {
+        // A running scrub or a live selection transform rewrites the strokes
+        // themselves; the retained pixels do not describe them any more.
+        if scrubOriginal != nil || transformTouch != nil {
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+            return
+        }
+        // The retained raster is usable whenever it still describes the page.
+        // Its SIZE may differ from the viewport: the pixels are then scaled,
+        // which is the only permitted difference while zooming or panning.
+        guard inkLayerCount >= 0, inkLayerSize.width > 0, inkLayerSize.height > 0,
+              inkLayerCount <= page.strokes.count else {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
         let writing = activePencil != nil && tool != .lasso
-        let stableCount = max(0, page.strokes.count - (writing ? 1 : 0))
-        guard inkLayerCount == stableCount, inkLayerSize == frame.size,
-              inkLayerScale == scale else {
-            // Cache rebuilds are performed by commitStrokeToCache or by the
-            // page/viewport mutation that invalidated it, never by draw().
-            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
-            return
-        }
+        let rasterMatchesViewport = inkLayerSize == frame.size
+        // Strokes beyond the retained prefix are not rasterized yet. They are
+        // painted live, exactly like the stroke that is currently written.
+        let tailStart = inkLayerCount
         ctx.saveGState()
         ctx.clip(to: frame.intersection(dirty))
         for layerIndex in 0...3 {
             if let layer = inkLayers[layerIndex] {
-                ctx.draw(layer, at: frame.origin)
-            }
-            if writing, let current = page.strokes.last,
-               inkLayer(for: current) == layerIndex {
-                if tool == .drawShape, let shape = previewShape {
-                    var preview = current
-                    preview.setShape(shape)
-                    renderInk(current, in: ctx, frame: frame, preview: false)
-                    renderInk(preview, in: ctx, frame: frame, preview: true)
+                if rasterMatchesViewport {
+                    ctx.draw(layer, at: frame.origin)
                 } else {
-                    renderInk(current, in: ctx, frame: frame, preview: false)
+                    // The raster was baked for another zoom level. Scaling the
+                    // retained pixels keeps the frame free of page work; the
+                    // settled viewport re-bakes them at full resolution.
+                    ctx.saveGState()
+                    ctx.translateBy(x: frame.minX, y: frame.minY)
+                    ctx.scaleBy(x: frame.width / inkLayerSize.width,
+                                y: frame.height / inkLayerSize.height)
+                    ctx.draw(layer, at: .zero)
+                    ctx.restoreGState()
+                }
+            }
+            if tailStart < page.strokes.count {
+                for index in tailStart..<page.strokes.count {
+                    let current = page.strokes[index]
+                    guard inkLayer(for: current) == layerIndex else { continue }
+                    if writing, index == page.strokes.count - 1,
+                       tool == .drawShape, let shape = previewShape {
+                        var preview = current
+                        preview.setShape(shape)
+                        renderInk(current, in: ctx, frame: frame, preview: false)
+                        renderInk(preview, in: ctx, frame: frame, preview: true)
+                    } else {
+                        renderInk(current, in: ctx, frame: frame, preview: false)
+                    }
                 }
             }
             if writing, let ghost = predictedGhostInk,
@@ -5267,6 +5377,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Rebuilds invalidated layers outside draw(); used for undo/edit/viewport changes.
     private func rebuildInkLayers() {
         rebuildStrokeIndex()
+        // This path replaces the retained pixels in one go; a pending re-raster
+        // for another viewport size would contradict it.
+        inkBake = nil
         commitStrokeToCache(nil)
     }
 
@@ -5285,7 +5398,121 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let scale = cacheScale(for: frame.size)
         let countChanged = includeStrokeCount && inkLayerCount != page.strokes.count
         guard countChanged || inkLayerSize != frame.size || inkLayerScale != scale else { return }
-        rebuildInkLayers()
+        if countChanged {
+            // The page content itself changed: the retained pixels cannot be
+            // reused, so the raster is replaced in one go.
+            rebuildInkLayers()
+            return
+        }
+        // Only the viewport moved. The retained pixels stay correct and are
+        // re-baked for the new size in bounded slices.
+        scheduleInkBake()
+    }
+
+    /// Schedules a re-raster of the page at the current viewport size. The
+    /// work runs inside draw() in bounded slices; until it finishes the
+    /// retained pixels stay on screen, scaled to the current frame.
+    private func scheduleInkBake() {
+        let frame = pageFrame
+        let size = frame.size
+        let scale = cacheScale(for: frame.size)
+        guard size.width > 0, size.height > 0 else { return }
+        if inkLayerCount == page.strokes.count, inkLayerSize == size,
+           inkLayerScale == scale {
+            // The retained raster already is the current one.
+            inkBake = nil
+            return
+        }
+        if let bake = inkBake, bake.size == size, bake.scale == scale { return }
+        var work: [[Int]] = [[], [], [], []]
+        for layerIndex in 0...3 {
+            work[layerIndex] = orderedLayerIndices(layerBuckets[layerIndex],
+                                                   layer: layerIndex)
+        }
+        inkBake = InkBake(size: size, scale: scale,
+                          strokeCount: page.strokes.count, work: work)
+        // The bake advances inside draw(); make sure a frame is scheduled.
+        invalidateInk(bounds)
+    }
+
+    /// Renders the next slice of the pending re-raster. The cost of one frame
+    /// is the slice, never the stroke count of the page.
+    @discardableResult
+    private func advanceInkBake(budget: CFTimeInterval) -> Bool {
+        guard var bake = inkBake else { return false }
+        let deadline = CACurrentMediaTime() + budget
+        let localFrame = CGRect(origin: .zero, size: bake.size)
+        var rendered = false
+        while bake.layerIndex < 4 {
+            let list = bake.work[bake.layerIndex]
+            if bake.cursor >= list.count {
+                bake.layerIndex += 1
+                bake.cursor = 0
+                continue
+            }
+            if bake.layers[bake.layerIndex] == nil {
+                guard let layer = makeInkLayer(size: bake.size, scale: bake.scale),
+                      let bitmap = layer.context else {
+                    inkBake = nil
+                    return false
+                }
+                prepareInkContext(bitmap)
+                bake.layers[bake.layerIndex] = layer
+            }
+            guard let bitmap = bake.layers[bake.layerIndex]?.context else {
+                inkBake = nil
+                return false
+            }
+            while bake.cursor < list.count {
+                let index = list[bake.cursor]
+                bake.cursor += 1
+                if page.strokes.indices.contains(index) {
+                    renderInk(page.strokes[index], in: bitmap, frame: localFrame,
+                              preview: false)
+                }
+                rendered = true
+                if CACurrentMediaTime() >= deadline { break }
+            }
+            if CACurrentMediaTime() >= deadline { break }
+        }
+        if bake.layerIndex >= 4 {
+            bake = renderAppendedStrokes(bake)
+            inkLayers = bake.layers
+            inkLayerCount = page.strokes.count
+            inkLayerSize = bake.size
+            inkLayerScale = bake.scale
+            inkBake = nil
+            invalidateInk(bounds)
+            return true
+        }
+        inkBake = bake
+        if rendered { invalidateInk(bounds) }
+        return rendered
+    }
+
+    /// Adds strokes that were appended while the bake was running. They are
+    /// rare (a stroke drawn during a zoom) and keep the new raster complete.
+    private func renderAppendedStrokes(_ bake: InkBake) -> InkBake {
+        var result = bake
+        guard page.strokes.count > bake.strokeCount else { return result }
+        let localFrame = CGRect(origin: .zero, size: bake.size)
+        for layerIndex in 0...3 {
+            let appended = layerBuckets[layerIndex].filter { $0 >= bake.strokeCount }
+            guard !appended.isEmpty else { continue }
+            if result.layers[layerIndex] == nil {
+                guard let layer = makeInkLayer(size: bake.size, scale: bake.scale),
+                      let bitmap = layer.context else { continue }
+                prepareInkContext(bitmap)
+                result.layers[layerIndex] = layer
+            }
+            guard let bitmap = result.layers[layerIndex]?.context else { continue }
+            for index in appended {
+                guard page.strokes.indices.contains(index) else { continue }
+                renderInk(page.strokes[index], in: bitmap, frame: localFrame,
+                          preview: false)
+            }
+        }
+        return result
     }
 
     /// Incrementally paints one completed stroke into its persistent layer.
@@ -5307,6 +5534,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let localFrame = CGRect(origin: .zero, size: size)
+        // The retained raster may be baked for another viewport size. A new
+        // stroke must not be mixed into it at two resolutions: the pending
+        // re-raster takes it, and the live tail keeps it on screen until then.
+        if stroke != nil, inkLayerCount >= 0,
+           inkLayerSize != size || inkLayerScale != scale {
+            scheduleInkBake()
+            invalidateInk(bounds)
+            return
+        }
         let canAppend: Bool
         if let stroke, let last = page.strokes.last,
            last.id == stroke.id, inkLayerCount >= 0,
@@ -5372,6 +5608,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for note in strokes where note.isNote {
             result.append(note)
             result.append(contentsOf: strokes.filter { $0.noteParent == note.id })
+        }
+        return result
+    }
+
+    /// The same order as orderedLayerStrokes, but on stroke indices: a note is
+    /// painted before the ink that belongs to it.
+    private func orderedLayerIndices(_ indices: [Int], layer: Int) -> [Int] {
+        guard layer == 3 else { return indices }
+        var result: [Int] = []
+        for index in indices where page.strokes.indices.contains(index) &&
+            page.strokes[index].isNote {
+            result.append(index)
+            let parentID = page.strokes[index].id
+            result.append(contentsOf: indices.filter {
+                page.strokes.indices.contains($0) &&
+                page.strokes[$0].noteParent == parentID
+            })
         }
         return result
     }
@@ -6326,6 +6579,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         eraserDirtyRegion = changedRegion
+        // The erased fragments changed the strokes themselves; a pending
+        // re-raster still describes the old set and is dropped.
+        inkBake = nil
         rebuildStrokeIndex()
         var liveDirty = eraserSweepRect(for: points, frame: frame,
                                         inkPadding: changedInkPadding)
@@ -6789,7 +7045,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             strokes: unselected, radius: 9 / max(1, pageFrame.width),
                             includePen: true) {
                             selectSingleStroke(hit)
-                            if page.strokes.first(where: { $0.id == hit })?.isNote == true {
+                            if indexedStroke(withID: hit)?.isNote == true {
                                 performSelectionAction(.resize, feedback: false)
                             }
                             activePencil = nil
@@ -7306,7 +7562,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                 strokes: page.strokes.filter { $0.noteParent == nil },
                                 radius: 14 / max(1, pageFrame.width))
                         if preparedTool == nil, let hit,
-                           let stroke = page.strokes.first(where: { $0.id == hit }),
+                           let stroke = indexedStroke(withID: hit),
                            (stroke.noteParent != nil || filtered(stroke, lasso: true)) {
                             if stroke.isNote && stroke.noteCollapsed { toggleNote(hit) }
                             else {
