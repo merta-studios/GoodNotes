@@ -350,6 +350,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pageBackingImage: CGImage?
     private var pageBackingNeedsImage = true
     private var pageBackingShadowSize: CGSize = .zero
+    private var pageBackingShownImage: CGImage?
     // The page layer normally carries every committed pixel. It is hidden only
     // when it cannot describe the page (no usable retained raster), because then
     // this view has to paint the sheet itself. Erasing keeps the page layer as
@@ -361,11 +362,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var transformSelectionLayer: CGLayer?
     private var transformSelectionRect: CGRect = .null
     private var transformLiveAffine = CGAffineTransform.identity
-    private var transformLiveInvalidRect: CGRect = .null
     // Current on-screen footprint of the moved selection. Compared against the
     // footprint it started in so a leaving selection is repainted only once.
     private var transformLiveSelectionRect: CGRect = .null
-    private var transformPreviousSelectionRect: CGRect = .null
     // True when a sample changes real geometry (point/shape handles or a note
     // sheet) rather than merely placing the selection. Frozen at touch-down so
     // the move path never rescans the selection.
@@ -427,14 +426,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pageBackingImage = flattened.cgImage
     }
 
-    /// Compare the layer's current bitmap with the one we want to show without
-    /// reassigning identical contents on every navigation frame.
-    private func pageBackingContentsMatch(_ image: CGImage?) -> Bool {
-        let stored = pageBackingView.layer.contents
-        if let current = stored as? CGImage, let image {
-            return current === image
-        }
-        return stored == nil && image == nil
+    /// True while the layer already shows exactly this bitmap, so a navigation
+    /// frame never reassigns identical contents. Compares against the image this
+    /// view assigned itself instead of casting `layer.contents`: a conditional
+    /// cast from `Any?` to the CoreFoundation type `CGImage` always succeeds and
+    /// is rejected by the compiler.
+    private func pageBackingShows(_ image: CGImage?) -> Bool {
+        if let image, let shown = pageBackingShownImage { return shown === image }
+        return image == nil && pageBackingShownImage == nil
     }
 
     /// Position the composited page layer. Called from pan, pinch, spring and
@@ -450,9 +449,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if pageBackingView.frame != frame { pageBackingView.frame = frame }
-        let displayed = showsBacking ? pageBackingImage : nil
-        if !pageBackingContentsMatch(displayed) {
+        let displayed: CGImage? = showsBacking ? pageBackingImage : nil
+        if !pageBackingShows(displayed) {
             pageBackingView.layer.contents = displayed
+            pageBackingShownImage = displayed
         }
         if showsBacking && pageBackingShadowSize != frame.size {
             pageBackingShadowSize = frame.size
@@ -3482,7 +3482,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         transformBackdropReady = true
         transformLiveSelectionRect = .null
-        transformPreviousSelectionRect = .null
         prepareSelectionRaster()
     }
 
@@ -4035,20 +4034,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if !transformLiveSelectionRect.isNull {
                 dirty = dirty.union(transformLiveSelectionRect)
             }
-            transformPreviousSelectionRect = transformLiveSelectionRect
             transformLiveSelectionRect = moved
             transformDirtyRect = dirty
         }
-        // Only geometry that moves needs new pixels. When the whole edit is a
-        // run-time affine transform of the cached selection bitmap, the layer
-        // transform alone repaints the moved ink, and just the footprint the
-        // selection left behind must be restored.
-        if transformRasterPreviewReady {
-            transformLiveInvalidRect = transformDirtyRect
-            invalidateInk(transformDirtyRect)
-        } else {
-            invalidateInk(transformDirtyRect)
-        }
+        // Only the rectangles this sample actually moved need new pixels: the
+        // cached bitmap is placed by transform, so no selection stroke is drawn
+        // again here.
+        invalidateInk(transformDirtyRect)
         updateSelectionOverlay()
     }
 
@@ -4114,9 +4106,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformSelectionLayer = nil
         transformSelectionRect = .null
         transformLiveAffine = .identity
-        transformLiveInvalidRect = .null
         transformLiveSelectionRect = .null
-        transformPreviousSelectionRect = .null
         transformPreviewIndices.removeAll(keepingCapacity: true)
         transformPreviewIndicesByLayer = [[], [], [], []]
         transformPreviewIDs.removeAll(keepingCapacity: true)
@@ -5535,10 +5525,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Markers and ink are painted onto paper, so that part of the sweep has
         // to start from a blank sheet. Completely transparent tape must not be
         // erased into a white patch over plain paper / the desk.
-        let changedMarkers = eraserWorkingStrokes.contains { _, pieces in
-            pieces.contains { !$0.isNote && $0.noteParent == nil &&
-                ($0.tool == .highlighter || $0.tool == .fineliner ||
-                 $0.tool == .pencil || $0.tool == .drawShape) }
+        var changedMarkers = false
+        for pieces in eraserWorkingStrokes.values {
+            for piece in pieces where !piece.isNote && piece.noteParent == nil {
+                if piece.tool == .highlighter || piece.tool == .fineliner ||
+                   piece.tool == .pencil || piece.tool == .drawShape {
+                    changedMarkers = true
+                    break
+                }
+            }
+            if changedMarkers { break }
         }
         if changedMarkers {
             ctx.saveGState()

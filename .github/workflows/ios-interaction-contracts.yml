@@ -47,3 +47,4 @@ jobs:
           current_version="$(cat VERSION)"
           python3 "scripts/check_v${current_version}.py"
           python3 scripts/check_performance.py
+          python3 scripts/check_v57.py

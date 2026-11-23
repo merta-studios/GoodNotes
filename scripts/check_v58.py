@@ -141,7 +141,7 @@ assert "if let previous {" in eraser
 sweep = method_body("private func drawErasedSweep(",
                     "    /// Paint only ink that the composited page layer does not contain:")
 assert "if changedMarkers {" in sweep
-assert "$0.tool == .highlighter" in sweep and "$0.tool == .pencil" in sweep
+assert "piece.tool == .highlighter" in sweep and "piece.tool == .pencil" in sweep
 assert "drawInk(in: ctx, frame: frame, includePredictedGhost: true, limitedTo: dirty)" in sweep
 assert "rebuildStrokeIndex()" not in eraser
 assert "page.strokes = page.strokes.flatMap" not in eraser
@@ -150,7 +150,7 @@ assert "page.strokes = page.strokes.flatMap" not in eraser
 for name in ("NoteFold", "NoteUnfold"):
     assert (root / f"GoodNotesBetaV{version}.swiftpm/Resources/ToolIcons.xcassets/"
             f"{name}.imageset/{name}.png").stat().st_size > 8000
-assert 'struct GoodNotesBetaV58App: App' in (p / "GoodNotesBetaV58App.swift").read_text()
+assert 'struct GoodNotesBetaV59App: App' in (p / "GoodNotesBetaV59App.swift").read_text()
 assert (root / "GoodNotesBetaV57.swiftpm").exists() is False
 
 # --- Small model of the placement math ------------------------------------
