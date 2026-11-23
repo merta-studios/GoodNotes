@@ -305,6 +305,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var transformPreviewIndices: [Int] = []
     private var transformPreviewIndicesByLayer: [[Int]] = [[], [], [], []]
     private var transformPreviewIDs: Set<UUID> = []
+    private var transformPrimarySource: InkStroke?
     private var transformBackdropRect: CGRect = .null
     private var transformBackdropLayers: [CGLayer?] = [nil, nil, nil, nil]
     private var transformBackdropReady = false
@@ -2738,6 +2739,59 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return scanned
     }
 
+    /// Page-ordered hit candidates around a contact point. Geometry still runs
+    /// through the exact existing hit test; the spatial grid only removes ink
+    /// whose padded bounds cannot intersect this local contact area.
+    private func nearbyStrokeIndices(at normalizedPoint: CGPoint,
+                                     radiusInPoints: CGFloat) -> [Int] {
+        let frame = pageFrame
+        guard frame.width > 0, frame.height > 0 else { return [] }
+        let center = CGPoint(x: frame.minX + normalizedPoint.x * frame.width,
+                             y: frame.minY + normalizedPoint.y * frame.height)
+        let radius = max(0, radiusInPoints)
+        let query = CGRect(x: center.x - radius, y: center.y - radius,
+                           width: 2 * radius, height: 2 * radius)
+        let normalizedQuery = CGRect(x: normalizedPoint.x - radius / frame.width,
+                                     y: normalizedPoint.y - radius / frame.height,
+                                     width: 2 * radius / frame.width,
+                                     height: 2 * radius / frame.height)
+        // Omit the global always-rendered set (notably tapes); notes have no
+        // sampled bounds, so add only notes whose actual paper rect overlaps.
+        let candidateIDs = strokeIDs(near: query, includingAlways: false)
+        var indices: [Int] = []
+        for id in candidateIDs { indices.append(contentsOf: strokeIndicesByID[id] ?? []) }
+        for index in noteIndices where page.strokes.indices.contains(index) &&
+            StickyNoteGeometry.rect(page.strokes[index]).intersects(normalizedQuery) {
+            indices.append(index)
+        }
+        return Array(Set(indices)).sorted()
+    }
+
+    private func nearbyStrokes(at normalizedPoint: CGPoint,
+                               radiusInPoints: CGFloat) -> [InkStroke] {
+        nearbyStrokeIndices(at: normalizedPoint, radiusInPoints: radiusInPoints)
+            .compactMap { page.strokes.indices.contains($0) ? page.strokes[$0] : nil }
+    }
+
+    private func strokes(intersecting normalizedRect: CGRect) -> [InkStroke] {
+        let frame = pageFrame
+        guard frame.width > 0, frame.height > 0,
+              !normalizedRect.isNull, !normalizedRect.isEmpty else { return [] }
+        let query = CGRect(x: frame.minX + normalizedRect.minX * frame.width,
+                           y: frame.minY + normalizedRect.minY * frame.height,
+                           width: normalizedRect.width * frame.width,
+                           height: normalizedRect.height * frame.height)
+        let candidateIDs = strokeIDs(near: query, includingAlways: false)
+        var indices: [Int] = []
+        for id in candidateIDs { indices.append(contentsOf: strokeIndicesByID[id] ?? []) }
+        for index in noteIndices where page.strokes.indices.contains(index) &&
+            StickyNoteGeometry.rect(page.strokes[index]).intersects(normalizedRect) {
+            indices.append(index)
+        }
+        return Array(Set(indices)).sorted()
+            .compactMap { page.strokes.indices.contains($0) ? page.strokes[$0] : nil }
+    }
+
     private func indexOfStroke(withID id: UUID) -> Int? {
         if let index = strokeIndex[id], page.strokes.indices.contains(index),
            page.strokes[index].id == id {
@@ -3072,14 +3126,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             (lassoPoints.count < 4 || lassoMode == .rectangle) {
             let sourceNote = note(at: end)
             let insideInk = sourceNote.flatMap { note in
-                SelectionGeometry.hit(end, strokes: page.strokes.filter {
+                SelectionGeometry.hit(end, strokes: nearbyStrokes(at: end, radiusInPoints: 10).filter {
                     $0.noteParent == note.id && tappableNoteGeometry($0) &&
                         filtered($0, lasso: true)
                 }, radius: 10 / max(1, pageFrame.width), includePen: true)
             }
             if insideInk == nil && toggleTape(at: end, pencil: true) { return }
             let hit = insideInk ?? sourceNote?.id ?? SelectionGeometry.hitShape(end,
-                strokes: page.strokes.filter { $0.noteParent == nil },
+                strokes: nearbyStrokes(at: end, radiusInPoints: 10)
+                    .filter { $0.noteParent == nil },
                 radius: 10 / max(1, pageFrame.width))
             if let hit, let stroke = indexedStroke(withID: hit),
                (stroke.isNote || filtered(stroke, lasso: true)) {
@@ -3098,10 +3153,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                            CGPoint(x: first.x, y: end.y)]
         }
         let polygon = lassoPoints
+        let xs = polygon.map(\.x), ys = polygon.map(\.y)
+        let minX = xs.min() ?? 0, maxX = xs.max() ?? 0
+        let minY = ys.min() ?? 0, maxY = ys.max() ?? 0
+        let selectionRect = CGRect(x: minX, y: minY,
+                                   width: maxX - minX, height: maxY - minY)
         if polygon.count >= 4 {
-            let xs = polygon.map(\.x), ys = polygon.map(\.y)
-            let width = ((xs.max() ?? 0) - (xs.min() ?? 0)) * pageFrame.width
-            let height = ((ys.max() ?? 0) - (ys.min() ?? 0)) * pageFrame.height
+            let width = selectionRect.width * pageFrame.width
+            let height = selectionRect.height * pageFrame.height
             // Tiny accidental loops are neither persistent lasso dots nor a
             // new single-shape selection; a deliberate tap is handled above.
             if width < 4 || height < 4 || width * height < 24 {
@@ -3114,14 +3173,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         let source = note(at: first).flatMap { $0.noteCollapsed ? nil : $0.id }
-        let internalInk = source.map { id in page.strokes.filter { $0.noteParent == id } } ?? []
+        // Lasso geometry is exact, but only strokes whose padded bounds touch
+        // the lasso's local rectangle can possibly be selected.
+        let lassoCandidates = strokes(intersecting: selectionRect)
+        let internalInk = source.map { id in lassoCandidates.filter { $0.noteParent == id } } ?? []
         // Crossing the note edge selects the note and paper, not its ink.
         let staysInside = source.flatMap { id in
             indexedStroke(withID: id)
         }.map { note in polygon.allSatisfy { StickyNoteGeometry.contains($0, note: note) } } ?? false
         let internalIDs = staysInside ? SelectionGeometry.selectedIDs(in: internalInk,
             polygon: polygon, mode: lassoMode, includePen: true) : []
-        let paperStrokes = page.strokes.filter { $0.noteParent == nil && filtered($0, lasso: true) }
+        let paperStrokes = lassoCandidates.filter { $0.noteParent == nil && filtered($0, lasso: true) }
         var ids = internalIDs.isEmpty ? SelectionGeometry.selectedIDs(in: paperStrokes,
             polygon: polygon, mode: lassoMode, includePen: true) : internalIDs
         // An empty contour started inside a note selects that sheet, even
@@ -3230,6 +3292,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformBackdropReady = true
     }
 
+    /// Resolve an immutable gesture-start stroke by its indexed slot. The page
+    /// keeps the same array order/count throughout a transform, so this avoids
+    /// rescanning the whole document from the touch-update path.
+    private func transformSourceStroke(withID id: UUID) -> InkStroke? {
+        guard let index = strokeIndex[id], transformBefore.indices.contains(index),
+              transformBefore[index].id == id else { return nil }
+        return transformBefore[index]
+    }
+
     private func startSelectionTransform(_ touch: UITouch, at screenPoint: CGPoint) -> Bool {
         guard activePencil == nil || activePencil === touch,
               transformTouch == nil, fingers.isEmpty,
@@ -3296,6 +3367,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformTouch = touch
         transformStart = normalized(screenPoint)
         transformBefore = page.strokes
+        let primaryIndex = selectedIDs.compactMap { strokeIndex[$0] }
+            .filter { transformBefore.indices.contains($0) }
+            .min()
+        transformPrimarySource = primaryIndex.map { transformBefore[$0] }
         prepareSelectionTransformRaster()
         transformBounds = bounds
         transformPathSnapshot = selectionPath
@@ -3453,8 +3528,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if rotate && (selectionResize || barrelRotationActive) {
             let step = CGFloat.pi / 4
-            let reference = transformBefore.first(where: { selectedIDs.contains($0.id) })?
-                .shape?.corners
+            let reference = transformPrimarySource?.shape?.corners
             let axes = reference?.count == 4 ? (reference ?? frame) : frame
             let base = axes.count == 4 ? atan2(
                 (axes[1].y - axes[0].y) * InkGeometry.pageAspect,
@@ -3552,7 +3626,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var closingTarget: CGPoint?
         mergingFragment = nil
         if directHandle, let handle = transformHandle, let id = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == id }),
+           let source = transformSourceStroke(withID: id),
            source.wasShapeFragment && !source.isClosedFragment && source.samples.count >= 4,
            clippedHandleIndices.indices.contains(handle) {
             let vertex = clippedHandleIndices[handle]
@@ -3586,7 +3660,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Do not clear the shape's latched anchor before its 20pt hysteresis
         // check below. Only fragment endpoints use this separate snap path.
         if directHandle, let id = selectionDirectShape,
-           transformBefore.first(where: { $0.id == id })?.wasShapeFragment == true {
+           transformSourceStroke(withID: id)?.wasShapeFragment == true {
             reportSnap(closingTarget, tip: point)
         }
         func updatedStroke(_ original: InkStroke) -> InkStroke {
@@ -3598,7 +3672,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // their original coordinates relative to the note's top left.
             if let parentID = original.noteParent, selectionResize,
                transformHandle != nil, !rotate, selectedIDs.contains(parentID),
-               let oldNote = transformBefore.first(where: { $0.id == parentID }) {
+               let oldNote = transformSourceStroke(withID: parentID) {
                 let old = StickyNoteGeometry.rect(oldNote).origin
                 let resizedNote = SelectionGeometry.transformed(oldNote, by: apply,
                     keepShape: true)
@@ -3645,7 +3719,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dragSourceNoteID = nil
         let editingNoteShapeInPoints: Bool
         if !selectionResize, let shapeID = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == shapeID }) {
+           let source = transformSourceStroke(withID: shapeID) {
             editingNoteShapeInPoints = source.noteParent != nil
         } else {
             editingNoteShapeInPoints = false
@@ -3740,6 +3814,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformPreviewIndices.removeAll(keepingCapacity: true)
         transformPreviewIndicesByLayer = [[], [], [], []]
         transformPreviewIDs.removeAll(keepingCapacity: true)
+        transformPrimarySource = nil
         transformHandle = nil
         transformRotation = false
         if let id = selectionDirectShape, let stroke = indexedStroke(withID: id),
@@ -4994,6 +5069,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                width: pageSize.width * zoom, height: pageSize.height * zoom)
     }
 
+    /// A viewport/content gesture owns frame time. Resume a pending viewport
+    /// raster only after the finger/Pencil gesture and its spring have settled.
+    private var pageGestureInProgress: Bool {
+        recognizerPinching || !fingers.isEmpty || transformTouch != nil ||
+            lassoTouch != nil || scrubOriginal != nil || spring != nil ||
+            (activePencil != nil && tool == .eraser)
+    }
+
     private func smoothStroke(_ points: [CGPoint]) -> [CGPoint] {
         guard points.count >= 4 else { return points }
         var result = points
@@ -5029,9 +5112,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
         // A pending re-raster advances in bounded slices here: the frame cost
-        // never depends on the number of strokes on the page. Freeze it during
-        // selection edits so no bake can capture a half-transformed page.
-        if transformTouch == nil { advanceInkBake(budget: 0.004) }
+        // never depends on the number of strokes on the page. Pause during
+        // direct manipulation so background raster work cannot steal its frames.
+        if !pageGestureInProgress { advanceInkBake(budget: 0.004) }
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
         if rect.intersects(paperZone) {
@@ -5262,6 +5345,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let scale = cacheScale(for: frame.size)
         let countChanged = includeStrokeCount && inkLayerCount != page.strokes.count
         guard countChanged || inkLayerSize != frame.size || inkLayerScale != scale else { return }
+        // During pinch/pan and the release spring, the target viewport changes
+        // every frame. Rebuilding the ordered per-layer work lists here used
+        // to walk and sort the entire page on every frame, then discard that
+        // work at the next zoom tick. Keep scaling the retained raster; queue
+        // exactly one bake for the settled viewport after the gesture ends.
+        if !countChanged && pageGestureInProgress { return }
         if countChanged {
             // The page content itself changed: the retained pixels cannot be
             // reused, so the raster is replaced in one go.
@@ -5588,8 +5677,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     /// Returns a conservative superset of IDs whose padded page bounds touch a
-    /// canvas dirty rect. The query pad is 64 actual canvas points, converted
-    /// to the same normalized 720pt reference coordinates used by the grid.
+    /// canvas dirty rect. Stroke bounds already include the full nib footprint;
+    /// a 12pt query margin covers antialiasing without collecting a page-sized set.
     private func strokeIDs(near canvasRect: CGRect) -> Set<UUID> {
         strokeIDs(near: canvasRect, includingAlways: true)
     }
@@ -5603,7 +5692,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard frame.width > 0, frame.height > 0 else {
             return Set(strokeIndicesByID.keys)
         }
-        let padded = canvasRect.insetBy(dx: -64, dy: -64)
+        let padded = canvasRect.insetBy(dx: -12, dy: -12)
         let scaleX = spatialReferenceWidth / frame.width
         let scaleY = spatialReferenceWidth * InkGeometry.pageAspect / frame.height
         let query = CGRect(
@@ -6377,8 +6466,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             minX = min(minX, point.x); maxX = max(maxX, point.x)
             minY = min(minY, point.y); maxY = max(maxY, point.y)
         }
-        // Cover the physical eraser and the widest changed nib/shadow spread.
-        let padding = eraserRadius + max(64, inkPadding)
+        // Cover the physical eraser and the widest changed nib, with only a
+        // small antialiasing margin; a fixed 64pt border inflated every redraw.
+        let padding = eraserRadius + max(8, inkPadding)
         return CGRect(x: frame.minX + minX * frame.width - padding,
                       y: frame.minY + minY * frame.height - padding,
                       width: (maxX - minX) * frame.width + 2 * padding,
@@ -6907,12 +6997,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     // the old selection's large interior/handle hit region.
                     if !selectedIDs.isEmpty {
                         let selectedParents = Set(selectedStrokes.compactMap(\.noteParent))
-                        let unselected = page.strokes.filter { ink in
-                            !selectedIDs.contains(ink.id) && !selectedParents.contains(ink.id) &&
-                            !(ink.noteParent.map { selectedIDs.contains($0) } ?? false) &&
-                            filtered(ink, lasso: true) &&
-                            (ink.noteParent == nil || tappableNoteGeometry(ink))
-                        }
+                        let unselected = nearbyStrokes(at: normalized(location), radiusInPoints: 12)
+                            .filter { ink in
+                                !selectedIDs.contains(ink.id) && !selectedParents.contains(ink.id) &&
+                                !(ink.noteParent.map { selectedIDs.contains($0) } ?? false) &&
+                                filtered(ink, lasso: true) &&
+                                (ink.noteParent == nil || tappableNoteGeometry(ink))
+                            }
                         // Duplicate copies often overlap their originals by
                         // 18pt. In resize mode, the copied frame/grips own the
                         // touch: an old stroke beneath must not steal it.
@@ -6934,9 +7025,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     }
                     if let sheet = note(at: normalized(location)), !sheet.noteCollapsed,
                        let inkID = SelectionGeometry.hit(normalized(location),
-                            strokes: page.strokes.filter {
-                                $0.noteParent == sheet.id && tappableNoteGeometry($0)
-                            }, radius: 10 / max(1, pageFrame.width), includePen: true),
+                            strokes: nearbyStrokes(at: normalized(location), radiusInPoints: 10)
+                                .filter { $0.noteParent == sheet.id && tappableNoteGeometry($0) },
+                            radius: 10 / max(1, pageFrame.width), includePen: true),
                        !selectedIDs.contains(inkID) {
                         selectSingleStroke(inkID)
                         activePencil = nil
@@ -7000,10 +7091,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         appearance: currentAppearance())
                     if StickyNoteGeometry.canAttach(ink) {
                         let tip = normalized(location)
-                        ink.noteParent = page.strokes.last(where: {
-                            $0.isNote && !$0.noteCollapsed &&
-                            StickyNoteGeometry.contains(tip, note: $0)
-                        })?.id
+                        ink.noteParent = noteIndices.reversed().first(where: { index in
+                            page.strokes.indices.contains(index) && page.strokes[index].isNote &&
+                                !page.strokes[index].noteCollapsed &&
+                                StickyNoteGeometry.contains(tip, note: page.strokes[index])
+                        }).map { page.strokes[$0].id }
                     }
                     page.strokes.append(ink)
                     rebuildStrokeIndex()
@@ -7414,9 +7506,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     if found.noteCollapsed { toggleNote(found.id) }
                     else {
                         let internalHit = SelectionGeometry.hit(normalized(start),
-                            strokes: page.strokes.filter {
-                                $0.noteParent == found.id && tappableNoteGeometry($0)
-                            }, radius: 12 / max(1, pageFrame.width), includePen: true)
+                            strokes: nearbyStrokes(at: normalized(start), radiusInPoints: 12)
+                                .filter { $0.noteParent == found.id && tappableNoteGeometry($0) },
+                            radius: 12 / max(1, pageFrame.width), includePen: true)
                         select(.lasso)
                         if let internalHit { selectSingleStroke(internalHit) }
                         else {
@@ -7430,13 +7522,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     } else {
                         let note = note(at: normalized(start))
                         let insideInk = note.flatMap { sheet in
-                            SelectionGeometry.hit(normalized(start), strokes: page.strokes.filter {
-                                $0.noteParent == sheet.id && tappableNoteGeometry($0)
-                            }, radius: 12 / max(1, pageFrame.width), includePen: true)
+                            SelectionGeometry.hit(normalized(start),
+                                strokes: nearbyStrokes(at: normalized(start), radiusInPoints: 12)
+                                    .filter { $0.noteParent == sheet.id && tappableNoteGeometry($0) },
+                                radius: 12 / max(1, pageFrame.width), includePen: true)
                         }
                         let hit = insideInk ?? note.flatMap { lassoIncludeNotes ? $0.id : nil } ??
                             SelectionGeometry.hitShape(normalized(start),
-                                strokes: page.strokes.filter { $0.noteParent == nil },
+                                strokes: nearbyStrokes(at: normalized(start), radiusInPoints: 14)
+                                    .filter { $0.noteParent == nil },
                                 radius: 14 / max(1, pageFrame.width))
                         if preparedTool == nil, let hit,
                            let stroke = indexedStroke(withID: hit),
@@ -7468,6 +7562,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gestureZoom = zoom
             startSpring()
         }
+        if inkBake != nil && !pageGestureInProgress { invalidateInk(bounds) }
     }
 
     private func resetPinchReference() {

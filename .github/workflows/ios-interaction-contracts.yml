@@ -1,0 +1,49 @@
+name: iOS interaction contracts
+on:
+  push:
+    paths:
+      - 'GoodNotesBetaV*.swiftpm/Sources/**'
+      - 'VERSIONS.md'
+      - '.github/workflows/ios-interaction-contracts.yml'
+      - 'scripts/**'
+  pull_request:
+    paths:
+      - 'GoodNotesBetaV*.swiftpm/Sources/**'
+      - 'VERSIONS.md'
+      - '.github/workflows/ios-interaction-contracts.yml'
+      - 'scripts/**'
+
+jobs:
+  interaction-contracts:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run shape-chain geometry contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/shape_chains_contract.swift "$RUNNER_TEMP/main.swift"
+          xcrun swiftc -o "$RUNNER_TEMP/shape-contract" \
+            "$RUNNER_TEMP/main.swift" \
+            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/ShapeChains.swift"
+          "$RUNNER_TEMP/shape-contract"
+      - name: Run current interaction contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/pen_button_contract.swift "$RUNNER_TEMP/main.swift"
+          xcrun swiftc -o "$RUNNER_TEMP/pen-contract" \
+            "$RUNNER_TEMP/main.swift" \
+            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/PenButtonTransition.swift"
+          "$RUNNER_TEMP/pen-contract"
+          cp scripts/selection_coverage_contract.swift "$RUNNER_TEMP/main.swift"
+          xcrun swiftc -o "$RUNNER_TEMP/selection-contract" \
+            "$RUNNER_TEMP/main.swift" \
+            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/SelectionCoverage.swift"
+          "$RUNNER_TEMP/selection-contract"
+          python3 scripts/check_version.py
+          python3 scripts/check_geometry.py
+          current_version="$(cat VERSION)"
+          python3 "scripts/check_v${current_version}.py"
+          python3 scripts/check_performance.py
