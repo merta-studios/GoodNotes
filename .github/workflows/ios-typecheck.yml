@@ -83,3 +83,4 @@ jobs:
           python3 scripts/check_version.py
           python3 scripts/check_geometry.py
           python3 scripts/check_v52.py
+          python3 scripts/check_performance.py

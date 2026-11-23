@@ -298,6 +298,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Raw samples of the current gesture only. Both smoothing passes are
     // computed from these, so repeated Pencil updates never compound blur.
     private var liveRawSamples: [StrokeSample] = []
+    // Reused by the live two-pass smoother; capacity stabilizes after its first tail.
+    private var stabilizeScratch: [StrokeSample] = []
     private func invalidateInkLayers() {
         inkLayerCount = -1
         inkLayers = [nil, nil, nil, nil]
@@ -5509,14 +5511,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Bounded tail: O(radius²) per Pencil sample, not O(total stroke²).
         // Keep the first sample and the newest point fixed at all times.
         let first = max(0, count - 3 * radius - 4)
-        var stage = Array(liveRawSamples[first..<count])
+        stabilizeScratch.removeAll(keepingCapacity: true)
+        stabilizeScratch.reserveCapacity(count - first)
+        stabilizeScratch.append(contentsOf: liveRawSamples[first..<count])
         if count > 2 {
             for index in max(1, first)..<(count - 1) {
                 let before = liveRawSamples[index - 1]
                 let after = liveRawSamples[index + 1]
-                stage[index - first].x +=
+                stabilizeScratch[index - first].x +=
                     ((before.x + after.x) / 2 - liveRawSamples[index].x) * firstWeight
-                stage[index - first].y +=
+                stabilizeScratch[index - first].y +=
                     ((before.y + after.y) / 2 - liveRawSamples[index].y) * firstWeight
             }
         }
@@ -5526,13 +5530,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             var sumX = 0.0, sumY = 0.0, total = 0.0
             for neighbor in left...right {
                 let weight = Double(radius + 1 - abs(index - neighbor))
-                sumX += stage[neighbor - first].x * weight
-                sumY += stage[neighbor - first].y * weight
+                sumX += stabilizeScratch[neighbor - first].x * weight
+                sumY += stabilizeScratch[neighbor - first].y * weight
                 total += weight
             }
             let edge = min(1.0, Double(min(index, count - 1 - index)) / Double(radius))
             let blend = secondWeight * edge
-            let base = stage[index - first]
+            let base = stabilizeScratch[index - first]
             page.strokes[last].samples[index].x = base.x + (sumX / total - base.x) * blend
             page.strokes[last].samples[index].y = base.y + (sumY / total - base.y) * blend
         }
