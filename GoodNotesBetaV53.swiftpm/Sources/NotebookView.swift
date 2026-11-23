@@ -247,6 +247,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var transformBounds: CGRect = .zero
     private var transformBefore: [InkStroke] = []
     private var transformPathSnapshot: [CGPoint] = []
+    // Selection movement reuses a cached base with the moving objects removed.
+    // Only the changing region is repainted while the selected strokes are live.
+    private var transformInkIDs: Set<UUID> = []
+    private var transformIndices: [Int] = []
+    private var transformBaseRegion: CGRect = .null // local page coordinates
+    private var transformLiveBounds: CGRect = .null // canvas coordinates
+    private var selectionBaseLayers: [CGLayer?]?
+    private var selectionBaseStrokeCount = -1
+    private var selectionBaseSize: CGSize = .zero
+    private var selectionBaseScale: CGFloat = 0
+    // Canvas-space region for scrub/selection edits. Full-page rendering is an
+    // explicit escape only when a trustworthy baked base cannot be used.
+    private var liveEditRegion: CGRect = .null
+    private var liveEditNeedsFullPage = false
     private var pastePoint: CGPoint = .zero
     private var pasteMenuInteraction: UIEditMenuInteraction!
     private var pasteMenuVisible = false
@@ -327,6 +341,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var drawTimes: [Double] = []
     private var touchTimes: [Double] = []
     private var commitTimes: [Double] = []
+    private var countingInkRendersForFrame = false
+    private var inkRenderCountThisFrame = 0
+    private var inkRenderBoundThisFrame = 0
 #endif
 
     /// Coalesce canvas invalidations while asking UIKit to redraw only their union.
@@ -379,6 +396,43 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
         return CGRect(x: (a.x + b.x - width) / 2,
                       y: (a.y + b.y - height) / 2, width: width, height: height)
+    }
+
+    /// Tight on-canvas geometry bounds used for ephemeral edits. Unlike
+    /// dirtyRect's cache-rebuild escape for complex forms, this never expands a
+    /// single shape to the whole page.
+    private func liveInkGeometryBounds(for stroke: InkStroke, frame: CGRect) -> CGRect {
+        if stroke.isNote {
+            let box = StickyNoteGeometry.rect(stroke)
+            return CGRect(x: frame.minX + box.minX * frame.width,
+                y: frame.minY + box.minY * frame.height,
+                width: box.width * frame.width, height: box.height * frame.height)
+        }
+        guard let first = stroke.samples.first else { return .null }
+        var minX = first.x, maxX = first.x
+        var minY = first.y, maxY = first.y
+        for sample in stroke.samples.dropFirst() {
+            minX = min(minX, sample.x); maxX = max(maxX, sample.x)
+            minY = min(minY, sample.y); maxY = max(maxY, sample.y)
+        }
+        let a = canvasPoint(minX, minY, frame: frame)
+        let b = canvasPoint(maxX, maxY, frame: frame)
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                      width: abs(b.x - a.x), height: abs(b.y - a.y))
+    }
+
+    private func liveInkPadding(for stroke: InkStroke, frame: CGRect) -> CGFloat {
+        if stroke.isNote { return 12 }
+        let width = inkWidth(for: stroke, frame: frame)
+        return stroke.tool == .tape ? max(8, width / 2 + 7) :
+            inkPadding(for: stroke, frame: frame)
+    }
+
+    private func liveInkBounds(for stroke: InkStroke, frame: CGRect) -> CGRect {
+        let geometry = liveInkGeometryBounds(for: stroke, frame: frame)
+        guard !geometry.isNull else { return .null }
+        let pad = liveInkPadding(for: stroke, frame: frame)
+        return geometry.insetBy(dx: -pad, dy: -pad)
     }
 
     private func clearPredictedGhost() -> CGRect {
@@ -795,6 +849,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         inkLayerSize = .zero
         inkLayerScale = 0
         inkLayers = [nil, nil, nil, nil]
+        selectionBaseLayers = nil
+        selectionBaseStrokeCount = -1
+        selectionBaseSize = .zero
+        selectionBaseScale = 0
+        liveEditNeedsFullPage = true
     }
     private struct HistoryEntry {
         let before: [InkStroke]
@@ -890,6 +949,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // inkLayerCount describes the retained pixels before the live erase began.
     private var eraserCachedStrokeCount = -1
     private var spring: CADisplayLink?
+    private var viewportCacheNeedsRebuild = false
     private var springPanTarget: CGPoint = .zero
     private var springFreezePanTarget = false
     private var hoverActive = false
@@ -2775,6 +2835,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                   !(scrubRedoMode ? redoStack : undoStack).isEmpty else { return }
             closePopover()
             scrubOriginal = page.strokes
+            liveEditRegion = .null
+            liveEditNeedsFullPage = false
             scrubIsPencil = gesture.wasPressedByPencil
             scrubCount = 0
             scrubTravel = 0
@@ -2798,11 +2860,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             scrubCount = count
             layoutUndoTimeline(animateSnap: count != previousCount)
             guard count != previousCount else { return }
-            page.strokes = count == 0 ? original :
+            let target = count == 0 ? original :
                 (scrubRedoMode ? redoStack[redoStack.count - count].after :
                     undoStack[undoStack.count - count].before)
+            let nextPageRegion = changedRegion(before: original, after: target)
+            let nextCanvasRegion = nextPageRegion.isNull ? CGRect.null :
+                nextPageRegion.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY)
+            let previousLiveRegion = liveEditRegion
+            page.strokes = target
             rebuildStrokeIndex()
-            invalidateInk(bounds)
+            liveEditRegion = nextCanvasRegion
+            let repaint = previousLiveRegion.isNull ? nextCanvasRegion :
+                (nextCanvasRegion.isNull ? previousLiveRegion :
+                    previousLiveRegion.union(nextCanvasRegion))
+            if !repaint.isNull { invalidateInk(repaint) }
             for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
                                through: count, by: count > previousCount ? 1 : -1) where step > 0 {
                 if scrubIsPencil, #available(iOS 17.5, *) {
@@ -2814,9 +2885,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .ended, .cancelled, .failed:
             guard let original = scrubOriginal else { return }
             let steps = gesture.state == .ended ? scrubCount : 0
+            let previousLiveRegion = liveEditRegion
             page.strokes = original
             rebuildStrokeIndex()
             scrubOriginal = nil
+            liveEditRegion = .null
             scrubCount = 0
             scrubTravel = 0
             (scrubRedoMode ? redoButton : undoButton).isScrubbing = false
@@ -2845,7 +2918,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if scrubRedoMode { performRedo(steps: steps) }
                 else { performUndo(steps: steps) }
             }
-            else { invalidateInk(bounds) }
+            if !previousLiveRegion.isNull { invalidateInk(previousLiveRegion) }
         default: break
         }
     }
@@ -3012,7 +3085,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // MARK: - Lasso, whole-stroke selection and editing
 
     private var selectedStrokes: [InkStroke] {
-        page.strokes.filter { selectedIDs.contains($0.id) }
+        if transformTouch != nil {
+            return transformIndices.compactMap { index in
+                guard page.strokes.indices.contains(index),
+                      selectedIDs.contains(page.strokes[index].id) else { return nil }
+                return page.strokes[index]
+            }
+        }
+        return page.strokes.filter { selectedIDs.contains($0.id) }
     }
 
     private func updateSelectionOverlay() {
@@ -3445,11 +3525,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               (canDragInside && insidePath) || (onSelectedInk && insidePath) || directInkDrag else {
             return false
         }
+        clearSelectionBaseCache()
         transformTouch = touch
         transformStart = normalized(screenPoint)
         transformBefore = page.strokes
+        transformIndices = transformBefore.indices.filter { index in
+            let stroke = transformBefore[index]
+            return selectedIDs.contains(stroke.id) ||
+                (stroke.noteParent.map { selectedIDs.contains($0) } ?? false)
+        }
+        transformInkIDs = Set(transformIndices.map { transformBefore[$0].id })
         transformBounds = bounds
         transformPathSnapshot = selectionPath
+        if !prepareSelectionBaseCache() {
+            transformLiveBounds = currentTransformLiveBounds(frame: pageFrame)
+            liveEditRegion = transformLiveBounds
+            liveEditNeedsFullPage = true
+        }
         lastRotationSnap = nil
         closingFragment = false
         mergingFragment = nil
@@ -3467,6 +3559,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectionOverlay.activeHandle = self.transformRotation ? -1 : self.transformHandle
         }
         setSelectionBarVisible(false)
+        if !liveEditRegion.isNull { invalidateInk(liveEditRegion) }
         return true
     }
 
@@ -3786,8 +3879,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return transformed
         }
-        let updated: [InkStroke] = transformBefore.map(updatedStroke)
-        page.strokes = updated
+        let previousLiveBounds = transformLiveBounds
+        for index in transformIndices where page.strokes.indices.contains(index) &&
+            transformBefore.indices.contains(index) {
+            page.strokes[index] = updatedStroke(transformBefore[index])
+        }
+        transformLiveBounds = currentTransformLiveBounds(frame: pageFrame)
+        // Union the previous/current raw contours, padded by their largest
+        // nib/shadow width, so vacated pixels repaint without ghosts.
+        liveEditRegion = previousLiveBounds.isNull ? transformLiveBounds :
+            (transformLiveBounds.isNull ? previousLiveBounds :
+                previousLiveBounds.union(transformLiveBounds))
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         let editingNoteShapeInPoints: Bool
@@ -3811,7 +3913,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            let stroke = page.strokes.first(where: { $0.id == id }) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
         }
-        invalidateInk(bounds)
+        invalidateInk(liveEditRegion)
         updateSelectionOverlay()
     }
 
@@ -3840,6 +3942,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func finishSelectionTransform(cancelled: Bool) {
         guard transformTouch != nil else { return }
         let before = transformBefore
+        let originalBaseRegion = transformBaseRegion
+        let previousLiveEditRegion = liveEditRegion
         if cancelled { page.strokes = before; selectionPath = transformPathSnapshot }
         else if let target = mergingFragment { joinFragmentsIfPossible(target) }
         else if closingFragment, let id = selectionDirectShape,
@@ -3863,6 +3967,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes[index].noteParent = dropTargetNoteID
             }
         }
+        let transformFrame = pageFrame
+        let localTransformFrame = CGRect(origin: .zero, size: transformFrame.size)
+        let currentCanvasRegion = currentTransformLiveBoundsInPage(frame: transformFrame)
+        let currentLocalRegion = currentCanvasRegion.isNull ? CGRect.null :
+            currentCanvasRegion.offsetBy(dx: -transformFrame.minX, dy: -transformFrame.minY)
+        let cacheRegion = originalBaseRegion.isNull ? currentLocalRegion :
+            (currentLocalRegion.isNull ? originalBaseRegion :
+                originalBaseRegion.union(currentLocalRegion)).intersection(localTransformFrame)
+        let repaintRegion = cacheRegion.isNull ? CGRect.null :
+            cacheRegion.offsetBy(dx: transformFrame.minX, dy: transformFrame.minY)
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         closingFragment = false
@@ -3882,24 +3996,65 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectionOverlay.manipulating = false
             self.selectionOverlay.activeHandle = nil
         }
-        if !cancelled { commitSelectionMutation(before) }
-        else {
-            invalidateInkLayers()
-            rebuildInkLayers()
+        if !cancelled {
+            commitSelectionMutation(before, selectionBaseRegion: cacheRegion)
+        } else {
+            restoreSelectionBaseCache(region: originalBaseRegion,
+                                      previousStrokeCount: before.count)
         }
-        invalidateInk(bounds)
+        clearSelectionBaseCache()
+        let repaint = previousLiveEditRegion.isNull ? repaintRegion :
+            (repaintRegion.isNull ? previousLiveEditRegion :
+                previousLiveEditRegion.union(repaintRegion))
+        invalidateInk(repaint.isNull ? bounds : repaint)
         updateSelectionOverlay()
     }
 
-    private func commitSelectionMutation(_ before: [InkStroke]) {
-        guard before != page.strokes else { return }
-        invalidateInkLayers()
-        rebuildInkLayers()
+    private func restoreSelectionBaseCache(region: CGRect, previousStrokeCount: Int) {
+        guard let base = selectionBaseLayers,
+              selectionBaseStrokeCount == previousStrokeCount,
+              selectionBaseSize == pageFrame.size,
+              selectionBaseScale == cacheScale(for: pageFrame.size) else {
+            invalidateInkLayers()
+            rebuildInkLayers()
+            return
+        }
+        inkLayers = base
+        inkLayerCount = selectionBaseStrokeCount
+        inkLayerSize = selectionBaseSize
+        inkLayerScale = selectionBaseScale
+        rebuildStrokeIndex()
+        if region.isNull || !rebakeInkRegion(region, previousStrokeCount: previousStrokeCount) {
+            invalidateInkLayers()
+            rebuildInkLayers()
+        } else {
+            liveEditNeedsFullPage = false
+        }
+    }
+
+    private func commitSelectionMutation(_ before: [InkStroke],
+                                         selectionBaseRegion: CGRect? = nil) {
+        if let selectionBaseRegion {
+            restoreSelectionBaseCache(region: selectionBaseRegion,
+                                      previousStrokeCount: before.count)
+        } else if before != page.strokes {
+            invalidateInkLayers()
+            rebuildInkLayers()
+        } else {
+            return
+        }
+        guard before != page.strokes else {
+            invalidateInk(selectionBaseRegion?.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY) ?? bounds)
+            updateSelectionOverlay()
+            return
+        }
         undoStack.append(HistoryEntry(before: before, after: page.strokes))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll()
         updateHistoryButtons()
-        invalidateInk(bounds)
+        if let selectionBaseRegion {
+            invalidateInk(selectionBaseRegion.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY))
+        } else { invalidateInk(bounds) }
         updateSelectionOverlay()
     }
 
@@ -4156,6 +4311,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: area.size))
             ctx.translateBy(x: -area.minX, y: -area.minY)
+            // Export is a deliberate full-image rasterization, not an
+            // interaction fallback; it must include every visible stroke.
             self.drawInk(in: ctx, frame: frame)
         }
         presenter.present(SelectionScreenshotViewController(image: image), animated: true)
@@ -5183,37 +5340,132 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
-        // Transient edits keep the established live renderer. Erasing alone
-        // limits candidates to the dirty region; geometry-wide edits stay full.
         let scale = cacheScale(for: frame.size)
 #if DEBUG
+        let previousTracking = countingInkRendersForFrame
+        countingInkRendersForFrame = true
+        inkRenderCountThisFrame = 0
+        inkRenderBoundThisFrame = page.strokes.count + 4
+        defer {
+            countingInkRendersForFrame = previousTracking
+            assert(inkRenderCountThisFrame <= inkRenderBoundThisFrame,
+                   "Per-frame renderInk bound exceeded: \(inkRenderCountThisFrame) > \(inkRenderBoundThisFrame)")
+        }
         // The audit cannot fabricate UIKit's private UITouch; force the exact
         // limited eraser-render call while leaving the document/tool untouched.
         if debugAuditEraserDrawing {
+            inkRenderBoundThisFrame = candidateStrokeCount(near: dirty) + 2
             drawInk(in: ctx, frame: frame, includePredictedGhost: true,
                     limitedTo: dirty)
             return
         }
 #endif
         if activePencil != nil && tool == .eraser {
+#if DEBUG
+            inkRenderBoundThisFrame = candidateStrokeCount(near: dirty) + 2
+#endif
             drawInk(in: ctx, frame: frame, includePredictedGhost: true,
                     limitedTo: dirty)
             return
         }
-        if scrubOriginal != nil || transformTouch != nil || recognizerPinching ||
-           fingers.count >= 2 {
-            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+        if transformTouch != nil {
+            guard !liveEditNeedsFullPage, let base = selectionBaseLayers,
+                  selectionBaseStrokeCount == transformBefore.count,
+                  selectionBaseSize == frame.size, selectionBaseScale == scale else {
+                // Only an invalid/unavailable baked base can require this
+                // escape; normal selection movement always uses the regional base.
+                liveEditNeedsFullPage = true
+#if DEBUG
+                inkRenderBoundThisFrame = page.strokes.count * 2 + 8
+#endif
+                drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+                return
+            }
+#if DEBUG
+            inkRenderBoundThisFrame = transformIndices.count * 2 + 2
+#endif
+            drawCachedLayerContents(base, in: ctx, frame: frame, dirty: dirty,
+                                    rasterSize: selectionBaseSize)
+            let live = dirty.intersection(liveEditRegion.isNull ? transformLiveBounds : liveEditRegion)
+            if !live.isNull && !live.isEmpty {
+                drawTransformLiveInk(in: ctx, frame: frame, dirty: live)
+            }
             return
         }
+        if let original = scrubOriginal {
+            guard !liveEditNeedsFullPage, inkLayerCount == original.count, inkLayerSize.width > 0,
+                  inkLayerScale > 0 else {
+                // The cached baseline is unsafe only after an invalidated page
+                // or viewport cache; retain a correct full-page escape there.
+                liveEditNeedsFullPage = true
+#if DEBUG
+                inkRenderBoundThisFrame = page.strokes.count * 2 + 8
+#endif
+                drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+                return
+            }
+#if DEBUG
+            inkRenderBoundThisFrame = liveEditRegion.isNull ? 0 :
+                candidateStrokeCount(near: liveEditRegion) + 2
+#endif
+            drawCachedLayerContents(inkLayers, in: ctx, frame: frame, dirty: dirty,
+                                    rasterSize: inkLayerSize)
+            let edited = dirty.intersection(liveEditRegion).intersection(frame)
+            if !edited.isNull && !edited.isEmpty {
+                ctx.saveGState()
+                ctx.clip(to: edited)
+                // The view has already painted the opaque white sheet. Erase
+                // the unchanged cached pixels only inside the scrub diff.
+                UIColor.white.setFill()
+                ctx.fill(edited)
+                drawInk(in: ctx, frame: frame, includePredictedGhost: true,
+                        limitedTo: liveEditRegion)
+                ctx.restoreGState()
+            }
+            return
+        }
+
         let writing = activePencil != nil && tool != .lasso
         let stableCount = max(0, page.strokes.count - (writing ? 1 : 0))
-        guard inkLayerCount == stableCount, inkLayerSize == frame.size,
-              inkLayerScale == scale else {
-            // Cache rebuilds are performed by commitStrokeToCache or by the
-            // page/viewport mutation that invalidated it, never by draw().
+        let viewportMotion = recognizerPinching || fingers.count >= 2 || spring != nil ||
+            viewportCacheNeedsRebuild
+        if viewportMotion {
+            if !liveEditNeedsFullPage, inkLayerCount == stableCount, inkLayerSize.width > 0,
+               inkLayerScale > 0, frame.width > 0, frame.height > 0 {
+                // During pinch and spring, scale the last baked pixels into the
+                // current frame. The settled frame is rebaked once by startSpring/springStep.
+#if DEBUG
+                inkRenderBoundThisFrame = 0
+#endif
+                drawCachedLayerContents(inkLayers, in: ctx, frame: frame, dirty: dirty,
+                                        rasterSize: inkLayerSize)
+                return
+            }
+            // A missing/stale cache (page load or failed layer allocation) has
+            // no safe pixels to scale; only this invalid-cache escape is full-page.
+            liveEditNeedsFullPage = true
+#if DEBUG
+            inkRenderBoundThisFrame = page.strokes.count * 2 + 8
+#endif
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
+        guard inkLayerCount == stableCount, inkLayerSize == frame.size,
+              inkLayerScale == scale else {
+            // Resizes, page loads, and a failed cache allocation can leave no
+            // matching retained pixels. Keep this correctness escape explicit;
+            // transient zoom is handled above by scaling a valid baked layer.
+            liveEditNeedsFullPage = true
+#if DEBUG
+            inkRenderBoundThisFrame = page.strokes.count * 2 + 8
+#endif
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+            return
+        }
+        liveEditNeedsFullPage = false
+#if DEBUG
+        inkRenderBoundThisFrame = writing ? 4 : 0
+#endif
         ctx.saveGState()
         ctx.clip(to: frame.intersection(dirty))
         for layerIndex in 0...3 {
@@ -5237,6 +5489,166 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         ctx.restoreGState()
+    }
+
+    private func candidateStrokeCount(near region: CGRect) -> Int {
+        let identifiers = strokeIDs(near: region)
+        return identifiers.reduce(0) { $0 + (strokeIndicesByID[$1]?.count ?? 0) }
+    }
+
+    private func drawCachedLayerContents(_ layers: [CGLayer?], in ctx: CGContext,
+                                         frame: CGRect, dirty: CGRect,
+                                         rasterSize: CGSize) {
+        guard rasterSize.width > 0, rasterSize.height > 0,
+              frame.width > 0, frame.height > 0 else { return }
+        let visible = frame.intersection(dirty)
+        guard !visible.isNull, !visible.isEmpty else { return }
+        ctx.saveGState()
+        ctx.clip(to: visible)
+        ctx.translateBy(x: frame.minX, y: frame.minY)
+        ctx.scaleBy(x: frame.width / rasterSize.width,
+                    y: frame.height / rasterSize.height)
+        for layer in layers {
+            if let layer { ctx.draw(layer, at: .zero) }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawTransformLiveInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
+        guard !dirty.isNull, !dirty.isEmpty else { return }
+        var liveStrokes: [InkStroke] = []
+        liveStrokes.reserveCapacity(transformIndices.count)
+        for index in transformIndices where page.strokes.indices.contains(index) {
+            let stroke = page.strokes[index]
+            guard transformInkIDs.contains(stroke.id),
+                  liveInkBounds(for: stroke, frame: frame).intersects(dirty) else { continue }
+            liveStrokes.append(stroke)
+        }
+        guard !liveStrokes.isEmpty else { return }
+        ctx.saveGState()
+        ctx.clip(to: dirty.intersection(frame))
+        for layer in 0...3 {
+            if layer == 3 && dropTargetNoteID == nil && dragSourceNoteID != nil {
+                for stroke in liveStrokes where stroke.noteParent != nil {
+                    renderInk(stroke, in: ctx, frame: frame, preview: false)
+                }
+            }
+            let layerStrokes = liveStrokes.filter { inkLayer(for: $0) == layer }
+            for stroke in orderedLayerStrokes(layerStrokes, layer: layer) {
+                if selectedIDs.contains(stroke.id) &&
+                   (stroke.noteParent != nil || dropTargetNoteID != nil &&
+                    StickyNoteGeometry.canAttach(stroke)) { continue }
+                renderInk(stroke, in: ctx, frame: frame, preview: false)
+            }
+        }
+        for stroke in liveStrokes where
+            (stroke.noteParent != nil && dragSourceNoteID == nil) ||
+            (dropTargetNoteID != nil && StickyNoteGeometry.canAttach(stroke)) {
+            renderInk(stroke, in: ctx, frame: frame, preview: false)
+        }
+        ctx.restoreGState()
+    }
+
+    private func currentTransformLiveBounds(frame: CGRect) -> CGRect {
+        var geometry = CGRect.null
+        var largestPadding: CGFloat = 0
+        for index in transformIndices where page.strokes.indices.contains(index) {
+            let stroke = page.strokes[index]
+            guard transformInkIDs.contains(stroke.id) else { continue }
+            let bounds = liveInkGeometryBounds(for: stroke, frame: frame)
+            if !bounds.isNull {
+                geometry = geometry.isNull ? bounds : geometry.union(bounds)
+                largestPadding = max(largestPadding, liveInkPadding(for: stroke, frame: frame))
+            }
+        }
+        return geometry.isNull ? .null : geometry.insetBy(dx: -largestPadding, dy: -largestPadding)
+    }
+
+    private func currentTransformLiveBoundsInPage(frame: CGRect) -> CGRect {
+        var geometry = CGRect.null
+        var largestPadding: CGFloat = 0
+        for stroke in page.strokes where transformInkIDs.contains(stroke.id) {
+            let bounds = liveInkGeometryBounds(for: stroke, frame: frame)
+            if !bounds.isNull {
+                geometry = geometry.isNull ? bounds : geometry.union(bounds)
+                largestPadding = max(largestPadding, liveInkPadding(for: stroke, frame: frame))
+            }
+        }
+        return geometry.isNull ? .null : geometry.insetBy(dx: -largestPadding, dy: -largestPadding)
+    }
+
+    /// Copy the retained page once at transform start, then repair only the
+    /// selected contour's original bounds with nearby non-selected strokes.
+    /// Touch-move frames thereafter draw this base plus only live selection ink.
+    private func prepareSelectionBaseCache() -> Bool {
+        let frame = pageFrame
+        let size = frame.size
+        let scale = cacheScale(for: size)
+        if inkLayerCount != page.strokes.count || inkLayerSize != size ||
+           inkLayerScale != scale {
+            // A stale cache is rebuilt before the transform so the live path
+            // never tries to subtract selected ink from an untrusted surface.
+            rebuildInkLayers()
+        }
+        guard inkLayerCount == page.strokes.count, inkLayerSize == size,
+              inkLayerScale == scale, size.width > 0, size.height > 0 else { return false }
+        let liveBounds = currentTransformLiveBounds(frame: frame)
+        guard !liveBounds.isNull, !liveBounds.isEmpty else { return false }
+        let localFrame = CGRect(origin: .zero, size: size)
+        let localRegion = liveBounds.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            .intersection(localFrame)
+        guard !localRegion.isNull, !localRegion.isEmpty else { return false }
+        let identifiers = strokeIDs(near: liveBounds, includingAlways: true)
+        var indices: [Int] = []
+        for id in identifiers { indices.append(contentsOf: strokeIndicesByID[id] ?? []) }
+        indices = Array(Set(indices)).sorted()
+
+        var base: [CGLayer?] = [nil, nil, nil, nil]
+        for layerIndex in 0...3 {
+            let candidates = indices.compactMap { index -> InkStroke? in
+                guard page.strokes.indices.contains(index) else { return nil }
+                let stroke = page.strokes[index]
+                guard !transformInkIDs.contains(stroke.id),
+                      inkLayer(for: stroke) == layerIndex,
+                      liveInkBounds(for: stroke, frame: localFrame).intersects(localRegion)
+                else { return nil }
+                return stroke
+            }
+            guard inkLayers[layerIndex] != nil || !candidates.isEmpty else { continue }
+            guard let layer = makeInkLayer(size: size, scale: scale),
+                  let bitmap = layer.context else { return false }
+            if let baked = inkLayers[layerIndex] { bitmap.draw(baked, at: .zero) }
+            bitmap.saveGState()
+            bitmap.clip(to: localRegion)
+            bitmap.clear(localRegion)
+            prepareInkContext(bitmap)
+            for stroke in orderedLayerStrokes(candidates, layer: layerIndex) {
+                renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+            }
+            bitmap.restoreGState()
+            base[layerIndex] = layer
+        }
+        selectionBaseLayers = base
+        selectionBaseStrokeCount = page.strokes.count
+        selectionBaseSize = size
+        selectionBaseScale = scale
+        transformBaseRegion = localRegion
+        transformLiveBounds = liveBounds
+        liveEditRegion = liveBounds
+        liveEditNeedsFullPage = false
+        return true
+    }
+
+    private func clearSelectionBaseCache() {
+        selectionBaseLayers = nil
+        selectionBaseStrokeCount = -1
+        selectionBaseSize = .zero
+        selectionBaseScale = 0
+        transformBaseRegion = .null
+        transformLiveBounds = .null
+        transformInkIDs.removeAll(keepingCapacity: true)
+        transformIndices.removeAll(keepingCapacity: true)
+        liveEditRegion = .null
     }
 
     /// A small UIKit renderer supplies the same scale/color-space context used
@@ -5268,6 +5680,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rebuildInkLayers() {
         rebuildStrokeIndex()
         commitStrokeToCache(nil)
+        if inkLayerCount == page.strokes.count && inkLayerSize == pageFrame.size &&
+           inkLayerScale == cacheScale(for: pageFrame.size) {
+            viewportCacheNeedsRebuild = false
+        }
     }
 
     private func cacheScale(for size: CGSize) -> CGFloat {
@@ -5336,6 +5752,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             inkLayerCount = page.strokes.count
             inkLayerSize = size
             inkLayerScale = scale
+            liveEditNeedsFullPage = false
             invalidateInk(dirtyRect(for: stroke, frame: frame))
             return
         }
@@ -5363,6 +5780,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         inkLayerCount = page.strokes.count
         inkLayerSize = size
         inkLayerScale = scale
+        liveEditNeedsFullPage = false
         invalidateInk(bounds)
     }
 
@@ -5592,6 +6010,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func renderInk(_ stroke: InkStroke, in ctx: CGContext,
                            frame: CGRect, preview: Bool, opacity: CGFloat = 1) {
+#if DEBUG
+        if countingInkRendersForFrame { inkRenderCountThisFrame += 1 }
+#endif
         // Parent ownership is decided on touch-down. Preserve samples beyond
         // the note edges, but never paint them beyond the expanded note.
         ctx.saveGState()
@@ -6671,6 +7092,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let pageY = (recognizerPinchCenter.y - canvasRect.midY - gesturePan.y) / zoom
             gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * pow(scale, 1.6)))
             zoom = rubberBandZoom(gestureZoom)
+            viewportCacheNeedsRebuild = true
             gesturePan = CGPoint(x: center.x - canvasRect.midX - pageX * zoom,
                                  y: center.y - canvasRect.midY - pageY * zoom)
             pan = rubberBand(gesturePan)
@@ -6985,6 +7407,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                previousDistance > 1 {
                 gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * pow(distance / previousDistance, 1.4)))
                 let displayedZoom = rubberBandZoom(gestureZoom)
+                viewportCacheNeedsRebuild = true
                 let previousPageX = (previous.x - canvasRect.midX - gesturePan.x) / zoom
                 let previousPageY = (previous.y - canvasRect.midY - gesturePan.y) / zoom
                 gesturePan = CGPoint(x: center.x - canvasRect.midX - previousPageX * displayedZoom,
@@ -7415,6 +7838,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoom = targetZoom
             pan = target
             rebuildInkLayersIfNeeded(includeStrokeCount: false)
+            viewportCacheNeedsRebuild = false
             updateLaserVisibleRegion()
             invalidateInk(bounds)
             return
@@ -7449,6 +7873,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pan = target
             stopSpring()
             rebuildInkLayersIfNeeded(includeStrokeCount: false)
+            viewportCacheNeedsRebuild = false
         }
         updateLaserVisibleRegion()
         invalidateInk(bounds)
