@@ -28,7 +28,7 @@ assert 'B01DuplicateGreen' in (p / 'SelectionControls.swift').read_text()
 assert 'if let kind = preparedPanelKind {' in v and 'opener = preparedButtons.first' in v
 assert 'self.consumedWindowTouches.insert(touch)' in v and 'self.suppressWindowHoverImmediately()' in v
 assert 'if stroke.isNote { return lasso && lassoIncludeNotes }' in v
-assert 'if stroke.isNote || stroke.noteParent != eraserNoteID { return [stroke] }' in v
+assert 'if stroke.isNote || stroke.noteParent != eraserNoteID { continue }' in v
 assert 'strokeStartSnap = tool == .drawShape &&' in v
 assert 'let canDragInside = selectionResize || selectionDirectShape == nil || filledShape' in v
 assert 'selectionBar.noteAction = notes.count == 1' in v
@@ -63,7 +63,7 @@ for name in ('NoteFold', 'NoteUnfold'):
     assert (root / f'GoodNotesBetaV53.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
-assert 'kept.noteParent = stroke.noteParent' in v
+assert 'survivor.noteParent = stroke.noteParent' in v
 assert 'pageFrame.width / 720' in v
 assert 'previewOverlay.eraserNoteClip = screenRect(sheet)' in v
 assert 'ctx.clip(to: eraserNoteClip)' in v
@@ -93,7 +93,7 @@ assert 'let painted = TapeNib.sweptPath(points: positions' in v
 assert 'painted.contains(screen, using: .winding, transform: .identity)' in v
 assert 'let widePressed =' in (p / 'PencilGrain.swift').read_text()
 assert '? sqrt(min(1, max(0, touch.force / touch.maximumPossibleForce)))' in v
-assert 'kept.noteParent = stroke.noteParent' in v
+assert 'survivor.noteParent = stroke.noteParent' in v
 
 assert 'dockReentering' not in v and 'dockOriginalGripOffset' not in v
 assert 'dockPreviewWaitingForMotion' in v and 'dockPreviewHoldPoint' in v

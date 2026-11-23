@@ -910,6 +910,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var eraserDirtyRegion: CGRect = .null
     // inkLayerCount describes the retained pixels before the live erase began.
     private var eraserCachedStrokeCount = -1
+    // InkGeometry.erase* creates new fragment IDs. A split stroke keeps its slot
+    // in page.strokes as a tombstone and only its fragments are appended, so an
+    // eraser event never rebuilds the page-sized array. Index, bounds cache,
+    // spatial grid and layer buckets are patched for the changed IDs only; the
+    // tombstones are compacted once, on lift.
+    private var eraseBackups: [UUID: InkStroke] = [:]
+    private var eraserVacatedSlots = Set<Int>()
+    private var eraserVisited = Set<UUID>()
+    // Fragments are appended, but they must commit where their original stroke
+    // was. `eraseFragmentsByOrigin` maps an original slot to its live fragment
+    // slots and strokes in creation order, so the single ordered rebuild on
+    // lift reproduces the former flatMap order without doing that work on
+    // every Pencil event.
+    private var eraseFragmentsByOrigin: [Int: [(slot: Int, stroke: InkStroke)]] = [:]
+    // Slot -> origin, so a fragment of a fragment stays O(1) instead of walking
+    // the origins above.
+    private var eraseFragmentSlotOrigin: [Int: Int] = [:]
     private var spring: CADisplayLink?
     private var springPanTarget: CGPoint = .zero
     private var springFreezePanTarget = false
@@ -2668,6 +2685,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return false
     }
 
+    /// The page as the next undo entry must record it: tombstones dropped and
+    /// fragments at their original position. Used only while a drag is live.
+    private func committedPageSnapshot() -> [InkStroke] {
+        var ordered: [InkStroke] = []
+        ordered.reserveCapacity(page.strokes.count)
+        for index in page.strokes.indices {
+            if !eraserVacatedSlots.contains(index) { ordered.append(page.strokes[index]) }
+            for piece in eraseFragmentsByOrigin[index] ?? [] {
+                ordered.append(piece.stroke)
+            }
+        }
+        return ordered
+    }
+
     private func recordCompletedGesture() {
         guard let before = pendingHistoryBefore else { return }
         pendingHistoryBefore = nil
@@ -2737,13 +2768,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // A connected Draw Shape chain is committed as ONE undo step from
         // the pre-gesture snapshot; unrelated ink remains independent.
         previewShape = nil
-        guard before != page.strokes else { return }
+        // An eraser drag still holds its tombstones at this point; the undo
+        // entry must describe the committed strokes, not the live placeholders.
+        let committed = eraserVacatedSlots.isEmpty && eraseFragmentsByOrigin.isEmpty
+            ? page.strokes : committedPageSnapshot()
+        guard before != committed else { return }
         // Keep the pre-gesture cache intact until touchesEnded can rebake the
         // eraser's dirty region. A rejected partial rebake still fully rebuilds.
         // The live stroke already contains both smoothing passes. Its geometry
         // and the undo snapshot are identical at lift: no second pass, delayed
         // morph or transient white cache redraw after releasing the Pencil.
-        undoStack.append(HistoryEntry(before: before, after: page.strokes))
+        undoStack.append(HistoryEntry(before: before, after: committed))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll() // A new stroke invalidates the redo branch.
         updateHistoryButtons()
@@ -6511,25 +6546,92 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       height: (maxY - minY) * frame.height + 2 * padding)
     }
 
+    /// Candidate strokes for one eraser event. The spatial grid answers this
+    /// from the touched cells only; the eraser radius is converted into the
+    /// canonical 720pt reference space the grid is indexed in, so the result is
+    /// a superset of every stroke the geometry below can change.
+    private func eraserCandidates(near points: [CGPoint]) -> [Int] {
+        let frame = pageFrame
+        guard !points.isEmpty, frame.width > 0, frame.height > 0,
+              let first = points.first else { return [] }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        // The query is about the ink that can change: nib half-width plus the
+        // widest fold/shadow spread, not the full on-screen eraser disc.
+        let padding = eraserCandidatePadding + eraserRadius
+        let sweep = CGRect(x: frame.minX + minX * frame.width - padding,
+                           y: frame.minY + minY * frame.height - padding,
+                           width: (maxX - minX) * frame.width + 2 * padding,
+                           height: (maxY - minY) * frame.height + 2 * padding)
+        // No always-set here: notes and tape are already grid members, and
+        // unioning every note per event would be an O(N) term of its own.
+        let ids = strokeIDs(near: sweep, includingAlways: false)
+        var indices: [Int] = []
+        indices.reserveCapacity(ids.count)
+        for id in ids {
+            indices.append(contentsOf: eraseSlots(of: id))
+        }
+        if indices.count > 1 { indices.sort() }
+        return indices
+    }
+
+    /// Grid slots of one ID, skipping the slots this drag already vacated.
+    /// `strokeIndicesByID` is maintained by the event that vacates a slot, so
+    /// this stays O(fragments of that ID) and never scans the page.
+    private func eraseSlots(of id: UUID) -> [Int] {
+        guard let cached = strokeIndicesByID[id] else { return [] }
+        if eraserVacatedSlots.isEmpty { return cached }
+        return cached.filter { !eraserVacatedSlots.contains($0) }
+    }
+
+    /// Padding that covers the widest nib the eraser geometry can split plus
+    /// its fold/shadow spread, so the grid query never misses a candidate.
+    private var eraserCandidatePadding: CGFloat {
+        let widestNibMM = PenFamily.tape.initialSizes[2]
+        return max(64, CGFloat(widestNibMM / 148) * pageFrame.width * 2 +
+                       8 * pageFrame.width / 720)
+    }
+
+    /// Applies one eraser event to the candidate strokes only. The geometry is
+    /// the unchanged InkGeometry.erase / erasePrecision / eraseWholeStrokes
+    /// path; only the way there changes:
+    /// * candidates come from the spatial grid, not from every page stroke,
+    /// * a split stroke keeps its slot as a tombstone and its fragments are
+    ///   appended, so no page-sized array is rebuilt per event,
+    /// * index, bounds cache, spatial grid and layer buckets are patched for the
+    ///   changed IDs instead of being rebuilt from the whole page.
     private func eraseAtPoints(_ points: [CGPoint]) {
         guard !points.isEmpty else { return }
         if let id = eraserNoteID {
-            guard page.strokes.contains(where: { $0.id == id && $0.isNote }) else { return }
+            // O(1): the note existed at touch-down and the index still holds it
+            // unless this drag removed it. No page scan per event.
+            guard strokeIndicesByID[id]?.isEmpty == false else { return }
         }
         // A drag across a note boundary keeps its STARTING ink region.
         // The note is never an eraser target; the other region isn't either.
-        // Visit the page array once for this touch update, then apply its
-        // interpolated points to only the candidate strokes.
         let frame = pageFrame
         let localFrame = CGRect(origin: .zero, size: frame.size)
         var changedRegion = eraserDirtyRegion
         var changedInkPadding: CGFloat = 0
         var changedShapeBounds = CGRect.null
-        page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
+        var changed = false
+        // Per event, not per drag: the same stroke must be split further while
+        // the eraser keeps moving through it. Only within one event does a
+        // candidate need to be handled once.
+        eraserVisited.removeAll(keepingCapacity: true)
+
+        for index in eraserCandidates(near: points) {
+            guard page.strokes.indices.contains(index),
+                  !eraserVacatedSlots.contains(index) else { continue }
+            let stroke = page.strokes[index]
+            guard eraserVisited.insert(stroke.id).inserted else { continue }
             // A stroke cannot cross ownership boundaries during one erase.
-            if stroke.isNote || stroke.noteParent != eraserNoteID { return [stroke] }
+            if stroke.isNote || stroke.noteParent != eraserNoteID { continue }
             // An unchecked filter protects its family, regardless of eraser mode.
-            if !filtered(stroke, lasso: false) { return [stroke] }
+            if !filtered(stroke, lasso: false) { continue }
             let paintedRadius = eraserRadiusInPage +
                 CGFloat(max(0.1, stroke.appearance.widthMM) / 148) / 2
             // Bounds are in normalized page coordinates; expand vertically in
@@ -6537,7 +6639,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let bounds = strokeBoundsCache[stroke.id], !bounds.isNull {
                 let paddedBounds = bounds.insetBy(dx: -paintedRadius,
                     dy: -paintedRadius / InkGeometry.pageAspect)
-                if !points.contains(where: { paddedBounds.contains($0) }) { return [stroke] }
+                if !points.contains(where: { paddedBounds.contains($0) }) { continue }
             }
             // Ownership, filtering, and bounds all precede geometry work.
             // Keep the original physical-radius and page-edge behavior intact.
@@ -6556,33 +6658,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 if pieces.isEmpty { break }
             }
-            let changed = pieces != [stroke]
-            if changed {
-                let affected = dirtyRect(for: stroke, frame: localFrame)
-                changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
-                changedInkPadding = max(changedInkPadding,
-                                        inkPadding(for: stroke, frame: frame))
-                if stroke.shape != nil {
-                    let shapeBounds = spatialBounds(for: stroke, referenceFrame: localFrame)
-                    if !shapeBounds.isNull {
-                        changedShapeBounds = changedShapeBounds.isNull
-                            ? shapeBounds : changedShapeBounds.union(shapeBounds)
-                    }
+            guard pieces != [stroke] else { continue }
+            changed = true
+            let affected = dirtyRect(for: stroke, frame: localFrame)
+            changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
+            changedInkPadding = max(changedInkPadding,
+                                    inkPadding(for: stroke, frame: frame))
+            if stroke.shape != nil {
+                let shapeBounds = spatialBounds(for: stroke, referenceFrame: localFrame)
+                if !shapeBounds.isNull {
+                    changedShapeBounds = changedShapeBounds.isNull
+                        ? shapeBounds : changedShapeBounds.union(shapeBounds)
                 }
             }
             // InkGeometry creates new fragments: without this, erasing note
             // handwriting silently reassigns its survivors to the paper.
-            return pieces.map { piece in
-                var kept = piece
-                kept.noteParent = stroke.noteParent
-                return kept
+            let kept = pieces.map { piece -> InkStroke in
+                var survivor = piece
+                survivor.noteParent = stroke.noteParent
+                return survivor
             }
+            replaceErasedStroke(at: index, with: kept, origin: paintOrigin(of: index))
         }
-        eraserDirtyRegion = changedRegion
-        // The erased fragments changed the strokes themselves; a pending
-        // re-raster still describes the old set and is dropped.
-        inkBake = nil
-        rebuildStrokeIndex()
+        if changed {
+            eraserDirtyRegion = changedRegion
+            // The erased fragments changed the strokes themselves; a pending
+            // re-raster still describes the old set and is dropped.
+            inkBake = nil
+        }
         var liveDirty = eraserSweepRect(for: points, frame: frame,
                                         inkPadding: changedInkPadding)
         if !changedShapeBounds.isNull {
@@ -6590,6 +6693,167 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 dx: frame.minX, dy: frame.minY))
         }
         invalidateInk(liveDirty)
+    }
+
+    /// A piece that kept the original identity keeps the slot; otherwise the
+    /// original slot is vacated (tombstone) and the fragments are appended.
+    private func replaceErasedStroke(at index: Int, with pieces: [InkStroke],
+                                     origin: Int) {
+        let original = page.strokes[index]
+        if !pieces.isEmpty, let same = pieces.first(where: { $0.id == original.id }) {
+            if same != original {
+                page.strokes[index] = same
+                patchEraseSlot(index: index, original: original, replacement: same)
+            }
+            for piece in pieces where piece.id != original.id {
+                appendErasedFragment(piece, origin: origin)
+            }
+            return
+        }
+        if !pieces.isEmpty { eraseBackups[original.id] = original }
+        vacateEraseSlot(at: index, original: original)
+        page.strokes[index] = InkStroke(tool: original.tool, samples: [])
+        for piece in pieces { appendErasedFragment(piece, origin: origin) }
+    }
+
+    /// Keeps a surviving slot consistent without touching any other stroke.
+    private func patchEraseSlot(index: Int, original: InkStroke, replacement: InkStroke) {
+        let oldLayer = min(3, max(0, inkLayer(for: original)))
+        let newLayer = min(3, max(0, inkLayer(for: replacement)))
+        if oldLayer != newLayer {
+            if let position = layerBuckets[oldLayer].firstIndex(of: index) {
+                layerBuckets[oldLayer].remove(at: position)
+            }
+            layerBuckets[newLayer].append(index)
+        }
+        updateStrokeBoundsCache(for: replacement)
+        if replacement.isNote || replacement.tool == .tape {
+            spatialAlwaysIDs.insert(replacement.id)
+        } else {
+            spatialAlwaysIDs.remove(original.id)
+        }
+        registerSpatialCells(for: replacement)
+    }
+
+    /// Removes the vacated slot from the index of its original ID. Only this
+    /// drag's own slot is dereferenced; every other ID keeps its entries.
+    private func vacateEraseSlot(at index: Int, original: InkStroke) {
+        if strokeIndex[original.id] == index {
+            strokeIndex.removeValue(forKey: original.id)
+        }
+        if let slots = strokeIndicesByID[original.id] {
+            if slots.count <= 1 {
+                strokeIndicesByID.removeValue(forKey: original.id)
+            } else {
+                strokeIndicesByID[original.id] = slots.filter { $0 != index }
+            }
+        }
+        if strokeIndicesByID[original.id] == nil {
+            strokeBoundsCache.removeValue(forKey: original.id)
+        }
+        if spatialAlwaysIDs.contains(original.id) { spatialAlwaysIDs.remove(original.id) }
+        for layer in 0...3 {
+            if let position = layerBuckets[layer].firstIndex(of: index) {
+                layerBuckets[layer].remove(at: position)
+                break
+            }
+        }
+        eraserVacatedSlots.insert(index)
+    }
+
+    /// Appends a fragment with the same index maintenance a fresh stroke gets.
+    private func appendErasedFragment(_ piece: InkStroke, origin: Int) {
+        let index = page.strokes.count
+        eraseFragmentsByOrigin[origin, default: []].append((index, piece))
+        eraseFragmentSlotOrigin[index] = origin
+        page.strokes.append(piece)
+        if strokeIndex[piece.id] == nil { strokeIndex[piece.id] = index }
+        strokeIndicesByID[piece.id, default: []].append(index)
+        let layer = min(3, max(0, inkLayer(for: piece)))
+        layerBuckets[layer].append(index)
+        updateStrokeBoundsCache(for: piece)
+        if piece.isNote || piece.tool == .tape { spatialAlwaysIDs.insert(piece.id) }
+        registerSpatialCells(for: piece)
+    }
+
+    private func updateStrokeBoundsCache(for stroke: InkStroke) {
+        var bounds = CGRect.null
+        if let first = stroke.samples.first {
+            var minX = CGFloat(first.x), maxX = CGFloat(first.x)
+            var minY = CGFloat(first.y), maxY = CGFloat(first.y)
+            for sample in stroke.samples.dropFirst() {
+                minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
+                minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
+            }
+            bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        }
+        if let previous = strokeBoundsCache[stroke.id], !previous.isNull, !bounds.isNull {
+            let minX = min(previous.minX, bounds.minX)
+            let minY = min(previous.minY, bounds.minY)
+            let maxX = max(previous.maxX, bounds.maxX)
+            let maxY = max(previous.maxY, bounds.maxY)
+            strokeBoundsCache[stroke.id] = CGRect(x: minX, y: minY,
+                width: maxX - minX, height: maxY - minY)
+        } else if strokeBoundsCache[stroke.id] == nil || !bounds.isNull {
+            strokeBoundsCache[stroke.id] = bounds
+        }
+    }
+
+    private func registerSpatialCells(for stroke: InkStroke) {
+        let referenceFrame = CGRect(origin: .zero,
+            size: CGSize(width: spatialReferenceWidth,
+                         height: spatialReferenceWidth * InkGeometry.pageAspect))
+        if stroke.isNote || stroke.tool == .tape { spatialAlwaysIDs.insert(stroke.id) }
+        let padded = spatialBounds(for: stroke, referenceFrame: referenceFrame)
+        guard !padded.isNull, !padded.isEmpty else { return }
+        let minCellX = Int(floor(padded.minX / spatialCell))
+        let maxCellX = Int(floor(padded.maxX / spatialCell))
+        let minCellY = Int(floor(padded.minY / spatialCell))
+        let maxCellY = Int(floor(padded.maxY / spatialCell))
+        for cellY in minCellY...maxCellY {
+            for cellX in minCellX...maxCellX {
+                let centerX = (CGFloat(cellX) + 0.5) * spatialCell
+                let centerY = (CGFloat(cellY) + 0.5) * spatialCell
+                spatialGrid[cellKey(centerX, centerY), default: []].append(stroke.id)
+            }
+        }
+    }
+
+    /// The page position whose paint order a slot owns. A fragment made from a
+    /// fragment keeps the position of the stroke its chain started from.
+    private func paintOrigin(of index: Int) -> Int {
+        eraseFragmentSlotOrigin[index] ?? index
+    }
+
+    /// Ends one eraser drag: drops the tombstones and repairs the slots once.
+    /// Called on lift and on cancel, never from a Pencil event.
+    private func finalizeEraseDrag() {
+        let fragments = eraseFragmentsByOrigin
+        let vacated = eraserVacatedSlots
+        resetEraseDragState()
+        guard !vacated.isEmpty || !fragments.isEmpty else { return }
+        // One ordered rebuild on lift: a surviving original keeps its position,
+        // the fragments of a split stroke take exactly that position in
+        // InkGeometry order, and every untouched stroke keeps its relative
+        // order. This is the former flatMap result, built once per drag.
+        var ordered: [InkStroke] = []
+        ordered.reserveCapacity(page.strokes.count)
+        for index in page.strokes.indices {
+            if !vacated.contains(index) { ordered.append(page.strokes[index]) }
+            if let pieces = fragments[index] {
+                ordered.append(contentsOf: pieces.map(\.stroke))
+            }
+        }
+        page.strokes = ordered
+        rebuildStrokeIndex()
+    }
+
+    private func resetEraseDragState() {
+        eraserVisited.removeAll(keepingCapacity: true)
+        eraserVacatedSlots.removeAll(keepingCapacity: true)
+        eraseBackups.removeAll(keepingCapacity: true)
+        eraseFragmentsByOrigin.removeAll(keepingCapacity: true)
+        eraseFragmentSlotOrigin.removeAll(keepingCapacity: true)
     }
 
     private func currentAppearance() -> InkAppearance {
@@ -7113,6 +7377,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 angleSnapDirection = nil
                 lastEraserPoint = nil
                 eraserDirtyRegion = .null
+                resetEraseDragState()
                 eraserCachedStrokeCount = tool == .eraser ? inkLayerCount : -1
                 eraserNoteID = tool == .eraser ? note(at: normalized(location))?.id : nil
                 if tool != .eraser {
@@ -7286,7 +7551,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let previousStrokeCount = eraserCachedStrokeCount
                 eraserDirtyRegion = .null
                 eraserCachedStrokeCount = -1
-                rebuildStrokeIndex()
+                // One slot repair per drag, never per Pencil event.
+                finalizeEraseDrag()
                 if region.isNull || !rebakeInkRegion(
                     region, previousStrokeCount: previousStrokeCount) {
                     rebuildInkLayers()
@@ -7312,6 +7578,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if cancelledTool == .eraser {
             eraserDirtyRegion = .null
             eraserCachedStrokeCount = -1
+            // The cancel path restored the pre-gesture array wholesale, so the
+            // drag's tombstones and backups must not survive it.
+            resetEraseDragState()
         }
 #if DEBUG
         appendPerfCSV(toolName: cancelledTool.rawValue)
