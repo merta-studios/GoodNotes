@@ -5857,6 +5857,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Keep the same physical screen-space distance on both page axes.
         let reach = 15 / max(1, pageFrame.width)
         let count = max(0, page.strokes.count - (excludingCurrent ? 1 : 0))
+        let candidateIndices: [Int]
+        if page.strokes.count < 20 || spatialGrid.isEmpty {
+            // Tiny pages are cheaper to scan; an unbuilt grid must never omit anchors.
+            candidateIndices = Array(0..<count)
+        } else {
+            let frame = pageFrame
+            let radiusX = reach * frame.width
+            let radiusY = (reach / InkGeometry.pageAspect) * frame.height
+            let query = CGRect(
+                x: frame.minX + position.x * frame.width - radiusX,
+                y: frame.minY + position.y * frame.height - radiusY,
+                width: 2 * radiusX, height: 2 * radiusY)
+            let candidateIDs = strokeIDs(near: query)
+            var nearby: [Int] = []
+            for id in candidateIDs {
+                if let indices = strokeIndicesByID[id] {
+                    nearby.append(contentsOf: indices.filter { $0 < count })
+                }
+            }
+            candidateIndices = nearby.sorted()
+        }
         var closest: CGPoint?
         var bestDistance = reach
         func consider(_ candidate: CGPoint) {
@@ -5864,7 +5885,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                  (candidate.y - position.y) * InkGeometry.pageAspect)
             if distance < bestDistance { closest = candidate; bestDistance = distance }
         }
-        for index in 0..<count {
+        for index in candidateIndices {
             let stroke = page.strokes[index]
             if excludingIDs.contains(stroke.id) { continue }
             let targetFamily = family ?? activePenFamily
