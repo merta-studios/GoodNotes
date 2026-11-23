@@ -290,11 +290,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private var page = NotebookPage()
-    // Four stable bitmaps: marker, ink, tape, then the independent note layer.
-    // They are local to the current page size; panning only repositions them.
-    private var inkLayers: [UIImage?] = [nil, nil, nil, nil]
+    // Persistent surfaces in stable order: marker, ink, tape, then notes.
+    // Their contexts are updated in place; panning only repositions them.
+    private var inkLayers: [CGLayer?] = [nil, nil, nil, nil]
     private var inkLayerCount = -1
     private var inkLayerSize: CGSize = .zero
+    private var inkLayerScale: CGFloat = 0
     // Raw samples of the current gesture only. Both smoothing passes are
     // computed from these, so repeated Pencil updates never compound blur.
     private var liveRawSamples: [StrokeSample] = []
@@ -437,6 +438,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func invalidateInkLayers() {
         inkLayerCount = -1
+        inkLayerSize = .zero
+        inkLayerScale = 0
         inkLayers = [nil, nil, nil, nil]
     }
     private struct HistoryEntry {
@@ -986,6 +989,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         previewOverlay.contentScaleFactor = contentScaleFactor
         hoverOverlay.contentScaleFactor = contentScaleFactor
         laserOverlay.contentScaleFactor = contentScaleFactor
+        if pageSize.width > 0 { rebuildInkLayers() }
         setNeedsDisplay()
     }
 
@@ -1546,6 +1550,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let before = self.page.strokes
             self.page.strokes.removeAll()
             self.invalidateInkLayers()
+            self.rebuildInkLayers()
             self.clearSelection()
             self.undoStack.append(HistoryEntry(before: before, after: []))
             if self.undoStack.count > 30 { self.undoStack.removeFirst() }
@@ -2495,8 +2500,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if redoStack.count > 30 { redoStack.removeFirst() }
         }
         invalidateInkLayers()
+        rebuildInkLayers()
         updateHistoryButtons()
-        invalidateInk(bounds)
         updateHoverCursor()
     }
 
@@ -2516,8 +2521,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if undoStack.count > 30 { undoStack.removeFirst() }
         }
         invalidateInkLayers()
+        rebuildInkLayers()
         updateHistoryButtons()
-        invalidateInk(bounds)
         updateHoverCursor()
     }
 
@@ -2818,6 +2823,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let dirty = dirtyRect(for: page.strokes[index], frame: pageFrame)
         invalidateInkLayers()
+        rebuildInkLayers()
         invalidateInk(dirty)
         return true
     }
@@ -3409,7 +3415,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectionOverlay.activeHandle = nil
         }
         if !cancelled { commitSelectionMutation(before) }
-        else { invalidateInkLayers() }
+        else {
+            invalidateInkLayers()
+            rebuildInkLayers()
+        }
         invalidateInk(bounds)
         updateSelectionOverlay()
     }
@@ -3417,6 +3426,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func commitSelectionMutation(_ before: [InkStroke]) {
         guard before != page.strokes else { return }
         invalidateInkLayers()
+        rebuildInkLayers()
         undoStack.append(HistoryEntry(before: before, after: page.strokes))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll()
@@ -3635,6 +3645,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             self.invalidateInkLayers()
+            self.rebuildInkLayers()
             self.invalidateInk(self.bounds)
             self.updateSelectionOverlay()
         }
@@ -4624,6 +4635,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let width = min(availableWidth, availableHeight * 148 / 210)
             pageSize = CGSize(width: width, height: width * 210 / 148)
             if fingers.isEmpty { pan = constrained(pan); gesturePan = pan }
+            rebuildInkLayers()
             setNeedsDisplay()
             updateHoverCursor()
         }
@@ -4702,68 +4714,159 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
-        // Eraser, lasso history previews and transforms mutate the page while
-        // moving: render those live rather than caching transient geometry.
-        // Never upscale a low-resolution bitmap: handwriting and fine lines
-        // must remain sharp at high zoom, even if that means drawing live.
-        if scrubOriginal != nil || transformTouch != nil ||
-           max(frame.width, frame.height) * (window?.screen.scale ?? 2) > 4096 ||
+        // Transient edits keep the established live renderer. Ordinary draws
+        // only read retained layers and paint the active stroke tail.
+        let scale = window?.screen.scale ?? 2
+        if scrubOriginal != nil || transformTouch != nil || recognizerPinching ||
+           fingers.count >= 2 || max(frame.width, frame.height) * scale > 4096 ||
            (activePencil != nil && tool == .eraser) {
             drawInk(in: ctx, frame: frame)
             return
         }
         let writing = activePencil != nil && tool != .lasso
         let stableCount = max(0, page.strokes.count - (writing ? 1 : 0))
-        if inkLayerCount != stableCount || inkLayerSize != frame.size {
-            let size = frame.size
-            let canAppend = inkLayerSize == size && inkLayerCount >= 0 &&
-                inkLayerCount < stableCount &&
-                !page.strokes[inkLayerCount..<stableCount].contains { inkLayer(for: $0) == 3 }
-            let start = canAppend ? inkLayerCount : 0
-            if !canAppend { inkLayers = [nil, nil, nil, nil] }
-            if size.width > 0 && size.height > 0 {
-                let format = UIGraphicsImageRendererFormat()
-                format.opaque = false
-                format.scale = window?.screen.scale ?? 2
-                let localFrame = CGRect(origin: .zero, size: size)
-                for layer in 0...3 {
-                    let layerNumber = layer
-                    let newStrokes = page.strokes[start..<stableCount].filter {
-                        inkLayer(for: $0) == layerNumber
-                    }
-                    guard !newStrokes.isEmpty else { continue }
-                    let existing = inkLayers[layer]
-                    inkLayers[layer] = UIGraphicsImageRenderer(size: size, format: format).image { renderer in
-                        existing?.draw(in: localFrame)
-                        let bitmap = renderer.cgContext
-                        bitmap.setAllowsAntialiasing(true)
-                        bitmap.setShouldAntialias(true)
-                        bitmap.setLineCap(.round)
-                        bitmap.setLineJoin(.round)
-                        for stroke in orderedLayerStrokes(newStrokes, layer: layerNumber) {
-                            renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
-                        }
-                    }
-                }
-            }
-            inkLayerSize = size
-            inkLayerCount = stableCount
+        guard inkLayerCount == stableCount, inkLayerSize == frame.size,
+              inkLayerScale == scale else {
+            // Cache rebuilds are performed by commitStrokeToCache or by the
+            // page/viewport mutation that invalidated it, never by draw().
+            drawInk(in: ctx, frame: frame)
+            return
         }
         ctx.saveGState()
         ctx.clip(to: frame.intersection(dirty))
-        for layer in 0...3 {
-            inkLayers[layer]?.draw(in: frame)
+        for layerIndex in 0...3 {
+            if let layer = inkLayers[layerIndex] {
+                ctx.draw(layer, at: frame.origin)
+            }
             if writing, let current = page.strokes.last,
-               inkLayer(for: current) == layer {
+               inkLayer(for: current) == layerIndex {
                 if tool == .drawShape, let shape = previewShape {
                     var preview = current
                     preview.setShape(shape)
                     renderInk(current, in: ctx, frame: frame, preview: false)
                     renderInk(preview, in: ctx, frame: frame, preview: true)
-                } else { renderInk(current, in: ctx, frame: frame, preview: false) }
+                } else {
+                    renderInk(current, in: ctx, frame: frame, preview: false)
+                }
             }
         }
         ctx.restoreGState()
+    }
+
+    /// A small UIKit renderer supplies the same scale/color-space context used
+    /// by UIGraphicsImageRenderer; the retained CGLayer owns the page surface.
+    private func makeInkLayer(size: CGSize, scale: CGFloat) -> CGLayer? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = scale
+        var created: CGLayer?
+        let bootstrap = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1),
+                                                format: format)
+        _ = bootstrap.image { renderer in
+            created = CGLayer(context: renderer.cgContext, size: size, auxiliaryInfo: nil)
+        }
+        guard let created, let bitmap = created.context else { return nil }
+        bitmap.clear(CGRect(origin: .zero, size: size))
+        return created
+    }
+
+    private func prepareInkContext(_ bitmap: CGContext) {
+        bitmap.setAllowsAntialiasing(true)
+        bitmap.setShouldAntialias(true)
+        bitmap.setLineCap(.round)
+        bitmap.setLineJoin(.round)
+    }
+
+    /// Rebuilds invalidated layers outside draw(); used for undo/edit/viewport changes.
+    private func rebuildInkLayers() {
+        commitStrokeToCache(nil)
+    }
+
+    private func rebuildInkLayersIfNeeded(includeStrokeCount: Bool = true) {
+        let frame = pageFrame
+        let scale = window?.screen.scale ?? 2
+        let countChanged = includeStrokeCount && inkLayerCount != page.strokes.count
+        guard countChanged || inkLayerSize != frame.size || inkLayerScale != scale else { return }
+        rebuildInkLayers()
+    }
+
+    /// Incrementally paints one completed stroke into its persistent layer.
+    /// A nil stroke rebuilds all layers after a non-append mutation.
+    private func commitStrokeToCache(_ stroke: InkStroke?) {
+#if DEBUG
+        let perfStart = CACurrentMediaTime()
+        defer {
+            record(&commitTimes, since: perfStart)
+            updatePerfHUD()
+        }
+#endif
+        let frame = pageFrame
+        let size = frame.size
+        let scale = window?.screen.scale ?? 2
+        guard size.width > 0, size.height > 0,
+              max(size.width, size.height) * scale <= 4096 else {
+            invalidateInkLayers()
+            invalidateInk(bounds)
+            return
+        }
+        let localFrame = CGRect(origin: .zero, size: size)
+        let canAppend: Bool
+        if let stroke, let last = page.strokes.last,
+           last.id == stroke.id, inkLayerCount >= 0,
+           inkLayerCount == page.strokes.count - 1,
+           inkLayerSize == size, inkLayerScale == scale,
+           inkLayer(for: stroke) != 3 {
+            canAppend = true
+        } else {
+            canAppend = false
+        }
+
+        if canAppend, let stroke {
+            let layerIndex = inkLayer(for: stroke)
+            guard let layer = inkLayers[layerIndex] ?? makeInkLayer(size: size, scale: scale),
+                  let bitmap = layer.context else {
+                invalidateInkLayers()
+                invalidateInk(bounds)
+                return
+            }
+            let dirty = dirtyRect(for: stroke, frame: localFrame)
+            bitmap.saveGState()
+            bitmap.clip(to: dirty)
+            prepareInkContext(bitmap)
+            renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+            bitmap.restoreGState()
+            inkLayers[layerIndex] = layer
+            inkLayerCount = page.strokes.count
+            inkLayerSize = size
+            inkLayerScale = scale
+            invalidateInk(dirtyRect(for: stroke, frame: frame))
+            return
+        }
+
+        // The persistent contexts keep every old pixel in place. Only this
+        // rebuild path clears them; normal commits clip the new stroke itself.
+        var rebuilt: [CGLayer?] = [nil, nil, nil, nil]
+        for layerIndex in 0...3 {
+            let strokes = page.strokes.filter { inkLayer(for: $0) == layerIndex }
+            guard !strokes.isEmpty else { continue }
+            guard let layer = makeInkLayer(size: size, scale: scale),
+                  let bitmap = layer.context else {
+                invalidateInkLayers()
+                invalidateInk(bounds)
+                return
+            }
+            prepareInkContext(bitmap)
+            for item in orderedLayerStrokes(strokes, layer: layerIndex) {
+                renderInk(item, in: bitmap, frame: localFrame, preview: false)
+            }
+            rebuilt[layerIndex] = layer
+        }
+        inkLayers = rebuilt
+        inkLayerCount = page.strokes.count
+        inkLayerSize = size
+        inkLayerScale = scale
+        invalidateInk(bounds)
     }
 
     private func orderedLayerStrokes(_ strokes: [InkStroke], layer: Int) -> [InkStroke] {
@@ -6138,7 +6241,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let endedActivePencil = activePencil.map { touches.contains($0) } ?? false
+        let endedTool = tool
+        let strokeID = page.strokes.last?.id
         finishTouches(touches, event: event, cancelled: false)
+        guard endedActivePencil else { return }
+        if endedTool == .eraser {
+            rebuildInkLayers()
+        } else if endedTool != .lasso {
+            if let strokeID, let stroke = page.strokes.first(where: { $0.id == strokeID }) {
+                commitStrokeToCache(stroke)
+            } else {
+                rebuildInkLayers()
+            }
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -6316,6 +6432,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     page.strokes = before
                     pendingHistoryBefore = nil
                     invalidateInkLayers()
+                    rebuildInkLayers()
                     invalidateInk(bounds)
                     angleSnapDirection = nil
                 } else {
@@ -6492,6 +6609,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               hypot(panVelocity.x, panVelocity.y) > 35 else {
             zoom = targetZoom
             pan = target
+            rebuildInkLayersIfNeeded(includeStrokeCount: false)
             invalidateInk(bounds)
             return
         }
@@ -6524,6 +6642,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoom = targetZoom
             pan = target
             stopSpring()
+            rebuildInkLayersIfNeeded(includeStrokeCount: false)
         }
         invalidateInk(bounds)
         updateHoverCursor()

@@ -37,6 +37,7 @@ canvas_draw = method_body("override func draw(_ rect: CGRect)",
                           "private func drawCachedInk(")
 assert "ctx.fill(rect)" in canvas_draw
 assert "ctx.fill(bounds)" not in canvas_draw
+assert "UIGraphicsImageRenderer" not in canvas_draw
 assert "updateLaserVisibleRegion()" not in canvas_draw
 assert "drawCachedInk(in: ctx, frame: frame, dirty: rect)" in canvas_draw
 assert "private func invalidateInk(_ rect: CGRect)" in source
@@ -49,6 +50,24 @@ assert "setNeedsDisplay()" not in method_body("private func drawPencil(",
 assert "setupPerfHUD()" in source and "private var drawTimes: [Double]" in source
 assert "private var touchTimes: [Double]" in source
 assert "private var commitTimes: [Double]" in source
+
+# S2 source-shape checks: the draw path reads retained layers only; commits
+# clip rasterization into a persistent context outside draw().
+cached_draw = method_body("private func drawCachedInk(",
+                          "    /// A small UIKit renderer supplies")
+assert "UIGraphicsImageRenderer" not in cached_draw
+assert "existing?.draw(in:)" not in cached_draw
+assert "page.strokes.filter" not in cached_draw
+assert "ctx.draw(layer, at: frame.origin)" in cached_draw
+commit = method_body("private func commitStrokeToCache(",
+                     "private func orderedLayerStrokes(")
+assert "bitmap.clip(to: dirty)" in commit
+assert "makeInkLayer(size: size, scale: scale)" in commit
+assert "renderInk(stroke, in: bitmap, frame: localFrame, preview: false)" in commit
+assert "UIGraphicsImageRenderer" not in cached_draw
+assert "commitStrokeToCache(stroke)" in method_body(
+    "override func touchesEnded(", "override func touchesCancelled(")
+assert "commitStrokeToCache(nil)" in source
 
 # P11 source-shape checks: update the farthest displacement FROM FIRST, not
 # the distance between consecutive samples. These checks do not establish
@@ -96,4 +115,4 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: S1 source checks, P2/P11 contracts, and 12 radial-from-first comparisons")
+print("OK: S1/S2 source checks, P2/P11 contracts, and 12 radial-from-first comparisons")
