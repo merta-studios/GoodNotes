@@ -44,9 +44,13 @@ enum MarkerNib {
     }
 
     static func sweptPath(points: [CGPoint], widths: [CGFloat], rolls: [CGFloat]) -> CGPath {
+        let maximumWidth = widths.max() ?? 5
+        let minDistance = max(1.5, height(for: maximumWidth) * 0.12)
+        let keptIndices = StrokePointDecimator.indices(points, minDistance: minDistance)
         let path = CGMutablePath()
         var previous: [CGPoint] = []
-        for (index, point) in points.enumerated() {
+        for index in keptIndices {
+            let point = points[index]
             let current = outline(at: point,
                                   inkWidth: widths.indices.contains(index) ? widths[index] : 5,
                                   roll: rolls.indices.contains(index) ? rolls[index] : 0)

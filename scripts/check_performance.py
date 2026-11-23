@@ -10,7 +10,10 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 version = (root / "VERSION").read_text().strip()
-source = (root / f"GoodNotesBetaV{version}.swiftpm/Sources/NotebookView.swift").read_text()
+sources = root / f"GoodNotesBetaV{version}.swiftpm/Sources"
+source = (sources / "NotebookView.swift").read_text()
+tape_source = (sources / "TapeNib.swift").read_text()
+marker_source = (sources / "MarkerNib.swift").read_text()
 
 # P2 source-shape checks: the smoother reuses a tail buffer and retains its
 # current weights. This does not measure actual allocation or timing changes.
@@ -83,6 +86,17 @@ assert "let subdivisions: Int = index == 0 ? 0 : 1" in pencil_render
 assert "estimatedSteps" not in pencil_render
 assert "PencilGrain.draw(in: ctx" in pencil_render
 assert "PencilGrainAtlas" not in source
+
+# P4 source-shape checks: preserve endpoints and associated pose/width while
+# decimating Tape and rounded-marker sweep inputs before their per-pair hulls.
+assert "enum StrokePointDecimator" in tape_source
+assert "StrokePointDecimator.indices(points, minDistance: minDistance)" in tape_source
+assert "let minDistance = max(1.5, height * 0.12)" in tape_source
+assert "index == points.count - 1 ||" in tape_source
+assert "roll: rolls.indices.contains(index) ? rolls[index] : 0" in tape_source
+assert "StrokePointDecimator.indices(points, minDistance: minDistance)" in marker_source
+assert "height(for: maximumWidth) * 0.12" in marker_source
+assert "widths.indices.contains(index) ? widths[index] : 5" in marker_source
 
 # P11 source-shape checks: update the farthest displacement FROM FIRST, not
 # the distance between consecutive samples. These checks do not establish
