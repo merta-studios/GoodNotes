@@ -5904,6 +5904,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             recognizerPinchCenter = center
             gesture.scale = 1
             panVelocity = .zero
+            updateLaserVisibleRegion()
             invalidateInk(bounds)
             updateHoverCursor()
             updateSelectionOverlay()
@@ -6214,6 +6215,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                      y: center.y - canvasRect.midY - previousPageY * displayedZoom)
                 zoom = displayedZoom
                 pan = rubberBand(gesturePan)
+                updateLaserVisibleRegion()
                 invalidateInk(bounds)
                 updateHoverCursor()
             }
@@ -6234,6 +6236,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             panSampleTime = touch.timestamp
             pan = rubberBand(gesturePan)
+            updateLaserVisibleRegion()
             invalidateInk(bounds)
             updateHoverCursor()
         }
@@ -6610,6 +6613,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoom = targetZoom
             pan = target
             rebuildInkLayersIfNeeded(includeStrokeCount: false)
+            updateLaserVisibleRegion()
             invalidateInk(bounds)
             return
         }
@@ -6644,6 +6648,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             stopSpring()
             rebuildInkLayersIfNeeded(includeStrokeCount: false)
         }
+        updateLaserVisibleRegion()
         invalidateInk(bounds)
         updateHoverCursor()
         updateSelectionOverlay()

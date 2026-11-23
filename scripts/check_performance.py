@@ -40,6 +40,12 @@ assert "ctx.fill(bounds)" not in canvas_draw
 assert "UIGraphicsImageRenderer" not in canvas_draw
 assert "updateLaserVisibleRegion()" not in canvas_draw
 assert "drawCachedInk(in: ctx, frame: frame, dirty: rect)" in canvas_draw
+pinch = method_body("@objc private func handleCanvasPinch(", "override func touchesBegan(")
+assert "updateLaserVisibleRegion()" in pinch
+moved = method_body("override func touchesMoved(", "override func touchesEnded(")
+assert moved.count("updateLaserVisibleRegion()") >= 2
+spring = method_body("private func startSpring(", "@objc private func handleHover(")
+assert spring.count("updateLaserVisibleRegion()") >= 2
 assert "private func invalidateInk(_ rect: CGRect)" in source
 assert "pendingInkRect.union(clipped)" in source
 assert "private func invalidateInkTail()" in source
