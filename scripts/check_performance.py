@@ -104,8 +104,13 @@ assert "ctx.draw(layer, at: frame.origin)" in cached_draw
 assert "ctx.draw(layer, at: .zero)" in cached_draw
 assert "ctx.scaleBy(x: frame.width / inkLayerSize.width," in cached_draw
 # The re-raster for a settled viewport runs in bounded slices inside draw().
-assert "advanceInkBake(budget:" in method_body(
-    "override func draw(_ rect: CGRect)", "private func drawCachedInk(")
+canvas_draw = method_body("override func draw(_ rect: CGRect)",
+                          "private func drawCachedInk(")
+assert "if !pageGestureInProgress { advanceInkBake(budget: 0.004) }" in canvas_draw
+assert "private var pageGestureInProgress: Bool" in source
+viewport_bake = method_body("private func rebuildInkLayersIfNeeded(",
+                            "    /// Schedules a re-raster of the page")
+assert "if !countChanged && pageGestureInProgress { return }" in viewport_bake
 
 # P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
 # but rasterize only one grain cloud per captured source point.
