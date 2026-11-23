@@ -84,13 +84,27 @@ cache_scale = method_body("private func cacheScale(for size: CGSize)",
                           "private func rebuildInkLayersIfNeeded(")
 assert "return min(displayScale, 4096 / maxDimension)" in cache_scale
 assert "live ink remains" in cache_scale
-assert "cacheScale(for: frame.size)" in cached_draw
 assert "max(frame.width, frame.height) * scale > 4096" not in cached_draw
 assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
 assert "let scale = cacheScale(for: size)" in commit
 assert "max(size.width, size.height) * scale <= 4096" not in commit
 assert "cacheScale(for: frame.size)" in method_body(
     "private func rebuildInkLayersIfNeeded(", "private func commitStrokeToCache(")
+# P16 viewport tolerance: the retained raster may be baked for another zoom
+# level, so the read path must NOT require the viewport size, and a pinch or a
+# two-finger pan must not force a full page render any more. The raster scale
+# is now consulted by the re-raster that follows the settled viewport.
+assert "cacheScale(for: frame.size)" in method_body(
+    "private func scheduleInkBake(", "private func advanceInkBake(")
+assert "inkLayerSize == frame.size, inkLayerScale == scale else" not in cached_draw
+assert "recognizerPinching" not in cached_draw
+assert "fingers.count >= 2" not in cached_draw
+assert "ctx.draw(layer, at: frame.origin)" in cached_draw
+assert "ctx.draw(layer, at: .zero)" in cached_draw
+assert "ctx.scaleBy(x: frame.width / inkLayerSize.width," in cached_draw
+# The re-raster for a settled viewport runs in bounded slices inside draw().
+assert "advanceInkBake(budget:" in method_body(
+    "override func draw(_ rect: CGRect)", "private func drawCachedInk(")
 
 # P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
 # but rasterize only one grain cloud per captured source point.
