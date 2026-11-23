@@ -313,6 +313,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pendingInkRect: CGRect = .null
 #if DEBUG
     private let perfLabel = UILabel()
+    private let perfMenuButton = UIButton(type: .system)
+    private var debugLiveDrawingEnabled = true
     private var drawTimes: [Double] = []
     private var touchTimes: [Double] = []
     private var commitTimes: [Double] = []
@@ -464,7 +466,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         perfLabel.layer.cornerRadius = 5
         perfLabel.clipsToBounds = true
         perfLabel.isUserInteractionEnabled = false
+        perfMenuButton.setImage(UIImage(systemName: "ellipsis"), for: .normal)
+        perfMenuButton.tintColor = .white
+        perfMenuButton.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        perfMenuButton.layer.cornerRadius = 5
+        perfMenuButton.accessibilityLabel = "Performance debug menu"
+        perfMenuButton.menu = UIMenu(title: "Performance", children: [
+            UIAction(title: "Perf Stress", image: UIImage(systemName: "speedometer")) { [weak self] _ in
+                self?.runPerfStress()
+            }
+        ])
+        perfMenuButton.showsMenuAsPrimaryAction = true
         addSubview(perfLabel)
+        addSubview(perfMenuButton)
         updatePerfHUD()
     }
 
@@ -474,10 +488,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func updatePerfHUDFrame() {
-        let width = min(300, max(1, bounds.width - 16))
         let height: CGFloat = 58
-        perfLabel.frame = CGRect(x: 8, y: max(8, canvasRect.maxY - height - 8),
-                                 width: width, height: height)
+        let y = max(8, canvasRect.maxY - height - 8)
+        let labelWidth = min(300, max(1, bounds.width - 54))
+        perfLabel.frame = CGRect(x: 8, y: y, width: labelWidth, height: height)
+        perfMenuButton.frame = CGRect(x: perfLabel.frame.maxX + 4, y: y,
+                                      width: 30, height: 30)
     }
 
     private func updatePerfHUD() {
@@ -490,6 +506,71 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             average(drawTimes), maximum(drawTimes), average(touchTimes), maximum(touchTimes),
             average(commitTimes), maximum(commitTimes), page.strokes.count, Double(zoom))
         updatePerfHUDFrame()
+    }
+
+    private func appendPerfCSV(toolName: String) {
+        func average(_ values: [Double]) -> Double {
+            values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
+        }
+        let url = URL(fileURLWithPath: "/tmp/ink-perf.csv")
+        let manager = FileManager.default
+        let header = "stroke_count,draw_avg_ms,draw_max_ms,commit_avg_ms,touch_avg_ms,zoom,tool_name\n"
+        if !manager.fileExists(atPath: url.path) {
+            manager.createFile(atPath: url.path, contents: Data(header.utf8))
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        let attributes = try? manager.attributesOfItem(atPath: url.path)
+        if (attributes?[.size] as? NSNumber)?.intValue == 0 {
+            try? handle.write(contentsOf: Data(header.utf8))
+        }
+        try? handle.seekToEnd()
+        let row = "\(page.strokes.count),\(average(drawTimes)),\(drawTimes.max() ?? 0)," +
+            "\(average(commitTimes)),\(average(touchTimes)),\(Double(zoom)),\(toolName)\n"
+        try? handle.write(contentsOf: Data(row.utf8))
+    }
+
+    private func runPerfStress() {
+        guard activePencil == nil, scrubOriginal == nil else { return }
+        debugLiveDrawingEnabled = false
+        clearSelection()
+        heldShape = nil
+        previewShape = nil
+        clearPredictedGhost()
+        lastEraserPoint = nil
+        eraserNoteID = nil
+        liveRawSamples.removeAll(keepingCapacity: true)
+
+        var synthetic: [InkStroke] = []
+        synthetic.reserveCapacity(500)
+        let appearance = InkAppearance(color: "1D1B1C", widthMM: 0.30,
+                                       pattern: .solid, kind: "ballpoint")
+        for index in 0..<500 {
+            let column = index % 25
+            let row = index / 25
+            let x = 0.035 + Double(column) * 0.038
+            let y = 0.035 + Double(row) * 0.047
+            let slope = column.isMultiple(of: 2) ? 0.003 : -0.003
+            let start = StrokeSample(x: x, y: y, time: 0, force: 0.5,
+                                     altitude: .pi / 2, azimuth: 0)
+            let end = StrokeSample(x: x + 0.024, y: y + slope, time: 0.02,
+                                   force: 0.55, altitude: .pi / 2, azimuth: .pi / 2)
+            synthetic.append(InkStroke(tool: .fineliner, samples: [start, end],
+                                       appearance: appearance))
+        }
+        page.strokes = synthetic
+        pendingHistoryBefore = nil
+        undoStack.removeAll(keepingCapacity: true)
+        redoStack.removeAll(keepingCapacity: true)
+        rebuildInkLayers()
+        drawTimes.removeAll(keepingCapacity: true)
+        touchTimes.removeAll(keepingCapacity: true)
+        commitTimes.removeAll(keepingCapacity: true)
+        select(.fineliner)
+        debugLiveDrawingEnabled = true
+        updateHistoryButtons()
+        updateHoverCursor()
+        updatePerfHUD()
     }
 #endif
 
@@ -5868,6 +5949,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func drawPencil(_ touch: UITouch, event: UIEvent?) {
 #if DEBUG
+        guard debugLiveDrawingEnabled else { return }
         let perfStart = CACurrentMediaTime()
         defer {
             record(&touchTimes, since: perfStart)
@@ -6530,22 +6612,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let endedTool = tool
         let strokeID = page.strokes.last?.id
         finishTouches(touches, event: event, cancelled: false)
-        guard endedActivePencil else { return }
-        if endedTool == .eraser {
-            rebuildInkLayers()
-        } else if endedTool != .lasso {
-            rebuildStrokeIndex()
-            if let strokeID, let index = strokeIndex[strokeID],
-               index < page.strokes.count, page.strokes[index].id == strokeID {
-                commitStrokeToCache(page.strokes[index])
-            } else {
+        if endedActivePencil {
+            if endedTool == .eraser {
                 rebuildInkLayers()
+            } else if endedTool != .lasso {
+                rebuildStrokeIndex()
+                if let strokeID, let index = strokeIndex[strokeID],
+                   index < page.strokes.count, page.strokes[index].id == strokeID {
+                    commitStrokeToCache(page.strokes[index])
+                } else {
+                    rebuildInkLayers()
+                }
             }
         }
+#if DEBUG
+        appendPerfCSV(toolName: endedTool.rawValue)
+#endif
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let cancelledTool = tool
         finishTouches(touches, event: event, cancelled: true)
+#if DEBUG
+        appendPerfCSV(toolName: cancelledTool.rawValue)
+#endif
     }
 
     private func activeTextInputFrames() -> [CGRect] {
