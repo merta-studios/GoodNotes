@@ -404,5 +404,16 @@ assert "page.strokes.filter {\n                                $0.noteParent =" 
 assert "page.strokes.filter { $0.noteParent == " not in view or \
     "page.strokes.filter { $0.noteParent == nil" in view
 
+
+# P22: a pencil-down body hit asks the grid and only falls back to the page when
+# the grid cannot answer exactly.
+helper = view[view.index("private func bodyHitCandidates("):]
+helper = helper[:helper.index("\n    }")]
+assert "spatialGrid" in helper and "page.strokes.indices.contains(slot)" in helper
+assert "return nil" in helper, "no fallback for an inexact grid answer"
+assert "stroke.shape != nil" in helper and "stroke.isClosedFragment" in helper
+assert view.count("} ?? SelectionGeometry.hitShape(") == 2, (
+    "a body hit lost its fallback to the exact page query")
+
 print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
       "12 radial-from-first comparisons and evaluated sweep coverage cases")

@@ -3476,6 +3476,53 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return true
     }
 
+    /// Strokes whose painted body may be under `point`, in page order, from the
+    /// spatial grid. `nil` means the grid cannot answer exactly for this point
+    /// (none is built yet, or shapes rely on geometry the cell bounds padded
+    /// out); the caller then falls back to the page.
+    private func bodyHitCandidates(at point: CGPoint, radius: CGFloat) -> [InkStroke]? {
+        guard !spatialGrid.isEmpty, pageFrame.width > 0, pageFrame.height > 0 else { return nil }
+        let frame = pageFrame
+        let center = CGPoint(x: frame.minX + point.x * frame.width,
+                             y: frame.minY + point.y * frame.height)
+        let touch = center.y * InkGeometry.pageAspect
+        let cell = spatialCell
+        let minCellX = Int(floor((center.x - radius) / cell))
+        let maxCellX = Int(floor((center.x + radius) / cell))
+        let minCellY = Int(floor((touch - radius) / cell))
+        let maxCellY = Int(floor((touch + radius) / cell))
+        var ids: Set<UUID> = []
+        for cellY in minCellY...maxCellY {
+            for cellX in minCellX...maxCellX {
+                let centerX = (CGFloat(cellX) + 0.5) * cell
+                let centerY = (CGFloat(cellY) + 0.5) * cell
+                if let bucket = spatialGrid[cellKey(centerX, centerY)] {
+                    ids.formUnion(bucket)
+                }
+            }
+        }
+        guard !ids.isEmpty else { return nil }
+        var slots: [Int] = []
+        for id in ids {
+            guard let cached = strokeIndicesByID[id] else { return nil }
+            for slot in cached {
+                guard page.strokes.indices.contains(slot) else { return nil }
+                let stroke = page.strokes[slot]
+                // A shape, a closed fill or a fragment outline is hit by its
+                // exact geometry, which the cell bounds only approximate.
+                if stroke.shape != nil || stroke.wasPrecisionClipped {
+                    return nil
+                }
+                if stroke.isClosedFragment && stroke.appearance.fillOpacity >= 0.1 {
+                    return nil
+                }
+                slots.append(slot)
+            }
+        }
+        slots.sort()
+        return slots.map { page.strokes[$0] }
+    }
+
     private func finishLasso(at point: CGPoint) {
         let end = normalized(point)
         let first = lassoPoints.first ?? end
@@ -3490,9 +3537,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     radius: 10 / max(1, pageFrame.width), includePen: true)
             }
             if insideInk == nil && toggleTape(at: end, pencil: true) { return }
-            let hit = insideInk ?? sourceNote?.id ?? SelectionGeometry.hitShape(end,
-                strokes: page.strokes.filter { $0.noteParent == nil },
-                radius: 10 / max(1, pageFrame.width))
+            let paperHit = bodyHitCandidates(at: end, radius: 10 / max(1, pageFrame.width))
+                .map { candidates in
+                    SelectionGeometry.hit(end, strokes: candidates,
+                                         radius: 10 / max(1, pageFrame.width), includePen: true)
+                } ?? SelectionGeometry.hitShape(end,
+                    strokes: page.strokes.filter { $0.noteParent == nil },
+                    radius: 10 / max(1, pageFrame.width))
+            let hit = insideInk ?? sourceNote?.id ?? paperHit
             if let hit, let stroke = indexedStroke(withID: hit),
                (stroke.isNote || filtered(stroke, lasso: true)) {
                 if stroke.isNote && stroke.noteCollapsed { toggleNote(hit) }
@@ -8224,10 +8276,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                 }.filter { tappableNoteGeometry($0) },
                                 radius: 12 / max(1, pageFrame.width), includePen: true)
                         }
+                        let paperHit = bodyHitCandidates(at: normalized(start),
+                            radius: 14 / max(1, pageFrame.width)).map { candidates in
+                            SelectionGeometry.hit(normalized(start), strokes: candidates,
+                                radius: 14 / max(1, pageFrame.width), includePen: true)
+                        } ?? SelectionGeometry.hitShape(normalized(start),
+                            strokes: page.strokes.filter { $0.noteParent == nil },
+                            radius: 14 / max(1, pageFrame.width))
                         let hit = insideInk ?? note.flatMap { lassoIncludeNotes ? $0.id : nil } ??
-                            SelectionGeometry.hitShape(normalized(start),
-                                strokes: page.strokes.filter { $0.noteParent == nil },
-                                radius: 14 / max(1, pageFrame.width))
+                            paperHit
                         if preparedTool == nil, let hit,
                            let stroke = indexedStroke(withID: hit),
                            (stroke.noteParent != nil || filtered(stroke, lasso: true)) {
