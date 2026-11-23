@@ -1,12 +1,13 @@
-"""V53 integration checks, not a Pencil/iPad behavioral test."""
+"""V54 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV53.swiftpm/Sources'
+p = root / 'GoodNotesBetaV54.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 assert 'select(lastNonEraserTool, from: sender)' in v
 assert 'hold.initialLocation(in: self)' in v and 'dockFollowLink' in v
 assert 'StickyNoteGeometry.make(at:' in v
-assert 'noteParent = page.strokes.last(where:' in v
+assert 'ink.noteParent = openNote(at: tip)?.id' in v
+assert 'for index in noteSlots.reversed()' in v and 'StickyNoteGeometry.contains(point, note: stroke)' in v
 assert 'dropTargetNoteID' in v and 'drawCachedInk' in v
 assert 'if stroke.isNote || stroke.noteParent != nil { return 3 }' in v
 assert 'suppressHoverUntilLift' in v
@@ -24,11 +25,11 @@ assert 'closePreparedPanel(restoreTool:' in v and 'showPreparedPanel(kind)' in v
 assert 'NoteColorDock.colors' in (p / 'StickyNoteColorPanel.swift').read_text()
 assert 'particleScale:' in (p / 'PencilGrain.swift').read_text()
 assert 'B01DuplicateGreen' in (p / 'SelectionControls.swift').read_text()
-# V53: check the guarded code paths as well as the retained V45 affordances.
+# V54: check the guarded code paths as well as the retained V45 affordances.
 assert 'if let kind = preparedPanelKind {' in v and 'opener = preparedButtons.first' in v
 assert 'self.consumedWindowTouches.insert(touch)' in v and 'self.suppressWindowHoverImmediately()' in v
 assert 'if stroke.isNote { return lasso && lassoIncludeNotes }' in v
-assert 'if stroke.isNote || stroke.noteParent != eraserNoteID { return [stroke] }' in v
+assert 'if stroke.isNote || stroke.noteParent != eraserNoteID { continue }' in v
 assert 'strokeStartSnap = tool == .drawShape &&' in v
 assert 'let canDragInside = selectionResize || selectionDirectShape == nil || filledShape' in v
 assert 'selectionBar.noteAction = notes.count == 1' in v
@@ -60,12 +61,12 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV53.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV54.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
-assert 'kept.noteParent = stroke.noteParent' in v
+assert 'survivor.noteParent = stroke.noteParent' in v
 assert 'pageFrame.width / 720' in v
-assert 'previewOverlay.eraserNoteClip = screenRect(sheet)' in v
+assert 'previewOverlay.eraserNoteClip = rect' in v
 assert 'ctx.clip(to: eraserNoteClip)' in v
 assert 'if wasSquare && !square { dockGripOffset = .zero }' in v
 assert 'setDockCenterImmediately(point)' in v
@@ -93,7 +94,7 @@ assert 'let painted = TapeNib.sweptPath(points: positions' in v
 assert 'painted.contains(screen, using: .winding, transform: .identity)' in v
 assert 'let widePressed =' in (p / 'PencilGrain.swift').read_text()
 assert '? sqrt(min(1, max(0, touch.force / touch.maximumPossibleForce)))' in v
-assert 'kept.noteParent = stroke.noteParent' in v
+assert 'survivor.noteParent = stroke.noteParent' in v
 
 assert 'dockReentering' not in v and 'dockOriginalGripOffset' not in v
 assert 'dockPreviewWaitingForMotion' in v and 'dockPreviewHoldPoint' in v
@@ -109,7 +110,7 @@ assert 'view is UITextField || view is UITextView' in v
 assert 'selectedTile.frame = previousTileFrame' in v
 assert 'selectedTile.frame = oldTile' in v
 
-# V53: fountain preview is one real nib stamp, and both force/sensitivity
+# V54: fountain preview is one real nib stamp, and both force/sensitivity
 # increase width monotonically instead of thinning the configured baseline.
 fountain = (p / 'FountainNib.swift').read_text()
 assert 'let positiveGain = 0.5 + 4.5 * level' in fountain
@@ -129,7 +130,7 @@ for level in range(5):
     assert factors == sorted(factors)
 assert all(1 + 0 * (0.5 + 4.5 * level / 4) == 1 for level in range(5))
 
-# V53: point handles may leave a note while ownership and clipped rendering remain;
+# V54: point handles may leave a note while ownership and clipped rendering remain;
 # the paper sheet is continuous and only the original dark fold is overlaid.
 notes = (p / 'StickyNoteGeometry.swift').read_text()
 assert 'let directInkDrag = selectionDirectShape != nil && onSelectedInk' in v
@@ -148,7 +149,7 @@ assert 'return x + y <= 1' not in notes
 assert 'foldSizeInPage' in notes
 assert 'note.noteCollapsed ? CGFloat(9) : CGFloat(13)' in notes
 
-# V53: every Draw Shape line path uses the same physical-length 45-degree guide.
+# V54: every Draw Shape line path uses the same physical-length 45-degree guide.
 assert 'snappingRecognizedLine(line, touch: activePencil)' in v
 assert 'recognized.map { snappingRecognizedLine($0, touch: touch) }' in v
 assert 'snappedLineEnd(from: fixed, toward: target, touch: touch)' in v
@@ -164,4 +165,4 @@ assert 'let box = middle ? CGRect(x: -12, y: -6, width: 24, height: 12)' in sele
 assert 'frame.height - barCornerRadius' in v
 assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
 
-print('OK: V53 source integration; iPad/Pencil behavior NOT verified')
+print('OK: V54 source integration; iPad/Pencil behavior NOT verified')

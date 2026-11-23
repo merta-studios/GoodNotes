@@ -246,6 +246,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var transformStart: CGPoint = .zero
     private var transformBounds: CGRect = .zero
     private var transformBefore: [InkStroke] = []
+    // The drag resolves a handful of strokes by ID every frame. Look them up in
+    // the snapshot dictionary instead of searching the whole array each time.
+    private var transformSourceByID: [UUID: InkStroke] = [:]
+    // Selected strokes in page order, so the rotation reference keeps the
+    // "first selected stroke" meaning of the former page-wide search.
+    private var transformSelectionSnapshots: [InkStroke] = []
+    // Every fragment slot on the page in PAINT ORDER, so the endpoint merge
+    // search keeps the "first fragment in page order wins" result of the former
+    // page-wide loop without walking 5.000 strokes per frame.
+    private var transformFragmentSlots: [Int] = []
+    // Slots the running transform owns. Only these are rewritten per frame;
+    // every other page slot keeps its value untouched.
+    private var transformTouchedSlots: [Int] = []
+    // Last frame's invalidation. Replacing it (instead of unioning into the
+    // whole view) keeps the live redraw of a drag proportional to the moved
+    // ink rather than to the page.
+    private var transformPaintedUnion: CGRect = .null
+    private var transformPixelWindow: CGRect = .null
+    // True while a drag moves a note sheet, which carries its own fold/shadow
+    // and clips its children: that case keeps the whole-view invalidation.
+    private var transformMovesNoteSheet = false
+    // The slots whose values this drag rewrites. Smaller than the painted set:
+    // a note's children are moved through their note, not edited themselves.
+    private var transformEditSlots: [Int] = []
     private var transformPathSnapshot: [CGPoint] = []
     private var pastePoint: CGPoint = .zero
     private var pasteMenuInteraction: UIEditMenuInteraction!
@@ -298,6 +322,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var strokeIndicesByID: [UUID: [Int]] = [:]
     private var layerBuckets: [[Int]] = [[], [], [], []]
     private var strokeBoundsCache: [UUID: CGRect] = [:]
+    // Note sheets and the ink that belongs to them. Both are read on per-frame
+    // paths (eraser preview, selection transform) that must not scan the page.
+    private var noteSlots: [Int] = []
+    private var noteChildSlots: [UUID: [Int]] = [:]
     // Grid coordinates are page-normalized, projected onto a canonical 720pt
     // reference page. This keeps its 96-unit cells stable across zoom/rotation;
     // canvas queries are converted back to these same reference coordinates.
@@ -910,6 +938,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var eraserDirtyRegion: CGRect = .null
     // inkLayerCount describes the retained pixels before the live erase began.
     private var eraserCachedStrokeCount = -1
+    // InkGeometry.erase* creates new fragment IDs. A split stroke keeps its slot
+    // in page.strokes as a tombstone and only its fragments are appended, so an
+    // eraser event never rebuilds the page-sized array. Index, bounds cache,
+    // spatial grid and layer buckets are patched for the changed IDs only; the
+    // tombstones are compacted once, on lift.
+    private var eraseBackups: [UUID: InkStroke] = [:]
+    private var eraserVacatedSlots = Set<Int>()
+    private var eraserVisited = Set<UUID>()
+    // Fragments are appended, but they must commit where their original stroke
+    // was. `eraseFragmentsByOrigin` maps an original slot to its live fragment
+    // slots and strokes in creation order, so the single ordered rebuild on
+    // lift reproduces the former flatMap order without doing that work on
+    // every Pencil event.
+    private var eraseFragmentsByOrigin: [Int: [(slot: Int, stroke: InkStroke)]] = [:]
+    // Slot -> origin, so a fragment of a fragment stays O(1) instead of walking
+    // the origins above.
+    private var eraseFragmentSlotOrigin: [Int: Int] = [:]
+    // Fragment slots live in page.strokes but are emitted through their origin
+    // group, so the ordered rebuild must not copy them a second time.
+    private var eraseFragmentSlots = Set<Int>()
     private var spring: CADisplayLink?
     private var springPanTarget: CGPoint = .zero
     private var springFreezePanTarget = false
@@ -2668,6 +2716,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return false
     }
 
+    /// The page as the next undo entry must record it: tombstones dropped and
+    /// fragments at their original position. Used only while a drag is live.
+    private func committedPageSnapshot() -> [InkStroke] {
+        var ordered: [InkStroke] = []
+        ordered.reserveCapacity(page.strokes.count)
+        for index in page.strokes.indices {
+            if !eraserVacatedSlots.contains(index) && !eraseFragmentSlots.contains(index) {
+                ordered.append(page.strokes[index])
+            }
+            for piece in eraseFragmentsByOrigin[index] ?? [] {
+                ordered.append(piece.stroke)
+            }
+        }
+        return ordered
+    }
+
     private func recordCompletedGesture() {
         guard let before = pendingHistoryBefore else { return }
         pendingHistoryBefore = nil
@@ -2737,13 +2801,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // A connected Draw Shape chain is committed as ONE undo step from
         // the pre-gesture snapshot; unrelated ink remains independent.
         previewShape = nil
-        guard before != page.strokes else { return }
+        // An eraser drag still holds its tombstones at this point; the undo
+        // entry must describe the committed strokes, not the live placeholders.
+        let committed = eraserVacatedSlots.isEmpty && eraseFragmentsByOrigin.isEmpty
+            ? page.strokes : committedPageSnapshot()
+        guard before != committed else { return }
         // Keep the pre-gesture cache intact until touchesEnded can rebake the
         // eraser's dirty region. A rejected partial rebake still fully rebuilds.
         // The live stroke already contains both smoothing passes. Its geometry
         // and the undo snapshot are identical at lift: no second pass, delayed
         // morph or transient white cache redraw after releasing the Pencil.
-        undoStack.append(HistoryEntry(before: before, after: page.strokes))
+        undoStack.append(HistoryEntry(before: before, after: committed))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll() // A new stroke invalidates the redo branch.
         updateHistoryButtons()
@@ -3311,8 +3379,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         stroke.noteParent != nil && !stroke.isNote && stroke.shape != nil
     }
 
+    /// The last note sheet containing the point, decided from the note index
+    /// instead of scanning the page. Same last-match rule as before.
+    /// The sheet a stroke would be attached to: the same order as `note(at:)`,
+    /// but a collapsed sheet never takes new ink. This is exactly the former
+    /// `last(where: { $0.isNote && !$0.noteCollapsed && contains })` rule.
+    private func openNote(at point: CGPoint) -> InkStroke? {
+        for index in noteSlots.reversed() where page.strokes.indices.contains(index) {
+            let stroke = page.strokes[index]
+            if stroke.isNote && !stroke.noteCollapsed &&
+                StickyNoteGeometry.contains(point, note: stroke) {
+                return stroke
+            }
+        }
+        return nil
+    }
+
     private func note(at point: CGPoint) -> InkStroke? {
-        page.strokes.last { $0.isNote && StickyNoteGeometry.contains(point, note: $0) }
+        for index in noteSlots.reversed() where page.strokes.indices.contains(index) {
+            let stroke = page.strokes[index]
+            if stroke.isNote && StickyNoteGeometry.contains(point, note: stroke) {
+                return stroke
+            }
+        }
+        return nil
     }
 
     private func toggleNote(_ id: UUID) {
@@ -3386,6 +3476,53 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return true
     }
 
+    /// Strokes whose painted body may be under `point`, in page order, from the
+    /// spatial grid. `nil` means the grid cannot answer exactly for this point
+    /// (none is built yet, or shapes rely on geometry the cell bounds padded
+    /// out); the caller then falls back to the page.
+    private func bodyHitCandidates(at point: CGPoint, radius: CGFloat) -> [InkStroke]? {
+        guard !spatialGrid.isEmpty, pageFrame.width > 0, pageFrame.height > 0 else { return nil }
+        let frame = pageFrame
+        let center = CGPoint(x: frame.minX + point.x * frame.width,
+                             y: frame.minY + point.y * frame.height)
+        let touch = center.y * InkGeometry.pageAspect
+        let cell = spatialCell
+        let minCellX = Int(floor((center.x - radius) / cell))
+        let maxCellX = Int(floor((center.x + radius) / cell))
+        let minCellY = Int(floor((touch - radius) / cell))
+        let maxCellY = Int(floor((touch + radius) / cell))
+        var ids: Set<UUID> = []
+        for cellY in minCellY...maxCellY {
+            for cellX in minCellX...maxCellX {
+                let centerX = (CGFloat(cellX) + 0.5) * cell
+                let centerY = (CGFloat(cellY) + 0.5) * cell
+                if let bucket = spatialGrid[cellKey(centerX, centerY)] {
+                    ids.formUnion(bucket)
+                }
+            }
+        }
+        guard !ids.isEmpty else { return nil }
+        var slots: [Int] = []
+        for id in ids {
+            guard let cached = strokeIndicesByID[id] else { return nil }
+            for slot in cached {
+                guard page.strokes.indices.contains(slot) else { return nil }
+                let stroke = page.strokes[slot]
+                // A shape, a closed fill or a fragment outline is hit by its
+                // exact geometry, which the cell bounds only approximate.
+                if stroke.shape != nil || stroke.wasPrecisionClipped {
+                    return nil
+                }
+                if stroke.isClosedFragment && stroke.appearance.fillOpacity >= 0.1 {
+                    return nil
+                }
+                slots.append(slot)
+            }
+        }
+        slots.sort()
+        return slots.map { page.strokes[$0] }
+    }
+
     private func finishLasso(at point: CGPoint) {
         let end = normalized(point)
         let first = lassoPoints.first ?? end
@@ -3394,15 +3531,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             (lassoPoints.count < 4 || lassoMode == .rectangle) {
             let sourceNote = note(at: end)
             let insideInk = sourceNote.flatMap { note in
-                SelectionGeometry.hit(end, strokes: page.strokes.filter {
-                    $0.noteParent == note.id && tappableNoteGeometry($0) &&
-                        filtered($0, lasso: true)
-                }, radius: 10 / max(1, pageFrame.width), includePen: true)
+                SelectionGeometry.hit(end, strokes: noteChildSlotIndices(of: note.id).map {
+                    page.strokes[$0]
+                }.filter { tappableNoteGeometry($0) && filtered($0, lasso: true) },
+                    radius: 10 / max(1, pageFrame.width), includePen: true)
             }
             if insideInk == nil && toggleTape(at: end, pencil: true) { return }
-            let hit = insideInk ?? sourceNote?.id ?? SelectionGeometry.hitShape(end,
-                strokes: page.strokes.filter { $0.noteParent == nil },
-                radius: 10 / max(1, pageFrame.width))
+            let paperHit = bodyHitCandidates(at: end, radius: 10 / max(1, pageFrame.width))
+                .map { candidates in
+                    SelectionGeometry.hit(end, strokes: candidates,
+                                         radius: 10 / max(1, pageFrame.width), includePen: true)
+                } ?? SelectionGeometry.hitShape(end,
+                    strokes: page.strokes.filter { $0.noteParent == nil },
+                    radius: 10 / max(1, pageFrame.width))
+            let hit = insideInk ?? sourceNote?.id ?? paperHit
             if let hit, let stroke = indexedStroke(withID: hit),
                (stroke.isNote || filtered(stroke, lasso: true)) {
                 if stroke.isNote && stroke.noteCollapsed { toggleNote(hit) }
@@ -3436,7 +3578,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         let source = note(at: first).flatMap { $0.noteCollapsed ? nil : $0.id }
-        let internalInk = source.map { id in page.strokes.filter { $0.noteParent == id } } ?? []
+        let internalInk = source.map { id in
+            noteChildSlotIndices(of: id).map { page.strokes[$0] }
+        } ?? []
         // Crossing the note edge selects the note and paper, not its ink.
         let staysInside = source.flatMap { id in
             indexedStroke(withID: id)
@@ -3537,6 +3681,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformTouch = touch
         transformStart = normalized(screenPoint)
         transformBefore = page.strokes
+        transformTouchedSlots = transformSlots(for: selectedIDs)
+        // Both lookups below are built once per drag, not per frame.
+        transformSourceByID = [:]
+        transformSourceByID.reserveCapacity(transformTouchedSlots.count)
+        for index in transformTouchedSlots where page.strokes.indices.contains(index) {
+            transformSourceByID[page.strokes[index].id] = page.strokes[index]
+        }
+        transformFragmentSlots = []
+        for index in page.strokes.indices where page.strokes[index].wasShapeFragment {
+            transformFragmentSlots.append(index)
+        }
+        // Page order, so "first selected stroke" keeps its old meaning.
+        var selection: [InkStroke] = []
+        selection.reserveCapacity(transformTouchedSlots.count)
+        for index in transformTouchedSlots where page.strokes.indices.contains(index) {
+            if selectedIDs.contains(page.strokes[index].id) {
+                selection.append(page.strokes[index])
+            }
+        }
+        transformSelectionSnapshots = selection
+        transformPaintedUnion = .null
+        transformPixelWindow = .null
+        transformMovesNoteSheet = transformTouchedSlots.contains {
+            page.strokes.indices.contains($0) && page.strokes[$0].isNote
+        }
+        transformEditSlots = editSlots(of: transformTouchedSlots)
         transformBounds = bounds
         transformPathSnapshot = selectionPath
         lastRotationSnap = nil
@@ -3693,7 +3863,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if rotate && (selectionResize || barrelRotationActive) {
             let step = CGFloat.pi / 4
-            let reference = transformBefore.first(where: { selectedIDs.contains($0.id) })?
+            let reference = transformSelectionSnapshots.first?
                 .shape?.corners
             let axes = reference?.count == 4 ? (reference ?? frame) : frame
             let base = axes.count == 4 ? atan2(
@@ -3792,7 +3962,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var closingTarget: CGPoint?
         mergingFragment = nil
         if directHandle, let handle = transformHandle, let id = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == id }),
+           let source = transformSourceByID[id],
            source.wasShapeFragment && !source.isClosedFragment && source.samples.count >= 4,
            clippedHandleIndices.indices.contains(handle) {
             let vertex = clippedHandleIndices[handle]
@@ -3806,8 +3976,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     // A second erased contour may contribute either of its
                     // endpoints. Attach the two chains as ONE fragment.
                     let reach: CGFloat = lastSnapAnchor == nil ? 15 : 25
-                    for candidate in page.strokes where candidate.id != id &&
-                        candidate.wasShapeFragment && !candidate.isClosedFragment {
+                    for candidateSlot in transformFragmentSlots {
+                        guard page.strokes.indices.contains(candidateSlot) else { continue }
+                        let candidate = page.strokes[candidateSlot]
+                        guard candidate.id != id, !candidate.isClosedFragment else { continue }
                         for end in [0, candidate.samples.count - 1] where end >= 0 {
                             let anchor = candidate.samples[end].point
                             if hypot((point.x - anchor.x) * pageFrame.width,
@@ -3826,7 +3998,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Do not clear the shape's latched anchor before its 20pt hysteresis
         // check below. Only fragment endpoints use this separate snap path.
         if directHandle, let id = selectionDirectShape,
-           transformBefore.first(where: { $0.id == id })?.wasShapeFragment == true {
+           transformSourceByID[id]?.wasShapeFragment == true {
             reportSnap(closingTarget, tip: point)
         }
         func updatedStroke(_ original: InkStroke) -> InkStroke {
@@ -3838,7 +4010,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // their original coordinates relative to the note's top left.
             if let parentID = original.noteParent, selectionResize,
                transformHandle != nil, !rotate, selectedIDs.contains(parentID),
-               let oldNote = transformBefore.first(where: { $0.id == parentID }) {
+               let oldNote = transformSourceByID[parentID] {
                 let old = StickyNoteGeometry.rect(oldNote).origin
                 let resizedNote = SelectionGeometry.transformed(oldNote, by: apply,
                     keepShape: true)
@@ -3875,13 +4047,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return transformed
         }
-        let updated: [InkStroke] = transformBefore.map(updatedStroke)
-        page.strokes = updated
+        // Only the slots this transform owns are rewritten. The former
+        // transformBefore.map rebuilt the complete page array on every frame.
+        for index in transformEditSlots where transformBefore.indices.contains(index) {
+            page.strokes[index] = updatedStroke(transformBefore[index])
+        }
+        // A fragment drag may also merge or close a chain; both mutate the page
+        // order, so the drag refreshes its slot list afterwards.
+        if mergingFragment != nil || closingFragment {
+            transformTouchedSlots = transformSlots(for: selectedIDs)
+        }
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         let editingNoteShapeInPoints: Bool
         if !selectionResize, let shapeID = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == shapeID }) {
+           let source = transformSourceByID[shapeID] {
             editingNoteShapeInPoints = source.noteParent != nil
         } else {
             editingNoteShapeInPoints = false
@@ -3890,17 +4070,131 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach) {
             let owners = Set(selectedStrokes.compactMap(\.noteParent))
             let source = owners.count == 1 ? owners.first : nil
-            let target = page.strokes.last(where: {
-                $0.isNote && !$0.noteCollapsed && StickyNoteGeometry.contains(point, note: $0)
-            })?.id
+            // Same "last matching note wins" rule as `note(at:)`, but from the
+            // note index: this runs on every frame of a note drag.
+            let target = openNote(at: point)?.id
             if target != source { dropTargetNoteID = target; dragSourceNoteID = source }
         }
         selectionPath = transformPathSnapshot.map(apply)
         if directHandle, let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
         }
-        invalidateInk(bounds)
+        invalidateTransformFrame()
         updateSelectionOverlay()
+    }
+
+    /// Invalidates the union of this frame's and the previous frame's moved ink.
+    /// The window only ever contains the selection and its grips, so the live
+    /// renderer never has to paint the whole page - including the moment a grip
+    /// or the rotate lever is shown, which the window always covers.
+    private func invalidateTransformFrame() {
+        var union = CGRect.null
+        for index in transformTouchedSlots where page.strokes.indices.contains(index) {
+            let rect = dirtyRect(for: page.strokes[index], frame: frame)
+            union = union.isNull ? rect : union.union(rect)
+        }
+        guard !union.isNull, !transformMovesNoteSheet else {
+            // A moved note sheet paints a fold shadow beyond its own bounds and
+            // clips its children; without reachable bounds the whole view is
+            // the only safe window. Both cases keep the full invalidation.
+            transformPixelWindow = .null
+            invalidateInk(bounds)
+            return
+        }
+        // The overlay draws the contour and the grips in its own views, but the
+        // paper behind them still has to be cleared when they move, so the
+        // window also covers the selection path and the grip radius.
+        var window = union.insetBy(dx: -26, dy: -26)
+        if selectionPath.count >= 2 {
+            var minX = selectionPath[0].x, maxX = selectionPath[0].x
+            var minY = selectionPath[0].y, maxY = selectionPath[0].y
+            for point in selectionPath.dropFirst() {
+                minX = min(minX, point.x); maxX = max(maxX, point.x)
+                minY = min(minY, point.y); maxY = max(maxY, point.y)
+            }
+            let frame = pageFrame
+            let pathRect = CGRect(
+                x: frame.minX + minX * frame.width,
+                y: frame.minY + minY * frame.height,
+                width: (maxX - minX) * frame.width,
+                height: (maxY - minY) * frame.height).insetBy(dx: -22, dy: -22)
+            window = window.union(pathRect)
+        }
+        var repaint = window
+        if !transformPaintedUnion.isNull { repaint = repaint.union(transformPaintedUnion) }
+        transformPaintedUnion = window
+        transformPixelWindow = window
+        invalidateInk(repaint)
+    }
+
+    /// Page slots the running transform owns: the selected strokes, the ink
+    /// attached to a selected note, and the note sheets that own selected ink.
+    /// Built once per drag from the ID index instead of scanning the page.
+    private func transformSlots(for ids: Set<UUID>) -> [Int] {
+        var slots: [Int] = []
+        var related = Set<UUID>()
+        for id in ids {
+            slots.append(contentsOf: strokeIndices(of: id))
+            // A selected stroke is moved together with its note sheet, and a
+            // selected note sheet carries its own ink: `updatedStroke` touches
+            // both sides, so both must be rewritten and painted.
+            if let stroke = indexedStroke(withID: id), let parent = stroke.noteParent {
+                related.insert(parent)
+            } else if let stroke = indexedStroke(withID: id), stroke.isNote {
+                related.formUnion(noteChildIDs(of: id))
+            }
+        }
+        for id in related {
+            slots.append(contentsOf: strokeIndices(of: id))
+        }
+        if slots.count > 1 { slots.sort() }
+        return slots
+    }
+
+    /// Slots the drag rewrites: the selected strokes plus the note sheets that
+    /// own selected ink. A note's children follow their note, they are not
+    /// edited, so they stay out of this list.
+    private func editSlots(of slots: [Int]) -> [Int] {
+        var result: [Int] = []
+        var parents = Set<UUID>()
+        for index in slots where page.strokes.indices.contains(index) {
+            let stroke = page.strokes[index]
+            if stroke.isNote { continue }
+            result.append(index)
+            if let parent = stroke.noteParent { parents.insert(parent) }
+        }
+        for parent in parents {
+            result.append(contentsOf: strokeIndices(of: parent))
+        }
+        if result.count > 1 { result.sort() }
+        return result
+    }
+
+    /// Slots of the ink that belongs to one note sheet, from the note index.
+    /// An entry is only trusted while the slot still names this owner, so a
+    /// reassignment that has not rebuilt the index degrades instead of lying.
+    private func noteChildSlotIndices(of noteID: UUID) -> [Int] {
+        let cached = noteChildSlots[noteID] ?? []
+        guard !cached.isEmpty else {
+            // No entry at all: only a full scan can prove the sheet is empty.
+            var scanned: [Int] = []
+            for index in page.strokes.indices where page.strokes[index].noteParent == noteID {
+                scanned.append(index)
+            }
+            return scanned
+        }
+        return cached.filter {
+            page.strokes.indices.contains($0) && page.strokes[$0].noteParent == noteID
+        }
+    }
+
+    /// IDs of the ink that belongs to one note sheet, from the note index.
+    private func noteChildIDs(of noteID: UUID) -> [UUID] {
+        var ids: [UUID] = []
+        for index in noteChildSlots[noteID] ?? [] where page.strokes.indices.contains(index) {
+            ids.append(page.strokes[index].id)
+        }
+        return ids
     }
 
     // A V31 merge originally bundled five optional bindings, an index check,
@@ -3950,6 +4244,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             for index in page.strokes.indices where selectedIDs.contains(page.strokes[index].id) {
                 page.strokes[index].noteParent = dropTargetNoteID
             }
+            // The ink changed owner, so the note index is rebuilt once on lift.
+            rebuildStrokeIndex()
         }
         dropTargetNoteID = nil
         dragSourceNoteID = nil
@@ -3957,6 +4253,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         mergingFragment = nil
         transformTouch = nil
         transformBefore.removeAll()
+        transformSourceByID.removeAll()
+        transformSelectionSnapshots.removeAll()
+        transformFragmentSlots.removeAll()
+        transformTouchedSlots.removeAll(keepingCapacity: true)
+        transformEditSlots.removeAll(keepingCapacity: true)
+        transformPaintedUnion = .null
+        transformPixelWindow = .null
+        transformMovesNoteSheet = false
         transformHandle = nil
         transformRotation = false
         if let id = selectionDirectShape, let stroke = indexedStroke(withID: id),
@@ -5256,8 +5560,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
         // A pending re-raster advances in bounded slices here: the frame cost
-        // never depends on the number of strokes on the page.
-        advanceInkBake(budget: 0.004)
+        // never depends on the number of strokes on the page. While a gesture
+        // owns the main thread it is paused: the retained raster stays visible
+        // scaled, so the pause costs nothing on screen.
+        if !isViewportGestureActive {
+            advanceInkBake(budget: 0.004)
+        }
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
         if rect.intersects(paperZone) {
@@ -5289,9 +5597,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     limitedTo: dirty)
             return
         }
-        // A running scrub or a live selection transform rewrites the strokes
-        // themselves; the retained pixels do not describe them any more.
-        if scrubOriginal != nil || transformTouch != nil {
+        // A live selection transform rewrites only its own slots; the retained
+        // pixels still describe the rest of the page, so the raster stays and
+        // only the moved ink inside its window is painted live.
+        if transformTouch != nil, !transformPixelWindow.isNull {
+            var repaint = transformPixelWindow
+            if !transformPaintedUnion.isNull {
+                repaint = repaint.union(transformPaintedUnion)
+            }
+            ctx.saveGState()
+            ctx.clip(to: frame.intersection(repaint))
+            drawRetainedRaster(in: ctx, frame: frame,
+                               skipping: repaint.insetBy(dx: 2, dy: 2))
+            ctx.restoreGState()
+            drawTransformWindow(in: ctx, frame: frame, window: repaint)
+            return
+        }
+        if transformTouch != nil {
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+            return
+        }
+        // A running scrub rewrites the whole page array; the retained pixels do
+        // not describe it any more.
+        if scrubOriginal != nil {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
@@ -5304,28 +5632,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let writing = activePencil != nil && tool != .lasso
-        let rasterMatchesViewport = inkLayerSize == frame.size
         // Strokes beyond the retained prefix are not rasterized yet. They are
         // painted live, exactly like the stroke that is currently written.
         let tailStart = inkLayerCount
         ctx.saveGState()
         ctx.clip(to: frame.intersection(dirty))
         for layerIndex in 0...3 {
-            if let layer = inkLayers[layerIndex] {
-                if rasterMatchesViewport {
-                    ctx.draw(layer, at: frame.origin)
-                } else {
-                    // The raster was baked for another zoom level. Scaling the
-                    // retained pixels keeps the frame free of page work; the
-                    // settled viewport re-bakes them at full resolution.
-                    ctx.saveGState()
-                    ctx.translateBy(x: frame.minX, y: frame.minY)
-                    ctx.scaleBy(x: frame.width / inkLayerSize.width,
-                                y: frame.height / inkLayerSize.height)
-                    ctx.draw(layer, at: .zero)
-                    ctx.restoreGState()
-                }
-            }
+            drawRetainedLayer(layerIndex, in: ctx, frame: frame)
             if tailStart < page.strokes.count {
                 for index in tailStart..<page.strokes.count {
                     let current = page.strokes[index]
@@ -5347,6 +5660,78 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         ctx.restoreGState()
+    }
+
+    private func dirtQueryCoversTransform(_ dirty: CGRect) -> Bool {
+        !transformPixelWindow.isNull && dirty.contains(transformPixelWindow.insetBy(dx: -1, dy: -1))
+    }
+
+    /// Blits one retained layer. A raster baked for another viewport size is
+    /// drawn scaled: that is the only difference a zoom is allowed to cause.
+    private func drawRetainedLayer(_ layerIndex: Int, in ctx: CGContext, frame: CGRect) {
+        guard let layer = inkLayers[layerIndex] else { return }
+        if inkLayerSize == frame.size {
+            ctx.draw(layer, at: frame.origin)
+        } else {
+            ctx.saveGState()
+            ctx.translateBy(x: frame.minX, y: frame.minY)
+            ctx.scaleBy(x: frame.width / inkLayerSize.width,
+                        y: frame.height / inkLayerSize.height)
+            ctx.draw(layer, at: .zero)
+            ctx.restoreGState()
+        }
+    }
+
+    /// Blits the retained layers while leaving `hole` untouched, so a live
+    /// transform can repaint exactly that rectangle. Without a hole the plain
+    /// raster is drawn, which is the unchanged still-image path.
+    private func drawRetainedRaster(in ctx: CGContext, frame: CGRect,
+                                    skipping hole: CGRect? = nil) {
+        guard let hole, !hole.isNull, !hole.isEmpty else {
+            for layerIndex in 0...3 { drawRetainedLayer(layerIndex, in: ctx, frame: frame) }
+            return
+        }
+        let covered = frame.intersection(hole)
+        guard !covered.isNull, !covered.isEmpty else {
+            for layerIndex in 0...3 { drawRetainedLayer(layerIndex, in: ctx, frame: frame) }
+            return
+        }
+        // The hole is clipped out with its complement: four bands around it.
+        let bands = [
+            CGRect(x: frame.minX, y: frame.minY, width: frame.width,
+                   height: max(0, covered.minY - frame.minY)),
+            CGRect(x: frame.minX, y: covered.maxY, width: frame.width,
+                   height: max(0, frame.maxY - covered.maxY)),
+            CGRect(x: frame.minX, y: covered.minY, width: max(0, covered.minX - frame.minX),
+                   height: covered.height),
+            CGRect(x: covered.maxX, y: covered.minY,
+                   width: max(0, frame.maxX - covered.maxX), height: covered.height)
+        ]
+        for band in bands where band.width > 0 && band.height > 0 {
+            ctx.saveGState()
+            ctx.clip(to: band)
+            for layerIndex in 0...3 { drawRetainedLayer(layerIndex, in: ctx, frame: frame) }
+            ctx.restoreGState()
+        }
+    }
+
+    /// Paints only the slots a running transform owns, in page order, inside
+    /// its own repaint window. Cost follows the selection, not the page.
+    private func drawTransformWindow(in ctx: CGContext, frame: CGRect, window: CGRect) {
+        ctx.saveGState()
+        ctx.clip(to: frame.intersection(window))
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for index in transformTouchedSlots.sorted() where page.strokes.indices.contains(index) {
+            renderInk(page.strokes[index], in: ctx, frame: frame, preview: false)
+        }
+        ctx.restoreGState()
+        // The full-view invalidation used to refresh these two views on every
+        // frame by accident. They move with the page, so keep that behaviour.
+        updateLaserVisibleRegion()
+        previewOverlay.setNeedsDisplay()
     }
 
     /// A small UIKit renderer supplies the same scale/color-space context used
@@ -5433,6 +5818,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                           strokeCount: page.strokes.count, work: work)
         // The bake advances inside draw(); make sure a frame is scheduled.
         invalidateInk(bounds)
+    }
+
+    /// True while a hand gesture is transforming or moving the page. A bake is
+    /// 4 ms of rendering per frame that competes with the gesture on the main
+    /// thread; paused it is invisible, because the retained raster is drawn
+    /// scaled until the settled viewport re-bakes it.
+    private var isViewportGestureActive: Bool {
+        recognizerPinching || !fingers.isEmpty || spring != nil ||
+            scrubOriginal != nil || transformTouch != nil || canvasPinch != nil ||
+            activePencil != nil
     }
 
     /// Renders the next slice of the pending re-raster. The cost of one frame
@@ -5602,12 +5997,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         invalidateInk(bounds)
     }
 
+    /// Layer 3 paints every note sheet, then the ink that belongs to it. Built
+    /// from a child index, so the cost is proportional to the strokes in this
+    /// layer instead of note_count × stroke_count.
     private func orderedLayerStrokes(_ strokes: [InkStroke], layer: Int) -> [InkStroke] {
         guard layer == 3 else { return strokes }
+        var children: [UUID: [Int]] = [:]
+        var notes: [Int] = []
+        for index in strokes.indices {
+            if strokes[index].isNote {
+                notes.append(index)
+            } else if let parent = strokes[index].noteParent {
+                children[parent, default: []].append(index)
+            }
+        }
         var result: [InkStroke] = []
-        for note in strokes where note.isNote {
-            result.append(note)
-            result.append(contentsOf: strokes.filter { $0.noteParent == note.id })
+        result.reserveCapacity(strokes.count)
+        for index in notes {
+            result.append(strokes[index])
+            for child in children[strokes[index].id] ?? [] {
+                result.append(strokes[child])
+            }
         }
         return result
     }
@@ -5616,15 +6026,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// painted before the ink that belongs to it.
     private func orderedLayerIndices(_ indices: [Int], layer: Int) -> [Int] {
         guard layer == 3 else { return indices }
+        // Same order as orderedLayerStrokes, on slots: notes first, then their
+        // own ink. One child index instead of a scan per note.
+        var children: [UUID: [Int]] = [:]
+        var notes: [Int] = []
+        for index in indices where page.strokes.indices.contains(index) {
+            if page.strokes[index].isNote {
+                notes.append(index)
+            } else if let parent = page.strokes[index].noteParent {
+                children[parent, default: []].append(index)
+            }
+        }
         var result: [Int] = []
-        for index in indices where page.strokes.indices.contains(index) &&
-            page.strokes[index].isNote {
+        result.reserveCapacity(indices.count)
+        for index in notes {
             result.append(index)
-            let parentID = page.strokes[index].id
-            result.append(contentsOf: indices.filter {
-                page.strokes.indices.contains($0) &&
-                page.strokes[$0].noteParent == parentID
-            })
+            for child in children[page.strokes[index].id] ?? [] {
+                result.append(child)
+            }
         }
         return result
     }
@@ -5637,6 +6056,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func rebuildStrokeIndex() {
+        noteSlots.removeAll(keepingCapacity: true)
+        noteChildSlots.removeAll(keepingCapacity: true)
         strokeIndex.removeAll(keepingCapacity: true)
         strokeIndex.reserveCapacity(page.strokes.count)
         strokeIndicesByID.removeAll(keepingCapacity: true)
@@ -5655,6 +6076,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             strokeIndicesByID[stroke.id, default: []].append(i)
             let layer = min(3, max(0, inkLayer(for: stroke)))
             layerBuckets[layer].append(i)
+            if stroke.isNote { noteSlots.append(i) }
+            if let parent = stroke.noteParent {
+                noteChildSlots[parent, default: []].append(i)
+            }
 
             var bounds = CGRect.null
             if let first = stroke.samples.first {
@@ -5771,10 +6196,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                          limitedTo dirty: CGRect? = nil) {
         var limitedBuckets: [[Int]]?
         if let dirty {
-            let candidateIDs = strokeIDs(near: dirty)
             var candidateIndices: [Int] = []
-            for id in candidateIDs {
-                candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
+            // The transform's own slot list must not be filtered against a grid
+            // that still holds the pre-drag bounds of the moved strokes.
+            if transformTouch != nil && dirtQueryCoversTransform(dirty) {
+                // Use the transform's own slot list directly: the grid still
+                // holds the pre-drag bounds of the moved strokes, and a sparse
+                // index filter would drop them.
+                candidateIndices = transformTouchedSlots.filter {
+                    page.strokes.indices.contains($0)
+                }
+            } else {
+                for id in strokeIDs(near: dirty) {
+                    candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
+                }
             }
             candidateIndices.sort()
             var buckets: [[Int]] = [[], [], [], []]
@@ -6511,25 +6946,92 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       height: (maxY - minY) * frame.height + 2 * padding)
     }
 
+    /// Candidate strokes for one eraser event. The spatial grid answers this
+    /// from the touched cells only; the eraser radius is converted into the
+    /// canonical 720pt reference space the grid is indexed in, so the result is
+    /// a superset of every stroke the geometry below can change.
+    private func eraserCandidates(near points: [CGPoint]) -> [Int] {
+        let frame = pageFrame
+        guard !points.isEmpty, frame.width > 0, frame.height > 0,
+              let first = points.first else { return [] }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        // The query is about the ink that can change: nib half-width plus the
+        // widest fold/shadow spread, not the full on-screen eraser disc.
+        let padding = eraserCandidatePadding + eraserRadius
+        let sweep = CGRect(x: frame.minX + minX * frame.width - padding,
+                           y: frame.minY + minY * frame.height - padding,
+                           width: (maxX - minX) * frame.width + 2 * padding,
+                           height: (maxY - minY) * frame.height + 2 * padding)
+        // No always-set here: notes and tape are already grid members, and
+        // unioning every note per event would be an O(N) term of its own.
+        let ids = strokeIDs(near: sweep, includingAlways: false)
+        var indices: [Int] = []
+        indices.reserveCapacity(ids.count)
+        for id in ids {
+            indices.append(contentsOf: eraseSlots(of: id))
+        }
+        if indices.count > 1 { indices.sort() }
+        return indices
+    }
+
+    /// Grid slots of one ID, skipping the slots this drag already vacated.
+    /// `strokeIndicesByID` is maintained by the event that vacates a slot, so
+    /// this stays O(fragments of that ID) and never scans the page.
+    private func eraseSlots(of id: UUID) -> [Int] {
+        guard let cached = strokeIndicesByID[id] else { return [] }
+        if eraserVacatedSlots.isEmpty { return cached }
+        return cached.filter { !eraserVacatedSlots.contains($0) }
+    }
+
+    /// Padding that covers the widest nib the eraser geometry can split plus
+    /// its fold/shadow spread, so the grid query never misses a candidate.
+    private var eraserCandidatePadding: CGFloat {
+        let widestNibMM = PenFamily.tape.initialSizes[2]
+        return max(64, CGFloat(widestNibMM / 148) * pageFrame.width * 2 +
+                       8 * pageFrame.width / 720)
+    }
+
+    /// Applies one eraser event to the candidate strokes only. The geometry is
+    /// the unchanged InkGeometry.erase / erasePrecision / eraseWholeStrokes
+    /// path; only the way there changes:
+    /// * candidates come from the spatial grid, not from every page stroke,
+    /// * a split stroke keeps its slot as a tombstone and its fragments are
+    ///   appended, so no page-sized array is rebuilt per event,
+    /// * index, bounds cache, spatial grid and layer buckets are patched for the
+    ///   changed IDs instead of being rebuilt from the whole page.
     private func eraseAtPoints(_ points: [CGPoint]) {
         guard !points.isEmpty else { return }
         if let id = eraserNoteID {
-            guard page.strokes.contains(where: { $0.id == id && $0.isNote }) else { return }
+            // O(1): the note existed at touch-down and the index still holds it
+            // unless this drag removed it. No page scan per event.
+            guard strokeIndicesByID[id]?.isEmpty == false else { return }
         }
         // A drag across a note boundary keeps its STARTING ink region.
         // The note is never an eraser target; the other region isn't either.
-        // Visit the page array once for this touch update, then apply its
-        // interpolated points to only the candidate strokes.
         let frame = pageFrame
         let localFrame = CGRect(origin: .zero, size: frame.size)
         var changedRegion = eraserDirtyRegion
         var changedInkPadding: CGFloat = 0
         var changedShapeBounds = CGRect.null
-        page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
+        var changed = false
+        // Per event, not per drag: the same stroke must be split further while
+        // the eraser keeps moving through it. Only within one event does a
+        // candidate need to be handled once.
+        eraserVisited.removeAll(keepingCapacity: true)
+
+        for index in eraserCandidates(near: points) {
+            guard page.strokes.indices.contains(index),
+                  !eraserVacatedSlots.contains(index) else { continue }
+            let stroke = page.strokes[index]
+            guard eraserVisited.insert(stroke.id).inserted else { continue }
             // A stroke cannot cross ownership boundaries during one erase.
-            if stroke.isNote || stroke.noteParent != eraserNoteID { return [stroke] }
+            if stroke.isNote || stroke.noteParent != eraserNoteID { continue }
             // An unchecked filter protects its family, regardless of eraser mode.
-            if !filtered(stroke, lasso: false) { return [stroke] }
+            if !filtered(stroke, lasso: false) { continue }
             let paintedRadius = eraserRadiusInPage +
                 CGFloat(max(0.1, stroke.appearance.widthMM) / 148) / 2
             // Bounds are in normalized page coordinates; expand vertically in
@@ -6537,7 +7039,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let bounds = strokeBoundsCache[stroke.id], !bounds.isNull {
                 let paddedBounds = bounds.insetBy(dx: -paintedRadius,
                     dy: -paintedRadius / InkGeometry.pageAspect)
-                if !points.contains(where: { paddedBounds.contains($0) }) { return [stroke] }
+                if !points.contains(where: { paddedBounds.contains($0) }) { continue }
             }
             // Ownership, filtering, and bounds all precede geometry work.
             // Keep the original physical-radius and page-edge behavior intact.
@@ -6556,33 +7058,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 if pieces.isEmpty { break }
             }
-            let changed = pieces != [stroke]
-            if changed {
-                let affected = dirtyRect(for: stroke, frame: localFrame)
-                changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
-                changedInkPadding = max(changedInkPadding,
-                                        inkPadding(for: stroke, frame: frame))
-                if stroke.shape != nil {
-                    let shapeBounds = spatialBounds(for: stroke, referenceFrame: localFrame)
-                    if !shapeBounds.isNull {
-                        changedShapeBounds = changedShapeBounds.isNull
-                            ? shapeBounds : changedShapeBounds.union(shapeBounds)
-                    }
+            guard pieces != [stroke] else { continue }
+            changed = true
+            let affected = dirtyRect(for: stroke, frame: localFrame)
+            changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
+            changedInkPadding = max(changedInkPadding,
+                                    inkPadding(for: stroke, frame: frame))
+            if stroke.shape != nil {
+                let shapeBounds = spatialBounds(for: stroke, referenceFrame: localFrame)
+                if !shapeBounds.isNull {
+                    changedShapeBounds = changedShapeBounds.isNull
+                        ? shapeBounds : changedShapeBounds.union(shapeBounds)
                 }
             }
             // InkGeometry creates new fragments: without this, erasing note
             // handwriting silently reassigns its survivors to the paper.
-            return pieces.map { piece in
-                var kept = piece
-                kept.noteParent = stroke.noteParent
-                return kept
+            let kept = pieces.map { piece -> InkStroke in
+                var survivor = piece
+                survivor.noteParent = stroke.noteParent
+                return survivor
             }
+            replaceErasedStroke(at: index, with: kept, origin: paintOrigin(of: index))
         }
-        eraserDirtyRegion = changedRegion
-        // The erased fragments changed the strokes themselves; a pending
-        // re-raster still describes the old set and is dropped.
-        inkBake = nil
-        rebuildStrokeIndex()
+        if changed {
+            eraserDirtyRegion = changedRegion
+            // The erased fragments changed the strokes themselves; a pending
+            // re-raster still describes the old set and is dropped.
+            inkBake = nil
+        }
         var liveDirty = eraserSweepRect(for: points, frame: frame,
                                         inkPadding: changedInkPadding)
         if !changedShapeBounds.isNull {
@@ -6590,6 +7093,214 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 dx: frame.minX, dy: frame.minY))
         }
         invalidateInk(liveDirty)
+    }
+
+    /// A piece that kept the original identity keeps the slot; otherwise the
+    /// original slot is vacated (tombstone) and the fragments are appended.
+    private func replaceErasedStroke(at index: Int, with pieces: [InkStroke],
+                                     origin: Int) {
+        let original = page.strokes[index]
+        if !pieces.isEmpty, let same = pieces.first(where: { $0.id == original.id }) {
+            if same != original {
+                page.strokes[index] = same
+                patchEraseSlot(index: index, original: original, replacement: same)
+            }
+            for piece in pieces where piece.id != original.id {
+                appendErasedFragment(piece, origin: origin)
+            }
+            return
+        }
+        if !pieces.isEmpty { eraseBackups[original.id] = original }
+        // A split fragment already holds a position inside its origin group;
+        // the first piece takes exactly that position.
+        let inherited = fragmentPosition(of: index, origin: origin)
+        vacateEraseSlot(at: index, original: original)
+        page.strokes[index] = InkStroke(tool: original.tool, samples: [])
+        var first = true
+        for piece in pieces {
+            appendErasedFragment(piece, origin: origin,
+                                 at: first ? inherited : nil)
+            first = false
+        }
+    }
+
+    /// Keeps a surviving slot consistent without touching any other stroke.
+    private func patchEraseSlot(index: Int, original: InkStroke, replacement: InkStroke) {
+        let oldLayer = min(3, max(0, inkLayer(for: original)))
+        let newLayer = min(3, max(0, inkLayer(for: replacement)))
+        if oldLayer != newLayer {
+            if let position = layerBuckets[oldLayer].firstIndex(of: index) {
+                layerBuckets[oldLayer].remove(at: position)
+            }
+            layerBuckets[newLayer].append(index)
+        }
+        updateStrokeBoundsCache(for: replacement)
+        if replacement.isNote || replacement.tool == .tape {
+            spatialAlwaysIDs.insert(replacement.id)
+        } else {
+            spatialAlwaysIDs.remove(original.id)
+        }
+        registerSpatialCells(for: replacement)
+    }
+
+    /// Removes the vacated slot from the index of its original ID. Only this
+    /// drag's own slot is dereferenced; every other ID keeps its entries.
+    private func vacateEraseSlot(at index: Int, original: InkStroke) {
+        // The note index has to stay in step with the slots the page drops.
+        if let origin = eraseFragmentSlotOrigin[index],
+           var group = eraseFragmentsByOrigin[origin] {
+            group.removeAll { $0.slot == index }
+            eraseFragmentsByOrigin[origin] = group.isEmpty ? nil : group
+        }
+        eraseFragmentSlotOrigin.removeValue(forKey: index)
+        if original.isNote { noteSlots.removeAll { $0 == index } }
+        if let parent = original.noteParent, var children = noteChildSlots[parent] {
+            children.removeAll { $0 == index }
+            noteChildSlots[parent] = children.isEmpty ? nil : children
+        }
+        if strokeIndex[original.id] == index {
+            strokeIndex.removeValue(forKey: original.id)
+        }
+        if let slots = strokeIndicesByID[original.id] {
+            if slots.count <= 1 {
+                strokeIndicesByID.removeValue(forKey: original.id)
+            } else {
+                strokeIndicesByID[original.id] = slots.filter { $0 != index }
+            }
+        }
+        if strokeIndicesByID[original.id] == nil {
+            strokeBoundsCache.removeValue(forKey: original.id)
+        }
+        if spatialAlwaysIDs.contains(original.id) { spatialAlwaysIDs.remove(original.id) }
+        for layer in 0...3 {
+            if let position = layerBuckets[layer].firstIndex(of: index) {
+                layerBuckets[layer].remove(at: position)
+                break
+            }
+        }
+        eraserVacatedSlots.insert(index)
+    }
+
+    /// Appends a fragment with the same index maintenance a fresh stroke gets.
+    private func appendErasedFragment(_ piece: InkStroke, origin: Int,
+                                      at position: Int? = nil) {
+        let index = page.strokes.count
+        // A fragment that is split again takes the group position of the
+        // fragment it replaces, exactly like the former flatMap replaced that
+        // element in place. The position is captured BEFORE the slot is
+        // vacated, because vacating removes it from the group.
+        if let position, var group = eraseFragmentsByOrigin[origin],
+           position <= group.count {
+            group.insert((index, piece), at: position)
+            eraseFragmentsByOrigin[origin] = group
+        } else {
+            eraseFragmentsByOrigin[origin, default: []].append((index, piece))
+        }
+        eraseFragmentSlotOrigin[index] = origin
+        eraseFragmentSlots.insert(index)
+        page.strokes.append(piece)
+        if piece.isNote { noteSlots.append(index) }
+        if let parent = piece.noteParent {
+            noteChildSlots[parent, default: []].append(index)
+        }
+        if strokeIndex[piece.id] == nil { strokeIndex[piece.id] = index }
+        strokeIndicesByID[piece.id, default: []].append(index)
+        let layer = min(3, max(0, inkLayer(for: piece)))
+        layerBuckets[layer].append(index)
+        updateStrokeBoundsCache(for: piece)
+        if piece.isNote || piece.tool == .tape { spatialAlwaysIDs.insert(piece.id) }
+        registerSpatialCells(for: piece)
+    }
+
+    private func updateStrokeBoundsCache(for stroke: InkStroke) {
+        var bounds = CGRect.null
+        if let first = stroke.samples.first {
+            var minX = CGFloat(first.x), maxX = CGFloat(first.x)
+            var minY = CGFloat(first.y), maxY = CGFloat(first.y)
+            for sample in stroke.samples.dropFirst() {
+                minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
+                minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
+            }
+            bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        }
+        if let previous = strokeBoundsCache[stroke.id], !previous.isNull, !bounds.isNull {
+            let minX = min(previous.minX, bounds.minX)
+            let minY = min(previous.minY, bounds.minY)
+            let maxX = max(previous.maxX, bounds.maxX)
+            let maxY = max(previous.maxY, bounds.maxY)
+            strokeBoundsCache[stroke.id] = CGRect(x: minX, y: minY,
+                width: maxX - minX, height: maxY - minY)
+        } else if strokeBoundsCache[stroke.id] == nil || !bounds.isNull {
+            strokeBoundsCache[stroke.id] = bounds
+        }
+    }
+
+    private func registerSpatialCells(for stroke: InkStroke) {
+        let referenceFrame = CGRect(origin: .zero,
+            size: CGSize(width: spatialReferenceWidth,
+                         height: spatialReferenceWidth * InkGeometry.pageAspect))
+        if stroke.isNote || stroke.tool == .tape { spatialAlwaysIDs.insert(stroke.id) }
+        let padded = spatialBounds(for: stroke, referenceFrame: referenceFrame)
+        guard !padded.isNull, !padded.isEmpty else { return }
+        let minCellX = Int(floor(padded.minX / spatialCell))
+        let maxCellX = Int(floor(padded.maxX / spatialCell))
+        let minCellY = Int(floor(padded.minY / spatialCell))
+        let maxCellY = Int(floor(padded.maxY / spatialCell))
+        for cellY in minCellY...maxCellY {
+            for cellX in minCellX...maxCellX {
+                let centerX = (CGFloat(cellX) + 0.5) * spatialCell
+                let centerY = (CGFloat(cellY) + 0.5) * spatialCell
+                spatialGrid[cellKey(centerX, centerY), default: []].append(stroke.id)
+            }
+        }
+    }
+
+    /// Position of a fragment inside its origin group, if it is one.
+    private func fragmentPosition(of slot: Int, origin: Int) -> Int? {
+        guard eraseFragmentSlotOrigin[slot] != nil,
+              let group = eraseFragmentsByOrigin[origin] else { return nil }
+        return group.firstIndex { $0.slot == slot }
+    }
+
+    /// The page position whose paint order a slot owns. A fragment made from a
+    /// fragment keeps the position of the stroke its chain started from.
+    private func paintOrigin(of index: Int) -> Int {
+        eraseFragmentSlotOrigin[index] ?? index
+    }
+
+    /// Ends one eraser drag: drops the tombstones and repairs the slots once.
+    /// Called on lift and on cancel, never from a Pencil event.
+    private func finalizeEraseDrag() {
+        let fragments = eraseFragmentsByOrigin
+        let vacated = eraserVacatedSlots
+        let fragmentSlots = eraseFragmentSlots
+        resetEraseDragState()
+        guard !vacated.isEmpty || !fragments.isEmpty else { return }
+        // One ordered rebuild on lift: a surviving original keeps its position,
+        // the fragments of a split stroke take exactly that position in
+        // InkGeometry order, and every untouched stroke keeps its relative
+        // order. This is the former flatMap result, built once per drag.
+        var ordered: [InkStroke] = []
+        ordered.reserveCapacity(page.strokes.count)
+        for index in page.strokes.indices {
+            if !vacated.contains(index) && !fragmentSlots.contains(index) {
+                ordered.append(page.strokes[index])
+            }
+            if let pieces = fragments[index] {
+                ordered.append(contentsOf: pieces.map(\.stroke))
+            }
+        }
+        page.strokes = ordered
+        rebuildStrokeIndex()
+    }
+
+    private func resetEraseDragState() {
+        eraserVisited.removeAll(keepingCapacity: true)
+        eraserVacatedSlots.removeAll(keepingCapacity: true)
+        eraseBackups.removeAll(keepingCapacity: true)
+        eraseFragmentsByOrigin.removeAll(keepingCapacity: true)
+        eraseFragmentSlotOrigin.removeAll(keepingCapacity: true)
+        eraseFragmentSlots.removeAll(keepingCapacity: true)
     }
 
     private func currentAppearance() -> InkAppearance {
@@ -7028,7 +7739,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     // the old selection's large interior/handle hit region.
                     if !selectedIDs.isEmpty {
                         let selectedParents = Set(selectedStrokes.compactMap(\.noteParent))
-                        let unselected = page.strokes.filter { ink in
+                        // Only the strokes under the tip can steal the touch.
+                        // When the grid cannot answer exactly, the whole page
+                        // is used exactly as before.
+                        let tipRadius = 9 / max(1, pageFrame.width)
+                        let nearby = bodyHitCandidates(at: normalized(location),
+                                                       radius: tipRadius) ?? page.strokes
+                        let unselected = nearby.filter { ink in
                             !selectedIDs.contains(ink.id) && !selectedParents.contains(ink.id) &&
                             !(ink.noteParent.map { selectedIDs.contains($0) } ?? false) &&
                             filtered(ink, lasso: true) &&
@@ -7055,9 +7772,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     }
                     if let sheet = note(at: normalized(location)), !sheet.noteCollapsed,
                        let inkID = SelectionGeometry.hit(normalized(location),
-                            strokes: page.strokes.filter {
-                                $0.noteParent == sheet.id && tappableNoteGeometry($0)
-                            }, radius: 10 / max(1, pageFrame.width), includePen: true),
+                            strokes: noteChildSlotIndices(of: sheet.id).map {
+                                page.strokes[$0]
+                            }.filter { tappableNoteGeometry($0) },
+                            radius: 10 / max(1, pageFrame.width), includePen: true),
                        !selectedIDs.contains(inkID) {
                         selectSingleStroke(inkID)
                         activePencil = nil
@@ -7113,6 +7831,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 angleSnapDirection = nil
                 lastEraserPoint = nil
                 eraserDirtyRegion = .null
+                resetEraseDragState()
                 eraserCachedStrokeCount = tool == .eraser ? inkLayerCount : -1
                 eraserNoteID = tool == .eraser ? note(at: normalized(location))?.id : nil
                 if tool != .eraser {
@@ -7120,10 +7839,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         appearance: currentAppearance())
                     if StickyNoteGeometry.canAttach(ink) {
                         let tip = normalized(location)
-                        ink.noteParent = page.strokes.last(where: {
-                            $0.isNote && !$0.noteCollapsed &&
-                            StickyNoteGeometry.contains(tip, note: $0)
-                        })?.id
+                        // Same rule as `note(at:)`; the note index replaces a
+                        // page-wide scan on every new stroke.
+                        ink.noteParent = openNote(at: tip)?.id
                     }
                     page.strokes.append(ink)
                     rebuildStrokeIndex()
@@ -7286,7 +8004,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let previousStrokeCount = eraserCachedStrokeCount
                 eraserDirtyRegion = .null
                 eraserCachedStrokeCount = -1
-                rebuildStrokeIndex()
+                // One slot repair per drag, never per Pencil event.
+                finalizeEraseDrag()
                 if region.isNull || !rebakeInkRegion(
                     region, previousStrokeCount: previousStrokeCount) {
                     rebuildInkLayers()
@@ -7312,6 +8031,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if cancelledTool == .eraser {
             eraserDirtyRegion = .null
             eraserCachedStrokeCount = -1
+            // The cancel path restored the pre-gesture array wholesale, so the
+            // drag's tombstones and backups must not survive it.
+            resetEraseDragState()
         }
 #if DEBUG
         appendPerfCSV(toolName: cancelledTool.rawValue)
@@ -7537,9 +8259,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     if found.noteCollapsed { toggleNote(found.id) }
                     else {
                         let internalHit = SelectionGeometry.hit(normalized(start),
-                            strokes: page.strokes.filter {
-                                $0.noteParent == found.id && tappableNoteGeometry($0)
-                            }, radius: 12 / max(1, pageFrame.width), includePen: true)
+                            strokes: noteChildSlotIndices(of: found.id).map {
+                                page.strokes[$0]
+                            }.filter { tappableNoteGeometry($0) },
+                            radius: 12 / max(1, pageFrame.width), includePen: true)
                         select(.lasso)
                         if let internalHit { selectSingleStroke(internalHit) }
                         else {
@@ -7553,14 +8276,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     } else {
                         let note = note(at: normalized(start))
                         let insideInk = note.flatMap { sheet in
-                            SelectionGeometry.hit(normalized(start), strokes: page.strokes.filter {
-                                $0.noteParent == sheet.id && tappableNoteGeometry($0)
-                            }, radius: 12 / max(1, pageFrame.width), includePen: true)
+                            SelectionGeometry.hit(normalized(start),
+                                strokes: noteChildSlotIndices(of: sheet.id).map {
+                                    page.strokes[$0]
+                                }.filter { tappableNoteGeometry($0) },
+                                radius: 12 / max(1, pageFrame.width), includePen: true)
                         }
+                        let paperHit = bodyHitCandidates(at: normalized(start),
+                            radius: 14 / max(1, pageFrame.width)).map { candidates in
+                            SelectionGeometry.hit(normalized(start), strokes: candidates,
+                                radius: 14 / max(1, pageFrame.width), includePen: true)
+                        } ?? SelectionGeometry.hitShape(normalized(start),
+                            strokes: page.strokes.filter { $0.noteParent == nil },
+                            radius: 14 / max(1, pageFrame.width))
                         let hit = insideInk ?? note.flatMap { lassoIncludeNotes ? $0.id : nil } ??
-                            SelectionGeometry.hitShape(normalized(start),
-                                strokes: page.strokes.filter { $0.noteParent == nil },
-                                radius: 14 / max(1, pageFrame.width))
+                            paperHit
                         if preparedTool == nil, let hit,
                            let stroke = indexedStroke(withID: hit),
                            (stroke.noteParent != nil || filtered(stroke, lasso: true)) {
@@ -7821,20 +8551,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             previewOverlay.eraserNoteClip = nil
             previewOverlay.eraserOcclusions = []
             if tool == .eraser {
+                // Both lookups come from the note index: this runs in every
+                // frame of a pan or pinch, so a page scan here would make the
+                // cursor cost grow with the document.
                 let noteID = activePencil != nil ? eraserNoteID :
                     note(at: normalized(previewPosition))?.id
-                let notes = page.strokes.filter(\.isNote)
-                func screenRect(_ note: InkStroke) -> CGRect {
-                    let box = StickyNoteGeometry.rect(note)
-                    return CGRect(x: pageFrame.minX + box.minX * pageFrame.width,
-                                  y: pageFrame.minY + box.minY * pageFrame.height,
-                                  width: box.width * pageFrame.width,
-                                  height: box.height * pageFrame.height)
+                let frame = pageFrame
+                func screenRect(_ index: Int) -> CGRect? {
+                    guard page.strokes.indices.contains(index) else { return nil }
+                    let box = StickyNoteGeometry.rect(page.strokes[index])
+                    return CGRect(x: frame.minX + box.minX * frame.width,
+                                  y: frame.minY + box.minY * frame.height,
+                                  width: box.width * frame.width,
+                                  height: box.height * frame.height)
                 }
-                if let noteID, let sheet = notes.first(where: { $0.id == noteID }) {
-                    previewOverlay.eraserNoteClip = screenRect(sheet)
+                if let noteID, let slot = indexedNoteIndex(withID: noteID),
+                   let rect = screenRect(slot) {
+                    previewOverlay.eraserNoteClip = rect
                 } else {
-                    previewOverlay.eraserOcclusions = notes.map(screenRect)
+                    previewOverlay.eraserOcclusions = noteSlots.compactMap(screenRect)
                 }
             }
             previewOverlay.isTouching = activePencil != nil && tool == .eraser
