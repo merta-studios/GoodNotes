@@ -4,6 +4,7 @@
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
+| 56 | `GoodNotesBetaV56.swiftpm` | [#67](https://github.com/merta-studios/GoodNotes/pull/67) | Verzögert viewportabhängige Rasterarbeit bis zum Ende von Pinch/Pan und nutzt räumliche Kandidaten für lokale Trefferprüfungen; iPad-Leistungsmessung ausstehend. |
 | 1 | `GoodNotesBetaV1.swiftpm` | [#5](https://github.com/merta-studios/GoodNotes/pull/5) | Erste benannte Beta-Version: schlankere Leisten, glattere Striche, Zoom-Gummiband und leere schwebende Zusatzleiste. |
 | 2 | `GoodNotesBetaV2.swiftpm` | [#6](https://github.com/merta-studios/GoodNotes/pull/6) | Statusabstand, nach innen gerundete Ecken, konstante Pencil-Schattenbreite und kleinere leere weiße Bar. |
 | 3 | `GoodNotesBetaV3.swiftpm` | [#7](https://github.com/merta-studios/GoodNotes/pull/7) | Nach außen gewölbte, niedrigere Bars, andockbare Zusatzleiste, Pencil-Schatten auch über Bedienelementen, Zeichnen/Radieren über Blattrand und Halten zur Formerkennung. |
