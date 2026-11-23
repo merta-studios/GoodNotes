@@ -1,7 +1,7 @@
 """V53 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV59.swiftpm/Sources'
+p = root / 'GoodNotesBetaV57.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 assert 'select(lastNonEraserTool, from: sender)' in v
 assert 'hold.initialLocation(in: self)' in v and 'dockFollowLink' in v
@@ -61,7 +61,7 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV59.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV57.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = original.noteParent' in v
