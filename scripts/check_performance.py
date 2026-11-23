@@ -67,30 +67,108 @@ cached_draw = method_body("private func drawCachedInk(",
 assert "UIGraphicsImageRenderer" not in cached_draw
 assert "existing?.draw(in:)" not in cached_draw
 assert "page.strokes.filter" not in cached_draw
-assert "ctx.draw(layer, at: frame.origin)" in cached_draw
+assert "drawCachedLayerContents([layer], in: ctx, frame: frame, dirty: dirty," in cached_draw
 commit = method_body("private func commitStrokeToCache(",
                      "private func orderedLayerStrokes(")
 assert "bitmap.clip(to: dirty)" in commit
 assert "makeInkLayer(size: size, scale: scale)" in commit
 assert "renderInk(stroke, in: bitmap, frame: localFrame, preview: false)" in commit
 assert "UIGraphicsImageRenderer" not in cached_draw
-assert "commitStrokeToCache(page.strokes[index])" in method_body(
+assert "commitStrokeToCache(stroke)" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
 assert "commitStrokeToCache(nil)" in source
 
 # S2.5 keeps the retained renderer at extreme zoom by lowering only the cache
 # raster scale; live strokes still use the screen-space drawing context.
 cache_scale = method_body("private func cacheScale(for size: CGSize)",
-                          "private func rebuildInkLayersIfNeeded(")
+                          "/// Incrementally paints one completed stroke")
 assert "return min(displayScale, 4096 / maxDimension)" in cache_scale
 assert "live ink remains" in cache_scale
-assert "cacheScale(for: frame.size)" in cached_draw
+assert "cacheScale(for: frame.size)" not in cached_draw
 assert "max(frame.width, frame.height) * scale > 4096" not in cached_draw
 assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
 assert "let scale = cacheScale(for: size)" in commit
 assert "max(size.width, size.height) * scale <= 4096" not in commit
-assert "cacheScale(for: frame.size)" in method_body(
-    "private func rebuildInkLayersIfNeeded(", "private func commitStrokeToCache(")
+assert "inkLayerScale == cacheScale(for: pageFrame.size)" in method_body(
+    "private func rebuildInkLayers(", "private func cacheScale(")
+assert "rasterSize: inkLayerSize" in cached_draw
+
+# P14/P15/P16 source contracts: regional live edits use retained layers;
+# viewport motion composes cached pixels; incremental index updates retain a
+# rebuild fallback. These are static checks, not UIKit/runtime measurements.
+viewport_draw = cached_draw
+assert "let viewportMotion = recognizerPinching || fingers.count >= 2 || spring != nil" in viewport_draw
+assert "drawCachedLayerContents(inkLayers, in: ctx, frame: frame, dirty: dirty" in viewport_draw
+assert "inkRenderBoundThisFrame = 0" in viewport_draw
+assert "selectionLive = transformTouch != nil" in viewport_draw
+assert "drawTransformLiveInk(in: ctx, frame: frame, dirty: live)" in viewport_draw
+assert "drawInk(in: ctx, frame: frame, includePredictedGhost: true,\n                        limitedTo: liveEditRegion)" in viewport_draw
+transform_finish = method_body("private func finishSelectionTransform(",
+                               "private func restoreSelectionBaseCache(")
+transform_update = method_body("private func updateSelectionTransform(",
+                               "private func joinFragmentsIfPossible(")
+assert "Keep the stable page index untouched" in transform_update
+assert "refreshStrokeIndex(for: transformInkIDs)" not in transform_update
+assert "synchronizeStrokeIndex(from: before, changedIDs: historyEntry.changedIDs" in transform_finish
+assert "rebuildStrokeIndex()" not in transform_finish
+assert "rebuildInkLayers(rebuildIndex: false)" in method_body(
+    "private func restoreSelectionBaseCache(", "private func commitSelectionMutation(")
+assert "spatialGridCellsByID" in source
+assert "private var indexedStrokesByID: [UUID: IndexedStroke]" in source
+assert "private var layerBuckets: [[UUID]]" in source
+assert "private var strokeChildrenByNote: [UUID: Set<UUID>]" in source
+assert "strokeIndex: [UUID: Int]" not in source
+assert "strokeIndicesByID: [UUID: [Int]]" not in source
+assert "strokeLayerByIndex: [Int]" not in source
+assert "private func refreshStrokeIndex(for identifiers: Set<UUID>,\n                                    using changedStrokes: [InkStroke])" in source
+assert "private func synchronizeStrokeIndex(from before: [InkStroke]" in source
+assert "private func appendStrokeAndIndex(_ stroke: InkStroke)" in source
+assert "private func pageIndex(of id: UUID)" in source
+assert "orderKeys(in target: [InkStroke], positions: Set<Int>" in source
+selection_reconcile = method_body("private func reconcileSelectionAfterHistory()",
+                                 "private func clearSelection()")
+assert "indexedStrokesByID[$0] != nil" in selection_reconcile
+assert "Set(page.strokes.map(\\.id))" not in selection_reconcile
+assert "page.strokes += copies" in source
+assert "synchronizeStrokeIndex(from: before, changedIDs: copiedIDs" in source
+assert "refreshStrokeIndex(for: [updatedTape.id], using: [updatedTape])" in source
+assert "for stroke in page.strokes {" in method_body("private func drawInk(in ctx:",
+                                                    "private func noteFoldSize(")
+assert "ensureSpatialGridCurrent()" in method_body("private func strokeIDs(near canvasRect:",
+                                                  "private func ensureSpatialGridCurrent(")
+assert "appendStrokeAndIndex(ink)" in method_body("override func touchesBegan(",
+                                                   "override func touchesMoved(")
+undo_path = method_body("private func performUndo(steps:", "@objc private func undoAction(")
+assert "historyChangedRegion(from: 0, to: stepCount, redo: false)" in undo_path
+assert "applyHistoryTransition(from: page.strokes, to: entry.before" in undo_path
+redo_path = method_body("private func performRedo(steps:", "@objc private func redoAction(")
+assert "historyChangedRegion(from: 0, to: stepCount, redo: true)" in redo_path
+assert "applyHistoryTransition(from: page.strokes, to: entry.after" in redo_path
+scrub_path = method_body("@objc private func scrubUndo(", "private func rebakeInkRegion(")
+assert "applyHistoryScrub(from: previousCount, to: count" in scrub_path
+assert "applyHistoryScrub(from: scrubCount, to: 0" in scrub_path
+assert "historyChangedRegion(from: previousCount, to: count" in scrub_path
+history_apply = method_body("private func applyHistoryTransition(",
+                            "private func historyChangedRegion(")
+assert "entry.changedBeforeIndices" in history_apply
+assert "entry.changedAfterIndices" in history_apply
+assert "historySourceIndices" in history_apply
+assert "changedBeforeIndices" in source and "idOrderChanged" in source
+assert "HistoryStrokeSplice" not in source
+assert "spliceHint" not in source
+assert "spatialGridStale = false" in method_body(
+    "private func rebuildStrokeIndex()", "private func sampleBounds(")
+
+debug_audit = method_body("private func auditStrokeCountIndependence()", "\n#endif")
+assert "assert rows.count == 13" in debug_audit
+for scenario in (
+    "ordinary cached render", "eraser-limited render", "viewport cached composition",
+    "selection base preparation", "selection regional live render", "scrub regional render",
+    "regional cache rebake", "dirty spatial candidate query", "nearestShapeAnchor",
+    "single-ID index refresh", "selection-ID index refresh",
+    "append index plus cache commit", "history snapshot undo/redo sync",
+):
+    assert f'"{scenario}"' in debug_audit
 
 # P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
 # but rasterize only one grain cloud per captured source point.
@@ -182,4 +260,6 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11 source contracts, plus 12 radial-from-first comparisons")
+print("OK: S1/S2, P2/P3/P4/P7/S2.5/P11/P14/P15/P16 source contracts, "
+      "13-scenario DEBUG audit contracts, plus 12 radial-from-first comparisons "
+      "(static checks only; not a runtime benchmark)")

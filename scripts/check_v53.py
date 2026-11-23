@@ -28,7 +28,7 @@ assert 'B01DuplicateGreen' in (p / 'SelectionControls.swift').read_text()
 assert 'if let kind = preparedPanelKind {' in v and 'opener = preparedButtons.first' in v
 assert 'self.consumedWindowTouches.insert(touch)' in v and 'self.suppressWindowHoverImmediately()' in v
 assert 'if stroke.isNote { return lasso && lassoIncludeNotes }' in v
-assert 'if stroke.isNote || stroke.noteParent != eraserNoteID { return [stroke] }' in v
+assert 'if stroke.isNote || stroke.noteParent != eraserNoteID { continue }' in v
 assert 'strokeStartSnap = tool == .drawShape &&' in v
 assert 'let canDragInside = selectionResize || selectionDirectShape == nil || filledShape' in v
 assert 'selectionBar.noteAction = notes.count == 1' in v

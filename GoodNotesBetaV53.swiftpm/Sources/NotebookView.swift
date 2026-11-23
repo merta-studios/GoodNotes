@@ -308,10 +308,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Their contexts are updated in place; panning only repositions them.
     private var inkLayers: [CGLayer?] = [nil, nil, nil, nil]
     private var inkLayerCount = -1
-    private var strokeIndex: [UUID: Int] = [:]
-    private var strokeIndicesByID: [UUID: [Int]] = [:]
-    private var layerBuckets: [[Int]] = [[], [], [], []]
+    // Spatial and retained-layer indexes are keyed by stable stroke IDs, not
+    // array offsets. Undoing one removal therefore never shifts every suffix
+    // index; order keys change only for inserted/reordered IDs.
+    private struct IndexedStroke {
+        var stroke: InkStroke
+        var layer: Int
+        var order: Double
+    }
+    private var indexedStrokesByID: [UUID: IndexedStroke] = [:]
+    private var strokeChildrenByNote: [UUID: Set<UUID>] = [:]
+    private var layerBuckets: [[UUID]] = [[], [], [], []]
     private var strokeBoundsCache: [UUID: CGRect] = [:]
+    private let strokeOrderStride = 1024.0
+    private var nextStrokeOrder = 0.0
     // Grid coordinates are page-normalized, projected onto a canonical 720pt
     // reference page. This keeps its 96-unit cells stable across zoom/rotation;
     // canvas queries are converted back to these same reference coordinates.
@@ -321,7 +331,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var spatialGridCellsByID: [UUID: Set<Int>] = [:]
     private var spatialAlwaysIDs: Set<UUID> = []
     private var spatialGridStale = false
-    private var strokeLayerByIndex: [Int] = []
     private var inkLayerSize: CGSize = .zero
     private var inkLayerScale: CGFloat = 0
     // Raw samples of the current gesture only. Both smoothing passes are
@@ -341,6 +350,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let perfMenuButton = UIButton(type: .system)
     private var debugLiveDrawingEnabled = true
     private var debugAuditEraserDrawing = false
+    private var debugAuditSelectionDrawing = false
     private var drawTimes: [Double] = []
     private var touchTimes: [Double] = []
     private var commitTimes: [Double] = []
@@ -378,27 +388,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return inkWidth(for: stroke, frame: frame) * multiplier + 8
     }
 
-    /// Conservative stroke bounds for cache commits and non-live mutations.
+    /// Conservative regional bounds for cache commits and non-live mutations.
+    /// Shape, note, and Tape extents are indexed explicitly; none expands a
+    /// dirty edit to the whole page merely because of its rendering primitive.
     private func dirtyRect(for stroke: InkStroke, frame: CGRect) -> CGRect {
-        guard let first = stroke.samples.first else { return .null }
-        // These paths include a nib footprint, fold/shadow, or whole-shape geometry
-        // not safely bounded by sample centers alone.
-        if stroke.isNote || stroke.tool == .tape || stroke.shape != nil {
-            return frame.insetBy(dx: -8, dy: -8)
-        }
-        var minX = first.x, maxX = first.x
-        var minY = first.y, maxY = first.y
-        for sample in stroke.samples.dropFirst() {
-            minX = min(minX, sample.x); maxX = max(maxX, sample.x)
-            minY = min(minY, sample.y); maxY = max(maxY, sample.y)
-        }
-        let a = canvasPoint(minX, minY, frame: frame)
-        let b = canvasPoint(maxX, maxY, frame: frame)
-        let pad = inkPadding(for: stroke, frame: frame)
-        let width = max(abs(b.x - a.x) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
-        let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
-        return CGRect(x: (a.x + b.x - width) / 2,
-                      y: (a.y + b.y - height) / 2, width: width, height: height)
+        spatialBounds(for: stroke, referenceFrame: frame)
     }
 
     /// Tight on-canvas geometry bounds used for ephemeral edits. Unlike
@@ -697,6 +691,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return sorted[sorted.count / 2]
     }
 
+    private func auditMeasureMilliseconds(repetitions: Int = 5,
+                                          operation: () -> Void) -> Double {
+        var timings: [Double] = []
+        timings.reserveCapacity(repetitions)
+        for _ in 0..<repetitions {
+            let start = CACurrentMediaTime()
+            operation()
+            timings.append((CACurrentMediaTime() - start) * 1000)
+        }
+        return auditMedian(timings)
+    }
+
     private func auditDrawMilliseconds(eraser: Bool, repetitions: Int = 5) -> Double {
         let frame = pageFrame
         guard frame.width > 0, frame.height > 0 else { return 0 }
@@ -773,18 +779,59 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let originalStrokes = page.strokes
         let previousAuditState = debugAuditEraserDrawing
+        let previousSelectionAuditState = debugAuditSelectionDrawing
         let previousDrawTimes = drawTimes
         let previousTouchTimes = touchTimes
         let previousCommitTimes = commitTimes
+        let previousScrubOriginal = scrubOriginal
+        let previousTransformBefore = transformBefore
+        let previousTransformIndices = transformIndices
+        let previousTransformIDs = transformInkIDs
+        let previousTransformBaseRegion = transformBaseRegion
+        let previousTransformLiveBounds = transformLiveBounds
+        let previousSelectionBaseLayers = selectionBaseLayers
+        let previousSelectionBaseStrokeCount = selectionBaseStrokeCount
+        let previousSelectionBaseSize = selectionBaseSize
+        let previousSelectionBaseScale = selectionBaseScale
+        let previousLiveEditRegion = liveEditRegion
+        let previousLiveEditNeedsFullPage = liveEditNeedsFullPage
+        let previousViewportCacheNeedsRebuild = viewportCacheNeedsRebuild
+        let previousRecognizerPinching = recognizerPinching
+        let previousSelectedIDs = selectedIDs
         var ordinary: [Double] = []
-        var eraser: [Double] = []
+        var eraserLimited: [Double] = []
+        var viewport: [Double] = []
+        var selectionPrepare: [Double] = []
+        var selectionLive: [Double] = []
+        var scrubLive: [Double] = []
+        var regionalRebake: [Double] = []
+        var spatialQuery: [Double] = []
         var snapping: [Double] = []
-        var appending: [Double] = []
+        var singleRefresh: [Double] = []
+        var groupRefresh: [Double] = []
+        var appendCommit: [Double] = []
+        var historySync: [Double] = []
         let counts = [1, 50, 500]
         defer {
             debugAuditEraserDrawing = previousAuditState
+            debugAuditSelectionDrawing = previousSelectionAuditState
             page.strokes = originalStrokes
-            rebuildInkLayers() // Also restores stroke/grid indices and retained pixels.
+            rebuildInkLayers() // Restores retained pixels and all stroke-index structures.
+            scrubOriginal = previousScrubOriginal
+            transformBefore = previousTransformBefore
+            transformIndices = previousTransformIndices
+            transformInkIDs = previousTransformIDs
+            transformBaseRegion = previousTransformBaseRegion
+            transformLiveBounds = previousTransformLiveBounds
+            selectionBaseLayers = previousSelectionBaseLayers
+            selectionBaseStrokeCount = previousSelectionBaseStrokeCount
+            selectionBaseSize = previousSelectionBaseSize
+            selectionBaseScale = previousSelectionBaseScale
+            liveEditRegion = previousLiveEditRegion
+            liveEditNeedsFullPage = previousLiveEditNeedsFullPage
+            viewportCacheNeedsRebuild = previousViewportCacheNeedsRebuild
+            recognizerPinching = previousRecognizerPinching
+            selectedIDs = previousSelectedIDs
             invalidateInk(bounds)
             drawTimes = previousDrawTimes
             touchTimes = previousTouchTimes
@@ -798,33 +845,158 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let base = makeAuditStrokes(count: count)
             page.strokes = base
             rebuildInkLayers()
+            debugAuditSelectionDrawing = false
+            recognizerPinching = false
+            viewportCacheNeedsRebuild = false
+            liveEditNeedsFullPage = false
+            scrubOriginal = nil
+            liveEditRegion = .null
+
             ordinary.append(auditDrawMilliseconds(eraser: false))
-            eraser.append(auditDrawMilliseconds(eraser: true))
+            eraserLimited.append(auditDrawMilliseconds(eraser: true))
+
+            recognizerPinching = true
+            viewportCacheNeedsRebuild = true
+            viewport.append(auditDrawMilliseconds(eraser: false))
+            recognizerPinching = false
+            viewportCacheNeedsRebuild = false
+
+            let frame = pageFrame
+            let localDirty = CGRect(x: max(0, frame.width / 2 - 20),
+                                    y: max(0, frame.height / 2 - 20),
+                                    width: 40, height: 40)
+            let canvasDirty = localDirty.offsetBy(dx: frame.minX, dy: frame.minY)
+            spatialQuery.append(auditMeasureMilliseconds {
+                _ = self.strokeIDs(near: canvasDirty)
+            })
             snapping.append(auditNearestAnchorMilliseconds())
 
+            let selectedIndex = 0
+            let selectedID = base[selectedIndex].id
+            selectionPrepare.append(auditMeasureMilliseconds {
+                self.transformBefore = base
+                self.transformIndices = [selectedIndex]
+                self.transformInkIDs = [selectedID]
+                _ = self.prepareSelectionBaseCache()
+                self.clearSelectionBaseCache()
+            })
+
+            transformBefore = base
+            transformIndices = [selectedIndex]
+            transformInkIDs = [selectedID]
+            let didPrepareSelection = prepareSelectionBaseCache()
+            debugAuditSelectionDrawing = didPrepareSelection
+            selectionLive.append(didPrepareSelection
+                ? auditDrawMilliseconds(eraser: false) : 0)
+            debugAuditSelectionDrawing = false
+            clearSelectionBaseCache()
+
+            scrubOriginal = base
+            liveEditNeedsFullPage = false
+            liveEditRegion = canvasDirty
+            scrubLive.append(auditDrawMilliseconds(eraser: false))
+            scrubOriginal = nil
+            liveEditRegion = .null
+
+            regionalRebake.append(auditMeasureMilliseconds {
+                _ = self.rebakeInkRegion(localDirty, previousStrokeCount: base.count)
+            })
+
+            let original = base[0]
+            var displaced = original
+            if !displaced.samples.isEmpty { displaced.samples[0].x += 0.0005 }
+            var useDisplaced = false
+            singleRefresh.append(auditMeasureMilliseconds {
+                self.page.strokes[0] = useDisplaced ? original : displaced
+                useDisplaced.toggle()
+                self.refreshStrokeIndex(for: [selectedID], using: [self.page.strokes[0]])
+            })
+            page.strokes[0] = original
+            refreshStrokeIndex(for: [selectedID], using: [original])
+
+            let selectedGroupStrokes = Array(base.prefix(min(12, base.count)))
+            let selectedGroup = Set(selectedGroupStrokes.map(\.id))
+            groupRefresh.append(auditMeasureMilliseconds {
+                self.refreshStrokeIndex(for: selectedGroup, using: selectedGroupStrokes)
+            })
+
             let appended = auditAppendStroke()
-            var commitSamples: [Double] = []
+            var appendTimings: [Double] = []
+            appendTimings.reserveCapacity(5)
             for _ in 0..<5 {
                 page.strokes = base
                 rebuildInkLayers()
-                page.strokes.append(appended)
                 let start = CACurrentMediaTime()
+                appendStrokeAndIndex(appended)
                 commitStrokeToCache(appended)
-                commitSamples.append((CACurrentMediaTime() - start) * 1000)
+                appendTimings.append((CACurrentMediaTime() - start) * 1000)
             }
-            appending.append(auditMedian(commitSamples))
+            appendCommit.append(auditMedian(appendTimings))
+
+            // Exercise undo/redo-style removals and insertions, plus content-only
+            // replacements such as the intermediate snapshots used by scrub.
+            page.strokes = base
+            rebuildInkLayers()
+            let removedIndex = count / 2
+            let removedID = base[removedIndex].id
+            var withoutOne = base
+            withoutOne.remove(at: removedIndex)
+            let replacementIndex = count - 1
+            let replacementID = base[replacementIndex].id
+            var replacement = base
+            var edited = replacement[replacementIndex]
+            if !edited.samples.isEmpty { edited.samples[0].x += 0.0005 }
+            replacement[replacementIndex] = edited
+            historySync.append(auditMeasureMilliseconds {
+                self.page.strokes = withoutOne
+                self.synchronizeStrokeIndex(from: base, changedIDs: [removedID],
+                    historySourceIndices: [removedIndex], historyTargetIndices: [])
+                self.page.strokes = base
+                self.synchronizeStrokeIndex(from: withoutOne, changedIDs: [removedID],
+                    historySourceIndices: [], historyTargetIndices: [removedIndex])
+                self.page.strokes = replacement
+                self.synchronizeStrokeIndex(from: base, changedIDs: [replacementID],
+                                            changedIndices: [replacementIndex])
+                self.page.strokes = base
+                self.synchronizeStrokeIndex(from: replacement, changedIDs: [replacementID],
+                                            changedIndices: [replacementIndex])
+            })
         }
 
         let rows: [(String, [Double])] = [
-            ("ordinary draw", ordinary),
-            ("eraser limited draw", eraser),
+            ("ordinary cached render", ordinary),
+            ("eraser-limited render", eraserLimited),
+            ("viewport cached composition", viewport),
+            ("selection base preparation", selectionPrepare),
+            ("selection regional live render", selectionLive),
+            ("scrub regional render", scrubLive),
+            ("regional cache rebake", regionalRebake),
+            ("dirty spatial candidate query", spatialQuery),
             ("nearestShapeAnchor", snapping),
-            ("commitStrokeToCache append", appending)
+            ("single-ID index refresh", singleRefresh),
+            ("selection-ID index refresh", groupRefresh),
+            ("append index plus cache commit", appendCommit),
+            ("history snapshot undo/redo sync", historySync)
         ]
-        print("Audit O(n) — median milliseconds (5 draw/commit, 15 snap samples)")
+        assert rows.count == 13
+        print("13-scenario interaction audit — median milliseconds (1, 50, 500 strokes)")
         print("scenario\tt@1\tt@50\tt@500\tratio t500/t1")
-        for (scenario, times) in rows {
-            guard times.count == 3 else { continue }
+        let paths: [String: String] = [
+            "ordinary cached render": "drawCachedInk → retained CGLayers",
+            "eraser-limited render": "drawInk(limitedTo:) → spatial candidates",
+            "viewport cached composition": "viewportMotion → drawCachedLayerContents",
+            "selection base preparation": "prepareSelectionBaseCache → regional candidate repair",
+            "selection regional live render": "selection base + drawTransformLiveInk",
+            "scrub regional render": "scrubOriginal → regional drawInk(limitedTo:)",
+            "regional cache rebake": "rebakeInkRegion → clipped layer redraw",
+            "dirty spatial candidate query": "strokeIDs → spatialGrid cells",
+            "nearestShapeAnchor": "nearestShapeAnchor → candidate anchor scan",
+            "single-ID index refresh": "refreshStrokeIndex → one ID's bounds/cells/layer",
+            "selection-ID index refresh": "refreshStrokeIndex → selected IDs",
+            "append index plus cache commit": "appendStrokeAndIndex + commitStrokeToCache",
+            "history snapshot undo/redo sync": "synchronizeStrokeIndex → structural/content snapshots"
+        ]
+        for (scenario, times) in rows where times.count == 3 {
             let ratio = times[0] > 0 ? times[2] / times[0] : .infinity
             let t1 = String(format: "%.3f", times[0])
             let t50 = String(format: "%.3f", times[1])
@@ -832,19 +1004,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let ratioText = String(format: "%.2f", ratio)
             print("\(scenario)\t\(t1)\t\(t50)\t\(t500)\t\(ratioText)")
             if ratio > 2.5 {
-                let path: String
-                switch scenario {
-                case "ordinary draw": path = "drawCachedInk reading retained CGLayers"
-                case "eraser limited draw": path = "drawCachedInk → drawInk(limitedTo:) → strokeIDs/renderInk"
-                case "nearestShapeAnchor": path = "nearestShapeAnchor → strokeIDs → candidate scan"
-                default: path = "commitStrokeToCache incremental append"
+                print("RATIO > 2.5: \(scenario) — \(paths[scenario] ?? scenario)")
+                if scenario == "ordinary cached render" {
+                    print("FAILURE: ordinary cached-render ratio exceeds 2.5")
                 }
-                print("RATIO > 2.5: \(scenario) — \(path)")
-                if scenario == "ordinary draw" { print("FAILURE: ordinary draw ratio exceeds 2.5") }
             }
         }
         appendAuditCSV(rows)
     }
+
 #endif
 
     private func invalidateInkLayers() {
@@ -858,9 +1026,116 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         selectionBaseScale = 0
         liveEditNeedsFullPage = true
     }
+    private struct HistoryIndexDelta {
+        let ids: Set<UUID>
+        // Non-nil means the ID order/count is unchanged and lists exact touched
+        // positions. History scrubs can then skip a full-page ID-order compare.
+        let indices: Set<Int>?
+        let beforeIndices: Set<Int>
+        let afterIndices: Set<Int>
+        let idOrderChanged: Bool
+    }
+
     private struct HistoryEntry {
         let before: [InkStroke]
         let after: [InkStroke]
+        let changedIDs: Set<UUID>
+        let changedIndices: Set<Int>?
+        let changedBeforeIndices: Set<Int>
+        let changedAfterIndices: Set<Int>
+        let idOrderChanged: Bool
+
+        init(before: [InkStroke], after: [InkStroke],
+             delta knownDelta: HistoryIndexDelta? = nil) {
+            self.before = before
+            self.after = after
+            let delta = knownDelta ?? Self.changedStrokeIndex(before: before, after: after)
+            self.changedIDs = delta.ids
+            self.changedIndices = delta.indices
+            self.changedBeforeIndices = delta.beforeIndices
+            self.changedAfterIndices = delta.afterIndices
+            self.idOrderChanged = delta.idOrderChanged
+        }
+
+        private static func changedStrokeIndex(before: [InkStroke],
+                                               after: [InkStroke]) -> HistoryIndexDelta {
+            if before.count == after.count,
+               before.indices.allSatisfy({ before[$0].id == after[$0].id }) {
+                var identifiers: Set<UUID> = []
+                var positions: Set<Int> = []
+                for index in before.indices where before[index] != after[index] {
+                    identifiers.insert(before[index].id)
+                    positions.insert(index)
+                }
+                return HistoryIndexDelta(ids: identifiers, indices: positions,
+                    beforeIndices: positions, afterIndices: positions,
+                    idOrderChanged: false)
+            }
+
+            var oldPosition: [UUID: Int] = [:]
+            var newPosition: [UUID: Int] = [:]
+            var oldValue: [UUID: InkStroke] = [:]
+            var newValue: [UUID: InkStroke] = [:]
+            for (index, stroke) in before.enumerated() {
+                oldPosition[stroke.id] = index
+                oldValue[stroke.id] = stroke
+            }
+            for (index, stroke) in after.enumerated() {
+                newPosition[stroke.id] = index
+                newValue[stroke.id] = stroke
+            }
+            var identifiers = Set(oldPosition.keys)
+            identifiers.formUnion(newPosition.keys)
+            var changed = Set(identifiers.filter {
+                oldValue[$0] != newValue[$0]
+            })
+
+            let commonAfter: [(id: UUID, oldIndex: Int)] = after.compactMap { stroke in
+                guard let oldIndex = oldPosition[stroke.id] else { return nil }
+                return (stroke.id, oldIndex)
+            }
+            let oldCommonOrder = before.map(\.id).filter { newPosition[$0] != nil }
+            let newCommonOrder = commonAfter.map(\.id)
+            let orderChanged = oldCommonOrder != newCommonOrder
+            if orderChanged {
+                // The LIS identifies the smallest set of common IDs whose order
+                // must change; mere suffix rank shifts from insert/remove do not
+                // count as moved strokes.
+                var tails: [Int] = []
+                var tailPositions: [Int] = []
+                var previous = Array(repeating: -1, count: commonAfter.count)
+                for position in commonAfter.indices {
+                    let value = commonAfter[position].oldIndex
+                    var lower = 0, upper = tails.count
+                    while lower < upper {
+                        let middle = (lower + upper) / 2
+                        if tails[middle] < value { lower = middle + 1 }
+                        else { upper = middle }
+                    }
+                    if lower > 0 { previous[position] = tailPositions[lower - 1] }
+                    if lower == tails.count {
+                        tails.append(value)
+                        tailPositions.append(position)
+                    } else {
+                        tails[lower] = value
+                        tailPositions[lower] = position
+                    }
+                }
+                var stableIDs: Set<UUID> = []
+                var cursor = tailPositions.last ?? -1
+                while cursor >= 0 {
+                    stableIDs.insert(commonAfter[cursor].id)
+                    cursor = previous[cursor]
+                }
+                let commonIDs = Set(commonAfter.map(\.id))
+                changed.formUnion(commonIDs.subtracting(stableIDs))
+            }
+            let oldPositions = Set(before.indices.filter { changed.contains(before[$0].id) })
+            let newPositions = Set(after.indices.filter { changed.contains(after[$0].id) })
+            return HistoryIndexDelta(ids: changed, indices: nil,
+                beforeIndices: oldPositions, afterIndices: newPositions,
+                idOrderChanged: orderChanged)
+        }
     }
     private var undoStack: [HistoryEntry] = []
     private var redoStack: [HistoryEntry] = []
@@ -2789,13 +3064,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // A connected Draw Shape chain is committed as ONE undo step from
         // the pre-gesture snapshot; unrelated ink remains independent.
         previewShape = nil
-        guard before != page.strokes else { return }
+        let appendedIndex = page.strokes.indices.last
+        let isSimpleAppend = tool != .eraser && page.strokes.count == before.count + 1 &&
+            appendedIndex.map { changedIndexIDs == Set([page.strokes[$0].id]) } == true
+        guard isSimpleAppend || before != page.strokes else { return }
         // Keep the pre-gesture cache intact until touchesEnded can rebake the
         // eraser's dirty region. A rejected partial rebake still fully rebuilds.
         // The live stroke already contains both smoothing passes. Its geometry
         // and the undo snapshot are identical at lift: no second pass, delayed
         // morph or transient white cache redraw after releasing the Pencil.
-        undoStack.append(HistoryEntry(before: before, after: page.strokes))
+        let historyDelta: HistoryIndexDelta?
+        if isSimpleAppend, let lastIndex = appendedIndex {
+            historyDelta = HistoryIndexDelta(ids: changedIndexIDs, indices: nil,
+                beforeIndices: [], afterIndices: [lastIndex], idOrderChanged: false)
+        } else {
+            historyDelta = nil
+        }
+        undoStack.append(HistoryEntry(before: before, after: page.strokes,
+                                      delta: historyDelta))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll() // A new stroke invalidates the redo branch.
         updateHistoryButtons()
@@ -2837,6 +3123,88 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else { (scrubRedoMode ? redoButton : undoButton).frame = target }
     }
 
+    /// Apply one stored history diff directly to the spatial/layer index. The
+    /// before/after positions avoid rediscovering the changed span on undo/redo.
+    private func applyHistoryTransition(from before: [InkStroke], to after: [InkStroke],
+                                        entry: HistoryEntry, forward: Bool) {
+        let sourceIndices = forward ? entry.changedBeforeIndices : entry.changedAfterIndices
+        let targetIndices = forward ? entry.changedAfterIndices : entry.changedBeforeIndices
+        page.strokes = after
+        synchronizeStrokeIndex(from: before, changedIDs: entry.changedIDs,
+            changedIndices: entry.changedIndices,
+            historySourceIndices: sourceIndices,
+            historyTargetIndices: targetIndices,
+            historyOrderChanged: entry.idOrderChanged)
+    }
+
+    /// Scrub transitions may cross several history entries. Apply each entry's
+    /// own diff so a multi-step scrub never has to rediscover one page-wide span.
+    private func applyHistoryScrub(from previousStep: Int, to nextStep: Int,
+                                   usingRedoStack: Bool, original: [InkStroke]) {
+        guard previousStep != nextStep else { return }
+        let entries = usingRedoStack ? redoStack : undoStack
+        let direction = nextStep > previousStep ? 1 : -1
+        var depth = previousStep
+        while depth != nextStep {
+            let nextDepth = depth + direction
+            let historyStep = max(depth, nextDepth)
+            let index = entries.count - historyStep
+            guard entries.indices.contains(index) else {
+                // A stale scrub depth has no trustworthy per-entry diff.
+                page.strokes = original
+                rebuildStrokeIndex()
+                return
+            }
+            let entry = entries[index]
+            let forward = usingRedoStack == (direction > 0)
+            let target: [InkStroke]
+            if nextDepth == 0 { target = original }
+            else if usingRedoStack {
+                target = entries[entries.count - nextDepth].after
+            } else {
+                target = entries[entries.count - nextDepth].before
+            }
+            applyHistoryTransition(from: page.strokes, to: target,
+                                   entry: entry, forward: forward)
+            depth = nextDepth
+        }
+    }
+
+    private func historyChangedRegion(from previousStep: Int, to nextStep: Int,
+                                      redo: Bool) -> CGRect {
+        let first = min(previousStep, nextStep) + 1
+        let last = max(previousStep, nextStep)
+        guard first <= last else { return .null }
+        let entries = redo ? redoStack : undoStack
+        let localFrame = CGRect(origin: .zero, size: pageFrame.size)
+        var region = CGRect.null
+        var foundChange = false
+        func include(_ stroke: InkStroke) -> Bool {
+            let dirty = spatialBounds(for: stroke, referenceFrame: localFrame)
+            guard !dirty.isNull, !dirty.isEmpty else { return false }
+            region = region.isNull ? dirty : region.union(dirty)
+            return true
+        }
+        for step in first...last {
+            let index = entries.count - step
+            guard entries.indices.contains(index) else { return .null }
+            let entry = entries[index]
+            // Only moved/inserted/removed/edited IDs are dirty. Stable order
+            // keys preserve unchanged strokes' relative compositing order.
+            for position in entry.changedBeforeIndices {
+                guard entry.before.indices.contains(position),
+                      include(entry.before[position]) else { return .null }
+                foundChange = true
+            }
+            for position in entry.changedAfterIndices {
+                guard entry.after.indices.contains(position),
+                      include(entry.after[position]) else { return .null }
+                foundChange = true
+            }
+        }
+        return foundChange ? region : .null
+    }
+
     @objc private func scrubUndo(_ gesture: HistoryScrubRecognizer) {
         switch gesture.state {
         case .began:
@@ -2847,6 +3215,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard activePencil == nil,
                   !(scrubRedoMode ? redoStack : undoStack).isEmpty else { return }
             closePopover()
+            if inkLayerCount != page.strokes.count || inkLayerSize.width <= 0 ||
+               inkLayerSize.height <= 0 || inkLayerScale <= 0 {
+                // Repair a genuinely missing/stale raster once before preview.
+                // A valid cache at another zoom is scaled, never rerasterized.
+                rebuildInkLayers(rebuildIndex: false)
+            }
+            guard inkLayerCount == page.strokes.count, inkLayerSize.width > 0,
+                  inkLayerSize.height > 0, inkLayerScale > 0 else {
+                scrubOriginal = nil
+                liveEditNeedsFullPage = true
+                return
+            }
             scrubOriginal = page.strokes
             liveEditRegion = .null
             liveEditNeedsFullPage = false
@@ -2873,16 +3253,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             scrubCount = count
             layoutUndoTimeline(animateSnap: count != previousCount)
             guard count != previousCount else { return }
-            let target = count == 0 ? original :
-                (scrubRedoMode ? redoStack[redoStack.count - count].after :
-                    undoStack[undoStack.count - count].before)
-            let nextPageRegion = changedRegion(before: original, after: target)
+            let nextPageRegion = historyChangedRegion(from: previousCount, to: count,
+                                                      redo: scrubRedoMode)
+            guard !nextPageRegion.isNull else {
+                // A history entry without trustworthy geometry is not previewed
+                // by silently falling back to a full-page render in the event loop.
+                scrubCount = previousCount
+                layoutUndoTimeline()
+                return
+            }
             let nextCanvasRegion = nextPageRegion.isNull ? CGRect.null :
                 nextPageRegion.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY)
             let previousLiveRegion = liveEditRegion
-            page.strokes = target
-            rebuildStrokeIndex()
+            applyHistoryScrub(from: previousCount, to: count,
+                              usingRedoStack: scrubRedoMode, original: original)
             liveEditRegion = nextCanvasRegion
+            // A reorder or unusable stroke bound can change compositing outside
+            // a known dirty region; keep the preview correct via a full redraw.
+            liveEditNeedsFullPage = nextPageRegion.isNull
             let repaint = previousLiveRegion.isNull ? nextCanvasRegion :
                 (nextCanvasRegion.isNull ? previousLiveRegion :
                     previousLiveRegion.union(nextCanvasRegion))
@@ -2899,8 +3287,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let original = scrubOriginal else { return }
             let steps = gesture.state == .ended ? scrubCount : 0
             let previousLiveRegion = liveEditRegion
-            page.strokes = original
-            rebuildStrokeIndex()
+            applyHistoryScrub(from: scrubCount, to: 0,
+                              usingRedoStack: scrubRedoMode, original: original)
             scrubOriginal = nil
             liveEditRegion = .null
             scrubCount = 0
@@ -2936,50 +3324,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func changedRegion(before: [InkStroke], after: [InkStroke]) -> CGRect {
-        let localFrame = CGRect(origin: .zero, size: pageFrame.size)
-        var beforeByID: [UUID: [InkStroke]] = [:]
-        var afterByID: [UUID: [InkStroke]] = [:]
-        beforeByID.reserveCapacity(before.count)
-        afterByID.reserveCapacity(after.count)
-        for stroke in before { beforeByID[stroke.id, default: []].append(stroke) }
-        for stroke in after { afterByID[stroke.id, default: []].append(stroke) }
-        guard beforeByID.values.allSatisfy({ $0.count == 1 }),
-              afterByID.values.allSatisfy({ $0.count == 1 }) else { return .null }
-        let beforeOrder = before.map(\.id).filter { afterByID[$0] != nil }
-        let afterOrder = after.map(\.id).filter { beforeByID[$0] != nil }
-        // Reordering unchanged strokes can alter translucent compositing even
-        // when their individual values are identical; do a full rebuild then.
-        guard beforeOrder == afterOrder else { return .null }
-        var identifiers = Set(beforeByID.keys)
-        identifiers.formUnion(afterByID.keys)
-
-        var region = CGRect.null
-        var foundChange = false
-        func include(_ stroke: InkStroke) -> Bool {
-            let dirty = dirtyRect(for: stroke, frame: localFrame)
-            guard !dirty.isNull, !dirty.isEmpty else { return false }
-            region = region.isNull ? dirty : region.union(dirty)
-            return true
-        }
-        for id in identifiers {
-            let old = beforeByID[id] ?? []
-            let new = afterByID[id] ?? []
-            for index in 0..<max(old.count, new.count) {
-                let previous: InkStroke? = index < old.count ? old[index] : nil
-                let current: InkStroke? = index < new.count ? new[index] : nil
-                if let previous, let current, previous == current { continue }
-                foundChange = true
-                if let previous, !include(previous) { return .null }
-                if let current, !include(current) { return .null }
-            }
-        }
-        // A no-op history entry has no dirty region; keep the safe full fallback.
-        return foundChange ? region : .null
-    }
-
     /// Clears and re-renders the current cached layers inside a local-page region.
-    private func rebakeInkRegion(_ region: CGRect, previousStrokeCount: Int) -> Bool {
+    private func rebakeInkRegion(_ region: CGRect, previousStrokeCount: Int,
+                                 regionInCachedCoordinates: Bool = false) -> Bool {
 #if DEBUG
         let perfStart = CACurrentMediaTime()
         defer {
@@ -2988,29 +3335,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 #endif
         let frame = pageFrame
-        let scale = cacheScale(for: frame.size)
+        let rasterSize = inkLayerSize
         guard frame.width > 0, frame.height > 0,
-              inkLayerCount == previousStrokeCount,
-              inkLayerSize == frame.size, inkLayerScale == scale else { return false }
-        let localFrame = CGRect(origin: .zero, size: frame.size)
-        let clippedRegion = region.intersection(localFrame)
+              rasterSize.width > 0, rasterSize.height > 0, inkLayerScale > 0,
+              inkLayerCount == previousStrokeCount else { return false }
+        let cacheFrame = CGRect(origin: .zero, size: rasterSize)
+        let currentLocalRegion = regionInCachedCoordinates
+            ? scaleRect(region, from: rasterSize, to: frame.size) : region
+        let cacheRegion = regionInCachedCoordinates
+            ? region : scaleRect(region, from: frame.size, to: rasterSize)
+        let clippedRegion = cacheRegion.intersection(cacheFrame)
         guard !clippedRegion.isNull, !clippedRegion.isEmpty else {
             inkLayerCount = page.strokes.count
+            liveEditNeedsFullPage = false
             return true
         }
 
+        let canvasRegion = currentLocalRegion.offsetBy(dx: frame.minX, dy: frame.minY)
+        let candidateIDs = strokeIDs(near: canvasRegion)
         for layerIndex in 0...3 {
-            let strokes = layerBuckets[layerIndex].map { page.strokes[$0] }
-            let intersecting = orderedLayerStrokes(strokes, layer: layerIndex).filter {
-                dirtyRect(for: $0, frame: localFrame).intersects(region)
+            let candidates = indexedStrokes(for: candidateIDs, inLayer: layerIndex)
+            let intersecting = orderedLayerStrokes(candidates, layer: layerIndex).filter {
+                spatialBounds(for: $0, referenceFrame: cacheFrame).intersects(clippedRegion)
             }
+            let layerStrokeCount = layerBuckets[layerIndex].count
             let layer: CGLayer
             if let existing = inkLayers[layerIndex] {
                 layer = existing
-            } else if !intersecting.isEmpty, intersecting.count == strokes.count,
-                      let created = makeInkLayer(size: frame.size, scale: scale) {
+            } else if !intersecting.isEmpty, intersecting.count == layerStrokeCount,
+                      let created = makeInkLayer(size: rasterSize, scale: inkLayerScale) {
                 layer = created
-            } else if !intersecting.isEmpty || !strokes.isEmpty {
+            } else if !intersecting.isEmpty || layerStrokeCount > 0 {
                 return false
             } else {
                 continue
@@ -3021,34 +3376,42 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             bitmap.clear(clippedRegion)
             prepareInkContext(bitmap)
             for stroke in intersecting {
-                renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+                renderInk(stroke, in: bitmap, frame: cacheFrame, preview: false)
             }
             bitmap.restoreGState()
             inkLayers[layerIndex] = layer
         }
 
         inkLayerCount = page.strokes.count
-        inkLayerSize = frame.size
-        inkLayerScale = scale
-        invalidateInk(region.offsetBy(dx: frame.minX, dy: frame.minY))
+        liveEditNeedsFullPage = false
+        invalidateInk(currentLocalRegion.offsetBy(dx: frame.minX, dy: frame.minY))
         return true
+    }
+
+    private func scaleRect(_ rect: CGRect, from source: CGSize, to target: CGSize) -> CGRect {
+        guard source.width > 0, source.height > 0 else { return .null }
+        return CGRect(x: rect.minX * target.width / source.width,
+                      y: rect.minY * target.height / source.height,
+                      width: rect.width * target.width / source.width,
+                      height: rect.height * target.height / source.height)
     }
 
     private func performUndo(steps: Int) {
         guard activePencil == nil, steps > 0, !undoStack.isEmpty else { return }
         clearSelection()
         let before = page.strokes
-        for _ in 0..<min(steps, undoStack.count) {
+        let stepCount = min(steps, undoStack.count)
+        let dirty = historyChangedRegion(from: 0, to: stepCount, redo: false)
+        for _ in 0..<stepCount {
             let entry = undoStack.removeLast()
-            page.strokes = entry.before
+            applyHistoryTransition(from: page.strokes, to: entry.before,
+                                   entry: entry, forward: false)
             redoStack.append(entry)
             if redoStack.count > 30 { redoStack.removeFirst() }
         }
-        rebuildStrokeIndex()
-        let dirty = changedRegion(before: before, after: page.strokes)
         if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: before.count) {
             invalidateInkLayers()
-            rebuildInkLayers()
+            rebuildInkLayers(rebuildIndex: false)
         }
         updateHistoryButtons()
         updateHoverCursor()
@@ -3064,17 +3427,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard activePencil == nil, steps > 0, !redoStack.isEmpty else { return }
         clearSelection()
         let before = page.strokes
-        for _ in 0..<min(steps, redoStack.count) {
+        let stepCount = min(steps, redoStack.count)
+        let dirty = historyChangedRegion(from: 0, to: stepCount, redo: true)
+        for _ in 0..<stepCount {
             let entry = redoStack.removeLast()
-            page.strokes = entry.after
+            applyHistoryTransition(from: page.strokes, to: entry.after,
+                                   entry: entry, forward: true)
             undoStack.append(entry)
             if undoStack.count > 30 { undoStack.removeFirst() }
         }
-        rebuildStrokeIndex()
-        let dirty = changedRegion(before: before, after: page.strokes)
         if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: before.count) {
             invalidateInkLayers()
-            rebuildInkLayers()
+            rebuildInkLayers(rebuildIndex: false)
         }
         updateHistoryButtons()
         updateHoverCursor()
@@ -3098,6 +3462,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // MARK: - Lasso, whole-stroke selection and editing
 
     private var selectedStrokes: [InkStroke] {
+        guard !selectedIDs.isEmpty else { return [] }
         if transformTouch != nil {
             return transformIndices.compactMap { index in
                 guard page.strokes.indices.contains(index),
@@ -3105,7 +3470,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return page.strokes[index]
             }
         }
-        return page.strokes.filter { selectedIDs.contains($0.id) }
+        return indexedStrokes(for: selectedIDs)
     }
 
     private func updateSelectionOverlay() {
@@ -3113,14 +3478,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let clipTop = canvasRect.minY
         selectionOverlay.clipRect = pageFrame.intersection(CGRect(x: 0, y: clipTop,
             width: bounds.width, height: max(0, bounds.height - clipTop)))
-        let owners = Set(selectedStrokes.compactMap(\.noteParent))
+        let selected = selectedStrokes
+        let owners = Set(selected.compactMap(\.noteParent))
         // Note-owned point grips may move outside the sheet; keep those handles
         // visible on the paper while renderInk clips the actual form to its parent.
         if selectionDirectShape == nil && dropTargetNoteID == nil && dragSourceNoteID == nil,
            owners.count == 1, let id = owners.first,
-           selectedStrokes.allSatisfy({ $0.noteParent == id }),
-           let note = page.strokes.first(where: { $0.id == id && $0.isNote }),
-           !note.noteCollapsed {
+           selected.allSatisfy({ $0.noteParent == id }),
+           let note = currentStroke(withID: id), note.isNote, !note.noteCollapsed {
             let box = StickyNoteGeometry.rect(note)
             let clipped = CGRect(x: pageFrame.minX + box.minX * pageFrame.width,
                 y: pageFrame.minY + box.minY * pageFrame.height,
@@ -3128,22 +3493,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionOverlay.clipRect = selectionOverlay.clipRect.intersection(clipped)
         }
         selectionOverlay.transferHighlight = (dropTargetNoteID ?? dragSourceNoteID).flatMap { id in
-            page.strokes.first(where: { $0.id == id && $0.isNote }).map(StickyNoteGeometry.rect)
+            currentStroke(withID: id).flatMap { $0.isNote ? StickyNoteGeometry.rect($0) : nil }
         }
         selectionOverlay.inkColor = lassoColor
         selectionOverlay.closeWhileDrawing = lassoMode == .rectangle || closeLassoWhileDrawing
         selectionOverlay.directShape = selectionDirectShape != nil
         selectionOverlay.lasso = lassoPoints
         selectionOverlay.selectedPath = selectionPath
-        if let id = selectionDirectShape,
-           let stroke = page.strokes.first(where: { $0.id == id }) {
+        if let id = selectionDirectShape, let stroke = currentStroke(withID: id) {
             selectionOverlay.shapeHandles = stroke.shape?.anchors() ??
                 (stroke.wasPrecisionClipped ? clippedHandleIndices.compactMap {
                     stroke.samples.indices.contains($0) ? stroke.samples[$0].point : nil
                 } : [])
         } else { selectionOverlay.shapeHandles = [] }
         selectionOverlay.resizeMode = selectionResize
-        selectionOverlay.allowsRotation = !selectedStrokes.contains(where: { $0.isNote })
+        selectionOverlay.allowsRotation = !selected.contains(where: { $0.isNote })
         let visible = lassoPoints.count >= 2 || !selectedIDs.isEmpty
         let wasHidden = selectionOverlay.isHidden
         selectionOverlay.isHidden = !visible
@@ -3243,7 +3607,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func reconcileSelectionAfterHistory() {
-        selectedIDs.formIntersection(Set(page.strokes.map(\.id)))
+        guard !selectedIDs.isEmpty else { return }
+        selectedIDs = Set(selectedIDs.filter { indexedStrokesByID[$0] != nil })
         if selectedIDs.isEmpty { clearSelection() }
         else { updateSelectionOverlay() }
     }
@@ -3277,7 +3642,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func selectSingleStroke(_ id: UUID) {
         selectedIDs = [id]
         selectionResize = false
-        let stroke = page.strokes.first(where: { $0.id == id })
+        let stroke = currentStroke(withID: id)
         selectionDirectShape = stroke?.isNote == true ? nil :
             stroke?.tool != .tape && (stroke?.shape != nil || stroke?.wasPrecisionClipped == true ||
             stroke?.isClosedFragment == true) ? id : nil
@@ -3319,7 +3684,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func toggleNote(_ id: UUID) {
-        guard let index = page.strokes.firstIndex(where: { $0.id == id && $0.isNote }) else { return }
+        guard let index = pageIndex(of: id), page.strokes[index].isNote else { return }
         let before = page.strokes
         page.strokes[index] = StickyNoteGeometry.toggle(page.strokes[index])
         clearSelection()
@@ -3374,6 +3739,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if pencil && (tool != .lasso || !extraLassoFilters[2]) { return false }
         guard let index = tapeIndex(at: point) else { return false }
         page.strokes[index].appearance.tapeRevealed.toggle()
+        let updatedTape = page.strokes[index]
+        refreshStrokeIndex(for: [updatedTape.id], using: [updatedTape])
         let location = CGPoint(x: pageFrame.minX + point.x * pageFrame.width,
                                y: pageFrame.minY + point.y * pageFrame.height)
         if !pencil {
@@ -3479,12 +3846,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func startSelectionTransform(_ touch: UITouch, at screenPoint: CGPoint) -> Bool {
         guard activePencil == nil || activePencil === touch,
-              transformTouch == nil, fingers.isEmpty,
-              !selectedIDs.isEmpty,
-              let bounds = SelectionGeometry.bounds(of: selectedStrokes) else { return false }
+              transformTouch == nil, fingers.isEmpty, !selectedIDs.isEmpty else { return false }
+        let selected = selectedStrokes
+        guard let bounds = SelectionGeometry.bounds(of: selected) else { return false }
         var directHandles: [CGPoint] = []
         if let id = selectionDirectShape,
-           let stroke = page.strokes.first(where: { $0.id == id }) {
+           let stroke = currentStroke(withID: id) {
             let anchors: [CGPoint]
             if let shape = stroke.shape {
                 anchors = shape.anchors()
@@ -3510,7 +3877,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            hypot(handles[handle].x - screenPoint.x, handles[handle].y - screenPoint.y) > reach {
             transformHandle = nil
         }
-        let rotate = selectedStrokes.contains(where: { $0.isNote }) ? nil :
+        let rotate = selected.contains(where: { $0.isNote }) ? nil :
             selectionOverlay.rotationHandle()
         guard canvasRect.contains(screenPoint) || transformHandle != nil ||
               (rotate.map { hypot($0.x - screenPoint.x, $0.y - screenPoint.y) < 25 } ?? false)
@@ -3521,7 +3888,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let point = normalized(screenPoint)
         let insidePath = selectionPath.count >= 3 &&
             SelectionGeometry.contains(point, polygon: selectionPath)
-        let onSelectedInk = SelectionGeometry.hit(point, strokes: selectedStrokes,
+        let onSelectedInk = SelectionGeometry.hit(point, strokes: selected,
             radius: 9 / max(1, pageFrame.width), includePen: true) != nil
         // A finger may grab near a grip even when the center of its contact
         // lies just outside the paper. Pencil retains the exact page hit rule.
@@ -3530,7 +3897,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // An outline without fill has no draggable interior. A lasso region
         // remains draggable, but a directly selected shape is hit only on
         // its real ink or a grip unless it was explicitly filled.
-        let filledShape = selectedStrokes.contains { $0.appearance.fillOpacity >= 0.1 &&
+        let filledShape = selected.contains { $0.appearance.fillOpacity >= 0.1 &&
             InkGeometry.isClosedContour($0) }
         let canDragInside = selectionResize || selectionDirectShape == nil || filledShape
         let directInkDrag = selectionDirectShape != nil && onSelectedInk
@@ -3542,11 +3909,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformTouch = touch
         transformStart = normalized(screenPoint)
         transformBefore = page.strokes
-        transformIndices = transformBefore.indices.filter { index in
-            let stroke = transformBefore[index]
-            return selectedIDs.contains(stroke.id) ||
-                (stroke.noteParent.map { selectedIDs.contains($0) } ?? false)
+        var transformIDs = selectedIDs
+        for id in selectedIDs {
+            transformIDs.formUnion(strokeChildrenByNote[id] ?? [])
         }
+        transformIndices = transformIDs.compactMap { pageIndex(of: $0) }.sorted()
         transformInkIDs = Set(transformIndices.map { transformBefore[$0].id })
         transformBounds = bounds
         transformPathSnapshot = selectionPath
@@ -3679,6 +4046,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func updateSelectionTransform(_ touch: UITouch) {
         guard touch === transformTouch else { return }
+        let selected = selectedStrokes
         let point = normalized(touch.location(in: self))
         let delta = CGPoint(x: point.x - transformStart.x, y: point.y - transformStart.y)
         let frame = transformPathSnapshot
@@ -3689,7 +4057,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var angle: CGFloat = 0
         var rotate = transformRotation
         if touch.type == .pencil, pencilRotationEnabled,
-           !selectedStrokes.contains(where: { $0.isNote }), transformHandle == nil,
+           !selected.contains(where: { $0.isNote }), transformHandle == nil,
            !transformRotation, let previous = lastPencilRoll, #available(iOS 17.5, *) {
             let now = touch.rollAngle
             accumulatedRoll += atan2(sin(now - previous), cos(now - previous))
@@ -3715,8 +4083,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if rotate && (selectionResize || barrelRotationActive) {
             let step = CGFloat.pi / 4
-            let reference = transformBefore.first(where: { selectedIDs.contains($0.id) })?
-                .shape?.corners
+            let reference = selected.first.flatMap {
+                originalTransformStroke(withID: $0.id)
+            }?.shape?.corners
             let axes = reference?.count == 4 ? (reference ?? frame) : frame
             let base = axes.count == 4 ? atan2(
                 (axes[1].y - axes[0].y) * InkGeometry.pageAspect,
@@ -3814,7 +4183,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var closingTarget: CGPoint?
         mergingFragment = nil
         if directHandle, let handle = transformHandle, let id = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == id }),
+           let source = originalTransformStroke(withID: id),
            source.wasShapeFragment && !source.isClosedFragment && source.samples.count >= 4,
            clippedHandleIndices.indices.contains(handle) {
             let vertex = clippedHandleIndices[handle]
@@ -3825,15 +4194,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                          (point.y - other.y) * pageFrame.height) < snapRadius {
                     closingTarget = other
                 } else {
-                    // A second erased contour may contribute either of its
-                    // endpoints. Attach the two chains as ONE fragment.
+                    // A nearby erased contour may contribute either endpoint.
+                    // Query its spatial cells instead of scanning the whole page
+                    // on every direct-handle move.
                     let reach: CGFloat = lastSnapAnchor == nil ? 15 : 25
-                    for candidate in page.strokes where candidate.id != id &&
-                        candidate.wasShapeFragment && !candidate.isClosedFragment {
-                        for end in [0, candidate.samples.count - 1] where end >= 0 {
+                    let frame = pageFrame
+                    let center = CGPoint(x: frame.minX + point.x * frame.width,
+                                         y: frame.minY + point.y * frame.height)
+                    let nearby = strokeIDs(near: CGRect(x: center.x - reach,
+                        y: center.y - reach, width: 2 * reach, height: 2 * reach),
+                        includingAlways: false)
+                    for candidate in indexedStrokes(for: nearby)
+                        where candidate.id != id && candidate.wasShapeFragment &&
+                              !candidate.isClosedFragment {
+                        for end in [0, candidate.samples.count - 1]
+                            where candidate.samples.indices.contains(end) {
                             let anchor = candidate.samples[end].point
-                            if hypot((point.x - anchor.x) * pageFrame.width,
-                                     (point.y - anchor.y) * pageFrame.height) < reach {
+                            if hypot((point.x - anchor.x) * frame.width,
+                                     (point.y - anchor.y) * frame.height) < reach {
                                 closingTarget = anchor
                                 mergingFragment = (candidate.id, end)
                                 break
@@ -3848,7 +4226,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Do not clear the shape's latched anchor before its 20pt hysteresis
         // check below. Only fragment endpoints use this separate snap path.
         if directHandle, let id = selectionDirectShape,
-           transformBefore.first(where: { $0.id == id })?.wasShapeFragment == true {
+           originalTransformStroke(withID: id)?.wasShapeFragment == true {
             reportSnap(closingTarget, tip: point)
         }
         func updatedStroke(_ original: InkStroke) -> InkStroke {
@@ -3860,7 +4238,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // their original coordinates relative to the note's top left.
             if let parentID = original.noteParent, selectionResize,
                transformHandle != nil, !rotate, selectedIDs.contains(parentID),
-               let oldNote = transformBefore.first(where: { $0.id == parentID }) {
+               let oldNote = originalTransformStroke(withID: parentID) {
                 let old = StickyNoteGeometry.rect(oldNote).origin
                 let resizedNote = SelectionGeometry.transformed(oldNote, by: apply,
                     keepShape: true)
@@ -3902,6 +4280,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             transformBefore.indices.contains(index) {
             page.strokes[index] = updatedStroke(transformBefore[index])
         }
+        // The live transform renderer uses transformIndices, and snapping
+        // explicitly excludes selectedIDs. Keep the stable page index untouched
+        // during motion; reconcile selected geometry once at touch-up/cancel.
         transformLiveBounds = currentTransformLiveBounds(frame: pageFrame)
         // Union the previous/current raw contours, padded by their largest
         // nib/shadow width, so vacated pixels repaint without ghosts.
@@ -3912,23 +4293,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dragSourceNoteID = nil
         let editingNoteShapeInPoints: Bool
         if !selectionResize, let shapeID = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == shapeID }) {
+           let source = originalTransformStroke(withID: shapeID) {
             editingNoteShapeInPoints = source.noteParent != nil
         } else {
             editingNoteShapeInPoints = false
         }
         if !editingNoteShapeInPoints && !transformRotation &&
-           !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach) {
-            let owners = Set(selectedStrokes.compactMap(\.noteParent))
+           !selected.isEmpty && selected.allSatisfy(StickyNoteGeometry.canAttach) {
+            let owners = Set(selected.compactMap(\.noteParent))
             let source = owners.count == 1 ? owners.first : nil
-            let target = page.strokes.last(where: {
-                $0.isNote && !$0.noteCollapsed && StickyNoteGeometry.contains(point, note: $0)
+            let frame = pageFrame
+            let canvasPoint = CGPoint(x: frame.minX + point.x * frame.width,
+                                      y: frame.minY + point.y * frame.height)
+            let nearbyNotes = strokeIDs(near: CGRect(x: canvasPoint.x - 1,
+                y: canvasPoint.y - 1, width: 2, height: 2), includingAlways: false)
+            let target = indexedStrokes(for: nearbyNotes).last(where: {
+                $0.isNote && !$0.noteCollapsed && !selectedIDs.contains($0.id) &&
+                    StickyNoteGeometry.contains(point, note: $0)
             })?.id
             if target != source { dropTargetNoteID = target; dragSourceNoteID = source }
         }
         selectionPath = transformPathSnapshot.map(apply)
         if directHandle, let id = selectionDirectShape,
-           let stroke = page.strokes.first(where: { $0.id == id }) {
+           let stroke = currentStroke(withID: id) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
         }
         invalidateInk(liveEditRegion)
@@ -3941,10 +4328,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func joinFragmentsIfPossible(_ target: (id: UUID, endpoint: Int)) {
         guard let id = selectionDirectShape, let handle = transformHandle else { return }
         guard clippedHandleIndices.indices.contains(handle) else { return }
-        guard let index = page.strokes.firstIndex(where: { $0.id == id }) else { return }
-        guard let other = page.strokes.first(where: { $0.id == target.id }) else { return }
+        guard let index = pageIndex(of: id),
+              let otherIndex = pageIndex(of: target.id) else { return }
         let vertex: Int = clippedHandleIndices[handle]
         let source: InkStroke = page.strokes[index]
+        let other = page.strokes[otherIndex]
         guard vertex == 0 || vertex == source.samples.count - 1 else { return }
         let leading: [StrokeSample] = vertex == 0 ? Array(source.samples.reversed()) : source.samples
         let trailing: [StrokeSample] = target.endpoint == 0 ? other.samples : Array(other.samples.reversed())
@@ -3985,16 +4373,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes[index].noteParent = dropTargetNoteID
             }
         }
+        let historyEntry: HistoryEntry
+        if before.count == page.strokes.count {
+            var changedIDs: Set<UUID> = []
+            var changedIndices: Set<Int> = []
+            for index in transformIndices where before.indices.contains(index) &&
+                page.strokes.indices.contains(index) && before[index] != page.strokes[index] {
+                changedIDs.insert(before[index].id)
+                changedIndices.insert(index)
+            }
+            let delta = HistoryIndexDelta(ids: changedIDs, indices: changedIndices,
+                beforeIndices: changedIndices, afterIndices: changedIndices,
+                idOrderChanged: false)
+            historyEntry = HistoryEntry(before: before, after: page.strokes, delta: delta)
+        } else {
+            historyEntry = HistoryEntry(before: before, after: page.strokes)
+        }
+        if !historyEntry.changedIDs.isEmpty {
+            synchronizeStrokeIndex(from: before, changedIDs: historyEntry.changedIDs,
+                historySourceIndices: historyEntry.changedBeforeIndices,
+                historyTargetIndices: historyEntry.changedAfterIndices,
+                historyOrderChanged: historyEntry.idOrderChanged)
+        }
         let transformFrame = pageFrame
-        let localTransformFrame = CGRect(origin: .zero, size: transformFrame.size)
-        let currentCanvasRegion = currentTransformLiveBoundsInPage(frame: transformFrame)
-        let currentLocalRegion = currentCanvasRegion.isNull ? CGRect.null :
-            currentCanvasRegion.offsetBy(dx: -transformFrame.minX, dy: -transformFrame.minY)
-        let cacheRegion = originalBaseRegion.isNull ? currentLocalRegion :
-            (currentLocalRegion.isNull ? originalBaseRegion :
-                originalBaseRegion.union(currentLocalRegion)).intersection(localTransformFrame)
+        let cacheFrame = CGRect(origin: .zero, size: selectionBaseSize)
+        let currentCacheRegion = currentTransformLiveBoundsInPage(frame: cacheFrame)
+        let cacheRegion = originalBaseRegion.isNull ? currentCacheRegion :
+            (currentCacheRegion.isNull ? originalBaseRegion :
+                originalBaseRegion.union(currentCacheRegion)).intersection(cacheFrame)
         let repaintRegion = cacheRegion.isNull ? CGRect.null :
-            cacheRegion.offsetBy(dx: transformFrame.minX, dy: transformFrame.minY)
+            scaleRect(cacheRegion, from: selectionBaseSize, to: transformFrame.size)
+                .offsetBy(dx: transformFrame.minX, dy: transformFrame.minY)
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         closingFragment = false
@@ -4004,8 +4413,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformHandle = nil
         transformRotation = false
         if let id = selectionDirectShape,
-           let stroke = page.strokes.first(where: { $0.id == id }),
-           stroke.shape == nil && !stroke.wasPrecisionClipped {
+           let index = pageIndex(of: id),
+           page.strokes[index].shape == nil && !page.strokes[index].wasPrecisionClipped {
             selectionDirectShape = nil
             clippedHandleIndices = []
         }
@@ -4015,7 +4424,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectionOverlay.activeHandle = nil
         }
         if !cancelled {
-            commitSelectionMutation(before, selectionBaseRegion: cacheRegion)
+            commitSelectionMutation(before, selectionBaseRegion: cacheRegion,
+                                    indexIsCurrent: true, historyEntry: historyEntry)
         } else {
             restoreSelectionBaseCache(region: originalBaseRegion,
                                       previousStrokeCount: before.count)
@@ -4031,47 +4441,63 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func restoreSelectionBaseCache(region: CGRect, previousStrokeCount: Int) {
         guard let base = selectionBaseLayers,
               selectionBaseStrokeCount == previousStrokeCount,
-              selectionBaseSize == pageFrame.size,
-              selectionBaseScale == cacheScale(for: pageFrame.size) else {
+              selectionBaseSize.width > 0, selectionBaseSize.height > 0,
+              selectionBaseScale > 0 else {
             invalidateInkLayers()
-            rebuildInkLayers()
+            rebuildInkLayers(rebuildIndex: false)
             return
         }
         inkLayers = base
         inkLayerCount = selectionBaseStrokeCount
         inkLayerSize = selectionBaseSize
         inkLayerScale = selectionBaseScale
-        rebuildStrokeIndex()
-        if region.isNull || !rebakeInkRegion(region, previousStrokeCount: previousStrokeCount) {
+        if region.isNull || !rebakeInkRegion(region, previousStrokeCount: previousStrokeCount,
+                                            regionInCachedCoordinates: true) {
             invalidateInkLayers()
-            rebuildInkLayers()
+            rebuildInkLayers(rebuildIndex: false)
         } else {
             liveEditNeedsFullPage = false
         }
     }
 
     private func commitSelectionMutation(_ before: [InkStroke],
-                                         selectionBaseRegion: CGRect? = nil) {
+                                         selectionBaseRegion: CGRect? = nil,
+                                         indexIsCurrent: Bool = false,
+                                         historyEntry suppliedEntry: HistoryEntry? = nil) {
+        let entry = suppliedEntry ?? HistoryEntry(before: before, after: page.strokes)
+        let changed = !entry.changedIDs.isEmpty
+        if changed, !indexIsCurrent {
+            synchronizeStrokeIndex(from: before, changedIDs: entry.changedIDs,
+                historySourceIndices: entry.changedBeforeIndices,
+                historyTargetIndices: entry.changedAfterIndices,
+                historyOrderChanged: entry.idOrderChanged)
+        }
         if let selectionBaseRegion {
             restoreSelectionBaseCache(region: selectionBaseRegion,
                                       previousStrokeCount: before.count)
-        } else if before != page.strokes {
+        } else if changed {
             invalidateInkLayers()
-            rebuildInkLayers()
+            rebuildInkLayers(rebuildIndex: false)
         } else {
             return
         }
-        guard before != page.strokes else {
-            invalidateInk(selectionBaseRegion?.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY) ?? bounds)
+        guard changed else {
+            let repaint = selectionBaseRegion.map {
+                scaleRect($0, from: selectionBaseSize, to: pageFrame.size)
+                    .offsetBy(dx: pageFrame.minX, dy: pageFrame.minY)
+            } ?? bounds
+            invalidateInk(repaint)
             updateSelectionOverlay()
             return
         }
-        undoStack.append(HistoryEntry(before: before, after: page.strokes))
+        undoStack.append(entry)
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll()
         updateHistoryButtons()
         if let selectionBaseRegion {
-            invalidateInk(selectionBaseRegion.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY))
+            invalidateInk(scaleRect(selectionBaseRegion, from: selectionBaseSize,
+                                    to: pageFrame.size)
+                .offsetBy(dx: pageFrame.minX, dy: pageFrame.minY))
         } else { invalidateInk(bounds) }
         updateSelectionOverlay()
     }
@@ -4096,9 +4522,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             toggleNote(note.id)
         case .pointsMode:
             // A group is reduced to exactly the foremost editable shape.
-            guard let stroke = page.strokes.last(where: {
-                selectedIDs.contains($0.id) && editablePointShape($0)
-            }) else { return }
+            guard let stroke = selectedStrokes.last(where: editablePointShape) else { return }
             selectSingleStroke(stroke.id)
         case .strokeSettings:
             showSelectionStrokeSettings()
@@ -4214,7 +4638,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     ? copy.id : nil
             })
             page.strokes += copies
-            rebuildStrokeIndex()
+            let copiedIDs = Set(copies.map(\.id))
+            let copiedIndices = Set(before.count..<page.strokes.count)
+            let copyDelta = HistoryIndexDelta(ids: copiedIDs, indices: nil,
+                beforeIndices: [], afterIndices: copiedIndices, idOrderChanged: false)
+            let copyEntry = HistoryEntry(before: before, after: page.strokes,
+                                         delta: copyDelta)
+            synchronizeStrokeIndex(from: before, changedIDs: copiedIDs,
+                historySourceIndices: [], historyTargetIndices: copiedIndices)
             selectedIDs = copiedSelection
             // Build the controls from COPIES; never leave the stale old
             // contour between the copy commit and the new resize handles.
@@ -4224,7 +4655,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionResize = false
             if selectedIDs.isEmpty { clearSelection() }
             else { performSelectionAction(.resize, feedback: false) }
-            commitSelectionMutation(before)
+            commitSelectionMutation(before, indexIsCurrent: true, historyEntry: copyEntry)
         case .delete:
             page.strokes.removeAll { selectedIDs.contains($0.id) ||
                 ($0.noteParent.map { selectedIDs.contains($0) } ?? false) }
@@ -4280,13 +4711,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let ids = Set(eligible.map(\.id))
         panel.onEdit = { [weak self] mm, pattern in
             guard let self else { return }
-            for index in self.page.strokes.indices where ids.contains(self.page.strokes[index].id) {
+            var changedStrokes: [InkStroke] = []
+            for id in ids {
+                guard let index = self.pageIndex(of: id) else { continue }
                 self.page.strokes[index].appearance.widthMM = (mm * 20).rounded() / 20
                 if self.page.strokes[index].tool != .pencil {
                     self.page.strokes[index].appearance.pattern = pattern
                 }
+                changedStrokes.append(self.page.strokes[index])
             }
-            self.refreshStrokeIndex(for: ids)
+            self.refreshStrokeIndex(for: ids, using: changedStrokes)
             self.invalidateInkLayers()
             self.rebuildInkLayers(rebuildIndex: false)
             self.invalidateInk(self.bounds)
@@ -5359,7 +5793,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
-        let scale = cacheScale(for: frame.size)
 #if DEBUG
         let previousTracking = countingInkRendersForFrame
         countingInkRendersForFrame = true
@@ -5387,12 +5820,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     limitedTo: dirty)
             return
         }
-        if transformTouch != nil {
+#if DEBUG
+        let selectionLive = transformTouch != nil || debugAuditSelectionDrawing
+#else
+        let selectionLive = transformTouch != nil
+#endif
+        if selectionLive {
             guard !liveEditNeedsFullPage, let base = selectionBaseLayers,
                   selectionBaseStrokeCount == transformBefore.count,
-                  selectionBaseSize == frame.size, selectionBaseScale == scale else {
-                // Only an invalid/unavailable baked base can require this
-                // escape; normal selection movement always uses the regional base.
+                  selectionBaseSize.width > 0, selectionBaseScale > 0 else {
+                // Only a base invalidated mid-transform can require this safe
+                // fallback; setup refuses to start a drag without a regional base.
                 liveEditNeedsFullPage = true
 #if DEBUG
                 inkRenderBoundThisFrame = page.strokes.count * 2 + 8
@@ -5414,8 +5852,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let original = scrubOriginal {
             guard !liveEditNeedsFullPage, inkLayerCount == original.count, inkLayerSize.width > 0,
                   inkLayerScale > 0 else {
-                // The cached baseline is unsafe only after an invalidated page
-                // or viewport cache; retain a correct full-page escape there.
+                // Reorders/unusable stroke bounds invalidate regional compositing;
+                // an invalidated raster cache likewise has no safe base pixels.
                 liveEditNeedsFullPage = true
 #if DEBUG
                 inkRenderBoundThisFrame = page.strokes.count * 2 + 8
@@ -5451,8 +5889,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if viewportMotion {
             if !liveEditNeedsFullPage, inkLayerCount == stableCount, inkLayerSize.width > 0,
                inkLayerScale > 0, frame.width > 0, frame.height > 0 {
-                // During pinch and spring, scale the last baked pixels into the
-                // current frame. The settled frame is rebaked once by startSpring/springStep.
+                // Pinch, pan, and spring scale the last baked pixels into the
+                // current frame. Zoom never rerasterizes the retained strokes.
 #if DEBUG
                 inkRenderBoundThisFrame = 0
 #endif
@@ -5469,11 +5907,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
-        guard inkLayerCount == stableCount, inkLayerSize == frame.size,
-              inkLayerScale == scale else {
-            // Resizes, page loads, and a failed cache allocation can leave no
-            // matching retained pixels. Keep this correctness escape explicit;
-            // transient zoom is handled above by scaling a valid baked layer.
+        guard !liveEditNeedsFullPage, inkLayerCount == stableCount,
+              inkLayerSize.width > 0, inkLayerSize.height > 0,
+              inkLayerScale > 0, frame.width > 0, frame.height > 0 else {
+            // Only an invalid retained surface uses this correctness escape.
+            // A valid raster is scaled at every settled zoom level.
             liveEditNeedsFullPage = true
 #if DEBUG
             inkRenderBoundThisFrame = page.strokes.count * 2 + 8
@@ -5489,7 +5927,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ctx.clip(to: frame.intersection(dirty))
         for layerIndex in 0...3 {
             if let layer = inkLayers[layerIndex] {
-                ctx.draw(layer, at: frame.origin)
+                drawCachedLayerContents([layer], in: ctx, frame: frame, dirty: dirty,
+                                        rasterSize: inkLayerSize)
             }
             if writing, let current = page.strokes.last,
                inkLayer(for: current) == layerIndex {
@@ -5511,8 +5950,48 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func candidateStrokeCount(near region: CGRect) -> Int {
-        let identifiers = strokeIDs(near: region)
-        return identifiers.reduce(0) { $0 + (strokeIndicesByID[$1]?.count ?? 0) }
+        strokeIDs(near: region).count
+    }
+
+    private func indexedStrokes(for identifiers: Set<UUID>,
+                                inLayer layer: Int? = nil) -> [InkStroke] {
+        identifiers.compactMap { indexedStrokesByID[$0] }
+            .filter { record in layer.map { record.layer == $0 } ?? true }
+            .sorted {
+                if $0.order == $1.order {
+                    return $0.stroke.id.uuidString < $1.stroke.id.uuidString
+                }
+                return $0.order < $1.order
+            }
+            .map(\.stroke)
+    }
+
+    /// Resolve a stable ID to its current array slot by binary-searching order
+    /// keys. Structural history edits do not rewrite every suffix position.
+    private func pageIndex(of id: UUID) -> Int? {
+        guard let order = indexedStrokesByID[id]?.order else { return nil }
+        var lower = 0, upper = page.strokes.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            let middleStroke = page.strokes[middle]
+            let middleOrder = indexedStrokesByID[middleStroke.id]?.order ??
+                Double(middle) * strokeOrderStride
+            if middleOrder < order { lower = middle + 1 }
+            else { upper = middle }
+        }
+        guard page.strokes.indices.contains(lower), page.strokes[lower].id == id else { return nil }
+        return lower
+    }
+
+    private func currentStroke(withID id: UUID) -> InkStroke? {
+        if transformTouch != nil, let index = pageIndex(of: id) { return page.strokes[index] }
+        return indexedStrokesByID[id]?.stroke
+    }
+
+    private func originalTransformStroke(withID id: UUID) -> InkStroke? {
+        guard let index = pageIndex(of: id), transformBefore.indices.contains(index),
+              transformBefore[index].id == id else { return nil }
+        return transformBefore[index]
     }
 
     private func drawCachedLayerContents(_ layers: [CGLayer?], in ctx: CGContext,
@@ -5586,7 +6065,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func currentTransformLiveBoundsInPage(frame: CGRect) -> CGRect {
         var geometry = CGRect.null
         var largestPadding: CGFloat = 0
-        for stroke in page.strokes where transformInkIDs.contains(stroke.id) {
+        for id in transformInkIDs {
+            guard let stroke = indexedStrokesByID[id]?.stroke else { continue }
             let bounds = liveInkGeometryBounds(for: stroke, frame: frame)
             if !bounds.isNull {
                 geometry = geometry.isNull ? bounds : geometry.union(bounds)
@@ -5601,37 +6081,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Touch-move frames thereafter draw this base plus only live selection ink.
     private func prepareSelectionBaseCache() -> Bool {
         let frame = pageFrame
-        let size = frame.size
-        let scale = cacheScale(for: size)
-        if inkLayerCount != page.strokes.count || inkLayerSize != size ||
-           inkLayerScale != scale {
-            // A stale cache is rebuilt before the transform so the live path
-            // never tries to subtract selected ink from an untrusted surface.
+        if inkLayerCount != page.strokes.count || inkLayerSize.width <= 0 ||
+           inkLayerSize.height <= 0 || inkLayerScale <= 0 {
+            // A stale cache is repaired before the transform. A valid raster at
+            // another zoom is retained and scaled, never rebaked for the drag.
             rebuildInkLayers(rebuildIndex: false)
         }
-        guard inkLayerCount == page.strokes.count, inkLayerSize == size,
-              inkLayerScale == scale, size.width > 0, size.height > 0 else { return false }
+        let size = inkLayerSize
+        let scale = inkLayerScale
+        guard inkLayerCount == page.strokes.count, size.width > 0,
+              size.height > 0, scale > 0, frame.width > 0, frame.height > 0 else { return false }
         let liveBounds = currentTransformLiveBounds(frame: frame)
-        guard !liveBounds.isNull, !liveBounds.isEmpty else { return false }
-        let localFrame = CGRect(origin: .zero, size: size)
-        let localRegion = liveBounds.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            .intersection(localFrame)
-        guard !localRegion.isNull, !localRegion.isEmpty else { return false }
+        let cacheFrame = CGRect(origin: .zero, size: size)
+        let localRegion = currentTransformLiveBounds(frame: cacheFrame).intersection(cacheFrame)
+        guard !liveBounds.isNull, !liveBounds.isEmpty,
+              !localRegion.isNull, !localRegion.isEmpty else { return false }
         let identifiers = strokeIDs(near: liveBounds, includingAlways: true)
-        var indices: [Int] = []
-        for id in identifiers { indices.append(contentsOf: strokeIndicesByID[id] ?? []) }
-        indices = Array(Set(indices)).sorted()
-
         var base: [CGLayer?] = [nil, nil, nil, nil]
         for layerIndex in 0...3 {
-            let candidates = indices.compactMap { index -> InkStroke? in
-                guard page.strokes.indices.contains(index) else { return nil }
-                let stroke = page.strokes[index]
-                guard !transformInkIDs.contains(stroke.id),
-                      inkLayer(for: stroke) == layerIndex,
-                      liveInkBounds(for: stroke, frame: localFrame).intersects(localRegion)
-                else { return nil }
-                return stroke
+            let candidates = indexedStrokes(for: identifiers, inLayer: layerIndex).filter { stroke in
+                !transformInkIDs.contains(stroke.id) &&
+                    liveInkBounds(for: stroke, frame: cacheFrame).intersects(localRegion)
             }
             guard inkLayers[layerIndex] != nil || !candidates.isEmpty else { continue }
             guard let layer = makeInkLayer(size: size, scale: scale),
@@ -5642,7 +6112,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             bitmap.clear(localRegion)
             prepareInkContext(bitmap)
             for stroke in orderedLayerStrokes(candidates, layer: layerIndex) {
-                renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+                renderInk(stroke, in: bitmap, frame: cacheFrame, preview: false)
             }
             bitmap.restoreGState()
             base[layerIndex] = layer
@@ -5715,14 +6185,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return min(displayScale, 4096 / maxDimension)
     }
 
-    private func rebuildInkLayersIfNeeded(includeStrokeCount: Bool = true) {
-        let frame = pageFrame
-        let scale = cacheScale(for: frame.size)
-        let countChanged = includeStrokeCount && inkLayerCount != page.strokes.count
-        guard countChanged || inkLayerSize != frame.size || inkLayerScale != scale else { return }
-        rebuildInkLayers(rebuildIndex: false)
-    }
-
     /// Incrementally paints one completed stroke into its persistent layer.
     /// A nil stroke rebuilds all layers after a non-append mutation.
     private func commitStrokeToCache(_ stroke: InkStroke?) {
@@ -5780,9 +6242,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // rebuild path clears them; normal commits clip the new stroke itself.
         var rebuilt: [CGLayer?] = [nil, nil, nil, nil]
         for layerIndex in 0...3 {
-            let positions = layerBuckets[layerIndex]
-            guard !positions.isEmpty else { continue }
-            let strokes = positions.map { page.strokes[$0] }
+            let strokes = layerBuckets[layerIndex].compactMap { indexedStrokesByID[$0]?.stroke }
+            guard !strokes.isEmpty else { continue }
             guard let layer = makeInkLayer(size: size, scale: scale),
                   let bitmap = layer.context else {
                 invalidateInkLayers()
@@ -5821,28 +6282,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func rebuildStrokeIndex() {
-        strokeIndex.removeAll(keepingCapacity: true)
-        strokeIndex.reserveCapacity(page.strokes.count)
-        strokeIndicesByID.removeAll(keepingCapacity: true)
-        strokeIndicesByID.reserveCapacity(page.strokes.count)
+        indexedStrokesByID.removeAll(keepingCapacity: true)
+        indexedStrokesByID.reserveCapacity(page.strokes.count)
         strokeBoundsCache.removeAll(keepingCapacity: true)
         strokeBoundsCache.reserveCapacity(page.strokes.count)
         spatialGrid.removeAll(keepingCapacity: true)
         spatialGridCellsByID.removeAll(keepingCapacity: true)
         spatialAlwaysIDs.removeAll(keepingCapacity: true)
-        strokeLayerByIndex.removeAll(keepingCapacity: true)
-        strokeLayerByIndex.reserveCapacity(page.strokes.count)
-        for i in 0..<4 { layerBuckets[i].removeAll(keepingCapacity: true) }
+        strokeChildrenByNote.removeAll(keepingCapacity: true)
+        for layer in layerBuckets.indices { layerBuckets[layer].removeAll(keepingCapacity: true) }
 
         let referenceFrame = CGRect(origin: .zero,
             size: CGSize(width: spatialReferenceWidth,
                          height: spatialReferenceWidth * InkGeometry.pageAspect))
         for (index, stroke) in page.strokes.enumerated() {
-            if strokeIndex[stroke.id] == nil { strokeIndex[stroke.id] = index }
-            strokeIndicesByID[stroke.id, default: []].append(index)
             let layer = min(3, max(0, inkLayer(for: stroke)))
-            strokeLayerByIndex.append(layer)
-            layerBuckets[layer].append(index)
+            let order = Double(index) * strokeOrderStride
+            indexedStrokesByID[stroke.id] = IndexedStroke(stroke: stroke,
+                                                           layer: layer, order: order)
+            layerBuckets[layer].append(stroke.id)
+            if let parentID = stroke.noteParent {
+                strokeChildrenByNote[parentID, default: []].insert(stroke.id)
+            }
 
             let bounds = sampleBounds(for: stroke)
             if let previous = strokeBoundsCache[stroke.id], !previous.isNull, !bounds.isNull {
@@ -5857,14 +6318,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
 
             // Tape shadows and folds can extend beyond sample centers; keep
-            // them in every dirty query. Notes use their actual sheet geometry
-            // below, avoiding a full note scan on each viewport/dirty query.
+            // them in every dirty query. Note sheets are indexed by their
+            // stored shape bounds like every other stroke.
             if stroke.tool == .tape { spatialAlwaysIDs.insert(stroke.id) }
             for key in spatialCells(for: stroke, referenceFrame: referenceFrame) {
-                spatialGrid[key, default: []].append(stroke.id)
+                if !(spatialGrid[key]?.contains(stroke.id) ?? false) {
+                    spatialGrid[key, default: []].append(stroke.id)
+                }
                 spatialGridCellsByID[stroke.id, default: []].insert(key)
             }
         }
+        nextStrokeOrder = Double(page.strokes.count) * strokeOrderStride
         spatialGridStale = false
     }
 
@@ -5930,11 +6394,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                            includingAlways: Bool) -> Set<UUID> {
         ensureSpatialGridCurrent()
         guard !canvasRect.isNull, !canvasRect.isEmpty else {
-            return Set(strokeIndicesByID.keys)
+            return Set(indexedStrokesByID.keys)
         }
         let frame = pageFrame
         guard frame.width > 0, frame.height > 0 else {
-            return Set(strokeIndicesByID.keys)
+            return Set(indexedStrokesByID.keys)
         }
         var result = includingAlways ? spatialAlwaysIDs : []
         let padded = canvasRect.insetBy(dx: -64, dy: -64)
@@ -5995,24 +6459,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                          height: spatialReferenceWidth * InkGeometry.pageAspect))
         for id in identifiers {
             removeSpatialEntries(for: id)
-            guard let indices = strokeIndicesByID[id], !indices.isEmpty else { continue }
-            var combinedBounds = CGRect.null
-            var hasBounds = false
-            var alwaysIncluded = false
-            var cells: Set<Int> = []
-            for index in indices where page.strokes.indices.contains(index) &&
-                page.strokes[index].id == id {
-                let stroke = page.strokes[index]
-                let bounds = sampleBounds(for: stroke)
-                if !bounds.isNull {
-                    combinedBounds = hasBounds ? combinedBounds.union(bounds) : bounds
-                    hasBounds = true
-                }
-                if stroke.tool == .tape { alwaysIncluded = true }
-                cells.formUnion(spatialCells(for: stroke, referenceFrame: referenceFrame))
-            }
-            strokeBoundsCache[id] = hasBounds ? combinedBounds : .null
-            if alwaysIncluded { spatialAlwaysIDs.insert(id) }
+            guard let record = indexedStrokesByID[id] else { continue }
+            let stroke = record.stroke
+            let bounds = sampleBounds(for: stroke)
+            strokeBoundsCache[id] = bounds
+            if stroke.tool == .tape { spatialAlwaysIDs.insert(id) }
+            let cells = spatialCells(for: stroke, referenceFrame: referenceFrame)
             if !cells.isEmpty {
                 spatialGridCellsByID[id] = cells
                 for key in cells {
@@ -6024,234 +6476,214 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func removeLayerPosition(_ index: Int, from layer: Int) {
+    private func removeLayerPosition(_ id: UUID, from layer: Int) {
         guard layerBuckets.indices.contains(layer),
-              let position = layerBuckets[layer].firstIndex(of: index) else { return }
+              let position = layerBuckets[layer].firstIndex(of: id) else { return }
         layerBuckets[layer].remove(at: position)
     }
 
-    private func insertLayerPosition(_ index: Int, into layer: Int) {
-        guard layerBuckets.indices.contains(layer) else { return }
+    private func insertLayerPosition(_ id: UUID, into layer: Int) {
+        guard layerBuckets.indices.contains(layer),
+              let order = indexedStrokesByID[id]?.order else { return }
         var bucket = layerBuckets[layer]
         var lower = 0, upper = bucket.count
         while lower < upper {
             let middle = (lower + upper) / 2
-            if bucket[middle] < index { lower = middle + 1 }
+            let middleID = bucket[middle]
+            let middleOrder = indexedStrokesByID[middleID]?.order ?? .greatestFiniteMagnitude
+            let comesBefore = middleOrder == order
+                ? middleID.uuidString < id.uuidString : middleOrder < order
+            if comesBefore { lower = middle + 1 }
             else { upper = middle }
         }
-        if lower == bucket.count || bucket[lower] != index { bucket.insert(index, at: lower) }
+        if lower == bucket.count || bucket[lower] != id { bucket.insert(id, at: lower) }
         layerBuckets[layer] = bucket
     }
 
-    private func updateLayerPosition(_ index: Int) -> Bool {
-        guard page.strokes.indices.contains(index),
-              strokeLayerByIndex.indices.contains(index) else { return false }
-        let oldLayer = strokeLayerByIndex[index]
-        let newLayer = min(3, max(0, inkLayer(for: page.strokes[index])))
-        guard oldLayer != newLayer else { return true }
-        removeLayerPosition(index, from: oldLayer)
-        insertLayerPosition(index, into: newLayer)
-        strokeLayerByIndex[index] = newLayer
-        return true
-    }
-
-    private func removeIndexedPosition(_ index: Int, for id: UUID) -> Bool {
-        guard var indices = strokeIndicesByID[id],
-              let position = indices.firstIndex(of: index) else { return false }
-        indices.remove(at: position)
-        if indices.isEmpty {
-            strokeIndicesByID.removeValue(forKey: id)
-            strokeIndex.removeValue(forKey: id)
+    private func setIndexedStroke(_ stroke: InkStroke, order requestedOrder: Double? = nil) {
+        let old = indexedStrokesByID[stroke.id]
+        let nextOrder = requestedOrder ?? old?.order ?? nextStrokeOrder
+        let nextLayer = min(3, max(0, inkLayer(for: stroke)))
+        let layerPositionChanged: Bool
+        if let old {
+            layerPositionChanged = old.layer != nextLayer || old.order != nextOrder
+            if layerPositionChanged { removeLayerPosition(stroke.id, from: old.layer) }
+            if old.stroke.noteParent != stroke.noteParent,
+               let oldParent = old.stroke.noteParent {
+                strokeChildrenByNote[oldParent]?.remove(stroke.id)
+                if strokeChildrenByNote[oldParent]?.isEmpty == true {
+                    strokeChildrenByNote.removeValue(forKey: oldParent)
+                }
+            }
         } else {
-            strokeIndicesByID[id] = indices
-            strokeIndex[id] = indices[0]
+            layerPositionChanged = true
         }
-        return true
+        indexedStrokesByID[stroke.id] = IndexedStroke(stroke: stroke,
+                                                       layer: nextLayer, order: nextOrder)
+        if let parentID = stroke.noteParent {
+            strokeChildrenByNote[parentID, default: []].insert(stroke.id)
+        }
+        if layerPositionChanged { insertLayerPosition(stroke.id, into: nextLayer) }
+        if nextOrder >= nextStrokeOrder {
+            nextStrokeOrder = nextOrder + strokeOrderStride
+        }
+        refreshSpatialEntries(for: [stroke.id])
     }
 
-    private func addIndexedPosition(_ index: Int, for id: UUID) {
-        var indices = strokeIndicesByID[id] ?? []
-        if !indices.contains(index) {
-            indices.append(index)
-            indices.sort()
-        }
-        strokeIndicesByID[id] = indices
-        strokeIndex[id] = indices.first
-    }
-
-    private func shiftIndexedPosition(_ oldIndex: Int, to newIndex: Int, for id: UUID) -> Bool {
-        guard var indices = strokeIndicesByID[id],
-              let position = indices.firstIndex(of: oldIndex) else { return false }
-        indices[position] = newIndex
-        indices.sort()
-        strokeIndicesByID[id] = indices
-        strokeIndex[id] = indices.first
-        return true
-    }
-
-    /// Refresh geometry/index metadata for a bounded set of IDs. Grid cells,
-    /// unioned fragment bounds, and layer memberships are never rebuilt globally.
-    private func refreshStrokeIndex(for identifiers: Set<UUID>) {
-        guard !identifiers.isEmpty else { return }
-        guard strokeLayerByIndex.count == page.strokes.count else {
-            rebuildAfterIndexFailure("layer-position count")
-            return
-        }
-        for id in identifiers {
-            guard let indices = strokeIndicesByID[id] else { continue }
-            for index in indices {
-                guard page.strokes.indices.contains(index), page.strokes[index].id == id,
-                      updateLayerPosition(index) else {
-                    rebuildAfterIndexFailure("ID/index/layer mapping")
-                    return
+    private func removeIndexedStroke(_ id: UUID) {
+        if let old = indexedStrokesByID.removeValue(forKey: id) {
+            removeLayerPosition(id, from: old.layer)
+            if let parentID = old.stroke.noteParent {
+                strokeChildrenByNote[parentID]?.remove(id)
+                if strokeChildrenByNote[parentID]?.isEmpty == true {
+                    strokeChildrenByNote.removeValue(forKey: parentID)
                 }
             }
         }
-        refreshSpatialEntries(for: identifiers)
+        removeSpatialEntries(for: id)
+    }
+
+    /// Assign order keys only to inserted or moved strokes. Unchanged IDs keep
+    /// their keys across array insertions/removals, so a one-stroke history diff
+    /// does not renumber the entire page suffix.
+    private func orderKeys(in target: [InkStroke], positions: Set<Int>,
+                           rekeyIDs: Set<UUID>) -> [UUID: Double]? {
+        guard !rekeyIDs.isEmpty else { return [:] }
+        let orderedPositions = positions.filter {
+            target.indices.contains($0) && rekeyIDs.contains(target[$0].id)
+        }.sorted()
+        guard Set(orderedPositions.map { target[$0].id }) == rekeyIDs else { return nil }
+        var result: [UUID: Double] = [:]
+        var cursor = 0
+        while cursor < orderedPositions.count {
+            let firstPosition = orderedPositions[cursor]
+            var end = cursor
+            while end + 1 < orderedPositions.count,
+                  orderedPositions[end + 1] == orderedPositions[end] + 1 { end += 1 }
+            let count = end - cursor + 1
+            var leftIndex = firstPosition - 1
+            while leftIndex >= 0 && rekeyIDs.contains(target[leftIndex].id) { leftIndex -= 1 }
+            let lastPosition = orderedPositions[end]
+            var rightIndex = lastPosition + 1
+            while rightIndex < target.count && rekeyIDs.contains(target[rightIndex].id) {
+                rightIndex += 1
+            }
+            let leftKey = leftIndex >= 0
+                ? indexedStrokesByID[target[leftIndex].id]?.order : nil
+            let rightKey = rightIndex < target.count
+                ? indexedStrokesByID[target[rightIndex].id]?.order : nil
+            if let leftKey, let rightKey {
+                let step = (rightKey - leftKey) / Double(count + 1)
+                guard step > 0.000001 else { return nil }
+                for offset in 0..<count {
+                    let id = target[orderedPositions[cursor + offset]].id
+                    result[id] = leftKey + step * Double(offset + 1)
+                }
+            } else if let leftKey {
+                for offset in 0..<count {
+                    let id = target[orderedPositions[cursor + offset]].id
+                    result[id] = leftKey + strokeOrderStride * Double(offset + 1)
+                }
+            } else if let rightKey {
+                for offset in 0..<count {
+                    let id = target[orderedPositions[cursor + offset]].id
+                    result[id] = rightKey - strokeOrderStride * Double(count - offset)
+                }
+            } else {
+                for offset in 0..<count {
+                    let id = target[orderedPositions[cursor + offset]].id
+                    result[id] = Double(orderedPositions[cursor + offset]) * strokeOrderStride
+                }
+            }
+            cursor = end + 1
+        }
+        return result
+    }
+
+    /// Refresh geometry/index metadata for a bounded set of IDs. Supplying the
+    /// changed values avoids searching the page array for each ID.
+    private func refreshStrokeIndex(for identifiers: Set<UUID>,
+                                    using changedStrokes: [InkStroke]) {
+        guard !identifiers.isEmpty else { return }
+        for stroke in changedStrokes where identifiers.contains(stroke.id) {
+            setIndexedStroke(stroke)
+        }
 #if DEBUG
         debugCheckStrokeIndexConsistency(for: identifiers)
 #endif
     }
 
     private func appendStrokeAndIndex(_ stroke: InkStroke) {
-        guard strokeLayerByIndex.count == page.strokes.count else {
-            page.strokes.append(stroke)
-            rebuildAfterIndexFailure("append position count")
-            return
-        }
-        let index = page.strokes.count
         page.strokes.append(stroke)
-        addIndexedPosition(index, for: stroke.id)
-        let layer = min(3, max(0, inkLayer(for: stroke)))
-        strokeLayerByIndex.append(layer)
-        insertLayerPosition(index, into: layer)
-        refreshSpatialEntries(for: [stroke.id])
+        setIndexedStroke(stroke, order: nextStrokeOrder)
 #if DEBUG
         debugCheckStrokeIndexConsistency(for: [stroke.id])
 #endif
     }
 
-    /// Reconcile a replaced page snapshot by splicing only the changed ID span.
-    /// Index-number shifts in the suffix are cheap scalar updates; sample bounds
-    /// and grid memberships are refreshed only for changed IDs.
+    /// Reconcile a page snapshot by updating only IDs in the stored diff. Stable
+    /// order keys make append, erase, undo, redo and scrub index work O(diff).
     private func synchronizeStrokeIndex(from before: [InkStroke],
                                         changedIDs: Set<UUID>,
-                                        changedIndices: Set<Int>? = nil) {
+                                        changedIndices: Set<Int>? = nil,
+                                        historySourceIndices: Set<Int>? = nil,
+                                        historyTargetIndices: Set<Int>? = nil,
+                                        historyOrderChanged: Bool = false) {
         let after = page.strokes
-        let sameIDOrder: Bool
-        if before.count == after.count, changedIndices != nil {
-            sameIDOrder = true // The caller supplies exact positions for ID replacements.
-        } else if before.count == after.count {
-            sameIDOrder = before.indices.allSatisfy { before[$0].id == after[$0].id }
-        } else { sameIDOrder = false }
+        let sourcePositions: Set<Int>
+        let targetPositions: Set<Int>
+        let affectedIDs: Set<UUID>
+        let orderChanged: Bool
+        if let source = historySourceIndices, let target = historyTargetIndices {
+            sourcePositions = source
+            targetPositions = target
+            affectedIDs = changedIDs
+            orderChanged = historyOrderChanged
+        } else if let changedIndices, before.count == after.count {
+            sourcePositions = changedIndices
+            targetPositions = changedIndices
+            affectedIDs = changedIDs
+            orderChanged = false
+        } else {
+            // This compatibility path is for older non-history mutations that
+            // have not yet supplied an explicit delta. History transitions and
+            // eraser updates always pass positions and never enter this scan.
+            let delta = HistoryEntry(before: before, after: after)
+            sourcePositions = delta.changedBeforeIndices
+            targetPositions = delta.changedAfterIndices
+            affectedIDs = delta.changedIDs
+            orderChanged = delta.idOrderChanged
+        }
+        var indexedIDs = affectedIDs
+        for index in sourcePositions where before.indices.contains(index) {
+            indexedIDs.insert(before[index].id)
+        }
+        for index in targetPositions where after.indices.contains(index) {
+            indexedIDs.insert(after[index].id)
+        }
+        var targetStrokes: [UUID: InkStroke] = [:]
+        for index in targetPositions where after.indices.contains(index) {
+            let stroke = after[index]
+            if indexedIDs.contains(stroke.id) { targetStrokes[stroke.id] = stroke }
+        }
+        let removedIDs = indexedIDs.subtracting(targetStrokes.keys)
+        for id in removedIDs { removeIndexedStroke(id) }
 
-        if sameIDOrder, strokeLayerByIndex.count == before.count {
-            var positions = changedIndices ?? []
-            if changedIndices == nil {
-                for id in changedIDs { positions.formUnion(strokeIndicesByID[id] ?? []) }
-            }
-            var affected = changedIDs
-            for index in positions where before.indices.contains(index) && after.indices.contains(index) {
-                let previous = before[index]
-                let current = after[index]
-                affected.insert(previous.id)
-                affected.insert(current.id)
-                if previous.id != current.id {
-                    guard removeIndexedPosition(index, for: previous.id) else {
-                        rebuildAfterIndexFailure("replace old ID at \(index)")
-                        return
-                    }
-                    addIndexedPosition(index, for: current.id)
-                }
-                guard updateLayerPosition(index) else {
-                    rebuildAfterIndexFailure("replace layer at \(index)")
-                    return
-                }
-            }
-            refreshSpatialEntries(for: affected)
+        var rekeyIDs = Set(targetStrokes.keys.filter { indexedStrokesByID[$0] == nil })
+        if orderChanged { rekeyIDs.formUnion(targetStrokes.keys) }
+        var keys = orderKeys(in: after, positions: targetPositions, rekeyIDs: rekeyIDs)
+        if keys == nil {
+            // Extremely dense repeated reorders can exhaust a fractional gap.
+            // Rebalance is a rare recovery path; ordinary history remains O(diff).
+            rebuildStrokeIndex()
+            return
+        }
+        for (id, stroke) in targetStrokes {
+            setIndexedStroke(stroke, order: keys?[id])
+        }
 #if DEBUG
-            debugCheckStrokeIndexConsistency(for: affected)
+        debugCheckStrokeIndexConsistency(for: indexedIDs)
 #endif
-            return
-        }
-
-        guard strokeLayerByIndex.count == before.count else {
-            rebuildAfterIndexFailure("snapshot layer-position count")
-            return
-        }
-        var prefix = 0
-        while prefix < min(before.count, after.count),
-              before[prefix].id == after[prefix].id { prefix += 1 }
-        var suffix = 0
-        while suffix < before.count - prefix, suffix < after.count - prefix,
-              before[before.count - 1 - suffix].id ==
-                after[after.count - 1 - suffix].id { suffix += 1 }
-        let oldEnd = before.count - suffix
-        let newEnd = after.count - suffix
-        let shift = newEnd - oldEnd
-        var affected = changedIDs
-        for index in prefix..<oldEnd { affected.insert(before[index].id) }
-        for index in prefix..<newEnd { affected.insert(after[index].id) }
-
-        for index in prefix..<oldEnd {
-            guard removeIndexedPosition(index, for: before[index].id) else {
-                rebuildAfterIndexFailure("remove changed ID at \(index)")
-                return
-            }
-        }
-        if shift > 0 {
-            // Move right-to-left so repeated IDs cannot collide with positions
-            // that have not shifted yet.
-            for oldIndex in (oldEnd..<before.count).reversed() {
-                let id = before[oldIndex].id
-                guard shiftIndexedPosition(oldIndex, to: oldIndex + shift, for: id) else {
-                    rebuildAfterIndexFailure("shift suffix ID at \(oldIndex)")
-                    return
-                }
-            }
-        } else if shift < 0 {
-            // Move left-to-right for the symmetric left-shift case.
-            for oldIndex in oldEnd..<before.count {
-                let id = before[oldIndex].id
-                guard shiftIndexedPosition(oldIndex, to: oldIndex + shift, for: id) else {
-                    rebuildAfterIndexFailure("shift suffix ID at \(oldIndex)")
-                    return
-                }
-            }
-        }
-
-        for layer in layerBuckets.indices {
-            var shifted: [Int] = []
-            shifted.reserveCapacity(layerBuckets[layer].count)
-            for index in layerBuckets[layer] {
-                if index < prefix { shifted.append(index) }
-                else if index >= oldEnd { shifted.append(index + shift) }
-            }
-            layerBuckets[layer] = shifted
-        }
-        var newLayers: [Int] = []
-        newLayers.reserveCapacity(after.count)
-        if prefix > 0 { newLayers.append(contentsOf: strokeLayerByIndex[..<prefix]) }
-        for index in prefix..<newEnd {
-            let layer = min(3, max(0, inkLayer(for: after[index])))
-            newLayers.append(layer)
-            insertLayerPosition(index, into: layer)
-        }
-        if oldEnd < before.count {
-            newLayers.append(contentsOf: strokeLayerByIndex[oldEnd..<before.count])
-        }
-        strokeLayerByIndex = newLayers
-        for index in prefix..<newEnd { addIndexedPosition(index, for: after[index].id) }
-
-        // Content-only edits can also affect IDs in the preserved prefix/suffix.
-        for id in affected {
-            if let indices = strokeIndicesByID[id], let first = indices.first {
-                strokeIndex[id] = first
-            } else {
-                strokeIndex.removeValue(forKey: id)
-            }
-        }
-        refreshStrokeIndex(for: affected)
     }
 
 #if DEBUG
@@ -6260,49 +6692,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             size: CGSize(width: spatialReferenceWidth,
                          height: spatialReferenceWidth * InkGeometry.pageAspect))
         for id in identifiers {
-            let indices = strokeIndicesByID[id] ?? []
-            guard indices == indices.sorted(), strokeIndex[id] == indices.first else {
-                spatialGridStale = true
-                print("DEBUG index consistency mismatch for \(id); full rebuild fallback")
-                rebuildStrokeIndex()
-                return
-            }
-            var expectedBounds = CGRect.null
-            var hasBounds = false
-            var expectedCells: Set<Int> = []
-            var expectedAlways = false
-            for index in indices {
-                guard page.strokes.indices.contains(index), page.strokes[index].id == id else {
+            guard let record = indexedStrokesByID[id] else {
+                if spatialGridCellsByID[id] != nil || strokeBoundsCache[id] != nil {
                     spatialGridStale = true
-                    print("DEBUG stale stroke position for \(id); full rebuild fallback")
                     rebuildStrokeIndex()
-                    return
                 }
-                let stroke = page.strokes[index]
-                let bounds = sampleBounds(for: stroke)
-                if !bounds.isNull {
-                    expectedBounds = hasBounds ? expectedBounds.union(bounds) : bounds
-                    hasBounds = true
-                }
-                expectedCells.formUnion(spatialCells(for: stroke, referenceFrame: referenceFrame))
-                if stroke.tool == .tape { expectedAlways = true }
-                let layer = min(3, max(0, inkLayer(for: stroke)))
-                guard strokeLayerByIndex.indices.contains(index),
-                      strokeLayerByIndex[index] == layer,
-                      containsLayerPosition(index, in: layerBuckets[layer]) else {
-                    spatialGridStale = true
-                    print("DEBUG layer bucket mismatch for \(id); full rebuild fallback")
-                    rebuildStrokeIndex()
-                    return
-                }
+                continue
             }
-            let expectedCachedBounds: CGRect? = indices.isEmpty ? nil : expectedBounds
-            guard (spatialGridCellsByID[id] ?? []) == expectedCells,
+            let stroke = record.stroke
+            let bounds = sampleBounds(for: stroke)
+            let expectedCells = spatialCells(for: stroke, referenceFrame: referenceFrame)
+            let expectedAlways = stroke.tool == .tape
+            guard let pagePosition = pageIndex(of: id),
+                  page.strokes.indices.contains(pagePosition),
+                  page.strokes[pagePosition].id == id,
+                  strokeBoundsCache[id] == bounds,
+                  (spatialGridCellsByID[id] ?? []) == expectedCells,
                   expectedCells.allSatisfy({ spatialGrid[$0]?.contains(id) == true }),
                   spatialAlwaysIDs.contains(id) == expectedAlways,
-                  expectedCachedBounds == strokeBoundsCache[id] else {
+                  record.layer == min(3, max(0, inkLayer(for: stroke))),
+                  layerBuckets[record.layer].contains(id) else {
                 spatialGridStale = true
-                print("DEBUG spatial-grid/bounds mismatch for \(id); full rebuild fallback")
+                print("DEBUG stroke index mismatch for \(id); full rebuild fallback")
                 rebuildStrokeIndex()
                 return
             }
@@ -6310,35 +6721,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 #endif
 
-    private func containsLayerPosition(_ index: Int, in bucket: [Int]) -> Bool {
-        var lower = 0, upper = bucket.count
-        while lower < upper {
-            let middle = (lower + upper) / 2
-            if bucket[middle] < index { lower = middle + 1 }
-            else { upper = middle }
-        }
-        return lower < bucket.count && bucket[lower] == index
-    }
-
     // One renderer for the canvas and the screenshot: no UI chrome/handles are
     // captured in the exported paper image.
     private func drawInk(in ctx: CGContext, frame: CGRect,
                          includePredictedGhost: Bool = false,
                          limitedTo dirty: CGRect? = nil) {
-        var limitedBuckets: [[Int]]?
+        var renderBuckets: [[InkStroke]] = [[], [], [], []]
         if let dirty {
             let candidateIDs = strokeIDs(near: dirty)
-            var candidateIndices: [Int] = []
-            for id in candidateIDs {
-                candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
+            for stroke in indexedStrokes(for: candidateIDs) {
+                renderBuckets[min(3, max(0, inkLayer(for: stroke)))].append(stroke)
             }
-            candidateIndices.sort()
-            var buckets: [[Int]] = [[], [], [], []]
-            for index in candidateIndices where page.strokes.indices.contains(index) {
-                let layer = min(3, max(0, inkLayer(for: page.strokes[index])))
-                buckets[layer].append(index)
+        } else {
+            // Full-render fallbacks (and screenshots) must observe in-flight
+            // edits that intentionally have not been written back to the index.
+            for stroke in page.strokes {
+                renderBuckets[min(3, max(0, inkLayer(for: stroke)))].append(stroke)
             }
-            limitedBuckets = buckets
         }
         ctx.saveGState()
         ctx.clip(to: frame)
@@ -6355,8 +6754,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     renderInk(ink, in: ctx, frame: frame, preview: false)
                 }
             }
-            let positions = limitedBuckets?[layer] ?? layerBuckets[layer]
-            let strokes = positions.map { page.strokes[$0] }
+            let strokes = renderBuckets[layer]
             for stroke in orderedLayerStrokes(strokes, layer: layer) {
                 // During transfer, selected ink floats above all notes. Its
                 // original parent remains unchanged until touch-up/Undo.
@@ -6415,10 +6813,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             (dropTargetNoteID != nil || dragSourceNoteID != nil)
         let parentID = transferring ? dropTargetNoteID : stroke.noteParent
         if let parentID {
-            guard let index = strokeIndex[parentID], index < page.strokes.count,
-                  page.strokes[index].isNote,
-                  !page.strokes[index].noteCollapsed else { return }
-            let parent = page.strokes[index]
+            guard let parent = currentStroke(withID: parentID),
+                  parent.isNote, !parent.noteCollapsed else { return }
             let box = StickyNoteGeometry.rect(parent)
             let clip = CGRect(x: frame.minX + box.minX * frame.width,
                               y: frame.minY + box.minY * frame.height,
@@ -6885,11 +7281,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Fingertip placement and Pencil-tip occlusion need a real snap zone.
         // Keep the same physical screen-space distance on both page axes.
         let reach = 15 / max(1, pageFrame.width)
-        let count = max(0, page.strokes.count - (excludingCurrent ? 1 : 0))
-        let candidateIndices: [Int]
+        let excludedCurrentID = excludingCurrent ? page.strokes.last?.id : nil
+        let candidateIDs: Set<UUID>
         if page.strokes.count < 20 || spatialGrid.isEmpty {
             // Tiny pages are cheaper to scan; an unbuilt grid must never omit anchors.
-            candidateIndices = Array(0..<count)
+            candidateIDs = Set(indexedStrokesByID.keys)
         } else {
             let frame = pageFrame
             let radiusX = reach * frame.width
@@ -6898,14 +7294,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 x: frame.minX + position.x * frame.width - radiusX,
                 y: frame.minY + position.y * frame.height - radiusY,
                 width: 2 * radiusX, height: 2 * radiusY)
-            let candidateIDs = strokeIDs(near: query, includingAlways: false)
-            var nearby: [Int] = []
-            for id in candidateIDs {
-                if let indices = strokeIndicesByID[id] {
-                    nearby.append(contentsOf: indices.filter { $0 < count })
-                }
-            }
-            candidateIndices = nearby.sorted()
+            candidateIDs = strokeIDs(near: query, includingAlways: false)
+        }
+        let candidates = indexedStrokes(for: candidateIDs).filter {
+            $0.id != excludedCurrentID
         }
         var closest: CGPoint?
         var bestDistance = reach
@@ -6914,8 +7306,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                  (candidate.y - position.y) * InkGeometry.pageAspect)
             if distance < bestDistance { closest = candidate; bestDistance = distance }
         }
-        for index in candidateIndices {
-            let stroke = page.strokes[index]
+        for stroke in candidates {
             if excludingIDs.contains(stroke.id) { continue }
             let targetFamily = family ?? activePenFamily
             guard targetFamily != .tape, stroke.tool != .tape,
@@ -7074,8 +7465,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func eraseAtPoints(_ points: [CGPoint]) {
         guard !points.isEmpty else { return }
         if let id = eraserNoteID {
-            guard let index = strokeIndex[id], page.strokes.indices.contains(index),
-                  page.strokes[index].isNote else { return }
+            guard indexedStrokesByID[id]?.stroke.isNote == true else { return }
         }
         // A drag across a note boundary keeps its STARTING ink region.
         // The note is never an eraser target; the other region isn't either.
@@ -7084,17 +7474,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let before = page.strokes
         let sweep = eraserSweepRect(for: points, frame: frame, inkPadding: 0)
         let candidateIDs = strokeIDs(near: sweep, includingAlways: true)
-        var candidateIndices: Set<Int> = []
-        for id in candidateIDs {
-            candidateIndices.formUnion(strokeIndicesByID[id] ?? [])
-        }
-        let orderedCandidates = candidateIndices.sorted(by: >)
+        let orderedCandidates = indexedStrokes(for: candidateIDs).reversed()
         var replacements: [Int: [InkStroke]] = [:]
         var changedIDs: Set<UUID> = []
         var changedRegion = eraserDirtyRegion
         var changedInkPadding: CGFloat = 0
         var changedShapeBounds = CGRect.null
-        for index in orderedCandidates where before.indices.contains(index) {
+        for candidate in orderedCandidates {
+            guard let index = pageIndex(of: candidate.id), before.indices.contains(index) else { continue }
             let stroke = before[index]
             // A stroke cannot cross ownership boundaries during one erase.
             if stroke.isNote || stroke.noteParent != eraserNoteID { continue }
@@ -7151,18 +7538,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             var updated: [InkStroke] = []
             let capacityDelta = replacements.values.reduce(0) { $0 + $1.count - 1 }
             updated.reserveCapacity(max(0, before.count + capacityDelta))
+            var changedAfterIndices: Set<Int> = []
             var sourceIndex = 0
+            var targetIndex = 0
             for index in replacements.keys.sorted() {
-                if sourceIndex < index { updated.append(contentsOf: before[sourceIndex..<index]) }
-                updated.append(contentsOf: replacements[index] ?? [])
+                if sourceIndex < index {
+                    updated.append(contentsOf: before[sourceIndex..<index])
+                    targetIndex += index - sourceIndex
+                }
+                for piece in replacements[index] ?? [] {
+                    updated.append(piece)
+                    changedAfterIndices.insert(targetIndex)
+                    targetIndex += 1
+                }
                 sourceIndex = index + 1
             }
-            if sourceIndex < before.count { updated.append(contentsOf: before[sourceIndex...]) }
+            if sourceIndex < before.count {
+                updated.append(contentsOf: before[sourceIndex...])
+            }
             page.strokes = updated
-            let unchangedCountAtReplacements = replacements.values.allSatisfy { $0.count == 1 }
-            let changedIndices = unchangedCountAtReplacements ? Set(replacements.keys) : nil
             synchronizeStrokeIndex(from: before, changedIDs: changedIDs,
-                                   changedIndices: changedIndices)
+                                   historySourceIndices: Set(replacements.keys),
+                                   historyTargetIndices: changedAfterIndices)
         }
         eraserDirtyRegion = changedRegion
         var liveDirty = eraserSweepRect(for: points, frame: frame,
@@ -7878,10 +8275,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     rebuildInkLayers(rebuildIndex: false)
                 }
             } else if endedTool != .lasso {
-                if let strokeID, let index = strokeIndex[strokeID],
-                   index < page.strokes.count, page.strokes[index].id == strokeID {
-                    refreshStrokeIndex(for: [strokeID])
-                    commitStrokeToCache(page.strokes[index])
+                if let strokeID, let stroke = indexedStrokesByID[strokeID]?.stroke {
+                    commitStrokeToCache(stroke)
                 } else if let strokeID, page.strokes.contains(where: { $0.id == strokeID }) {
                     rebuildInkLayers()
                 }
@@ -8077,7 +8472,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if tool != .eraser, page.strokes.last?.samples.isEmpty == true {
                     let beforeRemoval = page.strokes
                     let removed = page.strokes.removeLast()
-                    synchronizeStrokeIndex(from: beforeRemoval, changedIDs: [removed.id])
+                    synchronizeStrokeIndex(from: beforeRemoval, changedIDs: [removed.id],
+                        historySourceIndices: [beforeRemoval.count - 1],
+                        historyTargetIndices: [])
                 }
                 if cancelled, let before = pendingHistoryBefore {
                     page.strokes = before
@@ -8260,7 +8657,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               hypot(panVelocity.x, panVelocity.y) > 35 else {
             zoom = targetZoom
             pan = target
-            rebuildInkLayersIfNeeded(includeStrokeCount: false)
+            // Preserve the retained raster through the release; draw scales it
+            // into the final frame instead of rebuilding at the settled zoom.
             viewportCacheNeedsRebuild = false
             updateLaserVisibleRegion()
             invalidateInk(bounds)
@@ -8295,7 +8693,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoom = targetZoom
             pan = target
             stopSpring()
-            rebuildInkLayersIfNeeded(includeStrokeCount: false)
+            // Settling stops animation only; the page stays on its retained
+            // source raster and is scaled by drawCachedInk at the new zoom.
             viewportCacheNeedsRebuild = false
         }
         updateLaserVisibleRegion()
