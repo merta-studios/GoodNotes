@@ -4,7 +4,7 @@
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
-| 58 | `GoodNotesBetaV58.swiftpm` | PR folgt | Pan/Pinch/Zoom kompositieren die Seite als eine GPU-Ebene statt sie pro Frame neu zu rastern; eine Lasso-Verschiebung transformiert ein einmal gerastertes Auswahlbild; Radieren bleibt auf den Sweep begrenzt. iPad-Test ausstehend. |
+| 58 | `GoodNotesBetaV58.swiftpm` | [#69](https://github.com/merta-studios/GoodNotes/pull/69) | Pan/Pinch/Zoom kompositieren die Seite als eine GPU-Ebene statt sie pro Frame neu zu rastern; eine Lasso-Verschiebung transformiert ein einmal gerastertes Auswahlbild; Radieren bleibt auf den Sweep begrenzt. iPad-Test ausstehend. |
 | 57 | `GoodNotesBetaV57.swiftpm` | [#68](https://github.com/merta-studios/GoodNotes/pull/68) | Zoom/Pan zeigen das feste CGLayer-Backing statt alte Vektorstriche erneut zu rasterisieren; Änderungen reparieren nur den geänderten Bereich samt räumlich gefundenen Überlappungen. iPad-Test ausstehend. |
 | 56 | `GoodNotesBetaV56.swiftpm` | [#67](https://github.com/merta-studios/GoodNotes/pull/67) | Verzögert viewportabhängige Rasterarbeit bis zum Ende von Pinch/Pan und nutzt räumliche Kandidaten für lokale Trefferprüfungen; iPad-Leistungsmessung ausstehend. |
 | 1 | `GoodNotesBetaV1.swiftpm` | [#5](https://github.com/merta-studios/GoodNotes/pull/5) | Erste benannte Beta-Version: schlankere Leisten, glattere Striche, Zoom-Gummiband und leere schwebende Zusatzleiste. |
