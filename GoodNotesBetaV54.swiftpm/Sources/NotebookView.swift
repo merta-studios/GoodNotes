@@ -5901,12 +5901,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         invalidateInk(bounds)
     }
 
+    /// Layer 3 paints every note sheet, then the ink that belongs to it. Built
+    /// from a child index, so the cost is proportional to the strokes in this
+    /// layer instead of note_count × stroke_count.
     private func orderedLayerStrokes(_ strokes: [InkStroke], layer: Int) -> [InkStroke] {
         guard layer == 3 else { return strokes }
+        var children: [UUID: [Int]] = [:]
+        var notes: [Int] = []
+        for index in strokes.indices {
+            if strokes[index].isNote {
+                notes.append(index)
+            } else if let parent = strokes[index].noteParent {
+                children[parent, default: []].append(index)
+            }
+        }
         var result: [InkStroke] = []
-        for note in strokes where note.isNote {
-            result.append(note)
-            result.append(contentsOf: strokes.filter { $0.noteParent == note.id })
+        result.reserveCapacity(strokes.count)
+        for index in notes {
+            result.append(strokes[index])
+            for child in children[strokes[index].id] ?? [] {
+                result.append(strokes[child])
+            }
         }
         return result
     }
@@ -5915,15 +5930,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// painted before the ink that belongs to it.
     private func orderedLayerIndices(_ indices: [Int], layer: Int) -> [Int] {
         guard layer == 3 else { return indices }
+        // Same order as orderedLayerStrokes, on slots: notes first, then their
+        // own ink. One child index instead of a scan per note.
+        var children: [UUID: [Int]] = [:]
+        var notes: [Int] = []
+        for index in indices where page.strokes.indices.contains(index) {
+            if page.strokes[index].isNote {
+                notes.append(index)
+            } else if let parent = page.strokes[index].noteParent {
+                children[parent, default: []].append(index)
+            }
+        }
         var result: [Int] = []
-        for index in indices where page.strokes.indices.contains(index) &&
-            page.strokes[index].isNote {
+        result.reserveCapacity(indices.count)
+        for index in notes {
             result.append(index)
-            let parentID = page.strokes[index].id
-            result.append(contentsOf: indices.filter {
-                page.strokes.indices.contains($0) &&
-                page.strokes[$0].noteParent == parentID
-            })
+            for child in children[page.strokes[index].id] ?? [] {
+                result.append(child)
+            }
         }
         return result
     }

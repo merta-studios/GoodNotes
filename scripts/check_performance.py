@@ -358,5 +358,15 @@ frame_body = view[edit_start:edit_end]
 assert "page.strokes.last(where:" not in frame_body, "the note drop target scans the page"
 assert "note(at: point)" in frame_body, "the note drop target uses the note index"
 
+
+# P21: the note grouping used by every draw and every bake slice must not scan
+# the layer once per note.
+for name in ("orderedLayerStrokes(_ strokes: [InkStroke]", "orderedLayerIndices(_ indices: [Int]"):
+    start = view.index(name)
+    end = view.index("\n    }", start)
+    body = view[start:end]
+    assert "filter {" not in body, f"{name} filters the layer per note"
+    assert "children[" in body, f"{name} builds a child index"
+
 print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 plus P18/P19/P20 source properties, "
       "12 radial-from-first comparisons and evaluated sweep coverage cases")
