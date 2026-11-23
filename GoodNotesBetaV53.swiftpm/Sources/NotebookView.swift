@@ -246,6 +246,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var transformStart: CGPoint = .zero
     private var transformBounds: CGRect = .zero
     private var transformBefore: [InkStroke] = []
+    // Slots the running transform owns. Only these are rewritten per frame;
+    // every other page slot keeps its value untouched.
+    private var transformTouchedSlots: [Int] = []
+    // Last frame's invalidation. Replacing it (instead of unioning into the
+    // whole view) keeps the live redraw of a drag proportional to the moved
+    // ink rather than to the page.
+    private var transformPaintedUnion: CGRect = .null
+    private var transformPixelWindow: CGRect = .null
+    // True while a drag moves a note sheet, which carries its own fold/shadow
+    // and clips its children: that case keeps the whole-view invalidation.
+    private var transformMovesNoteSheet = false
     private var transformPathSnapshot: [CGPoint] = []
     private var pastePoint: CGPoint = .zero
     private var pasteMenuInteraction: UIEditMenuInteraction!
@@ -3572,6 +3583,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformTouch = touch
         transformStart = normalized(screenPoint)
         transformBefore = page.strokes
+        transformTouchedSlots = transformSlots(for: selectedIDs)
+        transformPaintedUnion = .null
+        transformPixelWindow = .null
+        transformMovesNoteSheet = transformTouchedSlots.contains {
+            page.strokes.indices.contains($0) && page.strokes[$0].isNote
+        }
         transformBounds = bounds
         transformPathSnapshot = selectionPath
         lastRotationSnap = nil
@@ -3910,8 +3927,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return transformed
         }
-        let updated: [InkStroke] = transformBefore.map(updatedStroke)
-        page.strokes = updated
+        // Only the slots this transform owns are rewritten. The former
+        // transformBefore.map rebuilt the complete page array on every frame.
+        for index in transformTouchedSlots where transformBefore.indices.contains(index) {
+            page.strokes[index] = updatedStroke(transformBefore[index])
+        }
+        // A fragment drag may also merge or close a chain; both mutate the page
+        // order, so the drag refreshes its slot list afterwards.
+        if mergingFragment != nil || closingFragment {
+            transformTouchedSlots = transformSlots(for: selectedIDs)
+        }
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         let editingNoteShapeInPoints: Bool
@@ -3934,8 +3959,65 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if directHandle, let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
         }
-        invalidateInk(bounds)
+        invalidateTransformFrame()
         updateSelectionOverlay()
+    }
+
+    /// Invalidates the union of this frame's and the previous frame's moved ink.
+    /// The window only ever contains the selection and its grips, so the live
+    /// renderer never has to paint the whole page - including the moment a grip
+    /// or the rotate lever is shown, which the window always covers.
+    private func invalidateTransformFrame() {
+        var union = CGRect.null
+        for index in transformTouchedSlots where page.strokes.indices.contains(index) {
+            let rect = dirtyRect(for: page.strokes[index], frame: frame)
+            union = union.isNull ? rect : union.union(rect)
+        }
+        guard !union.isNull, !transformMovesNoteSheet else {
+            // A moved note sheet paints a fold shadow beyond its own bounds and
+            // clips its children; without reachable bounds the whole view is
+            // the only safe window. Both cases keep the full invalidation.
+            transformPixelWindow = .null
+            invalidateInk(bounds)
+            return
+        }
+        // The overlay and the handle layer are separate views, so the window is
+        // bounded by its content: the transformed ink of this frame and of the
+        // previous one, plus the grip radius between them.
+        let window = union.insetBy(dx: -26, dy: -26)
+        var repaint = window
+        if !transformPaintedUnion.isNull { repaint = repaint.union(transformPaintedUnion) }
+        transformPaintedUnion = window
+        transformPixelWindow = window
+        invalidateInk(repaint)
+    }
+
+    /// Page slots the running transform owns: the selected strokes, the ink
+    /// attached to a selected note, and the note sheets that own selected ink.
+    /// Built once per drag from the ID index instead of scanning the page.
+    private func transformSlots(for ids: Set<UUID>) -> [Int] {
+        var slots: [Int] = []
+        var related = Set<UUID>()
+        for id in ids {
+            slots.append(contentsOf: strokeIndices(of: id))
+            // A selected stroke follows its note and a selected note carries
+            // its own ink; `updatedStroke` moves both, so both must be painted.
+            if let stroke = indexedStroke(withID: id), let parent = stroke.noteParent {
+                related.insert(parent)
+            }
+        }
+        for id in related {
+            slots.append(contentsOf: strokeIndices(of: id))
+        }
+        for id in ids {
+            guard let note = indexedStroke(withID: id), note.isNote else { continue }
+            for index in layerBuckets[3] where page.strokes.indices.contains(index) &&
+                page.strokes[index].noteParent == id {
+                slots.append(index)
+            }
+        }
+        if slots.count > 1 { slots.sort() }
+        return slots
     }
 
     // A V31 merge originally bundled five optional bindings, an index check,
@@ -3992,6 +4074,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         mergingFragment = nil
         transformTouch = nil
         transformBefore.removeAll()
+        transformTouchedSlots.removeAll(keepingCapacity: true)
+        transformPaintedUnion = .null
+        transformPixelWindow = .null
+        transformMovesNoteSheet = false
         transformHandle = nil
         transformRotation = false
         if let id = selectionDirectShape, let stroke = indexedStroke(withID: id),
@@ -5324,9 +5410,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     limitedTo: dirty)
             return
         }
-        // A running scrub or a live selection transform rewrites the strokes
-        // themselves; the retained pixels do not describe them any more.
-        if scrubOriginal != nil || transformTouch != nil {
+        // A live selection transform rewrites only its own slots; the retained
+        // pixels still describe the rest of the page, so the raster stays and
+        // only the moved ink inside its window is painted live.
+        if transformTouch != nil, !transformPixelWindow.isNull {
+            var repaint = transformPixelWindow
+            if !transformPaintedUnion.isNull {
+                repaint = repaint.union(transformPaintedUnion)
+            }
+            ctx.saveGState()
+            ctx.clip(to: frame.intersection(repaint))
+            drawRetainedRaster(in: ctx, frame: frame,
+                               skipping: repaint.insetBy(dx: 2, dy: 2))
+            ctx.restoreGState()
+            drawTransformWindow(in: ctx, frame: frame, window: repaint)
+            return
+        }
+        if transformTouch != nil {
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+            return
+        }
+        // A running scrub rewrites the whole page array; the retained pixels do
+        // not describe it any more.
+        if scrubOriginal != nil {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
@@ -5339,28 +5445,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let writing = activePencil != nil && tool != .lasso
-        let rasterMatchesViewport = inkLayerSize == frame.size
         // Strokes beyond the retained prefix are not rasterized yet. They are
         // painted live, exactly like the stroke that is currently written.
         let tailStart = inkLayerCount
         ctx.saveGState()
         ctx.clip(to: frame.intersection(dirty))
         for layerIndex in 0...3 {
-            if let layer = inkLayers[layerIndex] {
-                if rasterMatchesViewport {
-                    ctx.draw(layer, at: frame.origin)
-                } else {
-                    // The raster was baked for another zoom level. Scaling the
-                    // retained pixels keeps the frame free of page work; the
-                    // settled viewport re-bakes them at full resolution.
-                    ctx.saveGState()
-                    ctx.translateBy(x: frame.minX, y: frame.minY)
-                    ctx.scaleBy(x: frame.width / inkLayerSize.width,
-                                y: frame.height / inkLayerSize.height)
-                    ctx.draw(layer, at: .zero)
-                    ctx.restoreGState()
-                }
-            }
+            drawRetainedLayer(layerIndex, in: ctx, frame: frame)
             if tailStart < page.strokes.count {
                 for index in tailStart..<page.strokes.count {
                     let current = page.strokes[index]
@@ -5380,6 +5471,74 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                inkLayer(for: ghost) == layerIndex {
                 drawPredictedGhost(in: ctx, frame: frame)
             }
+        }
+        ctx.restoreGState()
+    }
+
+    private func dirtQueryCoversTransform(_ dirty: CGRect) -> Bool {
+        !transformPixelWindow.isNull && dirty.contains(transformPixelWindow.insetBy(dx: -1, dy: -1))
+    }
+
+    /// Blits one retained layer. A raster baked for another viewport size is
+    /// drawn scaled: that is the only difference a zoom is allowed to cause.
+    private func drawRetainedLayer(_ layerIndex: Int, in ctx: CGContext, frame: CGRect) {
+        guard let layer = inkLayers[layerIndex] else { return }
+        if inkLayerSize == frame.size {
+            ctx.draw(layer, at: frame.origin)
+        } else {
+            ctx.saveGState()
+            ctx.translateBy(x: frame.minX, y: frame.minY)
+            ctx.scaleBy(x: frame.width / inkLayerSize.width,
+                        y: frame.height / inkLayerSize.height)
+            ctx.draw(layer, at: .zero)
+            ctx.restoreGState()
+        }
+    }
+
+    /// Blits the retained layers while leaving `hole` untouched, so a live
+    /// transform can repaint exactly that rectangle. Without a hole the plain
+    /// raster is drawn, which is the unchanged still-image path.
+    private func drawRetainedRaster(in ctx: CGContext, frame: CGRect,
+                                    skipping hole: CGRect? = nil) {
+        guard let hole, !hole.isNull, !hole.isEmpty else {
+            for layerIndex in 0...3 { drawRetainedLayer(layerIndex, in: ctx, frame: frame) }
+            return
+        }
+        let covered = frame.intersection(hole)
+        guard !covered.isNull, !covered.isEmpty else {
+            for layerIndex in 0...3 { drawRetainedLayer(layerIndex, in: ctx, frame: frame) }
+            return
+        }
+        // The hole is clipped out with its complement: four bands around it.
+        let bands = [
+            CGRect(x: frame.minX, y: frame.minY, width: frame.width,
+                   height: max(0, covered.minY - frame.minY)),
+            CGRect(x: frame.minX, y: covered.maxY, width: frame.width,
+                   height: max(0, frame.maxY - covered.maxY)),
+            CGRect(x: frame.minX, y: covered.minY, width: max(0, covered.minX - frame.minX),
+                   height: covered.height),
+            CGRect(x: covered.maxX, y: covered.minY,
+                   width: max(0, frame.maxX - covered.maxX), height: covered.height)
+        ]
+        for band in bands where band.width > 0 && band.height > 0 {
+            ctx.saveGState()
+            ctx.clip(to: band)
+            for layerIndex in 0...3 { drawRetainedLayer(layerIndex, in: ctx, frame: frame) }
+            ctx.restoreGState()
+        }
+    }
+
+    /// Paints only the slots a running transform owns, in page order, inside
+    /// its own repaint window. Cost follows the selection, not the page.
+    private func drawTransformWindow(in ctx: CGContext, frame: CGRect, window: CGRect) {
+        ctx.saveGState()
+        ctx.clip(to: frame.intersection(window))
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for index in transformTouchedSlots.sorted() where page.strokes.indices.contains(index) {
+            renderInk(page.strokes[index], in: ctx, frame: frame, preview: false)
         }
         ctx.restoreGState()
     }
@@ -5806,10 +5965,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                          limitedTo dirty: CGRect? = nil) {
         var limitedBuckets: [[Int]]?
         if let dirty {
-            let candidateIDs = strokeIDs(near: dirty)
             var candidateIndices: [Int] = []
-            for id in candidateIDs {
-                candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
+            // The transform's own slot list must not be filtered against a grid
+            // that still holds the pre-drag bounds of the moved strokes.
+            if transformTouch != nil && dirtQueryCoversTransform(dirty) {
+                // Use the transform's own slot list directly: the grid still
+                // holds the pre-drag bounds of the moved strokes, and a sparse
+                // index filter would drop them.
+                candidateIndices = transformTouchedSlots.filter {
+                    page.strokes.indices.contains($0)
+                }
+            } else {
+                for id in strokeIDs(near: dirty) {
+                    candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
+                }
             }
             candidateIndices.sort()
             var buckets: [[Int]] = [[], [], [], []]
