@@ -91,4 +91,4 @@ Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur W
 
 | 54 | `GoodNotesBetaV54.swiftpm` | [#65](https://github.com/merta-studios/GoodNotes/pull/65) | DEBUG-Gestenprofil für Pinch, Pan, Auswahl-Drag und Radieren; Gerätetest ausstehend. |
 
-| 55 | `GoodNotesBetaV55.swiftpm` | PR folgt | HUD entfernt; Auswahl- und Radierer-Gesten inkrementell aktualisiert; Finger-Pan/Pinch behält den Retained-Rasterpfad. iPad/Pencil-Test erforderlich. |
+| 55 | `GoodNotesBetaV55.swiftpm` | [#66](https://github.com/merta-studios/GoodNotes/pull/66) | Sichtbaren DEBUG-HUD und Capture-Code entfernt; Radiereränderungen pro Touch-Sample räumlich eingegrenzt und bis zum Loslassen gestaged; Auswahl-Drag nutzt gecroppten Hintergrund plus Live-Overlay; Notiz-/Hoverpfade indexiert; Pan/Pinch vermeidet unnötige Hover-/Laserarbeit. iPad/Pencil-Test erforderlich. |
