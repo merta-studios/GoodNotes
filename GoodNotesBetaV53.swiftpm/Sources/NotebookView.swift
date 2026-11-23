@@ -680,6 +680,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var activePencil: UITouch?
     private var strokeStart: TimeInterval = 0
     private var lastEraserPoint: CGPoint?
+    private var eraserDirtyRegion: CGRect = .null
+    // inkLayerCount describes the retained pixels before the live erase began.
+    private var eraserCachedStrokeCount = -1
     private var spring: CADisplayLink?
     private var springPanTarget: CGPoint = .zero
     private var springFreezePanTarget = false
@@ -2508,7 +2511,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // the pre-gesture snapshot; unrelated ink remains independent.
         previewShape = nil
         guard before != page.strokes else { return }
-        if tool == .eraser { invalidateInkLayers() }
+        // Keep the pre-gesture cache intact until touchesEnded can rebake the
+        // eraser's dirty region. A rejected partial rebake still fully rebuilds.
         // The live stroke already contains both smoothing passes. Its geometry
         // and the undo snapshot are identical at lift: no second pass, delayed
         // morph or transient white cache redraw after releasing the Pencil.
@@ -6025,6 +6029,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // The note is never an eraser target; the other region isn't either.
         // Visit the page array once for this touch update, then apply its
         // interpolated points to only the candidate strokes.
+        let localFrame = CGRect(origin: .zero, size: pageFrame.size)
+        var changedRegion = eraserDirtyRegion
         page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
             // A stroke cannot cross ownership boundaries during one erase.
             if stroke.isNote || stroke.noteParent != eraserNoteID { return [stroke] }
@@ -6056,6 +6062,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 if pieces.isEmpty { break }
             }
+            let changed = pieces != [stroke]
+            if changed {
+                let affected = dirtyRect(for: stroke, frame: localFrame)
+                changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
+            }
             // InkGeometry creates new fragments: without this, erasing note
             // handwriting silently reassigns its survivors to the paper.
             return pieces.map { piece in
@@ -6064,6 +6075,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return kept
             }
         }
+        eraserDirtyRegion = changedRegion
         rebuildStrokeIndex()
         invalidateInk(eraserSweepRect(for: points, frame: pageFrame))
     }
@@ -6588,6 +6600,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 strokeStart = touch.timestamp
                 angleSnapDirection = nil
                 lastEraserPoint = nil
+                eraserDirtyRegion = .null
+                eraserCachedStrokeCount = tool == .eraser ? inkLayerCount : -1
                 eraserNoteID = tool == .eraser ? note(at: normalized(location))?.id : nil
                 if tool != .eraser {
                     var ink = InkStroke(tool: tool, samples: [],
@@ -6756,7 +6770,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         finishTouches(touches, event: event, cancelled: false)
         if endedActivePencil {
             if endedTool == .eraser {
-                rebuildInkLayers()
+                let region = eraserDirtyRegion
+                let previousStrokeCount = eraserCachedStrokeCount
+                eraserDirtyRegion = .null
+                eraserCachedStrokeCount = -1
+                rebuildStrokeIndex()
+                if region.isNull || !rebakeInkRegion(
+                    region, previousStrokeCount: previousStrokeCount) {
+                    rebuildInkLayers()
+                }
             } else if endedTool != .lasso {
                 rebuildStrokeIndex()
                 if let strokeID, let index = strokeIndex[strokeID],
@@ -6775,6 +6797,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         let cancelledTool = tool
         finishTouches(touches, event: event, cancelled: true)
+        if cancelledTool == .eraser {
+            eraserDirtyRegion = .null
+            eraserCachedStrokeCount = -1
+        }
 #if DEBUG
         appendPerfCSV(toolName: cancelledTool.rawValue)
 #endif
