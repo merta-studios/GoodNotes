@@ -79,38 +79,36 @@ assert "commitStrokeToCache(page.strokes[index])" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
 assert "commitStrokeToCache(nil)" in source
 
-# S2.5 keeps the retained renderer at extreme zoom by lowering only the cache
-# raster scale; live strokes still use the screen-space drawing context.
+# Viewport changes only transform the retained CGLayers. No gesture or
+# settled-zoom path may schedule a whole-page replay of old vector strokes.
 cache_scale = method_body("private func cacheScale(for size: CGSize)",
                           "private func rebuildInkLayersIfNeeded(")
 assert "return min(displayScale, 4096 / maxDimension)" in cache_scale
-assert "live ink remains" in cache_scale
-assert "max(frame.width, frame.height) * scale > 4096" not in cached_draw
+assert "rendered directly at the view's display scale" in cache_scale
 assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
-assert "let scale = cacheScale(for: size)" in commit
-assert "max(size.width, size.height) * scale <= 4096" not in commit
-assert "cacheScale(for: frame.size)" in method_body(
-    "private func rebuildInkLayersIfNeeded(", "private func commitStrokeToCache(")
-# P16 viewport tolerance: the retained raster may be baked for another zoom
-# level, so the read path must NOT require the viewport size, and a pinch or a
-# two-finger pan must not force a full page render any more. The raster scale
-# is now consulted by the re-raster that follows the settled viewport.
-assert "cacheScale(for: frame.size)" in method_body(
-    "private func scheduleInkBake(", "private func advanceInkBake(")
-assert "inkLayerSize == frame.size, inkLayerScale == scale else" not in cached_draw
-assert "recognizerPinching" not in cached_draw
-assert "fingers.count >= 2" not in cached_draw
-assert "ctx.draw(layer, at: frame.origin)" in cached_draw
-assert "ctx.draw(layer, at: .zero)" in cached_draw
 assert "ctx.scaleBy(x: frame.width / inkLayerSize.width," in cached_draw
-# The re-raster for a settled viewport runs in bounded slices inside draw().
-canvas_draw = method_body("override func draw(_ rect: CGRect)",
-                          "private func drawCachedInk(")
-assert "if !pageGestureInProgress { advanceInkBake(budget: 0.004) }" in canvas_draw
-assert "private var pageGestureInProgress: Bool" in source
-viewport_bake = method_body("private func rebuildInkLayersIfNeeded(",
-                            "    /// Schedules a re-raster of the page")
-assert "if !countChanged && pageGestureInProgress { return }" in viewport_bake
+assert "scheduleInkBake" not in source
+assert "advanceInkBake" not in source
+assert "private struct InkBake" not in source
+viewport_update = method_body("private func rebuildInkLayersIfNeeded(",
+                              "    /// Adds a completed stroke to the retained raster")
+assert "guard includeStrokeCount, inkLayerCount != page.strokes.count else { return }" in viewport_update
+assert "pageGestureInProgress" not in viewport_update
+assert "inkLayerSize != frame.size" not in viewport_update
+assert "if scrubOriginal != nil" not in cached_draw
+
+# Mutations repair only the changed page region, using indexed candidates;
+# unchanged strokes remain in the existing backing pixels.
+rebake = method_body("private func rebakeInkRegion(", "private func performUndo(")
+assert "let localCandidates = strokes(intersecting: normalizedRegion)" in rebake
+assert "bitmap.clear(clippedRegion)" in rebake
+assert "renderInk(stroke, in: bitmap, frame: localFrame, preview: false)" in rebake
+assert "layerBuckets[layerIndex].map" not in rebake
+assert "scheduleInkBake" not in rebake
+changed = method_body("private func changedRegion(", "private func rebakeInkRegion(")
+assert "dirtyRect(for: stroke, frame: localFrame)" in changed
+assert "private func commitSelectionMutation" in source
+assert "rasterAlreadyUpdated" in source
 
 # P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
 # but rasterize only one grain cloud per captured source point.

@@ -1,9 +1,10 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 56** (`VERSION` ist maßgeblich).
+**Aktuelle Version: 57** (`VERSION` ist maßgeblich).
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
+| 57 | `GoodNotesBetaV57.swiftpm` | [#68](https://github.com/merta-studios/GoodNotes/pull/68) | Zoom/Pan zeigen das feste CGLayer-Backing statt alte Vektorstriche erneut zu rasterisieren; Änderungen reparieren nur den geänderten Bereich samt räumlich gefundenen Überlappungen. iPad-Test ausstehend. |
 | 56 | `GoodNotesBetaV56.swiftpm` | [#67](https://github.com/merta-studios/GoodNotes/pull/67) | Verzögert viewportabhängige Rasterarbeit bis zum Ende von Pinch/Pan und nutzt räumliche Kandidaten für lokale Trefferprüfungen; iPad-Leistungsmessung ausstehend. |
 | 1 | `GoodNotesBetaV1.swiftpm` | [#5](https://github.com/merta-studios/GoodNotes/pull/5) | Erste benannte Beta-Version: schlankere Leisten, glattere Striche, Zoom-Gummiband und leere schwebende Zusatzleiste. |
 | 2 | `GoodNotesBetaV2.swiftpm` | [#6](https://github.com/merta-studios/GoodNotes/pull/6) | Statusabstand, nach innen gerundete Ecken, konstante Pencil-Schattenbreite und kleinere leere weiße Bar. |
