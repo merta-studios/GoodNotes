@@ -26,6 +26,30 @@ assert "stabilizeScratch[index - first].y +=" in source
 assert "stabilizeScratch[neighbor - first].x * weight" in source
 assert "stabilizeScratch[neighbor - first].y * weight" in source
 
+# S1 source-shape checks for dirty-rect drawing, live-tail invalidation,
+# and the Debug-only timing HUD. These do not establish visual parity.
+def method_body(start_signature, end_signature):
+    start = source.index(start_signature)
+    end = source.index(end_signature, start + len(start_signature))
+    return source[start:end]
+
+canvas_draw = method_body("override func draw(_ rect: CGRect)",
+                          "private func drawCachedInk(")
+assert "ctx.fill(rect)" in canvas_draw
+assert "ctx.fill(bounds)" not in canvas_draw
+assert "updateLaserVisibleRegion()" not in canvas_draw
+assert "drawCachedInk(in: ctx, frame: frame, dirty: rect)" in canvas_draw
+assert "private func invalidateInk(_ rect: CGRect)" in source
+assert "pendingInkRect.union(clipped)" in source
+assert "private func invalidateInkTail()" in source
+assert "invalidateInkTail()" in method_body("private func drawPencil(",
+                                            "private func stabilizeCurrentStroke(")
+assert "setNeedsDisplay()" not in method_body("private func drawPencil(",
+                                               "private func stabilizeCurrentStroke(")
+assert "setupPerfHUD()" in source and "private var drawTimes: [Double]" in source
+assert "private var touchTimes: [Double]" in source
+assert "private var commitTimes: [Double]" in source
+
 # P11 source-shape checks: update the farthest displacement FROM FIRST, not
 # the distance between consecutive samples. These checks do not establish
 # UIKit behavior or device performance.
@@ -72,4 +96,4 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: P2/P11 source checks and 12 radial-from-first coordinate comparisons")
+print("OK: S1 source checks, P2/P11 contracts, and 12 radial-from-first comparisons")

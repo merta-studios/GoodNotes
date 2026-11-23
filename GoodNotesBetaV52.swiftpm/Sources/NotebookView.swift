@@ -302,6 +302,139 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var liveStrokeFarthestDelta = CGPoint.zero
     // Reused by the live two-pass smoother; capacity stabilizes after its first tail.
     private var stabilizeScratch: [StrokeSample] = []
+    private var pendingInkRect: CGRect = .null
+#if DEBUG
+    private let perfLabel = UILabel()
+    private var drawTimes: [Double] = []
+    private var touchTimes: [Double] = []
+    private var commitTimes: [Double] = []
+#endif
+
+    /// Coalesce canvas invalidations while asking UIKit to redraw only their union.
+    private func invalidateInk(_ rect: CGRect) {
+        guard !rect.isNull, !rect.isEmpty else { return }
+        let clipped = rect.intersection(bounds)
+        guard !clipped.isNull, !clipped.isEmpty else { return }
+        pendingInkRect = pendingInkRect.isNull ? clipped : pendingInkRect.union(clipped)
+        setNeedsDisplay(pendingInkRect)
+    }
+
+    /// Page-normalized coordinates to canvas points.
+    @inline(__always)
+    private func canvasPoint(_ x: Double, _ y: Double, frame: CGRect) -> CGPoint {
+        CGPoint(x: frame.minX + CGFloat(x) * frame.width,
+                y: frame.minY + CGFloat(y) * frame.height)
+    }
+
+    private func inkWidth(for stroke: InkStroke, frame: CGRect) -> CGFloat {
+        max(0.7, CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * frame.width)
+    }
+
+    private func inkPadding(for stroke: InkStroke, frame: CGRect) -> CGFloat {
+        let multiplier: CGFloat
+        if stroke.tool == .pencil { multiplier = 2.6 }
+        else if stroke.tool == .fineliner && stroke.appearance.kind == "brush" { multiplier = 7 }
+        else if stroke.tool == .fineliner && stroke.appearance.kind == "fountain" { multiplier = 3.5 }
+        else { multiplier = 1.6 }
+        return inkWidth(for: stroke, frame: frame) * multiplier + 8
+    }
+
+    /// Conservative stroke bounds for cache commits and non-live mutations.
+    private func dirtyRect(for stroke: InkStroke, frame: CGRect) -> CGRect {
+        guard let first = stroke.samples.first else { return .null }
+        // These paths include a nib footprint, fold/shadow, or whole-shape geometry
+        // not safely bounded by sample centers alone.
+        if stroke.isNote || stroke.tool == .tape || stroke.shape != nil {
+            return frame.insetBy(dx: -8, dy: -8)
+        }
+        var minX = first.x, maxX = first.x
+        var minY = first.y, maxY = first.y
+        for sample in stroke.samples.dropFirst() {
+            minX = min(minX, sample.x); maxX = max(maxX, sample.x)
+            minY = min(minY, sample.y); maxY = max(maxY, sample.y)
+        }
+        let a = canvasPoint(minX, minY, frame: frame)
+        let b = canvasPoint(maxX, maxY, frame: frame)
+        let pad = inkPadding(for: stroke, frame: frame)
+        let width = max(abs(b.x - a.x) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
+        let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
+        return CGRect(x: (a.x + b.x - width) / 2,
+                      y: (a.y + b.y - height) / 2, width: width, height: height)
+    }
+
+    /// Invalidate the bounded tail that smoothing or the current nib can alter.
+    private func invalidateInkTail() {
+        guard tool != .eraser, let stroke = page.strokes.last,
+              !stroke.samples.isEmpty else {
+            invalidateInk(bounds)
+            return
+        }
+        guard tool != .drawShape, stroke.shape == nil, !stroke.isNote else {
+            invalidateInk(bounds)
+            return
+        }
+        let frame = pageFrame
+        let count = stroke.samples.count
+        let straightTape = stroke.tool == .tape && stroke.appearance.straightTape
+        let stabilization = stroke.tool == .tape ? 90 :
+            penSettings.options(activePenFamily).subtype.stabilization
+        let radius = min(12, 3 + stabilization / 10)
+        let tailCount = straightTape ? count : min(count, 3 * radius + 5)
+        let lower = straightTape ? 0 : count - tailCount
+        var minX = stroke.samples[lower].x, maxX = stroke.samples[lower].x
+        var minY = stroke.samples[lower].y, maxY = stroke.samples[lower].y
+        for sample in stroke.samples[(lower + 1)..<count] {
+            minX = min(minX, sample.x); maxX = max(maxX, sample.x)
+            minY = min(minY, sample.y); maxY = max(maxY, sample.y)
+        }
+        let a = canvasPoint(minX, minY, frame: frame)
+        let b = canvasPoint(maxX, maxY, frame: frame)
+        let pad = inkPadding(for: stroke, frame: frame)
+        let width = max(abs(b.x - a.x) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
+        let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
+        invalidateInk(CGRect(x: (a.x + b.x - width) / 2,
+                             y: (a.y + b.y - height) / 2,
+                             width: width, height: height))
+    }
+
+#if DEBUG
+    private func setupPerfHUD() {
+        perfLabel.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
+        perfLabel.numberOfLines = 0
+        perfLabel.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        perfLabel.textColor = .white
+        perfLabel.layer.cornerRadius = 5
+        perfLabel.clipsToBounds = true
+        perfLabel.isUserInteractionEnabled = false
+        addSubview(perfLabel)
+        updatePerfHUD()
+    }
+
+    private func record(_ samples: inout [Double], since start: CFTimeInterval) {
+        samples.append((CACurrentMediaTime() - start) * 1000)
+        if samples.count > 60 { samples.removeFirst(samples.count - 60) }
+    }
+
+    private func updatePerfHUDFrame() {
+        let width = min(300, max(1, bounds.width - 16))
+        let height: CGFloat = 58
+        perfLabel.frame = CGRect(x: 8, y: max(8, canvasRect.maxY - height - 8),
+                                 width: width, height: height)
+    }
+
+    private func updatePerfHUD() {
+        func average(_ values: [Double]) -> Double {
+            values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
+        }
+        func maximum(_ values: [Double]) -> Double { values.max() ?? 0 }
+        perfLabel.text = String(format:
+            "draw %.2f/%.2f ms  touch %.2f/%.2f ms\ncommit %.2f/%.2f ms  strokes %ld  zoom %.2f",
+            average(drawTimes), maximum(drawTimes), average(touchTimes), maximum(touchTimes),
+            average(commitTimes), maximum(commitTimes), page.strokes.count, Double(zoom))
+        updatePerfHUDFrame()
+    }
+#endif
+
     private func invalidateInkLayers() {
         inkLayerCount = -1
         inkLayers = [nil, nil, nil, nil]
@@ -837,6 +970,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             view.applyTheme()
             view.setNeedsDisplay()
         }
+#if DEBUG
+        setupPerfHUD()
+        bringSubviewToFront(hoverOverlay)
+#endif
         applyTheme()
     }
 
@@ -1414,7 +1551,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if self.undoStack.count > 30 { self.undoStack.removeFirst() }
             self.redoStack.removeAll()
             self.updateHistoryButtons()
-            self.setNeedsDisplay()
+            self.invalidateInk(self.bounds)
             self.updateHoverCursor()
             self.closePopover()
         }
@@ -2301,7 +2438,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             page.strokes = count == 0 ? original :
                 (scrubRedoMode ? redoStack[redoStack.count - count].after :
                     undoStack[undoStack.count - count].before)
-            setNeedsDisplay()
+            invalidateInk(bounds)
             for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
                                through: count, by: count > previousCount ? 1 : -1) where step > 0 {
                 if scrubIsPencil, #available(iOS 17.5, *) {
@@ -2343,7 +2480,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if scrubRedoMode { performRedo(steps: steps) }
                 else { performUndo(steps: steps) }
             }
-            else { setNeedsDisplay() }
+            else { invalidateInk(bounds) }
         default: break
         }
     }
@@ -2359,7 +2496,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         invalidateInkLayers()
         updateHistoryButtons()
-        setNeedsDisplay()
+        invalidateInk(bounds)
         updateHoverCursor()
     }
 
@@ -2380,7 +2517,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         invalidateInkLayers()
         updateHistoryButtons()
-        setNeedsDisplay()
+        invalidateInk(bounds)
         updateHoverCursor()
     }
 
@@ -2679,8 +2816,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 selectionFeedback.prepare()
             } else { legacyFeedback.selectionChanged(); legacyFeedback.prepare() }
         }
+        let dirty = dirtyRect(for: page.strokes[index], frame: pageFrame)
         invalidateInkLayers()
-        setNeedsDisplay()
+        invalidateInk(dirty)
         return true
     }
 
@@ -3199,7 +3337,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            let stroke = page.strokes.first(where: { $0.id == id }) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
         }
-        setNeedsDisplay()
+        invalidateInk(bounds)
         updateSelectionOverlay()
     }
 
@@ -3272,7 +3410,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if !cancelled { commitSelectionMutation(before) }
         else { invalidateInkLayers() }
-        setNeedsDisplay()
+        invalidateInk(bounds)
         updateSelectionOverlay()
     }
 
@@ -3283,7 +3421,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll()
         updateHistoryButtons()
-        setNeedsDisplay()
+        invalidateInk(bounds)
         updateSelectionOverlay()
     }
 
@@ -3497,7 +3635,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             self.invalidateInkLayers()
-            self.setNeedsDisplay()
+            self.invalidateInk(self.bounds)
             self.updateSelectionOverlay()
         }
         panel.onFinish = { [weak self] in self?.commitSelectionMutation(before) }
@@ -3955,7 +4093,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else { animatePenDockWidth(from: oldBounds) }
         }
         refreshFloatingIcon()
-        setNeedsDisplay()
+        invalidateInk(bounds)
         updateHoverCursor()
     }
 
@@ -4489,6 +4627,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             setNeedsDisplay()
             updateHoverCursor()
         }
+#if DEBUG
+        updatePerfHUDFrame()
+#endif
         updateLaserVisibleRegion()
         updateSelectionOverlay()
     }
@@ -4532,25 +4673,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func draw(_ rect: CGRect) {
-        updateLaserVisibleRegion()
+#if DEBUG
+        let perfStart = CACurrentMediaTime()
+        defer {
+            record(&drawTimes, since: perfStart)
+            updatePerfHUD()
+        }
+#endif
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        pendingInkRect = .null
         let dark = traitCollection.userInterfaceStyle == .dark
         (dark ? UIColor(red: 0.065, green: 0.077, blue: 0.071, alpha: 1)
               : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
-        ctx.fill(bounds)
+        ctx.fill(rect)
         guard pageSize.width > 0 else { return }
         let frame = pageFrame
-        ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 9), blur: 22,
-                      color: UIColor.black.withAlphaComponent(dark ? 0.55 : 0.21).cgColor)
-        UIColor.white.setFill() // The sheet remains white even in Dark Mode.
-        ctx.fill(frame)
-        ctx.restoreGState()
+        let paperZone = frame.insetBy(dx: -28, dy: -28)
+        if rect.intersects(paperZone) {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: 9), blur: 22,
+                          color: UIColor.black.withAlphaComponent(dark ? 0.55 : 0.21).cgColor)
+            UIColor.white.setFill() // The sheet remains white even in Dark Mode.
+            ctx.fill(frame)
+            ctx.restoreGState()
+        }
 
-        drawCachedInk(in: ctx, frame: frame)
+        drawCachedInk(in: ctx, frame: frame, dirty: rect)
     }
 
-    private func drawCachedInk(in ctx: CGContext, frame: CGRect) {
+    private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
         // Eraser, lasso history previews and transforms mutate the page while
         // moving: render those live rather than caching transient geometry.
         // Never upscale a low-resolution bitmap: handwriting and fine lines
@@ -4599,7 +4750,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             inkLayerCount = stableCount
         }
         ctx.saveGState()
-        ctx.clip(to: frame)
+        ctx.clip(to: frame.intersection(dirty))
         for layer in 0...3 {
             inkLayers[layer]?.draw(in: frame)
             if writing, let current = page.strokes.last,
@@ -5346,6 +5497,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawPencil(_ touch: UITouch, event: UIEvent?) {
+#if DEBUG
+        let perfStart = CACurrentMediaTime()
+        defer {
+            record(&touchTimes, since: perfStart)
+            updatePerfHUD()
+        }
+#endif
         guard tool != .lasso, preparedTool == nil else { return }
         // Prepared tools never deposit ink or erase existing content.
         // Hover gestures pause on contact; UITouch supplies the Pencil pose
@@ -5509,7 +5667,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.location = update.location(in: self)
             }
         }
-        setNeedsDisplay()
+        invalidateInkTail()
         updateHoverCursor() // The topmost Pencil shadow follows contact, too.
     }
 
@@ -5584,7 +5742,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let shape else { return }
             self.heldShape = shape
             self.page.strokes[index].setShape(shape)
-            self.setNeedsDisplay()
+            let dirty = self.dirtyRect(for: self.page.strokes[index], frame: self.pageFrame)
+            self.invalidateInk(dirty)
             let location = self.hoverOverlay.location
             if #available(iOS 17.5, *) {
                 self.canvasFeedback.pathCompleted(at: location)
@@ -5642,7 +5801,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             recognizerPinchCenter = center
             gesture.scale = 1
             panVelocity = .zero
-            setNeedsDisplay()
+            invalidateInk(bounds)
             updateHoverCursor()
             updateSelectionOverlay()
         case .ended, .cancelled, .failed:
@@ -5952,7 +6111,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                      y: center.y - canvasRect.midY - previousPageY * displayedZoom)
                 zoom = displayedZoom
                 pan = rubberBand(gesturePan)
-                setNeedsDisplay()
+                invalidateInk(bounds)
                 updateHoverCursor()
             }
             lastPinchCenter = center
@@ -5972,7 +6131,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             panSampleTime = touch.timestamp
             pan = rubberBand(gesturePan)
-            setNeedsDisplay()
+            invalidateInk(bounds)
             updateHoverCursor()
         }
         if !selectedIDs.isEmpty { updateSelectionOverlay() }
@@ -6157,7 +6316,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     page.strokes = before
                     pendingHistoryBefore = nil
                     invalidateInkLayers()
-                    setNeedsDisplay()
+                    invalidateInk(bounds)
                     angleSnapDirection = nil
                 } else {
                     recordCompletedGesture()
@@ -6333,7 +6492,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               hypot(panVelocity.x, panVelocity.y) > 35 else {
             zoom = targetZoom
             pan = target
-            setNeedsDisplay()
+            invalidateInk(bounds)
             return
         }
         spring?.invalidate()
@@ -6366,7 +6525,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pan = target
             stopSpring()
         }
-        setNeedsDisplay()
+        invalidateInk(bounds)
         updateHoverCursor()
         updateSelectionOverlay()
     }
