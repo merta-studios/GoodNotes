@@ -98,6 +98,30 @@ assert "StrokePointDecimator.indices(points, minDistance: minDistance)" in marke
 assert "height(for: maximumWidth) * 0.12" in marker_source
 assert "widths.indices.contains(index) ? widths[index] : 5" in marker_source
 
+# P7 predicted touches are a disposable canvas-only ghost. They are converted
+# after real/coalesced samples, never appended to the page, and cleared on lift.
+live_pencil = method_body("private func drawPencil(", "private func stabilizeCurrentStroke(")
+assert "let previousPrediction = clearPredictedGhost()" in live_pencil
+assert "event?.predictedTouches(for: touch)" in live_pencil
+assert "predictedGhostSamples = tool == .eraser ? []" in live_pencil
+assert "ghost.samples.append(contentsOf: predictedGhostSamples)" in source
+assert "page.strokes[page.strokes.count - 1].samples.append(contentsOf: predictedGhostSamples)" not in source
+assert "private var predictedGhostInk: InkStroke?" in source
+assert "private func clearPredictedGhost() -> CGRect" in source
+assert "predictedGhostInk = nil" in method_body("private func clearPredictedGhost()",
+                                                 "private func predictedInkBounds(")
+assert "renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55)" in source
+cached_draw = method_body("private func drawCachedInk(",
+                          "    /// A small UIKit renderer supplies")
+assert "drawPredictedGhost(in: ctx, frame: frame)" in cached_draw
+assert "drawInk(in: ctx, frame: frame, includePredictedGhost: true)" in cached_draw
+canvas_ink = method_body("private func drawInk(in ctx: CGContext, frame: CGRect,",
+                         "private func noteFoldSize(")
+assert "includePredictedGhost: Bool = false" in canvas_ink
+finish = method_body("private func finishTouches(", "private func resetPinchReference(")
+assert finish.count("let stalePrediction = clearPredictedGhost()") == 2
+assert finish.count("invalidateInk(stalePrediction)") == 2
+
 # P11 source-shape checks: update the farthest displacement FROM FIRST, not
 # the distance between consecutive samples. These checks do not establish
 # UIKit behavior or device performance.
@@ -144,4 +168,4 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: S1/S2 source checks, P2/P11 contracts, and 12 radial-from-first comparisons")
+print("OK: S1/S2 and P2/P3/P4/P7/P11 source contracts, plus 12 radial-from-first comparisons")

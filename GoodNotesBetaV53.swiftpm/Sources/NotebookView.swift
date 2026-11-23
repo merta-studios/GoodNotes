@@ -301,6 +301,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var liveRawSamples: [StrokeSample] = []
     private var liveStrokeMaxNormalizedExtent: CGFloat = 0
     private var liveStrokeFarthestDelta = CGPoint.zero
+    // Ephemeral predictions are rendered over live ink but never enter page/history/cache.
+    private var predictedGhostSamples: [StrokeSample] = []
+    private var predictedGhostInk: InkStroke?
+    private var predictedGhostRect: CGRect = .null
     // Reused by the live two-pass smoother; capacity stabilizes after its first tail.
     private var stabilizeScratch: [StrokeSample] = []
     private var pendingInkRect: CGRect = .null
@@ -361,6 +365,56 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
         return CGRect(x: (a.x + b.x - width) / 2,
                       y: (a.y + b.y - height) / 2, width: width, height: height)
+    }
+
+    private func clearPredictedGhost() -> CGRect {
+        let previous = predictedGhostRect
+        predictedGhostSamples.removeAll(keepingCapacity: true)
+        predictedGhostInk = nil
+        predictedGhostRect = .null
+        return previous
+    }
+
+    private func predictedInkBounds(for stroke: InkStroke, frame: CGRect) -> CGRect {
+        guard let first = stroke.samples.first else { return .null }
+        var minX = first.x, maxX = first.x
+        var minY = first.y, maxY = first.y
+        for sample in stroke.samples.dropFirst() {
+            minX = min(minX, sample.x); maxX = max(maxX, sample.x)
+            minY = min(minY, sample.y); maxY = max(maxY, sample.y)
+        }
+        // Predictions are a short live tail. Keep invalidation local even for
+        // Tape; its committed-cache bounds remain deliberately conservative.
+        let a = canvasPoint(minX, minY, frame: frame)
+        let b = canvasPoint(maxX, maxY, frame: frame)
+        let pad = inkPadding(for: stroke, frame: frame)
+        let width = max(abs(b.x - a.x) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
+        let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
+        return CGRect(x: (a.x + b.x - width) / 2,
+                      y: (a.y + b.y - height) / 2, width: width, height: height)
+    }
+
+    private func updatePredictedGhost() {
+        guard activePencil != nil, tool != .eraser, tool != .lasso,
+              preparedTool == nil, heldShape == nil, previewShape == nil,
+              !predictedGhostSamples.isEmpty,
+              let real = page.strokes.last, let lastSample = real.samples.last,
+              real.shape == nil else {
+            predictedGhostSamples.removeAll(keepingCapacity: true)
+            predictedGhostInk = nil
+            predictedGhostRect = .null
+            return
+        }
+        var ghost = real
+        ghost.samples = [lastSample]
+        ghost.samples.append(contentsOf: predictedGhostSamples)
+        predictedGhostInk = ghost
+        predictedGhostRect = predictedInkBounds(for: ghost, frame: pageFrame)
+    }
+
+    private func drawPredictedGhost(in ctx: CGContext, frame: CGRect) {
+        guard activePencil != nil, let ghost = predictedGhostInk else { return }
+        renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55)
     }
 
     /// Invalidate the bounded tail that smoothing or the current nib can alter.
@@ -4720,7 +4774,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if scrubOriginal != nil || transformTouch != nil || recognizerPinching ||
            fingers.count >= 2 || max(frame.width, frame.height) * scale > 4096 ||
            (activePencil != nil && tool == .eraser) {
-            drawInk(in: ctx, frame: frame)
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
         let writing = activePencil != nil && tool != .lasso
@@ -4729,7 +4783,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               inkLayerScale == scale else {
             // Cache rebuilds are performed by commitStrokeToCache or by the
             // page/viewport mutation that invalidated it, never by draw().
-            drawInk(in: ctx, frame: frame)
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
         ctx.saveGState()
@@ -4748,6 +4802,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 } else {
                     renderInk(current, in: ctx, frame: frame, preview: false)
                 }
+            }
+            if writing, let ghost = predictedGhostInk,
+               inkLayer(for: ghost) == layerIndex {
+                drawPredictedGhost(in: ctx, frame: frame)
             }
         }
         ctx.restoreGState()
@@ -4888,7 +4946,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     // One renderer for the canvas and the screenshot: no UI chrome/handles are
     // captured in the exported paper image.
-    private func drawInk(in ctx: CGContext, frame: CGRect) {
+    private func drawInk(in ctx: CGContext, frame: CGRect,
+                         includePredictedGhost: Bool = false) {
         ctx.saveGState()
         ctx.clip(to: frame)
         ctx.setAllowsAntialiasing(true)
@@ -4919,6 +4978,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     renderInk(preview, in: ctx, frame: frame, preview: true)
                 } else { renderInk(stroke, in: ctx, frame: frame, preview: false) }
             }
+            if includePredictedGhost, let ghost = predictedGhostInk,
+               inkLayer(for: ghost) == layer {
+                drawPredictedGhost(in: ctx, frame: frame)
+            }
         }
         if transformTouch != nil {
             for ink in selectedStrokes where
@@ -4944,7 +5007,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func renderInk(_ stroke: InkStroke, in ctx: CGContext,
-                           frame: CGRect, preview: Bool) {
+                           frame: CGRect, preview: Bool, opacity: CGFloat = 1) {
         // Parent ownership is decided on touch-down. Preserve samples beyond
         // the note edges, but never paint them beyond the expanded note.
         ctx.saveGState()
@@ -5046,9 +5109,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         guard let first = points.first else { return }
         ctx.saveGState()
-        let alpha: CGFloat = preview ? 0.5 :
+        let alpha: CGFloat = (preview ? 0.5 :
             stroke.tool == .highlighter ? CGFloat(appearance.markerOpacity) :
-            stroke.tool == .tape && appearance.tapeRevealed ? 0.25 : 1
+            stroke.tool == .tape && appearance.tapeRevealed ? 0.25 : 1) * opacity
         ctx.setAlpha(alpha)
         ctx.setStrokeColor(color.cgColor)
         ctx.setFillColor(color.cgColor)
@@ -5090,7 +5153,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         azimuth: azimuth,
                         force: appearance.pencilPressure ? softenedForce : 0.35,
                         seed: PencilGrain.seed(x: nx, y: ny, sequence: index * 7 + part),
-                        opacity: preview ? 0.5 : 1, previewQuality: preview,
+                        opacity: (preview ? 0.5 : 1) * opacity, previewQuality: preview,
                         particleScale: pixelScale)
                 }
             }
@@ -5607,7 +5670,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updatePerfHUD()
         }
 #endif
-        guard tool != .lasso, preparedTool == nil else { return }
+        let previousPrediction = clearPredictedGhost()
+        guard tool != .lasso, preparedTool == nil else {
+            invalidateInk(previousPrediction)
+            return
+        }
         // Prepared tools never deposit ink or erase existing content.
         // Hover gestures pause on contact; UITouch supplies the Pencil pose
         // while writing or erasing, including when the tip leaves the page.
@@ -5770,6 +5837,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.location = update.location(in: self)
             }
         }
+        predictedGhostSamples = tool == .eraser ? [] :
+            (event?.predictedTouches(for: touch) ?? []).map { sample($0) }
+        updatePredictedGhost()
+        let predictionDirty = previousPrediction.isNull ? predictedGhostRect :
+            predictedGhostRect.isNull ? previousPrediction :
+            previousPrediction.union(predictedGhostRect)
+        invalidateInk(predictionDirty)
         invalidateInkTail()
         updateHoverCursor() // The topmost Pencil shadow follows contact, too.
     }
@@ -6410,6 +6484,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 continue
             }
             if touch === activePencil && tool == .lasso {
+                let stalePrediction = clearPredictedGhost()
+                invalidateInk(stalePrediction)
                 fingerHoldTimer?.invalidate()
                 if touch === transformTouch {
                     if !cancelled { updateSelectionTransform(touch) }
@@ -6426,6 +6502,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 holdTimer?.invalidate()
                 holdTimer = nil
                 if !cancelled { drawPencil(touch, event: event) }
+                let stalePrediction = clearPredictedGhost()
+                invalidateInk(stalePrediction)
                 heldShape = nil
                 strokeStartSnap = nil
                 lastSnapAnchor = nil
