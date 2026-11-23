@@ -3640,7 +3640,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for index in page.strokes.indices where page.strokes[index].wasShapeFragment {
             transformFragmentSlots.append(index)
         }
-        transformSelectionSnapshots = transformBefore.filter { selectedIDs.contains($0.id) }
+        // Page order, so "first selected stroke" keeps its old meaning.
+        var selection: [InkStroke] = []
+        selection.reserveCapacity(transformTouchedSlots.count)
+        for index in transformTouchedSlots where page.strokes.indices.contains(index) {
+            if selectedIDs.contains(page.strokes[index].id) {
+                selection.append(page.strokes[index])
+            }
+        }
+        transformSelectionSnapshots = selection
         transformPaintedUnion = .null
         transformPixelWindow = .null
         transformMovesNoteSheet = transformTouchedSlots.contains {
