@@ -337,14 +337,164 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Reused by the live two-pass smoother; capacity stabilizes after its first tail.
     private var stabilizeScratch: [StrokeSample] = []
     private var pendingInkRect: CGRect = .null
+    // Memoized result of the edit-field scan; invalidated on layout and window
+    // changes, never inside a gesture frame.
+    private var cachedTextInputFrames: [CGRect]?
+    private var cachedTextInputSubviewCount = -1
+    // The four retained ink surfaces are flattened ONCE per edit into a single
+    // bitmap. That bitmap is displayed by a child layer, so pan, pinch, zoom
+    // and spring frames only move a layer; they never repaint page pixels or
+    // replay old vector strokes. `liveInkView` draws transient ink above it.
+    private let pageBackingView = UIView(frame: .zero)
+    private let liveInkView = LiveInkView(frame: .zero)
+    private var pageBackingImage: CGImage?
+    private var pageBackingNeedsImage = true
+    private var pageBackingShadowSize: CGSize = .zero
+    // The page layer normally carries every committed pixel. It is hidden only
+    // when it cannot describe the page (no usable retained raster), because then
+    // this view has to paint the sheet itself. Erasing keeps the page layer as
+    // an opaque underlay and repaints just the dirty sweep above it.
+    private var liveInkSuspended = false
+    // Cached transform of the selected ink. A lasso move composites this one
+    // bitmap instead of re-rendering every selected stroke per touch sample.
+    private var transformRasterPreviewReady = false
+    private var transformSelectionLayer: CGLayer?
+    private var transformSelectionRect: CGRect = .null
+    private var transformLiveAffine = CGAffineTransform.identity
+    private var transformLiveInvalidRect: CGRect = .null
+    // Current on-screen footprint of the moved selection. Compared against the
+    // footprint it started in so a leaving selection is repainted only once.
+    private var transformLiveSelectionRect: CGRect = .null
+    // True when a sample changes real geometry (point/shape handles or a note
+    // sheet) rather than merely placing the selection. Frozen at touch-down so
+    // the move path never rescans the selection.
+    private var transformEditsGeometry = false
 
-    /// Coalesce canvas invalidations while asking UIKit to redraw only their union.
+    /// Coalesce canvas invalidations while asking UIKit to redraw only their
+    /// union. Committed page pixels live on their own layer, so the request goes
+    /// to the transient layer; this view only repaints while it owns the sheet.
     private func invalidateInk(_ rect: CGRect) {
         guard !rect.isNull, !rect.isEmpty else { return }
         let clipped = rect.intersection(bounds)
         guard !clipped.isNull, !clipped.isEmpty else { return }
         pendingInkRect = pendingInkRect.isNull ? clipped : pendingInkRect.union(clipped)
-        setNeedsDisplay(pendingInkRect)
+        liveInkView.setNeedsDisplay(pendingInkRect)
+        if liveInkSuspended { setNeedsDisplay(pendingInkRect) }
+    }
+
+    /// Ask UIKit to repaint the whole transient layer (used when a gesture
+    /// changes which layer owns the page pixels).
+    private func invalidateLiveInkBounds() {
+        pendingInkRect = .null
+        liveInkView.setNeedsDisplay()
+    }
+
+    private func invalidatePageBackingImage() {
+        pageBackingNeedsImage = true
+    }
+
+    /// Flatten the retained layer surfaces into one page bitmap. This runs once
+    /// per real edit, never per gesture frame.
+    private func refreshPageBackingImage() {
+        guard pageBackingNeedsImage else { return }
+        pageBackingNeedsImage = false
+        guard inkLayerCount >= 0, inkLayerSize.width > 0, inkLayerSize.height > 0,
+              inkLayerScale > 0, inkLayers.contains(where: { $0 != nil }) else {
+            pageBackingImage = nil
+            return
+        }
+        let scale = inkLayerScale
+        let pixelSize = CGSize(width: (inkLayerSize.width * scale).rounded(.up),
+                               height: (inkLayerSize.height * scale).rounded(.up))
+        guard pixelSize.width >= 1, pixelSize.height >= 1 else {
+            pageBackingImage = nil
+            return
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: pixelSize, format: format)
+        let flattened = renderer.image { rendererContext in
+            let bitmap = rendererContext.cgContext
+            // The retained layers store page points; draw them at backing scale.
+            bitmap.scaleBy(x: scale, y: scale)
+            for layer in inkLayers {
+                guard let layer else { continue }
+                bitmap.draw(layer, at: .zero)
+            }
+        }
+        pageBackingImage = flattened.cgImage
+    }
+
+    /// Compare the layer's current bitmap with the one we want to show without
+    /// reassigning identical contents on every navigation frame.
+    private func pageBackingContentsMatch(_ image: CGImage?) -> Bool {
+        let stored = pageBackingView.layer.contents
+        if let current = stored as? CGImage, let image {
+            return current === image
+        }
+        return stored == nil && image == nil
+    }
+
+    /// Position the composited page layer. Called from pan, pinch, spring and
+    /// layout paths; it never rasterizes page content.
+    private func layoutPageBacking() {
+        refreshPageBackingImage()
+        let frame = pageFrame
+        let showsBacking = pageSize.width > 0 && retainedRasterUsable &&
+            pageBackingImage != nil
+        // Only touch the layer when a value really changed: this runs on every
+        // pan and pinch sample, and a redundant contents assignment would flush
+        // work that a navigation frame must not do.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if pageBackingView.frame != frame { pageBackingView.frame = frame }
+        let displayed = showsBacking ? pageBackingImage : nil
+        if !pageBackingContentsMatch(displayed) {
+            pageBackingView.layer.contents = displayed
+        }
+        if showsBacking && pageBackingShadowSize != frame.size {
+            pageBackingShadowSize = frame.size
+            pageBackingView.layer.shadowPath = UIBezierPath(rect:
+                CGRect(origin: .zero, size: frame.size)).cgPath
+        }
+        if pageBackingView.isHidden != !showsBacking {
+            pageBackingView.isHidden = !showsBacking
+        }
+        CATransaction.commit()
+    }
+
+    /// Called by every cache mutation: the flattened bitmap must be rebuilt and
+    /// the display layer updated.
+    private func pageBackingDidChange() {
+        invalidatePageBackingImage()
+        layoutPageBacking()
+    }
+
+    /// The retained layers can describe the page only while they cover exactly
+    /// the strokes that are already committed. Anything else falls back to the
+    /// vector renderer on the transient layer.
+    private var retainedRasterUsable: Bool {
+        inkLayerCount >= 0 && inkLayerSize.width > 0 && inkLayerSize.height > 0 &&
+            inkLayerCount <= page.strokes.count
+    }
+
+    /// Eraser contact and selection edits replace page pixels themselves, so
+    /// the composited page layer must step aside for them.
+    private var requiresLiveInkOverlay: Bool {
+        !retainedRasterUsable || (activePencil != nil && tool == .eraser)
+    }
+
+    /// Re-evaluate layer ownership and ask for a full transient repaint when it
+    /// changed. Cheap: it neither rasterizes page content nor walks the page.
+    private func syncLiveInkLayers() {
+        let suspended = requiresLiveInkOverlay
+        let changed = suspended != liveInkSuspended
+        liveInkSuspended = suspended
+        layoutPageBacking()
+        guard changed else { return }
+        setNeedsDisplay()
+        invalidateLiveInkBounds()
     }
 
     /// Page-normalized coordinates to canvas points.
@@ -455,11 +605,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // invalidating the whole view here would defeat the spatial draw query.
         if tool == .eraser { return }
         guard let stroke = page.strokes.last, !stroke.samples.isEmpty else {
-            invalidateInk(bounds)
+            invalidateLiveInkBounds()
             return
         }
         guard tool != .drawShape, stroke.shape == nil, !stroke.isNote else {
-            invalidateInk(bounds)
+            invalidateLiveInkBounds()
             return
         }
         let frame = pageFrame
@@ -491,6 +641,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         inkLayerSize = .zero
         inkLayerScale = 0
         inkLayers = [nil, nil, nil, nil]
+        pageBackingDidChange()
     }
     private struct HistoryEntry {
         let before: [InkStroke]
@@ -931,6 +1082,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         barContainer.eraserButton = eraserButton
         refreshSelection()
 
+        pageBackingView.isUserInteractionEnabled = false
+        pageBackingView.backgroundColor = .white // The sheet stays white in Dark Mode.
+        pageBackingView.layer.shadowColor = UIColor.black.cgColor
+        pageBackingView.layer.shadowOpacity = 0.21
+        pageBackingView.layer.shadowRadius = 22
+        pageBackingView.layer.shadowOffset = CGSize(width: 0, height: 9)
+        pageBackingView.isHidden = true
+        insertSubview(pageBackingView, at: 0)
+        liveInkView.host = self
+        liveInkView.isUserInteractionEnabled = false
+        liveInkView.backgroundColor = .clear
+        liveInkView.isOpaque = false
+        insertSubview(liveInkView, aboveSubview: pageBackingView)
+
         previewOverlay.isUserInteractionEnabled = false
         previewOverlay.backgroundColor = .clear
         previewOverlay.alpha = 0
@@ -946,7 +1111,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // toolbar/window. Its draw clip also excludes those surfaces.
         insertSubview(laserOverlay, belowSubview: floatingBar)
         selectionOverlay.isHidden = true
-        insertSubview(selectionOverlay, at: 0) // Below every toolbar and popup.
+        insertSubview(selectionOverlay, aboveSubview: liveInkView) // Below every toolbar and popup.
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
         selectionBar.menuProvider = { [weak self] in self?.selectionActionsMenu() ?? UIMenu(children: []) }
@@ -1042,8 +1207,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         previewOverlay.contentScaleFactor = contentScaleFactor
         hoverOverlay.contentScaleFactor = contentScaleFactor
         laserOverlay.contentScaleFactor = contentScaleFactor
+        cachedTextInputFrames = nil
         if pageSize.width > 0 && inkLayerCount < 0 { rebuildInkLayers() }
+        pageBackingDidChange()
+        syncLiveInkLayers()
         setNeedsDisplay()
+        liveInkView.setNeedsDisplay()
     }
 
     deinit {
@@ -1056,6 +1225,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func applyTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        pageBackingView.layer.shadowColor = UIColor.black.cgColor
+        pageBackingView.layer.shadowOpacity = dark ? 0.55 : 0.21
         floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
         historyBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
         undoButton.setArtwork(BlattwerkArtwork.fixed("BWUndo" +
@@ -2657,6 +2829,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         inkLayerCount = page.strokes.count
+        // The edited region changed pixels inside the layers; refresh the one
+        // composited page bitmap instead of repainting the page per frame.
+        pageBackingDidChange()
         invalidateInk(region.offsetBy(dx: frame.minX, dy: frame.minY))
         // Keep the existing backing resolution across zoom changes. The view
         // scales this shared raster; unchanged page content is never re-baked.
@@ -2842,12 +3017,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let clipTop = canvasRect.minY
         selectionOverlay.clipRect = pageFrame.intersection(CGRect(x: 0, y: clipTop,
             width: bounds.width, height: max(0, bounds.height - clipTop)))
-        let owners = Set(selectedStrokes.compactMap(\.noteParent))
+        // Resolve the selection ONCE. It is read five times below, and during a
+        // lasso move this function runs per touch sample.
+        let selection = selectedStrokes
+        let owners = Set(selection.compactMap(\.noteParent))
         // Note-owned point grips may move outside the sheet; keep those handles
         // visible on the paper while renderInk clips the actual form to its parent.
         if selectionDirectShape == nil && dropTargetNoteID == nil && dragSourceNoteID == nil,
            owners.count == 1, let id = owners.first,
-           selectedStrokes.allSatisfy({ $0.noteParent == id }),
+           selection.allSatisfy({ $0.noteParent == id }),
            let note = indexedNote(withID: id),
            !note.noteCollapsed {
             let box = StickyNoteGeometry.rect(note)
@@ -2871,7 +3049,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 } : [])
         } else { selectionOverlay.shapeHandles = [] }
         selectionOverlay.resizeMode = selectionResize
-        selectionOverlay.allowsRotation = !selectedStrokes.contains(where: { $0.isNote })
+        selectionOverlay.allowsRotation = !selection.contains(where: { $0.isNote })
         let visible = lassoPoints.count >= 2 || !selectedIDs.isEmpty
         let wasHidden = selectionOverlay.isHidden
         selectionOverlay.isHidden = !visible
@@ -2899,8 +3077,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func layoutSelectionControls() {
-        guard transformTouch == nil, !selectedIDs.isEmpty,
-              let selected = SelectionGeometry.bounds(of: selectedStrokes) else {
+        guard transformTouch == nil, !selectedIDs.isEmpty else {
+            setSelectionBarVisible(false)
+            return
+        }
+        let selection = selectedStrokes
+        guard let selected = SelectionGeometry.bounds(of: selection) else {
             setSelectionBarVisible(false)
             return
         }
@@ -2908,14 +3090,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Direct point mode must still expose the switch to bounding-box resize.
         let noResize = selectionResize
         selectionBar.resizing = noResize
-        selectionBar.allowsStrokeSettings = selectedStrokes.contains { eligibleForStrokeSettings($0) }
-        selectionBar.allowsResize = !selectedStrokes.allSatisfy { $0.isNote && $0.noteCollapsed }
-        let notes = selectedStrokes.filter(\.isNote)
+        selectionBar.allowsStrokeSettings = selection.contains { eligibleForStrokeSettings($0) }
+        selectionBar.allowsResize = !selection.allSatisfy { $0.isNote && $0.noteCollapsed }
+        let notes = selection.filter(\.isNote)
         selectionBar.noteAction = notes.count == 1 ?
             (notes[0].noteCollapsed && !selectionResize ? .unfold :
                 !notes[0].noteCollapsed ? .fold : nil) : nil
         selectionBar.allowsPointsMode = selectionDirectShape == nil &&
-            selectedStrokes.count == 1 && editablePointShape(selectedStrokes[0])
+            selection.count == 1 && editablePointShape(selection[0])
         let width: CGFloat = selectionBar.preferredWidth
         guard !visible.isNull, visible.width >= width + 8, visible.height > 48 else {
             setSelectionBarVisible(false); return
@@ -2966,7 +3148,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         guard let placement else { setSelectionBarVisible(false); return }
         selectionBar.frame = placement
-        selectionBar.setColors(selectedStrokes.map { $0.appearance.color })
+        selectionBar.setColors(selection.map { $0.appearance.color })
         setSelectionBarVisible(true)
     }
 
@@ -3278,7 +3460,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         let scale = inkLayerScale > 0 ? inkLayerScale : cacheScale(for: frame.size)
         let localFrame = frame
-        for layerIndex in 0...3 where !indicesByLayer[layerIndex].isEmpty {
+        for layerIndex in 0...3 {
             guard let layer = makeInkLayer(size: transformBackdropRect.size, scale: scale),
                   let bitmap = layer.context else { return }
             prepareInkContext(bitmap)
@@ -3286,6 +3468,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             bitmap.translateBy(x: -transformBackdropRect.minX,
                                y: -transformBackdropRect.minY)
             bitmap.clip(to: transformBackdropRect)
+            // Blank sheet first: the backdrop replaces the footprint outright,
+            // so it must be opaque wherever the page is.
+            UIColor.white.setFill()
+            bitmap.fill(transformBackdropRect)
             for index in orderedLayerIndices(indicesByLayer[layerIndex], layer: layerIndex) {
                 guard transformBefore.indices.contains(index) else { continue }
                 renderInk(transformBefore[index], in: bitmap, frame: localFrame, preview: false)
@@ -3294,6 +3480,78 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             transformBackdropLayers[layerIndex] = layer
         }
         transformBackdropReady = true
+        prepareSelectionRaster()
+    }
+
+    /// Rasterize the selected ink ONCE into a local bitmap at gesture start.
+    /// Rotation, scaling, translation and point-handle edits then only change
+    /// the affine transform of that bitmap, plus the moved handle geometry.
+    private func prepareSelectionRaster() {
+        rasterizeSelection(from: transformBefore)
+    }
+
+    private func rebuildSelectionRasterAtCurrentPlacement() {
+        rasterizeSelection(from: page.strokes)
+    }
+
+    private func rasterizeSelection(from source: [InkStroke]) {
+        transformRasterPreviewReady = false
+        guard !transformPreviewIndices.isEmpty else { return }
+        let pageBox = CGRect(origin: .zero, size: pageFrame.size)
+        var bounds = CGRect.null
+        for index in transformPreviewIndices where source.indices.contains(index) {
+            let rect = dirtyRect(for: source[index], frame: pageBox)
+            guard !rect.isNull, !rect.isEmpty else { continue }
+            bounds = bounds.isNull ? rect : bounds.union(rect)
+        }
+        guard !bounds.isNull, !bounds.isEmpty else { return }
+        let local = bounds.intersection(pageBox)
+        guard !local.isNull, !local.isEmpty else { return }
+        let scale = inkLayerScale > 0 ? inkLayerScale : cacheScale(for: pageFrame.size)
+        guard let layer = makeInkLayer(size: local.size, scale: scale),
+              let bitmap = layer.context else { return }
+        prepareInkContext(bitmap)
+        bitmap.saveGState()
+        bitmap.translateBy(x: -local.minX, y: -local.minY)
+        bitmap.clip(to: local)
+        let frame = CGRect(origin: .zero, size: pageFrame.size)
+        for layerIndex in 0...3 {
+            // Notes and their ink belong to the same layer and keep their
+            // parent-before-child order, so one flat bitmap can carry them.
+            let seeds = transformPreviewIndicesByLayer[layerIndex].filter {
+                source.indices.contains($0)
+            }
+            guard !seeds.isEmpty else { continue }
+            for index in orderedLayerIndices(seeds, layer: layerIndex) {
+                guard source.indices.contains(index) else { continue }
+                renderInk(source[index], in: bitmap, frame: frame, preview: false)
+            }
+        }
+        bitmap.restoreGState()
+        transformSelectionLayer = layer
+        transformSelectionRect = local
+        transformRasterPreviewReady = true
+    }
+
+    /// Derive the canvas affine that maps the cached selection bitmap to its
+    /// live placement. `apply` is affine in page coordinates, so three mapped
+    /// page corners determine it exactly; no stroke is touched.
+    private func selectionAffine(_ apply: (CGPoint) -> CGPoint) -> CGAffineTransform {
+        let origin = apply(.zero)
+        let unitX = apply(CGPoint(x: 1, y: 0))
+        let unitY = apply(CGPoint(x: 0, y: 1))
+        let sx = pageFrame.width, sy = pageFrame.height
+        let u = unitX.x - origin.x
+        let v = unitY.x - origin.x
+        let l = unitX.y - origin.y
+        let m = unitY.y - origin.y
+        return CGAffineTransform(
+            a: u, b: sy * l / max(1, sx),
+            c: sx * v / max(1, sy), d: m,
+            tx: pageFrame.minX + sx * origin.x - u * pageFrame.minX -
+                (sx * v / max(1, sy)) * pageFrame.minY,
+            ty: pageFrame.minY + sy * origin.y - (sy * l / max(1, sx)) * pageFrame.minX -
+                m * pageFrame.minY)
     }
 
     /// Resolve an immutable gesture-start stroke by its indexed slot. The page
@@ -3374,6 +3632,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             .filter { transformBefore.indices.contains($0) }
             .min()
         transformPrimarySource = primaryIndex.map { transformBefore[$0] }
+        // Notes are clipped by their sheet and point/shape grips change real
+        // geometry; both keep the exact vector path.
+        transformEditsGeometry = selectionDirectShape != nil ||
+            selectedStrokes.contains { $0.isNote || $0.noteParent != nil }
         prepareSelectionTransformRaster()
         transformBounds = bounds
         transformPathSnapshot = selectionPath
@@ -3714,6 +3976,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // Only selected strokes and the children of selected notes can change.
         // Avoid mapping and replacing the whole page on every touch sample.
+        // The model keeps exact semantics; what this path no longer does is
+        // RENDER those strokes. The one cached selection bitmap is transformed
+        // instead, so a move costs arithmetic rather than path construction.
         for index in transformPreviewIndices where
             transformBefore.indices.contains(index) && page.strokes.indices.contains(index) {
             page.strokes[index] = updatedStroke(transformBefore[index])
@@ -3742,17 +4007,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if directHandle, let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
         }
-        let frameBounds = CGRect(origin: pageFrame.origin, size: pageFrame.size)
-        if let currentBounds = SelectionGeometry.bounds(of: selectedStrokes) {
-            let expanded = CGRect(x: frameBounds.minX + currentBounds.minX * frameBounds.width,
-                                  y: frameBounds.minY + currentBounds.minY * frameBounds.height,
-                                  width: currentBounds.width * frameBounds.width,
-                                  height: currentBounds.height * frameBounds.height)
-                .insetBy(dx: -24, dy: -24)
-            transformDirtyRect = transformDirtyRect.isNull ? expanded :
-                transformDirtyRect.union(expanded)
+        // Translate/rotate/scale the one cached selection bitmap instead of
+        // re-rendering its strokes. Resampling happens on the GPU.
+        if transformEditsGeometry {
+            // A grip edits real geometry, so the bitmap must be rebuilt from the
+            // strokes as they are now. That is one small local raster, not the
+            // page, and it is already placed at its final position.
+            rebuildSelectionRasterAtCurrentPlacement()
+            transformLiveAffine = .identity
+        } else {
+            transformLiveAffine = selectionAffine(apply)
         }
-        invalidateInk(transformDirtyRect)
+        // The moved footprint is derived from the cached selection rectangle and
+        // its affine transform: four corners instead of every selected sample.
+        if !transformSelectionRect.isNull {
+            let canvas = transformSelectionRect.offsetBy(dx: pageFrame.minX,
+                                                         dy: pageFrame.minY)
+            let moved = canvas.applying(transformLiveAffine).insetBy(dx: -24, dy: -24)
+            transformLiveSelectionRect = moved
+            transformDirtyRect = transformDirtyRect.isNull ? moved :
+                transformDirtyRect.union(moved)
+        }
+        // Only geometry that moves needs new pixels. When the whole edit is a
+        // run-time affine transform of the cached selection bitmap, the layer
+        // transform alone repaints the moved ink, and just the footprint the
+        // selection left behind must be restored.
+        if transformRasterPreviewReady {
+            transformLiveInvalidRect = transformDirtyRect
+            invalidateInk(transformDirtyRect)
+        } else {
+            invalidateInk(transformDirtyRect)
+        }
         updateSelectionOverlay()
     }
 
@@ -3814,6 +4099,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         transformBackdropRect = .null
         transformBackdropReady = false
         transformDirtyRect = .null
+        transformRasterPreviewReady = false
+        transformSelectionLayer = nil
+        transformSelectionRect = .null
+        transformLiveAffine = .identity
+        transformLiveInvalidRect = .null
+        transformLiveSelectionRect = .null
         transformPreviewIndices.removeAll(keepingCapacity: true)
         transformPreviewIndicesByLayer = [[], [], [], []]
         transformPreviewIDs.removeAll(keepingCapacity: true)
@@ -5037,6 +5328,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if openPopover != nil { positionPopover(animated: false) }
         if penPanel != nil { layoutPenPanel(animated: false) }
         refreshFloatingIcon()
+        cachedTextInputFrames = nil
+        liveInkView.frame = bounds
+        pageBackingView.frame = pageFrame
         selectionOverlay.frame = bounds
         copyNotice.frame = CGRect(x: bounds.midX - 72, y: bounds.midY - 23,
                                   width: 144, height: 46)
@@ -5063,7 +5357,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pageSize = CGSize(width: width, height: width * 210 / 148)
             if fingers.isEmpty { pan = constrained(pan); gesturePan = pan }
             if inkLayerCount < 0 { rebuildInkLayers() }
-            setNeedsDisplay()
+            syncLiveInkLayers()
             updateHoverCursor()
         }
         updateLaserVisibleRegion()
@@ -5110,26 +5404,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        pendingInkRect = .null
         let dark = traitCollection.userInterfaceStyle == .dark
         (dark ? UIColor(red: 0.065, green: 0.077, blue: 0.071, alpha: 1)
               : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
-        // Existing ink is a retained page backing; gestures only transform or
-        // composite those pixels. The vector strokes are rendered for live
-        // input and when their own cached region is changed.
+        // This view paints the backdrop only. The sheet, its shadow and the
+        // committed page pixels belong to `pageBackingView`, whose layer
+        // composites them; a pan, pinch or zoom frame therefore repaints nothing
+        // here. Only while the page layer has nothing to show does this view
+        // also paint the sheet, so that no frame is ever left blank.
+        guard pageBackingView.isHidden else { return }
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
-        if rect.intersects(paperZone) {
-            ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: 9), blur: 22,
-                          color: UIColor.black.withAlphaComponent(dark ? 0.55 : 0.21).cgColor)
-            UIColor.white.setFill() // The sheet remains white even in Dark Mode.
-            ctx.fill(frame)
-            ctx.restoreGState()
-        }
+        guard rect.intersects(paperZone) else { return }
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 9), blur: 22,
+                      color: UIColor.black.withAlphaComponent(dark ? 0.55 : 0.21).cgColor)
+        UIColor.white.setFill() // The sheet remains white even in Dark Mode.
+        ctx.fill(frame)
+        ctx.restoreGState()
+    }
 
+    /// Transient ink only. `liveInkView` calls this for the dirty rect the
+    /// gesture reported; committed pixels already come from the page layer.
+    fileprivate func drawLiveInk(in ctx: CGContext, rect: CGRect) {
+        pendingInkRect = .null
+        guard pageSize.width > 0 else { return }
+        let frame = pageFrame
         drawCachedInk(in: ctx, frame: frame, dirty: rect)
     }
 
@@ -5137,6 +5439,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Transient edits keep the established live renderer. Erasing alone
         // limits candidates to the dirty region; geometry-wide edits stay full.
         if activePencil != nil && tool == .eraser {
+            // The page layer underlays every pixel except this sweep, so only
+            // the sweep's candidates are re-rendered here. Blank sheet first:
+            // the underlay there still shows the pre-erase pixels.
+            let sheet = frame.intersection(dirty)
+            if !sheet.isNull && !sheet.isEmpty {
+                ctx.saveGState()
+                ctx.clip(to: sheet)
+                UIColor.white.setFill() // The sheet remains white even in Dark Mode.
+                ctx.fill(sheet)
+                ctx.restoreGState()
+            }
             drawInk(in: ctx, frame: frame, includePredictedGhost: true,
                     limitedTo: dirty)
             return
@@ -5144,9 +5457,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Selection edits keep the retained page raster. Only the source
         // region is replaced with a small retained backdrop and moved ink.
         if transformTouch != nil {
-            guard transformBackdropReady, inkLayerCount >= 0,
-                  inkLayerCount <= page.strokes.count,
-                  inkLayerSize.width > 0, inkLayerSize.height > 0 else {
+            guard transformBackdropReady, retainedRasterUsable else {
                 drawInk(in: ctx, frame: frame, includePredictedGhost: true)
                 return
             }
@@ -5156,25 +5467,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // The retained raster is usable whenever it still describes the page.
         // Its SIZE may differ from the viewport: the pixels are then scaled,
         // which is the only permitted difference while zooming or panning.
-        guard inkLayerCount >= 0, inkLayerSize.width > 0, inkLayerSize.height > 0,
-              inkLayerCount <= page.strokes.count else {
+        guard retainedRasterUsable else {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
+        // The composited page layer already shows every committed stroke. Only
+        // the not-yet-committed tail and the live/predicted ink are painted
+        // here. Painting nothing at all is the normal navigation case.
+        if pageBackingImage != nil {
+            drawLiveTail(in: ctx, frame: frame, dirty: dirty)
+            return
+        }
         let writing = activePencil != nil && tool != .lasso
-        let rasterMatchesViewport = inkLayerSize == frame.size
         // Strokes beyond the retained prefix are not rasterized yet. They are
         // painted live, exactly like the stroke that is currently written.
         let tailStart = inkLayerCount
         ctx.saveGState()
         ctx.clip(to: frame.intersection(dirty))
         for layerIndex in 0...3 {
+            // Scale the immutable page backing for this viewport. Its vector
+            // strokes are not replayed here; this view only exists for ink that
+            // the composited page layer does not carry.
             if let layer = inkLayers[layerIndex] {
-                if rasterMatchesViewport {
+                if inkLayerSize == frame.size {
                     ctx.draw(layer, at: frame.origin)
                 } else {
-                    // Scale the immutable page backing for this viewport.
-                    // Its vector strokes are not replayed during navigation.
                     ctx.saveGState()
                     ctx.translateBy(x: frame.minX, y: frame.minY)
                     ctx.scaleBy(x: frame.width / inkLayerSize.width,
@@ -5206,89 +5523,133 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ctx.restoreGState()
     }
 
-    private func drawSelectionTransform(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
-        let clipRect = frame.intersection(dirty)
-        guard !clipRect.isNull, !clipRect.isEmpty else { return }
-        let sourceRect = transformBackdropRect.offsetBy(dx: frame.minX, dy: frame.minY)
-        let sourceClip = sourceRect.intersection(clipRect)
-
-        // Draw the existing page raster everywhere except the old selection
-        // footprint. Its underlying, unselected strokes are re-rasterized once
-        // into transformBackdropLayers when the gesture begins.
+    /// Paint only ink that the composited page layer does not contain: strokes
+    /// after the retained prefix, the live stroke, its shape preview and the
+    /// predicted ghost. Note-owned ink that a drag lifts above its sheet keeps
+    /// the exact vector path, because a flat bitmap cannot reorder it. With no gesture in progress this draws nothing, so a
+    /// pan or zoom frame costs no page rasterization at all.
+    private func drawLiveTail(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
+        let writing = activePencil != nil && tool != .lasso
+        let tailStart = inkLayerCount
+        guard tailStart < page.strokes.count || writing else { return }
         ctx.saveGState()
-        let outside = CGMutablePath()
-        outside.addRect(clipRect)
-        if !sourceClip.isNull && !sourceClip.isEmpty { outside.addRect(sourceClip) }
-        ctx.addPath(outside)
-        ctx.clip(using: .evenOdd)
-        for layer in inkLayers {
-            guard let layer else { continue }
-            if inkLayerSize == frame.size {
-                ctx.draw(layer, at: frame.origin)
-            } else {
-                ctx.saveGState()
-                ctx.translateBy(x: frame.minX, y: frame.minY)
-                ctx.scaleBy(x: frame.width / inkLayerSize.width,
-                            y: frame.height / inkLayerSize.height)
-                ctx.draw(layer, at: .zero)
-                ctx.restoreGState()
-            }
-        }
-        if inkLayerCount < page.strokes.count {
-            for layerIndex in 0...3 {
-                let tail = (inkLayerCount..<page.strokes.count).filter {
-                    inkLayer(for: page.strokes[$0]) == layerIndex
-                }.map { page.strokes[$0] }
-                for stroke in orderedLayerStrokes(tail, layer: layerIndex) {
-                    if !transformPreviewIDs.contains(stroke.id) {
-                        renderInk(stroke, in: ctx, frame: frame, preview: false)
+        ctx.clip(to: frame.intersection(dirty))
+        for layerIndex in 0...3 {
+            if tailStart < page.strokes.count {
+                for index in tailStart..<page.strokes.count {
+                    let current = page.strokes[index]
+                    guard inkLayer(for: current) == layerIndex else { continue }
+                    if writing, index == page.strokes.count - 1,
+                       tool == .drawShape, let shape = previewShape {
+                        var preview = current
+                        preview.setShape(shape)
+                        renderInk(current, in: ctx, frame: frame, preview: false)
+                        renderInk(preview, in: ctx, frame: frame, preview: true)
+                    } else {
+                        renderInk(current, in: ctx, frame: frame, preview: false)
                     }
                 }
             }
-        }
-        ctx.restoreGState()
-
-        if !sourceClip.isNull && !sourceClip.isEmpty {
-            ctx.saveGState()
-            ctx.clip(to: sourceClip)
-            UIColor.white.setFill()
-            ctx.fill(sourceRect)
-            ctx.restoreGState()
-        }
-
-        // The selected ink is a lightweight live overlay. Draw it over the
-        // current dirty area, not just the original footprint, so it can travel
-        // across the page without rebuilding any of the retained page layers.
-        ctx.saveGState()
-        ctx.clip(to: clipRect)
-        for layerIndex in 0...3 {
-            if !sourceClip.isNull && !sourceClip.isEmpty,
-               let backdrop = transformBackdropLayers[layerIndex] {
-                ctx.saveGState()
-                ctx.clip(to: sourceClip)
-                ctx.draw(backdrop, at: sourceRect.origin)
-                ctx.restoreGState()
-            }
-            if layerIndex == 3 && dropTargetNoteID == nil && dragSourceNoteID != nil {
+            // Note-owned ink moved out of its sheet floats above every note for
+            // the duration of the drag. Only those (usually few) strokes are
+            // painted here; the rest of the selection is the cached bitmap.
+            if layerIndex == 3, transformTouch != nil, dropTargetNoteID == nil,
+               dragSourceNoteID != nil {
                 for stroke in selectedStrokes where stroke.noteParent != nil {
                     renderInk(stroke, in: ctx, frame: frame, preview: false)
                 }
             }
-            let layerIndices = transformPreviewIndicesByLayer[layerIndex].filter {
-                page.strokes.indices.contains($0)
-            }
-            let strokes = layerIndices.map { page.strokes[$0] }
-            for stroke in orderedLayerStrokes(strokes, layer: layerIndex) {
-                if selectedIDs.contains(stroke.id) &&
-                   (stroke.noteParent != nil || dropTargetNoteID != nil &&
-                    StickyNoteGeometry.canAttach(stroke)) { continue }
-                renderInk(stroke, in: ctx, frame: frame, preview: false)
+            if writing, let ghost = predictedGhostInk,
+               inkLayer(for: ghost) == layerIndex {
+                drawPredictedGhost(in: ctx, frame: frame)
             }
         }
-        for stroke in selectedStrokes where
-            (stroke.noteParent != nil && dragSourceNoteID == nil) ||
-            (dropTargetNoteID != nil && StickyNoteGeometry.canAttach(stroke)) {
-            renderInk(stroke, in: ctx, frame: frame, preview: false)
+        ctx.restoreGState()
+    }
+
+    private func drawSelectionTransform(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
+        // Committed pixels come from the page layer, which stays visible during
+        // a selection gesture. This layer therefore repaints exactly two things:
+        // the footprint the selection is leaving (sheet plus the unselected ink
+        // that was baked there once at touch-down) and the moved selection.
+        // Nothing here depends on the page's stroke count.
+        let clipRect = frame.intersection(dirty)
+        guard !clipRect.isNull, !clipRect.isEmpty else { return }
+        if !retainedRasterUsable {
+            // Without a page layer the untouched page must be painted here too.
+            let sourceRect = transformBackdropRect.offsetBy(dx: frame.minX, dy: frame.minY)
+            let sourceClip = sourceRect.intersection(clipRect)
+            ctx.saveGState()
+            let outside = CGMutablePath()
+            outside.addRect(clipRect)
+            if !sourceClip.isNull && !sourceClip.isEmpty { outside.addRect(sourceClip) }
+            ctx.addPath(outside)
+            ctx.clip(using: .evenOdd)
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+            ctx.restoreGState()
+        }
+        drawSelectionFootprint(in: ctx, dirty: clipRect, frame: frame)
+    }
+
+    /// Repaint only the old selection footprint (white sheet plus the ink that
+    /// stays behind) and then the moved selection on top of it.
+    private func drawSelectionFootprint(in ctx: CGContext, dirty: CGRect,
+                                        frame: CGRect) {
+        let clipRect = dirty
+        guard !clipRect.isNull, !clipRect.isEmpty else { return }
+        // Once the selection has completely left the footprint it started in,
+        // that whole footprint is already correct on the transient layer and
+        // never has to be touched again. Shrinking it keeps a long drag
+        // proportional to the selection, not to the distance travelled.
+        if !transformLiveSelectionRect.isNull, !transformLiveAffine.isIdentity {
+            let footprint = transformBackdropRect.offsetBy(dx: frame.minX, dy: frame.minY)
+            if !footprint.intersects(transformLiveSelectionRect) {
+                transformBackdropRect = .null
+                transformDirtyRect = .null
+                return
+            }
+        }
+        let sourceRect = transformBackdropRect.offsetBy(dx: frame.minX, dy: frame.minY)
+        let sheet = frame.intersection(bounds)
+        let sourceClip = sourceRect.intersection(clipRect).intersection(sheet)
+        if !sourceClip.isNull && !sourceClip.isEmpty {
+            // The page layer still shows the selection where the gesture began.
+            // Replace exactly the footprint with the backdrop baked at gesture
+            // start: it already contains blank sheet plus every unselected stroke
+            // that overlapped the selection.
+            ctx.saveGState()
+            ctx.clip(to: sourceClip)
+            if transformBackdropLayers.contains(where: { $0 != nil }) {
+                for layerIndex in 0...3 {
+                    guard let backdrop = transformBackdropLayers[layerIndex] else { continue }
+                    ctx.draw(backdrop, at: sourceRect.origin)
+                }
+            } else {
+                UIColor.white.setFill() // The sheet remains white even in Dark Mode.
+                ctx.fill(sourceRect)
+            }
+            ctx.restoreGState()
+        }
+        ctx.saveGState()
+        ctx.clip(to: clipRect)
+        if transformRasterPreviewReady, let selectionLayer = transformSelectionLayer,
+           !transformSelectionRect.isNull {
+            ctx.saveGState()
+            ctx.concatenate(transformLiveAffine)
+            ctx.draw(selectionLayer, at: CGPoint(x: transformSelectionRect.minX,
+                                                 y: transformSelectionRect.minY))
+            ctx.restoreGState()
+        } else {
+            let frame = pageFrame
+            for layerIndex in 0...3 {
+                let layerIndices = transformPreviewIndicesByLayer[layerIndex].filter {
+                    page.strokes.indices.contains($0)
+                }
+                let strokes = layerIndices.map { page.strokes[$0] }
+                for stroke in orderedLayerStrokes(strokes, layer: layerIndex) {
+                    renderInk(stroke, in: ctx, frame: frame, preview: false)
+                }
+            }
         }
         ctx.restoreGState()
     }
@@ -5386,6 +5747,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 inkLayerCount = page.strokes.count
                 inkLayerSize = size
                 inkLayerScale = scale
+                pageBackingDidChange()
                 let sx = frame.width / size.width, sy = frame.height / size.height
                 let viewDirty = CGRect(x: frame.minX + dirty.minX * sx,
                                        y: frame.minY + dirty.minY * sy,
@@ -5419,7 +5781,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         inkLayerCount = page.strokes.count
         inkLayerSize = size
         inkLayerScale = scale
-        invalidateInk(bounds)
+        pageBackingDidChange()
+        invalidateLiveInkBounds()
     }
 
     private func orderedLayerStrokes(_ strokes: [InkStroke], layer: Int) -> [InkStroke] {
@@ -5722,10 +6085,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ctx.setShadow(offset: .zero, blur: 0)
             if stroke.noteCollapsed {
                 ctx.setStrokeColor(foldedColor.cgColor)
-                ctx.setLineWidth(2.4 * pageFrame.width / 720)
+                ctx.setLineWidth(2.4 * frame.width / 720)
                 let inset = noteRect.insetBy(dx: 1.5, dy: 1.5)
                 let outline = UIBezierPath(roundedRect: inset,
-                    cornerRadius: min(3 * pageFrame.width / 720,
+                    cornerRadius: min(3 * frame.width / 720,
                                       inset.width / 5, inset.height / 5))
                 // Draw the complete icon outline first; the shaded flap and
                 // its shadow then cover it naturally, without a reverse-corner mask.
@@ -6349,7 +6712,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       height: (maxY - minY) * frame.height + 2 * padding)
     }
 
-    private func eraseAtPoints(_ points: [CGPoint]) {
+    private func eraseAtPoints(_ points: [CGPoint], from previous: CGPoint? = nil) {
         guard !points.isEmpty else { return }
         if let id = eraserNoteID, indexedNoteIndex(withID: id) == nil { return }
 
@@ -6417,6 +6780,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         eraserDirtyRegion = changedRegion
         var liveDirty = eraserSweepRect(for: points, frame: frame,
                                         inkPadding: changedInkPadding)
+        // The sweep repaints sheet pixels above the page layer, so it always
+        // covers the eraser itself plus the space it has travelled since the
+        // last sample.
+        if let previous {
+            let a = canvasPoint(Double(previous.x), Double(previous.y), frame: frame)
+            let b = canvasPoint(Double(points[0].x), Double(points[0].y), frame: frame)
+            let reach = eraserRadius + 8
+            liveDirty = liveDirty.union(CGRect(x: min(a.x, b.x) - reach,
+                                               y: min(a.y, b.y) - reach,
+                                               width: abs(b.x - a.x) + 2 * reach,
+                                               height: abs(b.y - a.y) + 2 * reach))
+        }
         if !changedShapeBounds.isNull {
             liveDirty = liveDirty.union(changedShapeBounds.offsetBy(
                 dx: frame.minX, dy: frame.minY))
@@ -6629,7 +7004,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 } else {
                     erasePoints.append(point)
                 }
-                eraseAtPoints(erasePoints)
+                eraseAtPoints(erasePoints, from: lastEraserPoint)
                 lastEraserPoint = point
                 previewOverlay.location = update.location(in: self)
             }
@@ -6776,7 +7151,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gesture.scale = 1
             panVelocity = .zero
             updateLaserVisibleRegion()
-            invalidateInk(bounds)
+            syncLiveInkLayers()
             if hoverActive { updateHoverCursor(updateLaser: false) }
             updateSelectionOverlay()
         case .ended, .cancelled, .failed:
@@ -7093,7 +7468,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 zoom = displayedZoom
                 pan = rubberBand(gesturePan)
                 updateLaserVisibleRegion()
-                invalidateInk(bounds)
+                syncLiveInkLayers()
                 if hoverActive { updateHoverCursor(updateLaser: false) }
             }
             lastPinchCenter = center
@@ -7114,7 +7489,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             panSampleTime = touch.timestamp
             pan = rubberBand(gesturePan)
             updateLaserVisibleRegion()
-            invalidateInk(bounds)
+            syncLiveInkLayers()
             if hoverActive { updateHoverCursor(updateLaser: false) }
         }
         if !selectedIDs.isEmpty { updateSelectionOverlay() }
@@ -7158,7 +7533,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// The recursive edit-field scan is memoized per layout. Rasterizing a page
+    /// must never depend on walking every subview on each gesture frame.
     private func activeTextInputFrames() -> [CGRect] {
+        if let cached = cachedTextInputFrames,
+           cachedTextInputSubviewCount == subviews.count { return cached }
+        let frames = collectTextInputFrames()
+        cachedTextInputFrames = frames
+        cachedTextInputSubviewCount = subviews.count
+        return frames
+    }
+
+    private func collectTextInputFrames() -> [CGRect] {
         var frames: [CGRect] = []
         func collect(_ view: UIView, visible: Bool) {
             let isVisible = visible && !view.isHidden && view.alpha > 0.01
@@ -7199,6 +7585,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func updateLaserVisibleRegion() {
+        // These properties repaint the overlay. Page geometry changes on every
+        // pan/zoom frame, so the overlay must know that an empty overlay is not
+        // worth a full-screen transparent redraw.
+        laserOverlay.ignoresGeometryOnlyRedraws = true
         laserOverlay.paper = pageFrame
         laserOverlay.contentRect = pageFrame.intersection(canvasRect)
         laserOverlay.exclusionRects = laserOcclusionRects()
@@ -7516,7 +7906,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pan = target
             rebuildInkLayersIfNeeded(includeStrokeCount: false)
             updateLaserVisibleRegion()
-            invalidateInk(bounds)
+            syncLiveInkLayers()
             return
         }
         spring?.invalidate()
@@ -7551,7 +7941,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             rebuildInkLayersIfNeeded(includeStrokeCount: false)
         }
         updateLaserVisibleRegion()
-        invalidateInk(bounds)
+        // Only the page layer moves. No page pixels and no old strokes are
+        // rasterized on a spring frame.
+        syncLiveInkLayers()
         if hoverActive { updateHoverCursor(updateLaser: false) }
         updateSelectionOverlay()
     }
@@ -8133,6 +8525,17 @@ private final class PencilHoverOverlay: UIView {
     }
 }
 
+/// Paints only transient ink above the composited page backing. Pan, pinch and
+/// zoom frames leave it untouched, so navigation never replays vector strokes.
+private final class LiveInkView: UIView {
+    weak var host: NotebookView?
+
+    override func draw(_ rect: CGRect) {
+        guard let host, let ctx = UIGraphicsGetCurrentContext() else { return }
+        host.drawLiveInk(in: ctx, rect: rect)
+    }
+}
+
 // Screen-space ephemeral laser ink; it never enters page.strokes or undo history.
 private struct LaserMark {
     var points: [CGPoint]
@@ -8145,11 +8548,21 @@ private struct LaserMark {
 private final class LaserOverlay: UIView {
     var marks: [LaserMark] = []
     var marksOpacity: CGFloat = 1 { didSet { setNeedsDisplay() } }
+    // Set while only page geometry (not ink) changes: an overlay without marks
+    // then needs no repaint at all.
+    var ignoresGeometryOnlyRedraws = false
+    private var hasVisibleInk: Bool {
+        !marks.isEmpty || hover != nil || contact != nil
+    }
     var paper: CGRect = .zero { didSet {
-        if paper != oldValue { setNeedsDisplay() }
+        if paper != oldValue && !(ignoresGeometryOnlyRedraws && !hasVisibleInk) {
+            setNeedsDisplay()
+        }
     } }
     var contentRect: CGRect = .zero { didSet {
-        if contentRect != oldValue { setNeedsDisplay() }
+        if contentRect != oldValue && !(ignoresGeometryOnlyRedraws && !hasVisibleInk) {
+            setNeedsDisplay()
+        }
     } }
     var exclusionRects: [CGRect] = [] { didSet {
         if exclusionRects != oldValue { setNeedsDisplay() }
@@ -8160,6 +8573,8 @@ private final class LaserOverlay: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        // Nothing to erase into the overlay: no marks, no cursor, no contact.
+        guard hasVisibleInk else { return }
         let visiblePaper = contentRect.intersection(bounds)
         guard !visiblePaper.isNull, !visiblePaper.isEmpty else { return }
         ctx.saveGState()

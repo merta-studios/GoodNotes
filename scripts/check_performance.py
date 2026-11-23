@@ -237,7 +237,7 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
 
 # Gesture-path source contracts. These guard intended work placement only;
 # they are not timing measurements or behavior proofs.
-eraser = method_body("private func eraseAtPoints(_ points: [CGPoint])",
+eraser = method_body("private func eraseAtPoints(_ points: [CGPoint], from previous: CGPoint? = nil)",
                     "private func finishEraserPreview(")
 assert "strokeIDs(near: sweep, includingAlways: true)" in eraser
 assert "eraserWorkingStrokes[index] =" in eraser
