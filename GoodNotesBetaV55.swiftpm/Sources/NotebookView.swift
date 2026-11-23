@@ -296,7 +296,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var inkLayerCount = -1
     private var strokeIndex: [UUID: Int] = [:]
     private var strokeIndicesByID: [UUID: [Int]] = [:]
+    private var strokeIndicesByNoteParent: [UUID: [Int]] = [:]
+    private var noteIndices: [Int] = []
     private var layerBuckets: [[Int]] = [[], [], [], []]
+    // Live gesture edits are isolated from the retained page raster. Selection
+    // transforms keep only selected slots live; erasing stages local fragments
+    // by stable original slot until touch-up.
+    private var transformPreviewIndices: [Int] = []
+    private var transformPreviewIndicesByLayer: [[Int]] = [[], [], [], []]
+    private var transformPreviewIDs: Set<UUID> = []
+    private var transformBackdropRect: CGRect = .null
+    private var transformBackdropLayers: [CGLayer?] = [nil, nil, nil, nil]
+    private var transformBackdropReady = false
+    private var transformDirtyRect: CGRect = .null
     private var strokeBoundsCache: [UUID: CGRect] = [:]
     // Grid coordinates are page-normalized, projected onto a canonical 720pt
     // reference page. This keeps its 96-unit cells stable across zoom/rotation;
@@ -338,55 +350,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Reused by the live two-pass smoother; capacity stabilizes after its first tail.
     private var stabilizeScratch: [StrokeSample] = []
     private var pendingInkRect: CGRect = .null
-#if DEBUG
-    private let perfLabel = UILabel()
-    private let perfMenuButton = UIButton(type: .system)
-    private var debugLiveDrawingEnabled = true
-    private var debugAuditEraserDrawing = false
-    private var drawTimes: [Double] = []
-    private var touchTimes: [Double] = []
-    private var commitTimes: [Double] = []
-
-    private enum ProfiledGesture: String, CaseIterable {
-        case pinch = "Pinch"
-        case pan = "Pan"
-        case selectionDrag = "Selection drag"
-        case eraser = "Eraser"
-    }
-
-    private struct GestureProfile {
-        let gesture: ProfiledGesture
-        let strokeCountAtStart: Int
-        let startedAt: CFTimeInterval
-        var strokeCountAtEnd = 0
-        var elapsedMS = 0.0
-        var frameCount = 0
-        var frameTotalMS = 0.0
-        var frameMaxMS = 0.0
-        var fullPageRenderCount = 0
-        var fullPageRenderTotalMS = 0.0
-        var fullPageRenderMaxMS = 0.0
-        var touchUpdateCount = 0
-        var touchUpdateTotalMS = 0.0
-        var touchUpdateMaxMS = 0.0
-        var eraserPassCount = 0
-        var eraserPassTotalMS = 0.0
-        var eraserPassMaxMS = 0.0
-        var hoverUpdateCount = 0
-        var hoverUpdateTotalMS = 0.0
-        var hoverUpdateMaxMS = 0.0
-        var noteLookupCount = 0
-        var noteLookupTotalMS = 0.0
-        var noteLookupMaxMS = 0.0
-        var hoverNoteFilterCount = 0
-        var hoverNoteFilterTotalMS = 0.0
-        var hoverNoteFilterMaxMS = 0.0
-    }
-
-    private var gestureProfileCaptureEnabled = false
-    private var activeGestureProfile: GestureProfile?
-    private var completedGestureProfiles: [GestureProfile] = []
-#endif
 
     /// Coalesce canvas invalidations while asking UIKit to redraw only their union.
     private func invalidateInk(_ rect: CGRect) {
@@ -527,519 +490,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              width: width, height: height))
     }
 
-#if DEBUG
-    private func setupPerfHUD() {
-        perfLabel.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
-        perfLabel.numberOfLines = 0
-        perfLabel.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-        perfLabel.textColor = .white
-        perfLabel.layer.cornerRadius = 5
-        perfLabel.clipsToBounds = true
-        perfLabel.isUserInteractionEnabled = false
-        perfMenuButton.setImage(UIImage(systemName: "ellipsis"), for: .normal)
-        perfMenuButton.tintColor = .white
-        perfMenuButton.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-        perfMenuButton.layer.cornerRadius = 5
-        perfMenuButton.accessibilityLabel = "Performance debug menu"
-        perfMenuButton.menu = UIMenu(title: "Performance", children: [
-            UIAction(title: "Perf Stress", image: UIImage(systemName: "speedometer")) { [weak self] _ in
-                self?.runPerfStress()
-            },
-            UIAction(title: "Audit O(n)", image: UIImage(systemName: "chart.bar")) { [weak self] _ in
-                self?.auditStrokeCountIndependence()
-            },
-            UIAction(title: "Start 4-gesture capture", image: UIImage(systemName: "record.circle")) { [weak self] _ in
-                self?.startGestureProfileCapture()
-            },
-            UIAction(title: "Share gesture report", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
-                self?.shareGestureProfileReport()
-            }
-        ])
-        perfMenuButton.showsMenuAsPrimaryAction = true
-        addSubview(perfLabel)
-        addSubview(perfMenuButton)
-        updatePerfHUD()
-    }
-
-    private func startGestureProfileCapture() {
-        gestureProfileCaptureEnabled = true
-        activeGestureProfile = nil
-        completedGestureProfiles.removeAll(keepingCapacity: true)
-        updatePerfHUD()
-    }
-
-    private func beginGestureProfile(_ gesture: ProfiledGesture) {
-        guard gestureProfileCaptureEnabled else { return }
-        if activeGestureProfile?.gesture == gesture { return }
-        if activeGestureProfile != nil { finishActiveGestureProfile() }
-        activeGestureProfile = GestureProfile(gesture: gesture,
-            strokeCountAtStart: page.strokes.count, startedAt: CACurrentMediaTime())
-    }
-
-    private func finishGestureProfile(_ gesture: ProfiledGesture) {
-        guard activeGestureProfile?.gesture == gesture else { return }
-        finishActiveGestureProfile()
-    }
-
-    private func finishActiveGestureProfile() {
-        guard var profile = activeGestureProfile else { return }
-        profile.strokeCountAtEnd = page.strokes.count
-        profile.elapsedMS = (CACurrentMediaTime() - profile.startedAt) * 1000
-        completedGestureProfiles.append(profile)
-        activeGestureProfile = nil
-        if ProfiledGesture.allCases.allSatisfy({ gesture in
-            completedGestureProfiles.contains(where: { $0.gesture == gesture })
-        }) {
-            gestureProfileCaptureEnabled = false
-        }
-        updatePerfHUD()
-    }
-
-    private func recordGestureFrame(since start: CFTimeInterval) {
-        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
-        let elapsed = (CACurrentMediaTime() - start) * 1000
-        profile.frameCount += 1
-        profile.frameTotalMS += elapsed
-        profile.frameMaxMS = max(profile.frameMaxMS, elapsed)
-        activeGestureProfile = profile
-    }
-
-    private func recordFullPageRender(since start: CFTimeInterval) {
-        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
-        let elapsed = (CACurrentMediaTime() - start) * 1000
-        profile.fullPageRenderCount += 1
-        profile.fullPageRenderTotalMS += elapsed
-        profile.fullPageRenderMaxMS = max(profile.fullPageRenderMaxMS, elapsed)
-        activeGestureProfile = profile
-    }
-
-    private func recordGestureTouchUpdate(since start: CFTimeInterval) {
-        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
-        let elapsed = (CACurrentMediaTime() - start) * 1000
-        profile.touchUpdateCount += 1
-        profile.touchUpdateTotalMS += elapsed
-        profile.touchUpdateMaxMS = max(profile.touchUpdateMaxMS, elapsed)
-        activeGestureProfile = profile
-    }
-
-    private func recordEraserPass(since start: CFTimeInterval) {
-        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
-        let elapsed = (CACurrentMediaTime() - start) * 1000
-        profile.eraserPassCount += 1
-        profile.eraserPassTotalMS += elapsed
-        profile.eraserPassMaxMS = max(profile.eraserPassMaxMS, elapsed)
-        activeGestureProfile = profile
-    }
-
-    private func recordHoverUpdate(since start: CFTimeInterval) {
-        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
-        let elapsed = (CACurrentMediaTime() - start) * 1000
-        profile.hoverUpdateCount += 1
-        profile.hoverUpdateTotalMS += elapsed
-        profile.hoverUpdateMaxMS = max(profile.hoverUpdateMaxMS, elapsed)
-        activeGestureProfile = profile
-    }
-
-    private func recordNoteLookup(since start: CFTimeInterval) {
-        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
-        let elapsed = (CACurrentMediaTime() - start) * 1000
-        profile.noteLookupCount += 1
-        profile.noteLookupTotalMS += elapsed
-        profile.noteLookupMaxMS = max(profile.noteLookupMaxMS, elapsed)
-        activeGestureProfile = profile
-    }
-
-    private func recordHoverNoteFilter(since start: CFTimeInterval) {
-        guard gestureProfileCaptureEnabled, var profile = activeGestureProfile else { return }
-        let elapsed = (CACurrentMediaTime() - start) * 1000
-        profile.hoverNoteFilterCount += 1
-        profile.hoverNoteFilterTotalMS += elapsed
-        profile.hoverNoteFilterMaxMS = max(profile.hoverNoteFilterMaxMS, elapsed)
-        activeGestureProfile = profile
-    }
-
-    private func gestureProfileReport() -> String {
-        func average(_ total: Double, _ count: Int) -> Double {
-            count == 0 ? 0 : total / Double(count)
-        }
-        var lines = ["GoodNotes gesture performance profile",
-                     "Captured: \(ISO8601DateFormatter().string(from: Date()))",
-                     "Canvas draw callbacks (render work, not display-link cadence) are timed as UIView draw(_:) duration.",
-                     "Full-page rendering means drawInk(limitedTo: nil).",
-                     "Auxiliary probes measure updateHoverCursor, note(at:), and its full-page note filter.", ""]
-        for (index, profile) in completedGestureProfiles.enumerated() {
-            lines.append("\(index + 1). \(profile.gesture.rawValue)")
-            lines.append(String(format: "  strokes: start %ld, end %ld; gesture duration %.2f ms",
-                                profile.strokeCountAtStart, profile.strokeCountAtEnd, profile.elapsedMS))
-            lines.append(String(format: "  canvas draw callbacks: %ld; draw ms avg %.3f, max %.3f",
-                                profile.frameCount, average(profile.frameTotalMS, profile.frameCount),
-                                profile.frameMaxMS))
-            lines.append(String(format: "  full-page drawInk: %ld calls; total %.3f ms, avg %.3f, max %.3f",
-                                profile.fullPageRenderCount, profile.fullPageRenderTotalMS,
-                                average(profile.fullPageRenderTotalMS, profile.fullPageRenderCount),
-                                profile.fullPageRenderMaxMS))
-            lines.append(String(format: "  Pencil update callbacks: %ld; total %.3f ms, avg %.3f, max %.3f",
-                                profile.touchUpdateCount, profile.touchUpdateTotalMS,
-                                average(profile.touchUpdateTotalMS, profile.touchUpdateCount),
-                                profile.touchUpdateMaxMS))
-            lines.append(String(format: "  eraseAtPoints: %ld calls; total %.3f ms, avg %.3f, max %.3f",
-                                profile.eraserPassCount, profile.eraserPassTotalMS,
-                                average(profile.eraserPassTotalMS, profile.eraserPassCount),
-                                profile.eraserPassMaxMS))
-            lines.append(String(format: "  updateHoverCursor: %ld calls; total %.3f ms, avg %.3f, max %.3f",
-                                profile.hoverUpdateCount, profile.hoverUpdateTotalMS,
-                                average(profile.hoverUpdateTotalMS, profile.hoverUpdateCount),
-                                profile.hoverUpdateMaxMS))
-            lines.append(String(format: "  note(at:) page scans: %ld calls; total %.3f ms, avg %.3f, max %.3f",
-                                profile.noteLookupCount, profile.noteLookupTotalMS,
-                                average(profile.noteLookupTotalMS, profile.noteLookupCount),
-                                profile.noteLookupMaxMS))
-            lines.append(String(format: "  eraser hover full-page note filters: %ld calls; total %.3f ms, avg %.3f, max %.3f",
-                                profile.hoverNoteFilterCount, profile.hoverNoteFilterTotalMS,
-                                average(profile.hoverNoteFilterTotalMS, profile.hoverNoteFilterCount),
-                                profile.hoverNoteFilterMaxMS))
-            lines.append("")
-        }
-        if completedGestureProfiles.isEmpty {
-            lines.append("No completed gesture samples yet. Start capture, then perform pinch, pan, selection drag, and eraser once each.")
-        }
-        if gestureProfileCaptureEnabled {
-            lines.append("Capture still active: some of the four gesture types are not recorded yet.")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private func shareGestureProfileReport() {
-        let report = gestureProfileReport()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GoodNotes-Gesture-Profile.txt")
-        do {
-            try Data(report.utf8).write(to: url, options: .atomic)
-        } catch {
-            let alert = UIAlertController(title: "Report unavailable", message: error.localizedDescription,
-                                          preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default))
-            presentingViewController?.present(alert, animated: true)
-            return
-        }
-        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = self
-            popover.sourceRect = perfMenuButton.frame
-            popover.permittedArrowDirections = [.up, .down]
-        }
-        presentingViewController?.present(activity, animated: true)
-    }
-
-    private var presentingViewController: UIViewController? {
-        var responder: UIResponder? = self
-        while let current = responder {
-            if let controller = current as? UIViewController { return controller }
-            responder = current.next
-        }
-        return nil
-    }
-
-    private func record(_ samples: inout [Double], since start: CFTimeInterval) {
-        samples.append((CACurrentMediaTime() - start) * 1000)
-        if samples.count > 60 { samples.removeFirst(samples.count - 60) }
-    }
-
-    private func updatePerfHUDFrame() {
-        let height: CGFloat = 76
-        let y = max(8, canvasRect.maxY - height - 8)
-        let labelWidth = min(300, max(1, bounds.width - 54))
-        perfLabel.frame = CGRect(x: 8, y: y, width: labelWidth, height: height)
-        perfMenuButton.frame = CGRect(x: perfLabel.frame.maxX + 4, y: y,
-                                      width: 30, height: 30)
-    }
-
-    private func updatePerfHUD() {
-        func average(_ values: [Double]) -> Double {
-            values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
-        }
-        func maximum(_ values: [Double]) -> Double { values.max() ?? 0 }
-        let capturedKinds = ProfiledGesture.allCases.filter { gesture in
-            completedGestureProfiles.contains(where: { $0.gesture == gesture })
-        }.count
-        let profileStatus = gestureProfileCaptureEnabled
-            ? "gesture capture \(capturedKinds)/4 — perform missing gestures"
-            : completedGestureProfiles.isEmpty ? "gesture capture idle" :
-                "gesture profile ready \(capturedKinds)/4 — share from menu"
-        perfLabel.text = String(format:
-            "draw %.2f/%.2f ms  touch %.2f/%.2f ms\ncommit %.2f/%.2f ms  strokes %ld  zoom %.2f\n%@",
-            average(drawTimes), maximum(drawTimes), average(touchTimes), maximum(touchTimes),
-            average(commitTimes), maximum(commitTimes), page.strokes.count, Double(zoom), profileStatus)
-        updatePerfHUDFrame()
-    }
-
-    private func appendPerfCSV(toolName: String) {
-        func average(_ values: [Double]) -> Double {
-            values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
-        }
-        let url = URL(fileURLWithPath: "/tmp/ink-perf.csv")
-        let manager = FileManager.default
-        let header = "stroke_count,draw_avg_ms,draw_max_ms,commit_avg_ms,touch_avg_ms,zoom,tool_name\n"
-        if !manager.fileExists(atPath: url.path) {
-            manager.createFile(atPath: url.path, contents: Data(header.utf8))
-        }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return }
-        defer { try? handle.close() }
-        let attributes = try? manager.attributesOfItem(atPath: url.path)
-        if (attributes?[.size] as? NSNumber)?.intValue == 0 {
-            try? handle.write(contentsOf: Data(header.utf8))
-        }
-        try? handle.seekToEnd()
-        let row = "\(page.strokes.count),\(average(drawTimes)),\(drawTimes.max() ?? 0)," +
-            "\(average(commitTimes)),\(average(touchTimes)),\(Double(zoom)),\(toolName)\n"
-        try? handle.write(contentsOf: Data(row.utf8))
-    }
-
-    private func runPerfStress() {
-        guard activePencil == nil, scrubOriginal == nil else { return }
-        debugLiveDrawingEnabled = false
-        clearSelection()
-        heldShape = nil
-        previewShape = nil
-        clearPredictedGhost()
-        lastEraserPoint = nil
-        eraserNoteID = nil
-        liveRawSamples.removeAll(keepingCapacity: true)
-
-        var synthetic: [InkStroke] = []
-        synthetic.reserveCapacity(500)
-        let appearance = InkAppearance(color: "1D1B1C", widthMM: 0.30,
-                                       pattern: .solid, kind: "ballpoint")
-        for index in 0..<500 {
-            let column = index % 25
-            let row = index / 25
-            let x = 0.035 + Double(column) * 0.038
-            let y = 0.035 + Double(row) * 0.047
-            let slope = column.isMultiple(of: 2) ? 0.003 : -0.003
-            let start = StrokeSample(x: x, y: y, time: 0, force: 0.5,
-                                     altitude: .pi / 2, azimuth: 0)
-            let end = StrokeSample(x: x + 0.024, y: y + slope, time: 0.02,
-                                   force: 0.55, altitude: .pi / 2, azimuth: .pi / 2)
-            synthetic.append(InkStroke(tool: .fineliner, samples: [start, end],
-                                       appearance: appearance))
-        }
-        page.strokes = synthetic
-        pendingHistoryBefore = nil
-        undoStack.removeAll(keepingCapacity: true)
-        redoStack.removeAll(keepingCapacity: true)
-        rebuildInkLayers()
-        drawTimes.removeAll(keepingCapacity: true)
-        touchTimes.removeAll(keepingCapacity: true)
-        commitTimes.removeAll(keepingCapacity: true)
-        select(.fineliner)
-        debugLiveDrawingEnabled = true
-        updateHistoryButtons()
-        updateHoverCursor()
-        updatePerfHUD()
-    }
-
-    private func makeAuditStrokes(count: Int) -> [InkStroke] {
-        guard count > 0 else { return [] }
-        var strokes: [InkStroke] = []
-        strokes.reserveCapacity(count)
-        let appearance = InkAppearance(color: "1D1B1C", widthMM: 0.30,
-                                       pattern: .solid, kind: "ballpoint")
-        for index in 0..<count {
-            let x: Double
-            let y: Double
-            if index == 0 {
-                // Keep one recognized anchor at the page center for the snap row.
-                x = 0.48; y = 0.50
-            } else {
-                let gridIndex = index - 1
-                x = 0.035 + Double(gridIndex % 24) * 0.038
-                y = 0.035 + Double(gridIndex / 24) * 0.045
-            }
-            let slope = index.isMultiple(of: 2) ? 0.003 : -0.003
-            let start = StrokeSample(x: x, y: y, time: 0, force: 0.5,
-                                     altitude: .pi / 2, azimuth: 0)
-            let endX = index == 0 ? 0.52 : x + 0.024
-            let endY = index == 0 ? y : y + slope
-            let end = StrokeSample(x: endX, y: endY, time: 0.02, force: 0.55,
-                                  altitude: .pi / 2, azimuth: .pi / 2)
-            let isAnchor = index == 0 || index.isMultiple(of: 50)
-            var stroke = InkStroke(tool: isAnchor ? .drawShape : .fineliner,
-                                   samples: [start, end], appearance: appearance)
-            if isAnchor {
-                stroke.setShape(InkShape(kind: .line, start: start.point,
-                                         end: end.point))
-            }
-            strokes.append(stroke)
-        }
-        return strokes
-    }
-
-    private func auditAppendStroke() -> InkStroke {
-        let appearance = InkAppearance(color: "1D1B1C", widthMM: 0.30,
-                                       pattern: .solid, kind: "ballpoint")
-        let start = StrokeSample(x: 0.53, y: 0.51, time: 0, force: 0.5,
-                                 altitude: .pi / 2, azimuth: 0)
-        let end = StrokeSample(x: 0.56, y: 0.515, time: 0.02, force: 0.55,
-                               altitude: .pi / 2, azimuth: .pi / 2)
-        return InkStroke(tool: .fineliner, samples: [start, end],
-                         appearance: appearance)
-    }
-
-    private func auditMedian(_ values: [Double]) -> Double {
-        guard !values.isEmpty else { return 0 }
-        let sorted = values.sorted()
-        return sorted[sorted.count / 2]
-    }
-
-    private func auditDrawMilliseconds(eraser: Bool, repetitions: Int = 5) -> Double {
-        let frame = pageFrame
-        guard frame.width > 0, frame.height > 0 else { return 0 }
-        let format = UIGraphicsImageRendererFormat()
-        format.opaque = false
-        format.scale = cacheScale(for: frame.size)
-        let renderer = UIGraphicsImageRenderer(size: frame.size, format: format)
-        let dirty = eraser
-            ? CGRect(x: frame.midX - 8, y: frame.midY - 8, width: 16, height: 16)
-            : frame
-        let previousAuditState = debugAuditEraserDrawing
-        debugAuditEraserDrawing = eraser
-        defer { debugAuditEraserDrawing = previousAuditState }
-
-        var timings: [Double] = []
-        timings.reserveCapacity(repetitions)
-        for _ in 0..<repetitions {
-            let start = CACurrentMediaTime()
-            let image = renderer.image { rendered in
-                let context = rendered.cgContext
-                context.saveGState()
-                context.translateBy(x: -frame.minX, y: -frame.minY)
-                context.clip(to: dirty)
-                self.drawCachedInk(in: context, frame: frame, dirty: dirty)
-                context.restoreGState()
-            }
-            withExtendedLifetime(image) {}
-            timings.append((CACurrentMediaTime() - start) * 1000)
-        }
-        return auditMedian(timings)
-    }
-
-    private func auditNearestAnchorMilliseconds(repetitions: Int = 15) -> Double {
-        let center = CGPoint(x: 0.5, y: 0.5)
-        var timings: [Double] = []
-        timings.reserveCapacity(repetitions)
-        for _ in 0..<repetitions {
-            let start = CACurrentMediaTime()
-            _ = nearestShapeAnchor(to: center, excludingCurrent: false, family: .shape)
-            timings.append((CACurrentMediaTime() - start) * 1000)
-        }
-        return auditMedian(timings)
-    }
-
-    private func appendAuditCSV(_ rows: [(String, [Double])]) {
-        let url = URL(fileURLWithPath: "/tmp/ink-perf.csv")
-        let manager = FileManager.default
-        let performanceHeader =
-            "stroke_count,draw_avg_ms,draw_max_ms,commit_avg_ms,touch_avg_ms,zoom,tool_name\n"
-        if !manager.fileExists(atPath: url.path) {
-            manager.createFile(atPath: url.path, contents: Data(performanceHeader.utf8))
-        }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return }
-        defer { try? handle.close() }
-        let attributes = try? manager.attributesOfItem(atPath: url.path)
-        if (attributes?[.size] as? NSNumber)?.intValue == 0 {
-            try? handle.write(contentsOf: Data(performanceHeader.utf8))
-        }
-        try? handle.seekToEnd()
-        var block = "\naudit_scenario,t_at_1_ms,t_at_50_ms,t_at_500_ms,ratio_t500_over_t1\n"
-        for (scenario, times) in rows where times.count == 3 {
-            let ratio = times[0] > 0 ? times[2] / times[0] : .infinity
-            block += "\(scenario),\(times[0]),\(times[1]),\(times[2]),\(ratio)\n"
-        }
-        try? handle.write(contentsOf: Data(block.utf8))
-    }
-
-    private func auditStrokeCountIndependence() {
-        guard activePencil == nil, scrubOriginal == nil, transformTouch == nil,
-              pendingHistoryBefore == nil, fingers.isEmpty, !recognizerPinching,
-              pageFrame.width > 0 else {
-            print("Audit O(n) skipped: finish the current touch/viewport gesture first.")
-            return
-        }
-        let originalStrokes = page.strokes
-        let previousAuditState = debugAuditEraserDrawing
-        let previousDrawTimes = drawTimes
-        let previousTouchTimes = touchTimes
-        let previousCommitTimes = commitTimes
-        var ordinary: [Double] = []
-        var eraser: [Double] = []
-        var snapping: [Double] = []
-        var appending: [Double] = []
-        let counts = [1, 50, 500]
-        defer {
-            debugAuditEraserDrawing = previousAuditState
-            page.strokes = originalStrokes
-            rebuildInkLayers() // Also restores stroke/grid indices and retained pixels.
-            invalidateInk(bounds)
-            drawTimes = previousDrawTimes
-            touchTimes = previousTouchTimes
-            commitTimes = previousCommitTimes
-            updateHistoryButtons()
-            updateHoverCursor()
-            updatePerfHUD()
-        }
-
-        for count in counts {
-            let base = makeAuditStrokes(count: count)
-            page.strokes = base
-            rebuildInkLayers()
-            ordinary.append(auditDrawMilliseconds(eraser: false))
-            eraser.append(auditDrawMilliseconds(eraser: true))
-            snapping.append(auditNearestAnchorMilliseconds())
-
-            let appended = auditAppendStroke()
-            var commitSamples: [Double] = []
-            for _ in 0..<5 {
-                page.strokes = base
-                rebuildInkLayers()
-                page.strokes.append(appended)
-                let start = CACurrentMediaTime()
-                commitStrokeToCache(appended)
-                commitSamples.append((CACurrentMediaTime() - start) * 1000)
-            }
-            appending.append(auditMedian(commitSamples))
-        }
-
-        let rows: [(String, [Double])] = [
-            ("ordinary draw", ordinary),
-            ("eraser limited draw", eraser),
-            ("nearestShapeAnchor", snapping),
-            ("commitStrokeToCache append", appending)
-        ]
-        print("Audit O(n) — median milliseconds (5 draw/commit, 15 snap samples)")
-        print("scenario\tt@1\tt@50\tt@500\tratio t500/t1")
-        for (scenario, times) in rows {
-            guard times.count == 3 else { continue }
-            let ratio = times[0] > 0 ? times[2] / times[0] : .infinity
-            let t1 = String(format: "%.3f", times[0])
-            let t50 = String(format: "%.3f", times[1])
-            let t500 = String(format: "%.3f", times[2])
-            let ratioText = String(format: "%.2f", ratio)
-            print("\(scenario)\t\(t1)\t\(t50)\t\(t500)\t\(ratioText)")
-            if ratio > 2.5 {
-                let path: String
-                switch scenario {
-                case "ordinary draw": path = "drawCachedInk reading retained CGLayers"
-                case "eraser limited draw": path = "drawCachedInk → drawInk(limitedTo:) → strokeIDs/renderInk"
-                case "nearestShapeAnchor": path = "nearestShapeAnchor → strokeIDs → candidate scan"
-                default: path = "commitStrokeToCache incremental append"
-                }
-                print("RATIO > 2.5: \(scenario) — \(path)")
-                if scenario == "ordinary draw" { print("FAILURE: ordinary draw ratio exceeds 2.5") }
-            }
-        }
-        appendAuditCSV(rows)
-    }
-#endif
-
     private func invalidateInkLayers() {
         inkLayerCount = -1
         inkLayerSize = .zero
@@ -1141,6 +591,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var eraserDirtyRegion: CGRect = .null
     // inkLayerCount describes the retained pixels before the live erase began.
     private var eraserCachedStrokeCount = -1
+    // Eraser edits are staged by original slot during contact; the page and its
+    // spatial index remain stable until lift, avoiding a full rebuild per sample.
+    private var eraserWorkingStrokes: [Int: [InkStroke]] = [:]
     private var spring: CADisplayLink?
     private var springPanTarget: CGPoint = .zero
     private var springFreezePanTarget = false
@@ -1582,10 +1035,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             view.applyTheme()
             view.setNeedsDisplay()
         }
-#if DEBUG
-        setupPerfHUD()
         bringSubviewToFront(hoverOverlay)
-#endif
         applyTheme()
     }
 
@@ -3149,13 +2599,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// Clears and re-renders the current cached layers inside a local-page region.
     private func rebakeInkRegion(_ region: CGRect, previousStrokeCount: Int) -> Bool {
-#if DEBUG
-        let perfStart = CACurrentMediaTime()
-        defer {
-            record(&commitTimes, since: perfStart)
-            updatePerfHUD()
-        }
-#endif
         let frame = pageFrame
         guard frame.width > 0, frame.height > 0,
               inkLayerCount == previousStrokeCount,
@@ -3543,12 +2986,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func note(at point: CGPoint) -> InkStroke? {
-#if DEBUG
-        let profileNoteLookup = gestureProfileCaptureEnabled && activeGestureProfile != nil
-        let noteLookupStart = profileNoteLookup ? CACurrentMediaTime() : 0
-        defer { if profileNoteLookup { recordNoteLookup(since: noteLookupStart) } }
-#endif
-        return page.strokes.last { $0.isNote && StickyNoteGeometry.contains(point, note: $0) }
+        for index in noteIndices.reversed() where page.strokes.indices.contains(index) {
+            let candidate = page.strokes[index]
+            if StickyNoteGeometry.contains(point, note: candidate) { return candidate }
+        }
+        return nil
     }
 
     private func toggleNote(_ id: UUID) {
@@ -3710,6 +3152,84 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return inside && (onInk || filled)
     }
 
+    private func prepareSelectionTransformRaster() {
+        var indices = Set<Int>()
+        for id in selectedIDs {
+            indices.formUnion(strokeIndices(of: id))
+            indices.formUnion(strokeIndicesByNoteParent[id] ?? [])
+        }
+        transformPreviewIndices = indices.sorted()
+        transformPreviewIDs = Set(transformPreviewIndices.compactMap { index in
+            transformBefore.indices.contains(index) ? transformBefore[index].id : nil
+        })
+        transformPreviewIndicesByLayer = [[], [], [], []]
+        for index in transformPreviewIndices where transformBefore.indices.contains(index) {
+            transformPreviewIndicesByLayer[inkLayer(for: transformBefore[index])].append(index)
+        }
+        let frame = CGRect(origin: .zero, size: pageFrame.size)
+        var sourceRect = CGRect.null
+        for index in transformPreviewIndices where transformBefore.indices.contains(index) {
+            let stroke = transformBefore[index]
+            let bounds: CGRect
+            if stroke.isNote {
+                let note = StickyNoteGeometry.rect(stroke)
+                bounds = CGRect(x: note.minX * frame.width, y: note.minY * frame.height,
+                                width: note.width * frame.width, height: note.height * frame.height)
+            } else if let first = stroke.samples.first {
+                var minX = CGFloat(first.x), maxX = CGFloat(first.x)
+                var minY = CGFloat(first.y), maxY = CGFloat(first.y)
+                for sample in stroke.samples.dropFirst() {
+                    minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
+                    minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
+                }
+                bounds = CGRect(x: minX * frame.width, y: minY * frame.height,
+                                width: (maxX - minX) * frame.width,
+                                height: (maxY - minY) * frame.height)
+            } else { continue }
+            let padding = max(64, inkPadding(for: stroke, frame: frame))
+            sourceRect = sourceRect.isNull ? bounds.insetBy(dx: -padding, dy: -padding)
+                : sourceRect.union(bounds.insetBy(dx: -padding, dy: -padding))
+        }
+        transformBackdropLayers = [nil, nil, nil, nil]
+        transformBackdropRect = sourceRect.intersection(frame)
+        transformBackdropReady = false
+        transformDirtyRect = transformBackdropRect.isNull ? .null :
+            transformBackdropRect.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY)
+        guard !transformBackdropRect.isNull, !transformBackdropRect.isEmpty else { return }
+
+        let canvasQuery = transformBackdropRect.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY)
+        let candidates = strokeIDs(near: canvasQuery, includingAlways: true)
+        var candidateIndices: [Int] = []
+        for id in candidates { candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? []) }
+        candidateIndices = Array(Set(candidateIndices)).sorted()
+        var indicesByLayer: [[Int]] = [[], [], [], []]
+        for index in candidateIndices where page.strokes.indices.contains(index) {
+            let stroke = transformBefore[index]
+            guard !transformPreviewIDs.contains(stroke.id),
+                  !(stroke.noteParent.map { selectedIDs.contains($0) } ?? false) else { continue }
+            indicesByLayer[min(3, max(0, inkLayer(for: stroke)))].append(index)
+        }
+
+        let scale = inkLayerScale > 0 ? inkLayerScale : cacheScale(for: frame.size)
+        let localFrame = frame
+        for layerIndex in 0...3 where !indicesByLayer[layerIndex].isEmpty {
+            guard let layer = makeInkLayer(size: transformBackdropRect.size, scale: scale),
+                  let bitmap = layer.context else { return }
+            prepareInkContext(bitmap)
+            bitmap.saveGState()
+            bitmap.translateBy(x: -transformBackdropRect.minX,
+                               y: -transformBackdropRect.minY)
+            bitmap.clip(to: transformBackdropRect)
+            for index in orderedLayerIndices(indicesByLayer[layerIndex], layer: layerIndex) {
+                guard transformBefore.indices.contains(index) else { continue }
+                renderInk(transformBefore[index], in: bitmap, frame: localFrame, preview: false)
+            }
+            bitmap.restoreGState()
+            transformBackdropLayers[layerIndex] = layer
+        }
+        transformBackdropReady = true
+    }
+
     private func startSelectionTransform(_ touch: UITouch, at screenPoint: CGPoint) -> Bool {
         guard activePencil == nil || activePencil === touch,
               transformTouch == nil, fingers.isEmpty,
@@ -3770,9 +3290,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               (canDragInside && insidePath) || (onSelectedInk && insidePath) || directInkDrag else {
             return false
         }
+        // Freeze the page raster for the duration of this live edit; a pending
+        // viewport bake must not consume partially transformed model strokes.
+        inkBake = nil
         transformTouch = touch
         transformStart = normalized(screenPoint)
         transformBefore = page.strokes
+        prepareSelectionTransformRaster()
         transformBounds = bounds
         transformPathSnapshot = selectionPath
         lastRotationSnap = nil
@@ -4111,8 +3635,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return transformed
         }
-        let updated: [InkStroke] = transformBefore.map(updatedStroke)
-        page.strokes = updated
+        // Only selected strokes and the children of selected notes can change.
+        // Avoid mapping and replacing the whole page on every touch sample.
+        for index in transformPreviewIndices where
+            transformBefore.indices.contains(index) && page.strokes.indices.contains(index) {
+            page.strokes[index] = updatedStroke(transformBefore[index])
+        }
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         let editingNoteShapeInPoints: Bool
@@ -4126,16 +3654,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach) {
             let owners = Set(selectedStrokes.compactMap(\.noteParent))
             let source = owners.count == 1 ? owners.first : nil
-            let target = page.strokes.last(where: {
-                $0.isNote && !$0.noteCollapsed && StickyNoteGeometry.contains(point, note: $0)
-            })?.id
+            let target = noteIndices.reversed().first(where: { index in
+                page.strokes.indices.contains(index) && page.strokes[index].isNote &&
+                    !page.strokes[index].noteCollapsed &&
+                    StickyNoteGeometry.contains(point, note: page.strokes[index])
+            }).map { page.strokes[$0].id }
             if target != source { dropTargetNoteID = target; dragSourceNoteID = source }
         }
         selectionPath = transformPathSnapshot.map(apply)
         if directHandle, let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
         }
-        invalidateInk(bounds)
+        let frameBounds = CGRect(origin: pageFrame.origin, size: pageFrame.size)
+        if let currentBounds = SelectionGeometry.bounds(of: selectedStrokes) {
+            let expanded = CGRect(x: frameBounds.minX + currentBounds.minX * frameBounds.width,
+                                  y: frameBounds.minY + currentBounds.minY * frameBounds.height,
+                                  width: currentBounds.width * frameBounds.width,
+                                  height: currentBounds.height * frameBounds.height)
+                .insetBy(dx: -24, dy: -24)
+            transformDirtyRect = transformDirtyRect.isNull ? expanded :
+                transformDirtyRect.union(expanded)
+        }
+        invalidateInk(transformDirtyRect)
         updateSelectionOverlay()
     }
 
@@ -4193,6 +3733,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         mergingFragment = nil
         transformTouch = nil
         transformBefore.removeAll()
+        transformBackdropLayers = [nil, nil, nil, nil]
+        transformBackdropRect = .null
+        transformBackdropReady = false
+        transformDirtyRect = .null
+        transformPreviewIndices.removeAll(keepingCapacity: true)
+        transformPreviewIndicesByLayer = [[], [], [], []]
+        transformPreviewIDs.removeAll(keepingCapacity: true)
         transformHandle = nil
         transformRotation = false
         if let id = selectionDirectShape, let stroke = indexedStroke(withID: id),
@@ -4212,9 +3759,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         invalidateInk(bounds)
         updateSelectionOverlay()
-#if DEBUG
-        finishGestureProfile(.selectionDrag)
-#endif
     }
 
     private func commitSelectionMutation(_ before: [InkStroke]) {
@@ -5434,9 +4978,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             setNeedsDisplay()
             updateHoverCursor()
         }
-#if DEBUG
-        updatePerfHUDFrame()
-#endif
         updateLaserVisibleRegion()
         updateSelectionOverlay()
     }
@@ -5480,14 +5021,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func draw(_ rect: CGRect) {
-#if DEBUG
-        let perfStart = CACurrentMediaTime()
-        defer {
-            record(&drawTimes, since: perfStart)
-            recordGestureFrame(since: perfStart)
-            updatePerfHUD()
-        }
-#endif
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         pendingInkRect = .null
         let dark = traitCollection.userInterfaceStyle == .dark
@@ -5496,8 +5029,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
         // A pending re-raster advances in bounded slices here: the frame cost
-        // never depends on the number of strokes on the page.
-        advanceInkBake(budget: 0.004)
+        // never depends on the number of strokes on the page. Freeze it during
+        // selection edits so no bake can capture a half-transformed page.
+        if transformTouch == nil { advanceInkBake(budget: 0.004) }
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
         if rect.intersects(paperZone) {
@@ -5515,23 +5049,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
         // Transient edits keep the established live renderer. Erasing alone
         // limits candidates to the dirty region; geometry-wide edits stay full.
-#if DEBUG
-        // The audit cannot fabricate UIKit's private UITouch; force the exact
-        // limited eraser-render call while leaving the document/tool untouched.
-        if debugAuditEraserDrawing {
-            drawInk(in: ctx, frame: frame, includePredictedGhost: true,
-                    limitedTo: dirty)
-            return
-        }
-#endif
         if activePencil != nil && tool == .eraser {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true,
                     limitedTo: dirty)
             return
         }
-        // A running scrub or a live selection transform rewrites the strokes
-        // themselves; the retained pixels do not describe them any more.
-        if scrubOriginal != nil || transformTouch != nil {
+        // Selection edits keep the retained page raster. Only the source
+        // region is replaced with a small retained backdrop and moved ink.
+        if transformTouch != nil {
+            guard transformBackdropReady, inkLayerCount >= 0,
+                  inkLayerCount <= page.strokes.count,
+                  inkLayerSize.width > 0, inkLayerSize.height > 0 else {
+                drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+                return
+            }
+            drawSelectionTransform(in: ctx, frame: frame, dirty: dirty)
+            return
+        }
+        // History scrub changes the entire document snapshot; keep its exact
+        // renderer until a history-specific retained snapshot cache exists.
+        if scrubOriginal != nil {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true)
             return
         }
@@ -5585,6 +5122,93 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                inkLayer(for: ghost) == layerIndex {
                 drawPredictedGhost(in: ctx, frame: frame)
             }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawSelectionTransform(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
+        let clipRect = frame.intersection(dirty)
+        guard !clipRect.isNull, !clipRect.isEmpty else { return }
+        let sourceRect = transformBackdropRect.offsetBy(dx: frame.minX, dy: frame.minY)
+        let sourceClip = sourceRect.intersection(clipRect)
+
+        // Draw the existing page raster everywhere except the old selection
+        // footprint. Its underlying, unselected strokes are re-rasterized once
+        // into transformBackdropLayers when the gesture begins.
+        ctx.saveGState()
+        let outside = CGMutablePath()
+        outside.addRect(clipRect)
+        if !sourceClip.isNull && !sourceClip.isEmpty { outside.addRect(sourceClip) }
+        ctx.addPath(outside)
+        ctx.clip(using: .evenOdd)
+        for layer in inkLayers {
+            guard let layer else { continue }
+            if inkLayerSize == frame.size {
+                ctx.draw(layer, at: frame.origin)
+            } else {
+                ctx.saveGState()
+                ctx.translateBy(x: frame.minX, y: frame.minY)
+                ctx.scaleBy(x: frame.width / inkLayerSize.width,
+                            y: frame.height / inkLayerSize.height)
+                ctx.draw(layer, at: .zero)
+                ctx.restoreGState()
+            }
+        }
+        if inkLayerCount < page.strokes.count {
+            for layerIndex in 0...3 {
+                let tail = (inkLayerCount..<page.strokes.count).filter {
+                    inkLayer(for: page.strokes[$0]) == layerIndex
+                }.map { page.strokes[$0] }
+                for stroke in orderedLayerStrokes(tail, layer: layerIndex) {
+                    if !transformPreviewIDs.contains(stroke.id) {
+                        renderInk(stroke, in: ctx, frame: frame, preview: false)
+                    }
+                }
+            }
+        }
+        ctx.restoreGState()
+
+        if !sourceClip.isNull && !sourceClip.isEmpty {
+            ctx.saveGState()
+            ctx.clip(to: sourceClip)
+            UIColor.white.setFill()
+            ctx.fill(sourceRect)
+            ctx.restoreGState()
+        }
+
+        // The selected ink is a lightweight live overlay. Draw it over the
+        // current dirty area, not just the original footprint, so it can travel
+        // across the page without rebuilding any of the retained page layers.
+        ctx.saveGState()
+        ctx.clip(to: clipRect)
+        for layerIndex in 0...3 {
+            if !sourceClip.isNull && !sourceClip.isEmpty,
+               let backdrop = transformBackdropLayers[layerIndex] {
+                ctx.saveGState()
+                ctx.clip(to: sourceClip)
+                ctx.draw(backdrop, at: sourceRect.origin)
+                ctx.restoreGState()
+            }
+            if layerIndex == 3 && dropTargetNoteID == nil && dragSourceNoteID != nil {
+                for stroke in selectedStrokes where stroke.noteParent != nil {
+                    renderInk(stroke, in: ctx, frame: frame, preview: false)
+                }
+            }
+            let layerIndices = transformPreviewIndicesByLayer[layerIndex].filter {
+                page.strokes.indices.contains($0)
+            }
+            let strokes = layerIndices.map { page.strokes[$0] }
+            for stroke in orderedLayerStrokes(strokes, layer: layerIndex) {
+                if selectedIDs.contains(stroke.id) &&
+                   (stroke.noteParent != nil || dropTargetNoteID != nil &&
+                    StickyNoteGeometry.canAttach(stroke)) { continue }
+                renderInk(stroke, in: ctx, frame: frame, preview: false)
+            }
+        }
+        for stroke in selectedStrokes where
+            (stroke.noteParent != nil && dragSourceNoteID == nil) ||
+            (dropTargetNoteID != nil && StickyNoteGeometry.canAttach(stroke)) {
+            renderInk(stroke, in: ctx, frame: frame, preview: false)
         }
         ctx.restoreGState()
     }
@@ -5758,13 +5382,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Incrementally paints one completed stroke into its persistent layer.
     /// A nil stroke rebuilds all layers after a non-append mutation.
     private func commitStrokeToCache(_ stroke: InkStroke?) {
-#if DEBUG
-        let perfStart = CACurrentMediaTime()
-        defer {
-            record(&commitTimes, since: perfStart)
-            updatePerfHUD()
-        }
-#endif
         let frame = pageFrame
         let size = frame.size
         let scale = cacheScale(for: size)
@@ -5881,6 +5498,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         strokeIndex.reserveCapacity(page.strokes.count)
         strokeIndicesByID.removeAll(keepingCapacity: true)
         strokeIndicesByID.reserveCapacity(page.strokes.count)
+        strokeIndicesByNoteParent.removeAll(keepingCapacity: true)
+        noteIndices.removeAll(keepingCapacity: true)
+        noteIndices.reserveCapacity(page.strokes.count / 16)
         strokeBoundsCache.removeAll(keepingCapacity: true)
         strokeBoundsCache.reserveCapacity(page.strokes.count)
         spatialGrid.removeAll(keepingCapacity: true)
@@ -5893,6 +5513,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for (i, stroke) in page.strokes.enumerated() {
             if strokeIndex[stroke.id] == nil { strokeIndex[stroke.id] = i }
             strokeIndicesByID[stroke.id, default: []].append(i)
+            if stroke.isNote { noteIndices.append(i) }
+            if let parent = stroke.noteParent {
+                strokeIndicesByNoteParent[parent, default: []].append(i)
+            }
             let layer = min(3, max(0, inkLayer(for: stroke)))
             layerBuckets[layer].append(i)
 
@@ -6009,14 +5633,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func drawInk(in ctx: CGContext, frame: CGRect,
                          includePredictedGhost: Bool = false,
                          limitedTo dirty: CGRect? = nil) {
-#if DEBUG
-        let profileFullPageRender = dirty == nil && gestureProfileCaptureEnabled &&
-            activeGestureProfile != nil
-        let fullPageRenderStart = profileFullPageRender ? CACurrentMediaTime() : 0
-        defer {
-            if profileFullPageRender { recordFullPageRender(since: fullPageRenderStart) }
-        }
-#endif
         var limitedBuckets: [[Int]]?
         if let dirty {
             let candidateIDs = strokeIDs(near: dirty)
@@ -6048,20 +5664,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             let positions = limitedBuckets?[layer] ?? layerBuckets[layer]
-            let strokes = positions.map { page.strokes[$0] }
-            for stroke in orderedLayerStrokes(strokes, layer: layer) {
-                // During transfer, selected ink floats above all notes. Its
-                // original parent remains unchanged until touch-up/Undo.
-                if transformTouch != nil && selectedIDs.contains(stroke.id) &&
-                   (stroke.noteParent != nil || dropTargetNoteID != nil &&
-                    StickyNoteGeometry.canAttach(stroke)) { continue }
-                if stroke.id == page.strokes.last?.id, tool == .drawShape,
-                   activePencil != nil, let shape = previewShape {
-                    var preview = stroke
-                    preview.setShape(shape)
-                    renderInk(stroke, in: ctx, frame: frame, preview: false)
-                    renderInk(preview, in: ctx, frame: frame, preview: true)
-                } else { renderInk(stroke, in: ctx, frame: frame, preview: false) }
+            if activePencil != nil && tool == .eraser {
+                let ordered = orderedLayerIndices(positions, layer: layer)
+                for index in ordered where page.strokes.indices.contains(index) {
+                    let visible = eraserWorkingStrokes[index] ?? [page.strokes[index]]
+                    for stroke in visible {
+                        renderInk(stroke, in: ctx, frame: frame, preview: false)
+                    }
+                }
+            } else {
+                let strokes = positions.map { page.strokes[$0] }
+                for stroke in orderedLayerStrokes(strokes, layer: layer) {
+                    // During transfer, selected ink floats above all notes. Its
+                    // original parent remains unchanged until touch-up/Undo.
+                    if transformTouch != nil && selectedIDs.contains(stroke.id) &&
+                       (stroke.noteParent != nil || dropTargetNoteID != nil &&
+                        StickyNoteGeometry.canAttach(stroke)) { continue }
+                    if stroke.id == page.strokes.last?.id, tool == .drawShape,
+                       activePencil != nil, let shape = previewShape {
+                        var preview = stroke
+                        preview.setShape(shape)
+                        renderInk(stroke, in: ctx, frame: frame, preview: false)
+                        renderInk(preview, in: ctx, frame: frame, preview: true)
+                    } else { renderInk(stroke, in: ctx, frame: frame, preview: false) }
+                }
             }
             if includePredictedGhost, let ghost = predictedGhostInk,
                inkLayer(for: ghost) == layer {
@@ -6761,76 +6387,71 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func eraseAtPoints(_ points: [CGPoint]) {
         guard !points.isEmpty else { return }
-        if let id = eraserNoteID {
-            guard page.strokes.contains(where: { $0.id == id && $0.isNote }) else { return }
-        }
-        // A drag across a note boundary keeps its STARTING ink region.
-        // The note is never an eraser target; the other region isn't either.
-        // Visit the page array once for this touch update, then apply its
-        // interpolated points to only the candidate strokes.
+        if let id = eraserNoteID, indexedNoteIndex(withID: id) == nil { return }
+
+        // Query the existing spatial index for this eraser sweep. The page stays
+        // immutable during contact, so its IDs, bounds, and indices stay valid.
         let frame = pageFrame
         let localFrame = CGRect(origin: .zero, size: frame.size)
+        let sweep = eraserSweepRect(for: points, frame: frame, inkPadding: 0)
+        let candidateIDs = strokeIDs(near: sweep, includingAlways: true)
+        var candidateIndices: [Int] = []
+        for id in candidateIDs {
+            candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
+        }
+        candidateIndices = Array(Set(candidateIndices)).sorted()
+
         var changedRegion = eraserDirtyRegion
         var changedInkPadding: CGFloat = 0
         var changedShapeBounds = CGRect.null
-        page.strokes = page.strokes.flatMap { stroke -> [InkStroke] in
-            // A stroke cannot cross ownership boundaries during one erase.
-            if stroke.isNote || stroke.noteParent != eraserNoteID { return [stroke] }
-            // An unchecked filter protects its family, regardless of eraser mode.
-            if !filtered(stroke, lasso: false) { return [stroke] }
+        for index in candidateIndices where page.strokes.indices.contains(index) {
+            let original = page.strokes[index]
+            // An eraser gesture is constrained to its initial note or paper
+            // region. Sheets themselves and unchecked tool families are safe.
+            guard !original.isNote, original.noteParent == eraserNoteID,
+                  filtered(original, lasso: false) else { continue }
             let paintedRadius = eraserRadiusInPage +
-                CGFloat(max(0.1, stroke.appearance.widthMM) / 148) / 2
-            // Bounds are in normalized page coordinates; expand vertically in
-            // the inverse page-aspect scale used by the eraser geometry.
-            if let bounds = strokeBoundsCache[stroke.id], !bounds.isNull {
-                let paddedBounds = bounds.insetBy(dx: -paintedRadius,
+                CGFloat(max(0.1, original.appearance.widthMM) / 148) / 2
+            if let bounds = strokeBoundsCache[original.id], !bounds.isNull {
+                let padded = bounds.insetBy(dx: -paintedRadius,
                     dy: -paintedRadius / InkGeometry.pageAspect)
-                if !points.contains(where: { paddedBounds.contains($0) }) { return [stroke] }
+                guard points.contains(where: { padded.contains($0) }) else { continue }
             }
-            // Ownership, filtering, and bounds all precede geometry work.
-            // Keep the original physical-radius and page-edge behavior intact.
-            let effectiveRadius: CGFloat = paintedRadius
-            var pieces = [stroke]
+
+            let current = eraserWorkingStrokes[index] ?? [original]
+            var pieces = current
             for point in points {
                 switch eraserMode {
                 case .stroke:
                     pieces = InkGeometry.eraseWholeStrokes(pieces, at: point,
-                                                           radius: effectiveRadius)
+                                                           radius: paintedRadius)
                 case .precision:
                     pieces = InkGeometry.erasePrecision(pieces, at: point,
-                                                        radius: effectiveRadius)
+                                                        radius: paintedRadius)
                 case .standard:
-                    pieces = InkGeometry.erase(pieces, at: point, radius: effectiveRadius)
+                    pieces = InkGeometry.erase(pieces, at: point, radius: paintedRadius)
                 }
                 if pieces.isEmpty { break }
             }
-            let changed = pieces != [stroke]
-            if changed {
-                let affected = dirtyRect(for: stroke, frame: localFrame)
-                changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
-                changedInkPadding = max(changedInkPadding,
-                                        inkPadding(for: stroke, frame: frame))
-                if stroke.shape != nil {
-                    let shapeBounds = spatialBounds(for: stroke, referenceFrame: localFrame)
-                    if !shapeBounds.isNull {
-                        changedShapeBounds = changedShapeBounds.isNull
-                            ? shapeBounds : changedShapeBounds.union(shapeBounds)
-                    }
-                }
-            }
-            // InkGeometry creates new fragments: without this, erasing note
-            // handwriting silently reassigns its survivors to the paper.
-            return pieces.map { piece in
+            guard pieces != current else { continue }
+            eraserWorkingStrokes[index] = pieces.map { piece in
                 var kept = piece
-                kept.noteParent = stroke.noteParent
+                kept.noteParent = original.noteParent
                 return kept
+            }
+            let affected = dirtyRect(for: original, frame: localFrame)
+            changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
+            changedInkPadding = max(changedInkPadding, inkPadding(for: original, frame: frame))
+            if original.shape != nil {
+                let shapeBounds = spatialBounds(for: original, referenceFrame: localFrame)
+                if !shapeBounds.isNull {
+                    changedShapeBounds = changedShapeBounds.isNull
+                        ? shapeBounds : changedShapeBounds.union(shapeBounds)
+                }
             }
         }
         eraserDirtyRegion = changedRegion
-        // The erased fragments changed the strokes themselves; a pending
-        // re-raster still describes the old set and is dropped.
-        inkBake = nil
-        rebuildStrokeIndex()
+        if !eraserWorkingStrokes.isEmpty { inkBake = nil }
         var liveDirty = eraserSweepRect(for: points, frame: frame,
                                         inkPadding: changedInkPadding)
         if !changedShapeBounds.isNull {
@@ -6838,6 +6459,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 dx: frame.minX, dy: frame.minY))
         }
         invalidateInk(liveDirty)
+    }
+
+    private func finishEraserPreview(cancelled: Bool) {
+        guard !eraserWorkingStrokes.isEmpty else { return }
+        if !cancelled {
+            let edited = eraserWorkingStrokes
+            let originalPage = page.strokes
+            page.strokes = originalPage.indices.flatMap { index in
+                let original = originalPage[index]
+                guard let pieces = edited[index] else { return [original] }
+                return pieces.map { piece in
+                    var kept = piece
+                    kept.noteParent = original.noteParent
+                    return kept
+                }
+            }
+        }
+        eraserWorkingStrokes.removeAll(keepingCapacity: true)
     }
 
     private func currentAppearance() -> InkAppearance {
@@ -6862,15 +6501,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawPencil(_ touch: UITouch, event: UIEvent?) {
-#if DEBUG
-        guard debugLiveDrawingEnabled else { return }
-        let perfStart = CACurrentMediaTime()
-        defer {
-            record(&touchTimes, since: perfStart)
-            recordGestureTouchUpdate(since: perfStart)
-            updatePerfHUD()
-        }
-#endif
         let previousPrediction = clearPredictedGhost()
         guard tool != .lasso, preparedTool == nil else {
             invalidateInk(previousPrediction)
@@ -7036,16 +6666,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 } else {
                     erasePoints.append(point)
                 }
-#if DEBUG
-                let eraserPassStart = gestureProfileCaptureEnabled && activeGestureProfile?.gesture == .eraser
-                    ? CACurrentMediaTime() : 0
-#endif
                 eraseAtPoints(erasePoints)
-#if DEBUG
-                if gestureProfileCaptureEnabled && activeGestureProfile?.gesture == .eraser {
-                    recordEraserPass(since: eraserPassStart)
-                }
-#endif
                 lastEraserPoint = point
                 previewOverlay.location = update.location(in: self)
             }
@@ -7174,9 +6795,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             fingerHoldTimer?.invalidate()
             gestureHadMultipleFingers = true
             recognizerPinching = true
-#if DEBUG
-            beginGestureProfile(.pinch)
-#endif
             gesturePan = pan
             gestureZoom = zoom
             recognizerPinchCenter = gesture.location(in: self)
@@ -7196,13 +6814,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             panVelocity = .zero
             updateLaserVisibleRegion()
             invalidateInk(bounds)
-            updateHoverCursor()
+            if hoverActive { updateHoverCursor(updateLaser: false) }
             updateSelectionOverlay()
         case .ended, .cancelled, .failed:
             recognizerPinching = false
-#if DEBUG
-            finishGestureProfile(.pinch)
-#endif
             gestureZoom = zoom
             gesturePan = pan
             if fingers.isEmpty { startSpring() }
@@ -7329,9 +6944,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         continue
                     }
                     if startSelectionTransform(touch, at: location) {
-#if DEBUG
-                        beginGestureProfile(.selectionDrag)
-#endif
                         schedulePasteHold(touch, point: location)
                     } else {
                         // A nearby selected grip must never turn into a fresh
@@ -7374,15 +6986,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // Joining a new stroke at an old endpoint is silent; only
                 // dragging an endpoint INTO an anchor gives snap feedback.
                 activePencil = touch
-#if DEBUG
-                if tool == .eraser { beginGestureProfile(.eraser) }
-#endif
                 hoverGrainSequence &+= 1
                 updateHistoryButtons()
                 strokeStart = touch.timestamp
                 angleSnapDirection = nil
                 lastEraserPoint = nil
                 eraserDirtyRegion = .null
+                eraserWorkingStrokes.removeAll(keepingCapacity: true)
                 eraserCachedStrokeCount = tool == .eraser ? inkLayerCount : -1
                 eraserNoteID = tool == .eraser ? note(at: normalized(location))?.id : nil
                 if tool != .eraser {
@@ -7435,9 +7045,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     clearSelection()
                 }
                 if startSelectionTransform(touch, at: location) {
-#if DEBUG
-                    beginGestureProfile(.selectionDrag)
-#endif
                     schedulePasteHold(touch, point: location)
                     continue
                 }
@@ -7505,9 +7112,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let oldFingers = fingers
         for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
         let positions = Array(fingers.values)
-#if DEBUG
-        if positions.count >= 2 { beginGestureProfile(.pinch) }
-#endif
         if positions.count >= 2 && canvasPinch == nil && !recognizerPinching {
             panVelocity = .zero
             let center = CGPoint(x: (positions[0].x + positions[1].x) / 2,
@@ -7525,15 +7129,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 pan = rubberBand(gesturePan)
                 updateLaserVisibleRegion()
                 invalidateInk(bounds)
-                updateHoverCursor()
+                if hoverActive { updateHoverCursor(updateLaser: false) }
             }
             lastPinchCenter = center
             lastPinchDistance = distance
         } else if positions.count == 1, !recognizerPinching, let touch = fingers.keys.first,
                   let before = oldFingers[touch], let after = fingers[touch] {
-#if DEBUG
-            if touch !== transformTouch { beginGestureProfile(.pan) }
-#endif
             let dx = (after.x - before.x) * 1.08
             let dy = (after.y - before.y) * 1.08
             gesturePan.x += dx
@@ -7549,7 +7150,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pan = rubberBand(gesturePan)
             updateLaserVisibleRegion()
             invalidateInk(bounds)
-            updateHoverCursor()
+            if hoverActive { updateHoverCursor(updateLaser: false) }
         }
         if !selectedIDs.isEmpty { updateSelectionOverlay() }
     }
@@ -7565,10 +7166,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let previousStrokeCount = eraserCachedStrokeCount
                 eraserDirtyRegion = .null
                 eraserCachedStrokeCount = -1
-                rebuildStrokeIndex()
-                if region.isNull || !rebakeInkRegion(
-                    region, previousStrokeCount: previousStrokeCount) {
-                    rebuildInkLayers()
+                if !region.isNull {
+                    rebuildStrokeIndex()
+                    if !rebakeInkRegion(region, previousStrokeCount: previousStrokeCount) {
+                        rebuildInkLayers()
+                    }
                 }
             } else if endedTool != .lasso {
                 rebuildStrokeIndex()
@@ -7580,10 +7182,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-#if DEBUG
-        if endedActivePencil && endedTool == .eraser { finishGestureProfile(.eraser) }
-        appendPerfCSV(toolName: endedTool.rawValue)
-#endif
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -7593,10 +7191,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             eraserDirtyRegion = .null
             eraserCachedStrokeCount = -1
         }
-#if DEBUG
-        if cancelledTool == .eraser { finishGestureProfile(.eraser) }
-        appendPerfCSV(toolName: cancelledTool.rawValue)
-#endif
     }
 
     private func activeTextInputFrames() -> [CGRect] {
@@ -7771,6 +7365,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 lastFeedbackSnapAnchor = nil
                 if tool != .eraser, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
                 if cancelled, let before = pendingHistoryBefore {
+                    finishEraserPreview(cancelled: true)
                     page.strokes = before
                     pendingHistoryBefore = nil
                     invalidateInkLayers()
@@ -7778,6 +7373,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     invalidateInk(bounds)
                     angleSnapDirection = nil
                 } else {
+                    if tool == .eraser { finishEraserPreview(cancelled: false) }
                     recordCompletedGesture()
                     angleSnapDirection = nil
                 }
@@ -7867,12 +7463,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         fingerHoldTimer?.invalidate()
         resetPinchReference()
-#if DEBUG
-        if fingers.isEmpty && !recognizerPinching {
-            finishGestureProfile(.pan)
-            finishGestureProfile(.pinch)
-        }
-#endif
         if (releasedFinger || releasedPencil) && fingers.isEmpty && !recognizerPinching {
             gesturePan = pan
             gestureZoom = zoom
@@ -7995,7 +7585,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         updateLaserVisibleRegion()
         invalidateInk(bounds)
-        updateHoverCursor()
+        if hoverActive { updateHoverCursor(updateLaser: false) }
         updateSelectionOverlay()
     }
 
@@ -8056,12 +7646,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Keep the last real Pencil pose. Never teleport its shadow to .zero.
     }
 
-    private func updateHoverCursor() {
-#if DEBUG
-        let profileHoverUpdate = gestureProfileCaptureEnabled && activeGestureProfile != nil
-        let hoverUpdateStart = profileHoverUpdate ? CACurrentMediaTime() : 0
-        defer { if profileHoverUpdate { recordHoverUpdate(since: hoverUpdateStart) } }
-#endif
+    private func updateHoverCursor(updateLaser: Bool = true) {
         let position = hoverOverlay.location
         let previewPosition = activePencil != nil && tool == .eraser
             ? previewOverlay.location : position
@@ -8075,7 +7660,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let suppressPreview = suppressHoverUntilLift || anyWindowOpen || draggingFloating ||
             pencilOnAccessory || overControls || (shadowContact && activePencil == nil)
         laserOverlay.pointMode = laserPointMode
-        updateLaserVisibleRegion()
+        if updateLaser { updateLaserVisibleRegion() }
         let laserBlocked = suppressHoverUntilLift || anyWindowOpen || draggingFloating ||
             pencilOnAccessory || !laserPositionIsAllowed(position)
         laserOverlay.hover = !laserBlocked && preparedTool == .laser &&
@@ -8115,14 +7700,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if tool == .eraser {
                 let noteID = activePencil != nil ? eraserNoteID :
                     note(at: normalized(previewPosition))?.id
-#if DEBUG
-                let profileHoverNoteFilter = gestureProfileCaptureEnabled && activeGestureProfile != nil
-                let hoverNoteFilterStart = profileHoverNoteFilter ? CACurrentMediaTime() : 0
-#endif
-                let notes = page.strokes.filter(\.isNote)
-#if DEBUG
-                if profileHoverNoteFilter { recordHoverNoteFilter(since: hoverNoteFilterStart) }
-#endif
                 func screenRect(_ note: InkStroke) -> CGRect {
                     let box = StickyNoteGeometry.rect(note)
                     return CGRect(x: pageFrame.minX + box.minX * pageFrame.width,
@@ -8130,10 +7707,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                   width: box.width * pageFrame.width,
                                   height: box.height * pageFrame.height)
                 }
-                if let noteID, let sheet = notes.first(where: { $0.id == noteID }) {
+                if let noteID, let sheet = indexedNote(withID: noteID) {
                     previewOverlay.eraserNoteClip = screenRect(sheet)
                 } else {
-                    previewOverlay.eraserOcclusions = notes.map(screenRect)
+                    previewOverlay.eraserOcclusions = noteIndices.compactMap { index in
+                        page.strokes.indices.contains(index) ? screenRect(page.strokes[index]) : nil
+                    }
                 }
             }
             previewOverlay.isTouching = activePencil != nil && tool == .eraser

@@ -56,9 +56,10 @@ assert "invalidateInkTail()" in method_body("private func drawPencil(",
                                             "private func stabilizeCurrentStroke(")
 assert "setNeedsDisplay()" not in method_body("private func drawPencil(",
                                                "private func stabilizeCurrentStroke(")
-assert "setupPerfHUD()" in source and "private var drawTimes: [Double]" in source
-assert "private var touchTimes: [Double]" in source
-assert "private var commitTimes: [Double]" in source
+# The former DEBUG performance HUD was a visible app surface, not a test.
+assert "setupPerfHUD" not in source
+assert "perfMenuButton" not in source
+assert "Gesture-Profile.txt" not in source
 
 # S2 source-shape checks: the draw path reads retained layers only; commits
 # clip rasterization into a persistent context outside draw().
@@ -231,4 +232,25 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
                  (stepwise[i][1] - stepwise[i - 1][1]) * step_width * aspect)
            for i in range(1, len(stepwise))) <= 30
 
-print("OK: S1/S2 and P2/P3/P4/P7/S2.5/P11/P17 source contracts, plus 12 radial-from-first comparisons")
+# Gesture-path source contracts. These guard intended work placement only;
+# they are not timing measurements or behavior proofs.
+eraser = method_body("private func eraseAtPoints(_ points: [CGPoint])",
+                    "private func finishEraserPreview(")
+assert "strokeIDs(near: sweep, includingAlways: true)" in eraser
+assert "eraserWorkingStrokes[index] =" in eraser
+assert "page.strokes = page.strokes.flatMap" not in eraser
+assert "rebuildStrokeIndex()" not in eraser
+finish_eraser = method_body("private func finishEraserPreview(", "private func currentAppearance()")
+assert "page.strokes = originalPage.indices.flatMap" in finish_eraser
+assert "if tool == .eraser { finishEraserPreview(cancelled: false) }" in method_body(
+    "private func finishTouches(", "private func resetPinchReference()")
+assert "noteIndices.compactMap" in method_body("private func updateHoverCursor(updateLaser: Bool = true)",
+                                                "private func positionSqueezeRing(at point: CGPoint)")
+transform = method_body("private func updateSelectionTransform(", "private func joinFragmentsIfPossible(")
+assert "for index in transformPreviewIndices" in transform
+assert "transformBefore.map(updatedStroke)" not in transform
+assert "private func prepareSelectionTransformRaster()" in source
+assert "private func drawSelectionTransform(" in source
+assert "drawSelectionTransform(in: ctx, frame: frame, dirty: dirty)" in cached_draw
+
+print("OK: source contracts and 12 radial-from-first comparisons; NOT a runtime performance test")
