@@ -1,7 +1,7 @@
 """V53 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV53.swiftpm/Sources'
+p = root / 'GoodNotesBetaV54.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 assert 'select(lastNonEraserTool, from: sender)' in v
 assert 'hold.initialLocation(in: self)' in v and 'dockFollowLink' in v
@@ -60,7 +60,7 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV53.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV54.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = stroke.noteParent' in v
@@ -164,4 +164,21 @@ assert 'let box = middle ? CGRect(x: -12, y: -6, width: 24, height: 12)' in sele
 assert 'frame.height - barCornerRadius' in v
 assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
 
-print('OK: V53 source integration; iPad/Pencil behavior NOT verified')
+# V54 DEBUG-only gesture profiling contracts; these assert source hooks, not timing or UI behavior.
+assert 'case pinch = "Pinch"' in v and 'case pan = "Pan"' in v
+assert 'case selectionDrag = "Selection drag"' in v and 'case eraser = "Eraser"' in v
+assert 'Start 4-gesture capture' in v and 'Share gesture report' in v
+assert 'recordGestureFrame(since: perfStart)' in v
+assert 'recordGestureTouchUpdate(since: perfStart)' in v
+assert 'recordEraserPass(since: eraserPassStart)' in v
+assert 'dirty == nil && gestureProfileCaptureEnabled' in v
+assert 'beginGestureProfile(.pinch)' in v and 'finishGestureProfile(.pinch)' in v
+assert 'beginGestureProfile(.pan)' in v and 'finishGestureProfile(.pan)' in v
+assert 'beginGestureProfile(.selectionDrag)' in v and 'finishGestureProfile(.selectionDrag)' in v
+assert 'beginGestureProfile(.eraser)' in v and 'finishGestureProfile(.eraser)' in v
+assert 'recordHoverUpdate(since: hoverUpdateStart)' in v
+assert 'recordNoteLookup(since: noteLookupStart)' in v
+assert 'recordHoverNoteFilter(since: hoverNoteFilterStart)' in v
+assert 'GoodNotes-Gesture-Profile.txt' in v
+
+print('OK: V54 source integration and DEBUG gesture-profile hooks; iPad/Pencil behavior NOT verified')
