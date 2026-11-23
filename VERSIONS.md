@@ -1,6 +1,6 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 54** (`VERSION` ist maßgeblich).
+**Aktuelle Version: 55** (`VERSION` ist maßgeblich).
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
@@ -90,3 +90,5 @@ Eine Version ist der **gemergte PR-Stand**, nicht ein frei erfundener Tag. Zur W
 | 53 | `GoodNotesBetaV53.swiftpm` | [#59](https://github.com/merta-studios/GoodNotes/pull/59) | Dirty-Rects und inkrementell aktualisierte CGLayer-Ink-Caches; iPad/Pencil- und Instruments-Messungen ausstehend. |
 
 | 54 | `GoodNotesBetaV54.swiftpm` | [#65](https://github.com/merta-studios/GoodNotes/pull/65) | DEBUG-Gestenprofil für Pinch, Pan, Auswahl-Drag und Radieren; Gerätetest ausstehend. |
+
+| 55 | `GoodNotesBetaV55.swiftpm` | [#66](https://github.com/merta-studios/GoodNotes/pull/66) | Sichtbaren DEBUG-HUD und Capture-Code entfernt; Radiereränderungen pro Touch-Sample räumlich eingegrenzt und bis zum Loslassen gestaged; Auswahl-Drag nutzt gecroppten Hintergrund plus Live-Overlay; Notiz-/Hoverpfade indexiert; Pan/Pinch vermeidet unnötige Hover-/Laserarbeit. iPad/Pencil-Test erforderlich. |
