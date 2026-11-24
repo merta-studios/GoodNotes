@@ -1,7 +1,7 @@
-"""V62 integration checks, not a Pencil/iPad behavioral test."""
+"""V63 source regression checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV62.swiftpm/Sources'
+p = root / 'GoodNotesBetaV63.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 diag = (p / 'PerformanceDiagnostics.swift').read_text()
 diag_view = (p / 'PerformanceDiagnosticsViewController.swift').read_text()
@@ -64,7 +64,7 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV62.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV63.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = original.noteParent' in v
@@ -291,7 +291,8 @@ canvas_draw = v[v.index('override func draw(_ rect: CGRect)'):v.index('private f
 assert 'import PencilKit' in pk_projection and 'PKCanvasView' in pk_projection
 assert 'PKDrawing(strokes: projected[layer])' in pk_projection
 assert 'isUserInteractionEnabled = false' in pk_projection
-assert 'PKInk(inkType: inkType,' in pk_projection
+assert pk_projection.count('PKInk(inkType,') == 2
+assert 'PKInk(inkType: inkType,' not in pk_projection
 assert '.fountainPen' in pk_projection and '.marker' in pk_projection
 assert 'private static let layerCount = 3' in pk_projection
 assert 'patternGroups(for: stroke' in pk_projection
@@ -311,4 +312,4 @@ assert 'drawCachedInk(' not in canvas_draw
 assert 'drawPencilKitObjects(in: context, dirty: dirty)' in v
 assert 'private func finishLasso(at point: CGPoint)' in v
 assert 'prepareSelectionTransformRaster()' in v and 'no custom CGLayer backdrop is needed' in v
-print('OK: V62 source integration incl. PencilKit projection; iPad/Pencil behavior NOT verified')
+print('OK: V63 source integration incl. unlabeled PKInk type arguments; iPad/Pencil behavior NOT verified')
