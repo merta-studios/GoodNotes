@@ -1011,9 +1011,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
             self?.drawLiveInk(in: context, dirty: dirty)
         }
-        pencilKitProjection.drawCommittedCustomInk = { [weak self] context, dirty in
-            self?.drawCommittedCustomInk(in: context, dirty: dirty)
-        }
         insertSubview(pencilKitProjection, at: 0)
         selectionOverlay.isHidden = true
         insertSubview(selectionOverlay, aboveSubview: pencilKitProjection) // Custom Lasso stays above projected/live ink.
@@ -5452,23 +5449,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard legacyLiveStroke?.id == strokeID else { return }
         liveInkHandoffWork?.cancel()
         liveInkHandoffGeneration &+= 1
-        if let stroke = legacyLiveStroke,
-           PencilKitProjectionView.usesCommittedCustomRenderer(stroke) {
-            // The committed custom overlay already owns this exact geometry.
-            // One source at a time prevents the brief double-alpha darkening.
-            clearLegacyLiveInk()
-            return
-        }
         let generation = liveInkHandoffGeneration
         let retryDeadline = deadline ?? CACurrentMediaTime() + 1.2
-        let pageScale = pageFrame.width / PencilKitProjectionView.referenceSize.width
-        let handoffDelay = delay ?? (pageScale > 1.01 ? 0.18 : 1.0 / 60.0)
+        // Every committed family now lives on the PencilKit surface. Keep the
+        // sharp live vector for one frame, then wait only for the atomic tile
+        // swap; no fixed zoom-dependent delay is left in the handoff.
+        let handoffDelay = delay ?? (1.0 / 60.0)
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.liveInkHandoffGeneration == generation,
                   self.legacyLiveStroke?.id == strokeID else { return }
             if CACurrentMediaTime() < retryDeadline &&
                 !self.pencilKitProjection.hasCurrentHighResolutionTilesForViewport() {
-                self.scheduleLegacyLiveInkHandoff(for: strokeID, after: 0.04,
+                self.scheduleLegacyLiveInkHandoff(for: strokeID,
+                                                  after: 1.0 / 60.0,
                                                   until: retryDeadline)
                 return
             }
@@ -5491,31 +5484,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitProjection.invalidateDecorations()
     }
 
-    /// Tool families that cannot be reproduced faithfully by PencilKit stay
-    /// on the app's vector renderer after lift, in the matching semantic layer.
-    private func drawCommittedCustomInk(in context: CGContext, dirty: CGRect) {
-        let frame = pageFrame
-        let clip = dirty.intersection(frame)
-        guard !clip.isNull, !clip.isEmpty else { return }
-        let liveID = legacyLiveStroke?.id
-        context.saveGState()
-        context.clip(to: clip)
-        for stroke in displayedPencilKitStrokes() where
-            PencilKitProjectionView.usesCommittedCustomRenderer(stroke) &&
-            !stroke.isNote && stroke.noteParent == nil &&
-            (stroke.id != liveID || activePencil == nil) {
-            renderInk(stroke, in: context, frame: frame, preview: false,
-                      stage: .canvas)
-        }
-        context.restoreGState()
-    }
-
     private func drawLiveInk(in context: CGContext, dirty: CGRect) {
         guard let stroke = legacyLiveStroke else { return }
-        // Once the pencil is up, the committed custom overlay paints pencil,
-        // rounded marker and tape; keeping this copy would double their alpha.
-        if activePencil == nil,
-           PencilKitProjectionView.usesCommittedCustomRenderer(stroke) { return }
         let frame = pageFrame
         let clip = dirty.intersection(frame)
         guard !clip.isNull, !clip.isEmpty else { return }
@@ -6389,10 +6359,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func commitStrokeToCache(_ stroke: InkStroke?) {
         if pencilKitProjection.superview != nil {
             let previousCount = inkLayerCount
+            let referenceFrame = CGRect(origin: .zero,
+                                        size: PencilKitProjectionView.referenceSize)
+            let changedRect = stroke.map { dirtyRect(for: $0, frame: referenceFrame) }
             if let stroke, previousCount == page.strokes.count - 1,
                pencilKitProjection.appendCommitted(stroke,
                    previousSourceCount: previousCount, revision: pencilKitModelRevision,
-                   allowsHighResolutionRefresh: canBakeInkTilesWhileIdle) {
+                   dirtyRect: changedRect,
+                   allowsHighResolutionRefresh: true) {
                 inkLayerCount = page.strokes.count
                 pencilKitProjectionRevision = pencilKitModelRevision
                 scheduleLegacyLiveInkHandoff(for: stroke.id)

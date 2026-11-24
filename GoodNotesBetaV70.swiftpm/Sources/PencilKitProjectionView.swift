@@ -66,17 +66,21 @@ final class PencilKitProjectionView: UIView {
     private let highResolutionTileContainers = (0..<3).map { _ in UIView(frame: .zero) }
     private let committedCanvasMasks = (0..<3).map { _ in CAShapeLayer() }
     private let liveInkOverlays = (0..<4).map { _ in ProjectionOverlayView(frame: .zero) }
-    /// Tool families whose committed ink must match the app renderer exactly.
-    /// They stay Core Graphics overlays instead of going through PencilKit.
-    private let committedCustomOverlays = (0..<3).map { _ in ProjectionOverlayView(frame: .zero) }
     private var liveInkLayer: Int?
     private var zoomTiles: [ZoomTileKey: ZoomTile] = [:]
     private var zoomTileMemoryBytes = 0
     private var zoomTileAccessClock: UInt64 = 0
+    /// Dirty page rectangles from commits that have not been baked yet. A nil
+    /// flag means a structural change needs every visible tile rebuilt. Old
+    /// tiles stay on screen until the replacement set is fully baked.
+    private var pendingDirtyRects: [CGRect] = []
+    private var pendingFullRefresh = false
     private var highResolutionRefreshWork: DispatchWorkItem?
     private var highResolutionGeneration: UInt64 = 0
     private var pageScreenFrame = CGRect.zero
     private var screenViewport = CGRect.null
+    private var lastConfiguredPageFrame = CGRect.zero
+    private var lastConfiguredViewport = CGRect.null
     private var pageScale: CGFloat = 1
     private let fillOverlay = ProjectionOverlayView(frame: .zero)
     private let objectOverlay = ProjectionOverlayView(frame: .zero)
@@ -87,9 +91,6 @@ final class PencilKitProjectionView: UIView {
 
     var drawLiveInk: ((CGContext, CGRect) -> Void)? {
         didSet { liveInkOverlays.forEach { $0.drawObjects = drawLiveInk } }
-    }
-    var drawCommittedCustomInk: ((CGContext, CGRect) -> Void)? {
-        didSet { committedCustomOverlays.forEach { $0.drawObjects = drawCommittedCustomInk } }
     }
     var drawFills: ((CGContext, CGRect) -> Void)? {
         didSet { fillOverlay.drawObjects = drawFills }
@@ -129,16 +130,6 @@ final class PencilKitProjectionView: UIView {
             liveOverlay.isHidden = true
             addSubview(liveOverlay)
 
-            // Committed custom ink sits in the same semantic layer, directly
-            // above the PencilKit canvas and its tiles but below fills/objects.
-            let committedOverlay = committedCustomOverlays[layer]
-            committedOverlay.backgroundColor = .clear
-            committedOverlay.isOpaque = false
-            committedOverlay.isUserInteractionEnabled = false
-            committedOverlay.layer.shouldRasterize = false
-            committedOverlay.layer.allowsEdgeAntialiasing = true
-            addSubview(committedOverlay)
-
             if layer == 0 {
                 fillOverlay.backgroundColor = .clear
                 fillOverlay.isOpaque = false
@@ -175,7 +166,7 @@ final class PencilKitProjectionView: UIView {
             canvas.layer.contentsScale = scale
             canvas.setNeedsDisplay()
         }
-        for overlay in liveInkOverlays + committedCustomOverlays {
+        for overlay in liveInkOverlays {
             overlay.contentScaleFactor = scale
             overlay.layer.contentsScale = scale
         }
@@ -232,6 +223,10 @@ final class PencilKitProjectionView: UIView {
                       allowsHighResolutionRefresh: Bool = true) {
         pageScreenFrame = pageFrame
         screenViewport = viewport
+        let geometryUnchanged = pageFrame == lastConfiguredPageFrame &&
+            viewport == lastConfiguredViewport && lastConfiguredPageFrame != .zero
+        lastConfiguredPageFrame = pageFrame
+        lastConfiguredViewport = viewport
         guard pageFrame.width > 0, pageFrame.height > 0 else {
             isHidden = true
             for container in highResolutionTileContainers { container.isHidden = true }
@@ -246,12 +241,18 @@ final class PencilKitProjectionView: UIView {
         transform = CGAffineTransform(scaleX: pageScale,
                                       y: pageFrame.height / Self.referenceSize.height)
         if allowsHighResolutionRefresh {
-            scheduleHighResolutionRefresh(after: 0.12)
+            // A lift often only flips the idle flag without changing geometry.
+            // Keep the already queued incremental commit refresh instead of
+            // replacing it with a full-page rebuild.
+            let hasQueuedRefresh = highResolutionRefreshWork != nil ||
+                !pendingDirtyRects.isEmpty || pendingFullRefresh
+            if !geometryUnchanged || !hasQueuedRefresh {
+                scheduleHighResolutionRefresh(after: geometryUnchanged ? 0 : 0.12)
+            }
         } else {
             cancelHighResolutionRefresh()
         }
         if let host = superview { updateLiveInkOverlayGeometry(screenBounds: host.bounds) }
-        invalidateCommittedCustomInk()
     }
 
     /// Keep active vector ink screen-resolved while placing it in the matching
@@ -265,7 +266,7 @@ final class PencilKitProjectionView: UIView {
         let scaleY = pageScreenFrame.height / Self.referenceSize.height
         guard scaleX > 0, scaleY > 0 else { return }
         let screenScale = window?.screen.scale ?? UIScreen.main.scale
-        for overlay in liveInkOverlays + committedCustomOverlays {
+        for overlay in liveInkOverlays {
             overlay.bounds = screenBounds
             overlay.center = localCenter
             overlay.transform = CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY)
@@ -290,19 +291,15 @@ final class PencilKitProjectionView: UIView {
         else { liveInkOverlays[liveInkLayer].setNeedsDisplay() }
     }
 
-    /// Committed custom ink is vector Core Graphics, so it is already sharp at
-    /// every zoom and only needs a redraw when the model or geometry changes.
-    func invalidateCommittedCustomInk(_ rect: CGRect? = nil) {
-        for overlay in committedCustomOverlays {
-            if let rect { overlay.setNeedsDisplay(rect) }
-            else { overlay.setNeedsDisplay() }
-        }
-    }
-
     /// Keep the screen-resolved lift overlay until the viewport's committed
     /// layer tiles have caught up; at ordinary zoom the PencilKit canvases are
     /// already at device resolution, so no tile wait is needed.
     func hasCurrentHighResolutionTilesForViewport() -> Bool {
+        // While a swap is pending the old tiles are still the visible, stable
+        // image. The live vector overlay must not be removed before the new
+        // tiles carry the committed stroke.
+        guard !pendingFullRefresh, pendingDirtyRects.isEmpty,
+              highResolutionRefreshWork == nil else { return false }
         guard !isHidden, window != nil, pageScale > 1.01,
               committedProjectedStrokes.contains(where: { !$0.isEmpty }) else { return true }
         let descriptors = visibleZoomTileDescriptors()
@@ -320,19 +317,38 @@ final class PencilKitProjectionView: UIView {
     }
 
     private func cancelHighResolutionRefresh() {
+        pendingDirtyRects.removeAll()
+        pendingFullRefresh = false
         highResolutionRefreshWork?.cancel()
         highResolutionRefreshWork = nil
         highResolutionGeneration &+= 1
     }
 
     private func scheduleHighResolutionRefresh(after delay: TimeInterval) {
+        requestHighResolutionRefresh(dirtyRects: nil, after: delay)
+    }
+
+    /// Several commits can arrive before the idle pass runs. Merge their dirty
+    /// regions instead of cancelling earlier work, so no stroke is dropped from
+    /// the incremental rebuild.
+    private func requestHighResolutionRefresh(dirtyRects: [CGRect]?,
+                                              after delay: TimeInterval) {
+        if let dirtyRects {
+            if !pendingFullRefresh { pendingDirtyRects.append(contentsOf: dirtyRects) }
+        } else {
+            pendingFullRefresh = true
+        }
         highResolutionRefreshWork?.cancel()
         highResolutionGeneration &+= 1
         let generation = highResolutionGeneration
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.highResolutionGeneration == generation else { return }
             self.highResolutionRefreshWork = nil
-            self.refreshHighResolutionTiles()
+            let full = self.pendingFullRefresh
+            let rects = self.pendingDirtyRects
+            self.pendingFullRefresh = false
+            self.pendingDirtyRects.removeAll(keepingCapacity: true)
+            self.refreshHighResolutionTiles(dirtyRects: full ? nil : rects)
         }
         highResolutionRefreshWork = work
         if delay <= 0 {
@@ -399,7 +415,7 @@ final class PencilKitProjectionView: UIView {
         return max(1, min(min(requested, maximumDimensionScale), memoryScale))
     }
 
-    private func refreshHighResolutionTiles() {
+    private func refreshHighResolutionTiles(dirtyRects: [CGRect]?) {
         guard !isHidden, pageScale > 1.01,
               committedProjectedStrokes.contains(where: { !$0.isEmpty }) else {
             for container in highResolutionTileContainers { container.isHidden = true }
@@ -417,25 +433,29 @@ final class PencilKitProjectionView: UIView {
         let required = Set(descriptors.map(\.key))
         var coveredRects: [CGRect] = []
         coveredRects.reserveCapacity(descriptors.count)
+        var staleKeys: Set<ZoomTileKey> = []
+        var rebuiltTiles: [ZoomTileKey: ZoomTile] = [:]
+        var rebuiltBytes = 0
 
         for descriptor in descriptors {
             zoomTileAccessClock &+= 1
+            let intersectsChange: Bool
+            if let dirtyRects, !dirtyRects.isEmpty {
+                intersectsChange = dirtyRects.contains { $0.intersects(descriptor.renderRect) }
+            } else {
+                intersectsChange = true // An empty request means full rebuild.
+            }
             if var cached = zoomTiles[descriptor.key], cached.revision == revision,
-               cached.rasterScale >= scale * 0.9 {
-                for view in cached.views {
-                    view.frame = descriptor.coreRect
-                    view.isHidden = false
-                }
+               cached.rasterScale >= scale * 0.9, !intersectsChange {
+                // Untouched tile: keep the exact same visible bitmap.
+                for view in cached.views { view.frame = descriptor.coreRect }
                 cached.lastUse = zoomTileAccessClock
                 zoomTiles[descriptor.key] = cached
                 coveredRects.append(cached.coreRect)
                 continue
             }
 
-            if let replaced = zoomTiles.removeValue(forKey: descriptor.key) {
-                replaced.views.forEach { $0.removeFromSuperview() }
-                zoomTileMemoryBytes = max(0, zoomTileMemoryBytes - replaced.estimatedBytes)
-            }
+            staleKeys.insert(descriptor.key)
             var tileViews: [UIView] = []
             var imageBytes = 0
             tileViews.reserveCapacity(Self.layerCount)
@@ -471,29 +491,49 @@ final class PencilKitProjectionView: UIView {
                         Int(ceil(descriptor.renderRect.width * scale) *
                             ceil(descriptor.renderRect.height * scale) * 4)
                 }
-                highResolutionTileContainers[layerIndex].addSubview(tileView)
                 tileViews.append(tileView)
             }
-
-            zoomTileMemoryBytes += imageBytes
-            zoomTiles[descriptor.key] = ZoomTile(views: tileViews,
+            rebuiltBytes += imageBytes
+            rebuiltTiles[descriptor.key] = ZoomTile(views: tileViews,
                 coreRect: descriptor.coreRect, rasterScale: scale, revision: revision,
                 lastUse: zoomTileAccessClock, estimatedBytes: imageBytes)
             coveredRects.append(descriptor.coreRect)
         }
 
+        // Old tiles keep covering the canvas while the replacements are built.
+        // Evict only offscreen caches to make room for this pass; the visible
+        // old tiles are removed inside the swap transaction below.
+        trimZoomTiles(keeping: required,
+                      budget: max(0, Self.zoomTileMemoryBudget - rebuiltBytes))
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for key in staleKeys {
+            if let old = zoomTiles.removeValue(forKey: key) {
+                old.views.forEach { $0.removeFromSuperview() }
+                zoomTileMemoryBytes = max(0, zoomTileMemoryBytes - old.estimatedBytes)
+            }
+            guard let tile = rebuiltTiles[key] else { continue }
+            for (index, view) in tile.views.enumerated() {
+                highResolutionTileContainers[index].addSubview(view)
+                view.frame = tile.coreRect
+                view.isHidden = false
+            }
+            zoomTiles[key] = tile
+            zoomTileMemoryBytes += tile.estimatedBytes
+        }
         for (key, tile) in zoomTiles where !required.contains(key) {
             tile.views.forEach { $0.isHidden = true }
         }
-        trimZoomTiles(keeping: required)
         updateCommittedCanvasMasks(coveredRects: coveredRects)
         for container in highResolutionTileContainers {
             container.isHidden = coveredRects.isEmpty
         }
+        CATransaction.commit()
     }
 
-    private func trimZoomTiles(keeping required: Set<ZoomTileKey>) {
-        while zoomTileMemoryBytes > Self.zoomTileMemoryBudget {
+    private func trimZoomTiles(keeping required: Set<ZoomTileKey>, budget: Int) {
+        while zoomTileMemoryBytes > budget {
             guard let oldest = zoomTiles.keys.filter({ !required.contains($0) }).min(by: {
                 (zoomTiles[$0]?.lastUse ?? 0) < (zoomTiles[$1]?.lastUse ?? 0)
             }), let removed = zoomTiles.removeValue(forKey: oldest) else { break }
@@ -523,6 +563,8 @@ final class PencilKitProjectionView: UIView {
     }
 
     private func invalidateHighResolutionTiles() {
+        pendingDirtyRects.removeAll()
+        pendingFullRefresh = false
         highResolutionRefreshWork?.cancel()
         highResolutionRefreshWork = nil
         highResolutionGeneration &+= 1
@@ -534,11 +576,11 @@ final class PencilKitProjectionView: UIView {
     }
 
     func setCommitted(_ strokes: [InkStroke], revision: UInt64, force: Bool = false,
+                      dirtyRects: [CGRect]? = nil,
                       allowsHighResolutionRefresh: Bool = true) {
         guard force || committedRevision != revision else { return }
         committedRevision = revision
         committedSourceCount = strokes.count
-        invalidateHighResolutionTiles()
         committedProjectedStrokes = Self.project(strokes)
         committedLayerDrawings = committedProjectedStrokes.map { PKDrawing(strokes: $0) }
         for layer in 0..<Self.layerCount {
@@ -546,14 +588,15 @@ final class PencilKitProjectionView: UIView {
         }
         fillOverlay.setNeedsDisplay()
         objectOverlay.setNeedsDisplay()
-        invalidateCommittedCustomInk()
-        if allowsHighResolutionRefresh { scheduleHighResolutionRefresh(after: 0) }
+        if allowsHighResolutionRefresh {
+            requestHighResolutionRefresh(dirtyRects: dirtyRects, after: 0)
+        }
     }
 
     /// Reuse immutable PencilKit strokes for a simple page append. Structural
     /// edits and note-owned marks take the full-sync path instead.
     func appendCommitted(_ stroke: InkStroke, previousSourceCount: Int,
-                         revision: UInt64,
+                         revision: UInt64, dirtyRect: CGRect? = nil,
                          allowsHighResolutionRefresh: Bool = true) -> Bool {
         guard previousSourceCount == committedSourceCount,
               !stroke.isNote, stroke.noteParent == nil,
@@ -567,27 +610,17 @@ final class PencilKitProjectionView: UIView {
         }
         committedSourceCount += 1
         committedRevision = revision
-        invalidateHighResolutionTiles()
         if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
         objectOverlay.setNeedsDisplay()
-        invalidateCommittedCustomInk()
-        if allowsHighResolutionRefresh { scheduleHighResolutionRefresh(after: 0) }
+        if allowsHighResolutionRefresh {
+            requestHighResolutionRefresh(dirtyRects: dirtyRect.map { [$0] }, after: 0)
+        }
         return true
     }
 
     func invalidateDecorations() {
         fillOverlay.setNeedsDisplay()
         objectOverlay.setNeedsDisplay()
-        invalidateCommittedCustomInk()
-    }
-
-    /// These families are projected by the app's own renderer even after lift:
-    /// PencilKit's pencil, highlighter and tape shaders cannot reproduce the
-    /// app's nib geometry, so routing them through PencilKit changed their
-    /// shape. Laser marks are already owned by the app's laser overlay.
-    static func usesCommittedCustomRenderer(_ stroke: InkStroke) -> Bool {
-        if stroke.tool == .pencil || stroke.tool == .tape { return true }
-        return stroke.tool == .highlighter && stroke.appearance.kind == "rounded"
     }
 
     private static func project(_ source: [InkStroke]) -> [[PKStroke]] {
@@ -596,8 +629,7 @@ final class PencilKitProjectionView: UIView {
         let ordered = source.enumerated().filter {
             !$0.element.isNote && $0.element.noteParent == nil &&
                 !$0.element.samples.isEmpty &&
-                $0.element.tool != .eraser && $0.element.tool != .lasso &&
-                !Self.usesCommittedCustomRenderer($0.element)
+                $0.element.tool != .eraser && $0.element.tool != .lasso
         }.sorted { left, right in
             let leftLayer = layer(for: left.element)
             let rightLayer = layer(for: right.element)
@@ -750,7 +782,7 @@ final class PencilKitProjectionView: UIView {
         if stroke.tool == .pencil { return .pencil }
         if stroke.tool == .tape { return .monoline }
         if stroke.tool == .highlighter {
-            return stroke.appearance.kind == "rounded" ? .marker : .pen
+            return stroke.appearance.kind == "rounded" ? .monoline : .pen
         }
         if stroke.tool == .fineliner,
            ["ballpoint", "brush", "fountain"].contains(stroke.appearance.kind) {
@@ -781,7 +813,7 @@ final class PencilKitProjectionView: UIView {
         let calibration = widthCalibration(for: widthCalibrationMode(for: stroke))
         var alpha: CGFloat = 1
         if stroke.tool == .highlighter { alpha = CGFloat(appearance.markerOpacity) }
-        if stroke.tool == .pencil { alpha = 0.72 }
+        if stroke.tool == .pencil { alpha = 0.85 }
         // Tape's colored layer is intentionally opaque; only its separate
         // shadow carries alpha. A legacy reveal tap must not wash out the ink.
         let ink = PKInk(inkType,
@@ -902,12 +934,10 @@ final class PencilKitProjectionView: UIView {
             // Full force is the only value matching the raster calibration
             // probe; all nib pressure geometry stays in `size`. Pencil keeps a
             // small, high-baseline variation for its texture only.
-            let projectedForce: CGFloat
-            if stroke.tool == .pencil && appearance.pencilPressure {
-                projectedForce = 0.8 + 0.2 * easedForce
-            } else {
-                projectedForce = 1.0
-            }
+            // PencilKit darkens and thins partially forced pencil points.
+            // Full force keeps the masked, calibrated grain opaque and even;
+            // the live pencil renderer is deliberately untouched.
+            let projectedForce: CGFloat = 1.0
             referencePoints.append(PKStrokePoint(
                 location: point,
                 timeOffset: elapsed,
@@ -918,6 +948,61 @@ final class PencilKitProjectionView: UIView {
                 altitude: altitude))
             previousTime = sample.time
             previousLocation = point
+        }
+
+        // PencilKit inks cannot reproduce MarkerNib/TapeNib silhouettes from
+        // point sizes alone. Build the EXACT app outline as a stroke mask, so
+        // the committed mark is still a real PKStroke on the PKDrawing surface
+        // but its visible edge is the same hull the live renderer sweeps.
+        let primaryMaskPath: CGPath?
+        let tapeShadowMaskPath: CGPath?
+        if stroke.tool == .highlighter, appearance.kind == "rounded" {
+            let points = samples.map { location(for: $0) }
+            let rolls: [CGFloat]
+            if stroke.shape?.kind == .line,
+               let first = points.first, let last = points.last {
+                let direction = atan2(last.y - first.y, last.x - first.x)
+                rolls = Array(repeating: direction + .pi / 2, count: points.count)
+            } else {
+                rolls = samples.map { appearance.reactToRotation ? -CGFloat($0.roll) : 0 }
+            }
+            primaryMaskPath = MarkerNib.sweptPath(points: points,
+                                                 inkWidth: baseWidth, rolls: rolls)
+            tapeShadowMaskPath = nil
+        } else if stroke.tool == .tape {
+            let points = samples.map { location(for: $0) }
+            let rolls: [CGFloat]
+            if straightTape, let first = samples.first, let last = samples.last {
+                let angle = atan2(CGFloat(last.y - first.y) * InkGeometry.pageAspect,
+                                  CGFloat(last.x - first.x))
+                rolls = [angle, angle]
+            } else {
+                rolls = TapeNib.stabilizedRolls(samples.map {
+                    appearance.reactToRotation ? -CGFloat($0.roll) : 0 })
+            }
+            let outline = TapeNib.sweptPath(points: points,
+                                           height: max(8, baseWidth), rolls: rolls)
+            // Both layers use the identical silhouette; the shadow's +3 pt
+            // offset comes from shadowTransform so the mask is never shifted
+            // twice.
+            primaryMaskPath = outline
+            tapeShadowMaskPath = outline
+        } else if stroke.tool == .pencil, samples.count > 1 {
+            // A smooth round-capped ribbon keeps the pencil grain on PencilKit
+            // while removing its uneven, force-driven committed silhouette.
+            let points = samples.map { location(for: $0) }
+            let centerline = CGMutablePath()
+            if let first = points.first {
+                centerline.move(to: first)
+                for point in points.dropFirst() { centerline.addLine(to: point) }
+            }
+            primaryMaskPath = centerline.copy(
+                strokingWithWidth: max(0.7, baseWidth),
+                lineCap: .round, lineJoin: .round, miterLimit: 10)
+            tapeShadowMaskPath = nil
+        } else {
+            primaryMaskPath = nil
+            tapeShadowMaskPath = nil
         }
 
         // The widest sample fixes the scale so no control point ever has to
@@ -935,6 +1020,15 @@ final class PencilKitProjectionView: UIView {
         let strokeTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
         let shadowTransform = CGAffineTransform(a: scaleX, b: 0, c: 0,
                                                 d: scaleY, tx: 0, ty: 3)
+        func localMask(_ path: CGPath?) -> UIBezierPath? {
+            guard let path else { return nil }
+            let result = UIBezierPath(cgPath: path)
+            result.apply(CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY))
+            return result
+        }
+        let markMask = localMask(primaryMaskPath)
+        let shadowMask = localMask(tapeShadowMaskPath)
+
         func localPoint(_ point: PKStrokePoint) -> PKStrokePoint {
             PKStrokePoint(
                 location: CGPoint(x: point.location.x / scaleX,
@@ -960,11 +1054,12 @@ final class PencilKitProjectionView: UIView {
                 let shadowInk = PKInk(inkType,
                     color: UIColor.gray.withAlphaComponent(shadowAlpha))
                 if let shadow = makeStroke(ink: shadowInk, path: path,
-                    transform: shadowTransform) {
+                    transform: shadowTransform, mask: shadowMask) {
                     result.append(shadow)
                 }
             }
-            if let mark = makeStroke(ink: ink, path: path, transform: strokeTransform) {
+            if let mark = makeStroke(ink: ink, path: path, transform: strokeTransform,
+                                     mask: markMask) {
                 result.append(mark)
             }
         }
@@ -984,10 +1079,10 @@ final class PencilKitProjectionView: UIView {
         case .pencil:
             return .pencil
         case .highlighter:
-            // The rounded tip uses PencilKit's marker geometry so its
-            // non-square point size is interpreted as a marker nib; the round
-            // tip keeps the pen ink's appearance but receives width calibration.
-            return stroke.appearance.kind == "rounded" ? .marker : .pen
+            // The rounded tip is a masked monoline: the mask carries the exact
+            // MarkerNib silhouette, so PencilKit must not add its own wash.
+            // The round tip keeps the pen ink with calibrated width.
+            return stroke.appearance.kind == "rounded" ? .monoline : .pen
         case .tape:
             // A monoline preserves the opaque colored top layer; PencilKit's
             // native marker ink would add its own translucent wash.
@@ -1117,8 +1212,9 @@ final class PencilKitProjectionView: UIView {
     }
 
     private static func makeStroke(ink: PKInk, path: PKStrokePath,
-                                   transform: CGAffineTransform) -> PKStroke? {
-        PKStroke(ink: ink, path: path, transform: transform, mask: nil)
+                                   transform: CGAffineTransform,
+                                   mask: UIBezierPath? = nil) -> PKStroke? {
+        PKStroke(ink: ink, path: path, transform: transform, mask: mask)
     }
 
     private static func location(for sample: StrokeSample) -> CGPoint {
