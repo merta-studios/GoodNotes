@@ -1,9 +1,10 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 57** (`VERSION` ist maßgeblich). Der vollständige V57-Stand aus PR [#68](https://github.com/merta-studios/GoodNotes/pull/68) wurde mit Wiederherstellungs-PR [#73](https://github.com/merta-studios/GoodNotes/pull/73) erneut aktiviert; die V58-/V59-Snapshots bleiben in der GitHub-Historie erhalten.
+**Aktuelle Version: 58** (`VERSION` ist maßgeblich). V57 aus PR [#68](https://github.com/merta-studios/GoodNotes/pull/68) wurde durch Wiederherstellungs-PR [#73](https://github.com/merta-studios/GoodNotes/pull/73) reaktiviert. Die früheren V58-Snapshots aus PRs [#69](https://github.com/merta-studios/GoodNotes/pull/69)/[#70](https://github.com/merta-studios/GoodNotes/pull/70) und V59-Snapshots aus PRs [#71](https://github.com/merta-studios/GoodNotes/pull/71)/[#72](https://github.com/merta-studios/GoodNotes/pull/72) bleiben in der GitHub-Historie erhalten; dieses V58 ist der neue Stand nach der Wiederherstellung.
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
+| 58 | `GoodNotesBetaV58.swiftpm` | PR-Link wird nach Erstellung ergänzt | Ersetzt das seitenweite Ink-Backing durch einen begrenzten viewportbasierten Tile-Cache mit lokaler Reparatur und räumlichen Kandidaten; iPad-/Pencil-Verhalten und Laufzeit-Performance ausstehend. |
 | 57 | `GoodNotesBetaV57.swiftpm` | [#68](https://github.com/merta-studios/GoodNotes/pull/68) | Zoom/Pan zeigen das feste CGLayer-Backing statt alte Vektorstriche erneut zu rasterisieren; Änderungen reparieren nur den geänderten Bereich samt räumlich gefundenen Überlappungen. iPad-Test ausstehend. |
 | 56 | `GoodNotesBetaV56.swiftpm` | [#67](https://github.com/merta-studios/GoodNotes/pull/67) | Verzögert viewportabhängige Rasterarbeit bis zum Ende von Pinch/Pan und nutzt räumliche Kandidaten für lokale Trefferprüfungen; iPad-Leistungsmessung ausstehend. |
 | 1 | `GoodNotesBetaV1.swiftpm` | [#5](https://github.com/merta-studios/GoodNotes/pull/5) | Erste benannte Beta-Version: schlankere Leisten, glattere Striche, Zoom-Gummiband und leere schwebende Zusatzleiste. |
