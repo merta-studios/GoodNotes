@@ -159,7 +159,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let bar2Left = ["Sidebar", "Search", "World", "ReadOnly"].map { _ in PreparedBarButton(frame: .zero) }
     private let bar2Right = ["AddPage", "Share", "More"].map { _ in PreparedBarButton(frame: .zero) }
     private let homeButton = PreparedBarButton(frame: .zero)
-    private let diagnosticRecordingDot = UIView()
     private let performanceDiagnostics = PerformanceDiagnostics()
     private var renderQuality = RenderQualitySettings.default
     private var diagnosticDisplayLink: CADisplayLink?
@@ -891,15 +890,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 button.restingColor = .clear
                 button.hoverSurfaceColor = AppTheme.toolHover
                 button.pressedSurfaceColor = AppTheme.pressed
-                let opensDiagnostics = button === bar2Right[2]
-                button.accessibilityLabel = opensDiagnostics ? "Diagnosemodus öffnen" :
-                    labels[index] + " (noch ohne Funktion)"
+                button.accessibilityLabel = labels[index] + " (noch ohne Funktion)"
                 button.layer.cornerRadius = 10
                 button.onActivation = { [weak self] view, pencil in
                     guard let self else { return }
                     if pencil { self.buttonFeedback(view, wasPencil: true) }
                     else { self.legacyFeedback.selectionChanged() }
-                    if view === self.bar2Right[2] { self.openDiagnosticMode() }
                 }
                 button.onHoverEntry = { [weak self] view in
                     guard let self, #available(iOS 17.5, *) else { return }
@@ -923,11 +919,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.canvasFeedback.alignmentOccurred(at: point)
         }
         upperBar.addSubview(homeButton)
-        diagnosticRecordingDot.backgroundColor = UIColor(red: 1, green: 0.28, blue: 0.24, alpha: 1)
-        diagnosticRecordingDot.layer.cornerRadius = 4
-        diagnosticRecordingDot.isHidden = true
-        diagnosticRecordingDot.isUserInteractionEnabled = false
-        bar2Right[2].addSubview(diagnosticRecordingDot)
         barContainer.extraButtons = bar2Left + bar2Right + [homeButton]
         configure(lassoButton, image: "BWLassoBlack", label: "Lasso", action: #selector(selectLasso))
         updateLassoIcon()
@@ -1019,6 +1010,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitProjection.isHidden = true
         pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
             self?.drawLiveInk(in: context, dirty: dirty)
+        }
+        pencilKitProjection.drawCommittedCustomInk = { [weak self] context, dirty in
+            self?.drawCommittedCustomInk(in: context, dirty: dirty)
         }
         insertSubview(pencilKitProjection, at: 0)
         selectionOverlay.isHidden = true
@@ -2403,24 +2397,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         redoButton.isEnabled = !redoStack.isEmpty && idle
     }
 
-    @objc private func openDiagnosticMode() {
-        var presenter = window?.rootViewController
-        while let presented = presenter?.presentedViewController { presenter = presented }
-        guard let presenter else { return }
-        let panel = PerformanceDiagnosticsViewController(
-            diagnostics: performanceDiagnostics,
-            contextProvider: { [weak self] in self?.diagnosticContext() ?? "Canvas nicht verfügbar" },
-            renderQuality: renderQuality)
-        panel.onQualityChange = { [weak self] quality in self?.updateRenderQuality(quality) }
-        panel.onStart = { [weak self] in self?.startDiagnosticCapture() }
-        panel.onStop = { [weak self] in self?.stopDiagnosticCapture() }
-        panel.onVisibilityChange = { [weak self] visible in
-            self?.setDiagnosticPanelVisible(visible)
-        }
-        setDiagnosticPanelVisible(true)
-        presenter.present(panel, animated: true)
-    }
-
     private func diagnosticInteractionPath() -> String {
         if draggingFloating { return "BAR-ZIEHEN" }
         if lassoTouch != nil { return "LASSO-\(lassoMode.rawValue.uppercased())" }
@@ -2499,35 +2475,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !diagnosticPanelVisible { setNeedsDisplay(bounds) }
     }
 
-    private func startDiagnosticCapture() {
-        guard !performanceDiagnostics.isRecording else { return }
-        let fps = Double(window?.screen.maximumFramesPerSecond ?? 60)
-        performanceDiagnostics.start(expectedFrameMilliseconds: 1000 / max(1, fps),
-                                     context: diagnosticContext(),
-                                     renderQuality: renderQuality)
-        lastDiagnosticFrameTimestamp = nil
-        updateDiagnosticButton()
-        resumeDiagnosticFrameSampling()
-    }
-
-    private func stopDiagnosticCapture() {
-        performanceDiagnostics.stop()
-        pauseDiagnosticFrameSampling()
-        updateDiagnosticButton()
-    }
-
-    private func setDiagnosticPanelVisible(_ visible: Bool) {
-        diagnosticPanelVisible = visible
-        if visible {
-            pauseDiagnosticFrameSampling()
-            cancelInkTileBake()
-        } else {
-            resumeDiagnosticFrameSampling()
-            setNeedsDisplay()
-            updatePencilKitSurfaceGeometry()
-        }
-    }
-
     private func resumeDiagnosticFrameSampling() {
         guard performanceDiagnostics.isRecording, !diagnosticPanelVisible,
               diagnosticDisplayLink == nil else { return }
@@ -2575,13 +2522,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let maximumFPS = max(1, window?.screen.maximumFramesPerSecond ?? 60)
         return 1000 / Double(maximumFPS)
-    }
-
-    private func updateDiagnosticButton() {
-        let recording = performanceDiagnostics.isRecording
-        diagnosticRecordingDot.isHidden = !recording
-        bar2Right[2].accessibilityLabel = recording
-            ? "Diagnose läuft – Bericht öffnen" : "Diagnosemodus öffnen"
     }
 
     private func joinConnectedLines() -> Bool {
@@ -5278,8 +5218,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                   y: barButtonY, width: buttonSize, height: buttonSize - 4)
         }
         homeButton.frame = CGRect(x: 15, y: statusInset - 4, width: 32, height: 32)
-        diagnosticRecordingDot.frame = CGRect(x: bar2Right[2].bounds.width - 12,
-                                              y: 2, width: 8, height: 8)
         // All nine tools share one centered row and one tile, with equal gaps.
         // Narrow portrait iPads use 36pt targets so no tool hides behind the
         // navigation buttons; the active Lasso/Laser can still widen.
@@ -5514,10 +5452,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard legacyLiveStroke?.id == strokeID else { return }
         liveInkHandoffWork?.cancel()
         liveInkHandoffGeneration &+= 1
+        if let stroke = legacyLiveStroke,
+           PencilKitProjectionView.usesCommittedCustomRenderer(stroke) {
+            // The committed custom overlay already owns this exact geometry.
+            // One source at a time prevents the brief double-alpha darkening.
+            clearLegacyLiveInk()
+            return
+        }
         let generation = liveInkHandoffGeneration
         let retryDeadline = deadline ?? CACurrentMediaTime() + 1.2
-        let handoffDelay = delay ?? (pageFrame.width /
-            PencilKitProjectionView.referenceSize.width > 1.15 ? 0.18 : 0.04)
+        let pageScale = pageFrame.width / PencilKitProjectionView.referenceSize.width
+        let handoffDelay = delay ?? (pageScale > 1.01 ? 0.18 : 1.0 / 60.0)
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.liveInkHandoffGeneration == generation,
                   self.legacyLiveStroke?.id == strokeID else { return }
@@ -5546,8 +5491,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitProjection.invalidateDecorations()
     }
 
+    /// Tool families that cannot be reproduced faithfully by PencilKit stay
+    /// on the app's vector renderer after lift, in the matching semantic layer.
+    private func drawCommittedCustomInk(in context: CGContext, dirty: CGRect) {
+        let frame = pageFrame
+        let clip = dirty.intersection(frame)
+        guard !clip.isNull, !clip.isEmpty else { return }
+        let liveID = legacyLiveStroke?.id
+        context.saveGState()
+        context.clip(to: clip)
+        for stroke in displayedPencilKitStrokes() where
+            PencilKitProjectionView.usesCommittedCustomRenderer(stroke) &&
+            !stroke.isNote && stroke.noteParent == nil &&
+            (stroke.id != liveID || activePencil == nil) {
+            renderInk(stroke, in: context, frame: frame, preview: false,
+                      stage: .canvas)
+        }
+        context.restoreGState()
+    }
+
     private func drawLiveInk(in context: CGContext, dirty: CGRect) {
         guard let stroke = legacyLiveStroke else { return }
+        // Once the pencil is up, the committed custom overlay paints pencil,
+        // rounded marker and tape; keeping this copy would double their alpha.
+        if activePencil == nil,
+           PencilKitProjectionView.usesCommittedCustomRenderer(stroke) { return }
         let frame = pageFrame
         let clip = dirty.intersection(frame)
         guard !clip.isNull, !clip.isEmpty else { return }

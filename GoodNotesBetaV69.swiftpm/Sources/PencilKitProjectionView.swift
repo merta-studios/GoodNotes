@@ -11,7 +11,7 @@ final class PencilKitProjectionView: UIView {
     private static let zoomTileBleed: CGFloat = 2
     private static let zoomTileMaximumDimension: CGFloat = 3072
     private static let zoomTileMemoryBudget = 96 * 1024 * 1024
-    private static let zoomTileSupersampling: CGFloat = 2.0
+    private static let zoomTileSupersampling: CGFloat = 3.0
 
     private struct ZoomTileKey: Hashable {
         let x: Int
@@ -66,6 +66,9 @@ final class PencilKitProjectionView: UIView {
     private let highResolutionTileContainers = (0..<3).map { _ in UIView(frame: .zero) }
     private let committedCanvasMasks = (0..<3).map { _ in CAShapeLayer() }
     private let liveInkOverlays = (0..<4).map { _ in ProjectionOverlayView(frame: .zero) }
+    /// Tool families whose committed ink must match the app renderer exactly.
+    /// They stay Core Graphics overlays instead of going through PencilKit.
+    private let committedCustomOverlays = (0..<3).map { _ in ProjectionOverlayView(frame: .zero) }
     private var liveInkLayer: Int?
     private var zoomTiles: [ZoomTileKey: ZoomTile] = [:]
     private var zoomTileMemoryBytes = 0
@@ -85,6 +88,9 @@ final class PencilKitProjectionView: UIView {
     var drawLiveInk: ((CGContext, CGRect) -> Void)? {
         didSet { liveInkOverlays.forEach { $0.drawObjects = drawLiveInk } }
     }
+    var drawCommittedCustomInk: ((CGContext, CGRect) -> Void)? {
+        didSet { committedCustomOverlays.forEach { $0.drawObjects = drawCommittedCustomInk } }
+    }
     var drawFills: ((CGContext, CGRect) -> Void)? {
         didSet { fillOverlay.drawObjects = drawFills }
     }
@@ -101,7 +107,7 @@ final class PencilKitProjectionView: UIView {
         layer.shouldRasterize = false
         layer.allowsEdgeAntialiasing = true
         layer.magnificationFilter = .linear
-        layer.minificationFilter = .trilinear
+        layer.minificationFilter = .linear
         for layer in 0..<Self.layerCount {
             configure(committedCanvases[layer])
             addSubview(committedCanvases[layer])
@@ -122,6 +128,16 @@ final class PencilKitProjectionView: UIView {
             liveOverlay.layer.allowsEdgeAntialiasing = true
             liveOverlay.isHidden = true
             addSubview(liveOverlay)
+
+            // Committed custom ink sits in the same semantic layer, directly
+            // above the PencilKit canvas and its tiles but below fills/objects.
+            let committedOverlay = committedCustomOverlays[layer]
+            committedOverlay.backgroundColor = .clear
+            committedOverlay.isOpaque = false
+            committedOverlay.isUserInteractionEnabled = false
+            committedOverlay.layer.shouldRasterize = false
+            committedOverlay.layer.allowsEdgeAntialiasing = true
+            addSubview(committedOverlay)
 
             if layer == 0 {
                 fillOverlay.backgroundColor = .clear
@@ -159,7 +175,7 @@ final class PencilKitProjectionView: UIView {
             canvas.layer.contentsScale = scale
             canvas.setNeedsDisplay()
         }
-        for overlay in liveInkOverlays {
+        for overlay in liveInkOverlays + committedCustomOverlays {
             overlay.contentScaleFactor = scale
             overlay.layer.contentsScale = scale
         }
@@ -178,7 +194,7 @@ final class PencilKitProjectionView: UIView {
         canvas.layer.shouldRasterize = false
         canvas.layer.allowsEdgeAntialiasing = true
         canvas.layer.magnificationFilter = .linear
-        canvas.layer.minificationFilter = .trilinear
+        canvas.layer.minificationFilter = .linear
         canvas.isScrollEnabled = false
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.bounces = false
@@ -235,6 +251,7 @@ final class PencilKitProjectionView: UIView {
             cancelHighResolutionRefresh()
         }
         if let host = superview { updateLiveInkOverlayGeometry(screenBounds: host.bounds) }
+        invalidateCommittedCustomInk()
     }
 
     /// Keep active vector ink screen-resolved while placing it in the matching
@@ -248,7 +265,7 @@ final class PencilKitProjectionView: UIView {
         let scaleY = pageScreenFrame.height / Self.referenceSize.height
         guard scaleX > 0, scaleY > 0 else { return }
         let screenScale = window?.screen.scale ?? UIScreen.main.scale
-        for overlay in liveInkOverlays {
+        for overlay in liveInkOverlays + committedCustomOverlays {
             overlay.bounds = screenBounds
             overlay.center = localCenter
             overlay.transform = CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY)
@@ -271,6 +288,15 @@ final class PencilKitProjectionView: UIView {
         guard let liveInkLayer, liveInkOverlays.indices.contains(liveInkLayer) else { return }
         if let rect { liveInkOverlays[liveInkLayer].setNeedsDisplay(rect) }
         else { liveInkOverlays[liveInkLayer].setNeedsDisplay() }
+    }
+
+    /// Committed custom ink is vector Core Graphics, so it is already sharp at
+    /// every zoom and only needs a redraw when the model or geometry changes.
+    func invalidateCommittedCustomInk(_ rect: CGRect? = nil) {
+        for overlay in committedCustomOverlays {
+            if let rect { overlay.setNeedsDisplay(rect) }
+            else { overlay.setNeedsDisplay() }
+        }
     }
 
     /// Keep the screen-resolved lift overlay until the viewport's committed
@@ -436,6 +462,9 @@ final class PencilKitProjectionView: UIView {
                     imageView.isOpaque = false
                     imageView.isUserInteractionEnabled = false
                     imageView.contentMode = .scaleToFill
+                    imageView.layer.magnificationFilter = .linear
+                    imageView.layer.minificationFilter = .linear
+                    imageView.layer.allowsEdgeAntialiasing = true
                     imageView.image = image
                     tileView.addSubview(imageView)
                     imageBytes += (image?.cgImage).map { $0.bytesPerRow * $0.height } ??
@@ -517,6 +546,7 @@ final class PencilKitProjectionView: UIView {
         }
         fillOverlay.setNeedsDisplay()
         objectOverlay.setNeedsDisplay()
+        invalidateCommittedCustomInk()
         if allowsHighResolutionRefresh { scheduleHighResolutionRefresh(after: 0) }
     }
 
@@ -540,6 +570,7 @@ final class PencilKitProjectionView: UIView {
         invalidateHighResolutionTiles()
         if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
         objectOverlay.setNeedsDisplay()
+        invalidateCommittedCustomInk()
         if allowsHighResolutionRefresh { scheduleHighResolutionRefresh(after: 0) }
         return true
     }
@@ -547,6 +578,16 @@ final class PencilKitProjectionView: UIView {
     func invalidateDecorations() {
         fillOverlay.setNeedsDisplay()
         objectOverlay.setNeedsDisplay()
+        invalidateCommittedCustomInk()
+    }
+
+    /// These families are projected by the app's own renderer even after lift:
+    /// PencilKit's pencil, highlighter and tape shaders cannot reproduce the
+    /// app's nib geometry, so routing them through PencilKit changed their
+    /// shape. Laser marks are already owned by the app's laser overlay.
+    static func usesCommittedCustomRenderer(_ stroke: InkStroke) -> Bool {
+        if stroke.tool == .pencil || stroke.tool == .tape { return true }
+        return stroke.tool == .highlighter && stroke.appearance.kind == "rounded"
     }
 
     private static func project(_ source: [InkStroke]) -> [[PKStroke]] {
@@ -555,7 +596,8 @@ final class PencilKitProjectionView: UIView {
         let ordered = source.enumerated().filter {
             !$0.element.isNote && $0.element.noteParent == nil &&
                 !$0.element.samples.isEmpty &&
-                $0.element.tool != .eraser && $0.element.tool != .lasso
+                $0.element.tool != .eraser && $0.element.tool != .lasso &&
+                !Self.usesCommittedCustomRenderer($0.element)
         }.sorted { left, right in
             let leftLayer = layer(for: left.element)
             let rightLayer = layer(for: right.element)
