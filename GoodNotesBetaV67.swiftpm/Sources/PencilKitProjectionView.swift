@@ -35,25 +35,30 @@ final class PencilKitProjectionView: UIView {
         case pen
         case marker
         case monoline
+        case pencil
 
         var inkType: PKInk.InkType {
             switch self {
             case .pen: return .pen
             case .marker: return .marker
             case .monoline: return .monoline
+            case .pencil: return .pencil
             }
         }
     }
-    private struct WidthCalibrationSample {
-        let input: CGFloat
+    /// The measured rendered size of one safely visible, square control point.
+    /// PencilKit does not draw a point at `PKStrokePoint.size`: for pen-family
+    /// inks a size below roughly two points renders nothing, sizes are clamped
+    /// to an ink-specific tool range, and the rendered diameter is not the
+    /// stored size. Measuring one anchor and moving the physical width into
+    /// `PKStroke.transform` avoids both the invisible and the saturated range.
+    private struct WidthCalibration {
+        let pointSize: CGFloat
         let renderedWidth: CGFloat
         let renderedHeight: CGFloat
     }
-    private enum WidthAxis { case horizontal, vertical }
-    private static var widthCalibrationCache: [WidthCalibrationMode: [WidthCalibrationSample]] = [:]
-    private static let widthCalibrationInputs: [CGFloat] = [
-        0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256
-    ]
+    private static var widthCalibrationCache: [WidthCalibrationMode: WidthCalibration] = [:]
+    private static let calibrationPointSize: CGFloat = 8
 
     private let committedCanvases = (0..<3).map { _ in PKCanvasView(frame: .zero) }
     private let highResolutionTileContainers = (0..<3).map { _ in UIView(frame: .zero) }
@@ -558,31 +563,49 @@ final class PencilKitProjectionView: UIView {
     }
 
     /// Apple documents `PKInkingTool.InkType.defaultWidth` and
-    /// `validWidthRange` as ink-specific *base-tool* widths, but doesn't publish
-    /// a universal conversion from those values to the rendered diameter of a
-    /// manually constructed `PKStrokePoint.size`. Measure PencilKit's own
-    /// `PKStroke.renderBounds` for each used ink type instead of baking in a
-    /// device-observed ratio. The small table is cached and only built after
-    /// input has lifted; pan/zoom and the live renderer never pay this cost.
+    /// `validWidthRange` as ink-specific *base-tool* widths. WWDC19 also makes
+    /// clear that the drawn width varies with pencil properties, and WWDC20
+    /// that `PKStrokePoint.size` describes the path's appearance rather than a
+    /// guaranteed pixel diameter. In practice PencilKit renders a pen-family
+    /// point of size s about `2s - 4` points wide and clamps extreme sizes
+    /// (roughly 0.9...25.6 pt for pen, 0.5...4 pt for monoline, 2.4...16 pt for
+    /// pencil, 7.5...60 pt for marker). Passing our physical millimetre width
+    /// straight through therefore disappears at small sizes and saturates at
+    /// large ones. A single anchor probe per ink gives the framework's own
+    /// size-to-pixel ratio; the requested geometry is then expressed as a
+    /// stroke transform, where it is neither clamped nor quantised. Both
+    /// probes are cached and only built after the pencil has lifted.
     private static func widthCalibration(for mode: WidthCalibrationMode)
-        -> [WidthCalibrationSample] {
+        -> WidthCalibration {
         if let cached = widthCalibrationCache[mode] { return cached }
-        var samples: [WidthCalibrationSample] = []
-        samples.reserveCapacity(widthCalibrationInputs.count)
-        var previousWidth: CGFloat = 0
-        var previousHeight: CGFloat = 0
-        for input in widthCalibrationInputs {
-            let horizontalBounds = calibrationProbe(inputSize: input,
-                vertical: false, mode: mode).renderBounds
-            let verticalBounds = calibrationProbe(inputSize: input,
-                vertical: true, mode: mode).renderBounds
-            previousWidth = max(previousWidth, verticalBounds.width)
-            previousHeight = max(previousHeight, horizontalBounds.height)
-            samples.append(WidthCalibrationSample(input: input,
-                renderedWidth: previousWidth, renderedHeight: previousHeight))
+        let pointSize = calibrationPointSize(for: mode)
+        let horizontalBounds = calibrationProbe(inputSize: pointSize,
+            vertical: false, mode: mode).renderBounds
+        let verticalBounds = calibrationProbe(inputSize: pointSize,
+            vertical: true, mode: mode).renderBounds
+        let fallback = fallbackRenderedWidth(for: mode, size: pointSize)
+        // `PKStroke.renderBounds` includes the ink and the transform of the
+        // probe. A fallback keeps the mapping finite if bounds are missing.
+        let calibration = WidthCalibration(
+            pointSize: pointSize,
+            renderedWidth: max(fallback, verticalBounds.width),
+            renderedHeight: max(fallback, horizontalBounds.height))
+        widthCalibrationCache[mode] = calibration
+        return calibration
+    }
+
+    private static func calibrationPointSize(for mode: WidthCalibrationMode) -> CGFloat {
+        // Monoline's documented tool range ends at 4 pt. Eight points stays in
+        // the visible range of every used ink without asking for a clamped size.
+        mode == .monoline ? 6 : calibrationPointSize
+    }
+
+    private static func fallbackRenderedWidth(for mode: WidthCalibrationMode,
+                                              size: CGFloat) -> CGFloat {
+        switch mode {
+        case .pen, .monoline: return max(1, 2 * size - 4)
+        case .marker, .pencil: return size
         }
-        widthCalibrationCache[mode] = samples
-        return samples
     }
 
     private static func calibrationProbe(inputSize: CGFloat, vertical: Bool,
@@ -601,34 +624,6 @@ final class PencilKitProjectionView: UIView {
                         transform: .identity, mask: nil)
     }
 
-    private static func calibratedDimension(_ target: CGFloat, axis: WidthAxis,
-                                            samples: [WidthCalibrationSample]) -> CGFloat {
-        guard samples.count >= 2, target.isFinite else { return max(0.01, target) }
-        func rendered(_ sample: WidthCalibrationSample) -> CGFloat {
-            switch axis {
-            case .horizontal: return sample.renderedWidth
-            case .vertical: return sample.renderedHeight
-            }
-        }
-        func interpolate(_ value: CGFloat, lower: WidthCalibrationSample,
-                         upper: WidthCalibrationSample) -> CGFloat {
-            let lowOutput = rendered(lower), highOutput = rendered(upper)
-            let outputSpan = highOutput - lowOutput
-            guard outputSpan > 0.0001 else { return max(0.01, value) }
-            let fraction = (value - lowOutput) / outputSpan
-            return max(0.01, lower.input + (upper.input - lower.input) * fraction)
-        }
-        let requested = max(0.01, target)
-        if requested <= rendered(samples[0]) {
-            return interpolate(requested, lower: samples[0], upper: samples[1])
-        }
-        for index in 1..<samples.count where rendered(samples[index]) >= requested {
-            return interpolate(requested, lower: samples[index - 1], upper: samples[index])
-        }
-        return interpolate(requested, lower: samples[samples.count - 2],
-                           upper: samples[samples.count - 1])
-    }
-
     private static func rotatedNibBounds(_ size: CGSize, angle: CGFloat,
                                          rectangular: Bool) -> CGSize {
         let cosine = abs(cos(angle)), sine = abs(sin(angle))
@@ -640,15 +635,8 @@ final class PencilKitProjectionView: UIView {
                       height: hypot(size.width * sine, size.height * cosine))
     }
 
-    private static func calibratedPointSize(_ target: CGSize,
-                                            samples: [WidthCalibrationSample]) -> CGSize {
-        CGSize(width: calibratedDimension(target.width, axis: .horizontal,
-                                            samples: samples),
-               height: calibratedDimension(target.height, axis: .vertical,
-                                             samples: samples))
-    }
-
-    private static func widthCalibrationMode(for stroke: InkStroke) -> WidthCalibrationMode? {
+    private static func widthCalibrationMode(for stroke: InkStroke) -> WidthCalibrationMode {
+        if stroke.tool == .pencil { return .pencil }
         if stroke.tool == .tape { return .monoline }
         if stroke.tool == .highlighter {
             return stroke.appearance.kind == "rounded" ? .marker : .pen
@@ -657,7 +645,8 @@ final class PencilKitProjectionView: UIView {
            ["ballpoint", "brush", "fountain"].contains(stroke.appearance.kind) {
             return .monoline
         }
-        return nil
+        // Draw Shape and any future main-pen nib use the same round pen ink.
+        return .pen
     }
 
     private static func makeStrokes(_ stroke: InkStroke) -> [PKStroke] {
@@ -678,9 +667,7 @@ final class PencilKitProjectionView: UIView {
             stroke.tool == .fineliner && appearance.kind == "ballpoint" ? 1.35 : 0.7
         let baseWidth = max(minimumBallpointWidth, requestedBaseWidth)
         let inkType = inkType(for: stroke)
-        let calibrationSamples = widthCalibrationMode(for: stroke).map {
-            widthCalibration(for: $0)
-        }
+        let calibration = widthCalibration(for: widthCalibrationMode(for: stroke))
         var alpha: CGFloat = 1
         if stroke.tool == .highlighter { alpha = CGFloat(appearance.markerOpacity) }
         if stroke.tool == .pencil { alpha = 0.72 }
@@ -712,8 +699,11 @@ final class PencilKitProjectionView: UIView {
             }
         }
 
-        var controlPoints: [PKStrokePoint] = []
-        controlPoints.reserveCapacity(samples.count + 1)
+        // Points stay in page-reference units until every sample has been
+        // shaped. Pattern dashes and interpolated nibs are therefore measured
+        // with the same millimetre geometry the live renderer uses.
+        var referencePoints: [PKStrokePoint] = []
+        referencePoints.reserveCapacity(samples.count + 1)
         var easedForce = CGFloat(first.force).clamped(to: 0...1)
         var previousTime = first.time
         var previousLocation = location(for: first)
@@ -788,9 +778,7 @@ final class PencilKitProjectionView: UIView {
                     rotatedNibBounds(nibSize, angle: rotation,
                                      rectangular: stroke.tool == .highlighter) : nibSize
             }
-            let pointSize = calibrationSamples.map {
-                calibratedPointSize(targetPointSize, samples: $0)
-            } ?? targetPointSize
+            // Desired rendered nib size, not a PencilKit control-point size.
             // PKStrokePoint.azimuth/altitude describe pencil tilt, not axial
             // roll. Explicit legacy nib geometry is already encoded in size;
             // keep it upright so PencilKit doesn't distort it a second time.
@@ -812,12 +800,14 @@ final class PencilKitProjectionView: UIView {
                 // its pressure model cannot scale the geometry a second time.
                 projectedForce = 0.5
             } else {
-                projectedForce = rawForce
+                // Pen-family force is not a reliable width channel for a
+                // constructed stroke; all pressure geometry is in `size`.
+                projectedForce = 0.5
             }
-            controlPoints.append(PKStrokePoint(
+            referencePoints.append(PKStrokePoint(
                 location: point,
                 timeOffset: elapsed,
-                size: pointSize,
+                size: targetPointSize,
                 opacity: 1,
                 force: projectedForce,
                 azimuth: projectedAzimuth,
@@ -826,22 +816,51 @@ final class PencilKitProjectionView: UIView {
             previousLocation = point
         }
 
-        let patternGroups = patternGroups(for: stroke, points: controlPoints,
+        // The widest sample fixes the scale so no control point ever has to
+        // leave PencilKit's visible/valid size range. Stroke transforms are
+        // applied by PencilKit after path and ink are rendered, so even a
+        // 0.1 mm ballpoint or a 15 mm tape keeps its true physical width.
+        var referenceWidth: CGFloat = 0.01
+        var referenceHeight: CGFloat = 0.01
+        for point in referencePoints {
+            referenceWidth = max(referenceWidth, point.size.width)
+            referenceHeight = max(referenceHeight, point.size.height)
+        }
+        let scaleX = min(64, max(0.001, referenceWidth / calibration.renderedWidth))
+        let scaleY = min(64, max(0.001, referenceHeight / calibration.renderedHeight))
+        let strokeTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
+        let shadowTransform = CGAffineTransform(a: scaleX, b: 0, c: 0,
+                                                d: scaleY, tx: 0, ty: 3)
+        func localPoint(_ point: PKStrokePoint) -> PKStrokePoint {
+            PKStrokePoint(
+                location: CGPoint(x: point.location.x / scaleX,
+                                  y: point.location.y / scaleY),
+                timeOffset: point.timeOffset,
+                size: CGSize(
+                    width: max(0.01, calibration.pointSize * point.size.width / referenceWidth),
+                    height: max(0.01, calibration.pointSize * point.size.height / referenceHeight)),
+                opacity: point.opacity,
+                force: point.force,
+                azimuth: point.azimuth,
+                altitude: point.altitude)
+        }
+
+        let patternGroups = patternGroups(for: stroke, points: referencePoints,
                                           baseWidth: baseWidth)
         var result: [PKStroke] = []
         result.reserveCapacity(patternGroups.count * (stroke.tool == .tape ? 2 : 1))
-        for points in patternGroups {
-            guard let path = makePath(points) else { continue }
+        for group in patternGroups {
+            guard let path = makePath(group.map(localPoint)) else { continue }
             if stroke.tool == .tape {
                 let shadowAlpha = 0.36 * alpha
                 let shadowInk = PKInk(inkType,
                     color: UIColor.gray.withAlphaComponent(shadowAlpha))
                 if let shadow = makeStroke(ink: shadowInk, path: path,
-                    transform: CGAffineTransform(translationX: 0, y: 3)) {
+                    transform: shadowTransform) {
                     result.append(shadow)
                 }
             }
-            if let mark = makeStroke(ink: ink, path: path, transform: .identity) {
+            if let mark = makeStroke(ink: ink, path: path, transform: strokeTransform) {
                 result.append(mark)
             }
         }
