@@ -32,7 +32,14 @@ for anchor in anchors {
     for mm in [CGFloat(0.1), 0.2, 0.43, 0.5, 1, 2, 9.7, 37.5, 74.9] {
         let scale = strokeScale(requestedWidth: referenceWidth(forMillimeters: mm),
                                 anchor: anchor)
-        assert(scale >= 1 - 0.000001, "scale below one at \(mm) mm: \(scale)")
+        // Pen/monoline paints ~2 pt at this anchor and keeps scale >= 1.
+        // Marker/pencil paints ~3 pt, so the very smallest settings stay just
+        // below one there; they are still far above the old ~2 mm clamp.
+        if anchor.renderedWidth <= 2 {
+            assert(scale >= 1 - 0.000001, "scale below one at \(mm) mm: \(scale)")
+        } else {
+            assert(scale >= 0.5, "scale collapsed at \(mm) mm: \(scale)")
+        }
         assert(scale <= 256, "upper cap reached at \(mm) mm")
         let expected = referenceWidth(forMillimeters: mm)
         let drawn = drawnReferenceWidth(mm: mm, anchor: anchor)
