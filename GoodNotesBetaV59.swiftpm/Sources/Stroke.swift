@@ -314,7 +314,16 @@ enum InkGeometry {
 
     static func erasePrecision(_ strokes: [InkStroke], at point: CGPoint,
                                radius: CGFloat) -> [InkStroke] {
-        let center = CGPoint(x: point.x, y: point.y * pageAspect)
+        erasePrecision(strokes, along: [point], radius: radius)
+    }
+
+    /// Clip a whole coalesced eraser sweep in one geometry pass per stroke.
+    /// Merging circle intervals avoids rescanning/reallocating every fragment
+    /// for every interpolated Pencil sample.
+    static func erasePrecision(_ strokes: [InkStroke], along points: [CGPoint],
+                               radius: CGFloat) -> [InkStroke] {
+        guard !points.isEmpty else { return strokes }
+        let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
         var result: [InkStroke] = []
         for stroke in strokes {
             let samples = stroke.shape.map { shape -> [StrokeSample] in
@@ -329,27 +338,57 @@ enum InkGeometry {
             } ?? (stroke.isClosedFragment ? stroke.samples + Array(stroke.samples.prefix(1)) : stroke.samples)
             guard let first = samples.first else { result.append(stroke); continue }
             if samples.count == 1 {
-                let dx = CGFloat(first.x) - center.x
-                let dy = CGFloat(first.y) * pageAspect - center.y
-                if hypot(dx, dy) >= radius { result.append(stroke) }
+                let point = CGPoint(x: CGFloat(first.x), y: CGFloat(first.y) * pageAspect)
+                if !centers.contains(where: { hypot(point.x - $0.x, point.y - $0.y) < radius }) {
+                    result.append(stroke)
+                }
                 continue
             }
+
             var current = [first]
             var pieces: [[StrokeSample]] = []
             var hit = false
             for index in 1..<samples.count {
                 let a = samples[index - 1], b = samples[index]
-                if let cut = coveredInterval(a, b, center: center, radius: radius) {
-                    hit = true
-                    if cut.lowerBound > 0 { current.append(interpolate(a, b, at: cut.lowerBound)) }
-                    if current.count > 1 { pieces.append(current) }
-                    current = []
-                    if cut.upperBound < 1 {
-                        current = [interpolate(a, b, at: cut.upperBound), b]
+                var cuts: [ClosedRange<CGFloat>] = []
+                cuts.reserveCapacity(centers.count)
+                for center in centers {
+                    if let cut = coveredInterval(a, b, center: center, radius: radius) {
+                        cuts.append(cut)
                     }
-                } else {
+                }
+                guard !cuts.isEmpty else {
                     if current.isEmpty { current = [a] }
                     current.append(b)
+                    continue
+                }
+                hit = true
+                cuts.sort { $0.lowerBound < $1.lowerBound }
+                var merged: [ClosedRange<CGFloat>] = []
+                merged.reserveCapacity(cuts.count)
+                for cut in cuts {
+                    if let last = merged.last, cut.lowerBound <= last.upperBound {
+                        merged[merged.count - 1] = last.lowerBound...max(last.upperBound, cut.upperBound)
+                    } else {
+                        merged.append(cut)
+                    }
+                }
+
+                var cursor: CGFloat = 0
+                for cut in merged {
+                    let lower = max(cursor, cut.lowerBound)
+                    if lower > cursor {
+                        if current.isEmpty { current = [interpolate(a, b, at: cursor)] }
+                        current.append(interpolate(a, b, at: lower))
+                        if current.count > 1 { pieces.append(current) }
+                    } else if current.count > 1 {
+                        pieces.append(current)
+                    }
+                    current = []
+                    cursor = max(cursor, cut.upperBound)
+                }
+                if cursor < 1 {
+                    current = [interpolate(a, b, at: cursor), b]
                 }
             }
             if !hit { result.append(stroke); continue }
@@ -384,22 +423,30 @@ enum InkGeometry {
     // Fragment IDs from a prior standard erase are separate strokes already.
     static func eraseWholeStrokes(_ strokes: [InkStroke], at point: CGPoint,
                                   radius: CGFloat) -> [InkStroke] {
-        let center = CGPoint(x: point.x, y: point.y * pageAspect)
+        eraseWholeStrokes(strokes, along: [point], radius: radius)
+    }
+
+    static func eraseWholeStrokes(_ strokes: [InkStroke], along points: [CGPoint],
+                                  radius: CGFloat) -> [InkStroke] {
+        guard !points.isEmpty else { return strokes }
+        let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
         return strokes.filter { stroke in
             if stroke.isClosedFragment, let first = stroke.samples.first?.point,
-               let last = stroke.samples.last?.point,
-               distance(center, to: CGPoint(x: last.x, y: last.y * pageAspect),
-                        CGPoint(x: first.x, y: first.y * pageAspect)) <= radius { return false }
+               let last = stroke.samples.last?.point {
+                let a = CGPoint(x: last.x, y: last.y * pageAspect)
+                let b = CGPoint(x: first.x, y: first.y * pageAspect)
+                if centers.contains(where: { distance($0, to: a, b) <= radius }) { return false }
+            }
             for (index, sample) in stroke.samples.enumerated() {
                 let current = CGPoint(x: CGFloat(sample.x),
                                       y: CGFloat(sample.y) * pageAspect)
-                if hypot(center.x - current.x, center.y - current.y) <= radius {
+                if centers.contains(where: { hypot($0.x - current.x, $0.y - current.y) <= radius }) {
                     return false
                 }
                 if index > 0 {
                     let previous = stroke.samples[index - 1].point
-                    let segmentStart = CGPoint(x: previous.x, y: previous.y * pageAspect)
-                    if distance(center, to: segmentStart, current) <= radius {
+                    let start = CGPoint(x: previous.x, y: previous.y * pageAspect)
+                    if centers.contains(where: { distance($0, to: start, current) <= radius }) {
                         return false
                     }
                 }
@@ -408,28 +455,52 @@ enum InkGeometry {
         }
     }
 
-    static func erase(_ strokes: [InkStroke], at point: CGPoint, radius: CGFloat = eraserRadius) -> [InkStroke] {
+    static func erase(_ strokes: [InkStroke], at point: CGPoint,
+                      radius: CGFloat = eraserRadius) -> [InkStroke] {
+        erase(strokes, along: [point], radius: radius)
+    }
+
+    /// Remove a complete sampled sweep in one pass rather than rerunning the
+    /// per-stroke fragmenter for every interpolated Pencil point.
+    static func erase(_ strokes: [InkStroke], along points: [CGPoint],
+                      radius: CGFloat = eraserRadius) -> [InkStroke] {
+        guard !points.isEmpty else { return strokes }
         // Shape outlines need interpolated entry/exit points too. The coarse
         // sample-discarding eraser otherwise removes a whole rectangle side.
         let shapes = strokes.filter { $0.shape != nil || $0.wasPrecisionClipped }
-        let clippedShapes = erasePrecision(shapes, at: point, radius: radius)
-        let physicalPoint = CGPoint(x: point.x, y: point.y * pageAspect)
-        let atRightEdge: Bool = abs(physicalPoint.x - 1) <= radius
-        let atLeftEdge: Bool = abs(physicalPoint.x) <= radius
-        let atBottomEdge: Bool = abs(physicalPoint.y - pageAspect) <= radius
-        let atTopEdge: Bool = abs(physicalPoint.y) <= radius
+        let clippedShapes = erasePrecision(shapes, along: points, radius: radius)
+        let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
+        let hits = centers.map { center in
+            (right: abs(center.x - 1) <= radius,
+             left: abs(center.x) <= radius,
+             bottom: abs(center.y - pageAspect) <= radius,
+             top: abs(center.y) <= radius)
+        }
         var result: [InkStroke] = []
         for stroke in strokes where stroke.shape == nil && !stroke.wasPrecisionClipped {
             var fragment: [StrokeSample] = []
             var fragments: [[StrokeSample]] = []
             var hit = false
+            var clipRightEdge = false, clipLeftEdge = false
+            var clipBottomEdge = false, clipTopEdge = false
             for (index, sample) in stroke.samples.enumerated() {
                 let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * pageAspect)
-                let near = hypot(physicalPoint.x - p.x, physicalPoint.y - p.y) <= radius
                 let previous = index > 0 ? stroke.samples[index - 1].point : .zero
-                let physicalPrevious = CGPoint(x: previous.x, y: previous.y * pageAspect)
-                let crossing = index > 0 && distance(physicalPoint, to: physicalPrevious, p) <= radius
-                if near || crossing {
+                let a = CGPoint(x: previous.x, y: previous.y * pageAspect)
+                var sampleHit = false
+                for (centerIndex, center) in centers.enumerated() {
+                    let near = hypot(center.x - p.x, center.y - p.y) <= radius
+                    let crossing = index > 0 && distance(center, to: a, p) <= radius
+                    if near || crossing {
+                        sampleHit = true
+                        let edge = hits[centerIndex]
+                        clipRightEdge = clipRightEdge || edge.right
+                        clipLeftEdge = clipLeftEdge || edge.left
+                        clipBottomEdge = clipBottomEdge || edge.bottom
+                        clipTopEdge = clipTopEdge || edge.top
+                    }
+                }
+                if sampleHit {
                     hit = true
                     if !fragment.isEmpty {
                         fragments.append(fragment)
@@ -446,18 +517,21 @@ enum InkGeometry {
                 // running BEHIND that same edge. Never silently keep invisible
                 // remnants just outside the page that reappear after panning.
                 var kept = piece
-                if hit {
+                if clipRightEdge || clipLeftEdge || clipBottomEdge || clipTopEdge {
                     kept = piece.filter { sample -> Bool in
                         let x: CGFloat = CGFloat(sample.x)
                         let y: CGFloat = CGFloat(sample.y) * pageAspect
-                        if atRightEdge && x > 1 { return false }
-                        if atLeftEdge && x < 0 { return false }
-                        if atBottomEdge && y > pageAspect { return false }
-                        if atTopEdge && y < 0 { return false }
+                        if clipRightEdge && x > 1 { return false }
+                        if clipLeftEdge && x < 0 { return false }
+                        if clipBottomEdge && y > pageAspect { return false }
+                        if clipTopEdge && y < 0 { return false }
                         return true
                     }
                 }
-                if !kept.isEmpty { result.append(InkStroke(tool: stroke.tool, samples: kept, appearance: stroke.appearance)) }
+                if !kept.isEmpty {
+                    result.append(InkStroke(tool: stroke.tool, samples: kept,
+                                            appearance: stroke.appearance))
+                }
             }
         }
         return result + clippedShapes

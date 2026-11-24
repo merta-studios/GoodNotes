@@ -1,8 +1,11 @@
-"""V58 integration checks, not a Pencil/iPad behavioral test."""
+"""V59 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV58.swiftpm/Sources'
+p = root / 'GoodNotesBetaV59.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
+diag = (p / 'PerformanceDiagnostics.swift').read_text()
+diag_view = (p / 'PerformanceDiagnosticsViewController.swift').read_text()
+stroke = (p / 'Stroke.swift').read_text()
 assert 'select(lastNonEraserTool, from: sender)' in v
 assert 'hold.initialLocation(in: self)' in v and 'dockFollowLink' in v
 assert 'StickyNoteGeometry.make(at:' in v
@@ -61,7 +64,7 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV58.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV59.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = original.noteParent' in v
@@ -165,12 +168,12 @@ assert 'let box = middle ? CGRect(x: -12, y: -6, width: 24, height: 12)' in sele
 assert 'frame.height - barCornerRadius' in v
 assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
 
-# V58: the DEBUG HUD and gesture-capture UI are intentionally gone; keep
-# diagnostics out of the notebook surface and release binary.
+# The old debug HUD stays removed; V59 adds only the explicitly requested
+# opt-in diagnosis flow behind the existing More button.
 assert 'setupPerfHUD' not in v and 'perfMenuButton' not in v
 assert 'Gesture-Profile.txt' not in v
 
-# V58: the bounded viewport tile cache uses local repair and a stable cached
+# V59 retains the bounded viewport tile cache, local repair, and stable cached
 # note-parent source; these source contracts are not device behavior tests.
 assert 'private struct InkTileKey: Hashable' in v
 assert 'private let inkTileSize: CGFloat = 256' in v
@@ -181,4 +184,57 @@ assert 'cachedBase: true' in v
 assert 'page.strokes.indices.contains(index)' in v
 assert 'inkTiles.values.allSatisfy({ $0.strokeCount == previousStrokeCount })' in v
 assert 'drawInk(in: ctx, frame: frame, limitedTo: area)' in v
-print('OK: V58 source integration; tile-cache contracts checked; iPad/Pencil behavior NOT verified')
+
+# V59 diagnostic contract: the existing More control opens a real runtime
+# capture panel, bounded in-memory metrics, and a share-sheet report.
+assert 'let opensDiagnostics = button === bar2Right[2]' in v
+assert 'if view === self.bar2Right[2] { self.openDiagnosticMode() }' in v
+assert 'bar2Right[2].addSubview(diagnosticRecordingDot)' in v
+assert 'diagnosticButton' not in v
+assert 'PerformanceDiagnosticsViewController' in v
+assert 'CADisplayLink(target: self, selector: #selector(sampleDiagnosticFrame(_:)))' in v
+assert 'recordFrameInterval(actualMilliseconds: actual' in v
+assert 'link.targetTimestamp - link.timestamp' in v
+assert 'interval <= 1' in v
+assert 'touchBeganCallbacks' in v and 'touchMovedCallbacks' in v
+assert 'pencilSamplesProcessed' in v and 'predictedPencilSamples' in v
+assert 'tileBuildFailures' in diag and 'regionalRepairFailures' in diag
+assert 'vectorFallbackStrokes' in diag and 'tileCandidateStrokes' in diag
+assert 'private static let slowEventLimit = 100' in diag
+assert 'Array(repeating: 0, count: PerformanceDiagnostics.histogramUpperBounds.count + 1)' in diag
+assert 'getrusage(RUSAGE_SELF, &usage)' in diag
+assert 'ProcessInfo.processInfo.thermalState' in diag
+assert 'UIDevice.current.systemVersion' in diag
+assert 'UIActivityViewController(activityItems: [report]' in diag_view
+assert 'view.backgroundColor = .black' in diag_view and 'values.textColor = .white' in diag_view
+assert 'status.font = AppTheme.futuraDemi(13)' in diag_view
+assert 'values.font = AppTheme.futuraDemi(12)' in diag_view
+assert 'Stoppen & Teilen' in diag_view and 'onVisibilityChange' in diag_view
+assert 'Touch-Koordinaten aufgezeichnet' in diag
+assert 'StrokeSample' not in diag and 'liveRawSamples' not in diag
+assert 'UIDevice.current.name' not in diag
+
+# V59 gesture-path changes: avoid a page-wide spatial scan at Pencil-down,
+# add the new final stroke incrementally, and process each coalesced eraser sweep once.
+began = v[v.index('override func touchesBegan('):v.index('override func touchesMoved(')]
+ended = v[v.index('override func touchesEnded('):v.index('override func touchesCancelled(')]
+assert 'rebuildStrokeIndex()' not in began
+assert 'appendStrokeToIndex(page.strokes[index], at: index)' in ended
+assert 'private func appendStrokeToIndex(' in v
+assert 'incrementalStrokeIndexUpdates' in diag
+assert 'eraserSweepPoints.append(contentsOf: erasePoints)' in v
+assert 'eraseAtPoints(eraserSweepPoints)' in v
+batch_eraser = v[v.index('private func eraseAtPoints('):v.index('private func finishEraserPreview(')]
+assert 'for point in points' not in batch_eraser
+assert 'InkGeometry.eraseWholeStrokes(current, along: points' in batch_eraser
+assert 'InkGeometry.erasePrecision(current, along: points' in batch_eraser
+assert 'InkGeometry.erase(current, along: points' in batch_eraser
+assert 'func erase(_ strokes: [InkStroke], along points: [CGPoint]' in stroke
+assert 'func erasePrecision(_ strokes: [InkStroke], along points: [CGPoint]' in stroke
+assert 'cuts.sort { $0.lowerBound < $1.lowerBound }' in stroke
+assert 'private let inkTileInteractiveRasterScaleLimit: CGFloat = 2' in v
+assert 'let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit)' in v
+assert 'var sharpenedOneTile = false' in v and 'scheduleInkTileBakeIfNeeded(frame: frame)' in v
+assert 'private var canBakeInkTilesWhileIdle: Bool' in v
+assert 'let canSharpen = canBakeInkTilesWhileIdle' in v
+print('OK: V59 source integration; diagnostics/cache contracts checked; iPad/Pencil behavior NOT verified')
