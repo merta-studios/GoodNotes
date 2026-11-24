@@ -1,8 +1,9 @@
 import Foundation
 
-// Pure-Swift mirror of the V70 PencilKit width projection. PencilKit itself
-// cannot run here; this checks that the anchor + stroke-transform arithmetic
-// stays linear, visible and free of the upper clamp for every pen family.
+// Pure-Swift mirror of the V71 2x PencilKit width projection. PencilKit itself
+// cannot run here; this checks that the smaller anchor and enlarged internal
+// geometry keep every selectable width above the engine's visibility floor
+// while preserving linear widths and a useful upper range.
 
 struct Anchor {
     let pointSize: CGFloat
@@ -10,49 +11,37 @@ struct Anchor {
 }
 
 func strokeScale(requestedWidth: CGFloat, anchor: Anchor) -> CGFloat {
-    min(64, max(0.001, requestedWidth / anchor.renderedWidth))
+    min(256, max(0.001, requestedWidth / anchor.renderedWidth))
 }
 
-func localPointSize(requestedWidth: CGFloat, anchor: Anchor) -> CGFloat {
-    // The widest sample sits at the anchor; all narrower samples are a
-    // fraction of it, never an absolute sub-2pt point size.
-    anchor.pointSize
+func referenceWidth(forMillimeters mm: CGFloat) -> CGFloat {
+    max(3, mm / 148 * 720)
 }
 
-func renderedWidth(requestedWidth: CGFloat, anchor: Anchor) -> CGFloat {
-    let scale = strokeScale(requestedWidth: requestedWidth, anchor: anchor)
-    return (localPointSize(requestedWidth: requestedWidth, anchor: anchor) /
-            anchor.pointSize) * anchor.renderedWidth * scale
+func drawnReferenceWidth(mm: CGFloat, anchor: Anchor) -> CGFloat {
+    let target = referenceWidth(forMillimeters: mm) * 2
+    return anchor.renderedWidth * strokeScale(requestedWidth: target, anchor: anchor) / 2
 }
 
-let anchors = [
-    // pen, round marker, pencil
-    Anchor(pointSize: 8, renderedWidth: 12),
-    // monoline (ballpoint, fountain, brush, tape)
-    Anchor(pointSize: 6, renderedWidth: 8),
-    // fallback when renderBounds reports no ink
-    Anchor(pointSize: 8, renderedWidth: 8),
-]
-let widths: [CGFloat] = [0.2, 0.49, 1.35, 1.46, 2, 9.7, 37.5, 74.9]
-
-for anchor in anchors {
-    var previous: CGFloat = -1
-    for width in widths {
-        let scale = strokeScale(requestedWidth: width, anchor: anchor)
-        assert(scale > 0 && scale <= 64)
-        assert(localPointSize(requestedWidth: width, anchor: anchor) >= 6)
-        let drawn = renderedWidth(requestedWidth: width, anchor: anchor)
-        assert(abs(drawn - width) < 0.000001, "drawn \(drawn) != \(width)")
-        assert(drawn > previous, "widths must keep growing")
-        previous = drawn
-    }
+// At the 5 pt anchor a pen/monoline probe paints about 2s-4 = 6 pt in the
+// enlarged space. The 2x canvas therefore keeps the stroke transform >= 1
+// down to the 3 pt (~0.62 mm) floor instead of clamping everything near 2 mm.
+let anchor = Anchor(pointSize: 5, renderedWidth: 6)
+for mm in [CGFloat(0.1), 0.5, 0.62, 1, 1.5, 2, 9.7, 37.5, 74.9] {
+    let scale = strokeScale(requestedWidth: referenceWidth(forMillimeters: mm) * 2,
+                            anchor: anchor)
+    assert(scale >= 1 - 0.000001, "scale below one at \(mm) mm: \(scale)")
+    assert(scale <= 256, "upper cap reached at \(mm) mm")
+    let expected = referenceWidth(forMillimeters: mm)
+    let drawn = drawnReferenceWidth(mm: mm, anchor: anchor)
+    assert(abs(drawn - expected) < 0.000001, "drawn \(drawn) != \(expected) at \(mm) mm")
 }
 
-// The old identity mapping lost small widths entirely and saturated large
-// ones; the contract documents that regression explicitly.
-for size in [CGFloat(0.49), 1.0, 1.8] {
-    assert(2 * size - 4 <= 0, "pen-family points below ~2 pt render nothing")
+// Marker/pencil anchors paint roughly their point size; the same floor holds.
+for anchor in [Anchor(pointSize: 5, renderedWidth: 5),
+               Anchor(pointSize: 5, renderedWidth: 6)] {
+    let target = referenceWidth(forMillimeters: 1) * 2
+    assert(strokeScale(requestedWidth: target, anchor: anchor) >= 1)
 }
-assert(min(64, max(0.001, 74.9 / 8)) * 8 > 60, "tool width caps must not clamp the result")
 
-print("OK: V70 anchor/transform widths stay visible, linear and uncapped")
+print("OK: V71 2x anchor/transform widths stay visible, linear and uncapped down to ~0.62 mm")
