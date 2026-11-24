@@ -1,7 +1,7 @@
-"""V61 integration checks, not a Pencil/iPad behavioral test."""
+"""V62 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV61.swiftpm/Sources'
+p = root / 'GoodNotesBetaV62.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 diag = (p / 'PerformanceDiagnostics.swift').read_text()
 diag_view = (p / 'PerformanceDiagnosticsViewController.swift').read_text()
@@ -64,7 +64,7 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV61.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV62.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = original.noteParent' in v
@@ -173,8 +173,8 @@ assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
 assert 'setupPerfHUD' not in v and 'perfMenuButton' not in v
 assert 'Gesture-Profile.txt' not in v
 
-# V61 retains the bounded viewport tile cache and adds LRU retention plus an
-# append-only cache path for safe new strokes; this is not a device test.
+# The V61 tile-cache implementation remains in the source as a legacy path;
+# V62 displays ordinary ink through the PencilKit projection. These are not device tests.
 assert 'private struct InkTileKey: Hashable' in v
 assert 'private let inkTileSize: CGFloat = 256' in v
 assert 'private let inkTileViewportMargin: CGFloat = 128' in v
@@ -197,7 +197,7 @@ assert 'renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false,' in
 assert 'bitmap.clear' not in append_tile
 assert 'incrementalTileStrokeAppends' in diag
 
-# V61 diagnostic contract: the More control opens an interactive render
+# Inherited diagnostics contract: the More control opens an interactive render
 # quality dev menu, raw per-call/frame logs, and a share-sheet report. The target
 # cadence uses CADisplayLink's interval directly; it has no 100 ms floor.
 assert 'let opensDiagnostics = button === bar2Right[2]' in v
@@ -260,7 +260,7 @@ assert 'current.renderQuality != renderQuality' in v
 assert 'refreshQualityThisFrame' in v and 'tileQualityRefreshes' in v
 assert 'The original sample array remains untouched' in v
 
-# Gesture-path contracts carried into V61: avoid a page-wide spatial scan at
+# Gesture-path contracts retained in V62: avoid a page-wide spatial scan at
 # Pencil-down, add the new final stroke incrementally, and process eraser sweeps once.
 began = v[v.index('override func touchesBegan('):v.index('override func touchesMoved(')]
 ended = v[v.index('override func touchesEnded('):v.index('override func touchesCancelled(')]
@@ -283,4 +283,32 @@ assert 'let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit
 assert 'var sharpenedOneTile = false' in v and 'scheduleInkTileBakeIfNeeded(frame: frame)' in v
 assert 'private var canBakeInkTilesWhileIdle: Bool' in v
 assert 'let canSharpen = canBakeInkTilesWhileIdle' in v
-print('OK: V61 source integration; cache/diagnostic contracts checked; iPad/Pencil behavior NOT verified')
+
+# PencilKit is the visible ordinary-ink surface; NotebookView remains the
+# session model/input controller and its custom Lasso/overlays remain in place.
+pk_projection = (p / 'PencilKitProjectionView.swift').read_text()
+canvas_draw = v[v.index('override func draw(_ rect: CGRect)'):v.index('private func schedulePencilKitProjectionSync()')]
+assert 'import PencilKit' in pk_projection and 'PKCanvasView' in pk_projection
+assert 'PKDrawing(strokes: projected[layer])' in pk_projection
+assert 'isUserInteractionEnabled = false' in pk_projection
+assert 'PKInk(inkType: inkType,' in pk_projection
+assert '.fountainPen' in pk_projection and '.marker' in pk_projection
+assert 'private static let layerCount = 3' in pk_projection
+assert 'patternGroups(for: stroke' in pk_projection
+assert 'appearance.straightTape' in pk_projection
+assert 'insertSubview(selectionOverlay, aboveSubview: pencilKitProjection)' in v
+assert 'pencilKitProjection.setCommitted(displayedPencilKitStrokes(),' in v
+assert 'pencilKitProjection.appendCommitted(stroke,' in v
+assert 'func appendCommitted(_ stroke: InkStroke' in pk_projection
+assert 'pencilKitModelRevision &+= 1' in v
+assert 'committedRevision != revision' in pk_projection
+assert 'pencilKitProjection.setLive([visible])' in v
+assert 'pencilKitProjection.drawFills' in v
+assert 'drawPencilKitShapeFills(in: context, dirty: dirty)' in v
+assert 'liveChunkSize = 128' in pk_projection and 'liveTailSize = 48' in pk_projection
+assert 'stable 128-sample prefixes' in pk_projection
+assert 'drawCachedInk(' not in canvas_draw
+assert 'drawPencilKitObjects(in: context, dirty: dirty)' in v
+assert 'private func finishLasso(at point: CGPoint)' in v
+assert 'prepareSelectionTransformRaster()' in v and 'no custom CGLayer backdrop is needed' in v
+print('OK: V62 source integration incl. PencilKit projection; iPad/Pencil behavior NOT verified')
