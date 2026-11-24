@@ -12,6 +12,8 @@ root = Path(__file__).resolve().parents[1]
 version = (root / "VERSION").read_text().strip()
 sources = root / f"GoodNotesBetaV{version}.swiftpm/Sources"
 source = (sources / "NotebookView.swift").read_text()
+geometry_source = (sources / "Stroke.swift").read_text()
+diagnostics_source = (sources / "PerformanceDiagnostics.swift").read_text()
 tape_source = (sources / "TapeNib.swift").read_text()
 marker_source = (sources / "MarkerNib.swift").read_text()
 
@@ -87,7 +89,8 @@ viewport_update = method_body("private func ensureViewportInkTiles(",
 assert "inkViewportReferenceRects(frame: frame)" in viewport_update
 assert "inkTileKeys(intersecting: regions.cache)" in viewport_update
 assert "removeInkTile(key)" in viewport_update
-assert "makeInkTile(key, scale: targetScale" in viewport_update
+assert "let buildScale = transientScale" in viewport_update
+assert "makeInkTile(key, scale: buildScale" in viewport_update
 assert "shouldSharpen" in viewport_update
 assert "allowResolutionUpgrade" in viewport_update
 assert "private var inkCacheViewportRect: CGRect = .null" in source
@@ -276,5 +279,46 @@ assert "transformBefore.map(updatedStroke)" not in transform
 assert "private func prepareSelectionTransformRaster()" in source
 assert "private func drawSelectionTransform(" in source
 assert "drawSelectionTransform(in: ctx, frame: frame, dirty: dirty)" in cached_draw
+
+# P18 source contracts for V59's reproduced hot paths and opt-in telemetry.
+# They verify where work is scheduled, not actual latency on a device.
+touches_began = method_body("override func touchesBegan(", "override func touchesMoved(")
+touches_ended = method_body("override func touchesEnded(", "override func touchesCancelled(")
+assert "rebuildStrokeIndex()" not in touches_began
+assert "appendStrokeToIndex(page.strokes[index], at: index)" in touches_ended
+assert "let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit)" in viewport_update
+assert "var sharpenedOneTile = false" in viewport_update
+assert "let maySharpenThisFrame = shouldSharpen && !sharpenedOneTile" in viewport_update
+assert "scheduleInkTileBakeIfNeeded(frame: frame)" in viewport_update
+assert "private func bakeNextInkTile(_ link: CADisplayLink)" in source
+assert "let canSharpen = canBakeInkTilesWhileIdle" in cached_draw
+assert "activePencil == nil && transformTouch == nil && fingers.isEmpty" in source
+live_pencil = method_body("private func drawPencil(", "private func stabilizeCurrentStroke(")
+assert "eraserSweepPoints.append(contentsOf: erasePoints)" in live_pencil
+assert "eraseAtPoints(eraserSweepPoints)" in live_pencil
+# Timing overhead is strictly opt-in on Pencil and eraser hot paths.
+assert "performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0" in live_pencil
+assert "if diagnosticStart > 0" in live_pencil
+assert "let started = CACurrentMediaTime()" not in live_pencil
+assert "performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0" in eraser
+assert "if diagnosticStart > 0" in eraser
+assert "let started = CACurrentMediaTime()" not in eraser
+assert "for point in points" not in eraser
+assert "InkGeometry.erase(current, along: points" in eraser
+assert "InkGeometry.erasePrecision(current, along: points" in eraser
+assert "InkGeometry.eraseWholeStrokes(current, along: points" in eraser
+assert "cuts.sort { $0.lowerBound < $1.lowerBound }" in geometry_source
+assert "merged[merged.count - 1] = last.lowerBound...max(last.upperBound, cut.upperBound)" in geometry_source
+assert "case frameInterval" in diagnostics_source
+assert "case tileBuildFailures" in diagnostics_source
+assert "case eraserCandidates" in diagnostics_source
+assert "case viewportTileRemovals" in diagnostics_source
+assert "performanceDiagnostics.increment(.viewportTileRemovals)" in source
+assert "case touchMovedCallbacks" in diagnostics_source
+assert "Self.hardwareIdentifier" in diagnostics_source
+assert "ProcessInfo.processInfo.physicalMemory" in diagnostics_source
+assert "usage.ru_maxrss" in diagnostics_source
+assert "private static let slowEventLimit = 100" in diagnostics_source
+assert "getrusage(RUSAGE_SELF, &usage)" in diagnostics_source
 
 print("OK: source contracts and 12 radial-from-first comparisons; NOT a runtime performance test")

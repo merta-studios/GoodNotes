@@ -159,6 +159,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let bar2Left = ["Sidebar", "Search", "World", "ReadOnly"].map { _ in PreparedBarButton(frame: .zero) }
     private let bar2Right = ["AddPage", "Share", "More"].map { _ in PreparedBarButton(frame: .zero) }
     private let homeButton = PreparedBarButton(frame: .zero)
+    private let diagnosticRecordingDot = UIView()
+    private let performanceDiagnostics = PerformanceDiagnostics()
+    private var diagnosticDisplayLink: CADisplayLink?
+    private var lastDiagnosticFrameTimestamp: CFTimeInterval?
+    private var diagnosticPanelVisible = false
     private let lassoButton = ToolButton(type: .custom)
     private let lassoChevron = UIImageView(image: UIImage(systemName: "chevron.down"))
     private var animatingLassoWidth = false
@@ -309,12 +314,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let inkTileViewportMargin: CGFloat = 128
     private let inkTileCandidateMargin: CGFloat = 32
     private let inkTileBleed: CGFloat = 4
+    private let inkTileInteractiveRasterScaleLimit: CGFloat = 2
     private let inkTileMemoryLimit = 96 * 1024 * 1024
     private var inkTiles: [InkTileKey: InkTile] = [:]
     private var inkTileCacheBytes = 0
     private var inkTileAccessClock: UInt64 = 0
     private var inkCacheViewportRect: CGRect = .null
     private var inkCacheBasePageWidth: CGFloat = 0
+    private var inkTileBakeLink: CADisplayLink?
     private var inkLayerCount = -1
     private var strokeIndex: [UUID: Int] = [:]
     private var strokeIndicesByID: [UUID: [Int]] = [:]
@@ -359,6 +366,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard !rect.isNull, !rect.isEmpty else { return }
         let clipped = rect.intersection(bounds)
         guard !clipped.isNull, !clipped.isEmpty else { return }
+        performanceDiagnostics.increment(.drawInvalidations)
+        if bounds.width > 0, bounds.height > 0,
+           clipped.width * clipped.height >= bounds.width * bounds.height * 0.8 {
+            performanceDiagnostics.increment(.wideDrawInvalidations)
+        }
         pendingInkRect = pendingInkRect.isNull ? clipped : pendingInkRect.union(clipped)
         setNeedsDisplay(pendingInkRect)
     }
@@ -504,6 +516,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func invalidateInkLayers() {
+        cancelInkTileBake()
         inkLayerCount = -1
         inkTiles.removeAll(keepingCapacity: true)
         inkTileCacheBytes = 0
@@ -853,12 +866,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 button.restingColor = .clear
                 button.hoverSurfaceColor = AppTheme.toolHover
                 button.pressedSurfaceColor = AppTheme.pressed
-                button.accessibilityLabel = labels[index] + " (noch ohne Funktion)"
+                let opensDiagnostics = button === bar2Right[2]
+                button.accessibilityLabel = opensDiagnostics ? "Diagnosemodus öffnen" :
+                    labels[index] + " (noch ohne Funktion)"
                 button.layer.cornerRadius = 10
                 button.onActivation = { [weak self] view, pencil in
                     guard let self else { return }
                     if pencil { self.buttonFeedback(view, wasPencil: true) }
                     else { self.legacyFeedback.selectionChanged() }
+                    if view === self.bar2Right[2] { self.openDiagnosticMode() }
                 }
                 button.onHoverEntry = { [weak self] view in
                     guard let self, #available(iOS 17.5, *) else { return }
@@ -882,6 +898,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.canvasFeedback.alignmentOccurred(at: point)
         }
         upperBar.addSubview(homeButton)
+        diagnosticRecordingDot.backgroundColor = UIColor(red: 1, green: 0.28, blue: 0.24, alpha: 1)
+        diagnosticRecordingDot.layer.cornerRadius = 4
+        diagnosticRecordingDot.isHidden = true
+        diagnosticRecordingDot.isUserInteractionEnabled = false
+        bar2Right[2].addSubview(diagnosticRecordingDot)
         barContainer.extraButtons = bar2Left + bar2Right + [homeButton]
         configure(lassoButton, image: "BWLassoBlack", label: "Lasso", action: #selector(selectLasso))
         updateLassoIcon()
@@ -1054,6 +1075,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { cancelInkTileBake() }
         // Always rasterize the vector page at the actual Retina screen scale.
         contentScaleFactor = window?.screen.scale ?? UIScreen.main.scale
         previewOverlay.contentScaleFactor = contentScaleFactor
@@ -1064,6 +1086,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     deinit {
+        inkTileBakeLink?.invalidate()
+        diagnosticDisplayLink?.invalidate()
         spring?.invalidate()
         hoverExpiry?.invalidate()
         holdTimer?.invalidate()
@@ -2341,6 +2365,117 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         redoButton.isEnabled = !redoStack.isEmpty && idle
     }
 
+    @objc private func openDiagnosticMode() {
+        var presenter = window?.rootViewController
+        while let presented = presenter?.presentedViewController { presenter = presented }
+        guard let presenter else { return }
+        let panel = PerformanceDiagnosticsViewController(
+            diagnostics: performanceDiagnostics,
+            contextProvider: { [weak self] in self?.diagnosticContext() ?? "Canvas nicht verfügbar" })
+        panel.onStart = { [weak self] in self?.startDiagnosticCapture() }
+        panel.onStop = { [weak self] in self?.stopDiagnosticCapture() }
+        panel.onVisibilityChange = { [weak self] visible in
+            self?.setDiagnosticPanelVisible(visible)
+        }
+        setDiagnosticPanelVisible(true)
+        presenter.present(panel, animated: true)
+    }
+
+    private func diagnosticContext() -> String {
+        let active: String
+        if activePencil != nil { active = tool == .eraser ? "Pencil/Radierer aktiv" : "Pencil/Zeichnen aktiv" }
+        else if recognizerPinching || fingers.count > 1 { active = "Pinch aktiv" }
+        else if !fingers.isEmpty { active = "Finger/Pan aktiv" }
+        else if spring != nil { active = "Nachlauf aktiv" }
+        else { active = "Ruhezustand" }
+        let toolName = preparedTool?.rawValue ?? tool.rawValue
+        let bytesMB = Double(inkTileCacheBytes) / 1_048_576
+        let normalizedViewport = normalizedInkRect(inkViewportReferenceRects(frame: pageFrame).visible)
+        let viewportDescription: String
+        if normalizedViewport.isNull {
+            viewportDescription = "Sichtbarer Seitenausschnitt normiert: nicht verfügbar"
+        } else {
+            viewportDescription = String(format: "Sichtbarer Seitenausschnitt normiert: x=%.3f y=%.3f w=%.3f h=%.3f",
+                normalizedViewport.origin.x, normalizedViewport.origin.y,
+                normalizedViewport.width, normalizedViewport.height)
+        }
+        return String(format: "Werkzeug: %@ | Zustand: %@\nStriche: %d | Cache-Präfix: %d\nZoom: %.2f× | sichtbare Fläche: %.0f × %.0f pt\nTiles: %d | geschätzter Cache: %.1f MiB | Limit: %.0f MiB\nIndex: %d Strich-IDs / %d Rasterzellen\n%@",
+            toolName, active, page.strokes.count, inkLayerCount,
+            zoom, canvasRect.width, canvasRect.height, inkTiles.count, bytesMB,
+            Double(inkTileMemoryLimit) / 1_048_576, strokeIndicesByID.count, spatialGrid.count,
+            viewportDescription)
+    }
+
+    private func startDiagnosticCapture() {
+        guard !performanceDiagnostics.isRecording else { return }
+        let fps = Double(window?.screen.maximumFramesPerSecond ?? 60)
+        performanceDiagnostics.start(expectedFrameMilliseconds: 1000 / max(1, fps),
+                                     context: diagnosticContext())
+        lastDiagnosticFrameTimestamp = nil
+        updateDiagnosticButton()
+        resumeDiagnosticFrameSampling()
+    }
+
+    private func stopDiagnosticCapture() {
+        performanceDiagnostics.stop()
+        pauseDiagnosticFrameSampling()
+        updateDiagnosticButton()
+    }
+
+    private func setDiagnosticPanelVisible(_ visible: Bool) {
+        diagnosticPanelVisible = visible
+        if visible {
+            pauseDiagnosticFrameSampling()
+            cancelInkTileBake()
+        } else {
+            resumeDiagnosticFrameSampling()
+            setNeedsDisplay()
+        }
+    }
+
+    private func resumeDiagnosticFrameSampling() {
+        guard performanceDiagnostics.isRecording, !diagnosticPanelVisible,
+              diagnosticDisplayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(sampleDiagnosticFrame(_:)))
+        link.add(to: .main, forMode: .common)
+        diagnosticDisplayLink = link
+        lastDiagnosticFrameTimestamp = nil
+    }
+
+    private func pauseDiagnosticFrameSampling() {
+        diagnosticDisplayLink?.invalidate()
+        diagnosticDisplayLink = nil
+        lastDiagnosticFrameTimestamp = nil
+    }
+
+    @objc private func sampleDiagnosticFrame(_ link: CADisplayLink) {
+        guard performanceDiagnostics.isRecording, !diagnosticPanelVisible,
+              UIApplication.shared.applicationState == .active else {
+            lastDiagnosticFrameTimestamp = nil
+            return
+        }
+        let timestamp = link.timestamp
+        if let previous = lastDiagnosticFrameTimestamp {
+            let interval = timestamp - previous
+            // Background/suspension gaps are not rendering jank. Normal missed
+            // refreshes stay visible in the distribution and slow-event log.
+            if interval > 0, interval <= 1 {
+                let actual = interval * 1000
+                let expected = max(0.1, link.targetTimestamp - link.timestamp) * 1000
+                performanceDiagnostics.recordFrameInterval(actualMilliseconds: actual,
+                                                             expectedMilliseconds: expected)
+            }
+        }
+        lastDiagnosticFrameTimestamp = timestamp
+    }
+
+    private func updateDiagnosticButton() {
+        let recording = performanceDiagnostics.isRecording
+        diagnosticRecordingDot.isHidden = !recording
+        bar2Right[2].accessibilityLabel = recording
+            ? "Diagnose läuft – Bericht öffnen" : "Diagnosemodus öffnen"
+    }
+
     private func joinConnectedLines() -> Bool {
         guard page.strokes.count >= 2, let newest = page.strokes.last,
               let current = newest.shape, current.kind == .polyline else { return false }
@@ -2620,6 +2755,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// areas stay absent and are rasterized from the current model only if they
     /// later enter the viewport-plus-margin rectangle.
     private func rebakeInkRegion(_ region: CGRect, previousStrokeCount: Int) -> Bool {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        var repaired = false
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.record(.regionalRepair,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+                performanceDiagnostics.increment(repaired ? .regionalRepairSuccesses : .regionalRepairFailures)
+            }
+        }
         let frame = pageFrame
         guard frame.width > 0, frame.height > 0,
               inkLayerCount == previousStrokeCount,
@@ -2641,6 +2785,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 tile.strokeCount = page.strokes.count
                 storeInkTile(tile, for: key)
             }
+            repaired = true
             return true
         }
 
@@ -2702,6 +2847,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             storeInkTile(tile, for: key)
         }
         invalidateInk(region.offsetBy(dx: frame.minX, dy: frame.minY))
+        repaired = true
         return true
     }
 
@@ -4994,6 +5140,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                   y: barButtonY, width: buttonSize, height: buttonSize - 4)
         }
         homeButton.frame = CGRect(x: 15, y: statusInset - 4, width: 32, height: 32)
+        diagnosticRecordingDot.frame = CGRect(x: bar2Right[2].bounds.width - 12,
+                                              y: 2, width: 8, height: 8)
         // All nine tools share one centered row and one tile, with equal gaps.
         // Narrow portrait iPads use 36pt targets so no tool hides behind the
         // navigation buttons; the active Lasso/Laser can still widen.
@@ -5147,6 +5295,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func draw(_ rect: CGRect) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.record(.canvasDraw,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         pendingInkRect = .null
         let dark = traitCollection.userInterfaceStyle == .dark
@@ -5294,6 +5449,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func makeInkTile(_ key: InkTileKey, scale: CGFloat,
                              strokeCount: Int) -> InkTile? {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        var built = false
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.record(.tileRaster,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+                performanceDiagnostics.increment(built ? .tileBuilds : .tileBuildFailures)
+            }
+        }
         let coreRect = inkTileRect(for: key)
         guard !coreRect.isNull, !coreRect.isEmpty else { return nil }
         let contentRect = inkTileContentRect(for: key)
@@ -5301,6 +5465,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                             dy: -inkTileCandidateMargin)
         let candidates = cachedInkStrokes(intersecting: normalizedInkRect(queryRect),
                                           prefixCount: strokeCount)
+        performanceDiagnostics.increment(.tileCandidateStrokes, by: candidates.count)
         var tile = InkTile()
         tile.scale = scale
         tile.strokeCount = strokeCount
@@ -5327,6 +5492,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         tile.estimatedBytes = inkTileEstimatedBytes(contentRect, scale: scale,
                                                     layers: tile.layers)
+        built = true
         return tile
     }
 
@@ -5338,13 +5504,70 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let oldest = candidates.min(by: {
                 (inkTiles[$0]?.lastUse ?? 0) < (inkTiles[$1]?.lastUse ?? 0)
             }) else { return }
+            performanceDiagnostics.increment(.tileEvictions)
             removeInkTile(oldest)
         }
+    }
+
+    private var canBakeInkTilesWhileIdle: Bool {
+        window != nil && activePencil == nil && transformTouch == nil && fingers.isEmpty &&
+            spring == nil && !recognizerPinching && !draggingFloating && !diagnosticPanelVisible
+    }
+
+    private func hasPendingInkTileResolutionUpgrade(frame: CGRect) -> Bool {
+        guard frame.width > 0, frame.height > 0, inkLayerCount >= 0,
+              inkLayerCount <= page.strokes.count else { return false }
+        let regions = inkViewportReferenceRects(frame: frame)
+        guard !regions.cache.isNull, !regions.cache.isEmpty else { return false }
+        let keys = inkTileKeys(intersecting: regions.cache)
+        let targetScale = inkTileScale(frame: frame, keys: keys)
+        return keys.contains { key in
+            guard let tile = inkTiles[key], tile.strokeCount == inkLayerCount else { return false }
+            return targetScale > tile.scale * 1.08
+        }
+    }
+
+    private func scheduleInkTileBakeIfNeeded(frame: CGRect) {
+        guard canBakeInkTilesWhileIdle,
+              hasPendingInkTileResolutionUpgrade(frame: frame) else {
+            cancelInkTileBake()
+            return
+        }
+        guard inkTileBakeLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(bakeNextInkTile(_:)))
+        link.preferredFramesPerSecond = 30
+        link.add(to: .main, forMode: .common)
+        inkTileBakeLink = link
+    }
+
+    @objc private func bakeNextInkTile(_ link: CADisplayLink) {
+        guard link === inkTileBakeLink, canBakeInkTilesWhileIdle,
+              hasPendingInkTileResolutionUpgrade(frame: pageFrame) else {
+            cancelInkTileBake()
+            return
+        }
+        // The normal draw path upgrades at most one tile on this frame.
+        // Spreading quality refinement across idle frames keeps a Pencil lift
+        // or viewport change from triggering a burst of full-resolution work.
+        setNeedsDisplay(bounds)
+    }
+
+    private func cancelInkTileBake() {
+        inkTileBakeLink?.invalidate()
+        inkTileBakeLink = nil
     }
 
     @discardableResult
     private func ensureViewportInkTiles(frame: CGRect,
                                         allowResolutionUpgrade: Bool = true) -> Bool {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.record(.viewportCache,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
+        if !allowResolutionUpgrade { cancelInkTileBake() }
         guard frame.width > 0, frame.height > 0 else { return false }
         if inkLayerCount < 0 {
             rebuildStrokeIndex()
@@ -5354,6 +5577,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if inkCacheBasePageWidth <= 0 { inkCacheBasePageWidth = pageSize.width }
         let regions = inkViewportReferenceRects(frame: frame)
         guard !regions.cache.isNull, !regions.cache.isEmpty else {
+            cancelInkTileBake()
             for key in Array(inkTiles.keys) { removeInkTile(key) }
             inkCacheViewportRect = .null
             return true
@@ -5361,31 +5585,50 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         let keys = inkTileKeys(intersecting: regions.cache)
         let wanted = Set(keys)
-        for key in Array(inkTiles.keys) where !wanted.contains(key) { removeInkTile(key) }
+        for key in Array(inkTiles.keys) where !wanted.contains(key) {
+            performanceDiagnostics.increment(.viewportTileRemovals)
+            removeInkTile(key)
+        }
         inkCacheViewportRect = regions.cache
         let targetScale = inkTileScale(frame: frame, keys: keys)
+        let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit)
+        var sharpenedOneTile = false
         for key in keys {
             if let current = inkTiles[key] {
                 let mustRefresh = current.strokeCount != inkLayerCount
                 let shouldSharpen = allowResolutionUpgrade &&
                     targetScale > current.scale * 1.08
+                let maySharpenThisFrame = shouldSharpen && !sharpenedOneTile
                 var tile = current
                 inkTileAccessClock &+= 1
                 tile.lastUse = inkTileAccessClock
-                if mustRefresh || shouldSharpen {
-                    guard let updated = makeInkTile(key,
-                        scale: max(current.scale, shouldSharpen ? targetScale : current.scale),
-                        strokeCount: inkLayerCount) else { return false }
+                if mustRefresh || maySharpenThisFrame {
+                    let updatedScale: CGFloat
+                    if maySharpenThisFrame {
+                        updatedScale = max(current.scale, targetScale)
+                    } else if mustRefresh && !allowResolutionUpgrade {
+                        updatedScale = min(current.scale, transientScale)
+                    } else {
+                        updatedScale = current.scale
+                    }
+                    guard let updated = makeInkTile(key, scale: updatedScale,
+                                                    strokeCount: inkLayerCount) else { return false }
                     tile = updated
+                    if maySharpenThisFrame {
+                        sharpenedOneTile = true
+                        performanceDiagnostics.increment(.tileResolutionUpgrades)
+                    }
                 }
                 storeInkTile(tile, for: key)
             } else {
-                guard let tile = makeInkTile(key, scale: targetScale,
+                let buildScale = transientScale
+                guard let tile = makeInkTile(key, scale: buildScale,
                                               strokeCount: inkLayerCount) else { return false }
                 storeInkTile(tile, for: key)
             }
         }
         trimInkTiles(visibleRect: regions.visible)
+        if allowResolutionUpgrade { scheduleInkTileBakeIfNeeded(frame: frame) }
         return true
     }
 
@@ -5429,6 +5672,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.record(.inkDraw,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         // Live eraser redraws only indexed strokes within its dirty sweep. The
         // retained tiles are untouched until the collected edits are committed.
         if activePencil != nil && tool == .eraser {
@@ -5437,12 +5687,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         if inkLayerCount < 0 || inkLayerCount > page.strokes.count { rebuildInkLayers() }
-        let canSharpen = spring == nil && !recognizerPinching && fingers.count < 2
+        let canSharpen = canBakeInkTilesWhileIdle
         guard ensureViewportInkTiles(frame: frame, allowResolutionUpgrade: canSharpen) else {
             // Allocation failure remains visually correct and local: use the
             // spatial index for this dirty rectangle, never replay the page.
+            performanceDiagnostics.increment(.vectorFallbackDraws)
             drawInk(in: ctx, frame: frame, includePredictedGhost: true,
-                    limitedTo: dirty)
+                    limitedTo: dirty, diagnosticFallback: true)
             return
         }
         if transformTouch != nil {
@@ -5587,6 +5838,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Invalidates stale tile contents and immediately prepares only the
     /// visible rectangle plus its generous thick-nib prefetch margin.
     private func rebuildInkLayers() {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.record(.fullCacheRebuild,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+                performanceDiagnostics.increment(.fullInkCacheRebuilds)
+            }
+        }
         rebuildStrokeIndex()
         invalidateInkLayers()
         inkLayerCount = page.strokes.count
@@ -5610,7 +5869,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         _ = ensureViewportInkTiles(frame: pageFrame,
-                                   allowResolutionUpgrade: spring == nil && fingers.count < 2)
+                                   allowResolutionUpgrade: canBakeInkTilesWhileIdle)
     }
 
     /// Commits one finished stroke by repairing only the existing tiles crossed
@@ -5673,6 +5932,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func rebuildStrokeIndex() {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.increment(.fullStrokeIndexRebuilds)
+                performanceDiagnostics.record(.fullIndexRebuild,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         strokeIndex.removeAll(keepingCapacity: true)
         strokeIndex.reserveCapacity(page.strokes.count)
         strokeIndicesByID.removeAll(keepingCapacity: true)
@@ -5684,54 +5951,74 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         strokeBoundsCache.reserveCapacity(page.strokes.count)
         spatialGrid.removeAll(keepingCapacity: true)
         for i in 0..<4 { layerBuckets[i].removeAll(keepingCapacity: true) }
+        for (index, stroke) in page.strokes.enumerated() {
+            indexStroke(stroke, at: index)
+        }
+    }
+
+    /// Add one finalized appended stroke without scanning every prior sample.
+    /// Structural edits still take the full, canonical rebuild path.
+    @discardableResult
+    private func appendStrokeToIndex(_ stroke: InkStroke, at index: Int) -> Bool {
+        guard index == page.strokes.count - 1, index >= 0,
+              page.strokes[index].id == stroke.id,
+              strokeIndicesByID[stroke.id] == nil else { return false }
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        indexStroke(stroke, at: index)
+        if diagnosticStart > 0 {
+            performanceDiagnostics.increment(.incrementalStrokeIndexUpdates)
+            performanceDiagnostics.record(.incrementalIndex,
+                milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+        }
+        return true
+    }
+
+    private func indexStroke(_ stroke: InkStroke, at index: Int) {
+        if strokeIndex[stroke.id] == nil { strokeIndex[stroke.id] = index }
+        strokeIndicesByID[stroke.id, default: []].append(index)
+        if stroke.isNote { noteIndices.append(index) }
+        if let parent = stroke.noteParent {
+            strokeIndicesByNoteParent[parent, default: []].append(index)
+        }
+        let layer = min(3, max(0, inkLayer(for: stroke)))
+        layerBuckets[layer].append(index)
+
+        var bounds = CGRect.null
+        if let first = stroke.samples.first {
+            var minX = CGFloat(first.x), maxX = CGFloat(first.x)
+            var minY = CGFloat(first.y), maxY = CGFloat(first.y)
+            for sample in stroke.samples.dropFirst() {
+                minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
+                minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
+            }
+            bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        }
+        if let previous = strokeBoundsCache[stroke.id], !previous.isNull, !bounds.isNull {
+            let minX = min(previous.minX, bounds.minX)
+            let minY = min(previous.minY, bounds.minY)
+            let maxX = max(previous.maxX, bounds.maxX)
+            let maxY = max(previous.maxY, bounds.maxY)
+            strokeBoundsCache[stroke.id] = CGRect(x: minX, y: minY,
+                width: maxX - minX, height: maxY - minY)
+        } else if strokeBoundsCache[stroke.id] == nil || !bounds.isNull {
+            strokeBoundsCache[stroke.id] = bounds
+        }
 
         let referenceFrame = CGRect(origin: .zero,
             size: CGSize(width: spatialReferenceWidth,
                          height: spatialReferenceWidth * InkGeometry.pageAspect))
-        for (i, stroke) in page.strokes.enumerated() {
-            if strokeIndex[stroke.id] == nil { strokeIndex[stroke.id] = i }
-            strokeIndicesByID[stroke.id, default: []].append(i)
-            if stroke.isNote { noteIndices.append(i) }
-            if let parent = stroke.noteParent {
-                strokeIndicesByNoteParent[parent, default: []].append(i)
-            }
-            let layer = min(3, max(0, inkLayer(for: stroke)))
-            layerBuckets[layer].append(i)
-
-            var bounds = CGRect.null
-            if let first = stroke.samples.first {
-                var minX = CGFloat(first.x), maxX = CGFloat(first.x)
-                var minY = CGFloat(first.y), maxY = CGFloat(first.y)
-                for sample in stroke.samples.dropFirst() {
-                    minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
-                    minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
-                }
-                bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-            }
-            if let previous = strokeBoundsCache[stroke.id], !previous.isNull, !bounds.isNull {
-                let minX = min(previous.minX, bounds.minX)
-                let minY = min(previous.minY, bounds.minY)
-                let maxX = max(previous.maxX, bounds.maxX)
-                let maxY = max(previous.maxY, bounds.maxY)
-                strokeBoundsCache[stroke.id] = CGRect(x: minX, y: minY,
-                    width: maxX - minX, height: maxY - minY)
-            } else if strokeBoundsCache[stroke.id] == nil || !bounds.isNull {
-                strokeBoundsCache[stroke.id] = bounds
-            }
-
-            // Tape nibs and even sample-less note sheets use padded grid bounds.
-            let padded = spatialBounds(for: stroke, referenceFrame: referenceFrame)
-            guard !padded.isNull, !padded.isEmpty else { continue }
-            let minCellX = Int(floor(padded.minX / spatialCell))
-            let maxCellX = Int(floor(padded.maxX / spatialCell))
-            let minCellY = Int(floor(padded.minY / spatialCell))
-            let maxCellY = Int(floor(padded.maxY / spatialCell))
-            for cellY in minCellY...maxCellY {
-                for cellX in minCellX...maxCellX {
-                    let centerX = (CGFloat(cellX) + 0.5) * spatialCell
-                    let centerY = (CGFloat(cellY) + 0.5) * spatialCell
-                    spatialGrid[cellKey(centerX, centerY), default: []].append(stroke.id)
-                }
+        // Tape nibs and even sample-less note sheets use padded grid bounds.
+        let padded = spatialBounds(for: stroke, referenceFrame: referenceFrame)
+        guard !padded.isNull, !padded.isEmpty else { return }
+        let minCellX = Int(floor(padded.minX / spatialCell))
+        let maxCellX = Int(floor(padded.maxX / spatialCell))
+        let minCellY = Int(floor(padded.minY / spatialCell))
+        let maxCellY = Int(floor(padded.maxY / spatialCell))
+        for cellY in minCellY...maxCellY {
+            for cellX in minCellX...maxCellX {
+                let centerX = (CGFloat(cellX) + 0.5) * spatialCell
+                let centerY = (CGFloat(cellY) + 0.5) * spatialCell
+                spatialGrid[cellKey(centerX, centerY), default: []].append(stroke.id)
             }
         }
     }
@@ -5804,7 +6091,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // captured in the exported paper image.
     private func drawInk(in ctx: CGContext, frame: CGRect,
                          includePredictedGhost: Bool = false,
-                         limitedTo dirty: CGRect? = nil) {
+                         limitedTo dirty: CGRect? = nil,
+                         diagnosticFallback: Bool = false) {
         var limitedBuckets: [[Int]]?
         if let dirty {
             let referenceDirty = referenceRect(for: dirty, frame: pageFrame)
@@ -5819,6 +6107,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
             }
             candidateIndices = Array(Set(candidateIndices)).sorted()
+            if activePencil != nil, tool != .eraser, tool != .lasso,
+               let liveIndex = page.strokes.indices.last,
+               !candidateIndices.contains(liveIndex) {
+                // The live stroke is deliberately not in the persistent spatial
+                // index until lift; retain it in the rare vector-fallback path.
+                candidateIndices.append(liveIndex)
+            }
+            if diagnosticFallback {
+                performanceDiagnostics.increment(.vectorFallbackStrokes,
+                                                 by: candidateIndices.count)
+            }
             var buckets: [[Int]] = [[], [], [], []]
             for index in candidateIndices where page.strokes.indices.contains(index) {
                 let layer = min(3, max(0, inkLayer(for: page.strokes[index])))
@@ -6576,10 +6875,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func eraseAtPoints(_ points: [CGPoint]) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.record(.eraserWork,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         guard !points.isEmpty else { return }
         if let id = eraserNoteID, indexedNoteIndex(withID: id) == nil { return }
+        performanceDiagnostics.increment(.eraserSweepPoints, by: points.count)
 
-        // Query the existing spatial index for this eraser sweep. The page stays
+        // Query the existing spatial index once for the coalesced eraser sweep. The page stays
         // immutable during contact, so its IDs, bounds, and indices stay valid.
         let frame = pageFrame
         let localFrame = CGRect(origin: .zero, size: frame.size)
@@ -6590,6 +6897,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
         }
         candidateIndices = Array(Set(candidateIndices)).sorted()
+        performanceDiagnostics.increment(.eraserCandidates, by: candidateIndices.count)
 
         var changedRegion = eraserDirtyRegion
         var changedInkPadding: CGFloat = 0
@@ -6609,19 +6917,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
 
             let current = eraserWorkingStrokes[index] ?? [original]
-            var pieces = current
-            for point in points {
-                switch eraserMode {
-                case .stroke:
-                    pieces = InkGeometry.eraseWholeStrokes(pieces, at: point,
-                                                           radius: paintedRadius)
-                case .precision:
-                    pieces = InkGeometry.erasePrecision(pieces, at: point,
-                                                        radius: paintedRadius)
-                case .standard:
-                    pieces = InkGeometry.erase(pieces, at: point, radius: paintedRadius)
-                }
-                if pieces.isEmpty { break }
+            let pieces: [InkStroke]
+            switch eraserMode {
+            case .stroke:
+                pieces = InkGeometry.eraseWholeStrokes(current, along: points,
+                                                       radius: paintedRadius)
+            case .precision:
+                pieces = InkGeometry.erasePrecision(current, along: points,
+                                                    radius: paintedRadius)
+            case .standard:
+                pieces = InkGeometry.erase(current, along: points,
+                                           radius: paintedRadius)
             }
             guard pieces != current else { continue }
             eraserWorkingStrokes[index] = pieces.map { piece in
@@ -6690,6 +6996,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawPencil(_ touch: UITouch, event: UIEvent?) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.record(.pencilUpdate,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         let previousPrediction = clearPredictedGhost()
         guard tool != .lasso, preparedTool == nil else {
             invalidateInk(previousPrediction)
@@ -6700,6 +7013,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // while writing or erasing, including when the tip leaves the page.
         trackPencilPose(touch)
         let updates = event?.coalescedTouches(for: touch) ?? [touch]
+        performanceDiagnostics.increment(.pencilSamplesProcessed, by: updates.count)
+        performanceDiagnostics.increment(.coalescedPencilSamples, by: max(0, updates.count - 1))
+        var eraserSweepPoints: [CGPoint] = []
         for update in updates {
             let point = normalized(update.location(in: self))
             if tool != .eraser {
@@ -6855,13 +7171,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 } else {
                     erasePoints.append(point)
                 }
-                eraseAtPoints(erasePoints)
+                eraserSweepPoints.append(contentsOf: erasePoints)
                 lastEraserPoint = point
-                previewOverlay.location = update.location(in: self)
             }
         }
-        predictedGhostSamples = tool == .eraser ? [] :
-            (event?.predictedTouches(for: touch) ?? []).map { sample($0) }
+        if tool == .eraser {
+            eraseAtPoints(eraserSweepPoints)
+            if let last = updates.last { previewOverlay.location = last.location(in: self) }
+        }
+        let predictions = event?.predictedTouches(for: touch) ?? []
+        performanceDiagnostics.increment(.predictedPencilSamples, by: predictions.count)
+        predictedGhostSamples = tool == .eraser ? [] : predictions.map { sample($0) }
         updatePredictedGhost()
         let predictionDirty = previousPrediction.isNull ? predictedGhostRect :
             predictedGhostRect.isNull ? previousPrediction :
@@ -7015,6 +7335,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.increment(.touchBeganCallbacks)
+                performanceDiagnostics.record(.touchBegan,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         stopSpring()
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if draggingFloating { continue }
@@ -7197,7 +7525,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         }).map { page.strokes[$0].id }
                     }
                     page.strokes.append(ink)
-                    rebuildStrokeIndex()
                     if #available(iOS 17.5, *) { canvasFeedback.prepare() }
                     else { shapeFeedback.prepare() }
                 }
@@ -7260,6 +7587,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.increment(.touchMovedCallbacks)
+                performanceDiagnostics.record(.touchMoved,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         for touch in touches {
             if touch === transformTouch {
                 let origin = selectionOverlay.screen(transformStart)
@@ -7347,6 +7682,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.increment(.touchEndedCallbacks)
+                performanceDiagnostics.record(.touchEnded,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         let endedActivePencil = activePencil.map { touches.contains($0) } ?? false
         let endedTool = tool
         let strokeID = page.strokes.last?.id
@@ -7364,11 +7707,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     }
                 }
             } else if endedTool != .lasso {
-                rebuildStrokeIndex()
-                if let strokeID, let index = strokeIndex[strokeID],
-                   index < page.strokes.count, page.strokes[index].id == strokeID {
+                if let strokeID, let index = page.strokes.indices.last,
+                   page.strokes[index].id == strokeID {
+                    if !appendStrokeToIndex(page.strokes[index], at: index) {
+                        rebuildStrokeIndex()
+                    }
                     commitStrokeToCache(page.strokes[index])
                 } else {
+                    // Shape-chain joins and structural edits change more than
+                    // one slot; retain the canonical repair for those cases.
+                    rebuildStrokeIndex()
                     rebuildInkLayers()
                 }
             }
@@ -7376,6 +7724,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.increment(.touchEndedCallbacks)
+                performanceDiagnostics.record(.touchEnded,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         let cancelledTool = tool
         finishTouches(touches, event: event, cancelled: true)
         if cancelledTool == .eraser {
@@ -7751,7 +8107,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         spring?.add(to: .main, forMode: .common)
     }
 
-    private func stopSpring() { spring?.invalidate(); spring = nil; panVelocity = .zero }
+    private func stopSpring() {
+        spring?.invalidate()
+        spring = nil
+        panVelocity = .zero
+        cancelInkTileBake()
+    }
 
     @objc private func springStep() {
         if hypot(panVelocity.x, panVelocity.y) > 8 {
