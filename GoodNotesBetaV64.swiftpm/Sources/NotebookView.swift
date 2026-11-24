@@ -3487,7 +3487,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // the lasso's local rectangle can possibly be selected.
         let lassoCandidates = strokes(intersecting: selectionRect)
         diagnosticCandidateCount = lassoCandidates.count
-        diagnosticCandidateSamples = lassoCandidates.reduce(0) { $0 + $1.samples.count }
+        if diagnosticStart > 0 {
+            diagnosticCandidateSamples = lassoCandidates.reduce(0) { $0 + $1.samples.count }
+        }
         let internalInk = source.map { id in lassoCandidates.filter { $0.noteParent == id } } ?? []
         // Crossing the note edge selects the note and paper, not its ink.
         let staysInside = source.flatMap { id in
@@ -5403,8 +5405,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private var inkWidth: CGFloat {
-        max(0.7, CGFloat(penSettings.options(activePenFamily).sizes[
-            penSettings.options(activePenFamily).activeSize] / 148) * pageFrame.width)
+        let options = penSettings.options(activePenFamily)
+        let width = CGFloat(options.sizes[options.activeSize] / 148) * pageFrame.width
+        let minimum: CGFloat = activePenFamily == .main && options.activeKind == "ballpoint"
+            ? 1.35 * pageFrame.width / PencilKitProjectionView.referenceSize.width : 0.7
+        return max(minimum, width)
     }
     private var eraserRadius: CGFloat { eraserRadiusInPage * pageFrame.width }
 
@@ -5495,7 +5500,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitProjection.setLive([visible])
     }
 
-    private func syncPencilKitProjection(forceCommitted: Bool = false) {
+    private func syncPencilKitProjection(forceCommitted: Bool = false,
+                                         preserveLiveDuringCommit: Bool = true) {
         guard pencilKitProjection.superview != nil else { return }
         let isLiveDrawing = activePencil != nil && tool != .eraser && tool != .lasso &&
             preparedTool == nil
@@ -5511,7 +5517,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 revision: pencilKitModelRevision, force: forceCommitted)
             pencilKitProjectionRevision = pencilKitModelRevision
         }
-        pencilKitProjection.setLive([])
+        if preserveLiveDuringCommit {
+            pencilKitProjection.finishLiveHandoff()
+        } else {
+            pencilKitProjection.setLive([])
+        }
     }
 
     private func displayedPencilKitStrokes() -> [InkStroke] {
@@ -6779,7 +6789,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let mm = max(0.1, appearance.widthMM)
-        let width = max(0.7, CGFloat(mm / 148) * frame.width)
+        let minimumWidth: CGFloat = stroke.tool == .fineliner && appearance.kind == "ballpoint"
+            ? 1.35 * frame.width / PencilKitProjectionView.referenceSize.width : 0.7
+        let width = max(minimumWidth, CGFloat(mm / 148) * frame.width)
         // A session-only display control increases this stride below 100%.
         // The original sample array remains untouched for hit-testing, lasso,
         // editing, and erasing; endpoints are always retained.
@@ -8252,7 +8264,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let cancelledTool = tool
         let cancelledActivePencil = activePencil.map { touches.contains($0) } ?? false
         finishTouches(touches, event: event, cancelled: true)
-        if cancelledActivePencil { syncPencilKitProjection(forceCommitted: true) }
+        if cancelledActivePencil {
+            syncPencilKitProjection(forceCommitted: true, preserveLiveDuringCommit: false)
+        }
         if cancelledTool == .eraser {
             eraserDirtyRegion = .null
             eraserCachedStrokeCount = -1
