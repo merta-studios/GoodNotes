@@ -2520,13 +2520,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // refreshes stay visible in the distribution and slow-event log.
             if interval > 0, interval <= 1 {
                 let actual = interval * 1000
-                let expected = max(0.1, link.targetTimestamp - link.timestamp) * 1000
+                let expected = expectedDiagnosticFrameMilliseconds(for: link)
                 performanceDiagnostics.recordFrameInterval(actualMilliseconds: actual,
                     expectedMilliseconds: expected,
                     interactionPath: diagnosticInteractionPath())
             }
         }
         lastDiagnosticFrameTimestamp = timestamp
+    }
+
+    private func expectedDiagnosticFrameMilliseconds(for link: CADisplayLink) -> Double {
+        // `targetTimestamp - timestamp` is the display link's target refresh
+        // interval in seconds. A 0.1-second minimum is 100 ms, not a harmless
+        // epsilon, and hid most missed refreshes in the V60 report.
+        let targetInterval = link.targetTimestamp - link.timestamp
+        if targetInterval.isFinite, targetInterval > 0, targetInterval <= 1 {
+            return targetInterval * 1000
+        }
+        let maximumFPS = max(1, window?.screen.maximumFramesPerSecond ?? 60)
+        return 1000 / Double(maximumFPS)
     }
 
     private func updateDiagnosticButton() {
@@ -5595,6 +5607,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return tile
     }
 
+    /// Retain recently visited page tiles across pans and zooms. Only evict
+    /// offscreen tiles when the explicit cache budget is exceeded; otherwise a
+    /// small back-and-forth gesture repeatedly destroys and rerasterizes ink.
     private func trimInkTiles(visibleRect: CGRect) {
         while inkTileCacheBytes > inkTileMemoryLimit {
             let candidates = inkTiles.keys.filter {
@@ -5648,9 +5663,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             cancelInkTileBake()
             return
         }
-        // The normal draw path upgrades at most one tile on this frame.
-        // Spreading quality refinement across idle frames keeps a Pencil lift
-        // or viewport change from triggering a burst of full-resolution work.
+        // The normal draw path upgrades one existing tile OR rasterizes one
+        // offscreen prefetch tile on this frame. Spreading that optional work
+        // across idle frames avoids bursts after a Pencil lift or viewport move.
         setNeedsDisplay(bounds)
     }
 
@@ -5679,18 +5694,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if inkCacheBasePageWidth <= 0 { inkCacheBasePageWidth = pageSize.width }
         let regions = inkViewportReferenceRects(frame: frame)
         guard !regions.cache.isNull, !regions.cache.isEmpty else {
+            // The page may be temporarily outside the viewport during rubber-band
+            // navigation. Keep its tiles in the bounded LRU cache for the return.
             cancelInkTileBake()
-            for key in Array(inkTiles.keys) { removeInkTile(key) }
             inkCacheViewportRect = .null
             return true
         }
 
-        let keys = inkTileKeys(intersecting: regions.cache)
-        let wanted = Set(keys)
-        for key in Array(inkTiles.keys) where !wanted.contains(key) {
-            performanceDiagnostics.increment(.viewportTileRemovals)
-            removeInkTile(key)
+        let allKeys = inkTileKeys(intersecting: regions.cache)
+        let visibleKeys = Set(inkTileKeys(intersecting: regions.visible))
+        // Prioritize visible repairs/upgrades before optional margin prefetch.
+        let keys = allKeys.sorted {
+            let leftVisible = visibleKeys.contains($0)
+            let rightVisible = visibleKeys.contains($1)
+            if leftVisible != rightVisible { return leftVisible }
+            return $0.y == $1.y ? $0.x < $1.x : $0.y < $1.y
         }
+        // Do not discard tiles merely because they left the current prefetch
+        // rectangle. `trimInkTiles` enforces the memory cap using LRU instead.
         inkCacheViewportRect = regions.cache
         let targetScale = inkTileScale(frame: frame, keys: keys)
         let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit)
@@ -5731,10 +5752,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 storeInkTile(tile, for: key)
             } else {
-                let buildScale = transientScale
+                let visible = visibleKeys.contains(key)
+                // The 128-point margin is prefetch, not visible content. Avoid
+                // rasterizing new offscreen tiles in a live gesture; while idle,
+                // fill at most one missing margin tile per display frame.
+                if !visible && (!allowResolutionUpgrade || sharpenedOneTile) { continue }
+                let buildScale = (allowResolutionUpgrade && !visible) ? targetScale : transientScale
                 guard let tile = makeInkTile(key, scale: buildScale,
                                               strokeCount: inkLayerCount) else { return false }
                 storeInkTile(tile, for: key)
+                sharpenedOneTile = true
             }
         }
         trimInkTiles(visibleRect: regions.visible)
@@ -5990,8 +6017,115 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                    allowResolutionUpgrade: canBakeInkTilesWhileIdle)
     }
 
-    /// Commits one finished stroke by repairing only the existing tiles crossed
-    /// by its padded bounds. Tiles outside that region retain their pixels.
+    /// Paints a newly committed stroke directly into intersecting cached layers.
+    /// Unlike a regional clear-and-replay, this preserves all older pixels and
+    /// renders the new stroke only once per affected tile. Note-owned ink can be
+    /// inserted before later notes, so that layer keeps the canonical repair.
+    private func appendStrokeToInkTiles(_ stroke: InkStroke, dirty: CGRect,
+                                        previousStrokeCount: Int) -> Bool {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        var repaired = false
+        var touchedTiles = 0
+        var renderedStrokes = 0
+        defer {
+            if diagnosticStart > 0 {
+                let elapsed = (CACurrentMediaTime() - diagnosticStart) * 1000
+                performanceDiagnostics.record(.regionalRepair, milliseconds: elapsed)
+                performanceDiagnostics.recordRegionalRepair(width: dirty.isNull ? 0 : dirty.width,
+                    height: dirty.isNull ? 0 : dirty.height, candidates: 1,
+                    tiles: touchedTiles, renderedStrokes: renderedStrokes,
+                    succeeded: repaired, milliseconds: elapsed)
+                performanceDiagnostics.increment(repaired ? .regionalRepairSuccesses : .regionalRepairFailures)
+            }
+        }
+        let frame = pageFrame
+        guard frame.width > 0, frame.height > 0,
+              inkLayerCount == previousStrokeCount,
+              page.strokes.count == previousStrokeCount + 1,
+              page.strokes.last?.id == stroke.id,
+              !dirty.isNull, !dirty.isEmpty,
+              inkTiles.values.allSatisfy({ $0.strokeCount == previousStrokeCount }) else {
+            return false
+        }
+
+        let referenceScale = CGSize(width: spatialReferenceWidth / frame.width,
+                                    height: inkReferenceFrame.height / frame.height)
+        let pageRegion = CGRect(x: dirty.minX * referenceScale.width,
+                                y: dirty.minY * referenceScale.height,
+                                width: dirty.width * referenceScale.width,
+                                height: dirty.height * referenceScale.height)
+        let clippedPageRegion = pageRegion.intersection(inkReferenceFrame)
+        if clippedPageRegion.isNull || clippedPageRegion.isEmpty {
+            inkLayerCount = page.strokes.count
+            for key in Array(inkTiles.keys) {
+                guard var tile = inkTiles[key] else { continue }
+                tile.strokeCount = page.strokes.count
+                storeInkTile(tile, for: key)
+            }
+            invalidateInk(dirty.offsetBy(dx: frame.minX, dy: frame.minY))
+            repaired = true
+            return true
+        }
+
+        let layerIndex = inkLayer(for: stroke)
+        let intersectingKeys = Array(inkTiles.keys).filter {
+            inkTileContentRect(for: $0).intersects(clippedPageRegion)
+        }
+        guard intersectingKeys.allSatisfy({
+            inkTiles[$0]?.renderQuality == renderQuality
+        }) else { return false }
+
+        let referenceFrame = inkReferenceFrame
+        for key in intersectingKeys {
+            guard var tile = inkTiles[key], tile.strokeCount == previousStrokeCount else {
+                return false
+            }
+            let contentRect = inkTileContentRect(for: key)
+            let layer: CGLayer
+            if let existing = tile.layers[layerIndex] {
+                layer = existing
+            } else if let created = makeInkLayer(size: contentRect.size, scale: tile.scale) {
+                layer = created
+            } else {
+                return false
+            }
+            guard let bitmap = layer.context else { return false }
+            bitmap.saveGState()
+            bitmap.translateBy(x: -contentRect.minX, y: -contentRect.minY)
+            bitmap.clip(to: contentRect)
+            prepareInkContext(bitmap)
+            renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false,
+                      cachedBase: true, stage: .regionalRepair)
+            bitmap.restoreGState()
+            tile.layers[layerIndex] = layer
+            tile.strokeCount = page.strokes.count
+            tile.estimatedBytes = inkTileEstimatedBytes(contentRect, scale: tile.scale,
+                                                        layers: tile.layers)
+            storeInkTile(tile, for: key)
+            touchedTiles += 1
+            renderedStrokes += 1
+        }
+
+        inkLayerCount = page.strokes.count
+        // Cached tiles not intersecting the new stroke keep their existing
+        // pixels; only advance their model prefix so later appends stay safe.
+        for key in Array(inkTiles.keys) {
+            guard var tile = inkTiles[key], tile.strokeCount != page.strokes.count else { continue }
+            guard tile.strokeCount == previousStrokeCount else { return false }
+            tile.strokeCount = page.strokes.count
+            storeInkTile(tile, for: key)
+        }
+        trimInkTiles(visibleRect: inkViewportReferenceRects(frame: frame).visible)
+        invalidateInk(dirty.offsetBy(dx: frame.minX, dy: frame.minY))
+        repaired = true
+        if touchedTiles > 0 {
+            performanceDiagnostics.increment(.incrementalTileStrokeAppends)
+        }
+        return true
+    }
+
+    /// Commits a new stroke without invalidating unrelated tile pixels. Safe
+    /// layers append directly; note-owned insertion uses local clear-and-replay.
     private func commitStrokeToCache(_ stroke: InkStroke?) {
         let frame = pageFrame
         guard frame.width > 0, frame.height > 0 else {
@@ -6004,6 +6138,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            inkLayerCount == page.strokes.count - 1 {
             let dirty = dirtyRect(for: stroke,
                                   frame: CGRect(origin: .zero, size: frame.size))
+            let layer = inkLayer(for: stroke)
+            let appendKeepsStackingOrder = layer != 3 ||
+                (stroke.isNote && stroke.noteParent == nil)
+            if appendKeepsStackingOrder,
+               appendStrokeToInkTiles(stroke, dirty: dirty,
+                                      previousStrokeCount: inkLayerCount) { return }
             if rebakeInkRegion(dirty, previousStrokeCount: inkLayerCount) { return }
         }
 

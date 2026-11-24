@@ -82,17 +82,23 @@ assert "renderInk(current, in: ctx, frame: frame, preview: false," in cached_dra
 assert "commitStrokeToCache(page.strokes[index])" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
 
-# Pan/zoom keeps page-coordinate tiles, discards tiles outside the visible
-# rectangle plus margin, and only creates missing tiles or sharpens on settle.
+# Pan/zoom keeps page-coordinate tiles in an LRU cache, builds visible misses
+# during motion, and limits optional offscreen prefetch to one idle tile/pass.
 viewport_update = method_body("private func ensureViewportInkTiles(",
                               "private func drawInkTiles(")
 assert "inkViewportReferenceRects(frame: frame)" in viewport_update
 assert "inkTileKeys(intersecting: regions.cache)" in viewport_update
-assert "removeInkTile(key)" in viewport_update
-assert "let buildScale = transientScale" in viewport_update
+assert "let visibleKeys = Set(inkTileKeys(intersecting: regions.visible))" in viewport_update
+assert "removeInkTile(key)" not in viewport_update
+assert "if !visible && (!allowResolutionUpgrade || sharpenedOneTile) { continue }" in viewport_update
+assert "let buildScale = (allowResolutionUpgrade && !visible) ? targetScale : transientScale" in viewport_update
 assert "makeInkTile(key, scale: buildScale" in viewport_update
 assert "shouldSharpen" in viewport_update
 assert "allowResolutionUpgrade" in viewport_update
+trim_tiles = method_body("private func trimInkTiles(", "private var canBakeInkTilesWhileIdle")
+assert "while inkTileCacheBytes > inkTileMemoryLimit" in trim_tiles
+assert "(inkTiles[$0]?.lastUse ?? 0) < (inkTiles[$1]?.lastUse ?? 0)" in trim_tiles
+assert "removeInkTile(oldest)" in trim_tiles
 assert "private var inkCacheViewportRect: CGRect = .null" in source
 assert "private func inkTileScale(frame: CGRect, keys: [InkTileKey])" in source
 assert "pixelsPerReferencePoint" in source and "inkTileMemoryLimit" in source
@@ -126,8 +132,17 @@ assert "tile.layers[layerIndex]" in rebake
 assert "scheduleInkBake" not in rebake
 changed = method_body("private func changedRegion(", "private func rebakeInkRegion(")
 assert "dirtyRect(for: stroke, frame: localFrame)" in changed
+append_tile = method_body("private func appendStrokeToInkTiles(",
+                          "private func commitStrokeToCache(")
+assert "renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false," in append_tile
+assert "cachedBase: true, stage: .regionalRepair" in append_tile
+assert "bitmap.clear" not in append_tile
+assert "tile.layers[layerIndex] = layer" in append_tile
 commit = method_body("private func commitStrokeToCache(",
                      "private func orderedLayerStrokes(")
+assert "appendStrokeToInkTiles(stroke, dirty: dirty," in commit
+assert "let appendKeepsStackingOrder = layer != 3 ||" in commit
+assert "stroke.isNote && stroke.noteParent == nil" in commit
 assert "rebakeInkRegion(dirty, previousStrokeCount: inkLayerCount)" in commit
 assert "private func commitSelectionMutation" in source
 assert "rasterAlreadyUpdated" in source
@@ -312,8 +327,8 @@ assert "merged[merged.count - 1] = last.lowerBound...max(last.upperBound, cut.up
 assert "case frameInterval" in diagnostics_source
 assert "case tileBuildFailures" in diagnostics_source
 assert "case eraserCandidates" in diagnostics_source
-assert "case viewportTileRemovals" in diagnostics_source
-assert "performanceDiagnostics.increment(.viewportTileRemovals)" in source
+assert "case incrementalTileStrokeAppends" in diagnostics_source
+assert "performanceDiagnostics.increment(.tileEvictions)" in source
 assert "case touchMovedCallbacks" in diagnostics_source
 assert "Self.hardwareIdentifier" in diagnostics_source
 assert "ProcessInfo.processInfo.physicalMemory" in diagnostics_source

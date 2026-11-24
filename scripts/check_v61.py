@@ -1,7 +1,7 @@
-"""V60 integration checks, not a Pencil/iPad behavioral test."""
+"""V61 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV60.swiftpm/Sources'
+p = root / 'GoodNotesBetaV61.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 diag = (p / 'PerformanceDiagnostics.swift').read_text()
 diag_view = (p / 'PerformanceDiagnosticsViewController.swift').read_text()
@@ -64,7 +64,7 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV60.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV61.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = original.noteParent' in v
@@ -168,13 +168,13 @@ assert 'let box = middle ? CGRect(x: -12, y: -6, width: 24, height: 12)' in sele
 assert 'frame.height - barCornerRadius' in v
 assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
 
-# The old debug HUD stays removed; V60 adds an opt-in diagnostics/dev panel
+# The old debug HUD stays removed; the opt-in diagnostics/dev panel remains
 # behind the existing More button. These checks do not measure frame rate.
 assert 'setupPerfHUD' not in v and 'perfMenuButton' not in v
 assert 'Gesture-Profile.txt' not in v
 
-# V60 retains the bounded viewport tile cache, local repair, and stable cached
-# note-parent source; these source contracts are not device behavior tests.
+# V61 retains the bounded viewport tile cache and adds LRU retention plus an
+# append-only cache path for safe new strokes; this is not a device test.
 assert 'private struct InkTileKey: Hashable' in v
 assert 'private let inkTileSize: CGFloat = 256' in v
 assert 'private let inkTileViewportMargin: CGFloat = 128' in v
@@ -185,9 +185,21 @@ assert 'page.strokes.indices.contains(index)' in v
 assert 'inkTiles.values.allSatisfy({ $0.strokeCount == previousStrokeCount })' in v
 assert 'drawInk(in: ctx, frame: frame, limitedTo: area,' in v
 assert 'diagnosticStage: .export' in v
+viewport_update = v[v.index('private func ensureViewportInkTiles('):v.index('private func drawInkTiles(')]
+assert 'let visibleKeys = Set(inkTileKeys(intersecting: regions.visible))' in viewport_update
+assert 'removeInkTile(key)' not in viewport_update
+assert 'if !visible && (!allowResolutionUpgrade || sharpenedOneTile) { continue }' in viewport_update
+trim_tiles = v[v.index('private func trimInkTiles('):v.index('private var canBakeInkTilesWhileIdle')]
+assert 'inkTileCacheBytes > inkTileMemoryLimit' in trim_tiles
+assert 'removeInkTile(oldest)' in trim_tiles
+append_tile = v[v.index('private func appendStrokeToInkTiles('):v.index('private func commitStrokeToCache(')]
+assert 'renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false,' in append_tile
+assert 'bitmap.clear' not in append_tile
+assert 'incrementalTileStrokeAppends' in diag
 
-# V60 diagnostic contract: the More control opens an interactive render
-# quality dev menu, raw per-call/frame logs, and a share-sheet report.
+# V61 diagnostic contract: the More control opens an interactive render
+# quality dev menu, raw per-call/frame logs, and a share-sheet report. The target
+# cadence uses CADisplayLink's interval directly; it has no 100 ms floor.
 assert 'let opensDiagnostics = button === bar2Right[2]' in v
 assert 'if view === self.bar2Right[2] { self.openDiagnosticMode() }' in v
 assert 'bar2Right[2].addSubview(diagnosticRecordingDot)' in v
@@ -196,7 +208,10 @@ assert 'PerformanceDiagnosticsViewController' in v
 assert 'CADisplayLink(target: self, selector: #selector(sampleDiagnosticFrame(_:)))' in v
 assert 'recordFrameInterval(actualMilliseconds: actual' in v
 assert 'interactionPath: diagnosticInteractionPath()' in v
-assert 'link.targetTimestamp - link.timestamp' in v
+assert 'let targetInterval = link.targetTimestamp - link.timestamp' in v
+assert 'return targetInterval * 1000' in v
+assert 'max(0.1, link.targetTimestamp - link.timestamp)' not in v
+assert 'window?.screen.maximumFramesPerSecond' in v
 assert 'interval <= 1' in v
 assert 'touchBeganCallbacks' in v and 'touchMovedCallbacks' in v
 assert 'pencilSamplesProcessed' in v and 'predictedPencilSamples' in v
@@ -245,8 +260,8 @@ assert 'current.renderQuality != renderQuality' in v
 assert 'refreshQualityThisFrame' in v and 'tileQualityRefreshes' in v
 assert 'The original sample array remains untouched' in v
 
-# V60 gesture-path changes: avoid a page-wide spatial scan at Pencil-down,
-# add the new final stroke incrementally, and process each coalesced eraser sweep once.
+# Gesture-path contracts carried into V61: avoid a page-wide spatial scan at
+# Pencil-down, add the new final stroke incrementally, and process eraser sweeps once.
 began = v[v.index('override func touchesBegan('):v.index('override func touchesMoved(')]
 ended = v[v.index('override func touchesEnded('):v.index('override func touchesCancelled(')]
 assert 'rebuildStrokeIndex()' not in began
@@ -268,4 +283,4 @@ assert 'let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit
 assert 'var sharpenedOneTile = false' in v and 'scheduleInkTileBakeIfNeeded(frame: frame)' in v
 assert 'private var canBakeInkTilesWhileIdle: Bool' in v
 assert 'let canSharpen = canBakeInkTilesWhileIdle' in v
-print('OK: V60 source integration; raw diagnostics/render controls checked; iPad/Pencil behavior NOT verified')
+print('OK: V61 source integration; cache/diagnostic contracts checked; iPad/Pencil behavior NOT verified')
