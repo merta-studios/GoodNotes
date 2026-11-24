@@ -78,7 +78,7 @@ assert "page.strokes.filter" not in cached_draw
 assert "ensureViewportInkTiles(frame: frame" in cached_draw
 assert "drawInkTiles(in: ctx, frame: frame, clippedTo: dirty" in cached_draw
 assert "limitedTo: dirty" in cached_draw
-assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
+assert "renderInk(current, in: ctx, frame: frame, preview: false," in cached_draw
 assert "commitStrokeToCache(page.strokes[index])" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
 
@@ -164,7 +164,7 @@ assert "private var predictedGhostInk: InkStroke?" in source
 assert "private func clearPredictedGhost() -> CGRect" in source
 assert "predictedGhostInk = nil" in method_body("private func clearPredictedGhost()",
                                                  "private func predictedInkBounds(")
-assert "renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55)" in source
+assert "renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55," in source
 cached_draw = method_body("private func drawCachedInk(",
                           "private func drawSelectionTransform(")
 assert "drawPredictedGhost(in: ctx, frame: frame)" in cached_draw
