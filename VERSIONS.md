@@ -4,7 +4,7 @@
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
-| 59 | `GoodNotesBetaV59.swiftpm` | (PR wird nach Eröffnung ergänzt) | Fügt einen teilbaren Laufzeit-Diagnosemodus hinzu; begrenzt Tile-Auflösungs-Upgrades auf einen Tile pro Leerlauf-Frame, verschiebt hochaufgelöstes Rasterisieren aus aktiven Gesten und verarbeitet Pencil-Radier-Sweeps gebündelt. Echte iPad-Laufzeitdaten stehen noch aus. |
+| 59 | `GoodNotesBetaV59.swiftpm` | [#75](https://github.com/merta-studios/GoodNotes/pull/75) | Fügt einen teilbaren Laufzeit-Diagnosemodus hinzu; begrenzt Tile-Auflösungs-Upgrades auf einen Tile pro Leerlauf-Frame, verschiebt hochaufgelöstes Rasterisieren aus aktiven Gesten und verarbeitet Pencil-Radier-Sweeps gebündelt. Echte iPad-Laufzeitdaten stehen noch aus. |
 | 58 | `GoodNotesBetaV58.swiftpm` | [#74](https://github.com/merta-studios/GoodNotes/pull/74) | Ersetzt das seitenweite Ink-Backing durch einen begrenzten viewportbasierten Tile-Cache mit lokaler Reparatur und räumlichen Kandidaten; iPad-/Pencil-Verhalten und Laufzeit-Performance ausstehend. |
 | 57 | `GoodNotesBetaV57.swiftpm` | [#68](https://github.com/merta-studios/GoodNotes/pull/68) | Zoom/Pan zeigen das feste CGLayer-Backing statt alte Vektorstriche erneut zu rasterisieren; Änderungen reparieren nur den geänderten Bereich samt räumlich gefundenen Überlappungen. iPad-Test ausstehend. |
 | 56 | `GoodNotesBetaV56.swiftpm` | [#67](https://github.com/merta-studios/GoodNotes/pull/67) | Verzögert viewportabhängige Rasterarbeit bis zum Ende von Pinch/Pan und nutzt räumliche Kandidaten für lokale Trefferprüfungen; iPad-Leistungsmessung ausstehend. |
