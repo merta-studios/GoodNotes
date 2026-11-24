@@ -28,7 +28,7 @@ jobs:
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/ShapeChains.swift"
           "$RUNNER_TEMP/shape-contract"
-      - name: Compile pen button contract
+      - name: Run current interaction contracts
         shell: bash
         run: |
           set -euo pipefail
@@ -36,25 +36,14 @@ jobs:
           xcrun swiftc -o "$RUNNER_TEMP/pen-contract" \
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/PenButtonTransition.swift"
-      - name: Run pen button contract
-        run: "$RUNNER_TEMP/pen-contract"
-      - name: Compile selection coverage contract
-        shell: bash
-        run: |
-          set -euo pipefail
+          "$RUNNER_TEMP/pen-contract"
           cp scripts/selection_coverage_contract.swift "$RUNNER_TEMP/main.swift"
           xcrun swiftc -o "$RUNNER_TEMP/selection-contract" \
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/SelectionCoverage.swift"
-      - name: Run selection coverage contract
-        run: "$RUNNER_TEMP/selection-contract"
-      - name: Run version and geometry checks
-        shell: bash
-        run: |
-          set -euo pipefail
+          "$RUNNER_TEMP/selection-contract"
           python3 scripts/check_version.py
           python3 scripts/check_geometry.py
-      - name: Run current-version interaction checks
-        run: python3 "scripts/check_v$(cat VERSION).py"
-      - name: Run performance contracts
-        run: python3 scripts/check_performance.py
+          current_version="$(cat VERSION)"
+          python3 "scripts/check_v${current_version}.py"
+          python3 scripts/check_performance.py
