@@ -11,7 +11,7 @@ final class PencilKitProjectionView: UIView {
     private static let zoomTileBleed: CGFloat = 2
     private static let zoomTileMaximumDimension: CGFloat = 3072
     private static let zoomTileMemoryBudget = 96 * 1024 * 1024
-    private static let zoomTileSupersampling: CGFloat = 1.08
+    private static let zoomTileSupersampling: CGFloat = 2.0
 
     private struct ZoomTileKey: Hashable {
         let x: Int
@@ -59,6 +59,8 @@ final class PencilKitProjectionView: UIView {
     }
     private static var widthCalibrationCache: [WidthCalibrationMode: WidthCalibration] = [:]
     private static let calibrationPointSize: CGFloat = 8
+    private static let calibrationRasterScale: CGFloat = 4
+    private static let calibrationProbeLength: CGFloat = 64
 
     private let committedCanvases = (0..<3).map { _ in PKCanvasView(frame: .zero) }
     private let highResolutionTileContainers = (0..<3).map { _ in UIView(frame: .zero) }
@@ -166,6 +168,10 @@ final class PencilKitProjectionView: UIView {
     }
 
     private func configure(_ canvas: PKCanvasView) {
+        // WWDC19: pin the canvas to light when marking up fixed white paper.
+        // Otherwise PencilKit adapts black to white and red to dark red in the
+        // app's dark mode even though the sheet itself stays white.
+        canvas.overrideUserInterfaceStyle = .light
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.isUserInteractionEnabled = false
@@ -271,7 +277,7 @@ final class PencilKitProjectionView: UIView {
     /// layer tiles have caught up; at ordinary zoom the PencilKit canvases are
     /// already at device resolution, so no tile wait is needed.
     func hasCurrentHighResolutionTilesForViewport() -> Bool {
-        guard !isHidden, window != nil, pageScale > 1.15,
+        guard !isHidden, window != nil, pageScale > 1.01,
               committedProjectedStrokes.contains(where: { !$0.isEmpty }) else { return true }
         let descriptors = visibleZoomTileDescriptors()
         guard !descriptors.isEmpty else { return true }
@@ -368,7 +374,7 @@ final class PencilKitProjectionView: UIView {
     }
 
     private func refreshHighResolutionTiles() {
-        guard !isHidden, pageScale > 1.15,
+        guard !isHidden, pageScale > 1.01,
               committedProjectedStrokes.contains(where: { !$0.isEmpty }) else {
             for container in highResolutionTileContainers { container.isHidden = true }
             for canvas in committedCanvases { canvas.layer.mask = nil }
@@ -414,8 +420,14 @@ final class PencilKitProjectionView: UIView {
                 tileView.isUserInteractionEnabled = false
                 tileView.clipsToBounds = true
                 if !committedProjectedStrokes[layerIndex].isEmpty {
-                    let image = committedLayerDrawings[layerIndex].image(
-                        from: descriptor.renderRect, scale: scale)
+                    var image: UIImage?
+                    // `PKDrawing.image` resolves adaptive ink colours against
+                    // the current trait collection. Pin it to light because
+                    // the paper underneath is always light.
+                    UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                        image = committedLayerDrawings[layerIndex].image(
+                            from: descriptor.renderRect, scale: scale)
+                    }
                     let imageView = UIImageView(frame: CGRect(
                         x: descriptor.renderRect.minX - descriptor.coreRect.minX,
                         y: descriptor.renderRect.minY - descriptor.coreRect.minY,
@@ -426,7 +438,7 @@ final class PencilKitProjectionView: UIView {
                     imageView.contentMode = .scaleToFill
                     imageView.image = image
                     tileView.addSubview(imageView)
-                    imageBytes += image.cgImage.map { $0.bytesPerRow * $0.height } ??
+                    imageBytes += (image?.cgImage).map { $0.bytesPerRow * $0.height } ??
                         Int(ceil(descriptor.renderRect.width * scale) *
                             ceil(descriptor.renderRect.height * scale) * 4)
                 }
@@ -563,35 +575,90 @@ final class PencilKitProjectionView: UIView {
     }
 
     /// Apple documents `PKInkingTool.InkType.defaultWidth` and
-    /// `validWidthRange` as ink-specific *base-tool* widths. WWDC19 also makes
-    /// clear that the drawn width varies with pencil properties, and WWDC20
-    /// that `PKStrokePoint.size` describes the path's appearance rather than a
-    /// guaranteed pixel diameter. In practice PencilKit renders a pen-family
-    /// point of size s about `2s - 4` points wide and clamps extreme sizes
-    /// (roughly 0.9...25.6 pt for pen, 0.5...4 pt for monoline, 2.4...16 pt for
-    /// pencil, 7.5...60 pt for marker). Passing our physical millimetre width
-    /// straight through therefore disappears at small sizes and saturates at
-    /// large ones. A single anchor probe per ink gives the framework's own
-    /// size-to-pixel ratio; the requested geometry is then expressed as a
-    /// stroke transform, where it is neither clamped nor quantised. Both
-    /// probes are cached and only built after the pencil has lifted.
+    /// `validWidthRange` as ink-specific *base-tool* widths. WWDC19 states
+    /// that the drawn width also depends on pencil properties and that
+    /// PencilKit adapts ink colours to the trait collection unless the canvas
+    /// is pinned to light. WWDC20 documents `PKStrokePoint.size` as path
+    /// appearance and [`PKStroke.renderBounds`](https://developer.apple.com/documentation/pencilkit/pkstroke/renderbounds)
+    /// as the bounds of the *rendered* stroke. Those bounds include the ink's
+    /// soft outer falloff and are wider than the opaque core of the line;
+    /// calibrating from them made every committed stroke about 14 % too thin.
+    /// This version rasterises the probe with PencilKit itself and measures
+    /// the visible alpha core at half-height. Combined with a fixed, safely
+    /// visible anchor size and a stroke transform this avoids the invisible
+    /// small sizes, the clamped large sizes and the soft overestimate.
     private static func widthCalibration(for mode: WidthCalibrationMode)
         -> WidthCalibration {
         if let cached = widthCalibrationCache[mode] { return cached }
         let pointSize = calibrationPointSize(for: mode)
-        let horizontalBounds = calibrationProbe(inputSize: pointSize,
-            vertical: false, mode: mode).renderBounds
-        let verticalBounds = calibrationProbe(inputSize: pointSize,
-            vertical: true, mode: mode).renderBounds
-        let fallback = fallbackRenderedWidth(for: mode, size: pointSize)
-        // `PKStroke.renderBounds` includes the ink and the transform of the
-        // probe. A fallback keeps the mapping finite if bounds are missing.
         let calibration = WidthCalibration(
             pointSize: pointSize,
-            renderedWidth: max(fallback, verticalBounds.width),
-            renderedHeight: max(fallback, horizontalBounds.height))
+            renderedWidth: measuredInkExtent(for: mode, pointSize: pointSize,
+                                             vertical: true),
+            renderedHeight: measuredInkExtent(for: mode, pointSize: pointSize,
+                                              vertical: false))
         widthCalibrationCache[mode] = calibration
         return calibration
+    }
+
+    /// Measures the solid painted width of a probe line in reference points.
+    /// `renderBounds` is deliberately not used here: it includes the soft ink
+    /// halo, while the live Core Graphics line has a hard antialiased edge.
+    private static func measuredInkExtent(for mode: WidthCalibrationMode,
+                                           pointSize: CGFloat,
+                                           vertical: Bool) -> CGFloat {
+        let fallback = fallbackRenderedWidth(for: mode, size: pointSize)
+        let stroke = calibrationProbe(inputSize: pointSize, vertical: vertical, mode: mode)
+        let drawing = PKDrawing(strokes: [stroke])
+        let rect = CGRect(x: -8, y: -8,
+                          width: calibrationProbeLength + 16,
+                          height: calibrationProbeLength + 16)
+        let scale = calibrationRasterScale
+        var raster: UIImage?
+        // The paper stays white in dark mode; pin PencilKit's adaptive ink
+        // colours so black stays black and white stays white in the probe.
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            raster = drawing.image(from: rect, scale: scale)
+        }
+        guard let image = raster?.cgImage, image.width > 0, image.height > 0 else {
+            return fallback
+        }
+        let pixelWidth = image.width
+        let pixelHeight = image.height
+        var pixels = [UInt8](repeating: 0, count: pixelWidth * pixelHeight * 4)
+        let context = CGContext(
+            data: &pixels, width: pixelWidth, height: pixelHeight,
+            bitsPerComponent: 8, bytesPerRow: pixelWidth * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        context?.draw(image, in: CGRect(x: 0, y: 0,
+                                        width: pixelWidth, height: pixelHeight))
+        let threshold: UInt8 = mode == .pencil ? 40 : 128
+        var first = Int.max
+        var last = -1
+        if vertical {
+            let row = Int(round((calibrationProbeLength / 2 - rect.minY) * scale))
+            guard row >= 0, row < pixelHeight else { return fallback }
+            for column in 0..<pixelWidth {
+                let alpha = pixels[(row * pixelWidth + column) * 4 + 3]
+                if alpha >= threshold {
+                    first = min(first, column)
+                    last = max(last, column)
+                }
+            }
+        } else {
+            let column = Int(round((calibrationProbeLength / 2 - rect.minX) * scale))
+            guard column >= 0, column < pixelWidth else { return fallback }
+            for row in 0..<pixelHeight {
+                let alpha = pixels[(row * pixelWidth + column) * 4 + 3]
+                if alpha >= threshold {
+                    first = min(first, row)
+                    last = max(last, row)
+                }
+            }
+        }
+        guard last >= first else { return fallback }
+        return max(1, CGFloat(last - first + 1) / scale)
     }
 
     private static func calibrationPointSize(for mode: WidthCalibrationMode) -> CGFloat {
@@ -611,13 +678,15 @@ final class PencilKitProjectionView: UIView {
     private static func calibrationProbe(inputSize: CGFloat, vertical: Bool,
                                          mode: WidthCalibrationMode) -> PKStroke {
         let controlPoints = (0...4).map { index -> PKStrokePoint in
-            let distance = CGFloat(index) * 16
+            let distance = CGFloat(index) * (calibrationProbeLength / 4)
             let location = vertical ? CGPoint(x: 0, y: distance) :
                 CGPoint(x: distance, y: 0)
+            // Full force keeps the ink at its opaque, sharp core; a half-force
+            // probe measures a lighter and apparently narrower line.
             return PKStrokePoint(location: location,
                 timeOffset: Double(index) / 60,
                 size: CGSize(width: inputSize, height: inputSize),
-                opacity: 1, force: 0.5, azimuth: 0, altitude: .pi / 2)
+                opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
         }
         let path = PKStrokePath(controlPoints: controlPoints, creationDate: Date())
         return PKStroke(ink: PKInk(mode.inkType, color: .black), path: path,
@@ -786,23 +855,16 @@ final class PencilKitProjectionView: UIView {
             let altitude = usesExplicitNibWidth(stroke) ||
                 (stroke.tool == .pencil && !appearance.pencilTilt)
                 ? CGFloat.pi / 2 : CGFloat(sample.altitude).clamped(to: 0...(.pi / 2))
+            // PencilKit's pen inks darken and widen with force. Half force
+            // made black look grey and cost roughly 14 % of the visible width.
+            // Full force is the only value matching the raster calibration
+            // probe; all nib pressure geometry stays in `size`. Pencil keeps a
+            // small, high-baseline variation for its texture only.
             let projectedForce: CGFloat
-            if stroke.tool == .pencil {
-                // PencilKit's pencil texture becomes almost invisible when a
-                // low raw Pencil force is passed straight through. Preserve
-                // the pressure response, but give ordinary contact a visible
-                // baseline instead of dropping it into the near-zero range.
-                projectedForce = appearance.pencilPressure ?
-                    max(0.18, sqrt(easedForce)) : 0.35
-            } else if usesExplicitNibWidth(stroke) {
-                // These legacy nib widths are already encoded in
-                // PKStrokePoint.size; keep PencilKit's force channel fixed so
-                // its pressure model cannot scale the geometry a second time.
-                projectedForce = 0.5
+            if stroke.tool == .pencil && appearance.pencilPressure {
+                projectedForce = 0.8 + 0.2 * easedForce
             } else {
-                // Pen-family force is not a reliable width channel for a
-                // constructed stroke; all pressure geometry is in `size`.
-                projectedForce = 0.5
+                projectedForce = 1.0
             }
             referencePoints.append(PKStrokePoint(
                 location: point,
