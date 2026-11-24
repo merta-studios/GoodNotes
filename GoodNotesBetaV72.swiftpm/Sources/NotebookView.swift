@@ -402,7 +402,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func inkWidth(for stroke: InkStroke, frame: CGRect) -> CGFloat {
-        max(0.7, CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * frame.width)
+        // Keep live and hover widths faithful: 0.1 mm and 0.2 mm must not be
+        // flattened to the same preview diameter by an old 0.7 pt floor.
+        max(0.05, CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * frame.width)
     }
 
     private func inkPadding(for stroke: InkStroke, frame: CGRect) -> CGFloat {
@@ -5347,9 +5349,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var inkWidth: CGFloat {
         let options = penSettings.options(activePenFamily)
         let width = CGFloat(options.sizes[options.activeSize] / 148) * pageFrame.width
-        let minimum: CGFloat = activePenFamily == .main && options.activeKind == "ballpoint"
-            ? 1.35 * pageFrame.width / PencilKitProjectionView.referenceSize.width : 0.7
-        return max(minimum, width)
+        // A tiny antialiasing floor instead of the old 0.7 pt clamp makes
+        // 0.1 mm and 0.2 mm visibly different already during hover.
+        return max(0.05, width)
     }
     private var eraserRadius: CGFloat { eraserRadiusInPage * pageFrame.width }
 
