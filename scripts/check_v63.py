@@ -1,0 +1,315 @@
+"""V63 source regression checks, not a Pencil/iPad behavioral test."""
+from pathlib import Path
+root = Path(__file__).resolve().parents[1]
+p = root / 'GoodNotesBetaV63.swiftpm/Sources'
+v = (p / 'NotebookView.swift').read_text()
+diag = (p / 'PerformanceDiagnostics.swift').read_text()
+diag_view = (p / 'PerformanceDiagnosticsViewController.swift').read_text()
+stroke = (p / 'Stroke.swift').read_text()
+assert 'select(lastNonEraserTool, from: sender)' in v
+assert 'hold.initialLocation(in: self)' in v and 'dockFollowLink' in v
+assert 'StickyNoteGeometry.make(at:' in v
+assert 'noteParent = noteIndices.reversed().first(where:' in v
+assert 'dropTargetNoteID' in v and 'drawCachedInk' in v
+assert 'if stroke.isNote || stroke.noteParent != nil { return 3 }' in v
+assert 'suppressHoverUntilLift' in v
+assert 'noteAction' in (p / 'SelectionControls.swift').read_text()
+assert 'Tilt spreads ROUND grains' in (p / 'PencilGrain.swift').read_text()
+assert 'ctx.setLineWidth(width)' in v
+assert 'Einklappen' in (root / 'Design/Notizzettel-Regeln.md').read_text()
+assert 'selectedParents = Set(selectedStrokes' in v
+assert 'if internalIDs.isEmpty, let source' in v
+assert 'staysInside' in v and 'resizedNote' in v
+assert 'StickyNoteColorPanel()' in v and 'if page.strokes[index].isNote { continue }' in v
+assert 'comingFromLaser' in v and 'comingFromLasso' in v
+assert 'laserOverlay.marksOpacity' in v and 'fadeLaserMarksStep' in v
+assert 'closePreparedPanel(restoreTool:' in v and 'showPreparedPanel(kind)' in v
+assert 'NoteColorDock.colors' in (p / 'StickyNoteColorPanel.swift').read_text()
+assert 'particleScale:' in (p / 'PencilGrain.swift').read_text()
+assert 'B01DuplicateGreen' in (p / 'SelectionControls.swift').read_text()
+# V53: check the guarded code paths as well as the retained V45 affordances.
+assert 'if let kind = preparedPanelKind {' in v and 'opener = preparedButtons.first' in v
+assert 'self.consumedWindowTouches.insert(touch)' in v and 'self.suppressWindowHoverImmediately()' in v
+assert 'if stroke.isNote { return lasso && lassoIncludeNotes }' in v
+assert 'guard !original.isNote, original.noteParent == eraserNoteID' in v
+assert 'eraserWorkingStrokes[index] = pieces.map' in v
+assert 'strokeStartSnap = tool == .drawShape &&' in v
+assert 'let canDragInside = selectionResize || selectionDirectShape == nil || filledShape' in v
+assert 'selectionBar.noteAction = notes.count == 1' in v
+assert 'panel.activeColors = Set(selectedStrokes.filter' in v
+assert 'let combined = CGMutablePath()' in v and 'ctx.addPath(path)' in v
+assert 'preparedPanel.pinAnimationToPointer()' in v
+assert 'layoutPreparedPanel()' in v and 'private let preparedPanel = AccessoryBubble(frame: .zero)' in v
+assert 'layer.shadowOpacity' in (p / 'StickyNoteColorPanel.swift').read_text()
+assert 'highlightsSurface' not in (p / 'StickyNoteColorPanel.swift').read_text()
+assert 'radius: CGFloat = 159' in v and 'positionSqueezeRing(at: location)' in v
+assert 'UIImage(named: "BWNoteColor", in: .module' in v
+assert 'guard distance > threshold || draggingFloating else { return }' in v
+
+assert 'closePopover(animated: true) // Always use the animated dismissal.' in v
+assert 'closePenPanel(animated: sameOpener)' in v
+assert 'closePreparedPanel(restoreTool: true)' in v
+assert 'if draggingFloating { return self }' in v
+assert 'dropTargetNoteID != nil || dragSourceNoteID != nil)' in v
+assert 'let parentID = transferring ? dropTargetNoteID : stroke.noteParent' in v
+assert 'insideInk ?? sourceNote?.id' in v
+assert 'let paintedRadius = eraserRadiusInPage +' in v
+assert 'let radius: CGFloat = 159' in v
+assert 'let corner: CGFloat = 8' in (p / 'EraserControls.swift').read_text()
+tape_preview = (p / 'PenDockView.swift').read_text()
+assert 'let widthAtTen = min(25, 16 + min(10, millimeters) * 0.90)' in tape_preview
+assert 'let scale = millimeters <= 10 ? CGFloat(1) : max(0.62, 10 / millimeters)' in tape_preview
+assert 'let ovalHeight = max(1.6, 2.6 * scale)' in tape_preview
+assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_text()
+assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
+
+for name in ('NoteFold', 'NoteUnfold'):
+    assert (root / f'GoodNotesBetaV63.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+assert 'let onCopy = selectionResize' in v
+assert 'onFormerBar3' not in v
+assert 'kept.noteParent = original.noteParent' in v
+assert 'frame.width / 720' in v
+assert 'previewOverlay.eraserNoteClip = screenRect(sheet)' in v
+assert 'ctx.clip(to: eraserNoteClip)' in v
+assert 'if wasSquare && !square { dockGripOffset = .zero }' in v
+assert 'setDockCenterImmediately(point)' in v
+assert 'CATransaction.setDisableActions(true)' in v
+
+# Regression guards for this iteration: source contracts, not live device tests.
+assert 'button.addTarget(self, action: #selector(pressedFamily(_:)), for: .touchUpInside)' in (p / 'PenDockView.swift').read_text()
+assert 'let onToolbar = [self.barContainer' in v
+assert 'dockPreviewWaitingForMotion' in v and 'dockPreviewHoldPoint' in v
+assert 'let internalHit = SelectionGeometry.hit' in v
+assert 'if !cancelled && !transformRotation' in v
+assert 'for step in 1...24' in (p / 'EraserControls.swift').read_text()
+
+# Device reports prompted these guards; this is NOT a physical Pencil test.
+assert 'canvasFeedback.pathCompleted(at: location)' in v
+assert 'guard !dockPreviewWaitingForMotion else { return }' in v
+assert 'let step = 1 - exp(-dt / 0.10)' in v
+assert 'animateToolRow(from: rowStart, to: rowTarget)' in v
+assert 'if !animatingToolRow {' in v
+assert 'insertSubview(previewOverlay, belowSubview: floatingBar)' in v
+assert 'windowDismissalLiftObserved && !shadowContact' in v
+assert 'self.startLaserLine(touch)' in v and 'self.endLaserLine(touch)' in v
+assert 'control.cancelTracking(with: nil)' not in v
+assert 'let painted = TapeNib.sweptPath(points: positions' in v
+assert 'painted.contains(screen, using: .winding, transform: .identity)' in v
+assert 'let widePressed =' in (p / 'PencilGrain.swift').read_text()
+assert '? sqrt(min(1, max(0, touch.force / touch.maximumPossibleForce)))' in v
+assert 'kept.noteParent = original.noteParent' in v
+
+assert 'dockReentering' not in v and 'dockOriginalGripOffset' not in v
+assert 'dockPreviewWaitingForMotion' in v and 'dockPreviewHoldPoint' in v
+assert 'let laserBlocked = suppressHoverUntilLift || anyWindowOpen || draggingFloating ||' in v
+assert 'tappableNoteGeometry($0)' in v and 'sourceNote?.id' in v
+assert 'insertSubview(laserOverlay, belowSubview: floatingBar)' in v
+assert 'laserOverlay.layer.zPosition = 1000' not in v
+assert 'laserPositionIsAllowed' in v and 'laserOcclusionRects()' in v
+assert 'pathBreaks' in v and 'ctx.clip(to: visiblePaper)' in v
+assert 'laserWindowOpen' in v and '!laserWindowOpen' in v
+assert 'activeTextInputFrames' in v
+assert 'view is UITextField || view is UITextView' in v
+assert 'selectedTile.frame = previousTileFrame' in v
+assert 'selectedTile.frame = oldTile' in v
+
+# V53: fountain preview is one real nib stamp, and both force/sensitivity
+# increase width monotonically instead of thinning the configured baseline.
+fountain = (p / 'FountainNib.swift').read_text()
+assert 'let positiveGain = 0.5 + 4.5 * level' in fountain
+assert 'return 1 + physicalForce * positiveGain' in fountain
+assert 'easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.62' in fountain
+assert 'let pressureStep = max(1.2, travel * 1.35)' in fountain
+assert 'eased += (force - eased) * 0.50' in v
+assert 'FountainNib.sweptPath(points: [location]' in v
+assert 'forces: [fountainForce]' in v
+assert 'let length = max(3, inkDiameter * 1.65)' not in v
+for force in (0.0, 0.1, 0.3, 0.42, 0.7, 1.0):
+    factors = [1 + force * (0.5 + 4.5 * level / 4) for level in range(5)]
+    assert factors == sorted(factors)
+for level in range(5):
+    factors = [1 + force * (0.5 + 4.5 * level / 4)
+               for force in (0.0, 0.1, 0.3, 0.42, 0.7, 1.0)]
+    assert factors == sorted(factors)
+assert all(1 + 0 * (0.5 + 4.5 * level / 4) == 1 for level in range(5))
+
+# V53: point handles may leave a note while ownership and clipped rendering remain;
+# the paper sheet is continuous and only the original dark fold is overlaid.
+notes = (p / 'StickyNoteGeometry.swift').read_text()
+assert 'let directInkDrag = selectionDirectShape != nil && onSelectedInk' in v
+assert 'let directHandle = !selectionResize && transformHandle != nil && selectionDirectShape != nil' in v
+assert 'Note-owned anchors intentionally may leave the sheet' in v
+assert 'editingNoteShapeInPoints' in v and 'if !editingNoteShapeInPoints && !transformRotation' in v
+assert 'StickyNoteGeometry.clamp' not in v and 'StickyNoteGeometry.constrained' not in v
+assert 'note.isNote && rect(note).contains(point)' in notes
+assert 'foldCutoutTriangle' not in notes and 'foldTriangle' in notes
+assert 'CGPoint(x: rect.maxX - fold, y: rect.maxY - fold)' in notes
+assert 'CGPoint(x: rect.maxX, y: rect.maxY - fold)' in notes
+assert 'CGPoint(x: rect.maxX - fold, y: rect.maxY)' in notes
+assert 'body.usesEvenOddFillRule = true' not in v
+assert 'remainder.append(UIBezierPath(rect: foldRect))' not in v
+assert 'return x + y <= 1' not in notes
+assert 'foldSizeInPage' in notes
+assert 'note.noteCollapsed ? CGFloat(9) : CGFloat(13)' in notes
+
+# V53: every Draw Shape line path uses the same physical-length 45-degree guide.
+assert 'snappingRecognizedLine(line, touch: activePencil)' in v
+assert 'recognized.map { snappingRecognizedLine($0, touch: touch) }' in v
+assert 'snappedLineEnd(from: fixed, toward: target, touch: touch)' in v
+assert 'snappedLineEnd(from: template.start' in v
+assert 'angularDistance < .pi / 30' in v and 'length * pageFrame.width > 18' in v
+assert 'anchoredLine.end = endpointAnchor' in v
+assert 'private var lastLineSnap' not in v
+assert 'case 0, 3, 6: loU = movedU' in v and 'case 1, 2, 7: hiU = width + movedU' in v
+selection_overlay = (p / 'SelectionOverlay.swift').read_text()
+assert 'private func resizeHandleAngle(_ index: Int)' in selection_overlay
+assert 'ctx.rotate(by: angle)' in selection_overlay
+assert 'let box = middle ? CGRect(x: -12, y: -6, width: 24, height: 12)' in selection_overlay
+assert 'frame.height - barCornerRadius' in v
+assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
+
+# The old debug HUD stays removed; the opt-in diagnostics/dev panel remains
+# behind the existing More button. These checks do not measure frame rate.
+assert 'setupPerfHUD' not in v and 'perfMenuButton' not in v
+assert 'Gesture-Profile.txt' not in v
+
+# The V61 tile-cache implementation remains in the source as a legacy path;
+# V62 displays ordinary ink through the PencilKit projection. These are not device tests.
+assert 'private struct InkTileKey: Hashable' in v
+assert 'private let inkTileSize: CGFloat = 256' in v
+assert 'private let inkTileViewportMargin: CGFloat = 128' in v
+assert 'private let inkTileMemoryLimit = 96 * 1024 * 1024' in v
+assert 'cachedBase: Bool = false' in v
+assert 'cachedBase: true' in v
+assert 'page.strokes.indices.contains(index)' in v
+assert 'inkTiles.values.allSatisfy({ $0.strokeCount == previousStrokeCount })' in v
+assert 'drawInk(in: ctx, frame: frame, limitedTo: area,' in v
+assert 'diagnosticStage: .export' in v
+viewport_update = v[v.index('private func ensureViewportInkTiles('):v.index('private func drawInkTiles(')]
+assert 'let visibleKeys = Set(inkTileKeys(intersecting: regions.visible))' in viewport_update
+assert 'removeInkTile(key)' not in viewport_update
+assert 'if !visible && (!allowResolutionUpgrade || sharpenedOneTile) { continue }' in viewport_update
+trim_tiles = v[v.index('private func trimInkTiles('):v.index('private var canBakeInkTilesWhileIdle')]
+assert 'inkTileCacheBytes > inkTileMemoryLimit' in trim_tiles
+assert 'removeInkTile(oldest)' in trim_tiles
+append_tile = v[v.index('private func appendStrokeToInkTiles('):v.index('private func commitStrokeToCache(')]
+assert 'renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false,' in append_tile
+assert 'bitmap.clear' not in append_tile
+assert 'incrementalTileStrokeAppends' in diag
+
+# Inherited diagnostics contract: the More control opens an interactive render
+# quality dev menu, raw per-call/frame logs, and a share-sheet report. The target
+# cadence uses CADisplayLink's interval directly; it has no 100 ms floor.
+assert 'let opensDiagnostics = button === bar2Right[2]' in v
+assert 'if view === self.bar2Right[2] { self.openDiagnosticMode() }' in v
+assert 'bar2Right[2].addSubview(diagnosticRecordingDot)' in v
+assert 'diagnosticButton' not in v
+assert 'PerformanceDiagnosticsViewController' in v
+assert 'CADisplayLink(target: self, selector: #selector(sampleDiagnosticFrame(_:)))' in v
+assert 'recordFrameInterval(actualMilliseconds: actual' in v
+assert 'interactionPath: diagnosticInteractionPath()' in v
+assert 'let targetInterval = link.targetTimestamp - link.timestamp' in v
+assert 'return targetInterval * 1000' in v
+assert 'max(0.1, link.targetTimestamp - link.timestamp)' not in v
+assert 'window?.screen.maximumFramesPerSecond' in v
+assert 'interval <= 1' in v
+assert 'touchBeganCallbacks' in v and 'touchMovedCallbacks' in v
+assert 'pencilSamplesProcessed' in v and 'predictedPencilSamples' in v
+assert 'tileBuildFailures' in diag and 'regionalRepairFailures' in diag
+assert 'vectorFallbackStrokes' in diag and 'tileCandidateStrokes' in diag
+assert 'private static let slowEventLimit = 100' in diag
+assert 'Array(repeating: 0, count: PerformanceDiagnostics.histogramUpperBounds.count + 1)' in diag
+assert 'getrusage(RUSAGE_SELF, &usage)' in diag
+assert 'ProcessInfo.processInfo.thermalState' in diag
+assert 'UIDevice.current.systemVersion' in diag
+assert 'UIActivityViewController(activityItems: [report]' in diag_view
+assert 'view.backgroundColor = .black' in diag_view and 'values.textColor = .white' in diag_view
+assert 'status.font = AppTheme.futuraDemi(13)' in diag_view
+assert 'values.font = AppTheme.futuraDemi(11)' in diag_view
+assert 'Stoppen & Teilen' in diag_view and 'onVisibilityChange' in diag_view
+assert 'rawEventLimit = 80_000' in diag
+assert 'recordStrokeRender' in diag and 'sourceSampleCount' in diag
+assert 'selectedSampleCount' in diag and 'grainParticles' in diag
+assert 'recordTileRaster' in diag and 'recordRegionalRepair' in diag
+assert 'recordLassoFinish' in diag and 'qualityStatus' in diag
+assert 'private struct QualityFrameKey: Hashable' in diag
+assert 'let interactionPath: String' in diag and 'path=%@' in diag
+assert 'Leerlauf zählt nicht als Interaktionsnachweis' in diag
+assert 'ROHE EINZELEREIGNISSE' in diag and 'nicht zusammengefasst' in diag
+assert 'setSliderValues(.default)' in diag_view and 'onQualityChange' in diag_view
+assert 'Punkt-/Kurvendetail' in diag_view and 'Bleistift-Kornmenge' in diag_view
+assert 'Tile-Pixelauflösung' in diag_view
+assert 'Stroke-Sample-Arrays' in diag
+assert 'Striche/Samples je Werkzeug' in v and 'Sichtbare Raumindex-Kandidaten' in v
+assert 'UIDevice.current.name' not in diag
+
+quality = (p / 'RenderQualitySettings.swift').read_text()
+pencil_grain = (p / 'PencilGrain.swift').read_text()
+assert 'let pointDetailPercent: Int' in quality
+assert 'let pencilGrainPercent: Int' in quality
+assert 'let tileResolutionPercent: Int' in quality
+assert 'let effectiveQuality = stage == .export ? RenderQualitySettings.default : renderQuality' in v
+assert 'Double(baseStep) / effectiveQuality.pointDetailScale' in v
+assert 'densityScale: CGFloat(effectiveQuality.pencilGrainScale)' in v
+assert 'previewOverlay.renderQuality = quality' in v
+assert 'var renderQuality = RenderQualitySettings.default' in v[v.index('private final class ToolPreviewOverlay'):]
+assert 'quality: effectiveQuality' in v
+assert 'baseCount' in pencil_grain and 'return count' in pencil_grain
+assert 'var renderQuality = RenderQualitySettings.default' in v
+assert 'current.renderQuality != renderQuality' in v
+assert 'refreshQualityThisFrame' in v and 'tileQualityRefreshes' in v
+assert 'The original sample array remains untouched' in v
+
+# Gesture-path contracts retained in V62: avoid a page-wide spatial scan at
+# Pencil-down, add the new final stroke incrementally, and process eraser sweeps once.
+began = v[v.index('override func touchesBegan('):v.index('override func touchesMoved(')]
+ended = v[v.index('override func touchesEnded('):v.index('override func touchesCancelled(')]
+assert 'rebuildStrokeIndex()' not in began
+assert 'appendStrokeToIndex(page.strokes[index], at: index)' in ended
+assert 'private func appendStrokeToIndex(' in v
+assert 'incrementalStrokeIndexUpdates' in diag
+assert 'eraserSweepPoints.append(contentsOf: erasePoints)' in v
+assert 'eraseAtPoints(eraserSweepPoints)' in v
+batch_eraser = v[v.index('private func eraseAtPoints('):v.index('private func finishEraserPreview(')]
+assert 'for point in points' not in batch_eraser
+assert 'InkGeometry.eraseWholeStrokes(current, along: points' in batch_eraser
+assert 'InkGeometry.erasePrecision(current, along: points' in batch_eraser
+assert 'InkGeometry.erase(current, along: points' in batch_eraser
+assert 'func erase(_ strokes: [InkStroke], along points: [CGPoint]' in stroke
+assert 'func erasePrecision(_ strokes: [InkStroke], along points: [CGPoint]' in stroke
+assert 'cuts.sort { $0.lowerBound < $1.lowerBound }' in stroke
+assert 'private let inkTileInteractiveRasterScaleLimit: CGFloat = 2' in v
+assert 'let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit)' in v
+assert 'var sharpenedOneTile = false' in v and 'scheduleInkTileBakeIfNeeded(frame: frame)' in v
+assert 'private var canBakeInkTilesWhileIdle: Bool' in v
+assert 'let canSharpen = canBakeInkTilesWhileIdle' in v
+
+# PencilKit is the visible ordinary-ink surface; NotebookView remains the
+# session model/input controller and its custom Lasso/overlays remain in place.
+pk_projection = (p / 'PencilKitProjectionView.swift').read_text()
+canvas_draw = v[v.index('override func draw(_ rect: CGRect)'):v.index('private func schedulePencilKitProjectionSync()')]
+assert 'import PencilKit' in pk_projection and 'PKCanvasView' in pk_projection
+assert 'PKDrawing(strokes: projected[layer])' in pk_projection
+assert 'isUserInteractionEnabled = false' in pk_projection
+assert pk_projection.count('PKInk(inkType,') == 2
+assert 'PKInk(inkType: inkType,' not in pk_projection
+assert '.fountainPen' in pk_projection and '.marker' in pk_projection
+assert 'private static let layerCount = 3' in pk_projection
+assert 'patternGroups(for: stroke' in pk_projection
+assert 'appearance.straightTape' in pk_projection
+assert 'insertSubview(selectionOverlay, aboveSubview: pencilKitProjection)' in v
+assert 'pencilKitProjection.setCommitted(displayedPencilKitStrokes(),' in v
+assert 'pencilKitProjection.appendCommitted(stroke,' in v
+assert 'func appendCommitted(_ stroke: InkStroke' in pk_projection
+assert 'pencilKitModelRevision &+= 1' in v
+assert 'committedRevision != revision' in pk_projection
+assert 'pencilKitProjection.setLive([visible])' in v
+assert 'pencilKitProjection.drawFills' in v
+assert 'drawPencilKitShapeFills(in: context, dirty: dirty)' in v
+assert 'liveChunkSize = 128' in pk_projection and 'liveTailSize = 48' in pk_projection
+assert 'stable 128-sample prefixes' in pk_projection
+assert 'drawCachedInk(' not in canvas_draw
+assert 'drawPencilKitObjects(in: context, dirty: dirty)' in v
+assert 'private func finishLasso(at point: CGPoint)' in v
+assert 'prepareSelectionTransformRaster()' in v and 'no custom CGLayer backdrop is needed' in v
+print('OK: V63 source integration incl. unlabeled PKInk type arguments; iPad/Pencil behavior NOT verified')

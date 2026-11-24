@@ -39,12 +39,14 @@ def method_body(start_signature, end_signature):
     return source[start:end]
 
 canvas_draw = method_body("override func draw(_ rect: CGRect)",
-                          "private func drawCachedInk(")
+                          "private func schedulePencilKitProjectionSync(")
 assert "ctx.fill(rect)" in canvas_draw
 assert "ctx.fill(bounds)" not in canvas_draw
 assert "UIGraphicsImageRenderer" not in canvas_draw
 assert "updateLaserVisibleRegion()" not in canvas_draw
-assert "drawCachedInk(in: ctx, frame: frame, dirty: rect)" in canvas_draw
+assert "Committed ordinary ink is shown by" in canvas_draw
+assert "PencilKitProjectionView hosts the old vector renderer" in canvas_draw
+assert "drawCachedInk(" not in canvas_draw
 pinch = method_body("@objc private func handleCanvasPinch(", "override func touchesBegan(")
 assert "updateLaserVisibleRegion()" in pinch
 moved = method_body("override func touchesMoved(", "override func touchesEnded(")

@@ -40,13 +40,23 @@ enum SelectionGeometry {
     }
 
     static func bounds(of strokes: [InkStroke]) -> CGRect? {
-        let points = strokes.flatMap { $0.samples.map(\.point) }
-        guard let first = points.first else { return nil }
-        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
-        for p in points {
-            minX = min(minX, p.x); maxX = max(maxX, p.x)
-            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        var foundPoint = false
+        var minX: CGFloat = 0, maxX: CGFloat = 0
+        var minY: CGFloat = 0, maxY: CGFloat = 0
+        for stroke in strokes {
+            for sample in stroke.samples {
+                let point = sample.point
+                if !foundPoint {
+                    minX = point.x; maxX = point.x
+                    minY = point.y; maxY = point.y
+                    foundPoint = true
+                } else {
+                    minX = min(minX, point.x); maxX = max(maxX, point.x)
+                    minY = min(minY, point.y); maxY = max(maxY, point.y)
+                }
+            }
         }
+        guard foundPoint else { return nil }
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
@@ -79,17 +89,24 @@ enum SelectionGeometry {
     static func selectedIDs(in strokes: [InkStroke], polygon: [CGPoint],
                             mode: LassoMode, includePen: Bool) -> Set<UUID> {
         guard polygon.count >= 3 else { return [] }
-        let minX = polygon.map(\.x).min() ?? 0, maxX = polygon.map(\.x).max() ?? 0
-        let minY = polygon.map(\.y).min() ?? 0, maxY = polygon.map(\.y).max() ?? 0
+        guard let first = polygon.first else { return [] }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in polygon.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        let indexedPolygon = mode == .rectangle ? nil :
+            SelectionCoverage.Polygon(points: polygon, aspect: InkGeometry.pageAspect)
         return Set(strokes.compactMap { stroke -> UUID? in
             guard includePen || stroke.tool != .fineliner else { return nil }
-            let points = stroke.samples.map(\.point)
             // A single contact between two ink strokes is NOT a group
             // selection. Measure how much of the actual centerline lies in
             // the contour, rather than accepting any one sample or edge hit.
             func containsCenter(_ p: CGPoint) -> Bool {
-                mode == .rectangle ? (p.x >= minX && p.x <= maxX &&
-                    p.y >= minY && p.y <= maxY) : contains(p, polygon: polygon)
+                if mode == .rectangle {
+                    return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY
+                }
+                return indexedPolygon?.contains(p) ?? false
             }
             if stroke.isNote {
                 let box = StickyNoteGeometry.rect(stroke)
@@ -101,8 +118,9 @@ enum SelectionGeometry {
                hit(center, strokes: [stroke], radius: 0, includePen: true) == stroke.id {
                 return stroke.id
             }
-            guard SelectionCoverage.fraction(points: points,
-                aspect: InkGeometry.pageAspect, contains: containsCenter) >= 0.08 else { return nil }
+            guard SelectionCoverage.meetsThreshold(sampleCount: stroke.samples.count,
+                aspect: InkGeometry.pageAspect, threshold: 0.08,
+                pointAt: { stroke.samples[$0].point }, contains: containsCenter) else { return nil }
             return stroke.id
         })
     }
