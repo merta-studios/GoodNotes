@@ -277,7 +277,7 @@ final class PencilKitProjectionView: UIView {
         if stroke.tool == .highlighter { alpha = CGFloat(appearance.markerOpacity) }
         if stroke.tool == .pencil { alpha = 0.72 }
         if stroke.tool == .tape && appearance.tapeRevealed { alpha = 0.25 }
-        let ink = PKInk(inkType: inkType,
+        let ink = PKInk(inkType,
                         color: PenPalette.color(appearance.color).withAlphaComponent(alpha))
 
         let straightTapeAngle: CGFloat
@@ -367,7 +367,7 @@ final class PencilKitProjectionView: UIView {
             guard let path = makePath(points) else { continue }
             if stroke.tool == .tape {
                 let shadowAlpha = 0.36 * alpha
-                let shadowInk = PKInk(inkType: inkType,
+                let shadowInk = PKInk(inkType,
                     color: UIColor.gray.withAlphaComponent(shadowAlpha))
                 if let shadow = makeStroke(ink: shadowInk, path: path,
                     transform: CGAffineTransform(translationX: 0, y: 3)) {

@@ -780,7 +780,7 @@ final class PerformanceDiagnostics {
         let isoDate = ISO8601DateFormatter().string(from: startedDate)
         var lines = [
             "GOODNOTES – PERFORMANCE-DEV-DIAGNOSE",
-            "Version: V62",
+            "Version: V63",
             "Messung gestartet: \(isoDate)",
             String(format: "Messdauer: %.2f s | Status: %@", elapsed,
                    isRecording ? "läuft noch" : "gestoppt"),
