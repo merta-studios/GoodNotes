@@ -1,35 +1,58 @@
 import PencilKit
 import UIKit
 
-/// A non-interactive PencilKit display surface. NotebookView remains the touch
-/// controller and source of session-local InkStroke values; this view is the
-/// only normal ink display path. Committed and live strokes are kept separate
-/// so an unfinished stroke never requires rebuilding the committed drawing.
+/// A non-interactive PencilKit display surface for committed strokes.
+/// NotebookView owns Pencil input; its legacy renderer paints active strokes
+/// in screen-resolved overlays between the matching semantic ink layers.
 final class PencilKitProjectionView: UIView {
     static let referenceSize = CGSize(width: 720, height: 720 * 210 / 148)
     private static let layerCount = 3 // marker, ordinary ink, tape
+    private static let zoomTileSize: CGFloat = 128
+    private static let zoomTileBleed: CGFloat = 2
+    private static let zoomTileMaximumDimension: CGFloat = 3072
+    private static let zoomTileMemoryBudget = 96 * 1024 * 1024
+
+    private struct ZoomTileKey: Hashable {
+        let x: Int
+        let y: Int
+    }
+    private struct ZoomTile {
+        let views: [UIView]
+        let coreRect: CGRect
+        var rasterScale: CGFloat
+        var revision: UInt64
+        var lastUse: UInt64
+        var estimatedBytes: Int
+    }
+    private struct ZoomTileDescriptor {
+        let key: ZoomTileKey
+        let coreRect: CGRect
+        let renderRect: CGRect
+    }
 
     private let committedCanvases = (0..<3).map { _ in PKCanvasView(frame: .zero) }
-    private let livePrefixCanvases = (0..<3).map { _ in PKCanvasView(frame: .zero) }
-    private let liveCanvases = (0..<3).map { _ in PKCanvasView(frame: .zero) }
-    private let fillOverlay = PencilKitObjectOverlay(frame: .zero)
-    private let objectOverlay = PencilKitObjectOverlay(frame: .zero)
+    private let highResolutionTileContainers = (0..<3).map { _ in UIView(frame: .zero) }
+    private let committedCanvasMasks = (0..<3).map { _ in CAShapeLayer() }
+    private let liveInkOverlays = (0..<4).map { _ in ProjectionOverlayView(frame: .zero) }
+    private var liveInkLayer: Int?
+    private var zoomTiles: [ZoomTileKey: ZoomTile] = [:]
+    private var zoomTileMemoryBytes = 0
+    private var zoomTileAccessClock: UInt64 = 0
+    private var highResolutionRefreshWork: DispatchWorkItem?
+    private var highResolutionGeneration: UInt64 = 0
+    private var pageScreenFrame = CGRect.zero
+    private var screenViewport = CGRect.null
+    private var pageScale: CGFloat = 1
+    private let fillOverlay = ProjectionOverlayView(frame: .zero)
+    private let objectOverlay = ProjectionOverlayView(frame: .zero)
     private var committedRevision: UInt64?
     private var committedSourceCount = 0
     private var committedProjectedStrokes = Array(repeating: [PKStroke](), count: 3)
-    private var hasLiveDrawing = false
-    private var liveStrokeID: UUID?
-    private var liveTool: DrawingTool?
-    private var liveAppearance: InkAppearance?
-    private var liveShape: InkShape?
-    private var livePrefixSampleCount = 0
-    private var livePrefixStrokes = Array(repeating: [PKStroke](), count: 3)
-    private var liveHasFill = false
-    private var liveProjectionGeneration: UInt64 = 0
-    private var pendingLiveClear: DispatchWorkItem?
-    private let liveChunkSize = 128
-    private let liveTailSize = 48
+    private var committedLayerDrawings = Array(repeating: PKDrawing(), count: 3)
 
+    var drawLiveInk: ((CGContext, CGRect) -> Void)? {
+        didSet { liveInkOverlays.forEach { $0.drawObjects = drawLiveInk } }
+    }
     var drawFills: ((CGContext, CGRect) -> Void)? {
         didSet { fillOverlay.drawObjects = drawFills }
     }
@@ -49,24 +72,48 @@ final class PencilKitProjectionView: UIView {
         layer.minificationFilter = .trilinear
         for layer in 0..<Self.layerCount {
             configure(committedCanvases[layer])
-            configure(livePrefixCanvases[layer])
-            configure(liveCanvases[layer])
-            // Keep both live portions in their semantic layer: highlighter
-            // below ordinary ink, tape above it.
             addSubview(committedCanvases[layer])
-            addSubview(livePrefixCanvases[layer])
-            addSubview(liveCanvases[layer])
+
+            let tileContainer = highResolutionTileContainers[layer]
+            tileContainer.backgroundColor = .clear
+            tileContainer.isOpaque = false
+            tileContainer.isUserInteractionEnabled = false
+            tileContainer.clipsToBounds = true
+            tileContainer.isHidden = true
+            addSubview(tileContainer)
+
+            let liveOverlay = liveInkOverlays[layer]
+            liveOverlay.backgroundColor = .clear
+            liveOverlay.isOpaque = false
+            liveOverlay.isUserInteractionEnabled = false
+            liveOverlay.layer.shouldRasterize = false
+            liveOverlay.layer.allowsEdgeAntialiasing = true
+            liveOverlay.isHidden = true
+            addSubview(liveOverlay)
+
             if layer == 0 {
                 fillOverlay.backgroundColor = .clear
                 fillOverlay.isOpaque = false
                 fillOverlay.isUserInteractionEnabled = false
-                addSubview(fillOverlay) // Fill is decoration, not a stroke; keep PK ink above it.
+                addSubview(fillOverlay) // Fill follows marker and precedes normal ink.
             }
+        }
+        for mask in committedCanvasMasks {
+            mask.fillColor = UIColor.white.cgColor
+            mask.fillRule = .evenOdd
         }
         objectOverlay.backgroundColor = .clear
         objectOverlay.isOpaque = false
         objectOverlay.isUserInteractionEnabled = false
         addSubview(objectOverlay)
+        let noteLiveOverlay = liveInkOverlays[3]
+        noteLiveOverlay.backgroundColor = .clear
+        noteLiveOverlay.isOpaque = false
+        noteLiveOverlay.isUserInteractionEnabled = false
+        noteLiveOverlay.layer.shouldRasterize = false
+        noteLiveOverlay.layer.allowsEdgeAntialiasing = true
+        noteLiveOverlay.isHidden = true
+        addSubview(noteLiveOverlay)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -75,11 +122,17 @@ final class PencilKitProjectionView: UIView {
         super.didMoveToWindow()
         let scale = window?.screen.scale ?? UIScreen.main.scale
         layer.contentsScale = scale
-        for canvas in committedCanvases + livePrefixCanvases + liveCanvases {
+        for canvas in committedCanvases {
             canvas.contentScaleFactor = scale
             canvas.layer.contentsScale = scale
             canvas.setNeedsDisplay()
         }
+        for overlay in liveInkOverlays {
+            overlay.contentScaleFactor = scale
+            overlay.layer.contentsScale = scale
+        }
+        if let host = superview { updateLiveInkOverlayGeometry(screenBounds: host.bounds) }
+        scheduleHighResolutionRefresh(after: 0)
     }
 
     private func configure(_ canvas: PKCanvasView) {
@@ -107,7 +160,7 @@ final class PencilKitProjectionView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
-        for canvas in committedCanvases + livePrefixCanvases + liveCanvases {
+        for canvas in committedCanvases {
             canvas.bounds = pageBounds
             canvas.center = CGPoint(x: pageBounds.midX, y: pageBounds.midY)
             canvas.transform = .identity
@@ -116,40 +169,318 @@ final class PencilKitProjectionView: UIView {
             canvas.contentOffset = .zero
         }
         fillOverlay.frame = pageBounds
+        for container in highResolutionTileContainers { container.frame = pageBounds }
         objectOverlay.frame = pageBounds
     }
 
-    /// `InkStroke` coordinates are normalized to A5. Keep PencilKit's internal
-    /// coordinate system fixed and transform the whole surface with the page.
-    func setPageFrame(_ pageFrame: CGRect) {
+    /// `InkStroke` coordinates are normalized to A5. PencilKit remains vector
+    /// data; zoomed output is re-rasterized into bounded visible-page tiles so
+    /// Core Animation never has to magnify a screen-resolution canvas bitmap.
+    func setPageFrame(_ pageFrame: CGRect, viewport: CGRect,
+                      allowsHighResolutionRefresh: Bool = true) {
+        pageScreenFrame = pageFrame
+        screenViewport = viewport
         guard pageFrame.width > 0, pageFrame.height > 0 else {
             isHidden = true
+            for container in highResolutionTileContainers { container.isHidden = true }
+            for canvas in committedCanvases { canvas.layer.mask = nil }
+            cancelHighResolutionRefresh()
             return
         }
         isHidden = false
         bounds = CGRect(origin: .zero, size: Self.referenceSize)
         center = CGPoint(x: pageFrame.midX, y: pageFrame.midY)
-        transform = CGAffineTransform(scaleX: pageFrame.width / Self.referenceSize.width,
+        pageScale = pageFrame.width / Self.referenceSize.width
+        transform = CGAffineTransform(scaleX: pageScale,
                                       y: pageFrame.height / Self.referenceSize.height)
+        if allowsHighResolutionRefresh {
+            scheduleHighResolutionRefresh(after: 0.12)
+        } else {
+            cancelHighResolutionRefresh()
+        }
+        if let host = superview { updateLiveInkOverlayGeometry(screenBounds: host.bounds) }
     }
 
-    func setCommitted(_ strokes: [InkStroke], revision: UInt64, force: Bool = false) {
+    /// Keep active vector ink screen-resolved while placing it in the matching
+    /// semantic layer between PencilKit's committed layers.
+    func updateLiveInkOverlayGeometry(screenBounds: CGRect) {
+        guard !screenBounds.isEmpty, let host = superview,
+              pageScreenFrame.width > 0, pageScreenFrame.height > 0 else { return }
+        let screenCenter = CGPoint(x: screenBounds.midX, y: screenBounds.midY)
+        let localCenter = convert(screenCenter, from: host)
+        let scaleX = pageScreenFrame.width / Self.referenceSize.width
+        let scaleY = pageScreenFrame.height / Self.referenceSize.height
+        guard scaleX > 0, scaleY > 0 else { return }
+        let screenScale = window?.screen.scale ?? UIScreen.main.scale
+        for overlay in liveInkOverlays {
+            overlay.bounds = screenBounds
+            overlay.center = localCenter
+            overlay.transform = CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY)
+            overlay.contentScaleFactor = screenScale
+            overlay.layer.contentsScale = screenScale
+        }
+    }
+
+    func setLiveInkLayer(_ layer: Int?) {
+        let selected = layer.flatMap { liveInkOverlays.indices.contains($0) ? $0 : nil }
+        liveInkLayer = selected
+        for (index, overlay) in liveInkOverlays.enumerated() {
+            let isSelected = selected.map { $0 == index } ?? false
+            overlay.isHidden = !isSelected
+            if isSelected { overlay.setNeedsDisplay() }
+        }
+    }
+
+    func invalidateLiveInk(_ rect: CGRect? = nil) {
+        guard let liveInkLayer, liveInkOverlays.indices.contains(liveInkLayer) else { return }
+        if let rect { liveInkOverlays[liveInkLayer].setNeedsDisplay(rect) }
+        else { liveInkOverlays[liveInkLayer].setNeedsDisplay() }
+    }
+
+    /// Keep the screen-resolved lift overlay until the viewport's committed
+    /// layer tiles have caught up; at ordinary zoom the PencilKit canvases are
+    /// already at device resolution, so no tile wait is needed.
+    func hasCurrentHighResolutionTilesForViewport() -> Bool {
+        guard !isHidden, window != nil, pageScale > 1.15,
+              committedProjectedStrokes.contains(where: { !$0.isEmpty }) else { return true }
+        let descriptors = visibleZoomTileDescriptors()
+        guard !descriptors.isEmpty else { return true }
+        let revision = committedRevision ?? 0
+        let scale = zoomTileRasterScale(for: descriptors)
+        return descriptors.allSatisfy { descriptor in
+            guard let tile = zoomTiles[descriptor.key],
+                  tile.revision == revision, tile.rasterScale >= scale * 0.9,
+                  tile.views.count == Self.layerCount else { return false }
+            return tile.views.indices.allSatisfy { index in
+                !tile.views[index].isHidden && !highResolutionTileContainers[index].isHidden
+            }
+        }
+    }
+
+    private func cancelHighResolutionRefresh() {
+        highResolutionRefreshWork?.cancel()
+        highResolutionRefreshWork = nil
+        highResolutionGeneration &+= 1
+    }
+
+    private func scheduleHighResolutionRefresh(after delay: TimeInterval) {
+        highResolutionRefreshWork?.cancel()
+        highResolutionGeneration &+= 1
+        let generation = highResolutionGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.highResolutionGeneration == generation else { return }
+            self.highResolutionRefreshWork = nil
+            self.refreshHighResolutionTiles()
+        }
+        highResolutionRefreshWork = work
+        if delay <= 0 {
+            DispatchQueue.main.async(execute: work)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func visibleZoomTileDescriptors() -> [ZoomTileDescriptor] {
+        let visibleScreenRect = pageScreenFrame.intersection(screenViewport)
+        guard !visibleScreenRect.isNull, !visibleScreenRect.isEmpty,
+              pageScreenFrame.width > 0, pageScreenFrame.height > 0 else { return [] }
+        let scaleX = pageScreenFrame.width / Self.referenceSize.width
+        let scaleY = pageScreenFrame.height / Self.referenceSize.height
+        let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
+        let visiblePageRect = CGRect(
+            x: (visibleScreenRect.minX - pageScreenFrame.minX) / scaleX,
+            y: (visibleScreenRect.minY - pageScreenFrame.minY) / scaleY,
+            width: visibleScreenRect.width / scaleX,
+            height: visibleScreenRect.height / scaleY)
+        let region = visiblePageRect.insetBy(dx: -Self.zoomTileSize * 0.5,
+                                              dy: -Self.zoomTileSize * 0.5)
+            .intersection(pageBounds)
+        guard !region.isNull, !region.isEmpty else { return [] }
+        let minimumColumn = max(0, Int(floor(region.minX / Self.zoomTileSize)))
+        let minimumRow = max(0, Int(floor(region.minY / Self.zoomTileSize)))
+        let maximumColumn = max(minimumColumn,
+            Int(floor(max(region.minX, region.maxX - 0.001) / Self.zoomTileSize)))
+        let maximumRow = max(minimumRow,
+            Int(floor(max(region.minY, region.maxY - 0.001) / Self.zoomTileSize)))
+        var result: [ZoomTileDescriptor] = []
+        result.reserveCapacity((maximumColumn - minimumColumn + 1) *
+                               (maximumRow - minimumRow + 1))
+        for row in minimumRow...maximumRow {
+            for column in minimumColumn...maximumColumn {
+                let origin = CGPoint(x: CGFloat(column) * Self.zoomTileSize,
+                                     y: CGFloat(row) * Self.zoomTileSize)
+                let core = CGRect(origin: origin, size: CGSize(width: Self.zoomTileSize,
+                    height: Self.zoomTileSize)).intersection(pageBounds)
+                guard !core.isNull, !core.isEmpty else { continue }
+                let expanded = core.insetBy(dx: -Self.zoomTileBleed,
+                                            dy: -Self.zoomTileBleed)
+                result.append(ZoomTileDescriptor(
+                    key: ZoomTileKey(x: column, y: row), coreRect: core,
+                    renderRect: expanded))
+            }
+        }
+        return result
+    }
+
+    private func zoomTileRasterScale(for descriptors: [ZoomTileDescriptor]) -> CGFloat {
+        let area = descriptors.reduce(CGFloat(0)) { $0 + $1.renderRect.width * $1.renderRect.height }
+        guard area > 0 else { return 1 }
+        let displayScale = window?.screen.scale ?? UIScreen.main.scale
+        let requested = displayScale * pageScale
+        let maximumDimensionScale = Self.zoomTileMaximumDimension /
+            (Self.zoomTileSize + 2 * Self.zoomTileBleed)
+        let activeLayerCount = CGFloat(committedProjectedStrokes.filter { !$0.isEmpty }.count)
+        let memoryScale = sqrt(CGFloat(Self.zoomTileMemoryBudget) /
+                               (area * 4 * max(1, activeLayerCount)))
+        return max(1, min(min(requested, maximumDimensionScale), memoryScale))
+    }
+
+    private func refreshHighResolutionTiles() {
+        guard !isHidden, pageScale > 1.15,
+              committedProjectedStrokes.contains(where: { !$0.isEmpty }) else {
+            for container in highResolutionTileContainers { container.isHidden = true }
+            for canvas in committedCanvases { canvas.layer.mask = nil }
+            return
+        }
+        let descriptors = visibleZoomTileDescriptors()
+        guard !descriptors.isEmpty else {
+            for container in highResolutionTileContainers { container.isHidden = true }
+            for canvas in committedCanvases { canvas.layer.mask = nil }
+            return
+        }
+        let revision = committedRevision ?? 0
+        let scale = zoomTileRasterScale(for: descriptors)
+        let required = Set(descriptors.map(\.key))
+        var coveredRects: [CGRect] = []
+        coveredRects.reserveCapacity(descriptors.count)
+
+        for descriptor in descriptors {
+            zoomTileAccessClock &+= 1
+            if var cached = zoomTiles[descriptor.key], cached.revision == revision,
+               cached.rasterScale >= scale * 0.9 {
+                for view in cached.views {
+                    view.frame = descriptor.coreRect
+                    view.isHidden = false
+                }
+                cached.lastUse = zoomTileAccessClock
+                zoomTiles[descriptor.key] = cached
+                coveredRects.append(cached.coreRect)
+                continue
+            }
+
+            if let replaced = zoomTiles.removeValue(forKey: descriptor.key) {
+                replaced.views.forEach { $0.removeFromSuperview() }
+                zoomTileMemoryBytes = max(0, zoomTileMemoryBytes - replaced.estimatedBytes)
+            }
+            var tileViews: [UIView] = []
+            var imageBytes = 0
+            tileViews.reserveCapacity(Self.layerCount)
+            for layerIndex in 0..<Self.layerCount {
+                let tileView = UIView(frame: descriptor.coreRect)
+                tileView.backgroundColor = .clear
+                tileView.isOpaque = false
+                tileView.isUserInteractionEnabled = false
+                tileView.clipsToBounds = true
+                if !committedProjectedStrokes[layerIndex].isEmpty {
+                    let image = committedLayerDrawings[layerIndex].image(
+                        from: descriptor.renderRect, scale: scale)
+                    let imageView = UIImageView(frame: CGRect(
+                        x: descriptor.renderRect.minX - descriptor.coreRect.minX,
+                        y: descriptor.renderRect.minY - descriptor.coreRect.minY,
+                        width: descriptor.renderRect.width, height: descriptor.renderRect.height))
+                    imageView.backgroundColor = .clear
+                    imageView.isOpaque = false
+                    imageView.isUserInteractionEnabled = false
+                    imageView.contentMode = .scaleToFill
+                    imageView.image = image
+                    tileView.addSubview(imageView)
+                    imageBytes += image.cgImage.map { $0.bytesPerRow * $0.height } ??
+                        Int(ceil(descriptor.renderRect.width * scale) *
+                            ceil(descriptor.renderRect.height * scale) * 4)
+                }
+                highResolutionTileContainers[layerIndex].addSubview(tileView)
+                tileViews.append(tileView)
+            }
+
+            zoomTileMemoryBytes += imageBytes
+            zoomTiles[descriptor.key] = ZoomTile(views: tileViews,
+                coreRect: descriptor.coreRect, rasterScale: scale, revision: revision,
+                lastUse: zoomTileAccessClock, estimatedBytes: imageBytes)
+            coveredRects.append(descriptor.coreRect)
+        }
+
+        for (key, tile) in zoomTiles where !required.contains(key) {
+            tile.views.forEach { $0.isHidden = true }
+        }
+        trimZoomTiles(keeping: required)
+        updateCommittedCanvasMasks(coveredRects: coveredRects)
+        for container in highResolutionTileContainers {
+            container.isHidden = coveredRects.isEmpty
+        }
+    }
+
+    private func trimZoomTiles(keeping required: Set<ZoomTileKey>) {
+        while zoomTileMemoryBytes > Self.zoomTileMemoryBudget {
+            guard let oldest = zoomTiles.keys.filter({ !required.contains($0) }).min(by: {
+                (zoomTiles[$0]?.lastUse ?? 0) < (zoomTiles[$1]?.lastUse ?? 0)
+            }), let removed = zoomTiles.removeValue(forKey: oldest) else { break }
+            removed.views.forEach { $0.removeFromSuperview() }
+            zoomTileMemoryBytes = max(0, zoomTileMemoryBytes - removed.estimatedBytes)
+        }
+    }
+
+    private func updateCommittedCanvasMasks(coveredRects: [CGRect]) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard !coveredRects.isEmpty else {
+            for canvas in committedCanvases { canvas.layer.mask = nil }
+            return
+        }
+        let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
+        let path = CGMutablePath()
+        path.addRect(pageBounds)
+        for rect in coveredRects { path.addRect(rect) }
+        for (index, canvas) in committedCanvases.enumerated() {
+            let mask = committedCanvasMasks[index]
+            mask.frame = pageBounds
+            mask.path = path
+            canvas.layer.mask = mask
+        }
+    }
+
+    private func invalidateHighResolutionTiles() {
+        highResolutionRefreshWork?.cancel()
+        highResolutionRefreshWork = nil
+        highResolutionGeneration &+= 1
+        for tile in zoomTiles.values { tile.views.forEach { $0.removeFromSuperview() } }
+        zoomTiles.removeAll(keepingCapacity: true)
+        zoomTileMemoryBytes = 0
+        for container in highResolutionTileContainers { container.isHidden = true }
+        for canvas in committedCanvases { canvas.layer.mask = nil }
+    }
+
+    func setCommitted(_ strokes: [InkStroke], revision: UInt64, force: Bool = false,
+                      allowsHighResolutionRefresh: Bool = true) {
         guard force || committedRevision != revision else { return }
         committedRevision = revision
         committedSourceCount = strokes.count
+        invalidateHighResolutionTiles()
         committedProjectedStrokes = Self.project(strokes)
+        committedLayerDrawings = committedProjectedStrokes.map { PKDrawing(strokes: $0) }
         for layer in 0..<Self.layerCount {
-            committedCanvases[layer].drawing =
-                PKDrawing(strokes: committedProjectedStrokes[layer])
+            committedCanvases[layer].drawing = committedLayerDrawings[layer]
         }
         fillOverlay.setNeedsDisplay()
         objectOverlay.setNeedsDisplay()
+        if allowsHighResolutionRefresh { scheduleHighResolutionRefresh(after: 0) }
     }
 
     /// Reuse immutable PencilKit strokes for a simple page append. Structural
     /// edits and note-owned marks take the full-sync path instead.
     func appendCommitted(_ stroke: InkStroke, previousSourceCount: Int,
-                         revision: UInt64) -> Bool {
+                         revision: UInt64,
+                         allowsHighResolutionRefresh: Bool = true) -> Bool {
         guard previousSourceCount == committedSourceCount,
               !stroke.isNote, stroke.noteParent == nil,
               !stroke.samples.isEmpty else { return false }
@@ -157,125 +488,21 @@ final class PencilKitProjectionView: UIView {
         guard appended.contains(where: { !$0.isEmpty }) else { return false }
         for layer in 0..<Self.layerCount where !appended[layer].isEmpty {
             committedProjectedStrokes[layer].append(contentsOf: appended[layer])
-            committedCanvases[layer].drawing =
-                PKDrawing(strokes: committedProjectedStrokes[layer])
+            committedLayerDrawings[layer] = PKDrawing(strokes: committedProjectedStrokes[layer])
+            committedCanvases[layer].drawing = committedLayerDrawings[layer]
         }
         committedSourceCount += 1
         committedRevision = revision
+        invalidateHighResolutionTiles()
         if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
-        // PKCanvasView commits its drawing through a later layer update. Keep
-        // the identical live stroke visible for one short handoff window so a
-        // lift cannot expose the paper between the two retained surfaces.
-        finishLiveHandoff(for: stroke.id)
+        objectOverlay.setNeedsDisplay()
+        if allowsHighResolutionRefresh { scheduleHighResolutionRefresh(after: 0) }
         return true
     }
 
-    func finishLiveHandoff(for expectedStrokeID: UUID? = nil) {
-        guard hasLiveDrawing, let liveStrokeID,
-              expectedStrokeID == nil || expectedStrokeID == liveStrokeID else { return }
-        pendingLiveClear?.cancel()
-        let generation = liveProjectionGeneration
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.liveProjectionGeneration == generation,
-                  self.liveStrokeID == liveStrokeID else { return }
-            self.pendingLiveClear = nil
-            self.setLive([])
-        }
-        pendingLiveClear = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
-    }
-
-    func setLive(_ strokes: [InkStroke]) {
-        pendingLiveClear?.cancel()
-        pendingLiveClear = nil
-        liveProjectionGeneration &+= 1
-        let previousLiveHadFill = liveHasFill
-        guard let stroke = strokes.last else {
-            guard hasLiveDrawing else { return }
-            hasLiveDrawing = false
-            resetLiveProjection()
-            if previousLiveHadFill { fillOverlay.setNeedsDisplay() }
-            return
-        }
-
-        let newLiveHasFill = stroke.appearance.fillOpacity > 0 && stroke.shape != nil
-        if previousLiveHadFill || newLiveHasFill { fillOverlay.setNeedsDisplay() }
-        let changedStroke = liveStrokeID != stroke.id || liveTool != stroke.tool ||
-            liveAppearance != stroke.appearance || liveShape != stroke.shape ||
-            stroke.samples.count < livePrefixSampleCount
-        if changedStroke {
-            resetLiveProjection()
-            liveStrokeID = stroke.id
-            liveTool = stroke.tool
-            liveAppearance = stroke.appearance
-            liveShape = stroke.shape
-        }
-        hasLiveDrawing = true
-        liveHasFill = newLiveHasFill
-        // Note-owned ink is an app object rather than a normal PencilKit
-        // stroke, but its live samples still need repainting in the clip overlay.
-        if stroke.isNote || stroke.noteParent != nil { objectOverlay.setNeedsDisplay() }
-
-        // Keep only a bounded sample tail hot. PencilKit still owns the visible
-        // stroke; stable 128-sample prefixes are handed to its retained canvas
-        // in chunks so a long gesture does not rebuild its entire path at every
-        // Pencil callback. Highlighter alpha, custom patterns and shaped paths
-        // stay whole to avoid visible seams or a reset dash phase.
-        guard canChunkLiveStroke(stroke), stroke.samples.count > liveTailSize else {
-            let projected = Self.project([stroke])
-            for layer in 0..<Self.layerCount {
-                if !livePrefixStrokes[layer].isEmpty {
-                    livePrefixCanvases[layer].drawing = PKDrawing()
-                    livePrefixStrokes[layer].removeAll(keepingCapacity: true)
-                }
-                liveCanvases[layer].drawing = PKDrawing(strokes: projected[layer])
-            }
-            livePrefixSampleCount = 0
-            return
-        }
-
-        let stableCount = stroke.samples.count - liveTailSize
-        if stableCount - livePrefixSampleCount >= liveChunkSize {
-            let start = livePrefixSampleCount == 0 ? 0 : livePrefixSampleCount - 1
-            var prefix = stroke
-            prefix.samples = Array(stroke.samples[start..<stableCount])
-            prefix.shape = nil
-            let projected = Self.project([prefix])
-            for layer in 0..<Self.layerCount where !projected[layer].isEmpty {
-                livePrefixStrokes[layer].append(contentsOf: projected[layer])
-                livePrefixCanvases[layer].drawing =
-                    PKDrawing(strokes: livePrefixStrokes[layer])
-            }
-            livePrefixSampleCount = stableCount
-        }
-
-        let tailStart = livePrefixSampleCount > 0 ? livePrefixSampleCount - 1 : 0
-        var tail = stroke
-        tail.samples = Array(stroke.samples[tailStart...])
-        tail.shape = nil
-        let projected = Self.project([tail])
-        for layer in 0..<Self.layerCount {
-            liveCanvases[layer].drawing = PKDrawing(strokes: projected[layer])
-        }
-    }
-
-    private func resetLiveProjection() {
-        for canvas in livePrefixCanvases + liveCanvases { canvas.drawing = PKDrawing() }
-        livePrefixStrokes = Array(repeating: [PKStroke](), count: Self.layerCount)
-        livePrefixSampleCount = 0
-        liveHasFill = false
-        liveStrokeID = nil
-        liveTool = nil
-        liveAppearance = nil
-        liveShape = nil
-    }
-
-    private func canChunkLiveStroke(_ stroke: InkStroke) -> Bool {
-        guard stroke.shape == nil, stroke.tool != .highlighter,
-              stroke.tool != .tape, stroke.tool != .pencil else { return false }
-        let styleUsesPattern = stroke.tool == .drawShape ||
-            (stroke.tool == .fineliner && stroke.appearance.kind == "ballpoint")
-        return !styleUsesPattern || stroke.appearance.pattern == .solid
+    func invalidateDecorations() {
+        fillOverlay.setNeedsDisplay()
+        objectOverlay.setNeedsDisplay()
     }
 
     private static func project(_ source: [InkStroke]) -> [[PKStroke]] {
@@ -620,7 +847,7 @@ final class PencilKitProjectionView: UIView {
     }
 }
 
-private final class PencilKitObjectOverlay: UIView {
+private final class ProjectionOverlayView: UIView {
     var drawObjects: ((CGContext, CGRect) -> Void)?
 
     override func draw(_ rect: CGRect) {

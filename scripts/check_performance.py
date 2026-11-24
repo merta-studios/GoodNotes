@@ -44,7 +44,8 @@ assert "ctx.fill(rect)" in canvas_draw
 assert "ctx.fill(bounds)" not in canvas_draw
 assert "UIGraphicsImageRenderer" not in canvas_draw
 assert "updateLaserVisibleRegion()" not in canvas_draw
-assert "PencilKit owns all ordinary ink" in canvas_draw
+assert "Committed ordinary ink is shown by" in canvas_draw
+assert "PencilKitProjectionView hosts the old vector renderer" in canvas_draw
 assert "drawCachedInk(" not in canvas_draw
 pinch = method_body("@objc private func handleCanvasPinch(", "override func touchesBegan(")
 assert "updateLaserVisibleRegion()" in pinch

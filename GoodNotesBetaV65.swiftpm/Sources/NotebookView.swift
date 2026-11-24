@@ -300,13 +300,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pencilKitProjectionSyncQueued = false
     private var pencilKitModelRevision: UInt64 = 0
     private var pencilKitProjectionRevision: UInt64?
-    private var pencilKitLiveStroke: InkStroke?
+    private var legacyLiveStroke: InkStroke?
+    private var liveInkHandoffWork: DispatchWorkItem?
+    private var liveInkHandoffGeneration: UInt64 = 0
     private var page = NotebookPage() {
         didSet {
             pencilKitModelRevision &+= 1
             guard !suppressPencilKitModelSync else { return }
             if activePencil != nil, tool != .eraser, tool != .lasso, preparedTool == nil {
-                syncPencilKitLiveProjection()
+                syncLegacyLiveInk()
             } else {
                 schedulePencilKitProjectionSync()
             }
@@ -504,10 +506,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if tool == .eraser { return }
         guard let stroke = page.strokes.last, !stroke.samples.isEmpty else {
             invalidateInk(bounds)
+            pencilKitProjection.invalidateLiveInk()
             return
         }
         guard tool != .drawShape, stroke.shape == nil, !stroke.isNote else {
             invalidateInk(bounds)
+            pencilKitProjection.invalidateLiveInk()
             return
         }
         let frame = pageFrame
@@ -529,9 +533,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pad = inkPadding(for: stroke, frame: frame)
         let width = max(abs(b.x - a.x) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
         let height = max(abs(b.y - a.y) + 2 * pad, inkWidth(for: stroke, frame: frame) * 4)
-        invalidateInk(CGRect(x: (a.x + b.x - width) / 2,
-                             y: (a.y + b.y - height) / 2,
-                             width: width, height: height))
+        let dirty = CGRect(x: (a.x + b.x - width) / 2,
+                           y: (a.y + b.y - height) / 2,
+                           width: width, height: height)
+        invalidateInk(dirty)
+        pencilKitProjection.invalidateLiveInk(dirty)
     }
 
     private func invalidateInkLayers() {
@@ -1011,9 +1017,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.drawPencilKitObjects(in: context, dirty: dirty)
         }
         pencilKitProjection.isHidden = true
+        pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
+            self?.drawLiveInk(in: context, dirty: dirty)
+        }
         insertSubview(pencilKitProjection, at: 0)
         selectionOverlay.isHidden = true
-        insertSubview(selectionOverlay, aboveSubview: pencilKitProjection) // Custom Lasso stays above PencilKit ink.
+        insertSubview(selectionOverlay, aboveSubview: pencilKitProjection) // Custom Lasso stays above projected/live ink.
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
         selectionBar.menuProvider = { [weak self] in self?.selectionActionsMenu() ?? UIMenu(children: []) }
@@ -2515,6 +2524,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             resumeDiagnosticFrameSampling()
             setNeedsDisplay()
+            updatePencilKitSurfaceGeometry()
         }
     }
 
@@ -5401,7 +5411,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func updatePencilKitSurfaceGeometry() {
         guard pencilKitProjection.superview != nil else { return }
-        pencilKitProjection.setPageFrame(pageFrame)
+        pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
+            allowsHighResolutionRefresh: canBakeInkTilesWhileIdle)
+        // The live overlay stays screen-resolved while its parent tracks the page.
+        if legacyLiveStroke != nil { pencilKitProjection.invalidateLiveInk() }
     }
 
     private var inkWidth: CGFloat {
@@ -5460,9 +5473,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
-        // The app view paints only the paper. PencilKit owns all ordinary ink
-        // pixels; the old vector renderer remains for app objects such as
-        // sticky notes and their attached handwriting.
+        // This view paints only the paper. Committed ordinary ink is shown by
+        // PencilKit; PencilKitProjectionView hosts the old vector renderer in a
+        // screen-resolved semantic layer while the Pencil is down. Notes remain app-owned.
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
         if rect.intersects(paperZone) {
@@ -5485,19 +5498,91 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func syncPencilKitLiveProjection() {
+    private func syncLegacyLiveInk() {
         guard pencilKitProjection.superview != nil else { return }
         let isLiveDrawing = activePencil != nil && tool != .eraser && tool != .lasso &&
             preparedTool == nil
-        guard isLiveDrawing, let live = page.strokes.last else {
-            pencilKitLiveStroke = nil
-            pencilKitProjection.setLive([])
+        guard isLiveDrawing, let live = page.strokes.last,
+              !live.samples.isEmpty else {
+            clearLegacyLiveInk()
             return
         }
-        var visible = live
-        if tool == .drawShape, let previewShape { visible.setShape(previewShape) }
-        pencilKitLiveStroke = visible
-        pencilKitProjection.setLive([visible])
+        let oldNeedsDecoration = legacyLiveStroke.map {
+            $0.isNote || $0.noteParent != nil || $0.appearance.fillOpacity > 0
+        } ?? false
+        let newStroke = legacyLiveStroke?.id != live.id
+        liveInkHandoffWork?.cancel()
+        liveInkHandoffWork = nil
+        liveInkHandoffGeneration &+= 1
+        legacyLiveStroke = live
+        if newStroke { pencilKitProjection.setLiveInkLayer(inkLayer(for: live)) }
+        if oldNeedsDecoration || live.isNote || live.noteParent != nil ||
+            live.appearance.fillOpacity > 0 {
+            pencilKitProjection.invalidateDecorations()
+        }
+    }
+
+    private func scheduleLegacyLiveInkHandoff(for strokeID: UUID,
+                                              after delay: TimeInterval? = nil,
+                                              until deadline: TimeInterval? = nil) {
+        guard legacyLiveStroke?.id == strokeID else { return }
+        liveInkHandoffWork?.cancel()
+        liveInkHandoffGeneration &+= 1
+        let generation = liveInkHandoffGeneration
+        let retryDeadline = deadline ?? CACurrentMediaTime() + 1.2
+        let handoffDelay = delay ?? (pageFrame.width /
+            PencilKitProjectionView.referenceSize.width > 1.15 ? 0.18 : 0.04)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.liveInkHandoffGeneration == generation,
+                  self.legacyLiveStroke?.id == strokeID else { return }
+            if CACurrentMediaTime() < retryDeadline &&
+                !self.pencilKitProjection.hasCurrentHighResolutionTilesForViewport() {
+                self.scheduleLegacyLiveInkHandoff(for: strokeID, after: 0.04,
+                                                  until: retryDeadline)
+                return
+            }
+            self.liveInkHandoffWork = nil
+            self.legacyLiveStroke = nil
+            self.pencilKitProjection.setLiveInkLayer(nil)
+            self.pencilKitProjection.invalidateDecorations()
+        }
+        liveInkHandoffWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + handoffDelay, execute: work)
+    }
+
+    private func clearLegacyLiveInk() {
+        liveInkHandoffWork?.cancel()
+        liveInkHandoffWork = nil
+        liveInkHandoffGeneration &+= 1
+        guard legacyLiveStroke != nil else { return }
+        legacyLiveStroke = nil
+        pencilKitProjection.setLiveInkLayer(nil)
+        pencilKitProjection.invalidateDecorations()
+    }
+
+    private func drawLiveInk(in context: CGContext, dirty: CGRect) {
+        guard let stroke = legacyLiveStroke else { return }
+        let frame = pageFrame
+        let clip = dirty.intersection(frame)
+        guard !clip.isNull, !clip.isEmpty else { return }
+        context.saveGState()
+        context.clip(to: clip)
+        if activePencil != nil, stroke.tool == .drawShape, let shape = previewShape {
+            renderInk(stroke, in: context, frame: frame, preview: false,
+                      stage: .liveCanvas)
+            var preview = stroke
+            preview.setShape(shape)
+            renderInk(preview, in: context, frame: frame, preview: true,
+                      stage: .liveCanvas)
+        } else {
+            renderInk(stroke, in: context, frame: frame, preview: false,
+                      stage: .liveCanvas)
+        }
+        if activePencil != nil, let ghost = predictedGhostInk {
+            renderInk(ghost, in: context, frame: frame, preview: false,
+                      opacity: 0.55, stage: .predictedGhost)
+        }
+        context.restoreGState()
     }
 
     private func syncPencilKitProjection(forceCommitted: Bool = false,
@@ -5506,21 +5591,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let isLiveDrawing = activePencil != nil && tool != .eraser && tool != .lasso &&
             preparedTool == nil
         if isLiveDrawing {
-            // Keep the cached PencilKit page stable; only the unfinished
-            // stroke is replaced during Pencil movement.
-            syncPencilKitLiveProjection()
+            // Pencil contact is painted by the legacy vector renderer above
+            // the page. PencilKit receives the immutable stroke only after lift.
+            syncLegacyLiveInk()
             return
         }
-        pencilKitLiveStroke = nil
+        if let live = legacyLiveStroke,
+           !page.strokes.contains(where: { $0.id == live.id && $0 == live }) {
+            // Do not let a stale lift overlay resurrect an undone or edited ink.
+            clearLegacyLiveInk()
+        }
         if forceCommitted || pencilKitProjectionRevision != pencilKitModelRevision {
             pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
-                revision: pencilKitModelRevision, force: forceCommitted)
+                revision: pencilKitModelRevision, force: forceCommitted,
+                allowsHighResolutionRefresh: canBakeInkTilesWhileIdle)
             pencilKitProjectionRevision = pencilKitModelRevision
         }
         if preserveLiveDuringCommit {
-            pencilKitProjection.finishLiveHandoff()
+            if let strokeID = legacyLiveStroke?.id {
+                scheduleLegacyLiveInkHandoff(for: strokeID)
+            }
         } else {
-            pencilKitProjection.setLive([])
+            clearLegacyLiveInk()
         }
     }
 
@@ -5538,7 +5630,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func pencilKitOverlayStrokes() -> [InkStroke] {
         var strokes = displayedPencilKitStrokes()
-        guard let live = pencilKitLiveStroke else { return strokes }
+        guard let live = legacyLiveStroke else { return strokes }
         if let index = strokes.firstIndex(where: { $0.id == live.id }) {
             strokes[index] = live
         } else {
@@ -5553,7 +5645,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let frame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
         context.saveGState()
         context.clip(to: dirty)
-        for stroke in pencilKitOverlayStrokes() where stroke.appearance.fillOpacity > 0 {
+        let liveID = legacyLiveStroke?.id
+        for stroke in pencilKitOverlayStrokes() where stroke.appearance.fillOpacity > 0 &&
+            stroke.id != liveID {
             let points: [CGPoint]
             if stroke.isClosedFragment {
                 points = stroke.samples.map(\.point)
@@ -5612,7 +5706,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                     size: PencilKitProjectionView.referenceSize)
         context.saveGState()
         context.clip(to: dirty)
-        let objects = pencilKitOverlayStrokes().filter { $0.isNote || $0.noteParent != nil }
+        let liveID = legacyLiveStroke?.id
+        let objects = pencilKitOverlayStrokes().filter {
+            ($0.isNote || $0.noteParent != nil) && $0.id != liveID
+        }
         for stroke in orderedLayerStrokes(objects, layer: 3) {
             renderInk(stroke, in: context, frame: referenceFrame, preview: false,
                       stage: .liveCanvas)
@@ -6340,10 +6437,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let previousCount = inkLayerCount
             if let stroke, previousCount == page.strokes.count - 1,
                pencilKitProjection.appendCommitted(stroke,
-                   previousSourceCount: previousCount, revision: pencilKitModelRevision) {
+                   previousSourceCount: previousCount, revision: pencilKitModelRevision,
+                   allowsHighResolutionRefresh: canBakeInkTilesWhileIdle) {
                 inkLayerCount = page.strokes.count
-                pencilKitLiveStroke = nil
                 pencilKitProjectionRevision = pencilKitModelRevision
+                scheduleLegacyLiveInkHandoff(for: stroke.id)
                 return
             }
             inkLayerCount = page.strokes.count
@@ -7716,6 +7814,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             predictedGhostRect.isNull ? previousPrediction :
             previousPrediction.union(predictedGhostRect)
         invalidateInk(predictionDirty)
+        pencilKitProjection.invalidateLiveInk(predictionDirty)
         invalidateInkTail()
         updateHoverCursor() // The topmost Pencil shadow follows contact, too.
     }
@@ -7858,7 +7957,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             recognizerPinching = false
             gestureZoom = zoom
             gesturePan = pan
-            if fingers.isEmpty { startSpring() }
+            if fingers.isEmpty {
+                startSpring()
+                updatePencilKitSurfaceGeometry()
+            }
         default: break
         }
     }
@@ -8421,6 +8523,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if touch === activePencil && tool == .lasso {
                 let stalePrediction = clearPredictedGhost()
                 invalidateInk(stalePrediction)
+                pencilKitProjection.invalidateLiveInk(stalePrediction)
                 fingerHoldTimer?.invalidate()
                 if touch === transformTouch {
                     if !cancelled { updateSelectionTransform(touch) }
@@ -8439,6 +8542,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !cancelled { drawPencil(touch, event: event) }
                 let stalePrediction = clearPredictedGhost()
                 invalidateInk(stalePrediction)
+                pencilKitProjection.invalidateLiveInk(stalePrediction)
                 heldShape = nil
                 strokeStartSnap = nil
                 lastSnapAnchor = nil
@@ -8549,6 +8653,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gesturePan = pan
             gestureZoom = zoom
             startSpring()
+            updatePencilKitSurfaceGeometry()
         }
     }
 
@@ -8669,6 +8774,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pan = target
             stopSpring()
             rebuildInkLayersIfNeeded(includeStrokeCount: false)
+            updatePencilKitSurfaceGeometry()
         }
         updateLaserVisibleRegion()
         invalidateInk(bounds)
@@ -9359,3 +9465,6 @@ private final class LaserOverlay: UIView {
         ctx.restoreGState()
     }
 }
+
+/// Screen-space live ink rendered by NotebookView's original Core Graphics
+/// renderer. It is never converted to PencilKit until Pencil lift.

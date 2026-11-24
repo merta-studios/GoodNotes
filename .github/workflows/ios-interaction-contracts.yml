@@ -54,7 +54,7 @@ jobs:
           set -euo pipefail
           python3 scripts/check_version.py
           python3 scripts/check_geometry.py
-      - name: Run V64 interaction checks
+      - name: Run current-version interaction checks
         run: python3 "scripts/check_v$(cat VERSION).py"
       - name: Run performance contracts
         run: python3 scripts/check_performance.py
