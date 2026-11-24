@@ -3400,26 +3400,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return nil
     }
 
-    private func toggleTape(at point: CGPoint, pencil: Bool = false) -> Bool {
-        // Pencil may toggle only in Lasso, but a finger can reveal a tape in
-        // ANY tool. Hit the painted oval, not only its narrow centerline.
+    private func handleTapeTap(at point: CGPoint, pencil: Bool = false) -> Bool {
+        // Tape remains opaque. Consume hits on its painted oval so taps cannot
+        // accidentally start a lasso or another tool gesture; tapping never
+        // changes the stored ink, color, alpha, or committed projection.
         if pencil && (tool != .lasso || !extraLassoFilters[2]) { return false }
-        guard let index = tapeIndex(at: point) else { return false }
-        page.strokes[index].appearance.tapeRevealed.toggle()
-        let location = CGPoint(x: pageFrame.minX + point.x * pageFrame.width,
-                               y: pageFrame.minY + point.y * pageFrame.height)
-        if !pencil {
-            if #available(iOS 17.5, *) {
-                selectionFeedback.selectionChanged(at: location)
-                selectionFeedback.prepare()
-            } else { legacyFeedback.selectionChanged(); legacyFeedback.prepare() }
-        }
-        let dirty = dirtyRect(for: page.strokes[index],
-                              frame: CGRect(origin: .zero, size: pageFrame.size))
-        if !rebakeInkRegion(dirty, previousStrokeCount: page.strokes.count) {
-            rebuildInkLayers()
-        }
-        return true
+        return tapeIndex(at: point) != nil
     }
 
     private func finishLasso(at point: CGPoint) {
@@ -3450,7 +3436,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         filtered($0, lasso: true)
                 }, radius: 10 / max(1, pageFrame.width), includePen: true)
             }
-            if insideInk == nil && toggleTape(at: end, pencil: true) { return }
+            if insideInk == nil && handleTapeTap(at: end, pencil: true) { return }
             let hit = insideInk ?? sourceNote?.id ?? SelectionGeometry.hitShape(end,
                 strokes: nearbyStrokes(at: end, radiusInPoints: 10)
                     .filter { $0.noteParent == nil },
@@ -6927,8 +6913,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard let first = points.first else { return }
         ctx.saveGState()
         let alpha: CGFloat = (preview ? 0.5 :
-            stroke.tool == .highlighter ? CGFloat(appearance.markerOpacity) :
-            stroke.tool == .tape && appearance.tapeRevealed ? 0.25 : 1) * opacity
+            stroke.tool == .highlighter ? CGFloat(appearance.markerOpacity) : 1) * opacity
         ctx.setAlpha(alpha)
         ctx.setStrokeColor(color.cgColor)
         ctx.setFillColor(color.cgColor)
@@ -8609,7 +8594,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         }
                     }
                 } else if containsPage(start), preparedTool == nil {
-                    if toggleTape(at: normalized(start)) {
+                    if handleTapeTap(at: normalized(start)) {
                         if !selectedIDs.isEmpty { clearSelection() }
                     } else {
                         let note = note(at: normalized(start))
