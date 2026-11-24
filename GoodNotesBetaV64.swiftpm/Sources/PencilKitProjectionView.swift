@@ -25,6 +25,8 @@ final class PencilKitProjectionView: UIView {
     private var livePrefixSampleCount = 0
     private var livePrefixStrokes = Array(repeating: [PKStroke](), count: 3)
     private var liveHasFill = false
+    private var liveProjectionGeneration: UInt64 = 0
+    private var pendingLiveClear: DispatchWorkItem?
     private let liveChunkSize = 128
     private let liveTailSize = 48
 
@@ -41,6 +43,10 @@ final class PencilKitProjectionView: UIView {
         isOpaque = false
         isUserInteractionEnabled = false
         clipsToBounds = true
+        layer.shouldRasterize = false
+        layer.allowsEdgeAntialiasing = true
+        layer.magnificationFilter = .linear
+        layer.minificationFilter = .trilinear
         for layer in 0..<Self.layerCount {
             configure(committedCanvases[layer])
             configure(livePrefixCanvases[layer])
@@ -65,10 +71,25 @@ final class PencilKitProjectionView: UIView {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        layer.contentsScale = scale
+        for canvas in committedCanvases + livePrefixCanvases + liveCanvases {
+            canvas.contentScaleFactor = scale
+            canvas.layer.contentsScale = scale
+            canvas.setNeedsDisplay()
+        }
+    }
+
     private func configure(_ canvas: PKCanvasView) {
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.isUserInteractionEnabled = false
+        canvas.layer.shouldRasterize = false
+        canvas.layer.allowsEdgeAntialiasing = true
+        canvas.layer.magnificationFilter = .linear
+        canvas.layer.minificationFilter = .trilinear
         canvas.isScrollEnabled = false
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.bounces = false
@@ -142,11 +163,32 @@ final class PencilKitProjectionView: UIView {
         committedSourceCount += 1
         committedRevision = revision
         if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
-        setLive([])
+        // PKCanvasView commits its drawing through a later layer update. Keep
+        // the identical live stroke visible for one short handoff window so a
+        // lift cannot expose the paper between the two retained surfaces.
+        finishLiveHandoff(for: stroke.id)
         return true
     }
 
+    func finishLiveHandoff(for expectedStrokeID: UUID? = nil) {
+        guard hasLiveDrawing, let liveStrokeID,
+              expectedStrokeID == nil || expectedStrokeID == liveStrokeID else { return }
+        pendingLiveClear?.cancel()
+        let generation = liveProjectionGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.liveProjectionGeneration == generation,
+                  self.liveStrokeID == liveStrokeID else { return }
+            self.pendingLiveClear = nil
+            self.setLive([])
+        }
+        pendingLiveClear = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+    }
+
     func setLive(_ strokes: [InkStroke]) {
+        pendingLiveClear?.cancel()
+        pendingLiveClear = nil
+        liveProjectionGeneration &+= 1
         let previousLiveHadFill = liveHasFill
         guard let stroke = strokes.last else {
             guard hasLiveDrawing else { return }
@@ -270,8 +312,14 @@ final class PencilKitProjectionView: UIView {
         if straightTape, let last = stroke.samples.last { samples = [first, last] }
         else { samples = stroke.samples }
 
-        let baseWidth = max(0.7, CGFloat(max(0.1, appearance.widthMM) / 148) *
-                            referenceSize.width)
+        let requestedBaseWidth = CGFloat(max(0.1, appearance.widthMM) / 148) *
+            referenceSize.width
+        // A .1 mm ballpoint becomes less than half a reference point on the
+        // paper. Keep its minimum safely above a single antialiased pixel; the
+        // user's stored millimeter setting remains unchanged.
+        let minimumBallpointWidth: CGFloat =
+            stroke.tool == .fineliner && appearance.kind == "ballpoint" ? 1.35 : 0.7
+        let baseWidth = max(minimumBallpointWidth, requestedBaseWidth)
         let inkType = inkType(for: stroke)
         var alpha: CGFloat = 1
         if stroke.tool == .highlighter { alpha = CGFloat(appearance.markerOpacity) }
@@ -288,11 +336,27 @@ final class PencilKitProjectionView: UIView {
             straightTapeAngle = 0
         }
 
+        let isFountain = stroke.tool == .fineliner && appearance.kind == "fountain"
+        let fountainSharpness = CGFloat(max(0, min(100, appearance.sharpness))) / 100
+        let fountainRounding = CGFloat(max(0, min(3, appearance.rounding))) / 3
+        let fountainCapLength = max(2, baseWidth *
+            (0.8 + fountainSharpness * 4.8 + fountainRounding * 1.2))
+        var totalTravel: CGFloat = 0
+        if isFountain && samples.count > 1 {
+            var previous = location(for: samples[0])
+            for sample in samples.dropFirst() {
+                let point = location(for: sample)
+                totalTravel += hypot(point.x - previous.x, point.y - previous.y)
+                previous = point
+            }
+        }
+
         var controlPoints: [PKStrokePoint] = []
         controlPoints.reserveCapacity(samples.count + 1)
         var easedForce = CGFloat(first.force).clamped(to: 0...1)
         var previousTime = first.time
         var previousLocation = location(for: first)
+        var distanceAlong: CGFloat = 0
         for (index, sample) in samples.enumerated() {
             let point = location(for: sample)
             let rawForce = CGFloat(sample.force).clamped(to: 0...1)
@@ -300,21 +364,30 @@ final class PencilKitProjectionView: UIView {
             let interval = max(0.004, sample.time - previousTime)
             let distance = index == 0 ? 0 : hypot(point.x - previousLocation.x,
                                                   point.y - previousLocation.y)
+            distanceAlong += distance
             let force: CGFloat
-            if stroke.tool == .fineliner && appearance.kind == "fountain" &&
-                appearance.speedPressure {
+            if isFountain && appearance.speedPressure {
                 force = FountainNib.speedForce(distance: distance, interval: interval)
             } else {
                 force = rawForce
             }
-            easedForce += (force - easedForce) *
-                (stroke.tool == .fineliner && appearance.kind == "fountain" ? 0.50 : 0.38)
+            easedForce += (force - easedForce) * (isFountain ? 0.50 : 0.38)
 
-            let nibWidth = width(for: stroke, base: baseWidth, force: easedForce,
-                                 distance: distance, interval: interval)
+            let untrimmedWidth = width(for: stroke, base: baseWidth, force: easedForce,
+                                       distance: distance, interval: interval)
+            let nibWidth: CGFloat
+            if isFountain && samples.count > 1 {
+                let edgeDistance = min(distanceAlong, max(0, totalTravel - distanceAlong))
+                let capProgress = min(1, edgeDistance / fountainCapLength)
+                let taper = 1 - fountainSharpness * (1 - capProgress) *
+                    (0.998 - fountainRounding * 0.85)
+                nibWidth = max(0.16, untrimmedWidth * taper)
+            } else {
+                nibWidth = untrimmedWidth
+            }
             let minorFactor: CGFloat
-            if stroke.tool == .fineliner && appearance.kind == "fountain" {
-                minorFactor = 1 - 0.68 * CGFloat(max(0, min(3, appearance.rounding))) / 3
+            if isFountain {
+                minorFactor = 1 - 0.68 * fountainRounding
             } else if stroke.tool == .highlighter && appearance.kind == "rounded" {
                 minorFactor = 0.18 // Match MarkerNib's flat rounded capsule.
             } else {
@@ -340,11 +413,25 @@ final class PencilKitProjectionView: UIView {
                                    height: max(8, nibWidth))
             } else {
                 pointSize = CGSize(width: nibWidth,
-                                   height: max(0.5, nibWidth * minorFactor))
+                    height: max(isFountain ? 0.16 : 0.5, nibWidth * minorFactor))
             }
             let altitude = CGFloat(sample.altitude).clamped(to: 0...(.pi / 2))
-            let projectedForce = stroke.tool != .pencil ? rawForce :
-                appearance.pencilPressure ? easedForce : 0.35
+            let projectedForce: CGFloat
+            if stroke.tool == .pencil {
+                // PencilKit's pencil texture becomes almost invisible when a
+                // low raw Pencil force is passed straight through. Preserve
+                // the pressure response, but give ordinary contact a visible
+                // baseline instead of dropping it into the near-zero range.
+                projectedForce = appearance.pencilPressure ?
+                    max(0.18, sqrt(easedForce)) : 0.35
+            } else if usesExplicitNibWidth(stroke) {
+                // Ballpoint, fountain, brush and rounded-marker width is already
+                // encoded in PKStrokePoint.size; avoid multiplying it by force
+                // a second time inside PencilKit's pressure-sensitive ink.
+                projectedForce = 0.5
+            } else {
+                projectedForce = rawForce
+            }
             let projectedAltitude = stroke.tool == .pencil && !appearance.pencilTilt
                 ? CGFloat.pi / 2 : altitude
             controlPoints.append(PKStrokePoint(
@@ -381,18 +468,28 @@ final class PencilKitProjectionView: UIView {
         return result
     }
 
+    private static func usesExplicitNibWidth(_ stroke: InkStroke) -> Bool {
+        if stroke.tool == .fineliner {
+            return ["ballpoint", "brush", "fountain"].contains(stroke.appearance.kind)
+        }
+        return stroke.tool == .highlighter && stroke.appearance.kind == "rounded"
+    }
+
     private static func inkType(for stroke: InkStroke) -> PKInk.InkType {
         switch stroke.tool {
         case .pencil:
             return .pencil
         case .highlighter:
-            // The rounded style has the broad, tilted chisel-like nib; the
-            // regular marker is the original round-capped translucent stroke.
-            return stroke.appearance.kind == "rounded" ? .marker : .pen
+            // The rounded marker is a thin, explicitly rotated capsule rather
+            // than PencilKit's broad chisel marker.
+            return stroke.appearance.kind == "rounded" ? .monoline : .pen
         case .tape:
             return .marker
         case .fineliner:
-            return stroke.appearance.kind == "fountain" ? .fountainPen : .pen
+            // Width/pressure are encoded in each point by the app's nib model.
+            // A monoline PKInk prevents PencilKit from applying a second,
+            // uncontrolled pressure curve on top of that geometry.
+            return usesExplicitNibWidth(stroke) ? .monoline : .pen
         case .drawShape, .eraser, .lasso:
             return .pen
         }
