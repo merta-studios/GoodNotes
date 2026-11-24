@@ -1011,6 +1011,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
             self?.drawLiveInk(in: context, dirty: dirty)
         }
+        // The committed tiles and the live vector must never be visible in the
+        // same frame. Remove the vector in the exact turn the tiles swap in.
+        pencilKitProjection.onCommittedTilesSwapped = { [weak self] in
+            guard let self, self.activePencil == nil else { return }
+            self.clearLegacyLiveInk()
+        }
         insertSubview(pencilKitProjection, at: 0)
         selectionOverlay.isHidden = true
         insertSubview(selectionOverlay, aboveSubview: pencilKitProjection) // Custom Lasso stays above projected/live ink.

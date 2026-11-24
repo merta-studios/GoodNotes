@@ -1,9 +1,9 @@
-# GoodNotesBetaV70 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV71 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV70.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV70.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV71.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV71.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
@@ -22,6 +22,16 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Über der gesamten App kann ein Pencil-Pro-Schlagschatten erscheinen, nachdem tatsächlich Rollwinkeldaten beobachtet wurden; beim Schreiben/Radieren folgt er der Touch-Pose weiter. Seine Richtung und Länge folgen Azimut und Neigung, die **Dicke bleibt unabhängig davon konstant**. Die bestätigte runde Spitze bleibt erhalten; die dreieckige Form endet an zwei kurzen tangentialen, nicht ausladenden Schulter-Rundungen; beim aufrechten Stift ist die Spitze kürzer und bei maximaler seitlicher Neigung so lang wie zuvor. Auch bei Pencil-Kontakt außerhalb des Blatts, etwa auf Werkzeugflächen, bleibt der Schatten am Stift. Der Winkelwert `0` kann auch auf anderen Stiften auftreten, daher ist eine eindeutige Pro-Erkennung **ohne vorher beobachtete Rollbewegung** über die öffentliche API nicht möglich.
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
+
+## Neu in Version 71
+
+- **A+B nur beim Schreiben:** Der zerstörungsfreie Tile-Tausch bleibt auf abgeschlossene Zeichenstriche beschränkt. Radieren, Lasso-Verschieben, Undo, Notizbewegungen und andere Strukturänderungen invalidieren wie zuvor sofort alle Tiles und bauen sie vollständig neu – dort dürfen keine alten Tintezustände stehen bleiben.
+- **Perfekter Übergabetimepoint:** Die Live-Vektorlinie wird jetzt in demselben Run-Loop-Durchgang entfernt, in dem die neuen Tiles per `CATransaction` sichtbar werden (`onCommittedTilesSwapped`). Der runde Textmarker ist beim Abheben nicht mehr kurz doppelt heller; das gilt für alle Stifte. Die alte Wartezeit bleibt nur als Notfall-Fallback.
+- **Dünne Striche möglich:** PencilKit rendert intern in einem 2×-Koordinatensystem, dessen Canvas halb skaliert angezeigt wird. Die Punktgrößen liegen dadurch über Apples Sichtbarkeitsgrenze und der Stroke-Transform bleibt bis hinab zu 0,62 mm >= 1. Bisher wurde bei 1 mm die Breite von ~2 mm gezeigt; jetzt wird 1 mm auch als 1 mm gezeichnet. Die Obergrenze wurde auf 256 erweitert, damit sehr breite Tapes weiterhin stimmen.
+- **Schärferer Stand:** Das interne 2×-Raster und 4× Tile-Oversampling (statt 3×) geben PencilKit mehr Antialiasing-Details vor der Anzeige.Die 3.072-Pixel- und 96-MiB-Grenzen bleiben bestehen.
+- **Gleichmäßigere Formen:** Tape und abgerundeter Textmarker bekommen einen konstanten Flood-Querschnitt unter der exakten Maske; die bisherigen dünnen Stellen durch rollabhängige Punktgrößen sind verschwunden. Der Tape-Schatten nutzt weiterhin dieselbe Maske mit +3 pt Versatz.
+- **Bleistift auf Papier:** Die committed Bleistiftlinie hat jetzt druckabhängige Breitenschwankung im Maskenpfad und eine leichte Force-Variation in der PencilKit-Textur – kein flacher „Noobig“-Strich mehr. Der Live-Bleistift bleibt unverändert.
+- Fineliner, Draw Shape, runder Textmarker, Laser, Notizzettel und das entfernte Dev-Menü sind unverändert.
 
 ## Neu in Version 70
 
