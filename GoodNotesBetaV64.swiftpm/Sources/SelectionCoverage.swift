@@ -3,13 +3,13 @@ import CoreGraphics
 // Centerline coverage, not a one-pixel boundary collision. Uses physical page
 // aspect so horizontal and vertical strokes count equal physical lengths.
 enum SelectionCoverage {
-    private static let polygonBandHeight: CGFloat = 0.025
-    private static let maximumBandsPerEdge = 32
-
     /// A ray-cast polygon with a vertical edge index. Lasso points are sampled
     /// every few screen points, so most edges occupy only one or two bands;
     /// point tests inspect the nearby contour instead of every lasso vertex.
     struct Polygon {
+        private static let bandHeight: CGFloat = 0.025
+        private static let maximumBandsPerEdge = 32
+
         private struct Edge {
             let startX: CGFloat
             let startY: CGFloat
@@ -64,8 +64,8 @@ enum SelectionCoverage {
                 let endY = end.y * resolvedAspect
                 let edge = Edge(startX: start.x, startY: startY,
                                 endX: end.x, endY: endY)
-                let low = Int(floor(min(startY, endY) / Self.polygonBandHeight))
-                let high = Int(floor(max(startY, endY) / Self.polygonBandHeight))
+                let low = Int(floor(min(startY, endY) / Self.bandHeight))
+                let high = Int(floor(max(startY, endY) / Self.bandHeight))
                 if high - low > Self.maximumBandsPerEdge {
                     longEdges.append(edge)
                 } else {
@@ -82,7 +82,7 @@ enum SelectionCoverage {
             guard point.x >= minimumX, point.x <= maximumX,
                   y >= minimumY, y <= maximumY else { return false }
             var inside = false
-            let band = Int(floor(y / Self.polygonBandHeight))
+            let band = Int(floor(y / Self.bandHeight))
             if let edges = edgesByBand[band] {
                 for edge in edges where (edge.startY > y) != (edge.endY > y) {
                     let crossing = edge.startX + (y - edge.startY) *
