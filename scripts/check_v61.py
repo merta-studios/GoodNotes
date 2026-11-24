@@ -1,8 +1,7 @@
-"""V65 source regression checks, not a Pencil/iPad behavioral test."""
+"""V61 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-version = (root / 'VERSION').read_text().strip()
-p = root / f'GoodNotesBetaV{version}.swiftpm/Sources'
+p = root / 'GoodNotesBetaV61.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 diag = (p / 'PerformanceDiagnostics.swift').read_text()
 diag_view = (p / 'PerformanceDiagnosticsViewController.swift').read_text()
@@ -65,7 +64,7 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV{version}.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV61.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = original.noteParent' in v
@@ -174,8 +173,8 @@ assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
 assert 'setupPerfHUD' not in v and 'perfMenuButton' not in v
 assert 'Gesture-Profile.txt' not in v
 
-# The V61 tile-cache implementation remains in the source as a legacy path;
-# V62 displays ordinary ink through the PencilKit projection. These are not device tests.
+# V61 retains the bounded viewport tile cache and adds LRU retention plus an
+# append-only cache path for safe new strokes; this is not a device test.
 assert 'private struct InkTileKey: Hashable' in v
 assert 'private let inkTileSize: CGFloat = 256' in v
 assert 'private let inkTileViewportMargin: CGFloat = 128' in v
@@ -198,7 +197,7 @@ assert 'renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false,' in
 assert 'bitmap.clear' not in append_tile
 assert 'incrementalTileStrokeAppends' in diag
 
-# Inherited diagnostics contract: the More control opens an interactive render
+# V61 diagnostic contract: the More control opens an interactive render
 # quality dev menu, raw per-call/frame logs, and a share-sheet report. The target
 # cadence uses CADisplayLink's interval directly; it has no 100 ms floor.
 assert 'let opensDiagnostics = button === bar2Right[2]' in v
@@ -261,7 +260,7 @@ assert 'current.renderQuality != renderQuality' in v
 assert 'refreshQualityThisFrame' in v and 'tileQualityRefreshes' in v
 assert 'The original sample array remains untouched' in v
 
-# Gesture-path contracts retained in V62: avoid a page-wide spatial scan at
+# Gesture-path contracts carried into V61: avoid a page-wide spatial scan at
 # Pencil-down, add the new final stroke incrementally, and process eraser sweeps once.
 began = v[v.index('override func touchesBegan('):v.index('override func touchesMoved(')]
 ended = v[v.index('override func touchesEnded('):v.index('override func touchesCancelled(')]
@@ -284,142 +283,4 @@ assert 'let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit
 assert 'var sharpenedOneTile = false' in v and 'scheduleInkTileBakeIfNeeded(frame: frame)' in v
 assert 'private var canBakeInkTilesWhileIdle: Bool' in v
 assert 'let canSharpen = canBakeInkTilesWhileIdle' in v
-
-# PencilKit is the visible ordinary-ink surface; NotebookView remains the
-# session model/input controller and its custom Lasso/overlays remain in place.
-pk_projection = (p / 'PencilKitProjectionView.swift').read_text()
-canvas_draw = v[v.index('override func draw(_ rect: CGRect)'):v.index('private func schedulePencilKitProjectionSync()')]
-assert 'import PencilKit' in pk_projection and 'PKCanvasView' in pk_projection
-assert 'committedCanvases[layer].drawing = committedLayerDrawings[layer]' in pk_projection
-assert 'isUserInteractionEnabled = false' in pk_projection
-assert pk_projection.count('PKInk(inkType,') == 2
-assert 'PKInk(inkType: inkType,' not in pk_projection
-assert '.monoline' in pk_projection and '.pencil' in pk_projection and '.marker' in pk_projection
-assert 'private static let layerCount = 3' in pk_projection
-assert 'patternGroups(for: stroke' in pk_projection
-assert 'appearance.straightTape' in pk_projection
-assert 'insertSubview(selectionOverlay, aboveSubview: pencilKitProjection)' in v
-assert 'pencilKitProjection.setCommitted(displayedPencilKitStrokes(),' in v
-assert 'pencilKitProjection.appendCommitted(stroke,' in v
-assert 'func appendCommitted(_ stroke: InkStroke' in pk_projection
-assert 'pencilKitModelRevision &+= 1' in v
-assert 'committedRevision != revision' in pk_projection
-assert 'pencilKitProjection.drawFills' in v
-assert 'drawPencilKitShapeFills(in: context, dirty: dirty)' in v
-assert 'drawCachedInk(' not in canvas_draw
-assert 'drawPencilKitObjects(in: context, dirty: dirty)' in v
-assert 'private func finishLasso(at point: CGPoint)' in v
-assert 'prepareSelectionTransformRaster()' in v and 'no custom CGLayer backdrop is needed' in v
-# V64 projection guards: ballpoint has a visible floor and ignores noisy
-# pressure, while fountain/rounded-marker widths are encoded once in point size.
-assert 'minimumBallpointWidth' in pk_projection and '1.35 : 0.7' in pk_projection
-assert 'usesExplicitNibWidth(stroke)' in pk_projection
-assert 'projectedForce = 0.5' in pk_projection
-assert 'fountainCapLength' in pk_projection and 'fountainSharpness' in pk_projection
-assert 'projectedForce = appearance.pencilPressure ?' in pk_projection
-assert 'max(0.18, sqrt(easedForce))' in pk_projection
-assert 'layer.magnificationFilter = .linear' in pk_projection
-assert 'layer.minificationFilter = .trilinear' in pk_projection
-assert 'layer.shouldRasterize = false' in pk_projection
-assert 'layer.allowsEdgeAntialiasing = true' in pk_projection
-assert 'contentScaleFactor = scale' in pk_projection
-
-# V65: active ink must stay on the old Core Graphics renderer. Only the
-# completed stroke is sent to the PencilKit projection on lift.
-assert 'pencilKitProjection.setLive(' not in v
-assert 'pencilKitProjection.setLive(' not in pk_projection
-assert 'finishLiveHandoff' not in pk_projection and 'finishLiveHandoff' not in v
-assert 'drawLiveInk' in pk_projection and 'drawLiveInk(in: context, dirty: dirty)' in v
-assert 'guard isLiveDrawing, let live = page.strokes.last,\n              !live.samples.isEmpty else' in v
-assert 'pencilKitProjection.setLiveInkLayer(inkLayer(for: live))' in v
-assert 'pencilKitProjection.invalidateLiveInk(dirty)' in v
-assert 'private let liveInkOverlays = (0..<4)' in pk_projection
-assert 'func updateLiveInkOverlayGeometry(screenBounds: CGRect)' in pk_projection
-assert 'overlay.transform = CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY)' in pk_projection
-assert 'liveInkOverlays[layer]' in pk_projection
-assert 'liveInkOverlays[3]' in pk_projection
-projection_stack = pk_projection[pk_projection.index('override init(frame: CGRect)'):
-                                 pk_projection.index('required init?(coder: NSCoder)')]
-assert projection_stack.index('addSubview(committedCanvases[layer])') < projection_stack.index('addSubview(tileContainer)')
-assert projection_stack.index('addSubview(tileContainer)') < projection_stack.index('addSubview(liveOverlay)')
-assert projection_stack.index('addSubview(liveOverlay)') < projection_stack.index('addSubview(fillOverlay)')
-assert projection_stack.index('addSubview(objectOverlay)') < projection_stack.index('addSubview(noteLiveOverlay)')
-assert 'renderInk(stroke, in: context, frame: frame, preview: false,' in v
-assert 'drawPencilKitProjection(in: context, dirty: dirty)' not in canvas_draw
-assert 'func appendCommitted(_ stroke: InkStroke' in pk_projection
-assert 'pencilKitProjection.appendCommitted(stroke,' in v
-assert 'pencilKitProjection.setCommitted(displayedPencilKitStrokes(),' in v
-assert 'let stroke = page.strokes[index]' in v
-live_renderer = v[v.index('private func drawLiveInk('):
-                   v.index('private func syncPencilKitProjection(')]
-assert 'renderInk(stroke, in: context, frame: frame, preview: false,' in live_renderer
-assert 'stage: .liveCanvas' in live_renderer
-lift = v[v.index('override func touchesEnded('):
-         v.index('override func touchesCancelled(')]
-assert 'commitStrokeToCache(page.strokes[index])' in lift
-commit = v[v.index('private func commitStrokeToCache('):
-           v.index('private func orderedLayerStrokes(')]
-assert 'pencilKitProjection.appendCommitted(stroke,' in commit
-assert 'scheduleLegacyLiveInkHandoff(for: stroke.id)' in commit
-assert 'page.strokes.contains(where: { $0.id == live.id && $0 == live })' in v
-
-# Tiled high-resolution refresh replaces the low-resolution projected pixels
-# only after an idle update and within the configured image memory budget.
-tiles = pk_projection[pk_projection.index('private func refreshHighResolutionTiles()'):
-                     pk_projection.index('private func trimZoomTiles(')]
-assert 'private static let zoomTileSize: CGFloat = 128' in pk_projection
-assert 'private static let zoomTileMemoryBudget = 96 * 1024 * 1024' in pk_projection
-assert 'private static let zoomTileMaximumDimension: CGFloat = 3072' in pk_projection
-assert 'UIScreen.main.scale' in pk_projection
-assert 'zoomTileRasterScale(for: descriptors)' in pk_projection
-assert 'committedLayerDrawings[layerIndex].image(' in tiles
-assert 'highResolutionTileContainers[layerIndex].addSubview(tileView)' in tiles
-assert 'let drawing = committedDrawing' not in tiles
-assert 'committedLayerDrawings = committedProjectedStrokes.map { PKDrawing(strokes: $0) }' in pk_projection
-assert 'let views: [UIView]' in pk_projection
-assert 'cached.views' in tiles and 'tile.views' in tiles
-assert 'updateCommittedCanvasMasks(coveredRects: coveredRects)' in tiles
-raster_scale = pk_projection[pk_projection.index('private func zoomTileRasterScale('):
-                            pk_projection.index('private func refreshHighResolutionTiles(')]
-assert 'let requested = displayScale * pageScale' in raster_scale
-assert 'Self.zoomTileMaximumDimension /' in raster_scale
-assert 'let activeLayerCount = CGFloat(committedProjectedStrokes.filter { !$0.isEmpty }.count)' in raster_scale
-assert 'area * 4 * max(1, activeLayerCount)' in raster_scale
-assert 'pageScale > 1.15' in tiles
-assert 'committedProjectedStrokes.contains(where: { !$0.isEmpty })' in tiles
-assert 'allowsEdgeAntialiasing = true' in pk_projection
-mask_update = pk_projection[pk_projection.index('private func updateCommittedCanvasMasks('):
-                            pk_projection.index('private func invalidateHighResolutionTiles(')]
-assert 'CATransaction.setDisableActions(true)' in mask_update
-assert 'func invalidateDecorations()' in pk_projection
-assert 'allowsHighResolutionRefresh: Bool = true' in pk_projection
-assert 'hasCurrentHighResolutionTilesForViewport()' in pk_projection
-assert 'hasCurrentHighResolutionTilesForViewport()' in v
-assert 'scheduleLegacyLiveInkHandoff(for: strokeID, after: 0.04' in v
-assert 'cancelHighResolutionRefresh()' in pk_projection
-assert 'allowsHighResolutionRefresh: canBakeInkTilesWhileIdle' in v
-assert 'if legacyLiveStroke != nil { pencilKitProjection.invalidateLiveInk() }' in v
-assert 'legacyLiveInkOverlay' not in v and 'LegacyLiveInkOverlayView' not in v
-assert 'pencilKitLiveStroke' not in v and 'syncPencilKitLiveProjection' not in v
-
-
-# Indexed polygon containment preserves the old ray-cast and 8%-coverage
-# contract without allocating one CGPoint array per candidate stroke.
-coverage = (p / 'SelectionCoverage.swift').read_text()
-selection_geometry = (p / 'SelectionGeometry.swift').read_text()
-assert 'struct Polygon' in coverage and 'edgesByBand[band]' in coverage
-assert 'spanningEdges' in coverage and 'maximumBandsPerEdge' in coverage
-assert 'static func meetsThreshold(sampleCount: Int' in coverage
-lasso_selection = selection_geometry[selection_geometry.index('static func selectedIDs('):
-    selection_geometry.index('    // A tap in any tool')]
-assert 'SelectionCoverage.Polygon(points: polygon' in lasso_selection
-assert 'SelectionCoverage.meetsThreshold(sampleCount: stroke.samples.count' in lasso_selection
-assert 'stroke.samples.map(\.point)' not in lasso_selection
-bounds = selection_geometry[selection_geometry.index('static func bounds(of strokes:'):
-                            selection_geometry.index('    static func contains(')]
-assert 'for sample in stroke.samples' in bounds and 'flatMap' not in bounds
-lasso_finish = v[v.index('private func finishLasso(at point: CGPoint)'):
-                 v.index('private func selectionContains(')]
-assert 'if diagnosticStart > 0 {\n            diagnosticCandidateSamples = lassoCandidates.reduce' in lasso_finish
-
-print(f'OK: V{version} inherited contracts plus vector-live ink, zoom tiles, and lasso guards; iPad/Pencil behavior NOT verified')
+print('OK: V61 source integration; cache/diagnostic contracts checked; iPad/Pencil behavior NOT verified')
