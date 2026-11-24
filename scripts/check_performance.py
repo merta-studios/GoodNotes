@@ -61,52 +61,71 @@ assert "setupPerfHUD" not in source
 assert "perfMenuButton" not in source
 assert "Gesture-Profile.txt" not in source
 
-# S2 source-shape checks: the draw path reads retained layers only; commits
-# clip rasterization into a persistent context outside draw().
-cached_draw = method_body("private func drawCachedInk(",
-                          "    /// A small UIKit renderer supplies")
+# S2 source-shape checks: visible page content lives in a bounded set of
+# retained tiles, and drawing composites only the dirty viewport region.
+assert "private struct InkTileKey: Hashable" in source
+assert "private struct InkTile" in source
+assert "private var inkTiles: [InkTileKey: InkTile] = [:]" in source
+assert "private let inkTileSize: CGFloat = 256" in source
+assert "private let inkTileViewportMargin: CGFloat = 128" in source
+assert "private let inkTileRasterLimit: CGFloat = 1024" in source
+assert "inkTileCache.removeAll" not in source
+cached_draw = method_body("private func drawCachedInk(", "private func drawSelectionTransform(")
 assert "UIGraphicsImageRenderer" not in cached_draw
-assert "existing?.draw(in:)" not in cached_draw
 assert "page.strokes.filter" not in cached_draw
-assert "ctx.draw(layer, at: frame.origin)" in cached_draw
-commit = method_body("private func commitStrokeToCache(",
-                     "private func orderedLayerStrokes(")
-assert "bitmap.clip(to: dirty)" in commit
-assert "makeInkLayer(size: size, scale: scale)" in commit
-assert "renderInk(stroke, in: bitmap, frame: localFrame, preview: false)" in commit
-assert "UIGraphicsImageRenderer" not in cached_draw
+assert "ensureViewportInkTiles(frame: frame" in cached_draw
+assert "drawInkTiles(in: ctx, frame: frame, clippedTo: dirty" in cached_draw
+assert "limitedTo: dirty" in cached_draw
+assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
 assert "commitStrokeToCache(page.strokes[index])" in method_body(
     "override func touchesEnded(", "override func touchesCancelled(")
-assert "commitStrokeToCache(nil)" in source
 
-# Viewport changes only transform the retained CGLayers. No gesture or
-# settled-zoom path may schedule a whole-page replay of old vector strokes.
-cache_scale = method_body("private func cacheScale(for size: CGSize)",
-                          "private func rebuildInkLayersIfNeeded(")
-assert "return min(displayScale, 4096 / maxDimension)" in cache_scale
-assert "rendered directly at the view's display scale" in cache_scale
-assert "renderInk(current, in: ctx, frame: frame, preview: false)" in cached_draw
-assert "ctx.scaleBy(x: frame.width / inkLayerSize.width," in cached_draw
+# Pan/zoom keeps page-coordinate tiles, discards tiles outside the visible
+# rectangle plus margin, and only creates missing tiles or sharpens on settle.
+viewport_update = method_body("private func ensureViewportInkTiles(",
+                              "private func drawInkTiles(")
+assert "inkViewportReferenceRects(frame: frame)" in viewport_update
+assert "inkTileKeys(intersecting: regions.cache)" in viewport_update
+assert "removeInkTile(key)" in viewport_update
+assert "makeInkTile(key, scale: targetScale" in viewport_update
+assert "shouldSharpen" in viewport_update
+assert "allowResolutionUpgrade" in viewport_update
+assert "private var inkCacheViewportRect: CGRect = .null" in source
+assert "private func inkTileScale(frame: CGRect, keys: [InkTileKey])" in source
+assert "pixelsPerReferencePoint" in source and "inkTileMemoryLimit" in source
+assert "ctx.interpolationQuality = .high" in method_body(
+    "private func drawInkTiles(", "private func drawCachedInk(")
 assert "scheduleInkBake" not in source
 assert "advanceInkBake" not in source
 assert "private struct InkBake" not in source
-viewport_update = method_body("private func rebuildInkLayersIfNeeded(",
-                              "    /// Adds a completed stroke to the retained raster")
-assert "guard includeStrokeCount, inkLayerCount != page.strokes.count else { return }" in viewport_update
-assert "pageGestureInProgress" not in viewport_update
-assert "inkLayerSize != frame.size" not in viewport_update
-assert "if scrubOriginal != nil" not in cached_draw
+cache_scale = method_body("private func cacheScale(for size: CGSize)",
+                          "private func rebuildInkLayersIfNeeded(")
+assert "return min(displayScale, 4096 / maxDimension)" in cache_scale
+rebuild = method_body("private func rebuildInkLayers()",
+                      "private func cacheScale(for size: CGSize)")
+assert "ensureViewportInkTiles(frame: pageFrame" in rebuild
+assert "rebuildStrokeIndex()" in rebuild
+assert "commitStrokeToCache(nil)" not in rebuild
+viewport_count = method_body("private func rebuildInkLayersIfNeeded(",
+                             "private func commitStrokeToCache(")
+assert "ensureViewportInkTiles(frame: pageFrame" in viewport_count
+assert "pageGestureInProgress" not in viewport_count
+assert "inkLayerSize != frame.size" not in viewport_count
 
-# Mutations repair only the changed page region, using indexed candidates;
-# unchanged strokes remain in the existing backing pixels.
+# Mutations clear only intersecting cached tile slices and recompose indexed
+# candidates in stable marker/ink/tape/note order.
 rebake = method_body("private func rebakeInkRegion(", "private func performUndo(")
-assert "let localCandidates = strokes(intersecting: normalizedRegion)" in rebake
+assert "cachedInkStrokes(" in rebake
+assert "inkTileRect(for: key).intersects(clippedPageRegion)" in rebake
 assert "bitmap.clear(clippedRegion)" in rebake
-assert "renderInk(stroke, in: bitmap, frame: localFrame, preview: false)" in rebake
-assert "layerBuckets[layerIndex].map" not in rebake
+assert "renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false," in rebake
+assert "tile.layers[layerIndex]" in rebake
 assert "scheduleInkBake" not in rebake
 changed = method_body("private func changedRegion(", "private func rebakeInkRegion(")
 assert "dirtyRect(for: stroke, frame: localFrame)" in changed
+commit = method_body("private func commitStrokeToCache(",
+                     "private func orderedLayerStrokes(")
+assert "rebakeInkRegion(dirty, previousStrokeCount: inkLayerCount)" in commit
 assert "private func commitSelectionMutation" in source
 assert "rasterAlreadyUpdated" in source
 
@@ -144,9 +163,10 @@ assert "predictedGhostInk = nil" in method_body("private func clearPredictedGhos
                                                  "private func predictedInkBounds(")
 assert "renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55)" in source
 cached_draw = method_body("private func drawCachedInk(",
-                          "    /// A small UIKit renderer supplies")
+                          "private func drawSelectionTransform(")
 assert "drawPredictedGhost(in: ctx, frame: frame)" in cached_draw
-assert "drawInk(in: ctx, frame: frame, includePredictedGhost: true)" in cached_draw
+assert "limitedTo: dirty" in cached_draw
+assert "drawInk(in: ctx, frame: frame, includePredictedGhost: true)" not in cached_draw
 canvas_ink = method_body("private func drawInk(in ctx: CGContext, frame: CGRect,",
                          "private func noteFoldSize(")
 assert "includePredictedGhost: Bool = false" in canvas_ink
@@ -239,7 +259,8 @@ assert max(hypot((stepwise[i][0] - stepwise[i - 1][0]) * step_width,
 # they are not timing measurements or behavior proofs.
 eraser = method_body("private func eraseAtPoints(_ points: [CGPoint])",
                     "private func finishEraserPreview(")
-assert "strokeIDs(near: sweep, includingAlways: true)" in eraser
+assert "strokeIDs(near: sweep)" in eraser
+assert "includingAlways" not in eraser
 assert "eraserWorkingStrokes[index] =" in eraser
 assert "page.strokes = page.strokes.flatMap" not in eraser
 assert "rebuildStrokeIndex()" not in eraser

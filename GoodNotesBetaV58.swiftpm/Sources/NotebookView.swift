@@ -290,9 +290,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private var page = NotebookPage()
-    // Persistent surfaces in stable order: marker, ink, tape, then notes.
-    // Their contexts are updated in place; panning only repositions them.
-    private var inkLayers: [CGLayer?] = [nil, nil, nil, nil]
+    // A bounded page-coordinate cache. The visible rectangle plus a 128pt
+    // reference margin is split into small tiles, each retaining the four
+    // compositing layers independently (marker, ink, tape, notes).
+    private struct InkTileKey: Hashable {
+        let x: Int
+        let y: Int
+    }
+    private struct InkTile {
+        var layers: [CGLayer?] = [nil, nil, nil, nil]
+        var scale: CGFloat = 1
+        var strokeCount: Int = 0
+        var lastUse: UInt64 = 0
+        var estimatedBytes: Int = 0
+    }
+    private let inkTileSize: CGFloat = 256
+    private let inkTileRasterLimit: CGFloat = 1024
+    private let inkTileViewportMargin: CGFloat = 128
+    private let inkTileCandidateMargin: CGFloat = 32
+    private let inkTileBleed: CGFloat = 4
+    private let inkTileMemoryLimit = 96 * 1024 * 1024
+    private var inkTiles: [InkTileKey: InkTile] = [:]
+    private var inkTileCacheBytes = 0
+    private var inkTileAccessClock: UInt64 = 0
+    private var inkCacheViewportRect: CGRect = .null
+    private var inkCacheBasePageWidth: CGFloat = 0
     private var inkLayerCount = -1
     private var strokeIndex: [UUID: Int] = [:]
     private var strokeIndicesByID: [UUID: [Int]] = [:]
@@ -317,14 +339,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let spatialReferenceWidth: CGFloat = 720
     private var spatialCell: CGFloat = 96
     private var spatialGrid: [Int: [UUID]] = [:]
-    private var spatialAlwaysIDs: Set<UUID> = []
-    // The retained page raster describes page.strokes[0..<inkLayerCount] and
-    // was baked at `inkLayerSize` points with `inkLayerScale` device pixels per
-    // point. Its SIZE is deliberately independent of the viewport: a raster
-    // baked for another zoom level is drawn scaled, so zooming and panning
-    // never re-rasterize the page.
-    private var inkLayerSize: CGSize = .zero
-    private var inkLayerScale: CGFloat = 0
+    // inkLayerCount is the immutable prefix represented by every retained
+    // tile. A live stroke stays above the four cached layers until touch-up.
     // Raw samples of the current gesture only. Both smoothing passes are
     // computed from these, so repeated Pencil updates never compound blur.
     private var liveRawSamples: [StrokeSample] = []
@@ -375,8 +391,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                               y: frame.minY + note.minY * frame.height,
                               width: note.width * frame.width,
                               height: note.height * frame.height)
-            // The note sheet and folded corner have a small fixed shadow.
-            return rect.insetBy(dx: -12, dy: -12)
+            // Include the sheet/fold shadow in the canonical tile footprint.
+            let padding = max(12, 20 * frame.width / max(1, inkCacheBasePageWidth))
+            return rect.insetBy(dx: -padding, dy: -padding)
         }
         let points = stroke.shape?.points() ?? stroke.samples.map(\.point)
         guard let first = points.first else { return .null }
@@ -488,9 +505,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func invalidateInkLayers() {
         inkLayerCount = -1
-        inkLayerSize = .zero
-        inkLayerScale = 0
-        inkLayers = [nil, nil, nil, nil]
+        inkTiles.removeAll(keepingCapacity: true)
+        inkTileCacheBytes = 0
+        inkCacheViewportRect = .null
     }
     private struct HistoryEntry {
         let before: [InkStroke]
@@ -2599,67 +2616,92 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return foundChange ? region : .null
     }
 
-    /// Clears and re-renders the current cached layers inside a local-page region.
+    /// Repairs only cached viewport tiles touched by a mutation. Uncached page
+    /// areas stay absent and are rasterized from the current model only if they
+    /// later enter the viewport-plus-margin rectangle.
     private func rebakeInkRegion(_ region: CGRect, previousStrokeCount: Int) -> Bool {
         let frame = pageFrame
         guard frame.width > 0, frame.height > 0,
               inkLayerCount == previousStrokeCount,
-              inkLayerSize.width > 0, inkLayerSize.height > 0 else { return false }
-        // The shared page backing is repaired in place; unrelated strokes
-        // remain as already-rasterized pixels.
-        // Convert the dirty page-space region into the fixed backing's pixel
-        // coordinates. Its resolution is deliberately independent of zoom.
-        let localFrame = CGRect(origin: .zero, size: inkLayerSize)
-        let regionScale = CGSize(width: inkLayerSize.width / frame.width,
-                                 height: inkLayerSize.height / frame.height)
-        let rasterRegion = CGRect(x: region.minX * regionScale.width,
-                                  y: region.minY * regionScale.height,
-                                  width: region.width * regionScale.width,
-                                  height: region.height * regionScale.height)
-        let clippedRegion = rasterRegion.intersection(localFrame)
-        guard !clippedRegion.isNull, !clippedRegion.isEmpty else {
+              inkTiles.values.allSatisfy({ $0.strokeCount == previousStrokeCount }),
+              !region.isNull, !region.isEmpty else { return false }
+
+        let referenceScale = CGSize(width: spatialReferenceWidth / frame.width,
+                                    height: inkReferenceFrame.height / frame.height)
+        let pageRegion = CGRect(x: region.minX * referenceScale.width,
+                                y: region.minY * referenceScale.height,
+                                width: region.width * referenceScale.width,
+                                height: region.height * referenceScale.height)
+            .insetBy(dx: -inkTileCandidateMargin, dy: -inkTileCandidateMargin)
+        let clippedPageRegion = pageRegion.intersection(inkReferenceFrame)
+        guard !clippedPageRegion.isNull, !clippedPageRegion.isEmpty else {
             inkLayerCount = page.strokes.count
+            for key in Array(inkTiles.keys) {
+                guard var tile = inkTiles[key] else { continue }
+                tile.strokeCount = page.strokes.count
+                storeInkTile(tile, for: key)
+            }
             return true
         }
 
-        let normalizedRegion = CGRect(x: region.minX / frame.width,
-                                      y: region.minY / frame.height,
-                                      width: region.width / frame.width,
-                                      height: region.height / frame.height)
-        let localCandidates = strokes(intersecting: normalizedRegion)
-        for layerIndex in 0...3 {
-            let candidates = localCandidates.filter { inkLayer(for: $0) == layerIndex }
-            let intersecting = orderedLayerStrokes(candidates, layer: layerIndex).filter {
-                dirtyRect(for: $0, frame: localFrame).intersects(rasterRegion)
-            }
-            let layer: CGLayer
-            if let existing = inkLayers[layerIndex] {
-                layer = existing
-            } else if !intersecting.isEmpty,
-                      let created = makeInkLayer(size: inkLayerSize,
-                                                 scale: inkLayerScale) {
-                layer = created
-            } else if !intersecting.isEmpty {
+        let queryRegion = clippedPageRegion.insetBy(dx: -inkTileCandidateMargin,
+                                                    dy: -inkTileCandidateMargin)
+        let localCandidates = cachedInkStrokes(
+            intersecting: normalizedInkRect(queryRegion),
+            prefixCount: page.strokes.count)
+        let referenceFrame = inkReferenceFrame
+        for key in Array(inkTiles.keys) where inkTileRect(for: key).intersects(clippedPageRegion) {
+            guard var tile = inkTiles[key], tile.strokeCount == previousStrokeCount else {
                 return false
-            } else {
-                continue
             }
-            guard let bitmap = layer.context else { return false }
-            bitmap.saveGState()
-            bitmap.clip(to: clippedRegion)
-            bitmap.clear(clippedRegion)
-            prepareInkContext(bitmap)
-            for stroke in intersecting {
-                renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
+            let tileContent = inkTileContentRect(for: key)
+            let clippedRegion = clippedPageRegion.intersection(tileContent)
+            guard !clippedRegion.isNull, !clippedRegion.isEmpty else { continue }
+            for layerIndex in 0...3 {
+                let intersecting = orderedLayerStrokes(
+                    localCandidates.filter { inkLayer(for: $0) == layerIndex },
+                    layer: layerIndex).filter {
+                        dirtyRect(for: $0, frame: referenceFrame).intersects(clippedRegion)
+                    }
+                let layer: CGLayer
+                if let existing = tile.layers[layerIndex] {
+                    layer = existing
+                } else if !intersecting.isEmpty,
+                          let created = makeInkLayer(size: tileContent.size, scale: tile.scale) {
+                    layer = created
+                } else if !intersecting.isEmpty {
+                    return false
+                } else {
+                    continue
+                }
+                guard let bitmap = layer.context else { return false }
+                bitmap.saveGState()
+                bitmap.translateBy(x: -tileContent.minX, y: -tileContent.minY)
+                bitmap.clip(to: clippedRegion)
+                bitmap.clear(clippedRegion)
+                prepareInkContext(bitmap)
+                for stroke in intersecting {
+                    renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false,
+                              cachedBase: true)
+                }
+                bitmap.restoreGState()
+                tile.layers[layerIndex] = layer
             }
-            bitmap.restoreGState()
-            inkLayers[layerIndex] = layer
+            tile.strokeCount = page.strokes.count
+            tile.estimatedBytes = inkTileEstimatedBytes(tileContent, scale: tile.scale,
+                                                        layers: tile.layers)
+            storeInkTile(tile, for: key)
         }
 
         inkLayerCount = page.strokes.count
+        // Tiles outside the changed region are still correct; only their model
+        // prefix changed, not their already-composited pixels.
+        for key in Array(inkTiles.keys) {
+            guard var tile = inkTiles[key], tile.strokeCount != page.strokes.count else { continue }
+            tile.strokeCount = page.strokes.count
+            storeInkTile(tile, for: key)
+        }
         invalidateInk(region.offsetBy(dx: frame.minX, dy: frame.minY))
-        // Keep the existing backing resolution across zoom changes. The view
-        // scales this shared raster; unchanged page content is never re-baked.
         return true
     }
 
@@ -2754,19 +2796,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let radius = max(0, radiusInPoints)
         let query = CGRect(x: center.x - radius, y: center.y - radius,
                            width: 2 * radius, height: 2 * radius)
-        let normalizedQuery = CGRect(x: normalizedPoint.x - radius / frame.width,
-                                     y: normalizedPoint.y - radius / frame.height,
-                                     width: 2 * radius / frame.width,
-                                     height: 2 * radius / frame.height)
-        // Omit the global always-rendered set (notably tapes); notes have no
-        // sampled bounds, so add only notes whose actual paper rect overlaps.
-        let candidateIDs = strokeIDs(near: query, includingAlways: false)
+        // Notes and strokes share the same padded page-space grid, so even a
+        // note sheet with no Pencil samples is a local lookup, not a page scan.
+        let candidateIDs = strokeIDs(near: query)
         var indices: [Int] = []
         for id in candidateIDs { indices.append(contentsOf: strokeIndicesByID[id] ?? []) }
-        for index in noteIndices where page.strokes.indices.contains(index) &&
-            StickyNoteGeometry.rect(page.strokes[index]).intersects(normalizedQuery) {
-            indices.append(index)
-        }
         return Array(Set(indices)).sorted()
     }
 
@@ -2784,13 +2818,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                            y: frame.minY + normalizedRect.minY * frame.height,
                            width: normalizedRect.width * frame.width,
                            height: normalizedRect.height * frame.height)
-        let candidateIDs = strokeIDs(near: query, includingAlways: false)
+        let candidateIDs = strokeIDs(near: query)
         var indices: [Int] = []
         for id in candidateIDs { indices.append(contentsOf: strokeIndicesByID[id] ?? []) }
-        for index in noteIndices where page.strokes.indices.contains(index) &&
-            StickyNoteGeometry.rect(page.strokes[index]).intersects(normalizedRect) {
-            indices.append(index)
-        }
         return Array(Set(indices)).sorted()
             .compactMap { page.strokes.indices.contains($0) ? page.strokes[$0] : nil }
     }
@@ -3263,10 +3293,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             transformBackdropRect.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY)
         guard !transformBackdropRect.isNull, !transformBackdropRect.isEmpty else { return }
 
-        let canvasQuery = transformBackdropRect.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY)
-        let candidates = strokeIDs(near: canvasQuery, includingAlways: true)
+        let normalizedBackdrop = CGRect(
+            x: transformBackdropRect.minX / frame.width,
+            y: transformBackdropRect.minY / frame.height,
+            width: transformBackdropRect.width / frame.width,
+            height: transformBackdropRect.height / frame.height)
+        let backdropStrokes = strokes(intersecting: normalizedBackdrop)
+        var candidateIDs = Set(backdropStrokes.map(\.id))
+        for stroke in backdropStrokes {
+            if let parent = stroke.noteParent { candidateIDs.insert(parent) }
+        }
         var candidateIndices: [Int] = []
-        for id in candidates { candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? []) }
+        for id in candidateIDs { candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? []) }
         candidateIndices = Array(Set(candidateIndices)).sorted()
         var indicesByLayer: [[Int]] = [[], [], [], []]
         for index in candidateIndices where page.strokes.indices.contains(index) {
@@ -3276,7 +3314,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             indicesByLayer[min(3, max(0, inkLayer(for: stroke)))].append(index)
         }
 
-        let scale = inkLayerScale > 0 ? inkLayerScale : cacheScale(for: frame.size)
+        let scale = cacheScale(for: transformBackdropRect.size)
         let localFrame = frame
         for layerIndex in 0...3 where !indicesByLayer[layerIndex].isEmpty {
             guard let layer = makeInkLayer(size: transformBackdropRect.size, scale: scale),
@@ -4114,7 +4152,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: area.size))
             ctx.translateBy(x: -area.minX, y: -area.minY)
-            self.drawInk(in: ctx, frame: frame)
+            self.drawInk(in: ctx, frame: frame, limitedTo: area)
         }
         presenter.present(SelectionScreenshotViewController(image: image), animated: true)
     }
@@ -5116,9 +5154,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
-        // Existing ink is a retained page backing; gestures only transform or
-        // composite those pixels. The vector strokes are rendered for live
-        // input and when their own cached region is changed.
+        // Existing ink is a bounded set of page-coordinate tiles; gestures
+        // composite overlapping pixels and bake only newly entered tiles.
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
         if rect.intersects(paperZone) {
@@ -5133,56 +5170,301 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         drawCachedInk(in: ctx, frame: frame, dirty: rect)
     }
 
+    private var inkReferenceFrame: CGRect {
+        CGRect(x: 0, y: 0, width: spatialReferenceWidth,
+               height: spatialReferenceWidth * InkGeometry.pageAspect)
+    }
+
+    private func inkTileRect(for key: InkTileKey) -> CGRect {
+        let x = CGFloat(key.x) * inkTileSize
+        let y = CGFloat(key.y) * inkTileSize
+        guard x < inkReferenceFrame.maxX, y < inkReferenceFrame.maxY else { return .null }
+        return CGRect(x: x, y: y,
+                      width: min(inkTileSize, inkReferenceFrame.maxX - x),
+                      height: min(inkTileSize, inkReferenceFrame.maxY - y))
+    }
+
+    // A small overlap keeps antialiasing and thick nib edges seamless. Each
+    // tile is still clipped to its core rectangle when it is composited.
+    private func inkTileContentRect(for key: InkTileKey) -> CGRect {
+        inkTileRect(for: key).insetBy(dx: -inkTileBleed, dy: -inkTileBleed)
+    }
+
+    private func referenceRect(for screenRect: CGRect, frame: CGRect) -> CGRect {
+        guard frame.width > 0, frame.height > 0 else { return .null }
+        let scaleX = spatialReferenceWidth / frame.width
+        let scaleY = inkReferenceFrame.height / frame.height
+        return CGRect(x: (screenRect.minX - frame.minX) * scaleX,
+                      y: (screenRect.minY - frame.minY) * scaleY,
+                      width: screenRect.width * scaleX,
+                      height: screenRect.height * scaleY)
+    }
+
+    private func normalizedInkRect(_ referenceRect: CGRect) -> CGRect {
+        guard !referenceRect.isNull, !referenceRect.isEmpty else { return .null }
+        return CGRect(x: referenceRect.minX / inkReferenceFrame.width,
+                      y: referenceRect.minY / inkReferenceFrame.height,
+                      width: referenceRect.width / inkReferenceFrame.width,
+                      height: referenceRect.height / inkReferenceFrame.height)
+    }
+
+    private func inkTileKeys(intersecting rect: CGRect) -> [InkTileKey] {
+        let clipped = rect.intersection(inkReferenceFrame)
+        guard !clipped.isNull, !clipped.isEmpty else { return [] }
+        let minimumX = max(0, Int(floor(clipped.minX / inkTileSize)))
+        let minimumY = max(0, Int(floor(clipped.minY / inkTileSize)))
+        let maximumX = max(minimumX, Int(floor((clipped.maxX - 0.001) / inkTileSize)))
+        let maximumY = max(minimumY, Int(floor((clipped.maxY - 0.001) / inkTileSize)))
+        var result: [InkTileKey] = []
+        for y in minimumY...maximumY {
+            for x in minimumX...maximumX { result.append(InkTileKey(x: x, y: y)) }
+        }
+        return result
+    }
+
+    private func inkViewportReferenceRects(frame: CGRect) -> (visible: CGRect, cache: CGRect) {
+        let visibleScreenRect = canvasRect.intersection(frame)
+        guard !visibleScreenRect.isNull, !visibleScreenRect.isEmpty else {
+            return (.null, .null)
+        }
+        let visible = referenceRect(for: visibleScreenRect, frame: frame)
+        let cache = visible.insetBy(dx: -inkTileViewportMargin,
+                                    dy: -inkTileViewportMargin)
+            .intersection(inkReferenceFrame)
+        return (visible, cache)
+    }
+
+    private func cachedInkStrokes(intersecting normalizedRect: CGRect,
+                                  prefixCount: Int) -> [InkStroke] {
+        let candidates = strokes(intersecting: normalizedRect)
+        var identifiers = Set(candidates.map(\.id))
+        for stroke in candidates {
+            if let parent = stroke.noteParent { identifiers.insert(parent) }
+        }
+        var indices = Set<Int>()
+        for id in identifiers {
+            for index in strokeIndicesByID[id] ?? [] where index < prefixCount {
+                indices.insert(index)
+            }
+        }
+        let source = transformTouch != nil ? transformBefore : page.strokes
+        return indices.sorted().compactMap { index in
+            guard source.indices.contains(index), page.strokes.indices.contains(index),
+                  source[index].id == page.strokes[index].id else {
+                return nil
+            }
+            return source[index]
+        }
+    }
+
+    private func inkTileEstimatedBytes(_ contentRect: CGRect, scale: CGFloat,
+                                       layers: [CGLayer?]) -> Int {
+        let count = layers.reduce(0) { $0 + ($1 == nil ? 0 : 1) }
+        guard count > 0 else { return 0 }
+        let pixels = contentRect.width * contentRect.height * scale * scale
+        return Int(pixels * CGFloat(count) * 4)
+    }
+
+    private func storeInkTile(_ tile: InkTile, for key: InkTileKey) {
+        let previous = inkTiles[key]?.estimatedBytes ?? 0
+        inkTileCacheBytes = max(0, inkTileCacheBytes - previous + tile.estimatedBytes)
+        inkTiles[key] = tile
+    }
+
+    private func removeInkTile(_ key: InkTileKey) {
+        guard let removed = inkTiles.removeValue(forKey: key) else { return }
+        inkTileCacheBytes = max(0, inkTileCacheBytes - removed.estimatedBytes)
+    }
+
+    private func inkTileScale(frame: CGRect, keys: [InkTileKey]) -> CGFloat {
+        let displayScale = window?.screen.scale ?? UIScreen.main.scale
+        let pixelsPerReferencePoint = displayScale * frame.width / spatialReferenceWidth
+        let maximumScale = inkTileRasterLimit / (inkTileSize + 2 * inkTileBleed)
+        let allocatedArea = keys.reduce(CGFloat(0)) { area, key in
+            let content = inkTileContentRect(for: key)
+            return area + content.width * content.height
+        }
+        // Reserve four RGBA surfaces per logical tile. The budget is tied to
+        // the currently retained rectangle, not a whole-page zoom multiplier.
+        let bytesAtUnitScale = Double(allocatedArea * 4 * 4)
+        let memoryScale = sqrt(Double(inkTileMemoryLimit) / max(1, bytesAtUnitScale))
+        return min(maximumScale,
+                   max(1, min(pixelsPerReferencePoint, CGFloat(memoryScale))))
+    }
+
+    private func makeInkTile(_ key: InkTileKey, scale: CGFloat,
+                             strokeCount: Int) -> InkTile? {
+        let coreRect = inkTileRect(for: key)
+        guard !coreRect.isNull, !coreRect.isEmpty else { return nil }
+        let contentRect = inkTileContentRect(for: key)
+        let queryRect = contentRect.insetBy(dx: -inkTileCandidateMargin,
+                                            dy: -inkTileCandidateMargin)
+        let candidates = cachedInkStrokes(intersecting: normalizedInkRect(queryRect),
+                                          prefixCount: strokeCount)
+        var tile = InkTile()
+        tile.scale = scale
+        tile.strokeCount = strokeCount
+        inkTileAccessClock &+= 1
+        tile.lastUse = inkTileAccessClock
+        for layerIndex in 0...3 {
+            let relevant = candidates.filter {
+                inkLayer(for: $0) == layerIndex &&
+                    dirtyRect(for: $0, frame: inkReferenceFrame).intersects(contentRect)
+            }
+            guard !relevant.isEmpty else { continue }
+            guard let layer = makeInkLayer(size: contentRect.size, scale: scale),
+                  let bitmap = layer.context else { return nil }
+            bitmap.saveGState()
+            bitmap.translateBy(x: -contentRect.minX, y: -contentRect.minY)
+            bitmap.clip(to: contentRect)
+            prepareInkContext(bitmap)
+            for stroke in orderedLayerStrokes(relevant, layer: layerIndex) {
+                renderInk(stroke, in: bitmap, frame: inkReferenceFrame, preview: false,
+                          cachedBase: true)
+            }
+            bitmap.restoreGState()
+            tile.layers[layerIndex] = layer
+        }
+        tile.estimatedBytes = inkTileEstimatedBytes(contentRect, scale: scale,
+                                                    layers: tile.layers)
+        return tile
+    }
+
+    private func trimInkTiles(visibleRect: CGRect) {
+        while inkTileCacheBytes > inkTileMemoryLimit {
+            let candidates = inkTiles.keys.filter {
+                !visibleRect.intersects(inkTileRect(for: $0))
+            }
+            guard let oldest = candidates.min(by: {
+                (inkTiles[$0]?.lastUse ?? 0) < (inkTiles[$1]?.lastUse ?? 0)
+            }) else { return }
+            removeInkTile(oldest)
+        }
+    }
+
+    @discardableResult
+    private func ensureViewportInkTiles(frame: CGRect,
+                                        allowResolutionUpgrade: Bool = true) -> Bool {
+        guard frame.width > 0, frame.height > 0 else { return false }
+        if inkLayerCount < 0 {
+            rebuildStrokeIndex()
+            inkLayerCount = page.strokes.count
+        }
+        guard inkLayerCount <= page.strokes.count else { return false }
+        if inkCacheBasePageWidth <= 0 { inkCacheBasePageWidth = pageSize.width }
+        let regions = inkViewportReferenceRects(frame: frame)
+        guard !regions.cache.isNull, !regions.cache.isEmpty else {
+            for key in Array(inkTiles.keys) { removeInkTile(key) }
+            inkCacheViewportRect = .null
+            return true
+        }
+
+        let keys = inkTileKeys(intersecting: regions.cache)
+        let wanted = Set(keys)
+        for key in Array(inkTiles.keys) where !wanted.contains(key) { removeInkTile(key) }
+        inkCacheViewportRect = regions.cache
+        let targetScale = inkTileScale(frame: frame, keys: keys)
+        for key in keys {
+            if let current = inkTiles[key] {
+                let mustRefresh = current.strokeCount != inkLayerCount
+                let shouldSharpen = allowResolutionUpgrade &&
+                    targetScale > current.scale * 1.08
+                var tile = current
+                inkTileAccessClock &+= 1
+                tile.lastUse = inkTileAccessClock
+                if mustRefresh || shouldSharpen {
+                    guard let updated = makeInkTile(key,
+                        scale: max(current.scale, shouldSharpen ? targetScale : current.scale),
+                        strokeCount: inkLayerCount) else { return false }
+                    tile = updated
+                }
+                storeInkTile(tile, for: key)
+            } else {
+                guard let tile = makeInkTile(key, scale: targetScale,
+                                              strokeCount: inkLayerCount) else { return false }
+                storeInkTile(tile, for: key)
+            }
+        }
+        trimInkTiles(visibleRect: regions.visible)
+        return true
+    }
+
+    private func drawInkTiles(in ctx: CGContext, frame: CGRect,
+                              clippedTo clipRect: CGRect,
+                              layerIndex requestedLayer: Int? = nil) {
+        let visibleClip = frame.intersection(clipRect)
+        guard !visibleClip.isNull, !visibleClip.isEmpty else { return }
+        let referenceClip = referenceRect(for: visibleClip, frame: frame)
+        let keys = inkTiles.keys.filter { inkTileRect(for: $0).intersects(referenceClip) }
+            .sorted { $0.y == $1.y ? $0.x < $1.x : $0.y < $1.y }
+        let scaleX = frame.width / spatialReferenceWidth
+        let scaleY = frame.height / inkReferenceFrame.height
+        ctx.saveGState()
+        ctx.clip(to: visibleClip)
+        ctx.interpolationQuality = .high
+        for key in keys {
+            guard let tile = inkTiles[key] else { continue }
+            let coreRect = inkTileRect(for: key)
+            let contentRect = inkTileContentRect(for: key)
+            let coreScreenRect = CGRect(
+                x: frame.minX + coreRect.minX * scaleX,
+                y: frame.minY + coreRect.minY * scaleY,
+                width: coreRect.width * scaleX,
+                height: coreRect.height * scaleY)
+            let contentScreenOrigin = CGPoint(
+                x: frame.minX + contentRect.minX * scaleX,
+                y: frame.minY + contentRect.minY * scaleY)
+            for layerIndex in (requestedLayer.map { [$0] } ?? [0, 1, 2, 3]) {
+                guard tile.layers.indices.contains(layerIndex),
+                      let layer = tile.layers[layerIndex] else { continue }
+                ctx.saveGState()
+                ctx.clip(to: coreScreenRect)
+                ctx.translateBy(x: contentScreenOrigin.x, y: contentScreenOrigin.y)
+                ctx.scaleBy(x: scaleX, y: scaleY)
+                ctx.draw(layer, at: .zero)
+                ctx.restoreGState()
+            }
+        }
+        ctx.restoreGState()
+    }
+
     private func drawCachedInk(in ctx: CGContext, frame: CGRect, dirty: CGRect) {
-        // Transient edits keep the established live renderer. Erasing alone
-        // limits candidates to the dirty region; geometry-wide edits stay full.
+        // Live eraser redraws only indexed strokes within its dirty sweep. The
+        // retained tiles are untouched until the collected edits are committed.
         if activePencil != nil && tool == .eraser {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true,
                     limitedTo: dirty)
             return
         }
-        // Selection edits keep the retained page raster. Only the source
-        // region is replaced with a small retained backdrop and moved ink.
+        if inkLayerCount < 0 || inkLayerCount > page.strokes.count { rebuildInkLayers() }
+        let canSharpen = spring == nil && !recognizerPinching && fingers.count < 2
+        guard ensureViewportInkTiles(frame: frame, allowResolutionUpgrade: canSharpen) else {
+            // Allocation failure remains visually correct and local: use the
+            // spatial index for this dirty rectangle, never replay the page.
+            drawInk(in: ctx, frame: frame, includePredictedGhost: true,
+                    limitedTo: dirty)
+            return
+        }
         if transformTouch != nil {
-            guard transformBackdropReady, inkLayerCount >= 0,
-                  inkLayerCount <= page.strokes.count,
-                  inkLayerSize.width > 0, inkLayerSize.height > 0 else {
-                drawInk(in: ctx, frame: frame, includePredictedGhost: true)
+            guard transformBackdropReady else {
+                drawInk(in: ctx, frame: frame, includePredictedGhost: true,
+                        limitedTo: dirty)
                 return
             }
             drawSelectionTransform(in: ctx, frame: frame, dirty: dirty)
             return
         }
-        // The retained raster is usable whenever it still describes the page.
-        // Its SIZE may differ from the viewport: the pixels are then scaled,
-        // which is the only permitted difference while zooming or panning.
-        guard inkLayerCount >= 0, inkLayerSize.width > 0, inkLayerSize.height > 0,
-              inkLayerCount <= page.strokes.count else {
-            drawInk(in: ctx, frame: frame, includePredictedGhost: true)
-            return
-        }
+
         let writing = activePencil != nil && tool != .lasso
-        let rasterMatchesViewport = inkLayerSize == frame.size
-        // Strokes beyond the retained prefix are not rasterized yet. They are
-        // painted live, exactly like the stroke that is currently written.
-        let tailStart = inkLayerCount
+        let tailStart = min(max(0, inkLayerCount), page.strokes.count)
         ctx.saveGState()
         ctx.clip(to: frame.intersection(dirty))
+        // Each retained tile has independent marker/ink/tape/note surfaces.
+        // Composite one entire layer at a time so live ink obeys the same
+        // stable stacking order as the cached page while Pencil is drawing.
         for layerIndex in 0...3 {
-            if let layer = inkLayers[layerIndex] {
-                if rasterMatchesViewport {
-                    ctx.draw(layer, at: frame.origin)
-                } else {
-                    // Scale the immutable page backing for this viewport.
-                    // Its vector strokes are not replayed during navigation.
-                    ctx.saveGState()
-                    ctx.translateBy(x: frame.minX, y: frame.minY)
-                    ctx.scaleBy(x: frame.width / inkLayerSize.width,
-                                y: frame.height / inkLayerSize.height)
-                    ctx.draw(layer, at: .zero)
-                    ctx.restoreGState()
-                }
-            }
+            drawInkTiles(in: ctx, frame: frame, clippedTo: dirty,
+                         layerIndex: layerIndex)
             if tailStart < page.strokes.count {
                 for index in tailStart..<page.strokes.count {
                     let current = page.strokes[index]
@@ -5212,28 +5494,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let sourceRect = transformBackdropRect.offsetBy(dx: frame.minX, dy: frame.minY)
         let sourceClip = sourceRect.intersection(clipRect)
 
-        // Draw the existing page raster everywhere except the old selection
-        // footprint. Its underlying, unselected strokes are re-rasterized once
-        // into transformBackdropLayers when the gesture begins.
+        // Existing tiles stay frozen outside the source footprint. Only the
+        // backdrop beneath the selection and the selected strokes are live.
         ctx.saveGState()
         let outside = CGMutablePath()
         outside.addRect(clipRect)
         if !sourceClip.isNull && !sourceClip.isEmpty { outside.addRect(sourceClip) }
         ctx.addPath(outside)
         ctx.clip(using: .evenOdd)
-        for layer in inkLayers {
-            guard let layer else { continue }
-            if inkLayerSize == frame.size {
-                ctx.draw(layer, at: frame.origin)
-            } else {
-                ctx.saveGState()
-                ctx.translateBy(x: frame.minX, y: frame.minY)
-                ctx.scaleBy(x: frame.width / inkLayerSize.width,
-                            y: frame.height / inkLayerSize.height)
-                ctx.draw(layer, at: .zero)
-                ctx.restoreGState()
-            }
-        }
+        drawInkTiles(in: ctx, frame: frame, clippedTo: clipRect)
         if inkLayerCount < page.strokes.count {
             for layerIndex in 0...3 {
                 let tail = (inkLayerCount..<page.strokes.count).filter {
@@ -5256,9 +5525,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ctx.restoreGState()
         }
 
-        // The selected ink is a lightweight live overlay. Draw it over the
-        // current dirty area, not just the original footprint, so it can travel
-        // across the page without rebuilding any of the retained page layers.
         ctx.saveGState()
         ctx.clip(to: clipRect)
         for layerIndex in 0...3 {
@@ -5294,7 +5560,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     /// A small UIKit renderer supplies the same scale/color-space context used
-    /// by UIGraphicsImageRenderer; the retained CGLayer owns the page surface.
+    /// by UIGraphicsImageRenderer; each CGLayer owns one bounded tile surface.
     private func makeInkLayer(size: CGSize, scale: CGFloat) -> CGLayer? {
         guard size.width > 0, size.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
@@ -5318,34 +5584,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         bitmap.setLineJoin(.round)
     }
 
-    /// Full fallback for startup or edits whose changed region cannot be
-    /// bounded safely. Normal single-stroke changes repaint only their region.
+    /// Invalidates stale tile contents and immediately prepares only the
+    /// visible rectangle plus its generous thick-nib prefetch margin.
     private func rebuildInkLayers() {
         rebuildStrokeIndex()
-        commitStrokeToCache(nil)
+        invalidateInkLayers()
+        inkLayerCount = page.strokes.count
+        guard pageFrame.width > 0, pageFrame.height > 0 else { return }
+        _ = ensureViewportInkTiles(frame: pageFrame, allowResolutionUpgrade: false)
+        invalidateInk(bounds)
     }
 
+    // Temporary lasso backdrops use a local renderer. Page ink itself uses
+    // adaptive viewport tiles, capped independently at 1024px per tile.
     private func cacheScale(for size: CGSize) -> CGFloat {
         let displayScale = window?.screen.scale ?? 2
         let maxDimension = max(size.width, size.height)
         guard maxDimension > 0 else { return displayScale }
-        // Retain one bounded CGLayer surface instead of falling back to a full
-        // page render. At extreme zoom cached ink may soften; live ink remains
-        // rendered directly at the view's display scale.
         return min(displayScale, 4096 / maxDimension)
     }
 
     private func rebuildInkLayersIfNeeded(includeStrokeCount: Bool = true) {
-        // A viewport change is only a transform of the retained backing. Do
-        // not schedule page-wide vector rasterization after pinch, pan, spring,
-        // orientation, or layout changes. Only a caller explicitly reporting
-        // a changed page count may request a complete rebuild.
-        guard includeStrokeCount, inkLayerCount != page.strokes.count else { return }
-        rebuildInkLayers()
+        if includeStrokeCount && inkLayerCount != page.strokes.count {
+            rebuildInkLayers()
+            return
+        }
+        _ = ensureViewportInkTiles(frame: pageFrame,
+                                   allowResolutionUpgrade: spring == nil && fingers.count < 2)
     }
 
-    /// Adds a completed stroke to the retained raster. Viewport size and zoom
-    /// never determine whether existing strokes are rasterized again.
+    /// Commits one finished stroke by repairing only the existing tiles crossed
+    /// by its padded bounds. Tiles outside that region retain their pixels.
     private func commitStrokeToCache(_ stroke: InkStroke?) {
         let frame = pageFrame
         guard frame.width > 0, frame.height > 0 else {
@@ -5353,72 +5622,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             invalidateInk(bounds)
             return
         }
-        let size = inkLayerSize.width > 0 && inkLayerSize.height > 0
-            ? inkLayerSize : frame.size
-        let scale = inkLayerScale > 0 ? inkLayerScale : cacheScale(for: size)
-        let localFrame = CGRect(origin: .zero, size: size)
-
         if let stroke, let last = page.strokes.last,
            last.id == stroke.id, inkLayerCount >= 0,
            inkLayerCount == page.strokes.count - 1 {
-            if inkLayer(for: stroke) == 3 {
-                // Notes and their children have special within-layer ordering.
-                // Repair only this stroke's footprint rather than rebuilding
-                // every backing in the document.
-                let dirty = dirtyRect(for: stroke,
-                                      frame: CGRect(origin: .zero, size: frame.size))
-                if rebakeInkRegion(dirty, previousStrokeCount: inkLayerCount) { return }
-            } else {
-                let layerIndex = inkLayer(for: stroke)
-                guard let layer = inkLayers[layerIndex] ?? makeInkLayer(size: size, scale: scale),
-                      let bitmap = layer.context else {
-                    invalidateInkLayers()
-                    invalidateInk(bounds)
-                    return
-                }
-                let dirty = dirtyRect(for: stroke, frame: localFrame)
-                bitmap.saveGState()
-                bitmap.clip(to: dirty)
-                prepareInkContext(bitmap)
-                renderInk(stroke, in: bitmap, frame: localFrame, preview: false)
-                bitmap.restoreGState()
-                inkLayers[layerIndex] = layer
-                inkLayerCount = page.strokes.count
-                inkLayerSize = size
-                inkLayerScale = scale
-                let sx = frame.width / size.width, sy = frame.height / size.height
-                let viewDirty = CGRect(x: frame.minX + dirty.minX * sx,
-                                       y: frame.minY + dirty.minY * sy,
-                                       width: dirty.width * sx,
-                                       height: dirty.height * sy)
-                invalidateInk(viewDirty)
-                return
-            }
+            let dirty = dirtyRect(for: stroke,
+                                  frame: CGRect(origin: .zero, size: frame.size))
+            if rebakeInkRegion(dirty, previousStrokeCount: inkLayerCount) { return }
         }
 
-        // Unknown structural edits retain the safe full fallback. Normal
-        // selection, eraser, history and tape edits use rebakeInkRegion instead.
-        var rebuilt: [CGLayer?] = [nil, nil, nil, nil]
-        for layerIndex in 0...3 {
-            let positions = layerBuckets[layerIndex]
-            guard !positions.isEmpty else { continue }
-            let strokes = positions.map { page.strokes[$0] }
-            guard let layer = makeInkLayer(size: size, scale: scale),
-                  let bitmap = layer.context else {
-                invalidateInkLayers()
-                invalidateInk(bounds)
-                return
-            }
-            prepareInkContext(bitmap)
-            for item in orderedLayerStrokes(strokes, layer: layerIndex) {
-                renderInk(item, in: bitmap, frame: localFrame, preview: false)
-            }
-            rebuilt[layerIndex] = layer
-        }
-        inkLayers = rebuilt
+        // Structural or unbounded edits invalidate tile surfaces, not the page.
+        rebuildStrokeIndex()
+        invalidateInkLayers()
         inkLayerCount = page.strokes.count
-        inkLayerSize = size
-        inkLayerScale = scale
+        _ = ensureViewportInkTiles(frame: frame, allowResolutionUpgrade: false)
         invalidateInk(bounds)
     }
 
@@ -5467,7 +5683,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         strokeBoundsCache.removeAll(keepingCapacity: true)
         strokeBoundsCache.reserveCapacity(page.strokes.count)
         spatialGrid.removeAll(keepingCapacity: true)
-        spatialAlwaysIDs.removeAll(keepingCapacity: true)
         for i in 0..<4 { layerBuckets[i].removeAll(keepingCapacity: true) }
 
         let referenceFrame = CGRect(origin: .zero,
@@ -5504,12 +5719,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 strokeBoundsCache[stroke.id] = bounds
             }
 
-            // Notes, tape shadows, and folds can extend beyond sample centers;
-            // include their IDs for every dirty query. Their bounds are still
-            // indexed, while shape geometry uses its exact sampled outline.
-            if stroke.isNote || stroke.tool == .tape {
-                spatialAlwaysIDs.insert(stroke.id)
-            }
+            // Tape nibs and even sample-less note sheets use padded grid bounds.
             let padded = spatialBounds(for: stroke, referenceFrame: referenceFrame)
             guard !padded.isNull, !padded.isEmpty else { continue }
             let minCellX = Int(floor(padded.minX / spatialCell))
@@ -5531,9 +5741,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return (cx &* 73_856_093) ^ (cy &* 19_349_663)
     }
 
-    /// Store padded sample bounds. Notes and tape are additionally carried in
-    /// spatialAlwaysIDs for eraser draws, since their folds/shadows exceed them.
+    /// Store padded sample bounds. Notes are queried by their paper rectangles;
+    /// tapes use their real padded nib bounds rather than a global always-set.
     private func spatialBounds(for stroke: InkStroke, referenceFrame: CGRect) -> CGRect {
+        if stroke.isNote {
+            let note = StickyNoteGeometry.rect(stroke)
+            let rect = CGRect(x: referenceFrame.minX + note.minX * referenceFrame.width,
+                              y: referenceFrame.minY + note.minY * referenceFrame.height,
+                              width: note.width * referenceFrame.width,
+                              height: note.height * referenceFrame.height)
+            return rect.insetBy(dx: -inkTileCandidateMargin,
+                                dy: -inkTileCandidateMargin)
+        }
         guard let first = stroke.samples.first else { return .null }
         var minX = CGFloat(first.x), maxX = CGFloat(first.x)
         var minY = CGFloat(first.y), maxY = CGFloat(first.y)
@@ -5550,22 +5769,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       y: (a.y + b.y - height) / 2, width: width, height: height)
     }
 
-    /// Returns a conservative superset of IDs whose padded page bounds touch a
-    /// canvas dirty rect. Stroke bounds already include the full nib footprint;
-    /// a 12pt query margin covers antialiasing without collecting a page-sized set.
+    /// Returns only indexed IDs whose padded bounds touch a dirty rectangle.
+    /// Notes are added by rectangle queries; no page-wide always-rendered set.
     private func strokeIDs(near canvasRect: CGRect) -> Set<UUID> {
-        strokeIDs(near: canvasRect, includingAlways: true)
-    }
-
-    private func strokeIDs(near canvasRect: CGRect,
-                           includingAlways: Bool) -> Set<UUID> {
-        guard !canvasRect.isNull, !canvasRect.isEmpty else {
-            return Set(strokeIndicesByID.keys)
-        }
+        guard !canvasRect.isNull, !canvasRect.isEmpty else { return [] }
         let frame = pageFrame
-        guard frame.width > 0, frame.height > 0 else {
-            return Set(strokeIndicesByID.keys)
-        }
+        guard frame.width > 0, frame.height > 0 else { return [] }
         let padded = canvasRect.insetBy(dx: -12, dy: -12)
         let scaleX = spatialReferenceWidth / frame.width
         let scaleY = spatialReferenceWidth * InkGeometry.pageAspect / frame.height
@@ -5578,7 +5787,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let maxCellX = Int(floor(query.maxX / spatialCell))
         let minCellY = Int(floor(query.minY / spatialCell))
         let maxCellY = Int(floor(query.maxY / spatialCell))
-        var result = includingAlways ? spatialAlwaysIDs : []
+        var result = Set<UUID>()
         for cellY in minCellY...maxCellY {
             for cellX in minCellX...maxCellX {
                 let centerX = (CGFloat(cellX) + 0.5) * spatialCell
@@ -5598,12 +5807,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                          limitedTo dirty: CGRect? = nil) {
         var limitedBuckets: [[Int]]?
         if let dirty {
-            let candidateIDs = strokeIDs(near: dirty)
+            let referenceDirty = referenceRect(for: dirty, frame: pageFrame)
+            let normalizedDirty = normalizedInkRect(referenceDirty)
+            let candidates = strokes(intersecting: normalizedDirty)
+            var candidateIDs = Set(candidates.map(\.id))
+            for stroke in candidates {
+                if let parent = stroke.noteParent { candidateIDs.insert(parent) }
+            }
             var candidateIndices: [Int] = []
             for id in candidateIDs {
                 candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
             }
-            candidateIndices.sort()
+            candidateIndices = Array(Set(candidateIndices)).sorted()
             var buckets: [[Int]] = [[], [], [], []]
             for index in candidateIndices where page.strokes.indices.contains(index) {
                 let layer = min(3, max(0, inkLayer(for: page.strokes[index])))
@@ -5667,13 +5882,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ctx.restoreGState()
     }
 
-    private func noteFoldSize(_ rect: CGRect, collapsed: Bool) -> CGFloat {
-        min((collapsed ? 9 : 13) * pageFrame.width / 720,
+    private func noteFoldSize(_ rect: CGRect, collapsed: Bool,
+                              frameWidth: CGFloat) -> CGFloat {
+        min((collapsed ? 9 : 13) * frameWidth / 720,
             rect.width / 3, rect.height / 3)
     }
 
-    private func notePath(_ rect: CGRect, collapsed: Bool) -> UIBezierPath {
-        let corner: CGFloat = min((collapsed ? 4 : 9) * pageFrame.width / 720,
+    private func notePath(_ rect: CGRect, collapsed: Bool,
+                          frameWidth: CGFloat) -> UIBezierPath {
+        let corner: CGFloat = min((collapsed ? 4 : 9) * frameWidth / 720,
                                   rect.width / 4, rect.height / 4)
         // Both states retain a continuous rounded sheet. The folded triangle
         // is a shaded overlay, never a complementary cutout in the paper.
@@ -5681,7 +5898,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func renderInk(_ stroke: InkStroke, in ctx: CGContext,
-                           frame: CGRect, preview: Bool, opacity: CGFloat = 1) {
+                           frame: CGRect, preview: Bool, opacity: CGFloat = 1,
+                           cachedBase: Bool = false) {
         // Parent ownership is decided on touch-down. Preserve samples beyond
         // the note edges, but never paint them beyond the expanded note.
         ctx.saveGState()
@@ -5689,19 +5907,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Preview the *effective* parent during a drag, not the stale
         // stored parent. A target note clips immediately; outside shows the
         // whole ink until it is committed to the paper on release.
-        let transferring = transformTouch != nil && selectedIDs.contains(stroke.id) &&
+        let transferring = !cachedBase && transformTouch != nil &&
+            selectedIDs.contains(stroke.id) &&
             (dropTargetNoteID != nil || dragSourceNoteID != nil)
         let parentID = transferring ? dropTargetNoteID : stroke.noteParent
         if let parentID {
-            guard let index = strokeIndex[parentID], index < page.strokes.count,
-                  page.strokes[index].isNote,
-                  !page.strokes[index].noteCollapsed else { return }
-            let parent = page.strokes[index]
+            let source = cachedBase && transformTouch != nil ? transformBefore : page.strokes
+            guard let index = strokeIndex[parentID], source.indices.contains(index),
+                  source[index].id == parentID, source[index].isNote,
+                  !source[index].noteCollapsed else { return }
+            let parent = source[index]
             let box = StickyNoteGeometry.rect(parent)
             let clip = CGRect(x: frame.minX + box.minX * frame.width,
                               y: frame.minY + box.minY * frame.height,
                               width: box.width * frame.width, height: box.height * frame.height)
-            ctx.addPath(notePath(clip, collapsed: false).cgPath)
+            ctx.addPath(notePath(clip, collapsed: false, frameWidth: frame.width).cgPath)
             ctx.clip(using: .evenOdd)
         }
         let appearance = stroke.appearance
@@ -5715,17 +5935,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let noteRect = CGRect(x: frame.minX + box.minX * frame.width,
                 y: frame.minY + box.minY * frame.height,
                 width: box.width * frame.width, height: box.height * frame.height)
-            ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 7,
+            let tileMetricScale = frame.width == spatialReferenceWidth
+                ? spatialReferenceWidth / max(1, inkCacheBasePageWidth) : CGFloat(1)
+            ctx.setShadow(offset: CGSize(width: 0, height: 3 * tileMetricScale),
+                          blur: 7 * tileMetricScale,
                           color: UIColor.black.withAlphaComponent(0.17).cgColor)
             color.setFill()
-            notePath(noteRect, collapsed: stroke.noteCollapsed).fill()
+            notePath(noteRect, collapsed: stroke.noteCollapsed, frameWidth: frame.width).fill()
             ctx.setShadow(offset: .zero, blur: 0)
             if stroke.noteCollapsed {
                 ctx.setStrokeColor(foldedColor.cgColor)
-                ctx.setLineWidth(2.4 * pageFrame.width / 720)
+                ctx.setLineWidth(2.4 * frame.width / 720)
                 let inset = noteRect.insetBy(dx: 1.5, dy: 1.5)
                 let outline = UIBezierPath(roundedRect: inset,
-                    cornerRadius: min(3 * pageFrame.width / 720,
+                    cornerRadius: min(3 * frame.width / 720,
                                       inset.width / 5, inset.height / 5))
                 // Draw the complete icon outline first; the shaded flap and
                 // its shadow then cover it naturally, without a reverse-corner mask.
@@ -5733,12 +5956,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 ctx.strokePath()
             }
             // Keep the one desired dark, sharp-edged triangle and its shadow.
-            let fold = noteFoldSize(noteRect, collapsed: stroke.noteCollapsed)
+            let fold = noteFoldSize(noteRect, collapsed: stroke.noteCollapsed,
+                                    frameWidth: frame.width)
             let triangle = StickyNoteGeometry.foldTriangle(in: noteRect, size: fold)
             ctx.saveGState()
-            ctx.addPath(notePath(noteRect, collapsed: stroke.noteCollapsed).cgPath)
+            ctx.addPath(notePath(noteRect, collapsed: stroke.noteCollapsed, frameWidth: frame.width).cgPath)
             ctx.clip(using: .evenOdd)
-            ctx.setShadow(offset: CGSize(width: 1, height: 2), blur: 4,
+            ctx.setShadow(offset: CGSize(width: tileMetricScale,
+                                          height: 2 * tileMetricScale),
+                          blur: 4 * tileMetricScale,
                           color: UIColor.black.withAlphaComponent(0.28).cgColor)
             ctx.setFillColor(foldedColor.cgColor)
             if triangle.count == 3 {
@@ -6175,7 +6401,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 x: frame.minX + position.x * frame.width - radiusX,
                 y: frame.minY + position.y * frame.height - radiusY,
                 width: 2 * radiusX, height: 2 * radiusY)
-            let candidateIDs = strokeIDs(near: query, includingAlways: false)
+            let candidateIDs = strokeIDs(near: query)
             var nearby: [Int] = []
             for id in candidateIDs {
                 if let indices = strokeIndicesByID[id] {
@@ -6358,7 +6584,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let frame = pageFrame
         let localFrame = CGRect(origin: .zero, size: frame.size)
         let sweep = eraserSweepRect(for: points, frame: frame, inkPadding: 0)
-        let candidateIDs = strokeIDs(near: sweep, includingAlways: true)
+        let candidateIDs = strokeIDs(near: sweep)
         var candidateIndices: [Int] = []
         for id in candidateIDs {
             candidateIndices.append(contentsOf: strokeIndicesByID[id] ?? [])
