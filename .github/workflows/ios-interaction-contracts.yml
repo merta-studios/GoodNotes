@@ -28,6 +28,13 @@ jobs:
             "$RUNNER_TEMP/main.swift" \
             "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/ShapeChains.swift"
           "$RUNNER_TEMP/shape-contract"
+      - name: Compile PencilKit width contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/pencilkit_width_contract.swift "$RUNNER_TEMP/main.swift"
+          xcrun swiftc -o "$RUNNER_TEMP/pk-width-contract" "$RUNNER_TEMP/main.swift"
+          "$RUNNER_TEMP/pk-width-contract"
       - name: Compile pen button contract
         shell: bash
         run: |
