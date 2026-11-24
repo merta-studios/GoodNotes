@@ -1,6 +1,6 @@
 import Foundation
 
-// Pure-Swift mirror of the V69 PencilKit width projection. PencilKit itself
+// Pure-Swift mirror of the V70 PencilKit width projection. PencilKit itself
 // cannot run here; this checks that the anchor + stroke-transform arithmetic
 // stays linear, visible and free of the upper clamp for every pen family.
 
@@ -55,4 +55,4 @@ for size in [CGFloat(0.49), 1.0, 1.8] {
 }
 assert(min(64, max(0.001, 74.9 / 8)) * 8 > 60, "tool width caps must not clamp the result")
 
-print("OK: V69 anchor/transform widths stay visible, linear and uncapped")
+print("OK: V70 anchor/transform widths stay visible, linear and uncapped")
