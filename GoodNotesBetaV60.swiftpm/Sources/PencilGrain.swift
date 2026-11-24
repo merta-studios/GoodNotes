@@ -13,10 +13,12 @@ enum PencilGrain {
                (UInt64(sequence) &* 0x94d049bb133111eb) ^ 0x78a35e3c6d9124bf
     }
 
+    @discardableResult
     static func draw(in ctx: CGContext, at center: CGPoint, diameter: CGFloat,
                      altitude: CGFloat, azimuth: CGFloat, force: CGFloat,
                      seed initial: UInt64, opacity: CGFloat = 1,
-                     previewQuality: Bool = false, particleScale: CGFloat = 1) {
+                     previewQuality: Bool = false, particleScale: CGFloat = 1,
+                     densityScale: CGFloat = 1) -> Int {
         let pressure = max(0, min(1, force))
         let tilt = max(0, min(1, 1 - altitude / (.pi / 2)))
         // Width changes the footprint/count, not individual grain thickness.
@@ -42,10 +44,11 @@ enum PencilGrain {
         let density: CGFloat = (3 + 16 * pow(pressure, 1.6)) * pressureFactor
         let tiltFactor: CGFloat = 1 + 0.55 * tilt
         let widePressed = max(0, min(1, (footprint - 5) / 11)) * pow(pressure, 1.4)
-        let count: Int = previewQuality ? min(180, max(6, Int(
+        let baseCount: Int = previewQuality ? min(180, max(6, Int(
             (18 + 15 * pressure) * pow(footprint / 3, 2) * (1 + 0.25 * tilt)))) :
             min(190, max(1, Int(density * pow(footprint / 4.2, 1.35) * tiltFactor *
                             (1 + 1.7 * widePressed))))
+        let count = max(1, Int((CGFloat(baseCount) * max(0.1, min(1, densityScale))).rounded()))
         let c = cos(azimuth), s = sin(azimuth)
         var state = initial
         func random() -> CGFloat {
@@ -75,5 +78,6 @@ enum PencilGrain {
             ctx.fillEllipse(in: CGRect(x: x - dot, y: y - dot,
                                        width: 2 * dot, height: 2 * dot))
         }
+        return count
     }
 }

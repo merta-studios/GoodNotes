@@ -161,6 +161,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let homeButton = PreparedBarButton(frame: .zero)
     private let diagnosticRecordingDot = UIView()
     private let performanceDiagnostics = PerformanceDiagnostics()
+    private var renderQuality = RenderQualitySettings.default
     private var diagnosticDisplayLink: CADisplayLink?
     private var lastDiagnosticFrameTimestamp: CFTimeInterval?
     private var diagnosticPanelVisible = false
@@ -306,6 +307,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var layers: [CGLayer?] = [nil, nil, nil, nil]
         var scale: CGFloat = 1
         var strokeCount: Int = 0
+        var renderQuality = RenderQualitySettings.default
         var lastUse: UInt64 = 0
         var estimatedBytes: Int = 0
     }
@@ -475,7 +477,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func drawPredictedGhost(in ctx: CGContext, frame: CGRect) {
         guard activePencil != nil, let ghost = predictedGhostInk else { return }
-        renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55)
+        renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55,
+                  stage: .predictedGhost)
     }
 
     /// Invalidate the bounded tail that smoothing or the current nib can alter.
@@ -2371,7 +2374,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard let presenter else { return }
         let panel = PerformanceDiagnosticsViewController(
             diagnostics: performanceDiagnostics,
-            contextProvider: { [weak self] in self?.diagnosticContext() ?? "Canvas nicht verfügbar" })
+            contextProvider: { [weak self] in self?.diagnosticContext() ?? "Canvas nicht verfügbar" },
+            renderQuality: renderQuality)
+        panel.onQualityChange = { [weak self] quality in self?.updateRenderQuality(quality) }
         panel.onStart = { [weak self] in self?.startDiagnosticCapture() }
         panel.onStop = { [weak self] in self?.stopDiagnosticCapture() }
         panel.onVisibilityChange = { [weak self] visible in
@@ -2379,6 +2384,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         setDiagnosticPanelVisible(true)
         presenter.present(panel, animated: true)
+    }
+
+    private func diagnosticInteractionPath() -> String {
+        if draggingFloating { return "BAR-ZIEHEN" }
+        if lassoTouch != nil { return "LASSO-\(lassoMode.rawValue.uppercased())" }
+        if transformTouch != nil { return "AUSWAHL-TRANSFORM" }
+        if activePencil != nil { return "PENCIL-\(tool.rawValue.uppercased())" }
+        if recognizerPinching || fingers.count > 1 { return "PINCH" }
+        if !fingers.isEmpty { return "PAN" }
+        if spring != nil { return "NACHLAUF" }
+        return "LEERLAUF"
     }
 
     private func diagnosticContext() -> String {
@@ -2390,7 +2406,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         else { active = "Ruhezustand" }
         let toolName = preparedTool?.rawValue ?? tool.rawValue
         let bytesMB = Double(inkTileCacheBytes) / 1_048_576
+        var strokeCountsByTool: [String: Int] = [:]
+        var sampleCountsByTool: [String: Int] = [:]
+        var totalSamples = 0
+        for stroke in page.strokes {
+            let toolName = stroke.tool.rawValue
+            totalSamples += stroke.samples.count
+            strokeCountsByTool[toolName, default: 0] += 1
+            sampleCountsByTool[toolName, default: 0] += stroke.samples.count
+        }
+        let sampleValueMiB = Double(totalSamples) * Double(MemoryLayout<StrokeSample>.stride) / 1_048_576
+        let perToolCounts = strokeCountsByTool.keys.sorted().map {
+            "\($0)=\(strokeCountsByTool[$0] ?? 0) Striche/\(sampleCountsByTool[$0] ?? 0) Samples"
+        }.joined(separator: " | ")
         let normalizedViewport = normalizedInkRect(inkViewportReferenceRects(frame: pageFrame).visible)
+        let visibleCandidates = normalizedViewport.isNull ? [] : strokes(intersecting: normalizedViewport)
+        var visibleStrokeCountsByTool: [String: Int] = [:]
+        var visibleSampleCountsByTool: [String: Int] = [:]
+        var visibleCandidateSamples = 0
+        for stroke in visibleCandidates {
+            let toolName = stroke.tool.rawValue
+            visibleCandidateSamples += stroke.samples.count
+            visibleStrokeCountsByTool[toolName, default: 0] += 1
+            visibleSampleCountsByTool[toolName, default: 0] += stroke.samples.count
+        }
+        let visiblePerToolCounts = visibleStrokeCountsByTool.keys.sorted().map {
+            "\($0)=\(visibleStrokeCountsByTool[$0] ?? 0) Striche/\(visibleSampleCountsByTool[$0] ?? 0) Samples"
+        }.joined(separator: " | ")
         let viewportDescription: String
         if normalizedViewport.isNull {
             viewportDescription = "Sichtbarer Seitenausschnitt normiert: nicht verfügbar"
@@ -2399,18 +2441,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 normalizedViewport.origin.x, normalizedViewport.origin.y,
                 normalizedViewport.width, normalizedViewport.height)
         }
-        return String(format: "Werkzeug: %@ | Zustand: %@\nStriche: %d | Cache-Präfix: %d\nZoom: %.2f× | sichtbare Fläche: %.0f × %.0f pt\nTiles: %d | geschätzter Cache: %.1f MiB | Limit: %.0f MiB\nIndex: %d Strich-IDs / %d Rasterzellen\n%@",
-            toolName, active, page.strokes.count, inkLayerCount,
+        return String(format: "Werkzeug: %@ | Zustand: %@\nStriche: %d | Cache-Präfix: %d\nSamples: %d | Sample-Zahlenwerte≈%.2f MiB (Array-/Modell-Overhead nicht enthalten)\nStriche/Samples je Werkzeug: %@\nSichtbare Raumindex-Kandidaten: %d Striche / %d Samples | je Werkzeug: %@\nZoom: %.2f× | sichtbare Fläche: %.0f × %.0f pt\nTiles: %d | geschätzter Cache: %.1f MiB | Limit: %.0f MiB\nIndex: %d Strich-IDs / %d Rasterzellen\nRenderqualität: %@\n%@",
+            toolName, active, page.strokes.count, inkLayerCount, totalSamples, sampleValueMiB,
+            perToolCounts.isEmpty ? "keine" : perToolCounts,
+            visibleCandidates.count, visibleCandidateSamples,
+            visiblePerToolCounts.isEmpty ? "keine" : visiblePerToolCounts,
             zoom, canvasRect.width, canvasRect.height, inkTiles.count, bytesMB,
             Double(inkTileMemoryLimit) / 1_048_576, strokeIndicesByID.count, spatialGrid.count,
-            viewportDescription)
+            renderQuality.shortDescription, viewportDescription)
+    }
+
+    private func updateRenderQuality(_ quality: RenderQualitySettings) {
+        guard quality != renderQuality else { return }
+        renderQuality = quality
+        previewOverlay.renderQuality = quality
+        previewOverlay.setNeedsDisplay()
+        performanceDiagnostics.updateRenderQuality(quality)
+        // Keep the old cached image visible as a correct interim image. The
+        // existing idle-frame tile bake replaces at most one stale-quality
+        // tile per draw instead of rebuilding the whole viewport on the slider.
+        cancelInkTileBake()
+        if !diagnosticPanelVisible { setNeedsDisplay(bounds) }
     }
 
     private func startDiagnosticCapture() {
         guard !performanceDiagnostics.isRecording else { return }
         let fps = Double(window?.screen.maximumFramesPerSecond ?? 60)
         performanceDiagnostics.start(expectedFrameMilliseconds: 1000 / max(1, fps),
-                                     context: diagnosticContext())
+                                     context: diagnosticContext(),
+                                     renderQuality: renderQuality)
         lastDiagnosticFrameTimestamp = nil
         updateDiagnosticButton()
         resumeDiagnosticFrameSampling()
@@ -2463,7 +2522,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let actual = interval * 1000
                 let expected = max(0.1, link.targetTimestamp - link.timestamp) * 1000
                 performanceDiagnostics.recordFrameInterval(actualMilliseconds: actual,
-                                                             expectedMilliseconds: expected)
+                    expectedMilliseconds: expected,
+                    interactionPath: diagnosticInteractionPath())
             }
         }
         lastDiagnosticFrameTimestamp = timestamp
@@ -2757,10 +2817,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rebakeInkRegion(_ region: CGRect, previousStrokeCount: Int) -> Bool {
         let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
         var repaired = false
+        var diagnosticCandidateCount = 0
+        var diagnosticTileCount = 0
+        var diagnosticRenderedStrokeCount = 0
         defer {
             if diagnosticStart > 0 {
-                performanceDiagnostics.record(.regionalRepair,
-                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+                let elapsed = (CACurrentMediaTime() - diagnosticStart) * 1000
+                performanceDiagnostics.record(.regionalRepair, milliseconds: elapsed)
+                performanceDiagnostics.recordRegionalRepair(width: region.width,
+                    height: region.height, candidates: diagnosticCandidateCount,
+                    tiles: diagnosticTileCount, renderedStrokes: diagnosticRenderedStrokeCount,
+                    succeeded: repaired, milliseconds: elapsed)
                 performanceDiagnostics.increment(repaired ? .regionalRepairSuccesses : .regionalRepairFailures)
             }
         }
@@ -2794,8 +2861,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let localCandidates = cachedInkStrokes(
             intersecting: normalizedInkRect(queryRegion),
             prefixCount: page.strokes.count)
+        diagnosticCandidateCount = localCandidates.count
         let referenceFrame = inkReferenceFrame
         for key in Array(inkTiles.keys) where inkTileRect(for: key).intersects(clippedPageRegion) {
+            diagnosticTileCount += 1
             guard var tile = inkTiles[key], tile.strokeCount == previousStrokeCount else {
                 return false
             }
@@ -2808,6 +2877,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     layer: layerIndex).filter {
                         dirtyRect(for: $0, frame: referenceFrame).intersects(clippedRegion)
                     }
+                diagnosticRenderedStrokeCount += intersecting.count
                 let layer: CGLayer
                 if let existing = tile.layers[layerIndex] {
                     layer = existing
@@ -2827,7 +2897,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 prepareInkContext(bitmap)
                 for stroke in intersecting {
                     renderInk(stroke, in: bitmap, frame: referenceFrame, preview: false,
-                              cachedBase: true)
+                              cachedBase: true, stage: .regionalRepair)
                 }
                 bitmap.restoreGState()
                 tile.layers[layerIndex] = layer
@@ -3299,6 +3369,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func finishLasso(at point: CGPoint) {
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        let diagnosticMode = lassoMode
+        var diagnosticPolygonPointCount = lassoPoints.count
+        var diagnosticCandidateCount = 0
+        var diagnosticCandidateSamples = 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.recordLassoFinish(mode: diagnosticMode,
+                    polygonPoints: diagnosticPolygonPointCount,
+                    candidateStrokes: diagnosticCandidateCount,
+                    candidateSamples: diagnosticCandidateSamples,
+                    selectedStrokes: selectedIDs.count,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         let end = normalized(point)
         let first = lassoPoints.first ?? end
         if hypot((end.x - first.x) * pageFrame.width,
@@ -3333,6 +3418,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                            CGPoint(x: first.x, y: end.y)]
         }
         let polygon = lassoPoints
+        diagnosticPolygonPointCount = polygon.count
         let xs = polygon.map(\.x), ys = polygon.map(\.y)
         let minX = xs.min() ?? 0, maxX = xs.max() ?? 0
         let minY = ys.min() ?? 0, maxY = ys.max() ?? 0
@@ -3356,6 +3442,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Lasso geometry is exact, but only strokes whose padded bounds touch
         // the lasso's local rectangle can possibly be selected.
         let lassoCandidates = strokes(intersecting: selectionRect)
+        diagnosticCandidateCount = lassoCandidates.count
+        diagnosticCandidateSamples = lassoCandidates.reduce(0) { $0 + $1.samples.count }
         let internalInk = source.map { id in lassoCandidates.filter { $0.noteParent == id } } ?? []
         // Crossing the note edge selects the note and paper, not its ink.
         let staysInside = source.flatMap { id in
@@ -3472,7 +3560,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             bitmap.clip(to: transformBackdropRect)
             for index in orderedLayerIndices(indicesByLayer[layerIndex], layer: layerIndex) {
                 guard transformBefore.indices.contains(index) else { continue }
-                renderInk(transformBefore[index], in: bitmap, frame: localFrame, preview: false)
+                renderInk(transformBefore[index], in: bitmap, frame: localFrame,
+                          preview: false, stage: .selectionBackdrop)
             }
             bitmap.restoreGState()
             transformBackdropLayers[layerIndex] = layer
@@ -4298,7 +4387,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: area.size))
             ctx.translateBy(x: -area.minX, y: -area.minY)
-            self.drawInk(in: ctx, frame: frame, limitedTo: area)
+            self.drawInk(in: ctx, frame: frame, limitedTo: area,
+                         diagnosticStage: .export)
         }
         presenter.present(SelectionScreenshotViewController(image: image), animated: true)
     }
@@ -5443,18 +5533,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // the currently retained rectangle, not a whole-page zoom multiplier.
         let bytesAtUnitScale = Double(allocatedArea * 4 * 4)
         let memoryScale = sqrt(Double(inkTileMemoryLimit) / max(1, bytesAtUnitScale))
-        return min(maximumScale,
-                   max(1, min(pixelsPerReferencePoint, CGFloat(memoryScale))))
+        let baseScale = min(maximumScale,
+                            max(1, min(pixelsPerReferencePoint, CGFloat(memoryScale))))
+        return max(0.5, baseScale * CGFloat(renderQuality.tileResolutionScale))
     }
 
     private func makeInkTile(_ key: InkTileKey, scale: CGFloat,
                              strokeCount: Int) -> InkTile? {
         let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
         var built = false
+        var candidateCount = 0
+        var renderedLayerCounts = [0, 0, 0, 0]
         defer {
             if diagnosticStart > 0 {
-                performanceDiagnostics.record(.tileRaster,
-                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+                let elapsed = (CACurrentMediaTime() - diagnosticStart) * 1000
+                performanceDiagnostics.record(.tileRaster, milliseconds: elapsed)
+                performanceDiagnostics.recordTileRaster(x: key.x, y: key.y, scale: scale,
+                    candidates: candidateCount, layerCounts: renderedLayerCounts,
+                    succeeded: built, milliseconds: elapsed)
                 performanceDiagnostics.increment(built ? .tileBuilds : .tileBuildFailures)
             }
         }
@@ -5465,10 +5561,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                             dy: -inkTileCandidateMargin)
         let candidates = cachedInkStrokes(intersecting: normalizedInkRect(queryRect),
                                           prefixCount: strokeCount)
+        candidateCount = candidates.count
         performanceDiagnostics.increment(.tileCandidateStrokes, by: candidates.count)
         var tile = InkTile()
         tile.scale = scale
         tile.strokeCount = strokeCount
+        tile.renderQuality = renderQuality
         inkTileAccessClock &+= 1
         tile.lastUse = inkTileAccessClock
         for layerIndex in 0...3 {
@@ -5476,6 +5574,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 inkLayer(for: $0) == layerIndex &&
                     dirtyRect(for: $0, frame: inkReferenceFrame).intersects(contentRect)
             }
+            renderedLayerCounts[layerIndex] = relevant.count
             guard !relevant.isEmpty else { continue }
             guard let layer = makeInkLayer(size: contentRect.size, scale: scale),
                   let bitmap = layer.context else { return nil }
@@ -5485,7 +5584,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             prepareInkContext(bitmap)
             for stroke in orderedLayerStrokes(relevant, layer: layerIndex) {
                 renderInk(stroke, in: bitmap, frame: inkReferenceFrame, preview: false,
-                          cachedBase: true)
+                          cachedBase: true, stage: .tileRaster)
             }
             bitmap.restoreGState()
             tile.layers[layerIndex] = layer
@@ -5522,7 +5621,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let keys = inkTileKeys(intersecting: regions.cache)
         let targetScale = inkTileScale(frame: frame, keys: keys)
         return keys.contains { key in
-            guard let tile = inkTiles[key], tile.strokeCount == inkLayerCount else { return false }
+            guard let tile = inkTiles[key] else { return false }
+            if tile.strokeCount != inkLayerCount || tile.renderQuality != renderQuality {
+                return true
+            }
             return targetScale > tile.scale * 1.08
         }
     }
@@ -5596,15 +5698,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for key in keys {
             if let current = inkTiles[key] {
                 let mustRefresh = current.strokeCount != inkLayerCount
+                let qualityOutdated = current.renderQuality != renderQuality
+                let refreshQualityThisFrame = allowResolutionUpgrade && qualityOutdated &&
+                    !sharpenedOneTile
                 let shouldSharpen = allowResolutionUpgrade &&
                     targetScale > current.scale * 1.08
                 let maySharpenThisFrame = shouldSharpen && !sharpenedOneTile
                 var tile = current
                 inkTileAccessClock &+= 1
                 tile.lastUse = inkTileAccessClock
-                if mustRefresh || maySharpenThisFrame {
+                if mustRefresh || refreshQualityThisFrame || maySharpenThisFrame {
                     let updatedScale: CGFloat
-                    if maySharpenThisFrame {
+                    if refreshQualityThisFrame {
+                        updatedScale = targetScale
+                    } else if maySharpenThisFrame {
                         updatedScale = max(current.scale, targetScale)
                     } else if mustRefresh && !allowResolutionUpgrade {
                         updatedScale = min(current.scale, transientScale)
@@ -5614,7 +5721,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     guard let updated = makeInkTile(key, scale: updatedScale,
                                                     strokeCount: inkLayerCount) else { return false }
                     tile = updated
-                    if maySharpenThisFrame {
+                    if refreshQualityThisFrame {
+                        sharpenedOneTile = true
+                        performanceDiagnostics.increment(.tileQualityRefreshes)
+                    } else if maySharpenThisFrame {
                         sharpenedOneTile = true
                         performanceDiagnostics.increment(.tileResolutionUpgrades)
                     }
@@ -5683,7 +5793,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // retained tiles are untouched until the collected edits are committed.
         if activePencil != nil && tool == .eraser {
             drawInk(in: ctx, frame: frame, includePredictedGhost: true,
-                    limitedTo: dirty)
+                    limitedTo: dirty, diagnosticStage: .eraserPreview)
             return
         }
         if inkLayerCount < 0 || inkLayerCount > page.strokes.count { rebuildInkLayers() }
@@ -5693,13 +5803,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // spatial index for this dirty rectangle, never replay the page.
             performanceDiagnostics.increment(.vectorFallbackDraws)
             drawInk(in: ctx, frame: frame, includePredictedGhost: true,
-                    limitedTo: dirty, diagnosticFallback: true)
+                    limitedTo: dirty, diagnosticFallback: true,
+                    diagnosticStage: .vectorFallback)
             return
         }
         if transformTouch != nil {
             guard transformBackdropReady else {
                 drawInk(in: ctx, frame: frame, includePredictedGhost: true,
-                        limitedTo: dirty)
+                        limitedTo: dirty, diagnosticStage: .selection)
                 return
             }
             drawSelectionTransform(in: ctx, frame: frame, dirty: dirty)
@@ -5724,10 +5835,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                        tool == .drawShape, let shape = previewShape {
                         var preview = current
                         preview.setShape(shape)
-                        renderInk(current, in: ctx, frame: frame, preview: false)
-                        renderInk(preview, in: ctx, frame: frame, preview: true)
+                        renderInk(current, in: ctx, frame: frame, preview: false,
+                                  stage: .liveCanvas)
+                        renderInk(preview, in: ctx, frame: frame, preview: true,
+                                  stage: .liveCanvas)
                     } else {
-                        renderInk(current, in: ctx, frame: frame, preview: false)
+                        renderInk(current, in: ctx, frame: frame, preview: false,
+                                  stage: .liveCanvas)
                     }
                 }
             }
@@ -5761,7 +5875,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }.map { page.strokes[$0] }
                 for stroke in orderedLayerStrokes(tail, layer: layerIndex) {
                     if !transformPreviewIDs.contains(stroke.id) {
-                        renderInk(stroke, in: ctx, frame: frame, preview: false)
+                        renderInk(stroke, in: ctx, frame: frame, preview: false,
+                                  stage: .selection)
                     }
                 }
             }
@@ -5788,7 +5903,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if layerIndex == 3 && dropTargetNoteID == nil && dragSourceNoteID != nil {
                 for stroke in selectedStrokes where stroke.noteParent != nil {
-                    renderInk(stroke, in: ctx, frame: frame, preview: false)
+                    renderInk(stroke, in: ctx, frame: frame, preview: false,
+                              stage: .selection)
                 }
             }
             let layerIndices = transformPreviewIndicesByLayer[layerIndex].filter {
@@ -5799,13 +5915,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if selectedIDs.contains(stroke.id) &&
                    (stroke.noteParent != nil || dropTargetNoteID != nil &&
                     StickyNoteGeometry.canAttach(stroke)) { continue }
-                renderInk(stroke, in: ctx, frame: frame, preview: false)
+                renderInk(stroke, in: ctx, frame: frame, preview: false,
+                          stage: .selection)
             }
         }
         for stroke in selectedStrokes where
             (stroke.noteParent != nil && dragSourceNoteID == nil) ||
             (dropTargetNoteID != nil && StickyNoteGeometry.canAttach(stroke)) {
-            renderInk(stroke, in: ctx, frame: frame, preview: false)
+            renderInk(stroke, in: ctx, frame: frame, preview: false,
+                      stage: .selection)
         }
         ctx.restoreGState()
     }
@@ -6092,7 +6210,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func drawInk(in ctx: CGContext, frame: CGRect,
                          includePredictedGhost: Bool = false,
                          limitedTo dirty: CGRect? = nil,
-                         diagnosticFallback: Bool = false) {
+                         diagnosticFallback: Bool = false,
+                         diagnosticStage: PerformanceDiagnostics.RenderStage = .canvas) {
         var limitedBuckets: [[Int]]?
         if let dirty {
             let referenceDirty = referenceRect(for: dirty, frame: pageFrame)
@@ -6137,7 +6256,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if layer == 3 && transformTouch != nil && dropTargetNoteID == nil &&
                dragSourceNoteID != nil {
                 for ink in selectedStrokes where ink.noteParent != nil {
-                    renderInk(ink, in: ctx, frame: frame, preview: false)
+                    renderInk(ink, in: ctx, frame: frame, preview: false,
+                              stage: diagnosticStage)
                 }
             }
             let positions = limitedBuckets?[layer] ?? layerBuckets[layer]
@@ -6146,7 +6266,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 for index in ordered where page.strokes.indices.contains(index) {
                     let visible = eraserWorkingStrokes[index] ?? [page.strokes[index]]
                     for stroke in visible {
-                        renderInk(stroke, in: ctx, frame: frame, preview: false)
+                        renderInk(stroke, in: ctx, frame: frame, preview: false,
+                                  stage: diagnosticStage)
                     }
                 }
             } else {
@@ -6161,9 +6282,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                        activePencil != nil, let shape = previewShape {
                         var preview = stroke
                         preview.setShape(shape)
-                        renderInk(stroke, in: ctx, frame: frame, preview: false)
-                        renderInk(preview, in: ctx, frame: frame, preview: true)
-                    } else { renderInk(stroke, in: ctx, frame: frame, preview: false) }
+                        renderInk(stroke, in: ctx, frame: frame, preview: false,
+                                  stage: diagnosticStage)
+                        renderInk(preview, in: ctx, frame: frame, preview: true,
+                                  stage: diagnosticStage)
+                    } else {
+                        renderInk(stroke, in: ctx, frame: frame, preview: false,
+                                  stage: diagnosticStage)
+                    }
                 }
             }
             if includePredictedGhost, let ghost = predictedGhostInk,
@@ -6175,7 +6301,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             for ink in selectedStrokes where
                 (ink.noteParent != nil && dragSourceNoteID == nil) ||
                 (dropTargetNoteID != nil && StickyNoteGeometry.canAttach(ink)) {
-                renderInk(ink, in: ctx, frame: frame, preview: false)
+                renderInk(ink, in: ctx, frame: frame, preview: false,
+                          stage: diagnosticStage)
             }
         }
         ctx.restoreGState()
@@ -6198,7 +6325,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func renderInk(_ stroke: InkStroke, in ctx: CGContext,
                            frame: CGRect, preview: Bool, opacity: CGFloat = 1,
-                           cachedBase: Bool = false) {
+                           cachedBase: Bool = false,
+                           stage: PerformanceDiagnostics.RenderStage = .canvas) {
+        let effectiveQuality = stage == .export ? RenderQualitySettings.default : renderQuality
+        let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
+        var diagnosticStep = 1
+        var diagnosticSelectedSamples = 0
+        var diagnosticPathPoints = 0
+        var diagnosticGrainClouds = 0
+        var diagnosticGrainParticles = 0
+        defer {
+            if diagnosticStart > 0 {
+                performanceDiagnostics.recordStrokeRender(stroke: stroke, stage: stage,
+                    sourceStride: diagnosticStep,
+                    selectedSampleCount: diagnosticSelectedSamples,
+                    pathPointCount: diagnosticPathPoints, preview: preview,
+                    cachedBase: cachedBase, opacity: Double(opacity),
+                    grainClouds: diagnosticGrainClouds,
+                    grainParticles: diagnosticGrainParticles,
+                    quality: effectiveQuality,
+                    milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
+            }
+        }
         // Parent ownership is decided on touch-down. Preserve samples beyond
         // the note edges, but never paint them beyond the expanded note.
         ctx.saveGState()
@@ -6279,11 +6427,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let mm = max(0.1, appearance.widthMM)
         let width = max(0.7, CGFloat(mm / 148) * frame.width)
-        // Limit drawing work for extremely long gestures without dropping
-        // endpoints. Short handwriting retains every captured Pencil sample.
-        let step = max(1, stroke.samples.count / (stroke.tool == .pencil ? 140 : 700))
+        // A session-only display control increases this stride below 100%.
+        // The original sample array remains untouched for hit-testing, lasso,
+        // editing, and erasing; endpoints are always retained.
+        let baseStep = max(1, stroke.samples.count / (stroke.tool == .pencil ? 140 : 700))
+        let step = max(1, Int(ceil(Double(baseStep) / effectiveQuality.pointDetailScale)))
+        diagnosticStep = step
         var sourceIndices = Array(stride(from: 0, to: stroke.samples.count, by: step))
         if let last = stroke.samples.indices.last, sourceIndices.last != last { sourceIndices.append(last) }
+        diagnosticSelectedSamples = sourceIndices.count
         var rawPoints = sourceIndices.map { index in
             let sample = stroke.samples[index]
             return CGPoint(x: frame.minX + CGFloat(sample.x) * frame.width,
@@ -6308,6 +6460,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             points = rawPoints
         }
+        diagnosticPathPoints = points.count
         guard let first = points.first else { return }
         ctx.saveGState()
         let alpha: CGFloat = (preview ? 0.5 :
@@ -6349,13 +6502,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let angleDelta: CGFloat = CGFloat(end.azimuth - start.azimuth)
                     let shortestTurn: CGFloat = atan2(sin(angleDelta), cos(angleDelta))
                     let azimuth: CGFloat = CGFloat(start.azimuth) + shortestTurn * fraction
-                    PencilGrain.draw(in: ctx, at: center, diameter: width,
+                    let emittedGrains = PencilGrain.draw(in: ctx, at: center, diameter: width,
                         altitude: appearance.pencilTilt ? altitude : .pi / 2,
                         azimuth: azimuth,
                         force: appearance.pencilPressure ? softenedForce : 0.35,
                         seed: PencilGrain.seed(x: nx, y: ny, sequence: index * 7 + part),
                         opacity: (preview ? 0.5 : 1) * opacity, previewQuality: preview,
-                        particleScale: pixelScale)
+                        particleScale: pixelScale,
+                        densityScale: CGFloat(effectiveQuality.pencilGrainScale))
+                    diagnosticGrainClouds += 1
+                    diagnosticGrainParticles += emittedGrains
                 }
             }
             ctx.restoreGState()
@@ -8563,6 +8719,7 @@ private final class ToolPreviewOverlay: UIView {
     var grainSeed: UInt64 = 0
     var grainZoom: CGFloat = 1
     var tool: DrawingTool = .fineliner
+    var renderQuality = RenderQualitySettings.default
     var inkDiameter: CGFloat = 1.8
     var markerRectangular = false
     var fountainNib = false
@@ -8602,7 +8759,8 @@ private final class ToolPreviewOverlay: UIView {
                 ctx.setFillColor(inkColor.cgColor)
                 PencilGrain.draw(in: ctx, at: location, diameter: inkDiameter,
                     altitude: pencilAltitude, azimuth: pencilAzimuth, force: 0.18,
-                    seed: grainSeed, particleScale: grainZoom)
+                    seed: grainSeed, particleScale: grainZoom,
+                    densityScale: CGFloat(renderQuality.pencilGrainScale))
                 break
             }
             let radius = inkDiameter / 2

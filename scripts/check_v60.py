@@ -1,7 +1,7 @@
-"""V59 integration checks, not a Pencil/iPad behavioral test."""
+"""V60 integration checks, not a Pencil/iPad behavioral test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-p = root / 'GoodNotesBetaV59.swiftpm/Sources'
+p = root / 'GoodNotesBetaV60.swiftpm/Sources'
 v = (p / 'NotebookView.swift').read_text()
 diag = (p / 'PerformanceDiagnostics.swift').read_text()
 diag_view = (p / 'PerformanceDiagnosticsViewController.swift').read_text()
@@ -64,7 +64,7 @@ assert 'let pressureFactor = uprightSmall' in (p / 'PencilGrain.swift').read_tex
 assert 'let level = CGFloat(max(0, min(4, sensitivity))) / 4' in (p / 'FountainNib.swift').read_text()
 
 for name in ('NoteFold', 'NoteUnfold'):
-    assert (root / f'GoodNotesBetaV59.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
+    assert (root / f'GoodNotesBetaV60.swiftpm/Resources/ToolIcons.xcassets/{name}.imageset/{name}.png').stat().st_size > 8000
 assert 'let onCopy = selectionResize' in v
 assert 'onFormerBar3' not in v
 assert 'kept.noteParent = original.noteParent' in v
@@ -168,12 +168,12 @@ assert 'let box = middle ? CGRect(x: -12, y: -6, width: 24, height: 12)' in sele
 assert 'frame.height - barCornerRadius' in v
 assert 'comingFromImageOrObject' in v and 'returningToLasso' in v
 
-# The old debug HUD stays removed; V59 adds only the explicitly requested
-# opt-in diagnosis flow behind the existing More button.
+# The old debug HUD stays removed; V60 adds an opt-in diagnostics/dev panel
+# behind the existing More button. These checks do not measure frame rate.
 assert 'setupPerfHUD' not in v and 'perfMenuButton' not in v
 assert 'Gesture-Profile.txt' not in v
 
-# V59 retains the bounded viewport tile cache, local repair, and stable cached
+# V60 retains the bounded viewport tile cache, local repair, and stable cached
 # note-parent source; these source contracts are not device behavior tests.
 assert 'private struct InkTileKey: Hashable' in v
 assert 'private let inkTileSize: CGFloat = 256' in v
@@ -183,10 +183,11 @@ assert 'cachedBase: Bool = false' in v
 assert 'cachedBase: true' in v
 assert 'page.strokes.indices.contains(index)' in v
 assert 'inkTiles.values.allSatisfy({ $0.strokeCount == previousStrokeCount })' in v
-assert 'drawInk(in: ctx, frame: frame, limitedTo: area)' in v
+assert 'drawInk(in: ctx, frame: frame, limitedTo: area,' in v
+assert 'diagnosticStage: .export' in v
 
-# V59 diagnostic contract: the existing More control opens a real runtime
-# capture panel, bounded in-memory metrics, and a share-sheet report.
+# V60 diagnostic contract: the More control opens an interactive render
+# quality dev menu, raw per-call/frame logs, and a share-sheet report.
 assert 'let opensDiagnostics = button === bar2Right[2]' in v
 assert 'if view === self.bar2Right[2] { self.openDiagnosticMode() }' in v
 assert 'bar2Right[2].addSubview(diagnosticRecordingDot)' in v
@@ -194,6 +195,7 @@ assert 'diagnosticButton' not in v
 assert 'PerformanceDiagnosticsViewController' in v
 assert 'CADisplayLink(target: self, selector: #selector(sampleDiagnosticFrame(_:)))' in v
 assert 'recordFrameInterval(actualMilliseconds: actual' in v
+assert 'interactionPath: diagnosticInteractionPath()' in v
 assert 'link.targetTimestamp - link.timestamp' in v
 assert 'interval <= 1' in v
 assert 'touchBeganCallbacks' in v and 'touchMovedCallbacks' in v
@@ -208,13 +210,42 @@ assert 'UIDevice.current.systemVersion' in diag
 assert 'UIActivityViewController(activityItems: [report]' in diag_view
 assert 'view.backgroundColor = .black' in diag_view and 'values.textColor = .white' in diag_view
 assert 'status.font = AppTheme.futuraDemi(13)' in diag_view
-assert 'values.font = AppTheme.futuraDemi(12)' in diag_view
+assert 'values.font = AppTheme.futuraDemi(11)' in diag_view
 assert 'Stoppen & Teilen' in diag_view and 'onVisibilityChange' in diag_view
-assert 'Touch-Koordinaten aufgezeichnet' in diag
-assert 'StrokeSample' not in diag and 'liveRawSamples' not in diag
+assert 'rawEventLimit = 80_000' in diag
+assert 'recordStrokeRender' in diag and 'sourceSampleCount' in diag
+assert 'selectedSampleCount' in diag and 'grainParticles' in diag
+assert 'recordTileRaster' in diag and 'recordRegionalRepair' in diag
+assert 'recordLassoFinish' in diag and 'qualityStatus' in diag
+assert 'private struct QualityFrameKey: Hashable' in diag
+assert 'let interactionPath: String' in diag and 'path=%@' in diag
+assert 'Leerlauf zählt nicht als Interaktionsnachweis' in diag
+assert 'ROHE EINZELEREIGNISSE' in diag and 'nicht zusammengefasst' in diag
+assert 'setSliderValues(.default)' in diag_view and 'onQualityChange' in diag_view
+assert 'Punkt-/Kurvendetail' in diag_view and 'Bleistift-Kornmenge' in diag_view
+assert 'Tile-Pixelauflösung' in diag_view
+assert 'Stroke-Sample-Arrays' in diag
+assert 'Striche/Samples je Werkzeug' in v and 'Sichtbare Raumindex-Kandidaten' in v
 assert 'UIDevice.current.name' not in diag
 
-# V59 gesture-path changes: avoid a page-wide spatial scan at Pencil-down,
+quality = (p / 'RenderQualitySettings.swift').read_text()
+pencil_grain = (p / 'PencilGrain.swift').read_text()
+assert 'let pointDetailPercent: Int' in quality
+assert 'let pencilGrainPercent: Int' in quality
+assert 'let tileResolutionPercent: Int' in quality
+assert 'let effectiveQuality = stage == .export ? RenderQualitySettings.default : renderQuality' in v
+assert 'Double(baseStep) / effectiveQuality.pointDetailScale' in v
+assert 'densityScale: CGFloat(effectiveQuality.pencilGrainScale)' in v
+assert 'previewOverlay.renderQuality = quality' in v
+assert 'var renderQuality = RenderQualitySettings.default' in v[v.index('private final class ToolPreviewOverlay'):]
+assert 'quality: effectiveQuality' in v
+assert 'baseCount' in pencil_grain and 'return count' in pencil_grain
+assert 'var renderQuality = RenderQualitySettings.default' in v
+assert 'current.renderQuality != renderQuality' in v
+assert 'refreshQualityThisFrame' in v and 'tileQualityRefreshes' in v
+assert 'The original sample array remains untouched' in v
+
+# V60 gesture-path changes: avoid a page-wide spatial scan at Pencil-down,
 # add the new final stroke incrementally, and process each coalesced eraser sweep once.
 began = v[v.index('override func touchesBegan('):v.index('override func touchesMoved(')]
 ended = v[v.index('override func touchesEnded('):v.index('override func touchesCancelled(')]
@@ -237,4 +268,4 @@ assert 'let transientScale = min(targetScale, inkTileInteractiveRasterScaleLimit
 assert 'var sharpenedOneTile = false' in v and 'scheduleInkTileBakeIfNeeded(frame: frame)' in v
 assert 'private var canBakeInkTilesWhileIdle: Bool' in v
 assert 'let canSharpen = canBakeInkTilesWhileIdle' in v
-print('OK: V59 source integration; diagnostics/cache contracts checked; iPad/Pencil behavior NOT verified')
+print('OK: V60 source integration; raw diagnostics/render controls checked; iPad/Pencil behavior NOT verified')
