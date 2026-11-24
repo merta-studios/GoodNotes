@@ -12,11 +12,6 @@ final class PencilKitProjectionView: UIView {
     private static let zoomTileMaximumDimension: CGFloat = 3072
     private static let zoomTileMemoryBudget = 96 * 1024 * 1024
     private static let zoomTileSupersampling: CGFloat = 4.0
-    /// PencilKit renders its inks in a 2x coordinate space. The canvases are
-    /// displayed at half scale, so point sizes stay away from the engine's
-    /// minimum while final page geometry is unchanged. This also gives thinner
-    /// strokes and finer antialiasing before the tile downsample.
-    private static let pkGeometryScale: CGFloat = 2
 
     private struct ZoomTileKey: Hashable {
         let x: Int
@@ -63,7 +58,7 @@ final class PencilKitProjectionView: UIView {
         let renderedHeight: CGFloat
     }
     private static var widthCalibrationCache: [WidthCalibrationMode: WidthCalibration] = [:]
-    private static let calibrationPointSize: CGFloat = 5
+    private static let calibrationPointSize: CGFloat = 3
     private static let calibrationRasterScale: CGFloat = 4
     private static let calibrationProbeLength: CGFloat = 64
 
@@ -211,15 +206,11 @@ final class PencilKitProjectionView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
-        let drawingSize = CGSize(width: pageBounds.width * Self.pkGeometryScale,
-                                 height: pageBounds.height * Self.pkGeometryScale)
-        let drawingBounds = CGRect(origin: .zero, size: drawingSize)
         for canvas in committedCanvases {
-            canvas.bounds = drawingBounds
+            canvas.bounds = pageBounds
             canvas.center = CGPoint(x: pageBounds.midX, y: pageBounds.midY)
-            canvas.transform = CGAffineTransform(scaleX: 1 / Self.pkGeometryScale,
-                                                 y: 1 / Self.pkGeometryScale)
-            canvas.contentSize = drawingSize
+            canvas.transform = .identity
+            canvas.contentSize = Self.referenceSize
             canvas.contentOffset = .zero
         }
         fillOverlay.frame = pageBounds
@@ -481,12 +472,9 @@ final class PencilKitProjectionView: UIView {
                     // `PKDrawing.image` resolves adaptive ink colours against
                     // the current trait collection. Pin it to light because
                     // the paper underneath is always light.
-                    let drawingRect = descriptor.renderRect.applying(
-                        CGAffineTransform(scaleX: Self.pkGeometryScale,
-                                          y: Self.pkGeometryScale))
                     UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
                         image = committedLayerDrawings[layerIndex].image(
-                            from: drawingRect, scale: scale / Self.pkGeometryScale)
+                            from: descriptor.renderRect, scale: scale)
                     }
                     let imageView = UIImageView(frame: CGRect(
                         x: descriptor.renderRect.minX - descriptor.coreRect.minX,
@@ -570,15 +558,12 @@ final class PencilKitProjectionView: UIView {
             return
         }
         let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
-        let drawingTransform = CGAffineTransform(scaleX: Self.pkGeometryScale,
-                                                 y: Self.pkGeometryScale)
-        let drawingBounds = pageBounds.applying(drawingTransform)
         let path = CGMutablePath()
-        path.addRect(drawingBounds)
-        for rect in coveredRects { path.addRect(rect.applying(drawingTransform)) }
+        path.addRect(pageBounds)
+        for rect in coveredRects { path.addRect(rect) }
         for (index, canvas) in committedCanvases.enumerated() {
             let mask = committedCanvasMasks[index]
-            mask.frame = drawingBounds
+            mask.frame = pageBounds
             mask.path = path
             canvas.layer.mask = mask
         }
@@ -830,12 +815,11 @@ final class PencilKitProjectionView: UIView {
 
         let requestedReferenceWidth = CGFloat(max(0.1, appearance.widthMM) / 148) *
             referenceSize.width
-        // Keep the smallest selectable width above PencilKit's visibility
-        // floor. 3 reference points are ~0.62 mm; 1 mm remains unaffected and
-        // now renders with a stroke transform >= 1 instead of being clamped.
-        let minimumReferenceWidth: CGFloat = 3.0
-        let baseWidth = max(minimumReferenceWidth, requestedReferenceWidth) *
-            pkGeometryScale
+        // With the 3 pt calibration anchor the transform stays >= 1 down to
+        // ~0.4 mm, so 1 mm and 2 mm are no longer the same rendered width.
+        // No enlarged canvas is needed and PencilKit keeps its normal memory.
+        let minimumReferenceWidth: CGFloat = 2.1
+        let baseWidth = max(minimumReferenceWidth, requestedReferenceWidth)
         let inkType = inkType(for: stroke)
         let calibration = widthCalibration(for: widthCalibrationMode(for: stroke))
         var alpha: CGFloat = 1
@@ -861,9 +845,9 @@ final class PencilKitProjectionView: UIView {
             (0.8 + fountainSharpness * 4.8 + fountainRounding * 1.2))
         var totalTravel: CGFloat = 0
         if isFountain && samples.count > 1 {
-            var previous = pkLocation(for: samples[0])
+            var previous = location(for: samples[0])
             for sample in samples.dropFirst() {
-                let point = pkLocation(for: sample)
+                let point = location(for: sample)
                 totalTravel += hypot(point.x - previous.x, point.y - previous.y)
                 previous = point
             }
@@ -876,12 +860,12 @@ final class PencilKitProjectionView: UIView {
         referencePoints.reserveCapacity(samples.count + 1)
         var easedForce = CGFloat(first.force).clamped(to: 0...1)
         var previousTime = first.time
-        var previousLocation = pkLocation(for: first)
+        var previousLocation = location(for: first)
         var distanceAlong: CGFloat = 0
         var pencilMaskWidths: [CGFloat] = []
         pencilMaskWidths.reserveCapacity(samples.count)
         for (index, sample) in samples.enumerated() {
-            let point = pkLocation(for: sample)
+            let point = location(for: sample)
             let rawForce = CGFloat(sample.force).clamped(to: 0...1)
             let elapsed = max(0, sample.time - first.time)
             let interval = max(0.004, sample.time - previousTime)
@@ -989,7 +973,7 @@ final class PencilKitProjectionView: UIView {
         let primaryMaskPath: CGPath?
         let tapeShadowMaskPath: CGPath?
         if stroke.tool == .highlighter, appearance.kind == "rounded" {
-            let points = samples.map { pkLocation(for: $0) }
+            let points = samples.map { location(for: $0) }
             let rolls: [CGFloat]
             if stroke.shape?.kind == .line,
                let first = points.first, let last = points.last {
@@ -1002,7 +986,7 @@ final class PencilKitProjectionView: UIView {
                                                  inkWidth: baseWidth, rolls: rolls)
             tapeShadowMaskPath = nil
         } else if stroke.tool == .tape {
-            let points = samples.map { pkLocation(for: $0) }
+            let points = samples.map { location(for: $0) }
             let rolls: [CGFloat]
             if straightTape, let first = samples.first, let last = samples.last {
                 let angle = atan2(CGFloat(last.y - first.y) * InkGeometry.pageAspect,
@@ -1022,7 +1006,7 @@ final class PencilKitProjectionView: UIView {
         } else if stroke.tool == .pencil, samples.count > 1 {
             // A pressure-shaped ribbon keeps the pencil grain on PencilKit and
             // restores visible hand pressure instead of a flat, noobig stripe.
-            primaryMaskPath = pencilRibbonPath(points: samples.map { pkLocation(for: $0) },
+            primaryMaskPath = pencilRibbonPath(points: samples.map { location(for: $0) },
                                                widths: pencilMaskWidths)
             tapeShadowMaskPath = nil
         } else {
@@ -1044,10 +1028,13 @@ final class PencilKitProjectionView: UIView {
         let scaleY = min(256, max(0.001, referenceHeight / calibration.renderedHeight))
         let strokeTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
         let shadowTransform = CGAffineTransform(a: scaleX, b: 0, c: 0,
-            d: scaleY, tx: 0, ty: 3 * pkGeometryScale)
+                                                d: scaleY, tx: 0, ty: 3)
         func localMask(_ path: CGPath?) -> UIBezierPath? {
             guard let path else { return nil }
             let result = UIBezierPath(cgPath: path)
+            // An empty mask would make PencilKit render an invalid stroke;
+            // fall back to the unmasked ink instead of crashing on lift.
+            guard !result.isEmpty else { return nil }
             result.apply(CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY))
             return result
         }
@@ -1252,11 +1239,6 @@ final class PencilKitProjectionView: UIView {
     private static func location(for sample: StrokeSample) -> CGPoint {
         CGPoint(x: CGFloat(sample.x) * referenceSize.width,
                 y: CGFloat(sample.y) * referenceSize.height)
-    }
-
-    private static func pkLocation(for sample: StrokeSample) -> CGPoint {
-        let point = pkLocation(for: sample)
-        return CGPoint(x: point.x * pkGeometryScale, y: point.y * pkGeometryScale)
     }
 
     /// Round impressions joined by their convex hull give the pencil a smooth
