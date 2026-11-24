@@ -1,7 +1,7 @@
 import UIKit
 
 // One source of truth for the five inking families. Only these preferences are
-// persisted; the page and tape reveal state remain session-local.
+// persisted; notebook drawings remain session-local.
 enum PenFamily: String, CaseIterable, Codable {
     case main, marker, pencil, tape, shape
     var title: String {
@@ -340,7 +340,6 @@ struct InkAppearance: Codable, Equatable {
     var speedPressure = false
     var fountainRotation = true
     var markerOpacity = 1.0
-    var tapeRevealed = false
     var straightTape = false
     var straightMarker = false
     var pencilPressure = true
