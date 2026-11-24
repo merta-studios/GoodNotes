@@ -60,20 +60,11 @@ enum PenPalette {
         "EEAEAF", "F2CBA4", "F2E094", "BAE7AC", "C1DAF8", "DECEF5", "EEC2DB",
         "FAFAA2", "BAF79A", "B1E9F6", "EDA6DE"
     ]
-    // Stroke rendering asks for the same handful of palette strings on every
-    // stroke it paints. Parsing the hex there (string replace + radix parse +
-    // UIColor construction) used to repeat for every stroke of a re-render.
-    private static var colorCache: [String: UIColor] = [:]
-
     static func color(_ hex: String) -> UIColor {
-        if let cached = colorCache[hex] { return cached }
         let number = Int(hex.replacingOccurrences(of: "#", with: ""), radix: 16) ?? 0x1D1B1C
-        let color = UIColor(red: CGFloat((number >> 16) & 255) / 255,
-                            green: CGFloat((number >> 8) & 255) / 255,
-                            blue: CGFloat(number & 255) / 255, alpha: 1)
-        // Bounded: the palette plus any colours in the current document.
-        if colorCache.count < 256 { colorCache[hex] = color }
-        return color
+        return UIColor(red: CGFloat((number >> 16) & 255) / 255,
+                       green: CGFloat((number >> 8) & 255) / 255,
+                       blue: CGFloat(number & 255) / 255, alpha: 1)
     }
     static func hex(_ color: UIColor) -> String {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
