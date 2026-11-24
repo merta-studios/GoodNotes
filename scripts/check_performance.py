@@ -39,15 +39,14 @@ def method_body(start_signature, end_signature):
     return source[start:end]
 
 canvas_draw = method_body("override func draw(_ rect: CGRect)",
-                          "private var inkReferenceFrame:")
+                          "private func schedulePencilKitProjectionSync(")
 assert "ctx.fill(rect)" in canvas_draw
 assert "ctx.fill(bounds)" not in canvas_draw
 assert "UIGraphicsImageRenderer" not in canvas_draw
 assert "updateLaserVisibleRegion()" not in canvas_draw
-assert "One renderer owns both the live tail and committed ink" in canvas_draw
-assert "drawCachedInk(in: ctx, frame: frame, dirty: rect)" in canvas_draw
-assert "post-lift width jump from switching rasterizers" in canvas_draw
-assert "insertSubview(pencilKitProjection" not in source
+assert "Committed ordinary ink is shown by" in canvas_draw
+assert "PencilKitProjectionView hosts the old vector renderer" in canvas_draw
+assert "drawCachedInk(" not in canvas_draw
 pinch = method_body("@objc private func handleCanvasPinch(", "override func touchesBegan(")
 assert "updateLaserVisibleRegion()" in pinch
 moved = method_body("override func touchesMoved(", "override func touchesEnded(")
@@ -73,8 +72,7 @@ assert "private struct InkTile" in source
 assert "private var inkTiles: [InkTileKey: InkTile] = [:]" in source
 assert "private let inkTileSize: CGFloat = 256" in source
 assert "private let inkTileViewportMargin: CGFloat = 128" in source
-assert "private let inkTileRasterLimit: CGFloat = 3072" in source
-assert "private let inkTileSupersampling: CGFloat = 1.08" in source
+assert "private let inkTileRasterLimit: CGFloat = 1024" in source
 assert "inkTileCache.removeAll" not in source
 cached_draw = method_body("private func drawCachedInk(", "private func drawSelectionTransform(")
 assert "UIGraphicsImageRenderer" not in cached_draw
