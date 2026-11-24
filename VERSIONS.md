@@ -4,7 +4,7 @@
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
-| 58 | `GoodNotesBetaV58.swiftpm` | PR-Link wird nach Erstellung ergänzt | Ersetzt das seitenweite Ink-Backing durch einen begrenzten viewportbasierten Tile-Cache mit lokaler Reparatur und räumlichen Kandidaten; iPad-/Pencil-Verhalten und Laufzeit-Performance ausstehend. |
+| 58 | `GoodNotesBetaV58.swiftpm` | [#74](https://github.com/merta-studios/GoodNotes/pull/74) | Ersetzt das seitenweite Ink-Backing durch einen begrenzten viewportbasierten Tile-Cache mit lokaler Reparatur und räumlichen Kandidaten; iPad-/Pencil-Verhalten und Laufzeit-Performance ausstehend. |
 | 57 | `GoodNotesBetaV57.swiftpm` | [#68](https://github.com/merta-studios/GoodNotes/pull/68) | Zoom/Pan zeigen das feste CGLayer-Backing statt alte Vektorstriche erneut zu rasterisieren; Änderungen reparieren nur den geänderten Bereich samt räumlich gefundenen Überlappungen. iPad-Test ausstehend. |
 | 56 | `GoodNotesBetaV56.swiftpm` | [#67](https://github.com/merta-studios/GoodNotes/pull/67) | Verzögert viewportabhängige Rasterarbeit bis zum Ende von Pinch/Pan und nutzt räumliche Kandidaten für lokale Trefferprüfungen; iPad-Leistungsmessung ausstehend. |
 | 1 | `GoodNotesBetaV1.swiftpm` | [#5](https://github.com/merta-studios/GoodNotes/pull/5) | Erste benannte Beta-Version: schlankere Leisten, glattere Striche, Zoom-Gummiband und leere schwebende Zusatzleiste. |
