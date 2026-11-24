@@ -81,12 +81,12 @@ final class PerformanceDiagnostics {
         case missedFrameIntervals
         case fullStrokeIndexRebuilds
         case incrementalStrokeIndexUpdates
+        case incrementalTileStrokeAppends
         case tileBuilds
         case tileBuildFailures
         case tileResolutionUpgrades
         case tileQualityRefreshes
         case tileEvictions
-        case viewportTileRemovals
         case tileCandidateStrokes
         case touchBeganCallbacks
         case touchMovedCallbacks
@@ -109,12 +109,12 @@ final class PerformanceDiagnostics {
             case .missedFrameIntervals: return "Geschätzte verpasste Refreshes (>1,5× Ziel)"
             case .fullStrokeIndexRebuilds: return "Vollständige räumliche Index-Neuaufbauten"
             case .incrementalStrokeIndexUpdates: return "Inkrementelle Stroke-Index-Updates"
+            case .incrementalTileStrokeAppends: return "Neue Striche direkt an Tile-Layer angehängt"
             case .tileBuilds: return "Rasterisierte Tiles"
             case .tileBuildFailures: return "Fehlgeschlagene Tile-Raster"
             case .tileResolutionUpgrades: return "Tile-Auflösungs-Upgrades"
             case .tileQualityRefreshes: return "Tile-Neuraster wegen geänderter Qualitätsregler"
             case .tileEvictions: return "Wegen Speicherlimit entfernte Tiles"
-            case .viewportTileRemovals: return "Nach Verlassen des Viewport-Caches entfernte Tiles"
             case .tileCandidateStrokes: return "Beim Rasterisieren betrachtete Striche"
             case .touchBeganCallbacks: return "touchesBegan-Callbacks"
             case .touchMovedCallbacks: return "touchesMoved-Callbacks"
@@ -742,7 +742,7 @@ final class PerformanceDiagnostics {
         lines.append("")
         lines.append("ZÄHLER")
         for counter in [Counter.missedFrameIntervals, .tileBuilds, .tileBuildFailures,
-                        .tileQualityRefreshes, .tileEvictions, .viewportTileRemovals,
+                        .tileQualityRefreshes, .tileEvictions, .incrementalTileStrokeAppends,
                         .regionalRepairFailures,
                         .fullStrokeIndexRebuilds, .incrementalStrokeIndexUpdates,
                         .vectorFallbackDraws, .vectorFallbackStrokes,
@@ -780,7 +780,7 @@ final class PerformanceDiagnostics {
         let isoDate = ISO8601DateFormatter().string(from: startedDate)
         var lines = [
             "GOODNOTES – PERFORMANCE-DEV-DIAGNOSE",
-            "Version: V60",
+            "Version: V61",
             "Messung gestartet: \(isoDate)",
             String(format: "Messdauer: %.2f s | Status: %@", elapsed,
                    isRecording ? "läuft noch" : "gestoppt"),
