@@ -6823,8 +6823,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let mm = max(0.1, appearance.widthMM)
-        let minimumWidth: CGFloat = stroke.tool == .fineliner && appearance.kind == "ballpoint"
-            ? 1.35 * frame.width / PencilKitProjectionView.referenceSize.width : 0.7
+        // One floor for hover, live ink and committed ink. The old 0.7 pt
+        // (1.35 pt ballpoint) clamp made 0.1 mm already thicker while drawing.
+        let minimumWidth: CGFloat = 0.05
         let width = max(minimumWidth, CGFloat(mm / 148) * frame.width)
         // A session-only display control increases this stride below 100%.
         // The original sample array remains untouched for hit-testing, lasso,
@@ -6938,7 +6939,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let nib = TapeNib.sweptPath(points: [first], height: max(8, diameter),
                         rolls: [appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0])
                     ctx.saveGState()
-                    ctx.translateBy(x: 0, y: 3)
+                    ctx.translateBy(x: 0, y: 1.5)
                     ctx.addPath(nib)
                     ctx.setFillColor(UIColor.gray.withAlphaComponent(0.36).cgColor)
                     ctx.fillPath()
@@ -6980,7 +6981,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             // Linked shadow: the exact footprint, displaced below the tape.
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: 3)
+            ctx.translateBy(x: 0, y: 1.5)
             ctx.addPath(ribbon)
             ctx.setFillColor(UIColor.gray.withAlphaComponent(0.36).cgColor)
             ctx.fillPath()

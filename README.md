@@ -1,9 +1,9 @@
-# GoodNotesBetaV72 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV73 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV72.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV72.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV73.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV73.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
@@ -22,6 +22,13 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Über der gesamten App kann ein Pencil-Pro-Schlagschatten erscheinen, nachdem tatsächlich Rollwinkeldaten beobachtet wurden; beim Schreiben/Radieren folgt er der Touch-Pose weiter. Seine Richtung und Länge folgen Azimut und Neigung, die **Dicke bleibt unabhängig davon konstant**. Die bestätigte runde Spitze bleibt erhalten; die dreieckige Form endet an zwei kurzen tangentialen, nicht ausladenden Schulter-Rundungen; beim aufrechten Stift ist die Spitze kürzer und bei maximaler seitlicher Neigung so lang wie zuvor. Auch bei Pencil-Kontakt außerhalb des Blatts, etwa auf Werkzeugflächen, bleibt der Schatten am Stift. Der Winkelwert `0` kann auch auf anderen Stiften auftreten, daher ist eine eindeutige Pro-Erkennung **ohne vorher beobachtete Rollbewegung** über die öffentliche API nicht möglich.
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
+
+## Neu in Version 73
+
+- **Tape-Schatten näher:** Der graue Versatz liegt jetzt bei 1,5 pt statt 3 pt – auf Papier, in der Hover-Vorschau und im PencilKit-Commit identisch. Die Form selbst bleibt unverändert.
+- **Stiftbreite wirklich bis 0,1 mm:** Die Recherche hat gezeigt, dass ein `PKStroke`-Transform unter 1 von PencilKit durchaus respektiert wird (`PKDrawing.transformed(using: scale 0.5)` ist dokumentiert). Der eigentliche Clamp lag in der App: 2,1 pt beim Commit und 0,7 pt (bzw. 1,35 pt Kugelschreiber) in der Live-Zeichnung. Jetzt teilen sich Hover, Live-Tinte und committed Tinte dieselbe 0,05-Punkt-Untergrenze; der 3-Punkt-Anker bleibt sichtbar und die Transformation skaliert auf die echte Millimeterbreite. 0,1 mm und 0,2 mm sind in allen drei Stadien unterschiedlich dünn.
+- **Qualität auch bei 100 % und darunter:** Die hochauflösenden Viewport-Tiles wurden bisher erst ab >101 % Zoom aktiviert; darunter zeigte die normale PencilKit-Canvas-Leinwand und war leicht weich. Jetzt werden die Tiles in jeder Zoomstufe gerastert (weiterhin 4× Oversampling, 3.072-Pixel- und 96-MiB-Grenze). Das ist keine Apple-Grenze, sondern war eine App-Entscheidung.
+- Der nahtlose Übergabetimepoint, A+B nur beim Schreiben, die exakten Masken und das entfernte Dev-Menü bleiben unverändert. Fineliner, Draw Shape und runder Textmarker bleiben unverändert; Füller/Pinsel und Notizzettel wie zuvor.
 
 ## Neu in Version 72
 

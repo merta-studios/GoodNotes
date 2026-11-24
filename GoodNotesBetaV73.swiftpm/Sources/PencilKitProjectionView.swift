@@ -302,7 +302,7 @@ final class PencilKitProjectionView: UIView {
         // tiles carry the committed stroke.
         guard !pendingFullRefresh, pendingDirtyRects.isEmpty,
               highResolutionRefreshWork == nil else { return false }
-        guard !isHidden, window != nil, pageScale > 1.01,
+        guard !isHidden, window != nil, pageScale > 0,
               committedProjectedStrokes.contains(where: { !$0.isEmpty }) else { return true }
         let descriptors = visibleZoomTileDescriptors()
         guard !descriptors.isEmpty else { return true }
@@ -418,7 +418,7 @@ final class PencilKitProjectionView: UIView {
     }
 
     private func refreshHighResolutionTiles(dirtyRects: [CGRect]?) {
-        guard !isHidden, pageScale > 1.01,
+        guard !isHidden, pageScale > 0,
               committedProjectedStrokes.contains(where: { !$0.isEmpty }) else {
             for container in highResolutionTileContainers { container.isHidden = true }
             for canvas in committedCanvases { canvas.layer.mask = nil }
@@ -815,10 +815,11 @@ final class PencilKitProjectionView: UIView {
 
         let requestedReferenceWidth = CGFloat(max(0.1, appearance.widthMM) / 148) *
             referenceSize.width
-        // With the 3 pt calibration anchor the transform stays >= 1 down to
-        // ~0.4 mm, so 1 mm and 2 mm are no longer the same rendered width.
-        // No enlarged canvas is needed and PencilKit keeps its normal memory.
-        let minimumReferenceWidth: CGFloat = 2.1
+        // PencilKit honours transforms below 1 (PKDrawing.transformed is
+        // explicitly documented for scale 0.5), so the app-side floor can be
+        // as small as the live/hover floor. A visible 3 pt anchor plus the
+        // stroke transform reproduces 0.1 mm instead of clamping it to ~0.4 mm.
+        let minimumReferenceWidth: CGFloat = 0.05
         let baseWidth = max(minimumReferenceWidth, requestedReferenceWidth)
         let inkType = inkType(for: stroke)
         let calibration = widthCalibration(for: widthCalibrationMode(for: stroke))
@@ -998,7 +999,7 @@ final class PencilKitProjectionView: UIView {
             }
             let outline = TapeNib.sweptPath(points: points,
                                            height: max(8, baseWidth), rolls: rolls)
-            // Both layers use the identical silhouette; the shadow's +3 pt
+            // Both layers use the identical silhouette; the shadow's +1.5 pt
             // offset comes from shadowTransform so the mask is never shifted
             // twice.
             primaryMaskPath = outline
@@ -1028,7 +1029,7 @@ final class PencilKitProjectionView: UIView {
         let scaleY = min(256, max(0.001, referenceHeight / calibration.renderedHeight))
         let strokeTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
         let shadowTransform = CGAffineTransform(a: scaleX, b: 0, c: 0,
-                                                d: scaleY, tx: 0, ty: 3)
+                                                d: scaleY, tx: 0, ty: 1.5)
         func localMask(_ path: CGPath?) -> UIBezierPath? {
             guard let path else { return nil }
             let result = UIBezierPath(cgPath: path)
