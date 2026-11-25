@@ -1,9 +1,9 @@
-# GoodNotesBetaV78 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV79 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV78.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV78.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV79.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV79.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
@@ -22,6 +22,16 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Über der gesamten App kann ein Pencil-Pro-Schlagschatten erscheinen, nachdem tatsächlich Rollwinkeldaten beobachtet wurden; beim Schreiben/Radieren folgt er der Touch-Pose weiter. Seine Richtung und Länge folgen Azimut und Neigung, die **Dicke bleibt unabhängig davon konstant**. Die bestätigte runde Spitze bleibt erhalten; die dreieckige Form endet an zwei kurzen tangentialen, nicht ausladenden Schulter-Rundungen; beim aufrechten Stift ist die Spitze kürzer und bei maximaler seitlicher Neigung so lang wie zuvor. Auch bei Pencil-Kontakt außerhalb des Blatts, etwa auf Werkzeugflächen, bleibt der Schatten am Stift. Der Winkelwert `0` kann auch auf anderen Stiften auftreten, daher ist eine eindeutige Pro-Erkennung **ohne vorher beobachtete Rollbewegung** über die öffentliche API nicht möglich.
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
+
+## Neu in Version 79
+
+- **Apple-Zoom/-Pan:** Finger-Zoomen und Verschieben laufen jetzt über eine echte `UIScrollView` mit System-Pinch, -Inertia und -Rubber-Band; Pencil-Touches gehen weiterhin direkt an die Zeichenfläche.
+- **Fenster:** Einstellungen bleiben offen; sie schließen nur nach Auswahl einer Farbe aus der Palette oder über den Liquid-Glass-Schließbutton.
+- **Textmarker:** Eine Gerade entsteht nur noch bei eingeschalteter Einstellung und nur beim Commit; die Live-Linie bleibt unberührt.
+- **Tape:** Der Live-Schatten hat jetzt exakt dieselbe Deckkraft und den gleichen, in Referenzpunkten skalierten Versatz wie auf der PencilKit-Fläche.
+- **Bleistift:** Statt drei paralleler Striche eine einzige organische Graphitspur; Druck und Neigung beeinflussen Breite und Helligkeit.
+- **Pinsel/Füller:** Druck wirkt stärker, die committete Breite folgt der Live-Geometrie mit derselben Schrittbegrenzung.
+- Die 0,05-Punkt-Untergrenze, nahtlose Übergabe, A+B nur beim Schreiben, Notizzettel und Laser bleiben unverändert. iPad-/Pencil-Sichtprüfung steht aus.
 
 ## Neu in Version 78
 

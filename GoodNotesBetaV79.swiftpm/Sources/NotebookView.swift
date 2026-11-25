@@ -2,7 +2,7 @@ import UIKit
 
 // UIKit owns touch routing. Finger touches navigate; Pencil touches update
 // the session model, which is projected to a non-interactive PencilKit surface.
-final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate {
+final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     // The opener wins the hit test while its window is open. A bubble can
     // overlap the same button (especially in the first layout after launch).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -641,6 +641,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPinchCenter: CGPoint?
     private var lastPinchDistance: CGFloat?
     private var canvasPinch: UIPinchGestureRecognizer?
+    private let fingerScrollView = FingerCanvasScrollView()
+    private var syncingFingerScrollView = false
     private var recognizerPinching = false
     private var recognizerPinchCenter: CGPoint = .zero
     private var activePencil: UITouch?
@@ -1032,6 +1034,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.clearLegacyLiveInk()
         }
         insertSubview(pencilKitProjection, at: 0)
+        fingerScrollView.backgroundColor = .clear
+        fingerScrollView.isOpaque = false
+        fingerScrollView.showsHorizontalScrollIndicator = false
+        fingerScrollView.showsVerticalScrollIndicator = false
+        fingerScrollView.delaysContentTouches = false
+        fingerScrollView.clipsToBounds = true
+        fingerScrollView.bounces = true
+        fingerScrollView.alwaysBounceHorizontal = true
+        fingerScrollView.alwaysBounceVertical = true
+        fingerScrollView.minimumZoomScale = 1
+        fingerScrollView.delegate = self
+        fingerScrollView.panGestureRecognizer.allowedTouchTypes =
+            [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerScrollView.pinchGestureRecognizer?.allowedTouchTypes =
+            [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        let scrollContent = UIView(frame: .zero)
+        scrollContent.backgroundColor = .clear
+        scrollContent.isOpaque = false
+        fingerScrollView.addSubview(scrollContent)
+        insertSubview(fingerScrollView, aboveSubview: pencilKitProjection)
         selectionOverlay.isHidden = true
         insertSubview(selectionOverlay, aboveSubview: pencilKitProjection) // Custom Lasso stays above projected/live ink.
         selectionBar.isHidden = true
@@ -1060,6 +1082,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesBegan = false
         pinch.delegate = self
+        pinch.isEnabled = false // UIScrollView owns finger pan/zoom in V79.
         canvasPinch = pinch
         addGestureRecognizer(pinch)
         let pose = PencilPoseRecognizer()
@@ -4185,6 +4208,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             self.page.strokes[i].appearance.color = hex
                         }
                         self.commitSelectionMutation(before)
+                        self.closePenPanel(animated: true)
                     }
                     showPenPanel(panel, from: button, forSelection: true)
                     return
@@ -4979,10 +5003,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let panel = PenSettingsViewController(family: family, section: section, store: penSettings)
         panel.hasTapes = page.strokes.contains { $0.tool == .tape }
-        panel.onChange = { [weak self] in
-            self?.refreshPenUI()
-            self?.dismissBar3Windows()
-        }
+        panel.onChange = { [weak self] in self?.refreshPenUI() }
         panel.onInteraction = { [weak self] button, pencil in
             guard let self else { return }
             self.interactionFeedback(button, pencil: pencil)
@@ -5023,6 +5044,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     options.colors[options.activeColor] = hex
                 }
                 self.recolorSelection(hex)
+                self.closePenPanel(animated: true)
             }
             let closed = selectedStrokes.contains { stroke in
                 if stroke.isClosedFragment { return true }
@@ -5361,9 +5383,73 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             setNeedsDisplay()
             updateHoverCursor()
         }
+        syncFingerScrollViewGeometry()
         updatePencilKitSurfaceGeometry()
         updateLaserVisibleRegion()
         updateSelectionOverlay()
+    }
+
+    private func syncFingerScrollViewGeometry() {
+        guard pageSize.width > 0, canvasRect.width > 0 else { return }
+        fingerScrollView.frame = canvasRect
+        fingerScrollView.contentSize = pageSize
+        fingerScrollView.subviews.first?.frame = CGRect(origin: .zero, size: pageSize)
+        fingerScrollView.maximumZoomScale = effectiveMaximumZoom
+        fingerScrollView.contentInset = fingerScrollViewInsets(zoom: zoom)
+        fingerScrollView.shouldPassThroughAllTouches =
+            penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
+            (tool == .lasso && !selectedIDs.isEmpty)
+        guard !syncingFingerScrollView else { return }
+        let targetZoom = min(max(1, zoom), effectiveMaximumZoom)
+        if abs(fingerScrollView.zoomScale - targetZoom) > 0.0001 {
+            fingerScrollView.zoomScale = targetZoom
+        }
+        let insets = fingerScrollViewInsets(zoom: targetZoom)
+        let offsetX = insets.left + pageSize.width * targetZoom / 2 -
+            (canvasRect.width / 2 + pan.x)
+        let offsetY = insets.top + pageSize.height * targetZoom / 2 -
+            (canvasRect.height / 2 + pan.y)
+        let targetOffset = CGPoint(
+            x: min(max(0, offsetX), max(0, pageSize.width * targetZoom - canvasRect.width)),
+            y: min(max(0, offsetY), max(0, pageSize.height * targetZoom - canvasRect.height)))
+        if fingerScrollView.contentOffset != targetOffset {
+            fingerScrollView.contentOffset = targetOffset
+        }
+    }
+
+    private func fingerScrollViewInsets(zoom: CGFloat) -> UIEdgeInsets {
+        let x = max(0, (canvasRect.width - pageSize.width * zoom) / 2)
+        let y = max(0, (canvasRect.height - pageSize.height * zoom) / 2)
+        return UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+    }
+
+    private func adoptFingerScrollViewState(_ scrollView: UIScrollView) {
+        guard !syncingFingerScrollView else { return }
+        syncingFingerScrollView = true
+        zoom = min(max(1, scrollView.zoomScale), effectiveMaximumZoom)
+        let insets = fingerScrollViewInsets(zoom: zoom)
+        if scrollView.contentInset != insets { scrollView.contentInset = insets }
+        let centerX = insets.left + pageSize.width * zoom / 2 - scrollView.contentOffset.x
+        let centerY = insets.top + pageSize.height * zoom / 2 - scrollView.contentOffset.y
+        pan = CGPoint(x: centerX - canvasRect.width / 2,
+                      y: centerY - canvasRect.height / 2)
+        syncingFingerScrollView = false
+        updateLaserVisibleRegion()
+        invalidateInk(bounds)
+        if hoverActive { updateHoverCursor(updateLaser: false) }
+        if !selectedIDs.isEmpty { updateSelectionOverlay() }
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        scrollView.subviews.first
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        adoptFingerScrollViewState(scrollView)
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        adoptFingerScrollViewState(scrollView)
     }
 
     private func updatePencilKitSurfaceGeometry() {
@@ -6966,9 +7052,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let nib = TapeNib.sweptPath(points: [first], height: max(8, diameter),
                         rolls: [appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0])
                     ctx.saveGState()
-                    ctx.translateBy(x: 0, y: 3.5)
+                    let offset = 1.5 * frame.width / PencilKitProjectionView.referenceSize.width
+                    ctx.translateBy(x: 0, y: offset)
                     ctx.addPath(nib)
-                    ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
+                    ctx.setFillColor(UIColor.gray.withAlphaComponent(0.22).cgColor)
                     ctx.fillPath()
                     ctx.restoreGState()
                     ctx.addPath(nib)
@@ -7008,9 +7095,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             // Linked shadow: the exact footprint, displaced below the tape.
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: 3.5)
+            let offset = 1.5 * frame.width / PencilKitProjectionView.referenceSize.width
+            ctx.translateBy(x: 0, y: offset)
             ctx.addPath(ribbon)
-            ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
+            ctx.setFillColor(UIColor.gray.withAlphaComponent(0.22).cgColor)
             ctx.fillPath()
             ctx.restoreGState()
             ctx.addPath(ribbon)
@@ -7850,7 +7938,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 (polygon.vertices.count >= 6 && fitted?.kind != .rectangle) {
                 shape = polygon
             } else { shape = fitted ?? polygon }
-            guard let shape else { return }
+            guard var shape else { return }
+            if self.page.strokes[index].tool == .highlighter,
+               !self.penSettings.options(.marker).straightLine,
+               case .line = shape.kind { return }
             self.heldShape = shape
             // A recognised geometric shape uses the round marker tip; the
             // rolled capsule belongs only to freehand rounded strokes.
@@ -8269,7 +8360,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             lastPinchCenter = center
             lastPinchDistance = distance
-        } else if positions.count == 1, !recognizerPinching, let touch = fingers.keys.first,
+        } else if fingerScrollView.superview == nil, positions.count == 1,
+                  !recognizerPinching, let touch = fingers.keys.first,
                   let before = oldFingers[touch], let after = fingers[touch] {
             let dx = after.x - before.x
             let dy = after.y - before.y
@@ -8712,6 +8804,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func startSpring() {
+        guard fingerScrollView.superview == nil else { return }
         let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
         springFreezePanTarget = abs(targetZoom - zoom) > 0.0003
         if springFreezePanTarget {
@@ -8755,6 +8848,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func springStep() {
+        guard fingerScrollView.superview == nil else { stopSpring(); return }
         // UIScrollView's normal deceleration is a per-millisecond exponential
         // decay (about 0.998/ms). Integrate it with the real frame delta so
         // inertia feels the same at 60 and 120 Hz instead of stopping early.
@@ -9215,6 +9309,19 @@ private final class ToolButton: UIButton {
 
 // One vector preview for both tools; radius/ink width come from the SAME
 // constants as rendering and erasing, then scale with the page, not the screen.
+/// Finger pan/pinch is handled entirely by UIKit's UIScrollView. Pencil and
+/// explicit modal interactions pass straight through to NotebookView.
+private final class FingerCanvasScrollView: UIScrollView {
+    var shouldPassThroughAllTouches = false
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if shouldPassThroughAllTouches { return nil }
+        if let touches = event?.allTouches,
+           touches.contains(where: { $0.type == .pencil }) { return nil }
+        return super.hitTest(point, with: event)
+    }
+}
+
 private final class ToolPreviewOverlay: UIView {
     var location: CGPoint = .zero
     var paper: CGRect = .zero

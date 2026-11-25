@@ -10,7 +10,7 @@ enum BrushNib {
         // The selected millimetre width is the real brush body; pressure is
         // added on top. Multiplying a tiny base by a huge gain was what made
         // isolated spots balloon and made the smallest setting unusable.
-        return 1.0 + (0.6 + 2.4 * level) * force
+        return 1.0 + (1.2 + 4.8 * level) * force
     }
 
     static func sweptPath(points: [CGPoint], widths: [CGFloat]) -> CGPath {
