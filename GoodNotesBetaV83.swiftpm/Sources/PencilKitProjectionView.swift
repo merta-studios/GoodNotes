@@ -13,15 +13,6 @@ final class PencilKitProjectionView: UIView {
     private static let zoomTileMaximumDimension: CGFloat = 3072
     private static let zoomTileMemoryBudget = 96 * 1024 * 1024
     private static let zoomTileSupersampling: CGFloat = 1.0
-    private static let pencilGrainBudget = 2400
-    private static let unitHexagon: [(CGFloat, CGFloat)] = (0..<6).map { index in
-        let angle = CGFloat(index) * .pi / 3
-        return (cos(angle), sin(angle))
-    }
-    private static let unitOctagon: [(CGFloat, CGFloat)] = (0..<8).map { index in
-        let angle = CGFloat(index) * .pi / 4
-        return (cos(angle), sin(angle))
-    }
 
     private struct ZoomTileKey: Hashable {
         let x: Int
@@ -1592,189 +1583,65 @@ final class PencilKitProjectionView: UIView {
                 y: CGFloat(sample.y) * referenceSize.height)
     }
 
-    /// Renders committed Bleistift strokes on PencilKit using the exact same
-    /// deterministic `PencilGrain` stipple clouds as the live renderer and
-    /// settings preview, split into tonal opacity-banded `PKStroke` masks so
-    /// paper tooth, pressure density, and tilt hatching survive commit intact.
+    /// Renders committed Bleistift strokes on PencilKit's native GPU-accelerated
+    /// `.pencil` ink so colored-pencil grain, pressure shading, and tilt
+    /// broadening stay lightweight, silky-fast, and matched to `PencilGrain`.
     private static func makePencilStrokes(_ stroke: InkStroke,
                                           baseWidth: CGFloat) -> [PKStroke] {
         let samples = stroke.samples
         guard let firstSample = samples.first else { return [] }
         let appearance = stroke.appearance
         let points = samples.map { location(for: $0) }
-        let stepThreshold = max(2.2, baseWidth * 0.75)
+        let minStep = max(0.6, min(2.2, baseWidth * 0.18))
+        let keptIndices = points.count <= 2 ? Array(points.indices) :
+            StrokePointDecimator.indices(points, minDistance: minStep)
 
-        struct Stamp {
-            let center: CGPoint
-            let nx: CGFloat
-            let ny: CGFloat
-            let altitude: CGFloat
-            let azimuth: CGFloat
-            let force: CGFloat
-            let sequence: Int
-            let timeOffset: TimeInterval
-        }
-
-        var stamps: [Stamp] = []
-        stamps.reserveCapacity(points.count)
-        var softenedForce = CGFloat(firstSample.force).clamped(to: 0...1)
-        var estimatedGrains = 0
-        var strokeLength: CGFloat = 0
-
-        for index in points.indices {
-            let end = samples[index]
-            let start = samples[max(0, index - 1)]
-            let previous = points[max(0, index - 1)]
-            let distance = index == 0 ? 0 : hypot(points[index].x - previous.x,
-                                                  points[index].y - previous.y)
-            strokeLength += distance
-            let subdivisions: Int
-            if index == 0 {
-                subdivisions = 0
-            } else if distance > stepThreshold {
-                subdivisions = min(6, max(1, Int(ceil(distance / stepThreshold))))
-            } else {
-                subdivisions = 1
-            }
-            for part in (index == 0 ? 0 : 1)...subdivisions {
-                let fraction = index == 0 ? CGFloat(0) : CGFloat(part) / CGFloat(subdivisions)
-                let center = CGPoint(
-                    x: previous.x + (points[index].x - previous.x) * fraction,
-                    y: previous.y + (points[index].y - previous.y) * fraction)
-                let nx = CGFloat(start.x) + (CGFloat(end.x) - CGFloat(start.x)) * fraction
-                let ny = CGFloat(start.y) + (CGFloat(end.y) - CGFloat(start.y)) * fraction
-                let rawForce = (CGFloat(start.force) +
-                    (CGFloat(end.force) - CGFloat(start.force)) * fraction).clamped(to: 0...1)
-                softenedForce += (rawForce - softenedForce) * 0.23
-                let rawAltitude = (CGFloat(start.altitude) +
-                    (CGFloat(end.altitude) - CGFloat(start.altitude)) * fraction)
-                    .clamped(to: 0...(.pi / 2))
-                let altitude = appearance.pencilTilt ? rawAltitude : (.pi / 2)
-                let angleDelta = CGFloat(end.azimuth - start.azimuth)
-                let shortestTurn = atan2(sin(angleDelta), cos(angleDelta))
-                let azimuth = CGFloat(start.azimuth) + shortestTurn * fraction
-                let effectiveForce = appearance.pencilPressure ? softenedForce : 0.35
-                let timeOffset = max(0, (start.time + (end.time - start.time) * Double(fraction)) - firstSample.time)
-                stamps.append(Stamp(center: center, nx: nx, ny: ny,
-                                    altitude: altitude, azimuth: azimuth,
-                                    force: effectiveForce,
-                                    sequence: index * 7 + part,
-                                    timeOffset: timeOffset))
-                estimatedGrains += PencilGrain.estimatedCount(
-                    diameter: baseWidth, altitude: altitude, force: effectiveForce)
-            }
-        }
-        guard !stamps.isEmpty else { return [] }
-
-        let adaptiveDensityScale: CGFloat = estimatedGrains > Self.pencilGrainBudget ?
-            max(0.12, CGFloat(Self.pencilGrainBudget) / CGFloat(estimatedGrains)) : 1
-        let radiusCompensation: CGFloat = adaptiveDensityScale < 1 ?
-            min(1.85, 1 / sqrt(adaptiveDensityScale)) : 1
-
-        var grains: [PencilGrain.Grain] = []
-        grains.reserveCapacity(min(estimatedGrains, Self.pencilGrainBudget + 256))
-        var maxGrainOffset: CGFloat = max(1, baseWidth * 0.6)
-        var minAlpha: CGFloat = 1
-        var maxAlpha: CGFloat = 0
-
-        for stamp in stamps {
-            PencilGrain.emit(at: stamp.center, diameter: baseWidth,
-                             altitude: stamp.altitude, azimuth: stamp.azimuth,
-                             force: stamp.force,
-                             seed: PencilGrain.seed(x: stamp.nx, y: stamp.ny,
-                                                    sequence: stamp.sequence),
-                             opacity: 1, previewQuality: false,
-                             particleScale: 1,
-                             densityScale: adaptiveDensityScale) { grain in
-                let radius = max(0.32, grain.radius * radiusCompensation)
-                let offset = hypot(grain.x - stamp.center.x, grain.y - stamp.center.y) + radius
-                if offset > maxGrainOffset { maxGrainOffset = offset }
-                if grain.alpha < minAlpha { minAlpha = grain.alpha }
-                if grain.alpha > maxAlpha { maxAlpha = grain.alpha }
-                grains.append(PencilGrain.Grain(x: grain.x, y: grain.y,
-                                                radius: radius, alpha: grain.alpha))
-            }
-        }
-        guard !grains.isEmpty else { return [] }
-
-        let calibration = widthCalibration(for: .monoline)
-        let floodDiameter = max(baseWidth * 2.5, maxGrainOffset * 2 + 4) * 1.25
-        let scale = min(256, max(0.001, floodDiameter / calibration.renderedWidth))
-        let strokeTransform = CGAffineTransform(scaleX: scale, y: scale)
+        let calibration = widthCalibration(for: .pencil)
+        let scale = min(256, max(0.001, baseWidth / max(1, calibration.renderedWidth)))
         let inverseScale = 1 / scale
+        let strokeTransform = CGAffineTransform(scaleX: scale, y: scale)
 
-        // Build one compact flood path covering every stamp center + tilted hatch.
-        let floodMinStep = max(1.0, min(4.0, floodDiameter * 0.10))
-        let keptFloodIndices = StrokePointDecimator.indices(stamps.map(\.center),
-                                                            minDistance: floodMinStep)
-        var floodPoints: [PKStrokePoint] = []
-        floodPoints.reserveCapacity(keptFloodIndices.count)
-        let localSize = CGSize(width: calibration.pointSize, height: calibration.pointSize)
-        for keptIndex in keptFloodIndices {
-            let stamp = stamps[keptIndex]
-            floodPoints.append(PKStrokePoint(
-                location: CGPoint(x: stamp.center.x * inverseScale,
-                                  y: stamp.center.y * inverseScale),
-                timeOffset: stamp.timeOffset,
-                size: localSize,
-                opacity: 1,
-                force: 1,
-                azimuth: 0,
-                altitude: .pi / 2))
-        }
-        guard let floodPath = makePath(floodPoints) else { return [] }
+        var controlPoints: [PKStrokePoint] = []
+        controlPoints.reserveCapacity(keptIndices.count)
+        var softenedForce = CGFloat(firstSample.force).clamped(to: 0...1)
 
-        let bandPaths = [CGMutablePath(), CGMutablePath(), CGMutablePath()]
-        var bandAlphaSum: [CGFloat] = [0, 0, 0]
-        var bandDotArea: [CGFloat] = [0, 0, 0]
-        var bandCount: [Int] = [0, 0, 0]
-        let alphaSpan = maxAlpha - minAlpha
+        for idx in keptIndices {
+            let sample = samples[idx]
+            let point = points[idx]
+            let rawForce = CGFloat(sample.force).clamped(to: 0...1)
+            softenedForce += (rawForce - softenedForce) * 0.42
+            let effectiveForce = appearance.pencilPressure ? softenedForce : 0.65
+            let strength = PencilGrain.pressureStrength(
+                force: effectiveForce, pressureEnabled: appearance.pencilPressure)
+            let rawAltitude = CGFloat(sample.altitude).clamped(to: 0.16...(.pi / 2))
+            let altitude = appearance.pencilTilt ? rawAltitude : (.pi / 2)
+            let tilt = PencilGrain.tiltAmount(
+                altitude: altitude, tiltEnabled: appearance.pencilTilt)
 
-        for grain in grains {
-            let band: Int
-            if alphaSpan < 0.005 {
-                band = 1
-            } else {
-                let normalized = (grain.alpha - minAlpha) / alphaSpan
-                band = normalized < (1.0 / 3.0) ? 0 : normalized < (2.0 / 3.0) ? 1 : 2
-            }
-            let cx = grain.x * inverseScale
-            let cy = grain.y * inverseScale
-            let r = grain.radius * inverseScale
-            let vertices = grain.radius < 0.65 ? Self.unitHexagon : Self.unitOctagon
-            let path = bandPaths[band]
-            path.move(to: CGPoint(x: cx + vertices[0].0 * r, y: cy + vertices[0].1 * r))
-            for vertex in vertices.dropFirst() {
-                path.addLine(to: CGPoint(x: cx + vertex.0 * r, y: cy + vertex.1 * r))
-            }
-            path.closeSubpath()
-            bandAlphaSum[band] += grain.alpha
-            bandDotArea[band] += CGFloat.pi * grain.radius * grain.radius
-            bandCount[band] += 1
+            let widthMultiplier = (0.94 + 0.16 * strength) * (1 + tilt * 1.45)
+            let pointDiameter = calibration.pointSize * widthMultiplier
+            let opacity = min(1.0, max(0.08, (0.14 + 0.84 * strength) * (1 - tilt * 0.24)))
+            let pkForce = appearance.pencilPressure ? max(0.08, strength) : 0.72
+            let pkAzimuth = appearance.pencilTilt ? CGFloat(sample.azimuth) : 0
+            let timeOffset = max(0, sample.time - firstSample.time)
+
+            controlPoints.append(PKStrokePoint(
+                location: CGPoint(x: point.x * inverseScale, y: point.y * inverseScale),
+                timeOffset: timeOffset,
+                size: CGSize(width: pointDiameter, height: pointDiameter),
+                opacity: opacity,
+                force: pkForce,
+                azimuth: pkAzimuth,
+                altitude: altitude))
         }
 
-        let ribbonArea = max(1, strokeLength * max(2, maxGrainOffset * 1.4) +
-                             CGFloat.pi * maxGrainOffset * maxGrainOffset)
-        let baseColor = PenPalette.color(appearance.color)
-        var result: [PKStroke] = []
-        result.reserveCapacity(3)
-
-        for band in 0..<3 where bandCount[band] > 0 {
-            let mask = UIBezierPath(cgPath: bandPaths[band])
-            guard !mask.isEmpty else { continue }
-            let meanAlpha: CGFloat = min(0.95, max(0.01, bandAlphaSum[band] / CGFloat(bandCount[band])))
-            let coverage: CGFloat = bandDotArea[band] / ribbonArea
-            let overlapExponent: CGFloat = coverage > 0.35 ? min(2.4, 1 + 0.65 * (coverage - 0.35)) : 1
-            let effectiveAlpha: CGFloat = min(0.95, max(0.02,
-                1 - pow(max(0, 1 - meanAlpha), overlapExponent)))
-            let bandInk = PKInk(.monoline,
-                                color: baseColor.withAlphaComponent(effectiveAlpha))
-            if let pkStroke = makeStroke(ink: bandInk, path: floodPath,
-                                         transform: strokeTransform, mask: mask) {
-                result.append(pkStroke)
-            }
+        guard let path = makePath(controlPoints) else { return [] }
+        let ink = PKInk(.pencil, color: PenPalette.color(appearance.color))
+        guard let pkStroke = makeStroke(ink: ink, path: path,
+                                        transform: strokeTransform, mask: nil) else {
+            return []
         }
-        return result
+        return [pkStroke]
     }
 }
 

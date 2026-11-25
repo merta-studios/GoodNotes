@@ -172,6 +172,16 @@ struct PenFamilyOptions: Codable, Equatable {
         paletteIsOriginal = (try? c.decode(Bool.self, forKey: .paletteIsOriginal)) ?? base.paletteIsOriginal
         if sizes.count != 3 { sizes = base.sizes }
         if colors.count < 3 { colors = base.colors }
+        if family == .pencil {
+            drawAndHold = false
+            alignShapes = false
+            fill = false
+            fillOpacity = 0
+        } else if family == .marker {
+            alignShapes = false
+            fill = false
+            fillOpacity = 0
+        }
         normalize()
     }
 
@@ -185,9 +195,16 @@ struct PenFamilyOptions: Codable, Equatable {
             result.activeKind = "round"
             result.colors = ["F2E094", "BAE7AC", "C1DAF8"]
             result.straightLine = false
+            result.alignShapes = false
+            result.fill = false
+            result.fillOpacity = 0
         case .pencil:
             result.activeKind = "pencil"
             result.colors = ["1D1B1C", "444444", "666666"]
+            result.drawAndHold = false
+            result.alignShapes = false
+            result.fill = false
+            result.fillOpacity = 0
         case .tape:
             result.activeKind = "tape"
             result.colors = ["EEAEAF", "F2CBA4", "BAE7AC"]

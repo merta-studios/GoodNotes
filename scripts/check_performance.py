@@ -24,8 +24,8 @@ assert "stabilizeScratch.removeAll(keepingCapacity: true)" in source
 assert "stabilizeScratch.reserveCapacity(count - first)" in source
 assert "stabilizeScratch.append(contentsOf: liveRawSamples[first..<count])" in source
 assert "Array(liveRawSamples[first..<count])" not in source
-assert "let firstWeight = Double(amount) / 100 * 0.85" in source
-assert "let secondWeight = 0.10 + Double(amount) * 0.004" in source
+assert "let firstWeight = min(0.96, Double(effective) / 100 * 0.85)" in source
+assert "let secondWeight = min(0.92, 0.10 + Double(effective) * 0.004)" in source
 assert "stabilizeScratch[index - first].x +=" in source
 assert "stabilizeScratch[index - first].y +=" in source
 assert "stabilizeScratch[neighbor - first].x * weight" in source
@@ -149,11 +149,10 @@ assert "rebakeInkRegion(dirty, previousStrokeCount: inkLayerCount)" in commit
 assert "private func commitSelectionMutation" in source
 assert "rasterAlreadyUpdated" in source
 
-# P3 safe fallback: retain PencilGrain's deterministic appearance algorithm,
-# but rasterize only one grain cloud per captured source point.
+# P3: pre-baked paper-tooth mask stamping along segment subdivisions.
 pencil_render = method_body("if stroke.tool == .pencil && !stroke.isClosedFragment {",
                             "if points.count == 1 {")
-assert "let subdivisions: Int = index == 0 ? 0 : 1" in pencil_render
+assert "PencilGrain.stampStep(" in pencil_render
 assert "estimatedSteps" not in pencil_render
 assert "PencilGrain.draw(in: ctx" in pencil_render
 assert "PencilGrainAtlas" not in source
@@ -225,7 +224,7 @@ assert source.count("page.strokes.first(where: { $0.id ==") == 0
 assert source.count("page.strokes.firstIndex(where: { $0.id ==") == 0
 assert "page.strokes.firstIndex(where: { $0.id == id && $0.isNote })" not in source
 assert "let stroke = indexedStroke(withID: id)\n        selectionDirectShape" in source
-assert "if indexedStroke(withID: hit)?.isNote == true {" in source
+assert "if let hit, let stroke = indexedStroke(withID: hit)" in source
 assert "guard let index = indexOfStroke(withID: id) else { return }" in source
 assert "let note = indexedStroke(withID: source)," in source
 

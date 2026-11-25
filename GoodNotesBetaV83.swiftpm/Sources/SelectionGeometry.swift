@@ -86,6 +86,65 @@ enum SelectionGeometry {
                max(a.y, b.y) >= min(c.y, d.y) && max(c.y, d.y) >= min(a.y, b.y)
     }
 
+    static func paintedHalfWidth(for stroke: InkStroke) -> CGFloat {
+        let base = CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * 0.5
+        if stroke.tool == .tape { return max(base, 4.0 / 720.0) }
+        return base
+    }
+
+    static func isClosedShape(_ stroke: InkStroke) -> Bool {
+        if let shape = stroke.shape { return shape.isClosed }
+        return stroke.isClosedFragment
+    }
+
+    static func containsShapeInterior(_ point: CGPoint, stroke: InkStroke) -> Bool {
+        if stroke.isClosedFragment {
+            return contains(point, polygon: stroke.samples.map(\.point))
+        }
+        guard let shape = stroke.shape else { return false }
+        let aspect = InkGeometry.pageAspect
+        switch shape.kind {
+        case .circle:
+            let r = hypot(shape.end.x - shape.start.x,
+                          (shape.end.y - shape.start.y) * aspect)
+            guard r > 0 else { return false }
+            let dx = point.x - shape.start.x
+            let dy = (point.y - shape.start.y) * aspect
+            return (dx * dx + dy * dy) <= r * r
+        case .ellipse:
+            let (rx, ry) = shape.radialSemiAxes()
+            guard rx > 0, ry > 0 else { return false }
+            let dx = point.x - shape.start.x
+            let dy = (point.y - shape.start.y) * aspect
+            let c = cos(-shape.rotation), s = sin(-shape.rotation)
+            let localU = dx * c - dy * s
+            let localV = dx * s + dy * c
+            return (localU / rx) * (localU / rx) + (localV / ry) * (localV / ry) <= 1
+        case .rectangle:
+            let outline = shape.normalizedCorners()
+            return outline.count == 4 && contains(point, polygon: outline)
+        case .polyline:
+            return shape.isClosed && shape.vertices.count >= 4 &&
+                contains(point, polygon: shape.vertices)
+        case .line, .curve:
+            return false
+        }
+    }
+
+    private static func distanceToPolygonBoundary(_ point: CGPoint, polygon: [CGPoint]) -> CGFloat {
+        let aspect = InkGeometry.pageAspect
+        let target = CGPoint(x: point.x, y: point.y * aspect)
+        var best = CGFloat.greatestFiniteMagnitude
+        for i in polygon.indices {
+            let a = polygon[i], b = polygon[(i + 1) % polygon.count]
+            let pa = CGPoint(x: a.x, y: a.y * aspect)
+            let pb = CGPoint(x: b.x, y: b.y * aspect)
+            let d = InkGeometry.distance(target, to: pa, pb)
+            if d < best { best = d }
+        }
+        return best
+    }
+
     static func selectedIDs(in strokes: [InkStroke], polygon: [CGPoint],
                             mode: LassoMode, includePen: Bool) -> Set<UUID> {
         guard polygon.count >= 3 else { return [] }
@@ -95,41 +154,82 @@ enum SelectionGeometry {
             minX = min(minX, point.x); maxX = max(maxX, point.x)
             minY = min(minY, point.y); maxY = max(maxY, point.y)
         }
+        let aspect = InkGeometry.pageAspect
         let indexedPolygon = mode == .rectangle ? nil :
-            SelectionCoverage.Polygon(points: polygon, aspect: InkGeometry.pageAspect)
+            SelectionCoverage.Polygon(points: polygon, aspect: aspect)
         return Set(strokes.compactMap { stroke -> UUID? in
             guard includePen || stroke.tool != .fineliner else { return nil }
-            // A single contact between two ink strokes is NOT a group
-            // selection. Measure how much of the actual centerline lies in
-            // the contour, rather than accepting any one sample or edge hit.
+            let halfWidth = paintedHalfWidth(for: stroke)
+            let expandedMinX = minX - halfWidth, expandedMaxX = maxX + halfWidth
+            let expandedMinY = minY - halfWidth / aspect, expandedMaxY = maxY + halfWidth / aspect
+            // Account for the stroke's actual rendered width/edge so thick
+            // strokes (highlighter, brush, tape, wide pens) are selected when
+            // circled on their visible ink edge, not only their centerline.
             func containsCenter(_ p: CGPoint) -> Bool {
                 if mode == .rectangle {
-                    return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY
+                    return p.x >= expandedMinX && p.x <= expandedMaxX &&
+                           p.y >= expandedMinY && p.y <= expandedMaxY
                 }
-                return indexedPolygon?.contains(p) ?? false
+                if indexedPolygon?.contains(p) == true { return true }
+                guard halfWidth > 0.001,
+                      p.x >= expandedMinX && p.x <= expandedMaxX &&
+                      p.y >= expandedMinY && p.y <= expandedMaxY else { return false }
+                return distanceToPolygonBoundary(p, polygon: polygon) <= halfWidth
             }
             if stroke.isNote {
                 let box = StickyNoteGeometry.rect(stroke)
                 if containsCenter(CGPoint(x: box.midX, y: box.midY)) { return stroke.id }
             }
             // A contour wholly INSIDE a filled shape selects its fill; an
-            // unfilled outline still requires contact with the actual line.
+            // unfilled outline still requires contact with the actual painted ink.
             if stroke.appearance.fillOpacity >= 0.1, let center = polygon.first,
-               hit(center, strokes: [stroke], radius: 0, includePen: true) == stroke.id {
+               containsShapeInterior(center, stroke: stroke) {
                 return stroke.id
             }
             guard SelectionCoverage.meetsThreshold(sampleCount: stroke.samples.count,
-                aspect: InkGeometry.pageAspect, threshold: 0.08,
+                aspect: aspect, threshold: 0.08,
                 pointAt: { stroke.samples[$0].point }, contains: containsCenter) else { return nil }
             return stroke.id
         })
     }
 
+    // A tap in any tool picks an editable geometric shape by exact painted ink
+    // edge (exception: closed geometric shapes also allow interior taps).
+    static func hitEditableShape(_ point: CGPoint, strokes: [InkStroke], radius: CGFloat) -> UUID? {
+        let target = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
+        for stroke in strokes.reversed() {
+            guard !stroke.isNote, stroke.tool != .tape,
+                  stroke.shape != nil || stroke.wasShapeFragment else { continue }
+            if isClosedShape(stroke) && containsShapeInterior(point, stroke: stroke) {
+                return stroke.id
+            }
+            let paintedRadius = radius + paintedHalfWidth(for: stroke)
+            if stroke.isClosedFragment, let first = stroke.samples.first?.point,
+               let last = stroke.samples.last?.point,
+               InkGeometry.distance(target,
+                   to: CGPoint(x: last.x, y: last.y * InkGeometry.pageAspect),
+                   CGPoint(x: first.x, y: first.y * InkGeometry.pageAspect)) <= paintedRadius {
+                return stroke.id
+            }
+            for (i, sample) in stroke.samples.enumerated() {
+                let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * InkGeometry.pageAspect)
+                if hypot(target.x - p.x, target.y - p.y) <= paintedRadius { return stroke.id }
+                if i > 0 {
+                    let q = stroke.samples[i - 1].point
+                    let previous = CGPoint(x: q.x, y: q.y * InkGeometry.pageAspect)
+                    if InkGeometry.distance(target, to: previous, p) <= paintedRadius {
+                        return stroke.id
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     // A tap in any tool only picks an explicitly recognized/editable shape,
     // independent of the filter that controls freehand lasso contents.
     static func hitShape(_ point: CGPoint, strokes: [InkStroke], radius: CGFloat) -> UUID? {
-        hit(point, strokes: strokes.filter { $0.shape != nil || $0.wasPrecisionClipped },
-            radius: radius, includePen: true)
+        hitEditableShape(point, strokes: strokes, radius: radius)
     }
 
     static func hit(_ point: CGPoint, strokes: [InkStroke],
@@ -139,33 +239,9 @@ enum SelectionGeometry {
             if stroke.isNote && StickyNoteGeometry.contains(point, note: stroke) {
                 return stroke.id
             }
-            let paintedRadius = radius + CGFloat(stroke.appearance.widthMM) / 148 / 2
-            if stroke.isClosedFragment && stroke.appearance.fillOpacity >= 0.1 &&
-               contains(point, polygon: stroke.samples.map(\.point)) { return stroke.id }
-            if stroke.appearance.fillOpacity >= 0.1, let shape = stroke.shape {
-                let inside: Bool
-                switch shape.kind {
-                case .circle, .ellipse:
-                    let dx = point.x - shape.start.x
-                    let dy = (point.y - shape.start.y) * InkGeometry.pageAspect
-                    let rx = shape.kind == .circle ?
-                        hypot(shape.end.x - shape.start.x,
-                              (shape.end.y - shape.start.y) * InkGeometry.pageAspect) :
-                        abs(shape.end.x - shape.start.x)
-                    let ry = shape.kind == .circle ? rx :
-                        abs(shape.end.y - shape.start.y) * InkGeometry.pageAspect
-                    inside = rx > 0 && ry > 0 &&
-                        (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry) <= 1
-                case .rectangle, .polyline:
-                    let outline = shape.kind == .rectangle ? shape.corners : shape.vertices
-                    inside = outline.count >= 3 &&
-                        (shape.kind == .rectangle ||
-                         hypot(outline[0].x - outline.last!.x,
-                               outline[0].y - outline.last!.y) < 0.02) &&
-                        contains(point, polygon: outline)
-                default: inside = false
-                }
-                if inside { return stroke.id }
+            let paintedRadius = radius + paintedHalfWidth(for: stroke)
+            if stroke.appearance.fillOpacity >= 0.1 && containsShapeInterior(point, stroke: stroke) {
+                return stroke.id
             }
             if stroke.isClosedFragment, let first = stroke.samples.first?.point,
                let last = stroke.samples.last?.point,
@@ -208,8 +284,8 @@ enum SelectionGeometry {
             shape.vertices = shape.vertices.map(f)
             copy.shape = shape
         } else if stroke.shape != nil {
-            // A rotated ellipse or nonuniformly scaled circle has no equivalent
-            // editable primitive; retain its transformed outline as ink.
+            // Non-rigid transforms (e.g. nonuniform scaling of rotated shapes)
+            // retain the transformed outline as ink when no primitive matches.
             copy.shape = nil
             copy.wasPrecisionClipped = true
         }
@@ -223,10 +299,48 @@ enum SelectionGeometry {
     static func rotated(_ stroke: InkStroke, around c: CGPoint, angle: CGFloat) -> InkStroke {
         let aspect = InkGeometry.pageAspect
         let cs = cos(angle), sn = sin(angle)
-        return transformed(stroke, by: { p in
+        func rot(_ p: CGPoint) -> CGPoint {
             let x = p.x - c.x, y = (p.y - c.y) * aspect
             return CGPoint(x: c.x + x * cs - y * sn,
                            y: c.y + (x * sn + y * cs) / aspect)
-        })
+        }
+        if var shape = stroke.shape {
+            var copy = stroke
+            switch shape.kind {
+            case .line:
+                shape.start = rot(shape.start)
+                shape.end = rot(shape.end)
+            case .curve:
+                shape.start = rot(shape.start)
+                shape.middle = rot(shape.middle)
+                shape.end = rot(shape.end)
+            case .rectangle:
+                let rotatedCorners = shape.normalizedCorners().map(rot)
+                shape.corners = rotatedCorners
+                let handle = (0..<4).contains(shape.draggedCorner) ? shape.draggedCorner : 2
+                shape.start = rotatedCorners[(handle + 2) % 4]
+                shape.end = rotatedCorners[handle]
+            case .circle:
+                let r = hypot(shape.end.x - shape.start.x,
+                              (shape.end.y - shape.start.y) * aspect)
+                shape.start = rot(shape.start)
+                shape.end = CGPoint(x: shape.start.x + r, y: shape.start.y)
+                shape.rotation += angle
+            case .ellipse:
+                let (rx, ry) = shape.radialSemiAxes()
+                shape.start = rot(shape.start)
+                shape.end = CGPoint(x: shape.start.x + rx, y: shape.start.y + ry / aspect)
+                shape.rotation += angle
+            case .polyline:
+                shape.vertices = shape.vertices.map(rot)
+                if let first = shape.vertices.first, let last = shape.vertices.last {
+                    shape.start = first
+                    shape.end = last
+                }
+            }
+            copy.setShape(shape)
+            return copy
+        }
+        return transformed(stroke, by: rot)
     }
 }

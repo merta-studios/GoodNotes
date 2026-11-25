@@ -101,6 +101,7 @@ final class SelectionActionBar: UIView {
     var onAction: ((SelectionAction) -> Void)?
     var menuProvider: (() -> UIMenu)?
     private(set) var buttons: [(SelectionAction, AccessoryButton)] = []
+    private let scrollView = UIScrollView()
     private let colorDivider = UIView()
     var resizing = false { didSet { setNeedsLayout() } }
     var allowsStrokeSettings = false { didSet { setNeedsLayout() } }
@@ -125,8 +126,17 @@ final class SelectionActionBar: UIView {
         layer.borderWidth = 1
         layer.borderColor = AppTheme.border.cgColor
         layer.cornerRadius = 20
+        clipsToBounds = true
+        scrollView.backgroundColor = .clear
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.bounces = true
+        scrollView.delaysContentTouches = false
+        scrollView.clipsToBounds = true
+        addSubview(scrollView)
         colorDivider.backgroundColor = AppTheme.border
-        addSubview(colorDivider)
+        scrollView.addSubview(colorDivider)
         for action in [SelectionAction.recolor, .strokeSettings, .pointsMode, .copy, .duplicate, .resize, .fold, .unfold, .menu] {
             let button: AccessoryButton = action == .menu ? TransientMenuButton(frame: .zero) :
                 AccessoryButton(frame: .zero)
@@ -149,10 +159,16 @@ final class SelectionActionBar: UIView {
             button.layer.cornerRadius = 18 // A round gray hover, never a rectangle.
             button.addTarget(self, action: #selector(pressed(_:)), for: .touchUpInside)
             buttons.append((action, button))
-            addSubview(button)
+            scrollView.addSubview(button)
         }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+
     private var displayedColors: [String] = []
     func setColors(_ hexes: [String]) {
         let unique = Array(Set(hexes)).sorted()
@@ -198,6 +214,7 @@ final class SelectionActionBar: UIView {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
+        scrollView.frame = bounds
         let shown = visibleButtons
         for (_, button) in buttons { button.isHidden = true }
         for (index, pair) in shown.enumerated() {
@@ -207,6 +224,12 @@ final class SelectionActionBar: UIView {
         }
         colorDivider.frame = CGRect(x: allowsStrokeSettings ? 90 : 47,
                                     y: 9, width: 1, height: 22)
+        let contentWidth = CGFloat(shown.count) * 43 + 7
+        scrollView.contentSize = CGSize(width: contentWidth, height: bounds.height)
+        scrollView.isScrollEnabled = contentWidth > bounds.width + 0.5
+        if !scrollView.isScrollEnabled && scrollView.contentOffset.x != 0 {
+            scrollView.contentOffset = .zero
+        }
     }
     @objc private func pressed(_ sender: AccessoryButton) {
         guard let action = buttons.first(where: { $0.1 === sender })?.0 else { return }

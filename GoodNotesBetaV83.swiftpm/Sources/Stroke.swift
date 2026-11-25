@@ -51,7 +51,20 @@ struct StrokeSample: Codable, Equatable {
     var point: CGPoint { CGPoint(x: CGFloat(x), y: CGFloat(y)) }
 }
 
-enum InkShapeKind: String, Codable { case line, curve, rectangle, circle, ellipse, polyline }
+enum InkShapeKind: String, Codable {
+    case line, curve, rectangle, circle, ellipse, polyline
+
+    /// Only * shapes (straight line, Bezier curve, polyline) may snap to other * shapes.
+    var supportsShapeSnapping: Bool {
+        self == .line || self == .curve || self == .polyline
+    }
+
+    /// Lines and polylines merge into polylines on endpoint snap; Bezier curves
+    /// snap their endpoints cleanly without ever merging into another object.
+    var mergesIntoPolyline: Bool {
+        self == .line || self == .polyline
+    }
+}
 
 // All geometry uses normalized page coordinates; points may extend past 0...1.
 // A recognized shape keeps editable handles, while its sampled outline is also
@@ -64,29 +77,165 @@ struct InkShape: Codable, Equatable {
     var corners: [CGPoint] = []
     var draggedCorner: Int = 0
     var vertices: [CGPoint] = []
+    var rotation: CGFloat = 0
 
-    // Discrete positions for joining independent shapes. Coordinates can be
-    // outside the sheet; the view decides whether an anchor is reachable.
+    enum CodingKeys: String, CodingKey {
+        case kind, start, end, middle, corners, draggedCorner, vertices, rotation
+    }
+
+    init(kind: InkShapeKind, start: CGPoint, end: CGPoint,
+         middle: CGPoint = .zero, corners: [CGPoint] = [],
+         draggedCorner: Int = 0, vertices: [CGPoint] = [],
+         rotation: CGFloat = 0) {
+        self.kind = kind
+        self.start = start
+        self.end = end
+        self.middle = middle
+        self.corners = corners
+        self.draggedCorner = draggedCorner
+        self.vertices = vertices
+        self.rotation = rotation
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decode(InkShapeKind.self, forKey: .kind)
+        start = try container.decode(CGPoint.self, forKey: .start)
+        end = try container.decode(CGPoint.self, forKey: .end)
+        middle = try container.decodeIfPresent(CGPoint.self, forKey: .middle) ?? .zero
+        corners = try container.decodeIfPresent([CGPoint].self, forKey: .corners) ?? []
+        draggedCorner = try container.decodeIfPresent(Int.self, forKey: .draggedCorner) ?? 0
+        vertices = try container.decodeIfPresent([CGPoint].self, forKey: .vertices) ?? []
+        rotation = try container.decodeIfPresent(CGFloat.self, forKey: .rotation) ?? 0
+    }
+
+    var isClosed: Bool {
+        switch kind {
+        case .rectangle, .circle, .ellipse: return true
+        case .line, .curve: return false
+        case .polyline:
+            guard vertices.count >= 4, let first = vertices.first, let last = vertices.last else {
+                return false
+            }
+            return hypot(first.x - last.x, (first.y - last.y) * InkGeometry.pageAspect) < 0.002
+        }
+    }
+
+    func normalizedCorners() -> [CGPoint] {
+        if corners.count == 4 { return corners }
+        return [start, CGPoint(x: end.x, y: start.y), end, CGPoint(x: start.x, y: end.y)]
+    }
+
+    /// Semi-axes in physical page-width units (x = page width, y = page height * aspect)
+    /// for `.circle` and `.ellipse`.
+    func radialSemiAxes() -> (rx: CGFloat, ry: CGFloat) {
+        let aspect = InkGeometry.pageAspect
+        if kind == .circle {
+            let r = max(0.001, hypot(end.x - start.x, (end.y - start.y) * aspect))
+            return (r, r)
+        }
+        return (max(0.001, abs(end.x - start.x)),
+                max(0.001, abs(end.y - start.y) * aspect))
+    }
+
+    /// Maps local physical coordinates (u along rotated major axis, v perpendicular)
+    /// centered at `start` back into normalized page coordinates.
+    func pointFromLocalAxes(u: CGFloat, v: CGFloat) -> CGPoint {
+        let aspect = InkGeometry.pageAspect
+        let c = cos(rotation), s = sin(rotation)
+        let wx = u * c - v * s
+        let wy = u * s + v * c
+        return CGPoint(x: start.x + wx, y: start.y + wy / aspect)
+    }
+
+    /// Four corners of the rotated bounding box for `.rectangle`, `.ellipse`, and `.circle`.
+    func frameCorners() -> [CGPoint]? {
+        switch kind {
+        case .rectangle:
+            return normalizedCorners()
+        case .ellipse, .circle:
+            let (rx, ry) = radialSemiAxes()
+            return [
+                pointFromLocalAxes(u: -rx, v: -ry),
+                pointFromLocalAxes(u: rx, v: -ry),
+                pointFromLocalAxes(u: rx, v: ry),
+                pointFromLocalAxes(u: -rx, v: ry),
+            ]
+        case .line, .curve, .polyline:
+            return nil
+        }
+    }
+
+    /// Edit-Points handles for all 6 geometric shape types:
+    /// - Viereck: 8 (4 corners + 4 edge midpoints)
+    /// - Gerade Linie: 2 (start, end)
+    /// - Bezier-Kurve: 3 (start, on-curve middle, end)
+    /// - Oval & Kreis: 8 (4 corners + 4 cardinal sides)
+    /// - Zusammengesetzte Linien: vertices (deduplicating closing vertex)
+    func editHandles() -> [CGPoint] {
+        switch kind {
+        case .line:
+            return [start, end]
+        case .curve:
+            return [start, middle, end]
+        case .rectangle:
+            let c = normalizedCorners()
+            return [
+                c[0], c[1], c[2], c[3],
+                CGPoint(x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2),
+                CGPoint(x: (c[1].x + c[2].x) / 2, y: (c[1].y + c[2].y) / 2),
+                CGPoint(x: (c[2].x + c[3].x) / 2, y: (c[2].y + c[3].y) / 2),
+                CGPoint(x: (c[3].x + c[0].x) / 2, y: (c[3].y + c[0].y) / 2),
+            ]
+        case .ellipse, .circle:
+            let (rx, ry) = radialSemiAxes()
+            return [
+                pointFromLocalAxes(u: -rx, v: -ry),
+                pointFromLocalAxes(u: rx, v: -ry),
+                pointFromLocalAxes(u: rx, v: ry),
+                pointFromLocalAxes(u: -rx, v: ry),
+                pointFromLocalAxes(u: 0, v: -ry),
+                pointFromLocalAxes(u: rx, v: 0),
+                pointFromLocalAxes(u: 0, v: ry),
+                pointFromLocalAxes(u: -rx, v: 0),
+            ]
+        case .polyline:
+            if isClosed, vertices.count >= 4 {
+                return Array(vertices.dropLast())
+            }
+            return vertices
+        }
+    }
+
+    /// Absolute world orientation angle (in physical page space) used for
+    /// 45° rotation snapping in Edit-Points mode. Only lines, rectangles, and
+    /// ovals snap to world 45° angles in Edit-Points mode.
+    func worldRotationAngle() -> CGFloat? {
+        let aspect = InkGeometry.pageAspect
+        switch kind {
+        case .line:
+            return atan2((end.y - start.y) * aspect, end.x - start.x)
+        case .rectangle:
+            let c = normalizedCorners()
+            return atan2((c[1].y - c[0].y) * aspect, c[1].x - c[0].x)
+        case .ellipse:
+            return rotation
+        case .circle, .curve, .polyline:
+            return nil
+        }
+    }
+
+    // Discrete positions for joining independent * shapes.
     func anchors() -> [CGPoint] {
         switch kind {
         case .line: return [start, end]
-        case .curve: return [start, middle, end]
-        case .rectangle: return corners.count == 4 ? corners : [start, end]
-        case .circle:
-            let r = hypot(end.x - start.x, (end.y - start.y) * InkGeometry.pageAspect)
-            let ry = r / InkGeometry.pageAspect
-            return [CGPoint(x: start.x + r, y: start.y),
-                    CGPoint(x: start.x - r, y: start.y),
-                    CGPoint(x: start.x, y: start.y + ry),
-                    CGPoint(x: start.x, y: start.y - ry)]
-        case .ellipse:
-            let rx = abs(end.x - start.x)
-            let ry = abs(end.y - start.y)
-            return [CGPoint(x: start.x + rx, y: start.y),
-                    CGPoint(x: start.x - rx, y: start.y),
-                    CGPoint(x: start.x, y: start.y + ry),
-                    CGPoint(x: start.x, y: start.y - ry)]
-        case .polyline: return vertices
+        case .curve: return [start, end]
+        case .polyline:
+            if isClosed { return [] }
+            guard let first = vertices.first, let last = vertices.last else { return [] }
+            return [first, last]
+        case .rectangle, .circle, .ellipse:
+            return []
         }
     }
 
@@ -118,13 +267,7 @@ struct InkShape: Codable, Equatable {
             }
             return outline
         case .rectangle:
-            let vertices: [CGPoint]
-            if corners.count == 4 {
-                vertices = corners
-            } else {
-                vertices = [start, CGPoint(x: end.x, y: start.y), end,
-                            CGPoint(x: start.x, y: end.y)]
-            }
+            let vertices = normalizedCorners()
             var outline: [CGPoint] = []
             for side in 0..<4 {
                 let a: CGPoint = vertices[side]
@@ -153,11 +296,10 @@ struct InkShape: Codable, Equatable {
             outline.append(vertices[vertices.count - 1])
             return outline
         case .ellipse:
-            let rx = abs(end.x - start.x)
-            let ry = abs(end.y - start.y)
+            let (rx, ry) = radialSemiAxes()
             return (0...96).map { index in
                 let angle = CGFloat(index) * (2 * CGFloat.pi / 96)
-                return CGPoint(x: start.x + rx * cos(angle), y: start.y + ry * sin(angle))
+                return pointFromLocalAxes(u: rx * cos(angle), v: ry * sin(angle))
             }
         case .circle:
             let dx: CGFloat = end.x - start.x
@@ -397,26 +539,137 @@ enum InkGeometry {
             // strokes at the old first vertex. Join the tail and head around
             // the untouched seam so one erasure leaves ONE editable form.
             let closed: Bool = isClosedContour(stroke)
-            if closed && pieces.count > 1 {
+            if closed && pieces.count > 1,
+               let tailLast = pieces.last?.last, let headFirst = pieces.first?.first,
+               hypot(CGFloat(tailLast.x - headFirst.x),
+                     CGFloat(tailLast.y - headFirst.y) * pageAspect) < 0.004 {
                 let tail = pieces.removeLast()
                 let head = pieces.removeFirst()
                 pieces.insert(tail + Array(head.dropFirst()), at: 0)
             }
-            // No fitted Béziers after cutting a recognized shape. Store ONLY
-            // the essential vertices, including both exact eraser endpoints.
             for segment in pieces {
-                let fromShape = stroke.shape != nil || stroke.wasShapeFragment
-                let vertices = fromShape ? simplifiedFragment(segment, tolerance: 0.00055) : segment
-                guard vertices.count >= 2 else { continue }
-                var piece = InkStroke(tool: stroke.tool, samples: vertices,
-                                      appearance: stroke.appearance)
-                piece.wasPrecisionClipped = true
-                piece.wasShapeFragment = fromShape
-                piece.appearance.fillOpacity = 0 // Open fragments cannot be filled.
-                result.append(piece)
+                if let originalShape = stroke.shape {
+                    let degraded = degradedShapes(from: segment, originalKind: originalShape.kind)
+                    for shape in degraded {
+                        var piece = InkStroke(tool: stroke.tool, samples: segment,
+                                              appearance: stroke.appearance)
+                        piece.setShape(shape)
+                        piece.wasPrecisionClipped = true
+                        piece.wasShapeFragment = false
+                        piece.appearance.fillOpacity = 0 // Open fragments cannot be filled.
+                        result.append(piece)
+                    }
+                } else if stroke.wasShapeFragment {
+                    let vertices = simplifiedFragment(segment, tolerance: 0.00055).map(\.point)
+                    guard vertices.count >= 2 else { continue }
+                    var piece = InkStroke(tool: stroke.tool, samples: segment,
+                                          appearance: stroke.appearance)
+                    piece.setShape(InkShape(kind: .polyline, start: vertices[0],
+                                            end: vertices[vertices.count - 1],
+                                            vertices: vertices))
+                    piece.wasPrecisionClipped = true
+                    piece.wasShapeFragment = false
+                    piece.appearance.fillOpacity = 0
+                    result.append(piece)
+                } else {
+                    guard segment.count >= 2 else { continue }
+                    var piece = InkStroke(tool: stroke.tool, samples: segment,
+                                          appearance: stroke.appearance)
+                    piece.wasPrecisionClipped = true
+                    piece.wasShapeFragment = false
+                    piece.appearance.fillOpacity = 0
+                    result.append(piece)
+                }
             }
         }
         return result
+    }
+
+    /// Degrades a surviving precision-erased segment of a geometric shape into
+    /// clean editable V83 shapes:
+    /// - line -> line
+    /// - rectangle / polyline (incl. triangle) -> polyline(s)
+    /// - curve / ellipse / circle -> quadratic Bezier curve(s)
+    private static func degradedShapes(from segment: [StrokeSample],
+                                       originalKind: InkShapeKind) -> [InkShape] {
+        guard segment.count >= 2,
+              let first = segment.first?.point,
+              let last = segment.last?.point else { return [] }
+        switch originalKind {
+        case .line:
+            guard hypot(last.x - first.x, (last.y - first.y) * pageAspect) > 0.0005 else {
+                return []
+            }
+            return [InkShape(kind: .line, start: first, end: last)]
+        case .rectangle, .polyline:
+            let vertices = simplifiedFragment(segment, tolerance: 0.00055).map(\.point)
+            guard vertices.count >= 2 else { return [] }
+            return [InkShape(kind: .polyline, start: vertices[0],
+                             end: vertices[vertices.count - 1], vertices: vertices)]
+        case .curve:
+            guard hypot(last.x - first.x, (last.y - first.y) * pageAspect) > 0.0005 else {
+                return []
+            }
+            let mid = pointAtArcFraction(segment, fraction: 0.5)
+            return [InkShape(kind: .curve, start: first, end: last, middle: mid)]
+        case .ellipse, .circle:
+            // Split wide surviving arcs (> 95°) into smooth touching quadratic
+            // Bezier curves (each <= 90°) so circular/oval curvature remains
+            // visually exact while every piece is a true 3-point Bezier curve.
+            let totalTurn = cumulativeTurnAngle(segment)
+            let pieceCount = max(1, min(4, Int(ceil(totalTurn / (CGFloat.pi * 0.52)))))
+            var curves: [InkShape] = []
+            curves.reserveCapacity(pieceCount)
+            for part in 0..<pieceCount {
+                let f0 = CGFloat(part) / CGFloat(pieceCount)
+                let f1 = CGFloat(part + 1) / CGFloat(pieceCount)
+                let p0 = part == 0 ? first : pointAtArcFraction(segment, fraction: f0)
+                let p2 = part == pieceCount - 1 ? last : pointAtArcFraction(segment, fraction: f1)
+                let pMid = pointAtArcFraction(segment, fraction: (f0 + f1) * 0.5)
+                guard hypot(p2.x - p0.x, (p2.y - p0.y) * pageAspect) > 0.0005 else { continue }
+                curves.append(InkShape(kind: .curve, start: p0, end: p2, middle: pMid))
+            }
+            return curves
+        }
+    }
+
+    private static func pointAtArcFraction(_ samples: [StrokeSample],
+                                           fraction: CGFloat) -> CGPoint {
+        guard samples.count > 1 else { return samples.first?.point ?? .zero }
+        var lengths: [CGFloat] = [0]
+        lengths.reserveCapacity(samples.count)
+        var total: CGFloat = 0
+        for index in 1..<samples.count {
+            let a = samples[index - 1].point, b = samples[index].point
+            total += hypot(b.x - a.x, (b.y - a.y) * pageAspect)
+            lengths.append(total)
+        }
+        guard total > 1e-6 else { return samples[samples.count / 2].point }
+        let target = total * max(0, min(1, fraction))
+        for index in 1..<lengths.count where lengths[index] >= target {
+            let span = max(1e-6, lengths[index] - lengths[index - 1])
+            let t = (target - lengths[index - 1]) / span
+            let a = samples[index - 1].point, b = samples[index].point
+            return CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+        }
+        return samples.last?.point ?? .zero
+    }
+
+    private static func cumulativeTurnAngle(_ samples: [StrokeSample]) -> CGFloat {
+        guard samples.count >= 3 else { return 0 }
+        var total: CGFloat = 0
+        var prevAngle: CGFloat?
+        for index in 1..<samples.count {
+            let a = samples[index - 1].point, b = samples[index].point
+            let dx = b.x - a.x, dy = (b.y - a.y) * pageAspect
+            guard hypot(dx, dy) > 1e-5 else { continue }
+            let angle = atan2(dy, dx)
+            if let prev = prevAngle {
+                total += abs(atan2(sin(angle - prev), cos(angle - prev)))
+            }
+            prevAngle = angle
+        }
+        return total
     }
 
     // Stroke mode removes the whole source stroke on the first contact.

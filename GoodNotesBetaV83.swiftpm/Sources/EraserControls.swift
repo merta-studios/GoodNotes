@@ -536,21 +536,33 @@ final class PencilSwitch: UIControl {
     }
 }
 
-// A downward pan starts the scrub immediately; an ordinary tap remains a UIButton tap.
+// A downward pan anywhere on the history bar starts the scrub immediately;
+// an ordinary tap remains a UIButton tap.
 final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     var wasPressedByPencil = false
+    private(set) var initialLocationInView: CGPoint = .zero
+
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
         delegate = self
         maximumNumberOfTouches = 1
+        cancelsTouchesInView = true
+        delaysTouchesBegan = false
     }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
+        if let first = touches.first {
+            initialLocationInView = first.location(in: view)
+        }
         super.touchesBegan(touches, with: event)
     }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let delta = translation(in: view)
-        return delta.y > 2 && delta.y > abs(delta.x) * 0.6
+        // Generous downward cone so even angled pulls from the bar's edges
+        // trigger the scrub rail immediately without requiring exact verticality.
+        return delta.y > 1.5 && delta.y >= abs(delta.x) * 0.35
     }
 }
 
