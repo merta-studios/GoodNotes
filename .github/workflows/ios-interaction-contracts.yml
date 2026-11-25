@@ -38,11 +38,12 @@ jobs:
           }
           SWIFT
           set +e
-          OUTPUT=$(xcrun --sdk iphonesimulator swiftc -emit-sil -o /dev/null \
+          OUTPUT=$(xcrun --sdk iphonesimulator swiftc -emit-sil -whole-module-optimization \
             -parse-as-library \
             -sdk "$SDK" \
             -target arm64-apple-ios17.0-simulator \
             -module-name AppModule \
+            -o "$RUNNER_TEMP/AppModule.sil" \
             "$RUNNER_TEMP/resource_bundle_accessor.swift" \
             GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift 2>&1)
           STATUS=$?
