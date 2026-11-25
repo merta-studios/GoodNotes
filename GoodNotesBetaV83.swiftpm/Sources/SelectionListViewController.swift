@@ -8,8 +8,18 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
     struct Entry {
         let action: SelectionAction
         let title: String
-        let symbol: String
+        let icon: String
         let enabled: Bool
+        let destructive: Bool
+
+        init(action: SelectionAction, title: String, icon: String,
+             enabled: Bool = true, destructive: Bool = false) {
+            self.action = action
+            self.title = title
+            self.icon = icon
+            self.enabled = enabled
+            self.destructive = destructive
+        }
     }
 
     let entries: [Entry]
@@ -41,7 +51,7 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
             style.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 10)
             style.imagePadding = 10
             let foreground: UIColor = !item.enabled ? AppTheme.muted :
-                (item.action == .delete ? .systemRed : AppTheme.ink)
+                ((item.destructive || item.action == .delete) ? .systemRed : AppTheme.ink)
             style.baseForegroundColor = foreground
             button.configuration = style
             button.tag = index
@@ -54,7 +64,8 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
                     source.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
                 }.withRenderingMode(item.enabled ? .alwaysOriginal : .alwaysTemplate)
             }
-            button.setImage(icon ?? UIImage(systemName: item.symbol), for: .normal)
+            let fallback = UIImage(named: item.icon) ?? UIImage(systemName: item.icon)
+            button.setImage(icon ?? fallback, for: .normal)
             button.setTitleColor(foreground, for: .normal)
             button.tintColor = foreground
             button.titleLabel?.font = AppTheme.futuraDemi(14)

@@ -3429,7 +3429,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     stroke.samples.indices.contains($0) ? stroke.samples[$0].point : nil
                 } : [])
             if let shape = stroke.shape, shape.kind == .ellipse || shape.kind == .circle {
-                selectionOverlay.shapeFrameCorners = shape.frameCorners()
+                selectionOverlay.shapeFrameCorners = shape.frameCorners() ?? []
             } else {
                 selectionOverlay.shapeFrameCorners = []
             }
@@ -3697,28 +3697,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if hypot((end.x - first.x) * pageFrame.width,
                  (end.y - first.y) * pageFrame.height) < 10 &&
             (lassoPoints.count < 4 || lassoMode == .rectangle) {
+            if !selectedIDs.isEmpty {
+                // Strict 3-mode rule: when something is already selected,
+                // tapping inside keeps the selection and tapping outside clears it.
+                if !selectionContains(end) { clearSelection() }
+                return
+            }
             let sourceNote = note(at: end)
             let insideInk = sourceNote.flatMap { note in
-                SelectionGeometry.hit(end, strokes: nearbyStrokes(at: end, radiusInPoints: 10).filter {
-                    $0.noteParent == note.id && tappableNoteGeometry($0) &&
-                        filtered($0, lasso: true)
-                }, radius: 10 / max(1, pageFrame.width), includePen: true)
+                SelectionGeometry.hitEditableShape(end, strokes: nearbyStrokes(at: end, radiusInPoints: 10).filter {
+                    $0.noteParent == note.id && tappableNoteGeometry($0)
+                }, radius: 10 / max(1, pageFrame.width))
             }
             if insideInk == nil && handleTapeTap(at: end, pencil: true) { return }
-            let hit = insideInk ?? sourceNote?.id ?? SelectionGeometry.hitShape(end,
-                strokes: nearbyStrokes(at: end, radiusInPoints: 10)
-                    .filter { $0.noteParent == nil },
-                radius: 10 / max(1, pageFrame.width))
-            if let hit, let stroke = indexedStroke(withID: hit),
-               (stroke.isNote || filtered(stroke, lasso: true)) {
+            let hit = insideInk ?? sourceNote.flatMap { lassoIncludeNotes ? $0.id : nil } ??
+                SelectionGeometry.hitEditableShape(end,
+                    strokes: nearbyStrokes(at: end, radiusInPoints: 10)
+                        .filter { $0.noteParent == nil },
+                    radius: 10 / max(1, pageFrame.width))
+            if let hit, let stroke = indexedStroke(withID: hit) {
                 if stroke.isNote && stroke.noteCollapsed { toggleNote(hit) }
                 else {
                     selectSingleStroke(hit)
                     if stroke.isNote { performSelectionAction(.resize, feedback: false) }
                 }
-            } else if selectionContains(end) {
-                return // An empty area inside the existing lasso is still selected.
-            } else { clearSelection() }
+            }
             return
         }
         if lassoMode == .rectangle {
@@ -4119,8 +4122,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             else if handle == 1 { shape.middle = target }
             else { shape.end = target }
         case .circle, .ellipse:
-            let corners = shape.frameCorners()
-            guard corners.count == 4 else { break }
+            guard let corners = shape.frameCorners(), corners.count == 4 else { break }
             let rot = shape.kind == .ellipse ? shape.rotation : 0
             let ux = cos(rot), uy = sin(rot)
             let vx = -uy, vy = ux
@@ -4161,10 +4163,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let cx = anchorX + ux * (dirSign * newRx)
                     let cy = anchorY + uy * (dirSign * newRx) / aspect
                     shape.start = CGPoint(x: cx, y: cy)
-                    if shape.kind == .circle && abs(newRx - oldRy) > 0.002 {
-                        shape.kind = .ellipse
+                    if shape.kind == .circle {
+                        if abs(newRx - oldRy) > 0.002 {
+                            shape.kind = .ellipse
+                            shape.end = CGPoint(x: cx + newRx, y: cy + oldRy / aspect)
+                        } else {
+                            shape.end = CGPoint(x: cx + newRx, y: cy)
+                        }
+                    } else {
+                        shape.end = CGPoint(x: cx + newRx, y: cy + oldRy / aspect)
                     }
-                    shape.end = CGPoint(x: cx + newRx, y: cy + oldRy / aspect)
                 } else {
                     let anchorX = shape.start.x - vx * (dirSign * oldRy)
                     let anchorY = shape.start.y - vy * (dirSign * oldRy) / aspect
@@ -4174,10 +4182,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let cx = anchorX + vx * (dirSign * newRy)
                     let cy = anchorY + vy * (dirSign * newRy) / aspect
                     shape.start = CGPoint(x: cx, y: cy)
-                    if shape.kind == .circle && abs(newRy - oldRx) > 0.002 {
-                        shape.kind = .ellipse
+                    if shape.kind == .circle {
+                        if abs(newRy - oldRx) > 0.002 {
+                            shape.kind = .ellipse
+                            shape.end = CGPoint(x: cx + oldRx, y: cy + newRy / aspect)
+                        } else {
+                            shape.end = CGPoint(x: cx + newRy, y: cy)
+                        }
+                    } else {
+                        shape.end = CGPoint(x: cx + oldRx, y: cy + newRy / aspect)
                     }
-                    shape.end = CGPoint(x: cx + oldRx, y: cy + newRy / aspect)
                 }
             }
         case .rectangle:
