@@ -25,7 +25,7 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 
 ## Neu in Version 86
 
-- **Swift-Playgrounds-Buildfehler & Warnungen vollständig behoben:** `PencilGrain` erzeugt 64×64-Papierkorn-Masken jetzt als 32-Bit-Premultiplied-RGBA mit nicht-optionalem `CGColorSpaceCreateDeviceRGB()` (kein `nil`-`CGColorSpace`-Fehler mehr); der 15-teilige `entries`-Aufbau in `NotebookView.performSelectionAction` (plus `selectSingleStroke`, `showNotice`, `scheduleShapeHold`) ist in klare, schnell typprüfbare Einzelanweisungen aufgeteilt (kein Type-Checker-Timeout mehr); alle 6 Compiler-Warnungen in `ImageAssetStore`, `MarkerNib` und `NotebookView` wurden beseitigt; die macOS-CI prüft ab sofort per vollständigem `xcrun --sdk iphonesimulator swiftc -typecheck` gegen das echte iOS-SDK.
+- **Swift-Playgrounds-Buildfehler & Warnungen vollständig behoben:** `PencilGrain` erzeugt 64×64-Papierkorn-Masken jetzt als 32-Bit-Premultiplied-RGBA mit nicht-optionalem `CGColorSpaceCreateDeviceRGB()` (kein `nil`-`CGColorSpace`-Fehler mehr); der verschachtelte `dt`-Ausdruck in `NotebookView.springStep` sowie der 15-teilige `entries`-Aufbau in `performSelectionAction` (plus `selectSingleStroke`, `showNotice`, `scheduleShapeHold`) sind in klare, schnell typprüfbare Einzelanweisungen aufgeteilt (kein Type-Checker-Timeout mehr); alle Compiler-Warnungen in `ImageAssetStore`, `MarkerNib` und `NotebookView` wurden beseitigt; die macOS-CI prüft ab sofort per vollständigem `xcrun --sdk iphonesimulator swiftc -emit-sil` gegen das echte iOS-SDK.
 
 ## Neu in Version 85
 

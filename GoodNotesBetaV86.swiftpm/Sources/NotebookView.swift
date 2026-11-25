@@ -11234,8 +11234,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // decay (about 0.998/ms). Integrate it with the real frame delta so
         // inertia feels the same at 60 and 120 Hz instead of stopping early.
         let now = spring?.timestamp ?? CACurrentMediaTime()
-        let dt = springLastTimestamp == 0 ? 1 / 60 :
-            min(1 / 30, max(1 / 240, now - springLastTimestamp))
+        let dt: CFTimeInterval
+        if springLastTimestamp == 0 {
+            dt = 1.0 / 60.0
+        } else {
+            let elapsed = now - springLastTimestamp
+            dt = min(1.0 / 30.0, max(1.0 / 240.0, elapsed))
+        }
         springLastTimestamp = now
         let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
         zoom += (targetZoom - zoom) * 0.12

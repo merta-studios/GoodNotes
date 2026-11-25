@@ -12,6 +12,7 @@ def read(rel: str) -> str:
 
 nb = read("NotebookView.swift")
 grain = read("PencilGrain.swift")
+marker_nib = read("MarkerNib.swift")
 pk = read("PencilKitProjectionView.swift")
 pen_settings = read("PenSettingsViewController.swift")
 eraser_ctrl = read("EraserControls.swift")
@@ -119,7 +120,11 @@ assert 'MenuEntry(action: .unfold, title: "Ausklappen"' in nb
 assert 'MenuEntry(action: .cropImage, title: "Bild zuschneiden"' in nb
 assert "penPanel is LassoColorPickerViewController" not in nb
 assert "let initialInterval =" not in nb
-assert "let br = c[2]" not in img_store
+assert "br = c[2]" not in img_store
+assert "guard polygon.count >= 3, let first = polygon.first" not in marker_nib
+assert "let radius = inkDiameter / 2" not in nb
+assert "private func showSelectionScreenshot() {\n        guard !selectedIDs.isEmpty, pageFrame.width > 0 else { return }" in nb
+assert "let dt: CFTimeInterval" in nb
 
 # 20. Custom in-app ScreenshotOverlayView below hoverOverlay + semi-transparent chrome + pinch/zoom + save toast.
 assert "final class ScreenshotOverlayView: UIView, UIScrollViewDelegate" in screenshot
@@ -145,4 +150,4 @@ assert "extension NotebookView: PHPickerViewControllerDelegate" in nb
 crop_png = pkg / "Resources/ToolIcons.xcassets/B06CropImage.imageset/g08-bild-zuschneiden-gruen.png"
 assert crop_png.is_file() and crop_png.stat().st_size > 500, "Missing B06CropImage PNG asset"
 
-print("OK: all 22 V85 fixes, geometry, UI, images, and crop checks passed")
+print("OK: all V86 compiler-fix, geometry, UI, images, and crop checks passed")

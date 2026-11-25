@@ -1,6 +1,8 @@
 name: iOS interaction contracts
 on:
   push:
+    branches:
+      - main
     paths:
       - 'GoodNotesBetaV*.swiftpm/Sources/**'
       - 'VERSIONS.md'
@@ -31,12 +33,23 @@ jobs:
         run: |
           set -euo pipefail
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          SDK_VER=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          SDK_MAJOR=${SDK_VER%%.*}
           cat > "$RUNNER_TEMP/resource_bundle_accessor.swift" <<'SWIFT'
           import Foundation
           extension Foundation.Bundle {
               static let module: Bundle = .main
           }
           SWIFT
+          if [ "$SDK_MAJOR" -lt 26 ]; then
+            cat >> "$RUNNER_TEMP/resource_bundle_accessor.swift" <<'SWIFT'
+          import UIKit
+          @available(iOS 26.0, *)
+          extension UIButton.Configuration {
+              static func glass() -> UIButton.Configuration { .filled() }
+          }
+          SWIFT
+          fi
           set +e
           OUTPUT=$(xcrun --sdk iphonesimulator swiftc -emit-sil -whole-module-optimization \
             -parse-as-library \
