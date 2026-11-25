@@ -50,6 +50,9 @@ enum FountainNib {
         let total = length[length.count - 1]
         let capLength = max(2, baseWidth * (0.8 + tip * 4.8 + oval * 1.2))
         var previous: [CGPoint] = []
+        var firstOutline: [CGPoint]?
+        var firstCap: [CGPoint]?
+        var lastCap: [CGPoint]?
         var easedForce = max(0, min(1, forces[0]))
         var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
         for i in points.indices {
@@ -79,12 +82,21 @@ enum FountainNib {
                                        y: points[i].y + x * s + y * c))
             }
             let polygon = previous.isEmpty ? current : MarkerNib.hull(previous + current)
+            if previous.isEmpty {
+                firstOutline = polygon
+                firstCap = current
+            }
+            lastCap = current
             if let first = polygon.first {
                 path.move(to: first)
                 for vertex in polygon.dropFirst() { path.addLine(to: vertex) }
                 path.closeSubpath()
             }
             previous = current
+        }
+        if let firstOutline, let firstCap, let lastCap {
+            MarkerNib.appendOrientedPolygon(firstCap, matching: firstOutline, to: path)
+            MarkerNib.appendOrientedPolygon(lastCap, matching: firstOutline, to: path)
         }
         return path
     }

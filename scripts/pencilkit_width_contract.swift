@@ -1,6 +1,6 @@
 import Foundation
 
-// Pure-Swift mirror of the V75 width projection. Research correction: earlier
+// Pure-Swift mirror of the V76 width projection. Research correction: earlier
 // versions assumed a stroke transform below 1 was clamped by PencilKit. Apple
 // documents `PKDrawing.transformed(using: .init(scaleX: 0.5, ...))` as a normal
 // way to scale a drawing down, so the app-side floor was the real clamp. The
@@ -46,4 +46,4 @@ for anchor in anchors {
 // use the same 0.05 pt floor, so 0.1 and 0.2 mm differ everywhere.
 assert(referenceWidth(forMillimeters: 0.1) < referenceWidth(forMillimeters: 0.2))
 
-print("OK: V75 3 pt anchor + sub-one transforms reproduce 0.1 mm without an app-side clamp")
+print("OK: V76 3 pt anchor + sub-one transforms reproduce 0.1 mm without an app-side clamp")

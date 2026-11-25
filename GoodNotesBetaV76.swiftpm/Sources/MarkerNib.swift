@@ -49,12 +49,20 @@ enum MarkerNib {
         let keptIndices = StrokePointDecimator.indices(points, minDistance: minDistance)
         let path = CGMutablePath()
         var previous: [CGPoint] = []
+        var firstOutline: [CGPoint]?
+        var firstCap: [CGPoint]?
+        var lastCap: [CGPoint]?
         for index in keptIndices {
             let point = points[index]
             let current = outline(at: point,
                                   inkWidth: widths.indices.contains(index) ? widths[index] : 5,
                                   roll: rolls.indices.contains(index) ? rolls[index] : 0)
             let polygon = previous.isEmpty ? current : hull(previous + current)
+            if previous.isEmpty {
+                firstOutline = polygon
+                firstCap = current
+            }
+            lastCap = current
             if let first = polygon.first {
                 path.move(to: first)
                 for vertex in polygon.dropFirst() { path.addLine(to: vertex) }
@@ -62,7 +70,37 @@ enum MarkerNib {
             }
             previous = current
         }
+        if let firstOutline, let firstCap, let lastCap {
+            appendOrientedPolygon(firstCap, matching: firstOutline, to: path)
+            appendOrientedPolygon(lastCap, matching: firstOutline, to: path)
+        }
         return path
+    }
+
+    /// Append a full nib impression as its own subpath with the same winding
+    /// as the swept hull. Multiple subpaths in ONE fill do not increase
+    /// opacity, and matching winding prevents a nonzero-winding hole at the
+    /// ends. Convex hulls drop most of a terminal disc's outline, which made
+    /// live Pencil ends look cut off and angular.
+    static func appendOrientedPolygon(_ polygon: [CGPoint],
+                                      matching reference: [CGPoint],
+                                      to path: CGMutablePath) {
+        guard polygon.count >= 3, let first = polygon.first else { return }
+        func area(_ vertices: [CGPoint]) -> CGFloat {
+            guard vertices.count >= 3 else { return 0 }
+            var sum: CGFloat = 0
+            for index in vertices.indices {
+                let a = vertices[index]
+                let b = vertices[(index + 1) % vertices.count]
+                sum += a.x * b.y - b.x * a.y
+            }
+            return sum
+        }
+        let ordered = area(polygon) * area(reference) < 0 ?
+            Array(polygon.reversed()) : polygon
+        path.move(to: ordered[0])
+        for vertex in ordered.dropFirst() { path.addLine(to: vertex) }
+        path.closeSubpath()
     }
 
     static func hull(_ points: [CGPoint]) -> [CGPoint] {

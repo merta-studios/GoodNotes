@@ -14,6 +14,9 @@ enum BrushNib {
         let path = CGMutablePath()
         guard !points.isEmpty, points.count == widths.count else { return path }
         var previous: [CGPoint] = []
+        var firstOutline: [CGPoint]?
+        var firstCap: [CGPoint]?
+        var lastCap: [CGPoint]?
         for i in points.indices {
             let radius = max(0.35, widths[i] / 2)
             var disc: [CGPoint] = []
@@ -24,12 +27,21 @@ enum BrushNib {
                                     y: points[i].y + radius * sin(a)))
             }
             let hull = previous.isEmpty ? disc : MarkerNib.hull(previous + disc)
+            if previous.isEmpty {
+                firstOutline = hull
+                firstCap = disc
+            }
+            lastCap = disc
             if let first = hull.first {
                 path.move(to: first)
                 for vertex in hull.dropFirst() { path.addLine(to: vertex) }
                 path.closeSubpath()
             }
             previous = disc
+        }
+        if let firstOutline, let firstCap, let lastCap {
+            MarkerNib.appendOrientedPolygon(firstCap, matching: firstOutline, to: path)
+            MarkerNib.appendOrientedPolygon(lastCap, matching: firstOutline, to: path)
         }
         return path
     }

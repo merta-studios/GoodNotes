@@ -1,10 +1,11 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 75** (`VERSION` ist maßgeblich). V75 behebt den Kompilierfehler beim Pinsel-Hover aus V74; die übrigen V74-Verbesserungen bleiben erhalten. Vorherige Versionen bleiben in der Historie.
+**Aktuelle Version: 76** (`VERSION` ist maßgeblich). V76 schärft committete Tinte bei starkem Zoom, rundet Live-Enden, macht den Bleistift drucksensitiv und gleicht den Tape-Schatten ab. Vorherige Versionen bleiben in der Historie.
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
-| 75 (aktiv) | `GoodNotesBetaV75.swiftpm` | [#96](https://github.com/merta-studios/GoodNotes/pull/96) | Pinsel-Hover-Konstante in `ToolPreviewOverlay` verschoben, damit die App wieder kompiliert; V74-Änderungen unverändert. iPad-/Pencil-Test ausstehend. |
+| 76 (aktiv) | `GoodNotesBetaV76.swiftpm` | [#97](https://github.com/merta-studios/GoodNotes/pull/97) | Leichte Unschärfe-Maske und 1:1-Nearest-Sampling bei Zoom, vollständige runde Nib-Enden im Live-Render, drucksensitiver Bleistift, angleichener Tape-Schatten. iPad-/Pencil-Test ausstehend. |
+| 75 | `GoodNotesBetaV75.swiftpm` | [#96](https://github.com/merta-studios/GoodNotes/pull/96) | Pinsel-Hover-Konstante in `ToolPreviewOverlay` verschoben, damit die App wieder kompiliert; V74-Änderungen unverändert. iPad-/Pencil-Test ausstehend. |
 | 74 | `GoodNotesBetaV74.swiftpm` | [#95](https://github.com/merta-studios/GoodNotes/pull/95) | 1:1 statt 4× gerasterte Viewport-Tiles; eine gemeinsame Ebene für alle Normalstifte; Nib-Masken für Pinsel/Füller, bessere Bleistiftkörnung, stärkere Tape-Vorschau, runde Tape-Drehung, UIScrollView-ähnliche Inertia. iPad-/Pencil-Test ausstehend. |
 | 73 | `GoodNotesBetaV73.swiftpm` | [#94](https://github.com/merta-studios/GoodNotes/pull/94) | 0,1 mm stimmt jetzt in Hover, Live- und committed Tinte überein; hochauflösende PencilKit-Tiles bei jeder Zoomstufe gegen Weichzeichnung; Tape-Schatten 1,5 pt statt 3 pt. Nahtlose Übergabe und A+B nur beim Schreiben bleiben. iPad-/Pencil-Test ausstehend. |
 | 72 | `GoodNotesBetaV72.swiftpm` | [#93](https://github.com/merta-studios/GoodNotes/pull/93) | Absturzfix: kein 2×-PencilKit-Canvas mehr, 3-Punkt-Anker im Normalraum für Transform >= 1 bis ~0,43 mm. Hover-Minimum 0,05 pt, damit 0,1/0,2 mm unterschiedlich aussehen. Frame-genauer Übergang, A+B nur beim Schreiben, Masken und 4× Oversampling bleiben. iPad-/Pencil-Test ausstehend. |

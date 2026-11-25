@@ -59,17 +59,29 @@ enum TapeNib {
         let keptIndices = StrokePointDecimator.indices(points, minDistance: minDistance)
         let path = CGMutablePath()
         var previous: [CGPoint] = []
+        var firstOutline: [CGPoint]?
+        var firstCap: [CGPoint]?
+        var lastCap: [CGPoint]?
         for index in keptIndices {
             let point = points[index]
             let current = outline(at: point, height: height,
                                   roll: rolls.indices.contains(index) ? rolls[index] : 0)
             let polygon = previous.isEmpty ? current : MarkerNib.hull(previous + current)
+            if previous.isEmpty {
+                firstOutline = polygon
+                firstCap = current
+            }
+            lastCap = current
             if let first = polygon.first {
                 path.move(to: first)
                 for vertex in polygon.dropFirst() { path.addLine(to: vertex) }
                 path.closeSubpath()
             }
             previous = current
+        }
+        if let firstOutline, let firstCap, let lastCap {
+            MarkerNib.appendOrientedPolygon(firstCap, matching: firstOutline, to: path)
+            MarkerNib.appendOrientedPolygon(lastCap, matching: firstOutline, to: path)
         }
         return path
     }
