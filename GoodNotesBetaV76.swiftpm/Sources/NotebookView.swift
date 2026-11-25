@@ -6940,7 +6940,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let nib = TapeNib.sweptPath(points: [first], height: max(8, diameter),
                         rolls: [appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0])
                     ctx.saveGState()
-                    ctx.translateBy(x: 0, y: 1.5)
+                    ctx.translateBy(x: 0, y: 0.5)
                     ctx.addPath(nib)
                     ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
                     ctx.fillPath()
@@ -6982,7 +6982,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             // Linked shadow: the exact footprint, displaced below the tape.
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: 1.5)
+            ctx.translateBy(x: 0, y: 0.5)
             ctx.addPath(ribbon)
             ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
             ctx.fillPath()

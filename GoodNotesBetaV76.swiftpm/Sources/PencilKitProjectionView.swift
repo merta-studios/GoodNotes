@@ -1,3 +1,4 @@
+import CoreImage
 import PencilKit
 import UIKit
 
@@ -402,6 +403,28 @@ final class PencilKitProjectionView: UIView {
         return result
     }
 
+    /// PencilKit paints committed ink with a soft translucent edge while the
+    /// live Core Graphics vector has a hard edge. At high zoom the difference
+    /// is visible even with a 1:1 raster. A very small unsharp mask on the
+    /// ordinary-ink tile only (never the translucent highlighter) restores
+    /// edge contrast without adding a second committed overlay.
+    private static let tileSharpenContext = CIContext(options: [.cacheIntermediates: false])
+
+    private static func sharpenedTileImage(_ image: UIImage) -> UIImage? {
+        guard let cgImage = image.cgImage,
+              let filter = CIFilter(name: "CIUnsharpMask") else { return image }
+        let input = CIImage(cgImage: cgImage)
+        filter.setValue(input, forKey: kCIInputImageKey)
+        filter.setValue(0.45, forKey: kCIInputRadiusKey)
+        filter.setValue(0.32, forKey: "inputIntensity")
+        guard let output = filter.outputImage,
+              let sharpened = tileSharpenContext.createCGImage(output, from: input.extent) else {
+            return image
+        }
+        return UIImage(cgImage: sharpened,
+                       scale: image.scale, orientation: image.imageOrientation)
+    }
+
     private func zoomTileRasterScale(for descriptors: [ZoomTileDescriptor]) -> CGFloat {
         let area = descriptors.reduce(CGFloat(0)) { $0 + $1.renderRect.width * $1.renderRect.height }
         guard area > 0 else { return 1 }
@@ -415,6 +438,11 @@ final class PencilKitProjectionView: UIView {
         let memoryScale = sqrt(CGFloat(Self.zoomTileMemoryBudget) /
                                (area * 4 * max(1, activeLayerCount)))
         return max(1, min(min(requested, maximumDimensionScale), memoryScale))
+    }
+
+    private func layerIndexSharpeningEnabled(screenScale: CGFloat,
+                                             scale: CGFloat) -> Bool {
+        scale > screenScale * 1.2
     }
 
     private func refreshHighResolutionTiles(dirtyRects: [CGRect]?) {
@@ -432,6 +460,8 @@ final class PencilKitProjectionView: UIView {
         }
         let revision = committedRevision ?? 0
         let scale = zoomTileRasterScale(for: descriptors)
+        let screenScale = window?.screen.scale ?? UIScreen.main.scale
+        let sharpenInk = layerIndexSharpeningEnabled(screenScale: screenScale, scale: scale)
         let required = Set(descriptors.map(\.key))
         var coveredRects: [CGRect] = []
         coveredRects.reserveCapacity(descriptors.count)
@@ -476,6 +506,9 @@ final class PencilKitProjectionView: UIView {
                         image = committedLayerDrawings[layerIndex].image(
                             from: descriptor.renderRect, scale: scale)
                     }
+                    if sharpenInk && layerIndex == 1, let raster = image {
+                        image = Self.sharpenedTileImage(raster)
+                    }
                     let imageView = UIImageView(frame: CGRect(
                         x: descriptor.renderRect.minX - descriptor.coreRect.minX,
                         y: descriptor.renderRect.minY - descriptor.coreRect.minY,
@@ -484,7 +517,10 @@ final class PencilKitProjectionView: UIView {
                     imageView.isOpaque = false
                     imageView.isUserInteractionEnabled = false
                     imageView.contentMode = .scaleToFill
-                    imageView.layer.magnificationFilter = .linear
+                    // At 1:1 device pixels nearest sampling avoids the extra
+                    // bilinear blend of a fractional page transform. Below
+                    // that density linear minification is still the right fit.
+                    imageView.layer.magnificationFilter = scale >= screenScale ? .nearest : .linear
                     imageView.layer.minificationFilter = .linear
                     imageView.layer.allowsEdgeAntialiasing = true
                     imageView.image = image
@@ -824,7 +860,7 @@ final class PencilKitProjectionView: UIView {
         let calibration = widthCalibration(for: widthCalibrationMode(for: stroke))
         var alpha: CGFloat = 1
         if stroke.tool == .highlighter { alpha = CGFloat(appearance.markerOpacity) }
-        if stroke.tool == .pencil { alpha = 0.85 }
+        if stroke.tool == .pencil { alpha = 0.72 }
         // Tape's colored layer is intentionally opaque; only its separate
         // shadow carries alpha. A legacy reveal tap must not wash out the ink.
         let ink = PKInk(inkType,
@@ -889,7 +925,9 @@ final class PencilKitProjectionView: UIView {
             } else {
                 force = rawForce
             }
-            easedForce += (force - easedForce) * (isFountain ? 0.50 : 0.38)
+            let smoothing: CGFloat = isFountain ? 0.50 :
+                stroke.tool == .pencil ? 0.72 : 0.38
+            easedForce += (force - easedForce) * smoothing
 
             let untrimmedWidth = width(for: stroke, base: baseWidth, force: easedForce,
                                        distance: distance, interval: interval)
@@ -919,9 +957,12 @@ final class PencilKitProjectionView: UIView {
                 nibWidth = untrimmedWidth
             }
             if stroke.tool == .pencil {
-                // Keep the mask, grain and PencilKit's own force all in step;
-                // a pressure-independent mask was the flat, grey pencil line.
-                pencilMaskWidths.append(max(1.5, untrimmedWidth))
+                // A constant ribbon made every pencil line look pressed hard.
+                // The mask now follows the same force as the grain; hatching
+                // and light touch visibly change the committed width too.
+                let shapingForce = appearance.pencilPressure ? rawForce : 0.35
+                pencilMaskWidths.append(max(1.5, baseWidth *
+                    (0.40 + 0.60 * shapingForce)))
             }
             let minorFactor: CGFloat
             if isFountain {
@@ -978,7 +1019,7 @@ final class PencilKitProjectionView: UIView {
             // Keep enough force for a dark, opaque grain while leaving room
             // for pressure-driven texture. The live pencil is untouched.
             let projectedForce: CGFloat = stroke.tool == .pencil ?
-                0.55 + 0.45 * easedForce : 1.0
+                0.35 + 0.65 * easedForce : 1.0
             referencePoints.append(PKStrokePoint(
                 location: point,
                 timeOffset: elapsed,
@@ -1023,7 +1064,7 @@ final class PencilKitProjectionView: UIView {
             }
             let outline = TapeNib.sweptPath(points: points,
                                            height: max(8, baseWidth), rolls: rolls)
-            // Both layers use the identical silhouette; the shadow's +1.5 pt
+            // Both layers use the identical silhouette; the shadow's +2.5 pt
             // offset comes from shadowTransform so the mask is never shifted
             // twice.
             primaryMaskPath = outline
@@ -1070,7 +1111,7 @@ final class PencilKitProjectionView: UIView {
         let scaleY = min(256, max(0.001, referenceHeight / calibration.renderedHeight))
         let strokeTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
         let shadowTransform = CGAffineTransform(a: scaleX, b: 0, c: 0,
-                                                d: scaleY, tx: 0, ty: 1.5)
+                                                d: scaleY, tx: 0, ty: 2.5)
         func localMask(_ path: CGPath?) -> UIBezierPath? {
             guard let path else { return nil }
             let result = UIBezierPath(cgPath: path)
