@@ -680,8 +680,9 @@ final class ImageCropOverlayView: UIView {
         let size = 32
         var cube = [Float](repeating: 0, count: size * size * size * 4)
         let tr = Float(targetRGB.r), tg = Float(targetRGB.g), tb = Float(targetRGB.b)
-        let inner = Float(max(0.015, tolerance * 0.72))
-        let outer = Float(max(inner + 0.04, tolerance * 1.18))
+        let tol = Float(tolerance)
+        let inner: Float = max(0.015, tol * 0.72)
+        let outer: Float = max(inner + 0.04, tol * 1.18)
         var offset = 0
         for bIdx in 0..<size {
             let b = Float(bIdx) / Float(size - 1)
