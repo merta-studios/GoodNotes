@@ -1070,7 +1070,10 @@ final class PencilKitProjectionView: UIView {
         committedSourceCount += 1
         committedRevision = revision
         if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
-        if stroke.isNote || stroke.noteParent != nil { refreshCrispObjects() }
+        if stroke.isNote || stroke.noteParent != nil || stroke.isImage ||
+           (hasAnyUnderlayObjects?() ?? false) {
+            refreshCrispObjects()
+        }
         syncCommittedCanvasVisibility()
         if allowsHighResolutionRefresh {
             let rects: [CGRect]? = zoomTiles.isEmpty ? nil : dirtyRect.map { [$0] }
@@ -1760,9 +1763,22 @@ final class PencilKitProjectionView: UIView {
             StrokePointDecimator.indices(points, minDistance: minStep)
 
         let calibration = widthCalibration(for: .pencil)
-        let scale = min(256, max(0.001, baseWidth / max(1, calibration.renderedWidth)))
+        // V87 (#1): Keep fine small-pencil particle scale across ALL normal
+        // widths (0.10–2.00 mm) by widening PKStrokePoint.size directly rather
+        // than magnifying a tiny stroke with a large transform (which blurred grain).
+        let renderedAnchor = max(1, calibration.renderedWidth)
+        let naturalScale = baseWidth / renderedAnchor
+        let maxFineGrainScale: CGFloat = 0.55
+        let maxNativePointSize: CGFloat = 26.0
+        let scale: CGFloat
+        if naturalScale <= maxFineGrainScale {
+            scale = max(0.001, naturalScale)
+        } else {
+            scale = min(256, max(maxFineGrainScale, baseWidth / maxNativePointSize))
+        }
         let inverseScale = 1 / scale
         let strokeTransform = CGAffineTransform(scaleX: scale, y: scale)
+        let nominalPointDiameter = calibration.pointSize * (baseWidth / (renderedAnchor * scale))
 
         var controlPoints: [PKStrokePoint] = []
         controlPoints.reserveCapacity(keptIndices.count)
@@ -1781,12 +1797,10 @@ final class PencilKitProjectionView: UIView {
             let tilt = PencilGrain.tiltAmount(
                 altitude: altitude, tiltEnabled: appearance.pencilTilt)
 
-            // V85 (#1): noticeably fainter at whisper-light pressure and much
-            // stronger dynamic pressure contrast on PencilKit's .pencil ink.
             let widthMultiplier = (0.86 + 0.30 * sqrt(strength)) * (1 + tilt * 1.45)
-            let pointDiameter = calibration.pointSize * widthMultiplier
-            let opacity = min(0.96, max(0.03, (0.045 + 0.915 * strength) * (1 - tilt * 0.28)))
-            let pkForce = appearance.pencilPressure ? max(0.04, min(1.0, 0.04 + 0.96 * strength)) : 0.65
+            let pointDiameter = nominalPointDiameter * widthMultiplier
+            let opacity = min(0.96, max(0.18, (0.20 + 0.76 * strength) * (1 - tilt * 0.25)))
+            let pkForce = appearance.pencilPressure ? max(0.12, min(1.0, 0.12 + 0.88 * strength)) : 0.65
             let pkAzimuth = appearance.pencilTilt ? CGFloat(sample.azimuth) : 0
             let timeOffset = max(0, sample.time - firstSample.time)
 

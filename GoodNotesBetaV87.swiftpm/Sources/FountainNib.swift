@@ -21,7 +21,8 @@ enum FountainNib {
 
     static func sweptPath(points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
                           baseWidth: CGFloat, pressure: Int, rounding: Int,
-                          sharpness: Int, rotates: Bool) -> CGPath {
+                          sharpness: Int, rotates: Bool,
+                          taperStart: Bool = true, taperEnd: Bool = true) -> CGPath {
         let path = CGMutablePath()
         guard !points.isEmpty, points.count == forces.count,
               points.count == rolls.count else { return path }
@@ -67,10 +68,18 @@ enum FountainNib {
                 max(previousDiameter - pressureStep,
                     min(previousDiameter + pressureStep, desired))
             previousDiameter = diameter
-            let edge = min(length[i], total - length[i])
-            // The sharpest setting converges almost to a point at each end.
-            let capProgress = min(1, edge / capLength)
-            let taper = 1 - tip * (1 - capProgress) * (0.998 - oval * 0.85)
+            let taper: CGFloat
+            if taperStart || taperEnd {
+                let edge: CGFloat
+                if taperStart && taperEnd { edge = min(length[i], total - length[i]) }
+                else if taperStart { edge = length[i] }
+                else { edge = total - length[i] }
+                // The sharpest setting converges almost to a point at each true end.
+                let capProgress = min(1, edge / capLength)
+                taper = 1 - tip * (1 - capProgress) * (0.998 - oval * 0.85)
+            } else {
+                taper = 1
+            }
             let major = max(0.08, diameter * taper) / 2
             let angle = rotates ? rolls[i] : 0
             let c = cos(angle), s = sin(angle)

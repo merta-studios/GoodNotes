@@ -338,11 +338,15 @@ struct InkStroke: Codable, Identifiable, Equatable {
     var isImage = false
     var imageAssetID: UUID? = nil
     var imageCropRect: CGRect? = nil
+    /// V87 (#18): Locked image pinned permanently to the very back layer until
+    /// explicitly unlocked from Image Tool Settings.
+    var isLocked = false
 
     private enum CodingKeys: String, CodingKey {
         case id, tool, samples, shape, wasPrecisionClipped, wasShapeFragment,
              isClosedFragment, appearance, isNote, noteParent, noteCollapsed,
-             noteOpenShape, tapeRevealed, isImage, imageAssetID, imageCropRect
+             noteOpenShape, tapeRevealed, isImage, imageAssetID, imageCropRect,
+             isLocked
     }
 
     init(id: UUID = UUID(), tool: DrawingTool = .fineliner,
@@ -351,7 +355,8 @@ struct InkStroke: Codable, Identifiable, Equatable {
          isClosedFragment: Bool = false, appearance: InkAppearance = InkAppearance(),
          isNote: Bool = false, noteParent: UUID? = nil, noteCollapsed: Bool = false,
          noteOpenShape: InkShape? = nil, tapeRevealed: Bool = false,
-         isImage: Bool = false, imageAssetID: UUID? = nil, imageCropRect: CGRect? = nil) {
+         isImage: Bool = false, imageAssetID: UUID? = nil, imageCropRect: CGRect? = nil,
+         isLocked: Bool = false) {
         self.id = id
         self.tool = tool
         self.samples = samples
@@ -368,6 +373,7 @@ struct InkStroke: Codable, Identifiable, Equatable {
         self.isImage = isImage
         self.imageAssetID = imageAssetID
         self.imageCropRect = imageCropRect
+        self.isLocked = isLocked
     }
 
     init(from decoder: Decoder) throws {
@@ -388,6 +394,7 @@ struct InkStroke: Codable, Identifiable, Equatable {
         isImage = (try? c.decode(Bool.self, forKey: .isImage)) ?? false
         imageAssetID = try? c.decode(UUID.self, forKey: .imageAssetID)
         imageCropRect = try? c.decode(CGRect.self, forKey: .imageCropRect)
+        isLocked = (try? c.decode(Bool.self, forKey: .isLocked)) ?? false
     }
 
     mutating func setShape(_ newShape: InkShape) {
@@ -525,6 +532,7 @@ enum InkGeometry {
         let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
         var result: [InkStroke] = []
         for stroke in strokes {
+            if stroke.isLocked { result.append(stroke); continue }
             let samples = stroke.shape.map { shape -> [StrokeSample] in
                 let template = stroke.samples.first ?? StrokeSample(x: 0, y: 0, time: 0,
                     force: 0, altitude: 0, azimuth: 0)
@@ -606,7 +614,7 @@ enum InkGeometry {
             }
             for segment in pieces {
                 if let originalShape = stroke.shape {
-                    let degraded = degradedShapes(from: segment, originalKind: originalShape.kind)
+                    let degraded = degradedShapes(from: segment, originalShape: originalShape)
                     for shape in degraded {
                         var piece = InkStroke(tool: stroke.tool, samples: segment,
                                               appearance: stroke.appearance)
@@ -643,16 +651,18 @@ enum InkGeometry {
     }
 
     /// Degrades a surviving precision-erased segment of a geometric shape into
-    /// clean editable V83 shapes:
+    /// clean editable shapes whose geometry stays faithful to the original form:
     /// - line -> line
-    /// - rectangle / polyline (incl. triangle) -> polyline(s)
-    /// - curve / ellipse / circle -> quadratic Bezier curve(s)
+    /// - rectangle / polyline (incl. triangle) -> polyline
+    /// - curve -> exact de Casteljau quadratic Bezier sub-curve
+    /// - ellipse / circle -> analytical G1-continuous quadratic Bezier arcs
+    ///   (each <= 36 deg, exact tangent intersections, <0.12% radial error).
     private static func degradedShapes(from segment: [StrokeSample],
-                                       originalKind: InkShapeKind) -> [InkShape] {
+                                       originalShape: InkShape) -> [InkShape] {
         guard segment.count >= 2,
               let first = segment.first?.point,
               let last = segment.last?.point else { return [] }
-        switch originalKind {
+        switch originalShape.kind {
         case .line:
             guard hypot(last.x - first.x, (last.y - first.y) * pageAspect) > 0.0005 else {
                 return []
@@ -667,66 +677,107 @@ enum InkGeometry {
             guard hypot(last.x - first.x, (last.y - first.y) * pageAspect) > 0.0005 else {
                 return []
             }
-            let mid = pointAtArcFraction(segment, fraction: 0.5)
+            // Exact de Casteljau midpoint on the original quadratic Bezier.
+            let control = CGPoint(
+                x: 2 * originalShape.middle.x - (originalShape.start.x + originalShape.end.x) * 0.5,
+                y: 2 * originalShape.middle.y - (originalShape.start.y + originalShape.end.y) * 0.5)
+            func eval(_ t: CGFloat) -> CGPoint {
+                let u = 1 - t
+                return CGPoint(
+                    x: u * u * originalShape.start.x + 2 * u * t * control.x + t * t * originalShape.end.x,
+                    y: u * u * originalShape.start.y + 2 * u * t * control.y + t * t * originalShape.end.y)
+            }
+            func nearestT(for target: CGPoint) -> CGFloat {
+                var bestT: CGFloat = 0
+                var bestD = CGFloat.greatestFiniteMagnitude
+                let steps = 128
+                for i in 0...steps {
+                    let t = CGFloat(i) / CGFloat(steps)
+                    let p = eval(t)
+                    let d = hypot(p.x - target.x, (p.y - target.y) * pageAspect)
+                    if d < bestD { bestD = d; bestT = t }
+                }
+                // Refine locally via ternary search.
+                var lo = max(0, bestT - 1.0 / CGFloat(steps))
+                var hi = min(1, bestT + 1.0 / CGFloat(steps))
+                for _ in 0..<10 {
+                    let m1 = lo + (hi - lo) / 3
+                    let m2 = hi - (hi - lo) / 3
+                    let p1 = eval(m1), p2 = eval(m2)
+                    let d1 = hypot(p1.x - target.x, (p1.y - target.y) * pageAspect)
+                    let d2 = hypot(p2.x - target.x, (p2.y - target.y) * pageAspect)
+                    if d1 < d2 { hi = m2 } else { lo = m1 }
+                }
+                return (lo + hi) * 0.5
+            }
+            let t0 = nearestT(for: first)
+            let t1 = nearestT(for: last)
+            let mid = eval((t0 + t1) * 0.5)
             return [InkShape(kind: .curve, start: first, end: last, middle: mid)]
         case .ellipse, .circle:
-            // Split wide surviving arcs (> 95°) into smooth touching quadratic
-            // Bezier curves (each <= 90°) so circular/oval curvature remains
-            // visually exact while every piece is a true 3-point Bezier curve.
-            let totalTurn = cumulativeTurnAngle(segment)
-            let pieceCount = max(1, min(4, Int(ceil(totalTurn / (CGFloat.pi * 0.52)))))
+            // V87 (#3): Reconstruct exact analytical quadratic Bezier sub-arcs
+            // directly from the original circle/ellipse parameters so erasing
+            // leaves the EXACT remaining circular/elliptical arc with G1
+            // tangent continuity and zero flattening or bulges.
+            let (rx, ry) = originalShape.radialSemiAxes()
+            guard rx > 1e-5, ry > 1e-5 else { return [] }
+            let rot: CGFloat = originalShape.kind == .circle ? 0 : originalShape.rotation
+            let cosR = cos(rot), sinR = sin(rot)
+            let center = originalShape.start
+
+            func ellipseAngle(for point: CGPoint) -> CGFloat {
+                let wx = point.x - center.x
+                let wy = (point.y - center.y) * pageAspect
+                let u = wx * cosR + wy * sinR
+                let v = -wx * sinR + wy * cosR
+                return atan2(v / ry, u / rx)
+            }
+
+            func ellipsePoint(u: CGFloat, v: CGFloat) -> CGPoint {
+                let wx = u * cosR - v * sinR
+                let wy = u * sinR + v * cosR
+                return CGPoint(x: center.x + wx, y: center.y + wy / pageAspect)
+            }
+
+            var unwrapped: [CGFloat] = []
+            unwrapped.reserveCapacity(segment.count)
+            for sample in segment {
+                let angle = ellipseAngle(for: sample.point)
+                if let prev = unwrapped.last {
+                    var delta = angle - prev
+                    while delta > .pi { delta -= 2 * .pi }
+                    while delta < -.pi { delta += 2 * .pi }
+                    unwrapped.append(prev + delta)
+                } else {
+                    unwrapped.append(angle)
+                }
+            }
+            guard let theta0 = unwrapped.first, let theta1 = unwrapped.last else { return [] }
+            let totalSpan = theta1 - theta0
+            guard abs(totalSpan) > 0.008 else { return [] }
+            // Keep each quadratic Bezier arc <= 36° (pi/5) for <0.12% radial error.
+            let pieceCount = max(1, min(12, Int(ceil(abs(totalSpan) / (CGFloat.pi / 5.0)))))
             var curves: [InkShape] = []
             curves.reserveCapacity(pieceCount)
             for part in 0..<pieceCount {
-                let f0 = CGFloat(part) / CGFloat(pieceCount)
-                let f1 = CGFloat(part + 1) / CGFloat(pieceCount)
-                let p0 = part == 0 ? first : pointAtArcFraction(segment, fraction: f0)
-                let p2 = part == pieceCount - 1 ? last : pointAtArcFraction(segment, fraction: f1)
-                let pMid = pointAtArcFraction(segment, fraction: (f0 + f1) * 0.5)
+                let a0 = theta0 + totalSpan * (CGFloat(part) / CGFloat(pieceCount))
+                let a1 = theta0 + totalSpan * (CGFloat(part + 1) / CGFloat(pieceCount))
+                let am = (a0 + a1) * 0.5
+                let halfSpan = (a1 - a0) * 0.5
+                let cosHalf = max(0.25, cos(halfSpan))
+                let p0 = part == 0 ? first : ellipsePoint(u: rx * cos(a0), v: ry * sin(a0))
+                let p2 = part == pieceCount - 1 ? last : ellipsePoint(u: rx * cos(a1), v: ry * sin(a1))
+                // Exact intersection of tangents at a0 and a1 gives G1 continuity.
+                let q = ellipsePoint(u: rx * cos(am) / cosHalf, v: ry * sin(am) / cosHalf)
+                // InkShape.curve stores on-curve midpoint B(0.5) = 0.25*(p0+p2) + 0.5*Q.
+                let onCurveMid = CGPoint(
+                    x: 0.25 * (p0.x + p2.x) + 0.5 * q.x,
+                    y: 0.25 * (p0.y + p2.y) + 0.5 * q.y)
                 guard hypot(p2.x - p0.x, (p2.y - p0.y) * pageAspect) > 0.0005 else { continue }
-                curves.append(InkShape(kind: .curve, start: p0, end: p2, middle: pMid))
+                curves.append(InkShape(kind: .curve, start: p0, end: p2, middle: onCurveMid))
             }
             return curves
         }
-    }
-
-    private static func pointAtArcFraction(_ samples: [StrokeSample],
-                                           fraction: CGFloat) -> CGPoint {
-        guard samples.count > 1 else { return samples.first?.point ?? .zero }
-        var lengths: [CGFloat] = [0]
-        lengths.reserveCapacity(samples.count)
-        var total: CGFloat = 0
-        for index in 1..<samples.count {
-            let a = samples[index - 1].point, b = samples[index].point
-            total += hypot(b.x - a.x, (b.y - a.y) * pageAspect)
-            lengths.append(total)
-        }
-        guard total > 1e-6 else { return samples[samples.count / 2].point }
-        let target = total * max(0, min(1, fraction))
-        for index in 1..<lengths.count where lengths[index] >= target {
-            let span = max(1e-6, lengths[index] - lengths[index - 1])
-            let t = (target - lengths[index - 1]) / span
-            let a = samples[index - 1].point, b = samples[index].point
-            return CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-        }
-        return samples.last?.point ?? .zero
-    }
-
-    private static func cumulativeTurnAngle(_ samples: [StrokeSample]) -> CGFloat {
-        guard samples.count >= 3 else { return 0 }
-        var total: CGFloat = 0
-        var prevAngle: CGFloat?
-        for index in 1..<samples.count {
-            let a = samples[index - 1].point, b = samples[index].point
-            let dx = b.x - a.x, dy = (b.y - a.y) * pageAspect
-            guard hypot(dx, dy) > 1e-5 else { continue }
-            let angle = atan2(dy, dx)
-            if let prev = prevAngle {
-                total += abs(atan2(sin(angle - prev), cos(angle - prev)))
-            }
-            prevAngle = angle
-        }
-        return total
     }
 
     // Stroke mode removes the whole source stroke on the first contact.
@@ -741,6 +792,7 @@ enum InkGeometry {
         guard !points.isEmpty else { return strokes }
         let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
         return strokes.filter { stroke in
+            if stroke.isLocked { return true }
             if stroke.isClosedFragment, let first = stroke.samples.first?.point,
                let last = stroke.samples.last?.point {
                 let a = CGPoint(x: last.x, y: last.y * pageAspect)

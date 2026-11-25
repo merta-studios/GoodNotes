@@ -1,6 +1,10 @@
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
+import VisionKit
+#if canImport(ImagePlayground)
+import ImagePlayground
+#endif
 
 // UIKit owns touch routing. Finger touches navigate; Pencil touches update
 // the session model, which is projected to a non-interactive PencilKit surface.
@@ -100,9 +104,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let preparedPanel = AccessoryBubble(frame: .zero)
     private let preparedPanelTitle = UILabel()
     private let preparedPanelClose = GlassCloseButton(frame: .zero)
+    private let preparedPanelBack = GlassBackButton(frame: .zero)
+    private let preparedPanelAdd = GlassIconButton(systemName: "plus", accessibilityLabel: "Bild hinzufügen", pointSize: 18)
+    private let preparedPanelSettings = GlassIconButton(systemName: "gearshape", accessibilityLabel: "Bild-Einstellungen", pointSize: 17)
     private let imagePickerGrid = ImagePickerGridView(frame: .zero)
+    private let imageSettingsView = ImageToolSettingsView(frame: .zero)
+    private var showingImageSettings = false
     private var preparedPanelKind: PreparedTool?
     private var pendingImageAnchorScreen: CGPoint?
+    private var systemImageImportDelivered = false
+    private var activeImagePlaygroundDelegate: AnyObject?
     private weak var screenshotOverlay: ScreenshotOverlayView?
     private weak var imageCropOverlay: ImageCropOverlayView?
     private var lastCanvasSnapFeedbackTime: TimeInterval = 0
@@ -1543,27 +1554,61 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let bodyHeight = max(1, height - 12)
         preparedPanel.contentView.contentSize = CGSize(width: width, height: bodyHeight)
         let top: CGFloat = below ? 12 : 0
-        preparedPanelTitle.frame = CGRect(x: 24, y: top + 17,
-                                          width: width - 100, height: 40)
-        preparedPanelClose.frame = CGRect(x: width - 70, y: top + 9,
-                                          width: 54, height: 54)
-        imagePickerGrid.isHidden = kind != .images
-        if kind == .images {
-            let gridTop = top + 66
-            imagePickerGrid.frame = CGRect(x: 0, y: gridTop,
-                                           width: width,
-                                           height: max(40, height - gridTop - (below ? 4 : 16)))
+        let isImages = kind == .images
+        let inSettings = isImages && showingImageSettings
+        if isImages {
+            let btnSide: CGFloat = 42
+            let btnY = top + 14
+            let gap: CGFloat = 8
+            preparedPanelClose.frame = CGRect(x: width - 16 - btnSide, y: btnY,
+                                              width: btnSide, height: btnSide)
+            preparedPanelSettings.frame = CGRect(x: preparedPanelClose.frame.minX - gap - btnSide,
+                                                 y: btnY, width: btnSide, height: btnSide)
+            preparedPanelAdd.frame = CGRect(x: preparedPanelSettings.frame.minX - gap - btnSide,
+                                            y: btnY, width: btnSide, height: btnSide)
+            preparedPanelBack.frame = CGRect(x: 16, y: btnY, width: btnSide, height: btnSide)
+            preparedPanelAdd.isHidden = inSettings
+            preparedPanelSettings.isHidden = inSettings
+            preparedPanelBack.isHidden = !inSettings
+            let titleX: CGFloat = inSettings ? (preparedPanelBack.frame.maxX + 10) : 22
+            let titleRight: CGFloat = inSettings
+                ? (preparedPanelClose.frame.minX - 8)
+                : (preparedPanelAdd.frame.minX - 8)
+            preparedPanelTitle.frame = CGRect(x: titleX, y: top + 15,
+                                              width: max(40, titleRight - titleX), height: 40)
+            let contentTop = top + 66
+            let contentFrame = CGRect(x: 0, y: contentTop,
+                                      width: width,
+                                      height: max(40, height - contentTop - (below ? 4 : 16)))
+            imagePickerGrid.frame = contentFrame
+            imageSettingsView.frame = contentFrame
+            imagePickerGrid.isHidden = inSettings
+            imageSettingsView.isHidden = !inSettings
+        } else {
+            preparedPanelTitle.frame = CGRect(x: 24, y: top + 17,
+                                              width: width - 100, height: 40)
+            preparedPanelClose.frame = CGRect(x: width - 70, y: top + 9,
+                                              width: 54, height: 54)
+            preparedPanelAdd.isHidden = true
+            preparedPanelSettings.isHidden = true
+            preparedPanelBack.isHidden = true
+            imagePickerGrid.isHidden = true
+            imageSettingsView.isHidden = true
         }
     }
 
     private func showPreparedPanel(_ kind: PreparedTool) {
         preparedPanelKind = kind
+        showingImageSettings = false
         updateHoverCursor()
         preparedPanelTitle.text = kind == .images ? "Bilder" : "Objekte"
-        imagePickerGrid.isHidden = kind != .images
+        if kind == .images {
+            refreshImageAddMenu()
+        }
         layoutPreparedPanel()
         if kind == .images {
-            imagePickerGrid.reloadRecentPhotos()
+            // V87 (#12): Always reload recent photos & reset scroll position to top.
+            imagePickerGrid.prepareForPresentation()
         }
         preparedPanel.alpha = 0
         preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
@@ -1580,6 +1625,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// V87 (#10): Restores the previously active tool when the Images/Objects
+    /// window or any system image picker is dismissed without inserting.
+    private func restoreToolAfterPreparedPanel() {
+        guard preparedTool == .images || preparedTool == .stickers else { return }
+        if let previous = preparedBeforePreparedPanel, previous != .images,
+           previous != .stickers,
+           let button = preparedButtons.first(where: { $0.0 == previous })?.1 {
+            selectPrepared(previous, from: button, userInitiated: false)
+        } else {
+            select(toolBeforePreparedPanel)
+        }
+    }
+
+    /// V87 (#8): Computes a comfortable vertical insertion anchor centered where
+    /// the Images window body sits (using `frame.midX/midY`, NOT `center`, which
+    /// `pinAnimationToPointer()` shifts up to the top pointer right under Bar 2).
+    private func imageInsertionAnchorScreenPoint() -> CGPoint {
+        let panelFrame = preparedPanel.frame
+        let rawX = panelFrame.width > 40 ? panelFrame.midX : bounds.midX
+        let rawY = panelFrame.height > 40 ? panelFrame.midY : canvasRect.midY
+        let minY = canvasRect.minY + min(140, canvasRect.height * 0.25)
+        let maxY = canvasRect.maxY - min(110, canvasRect.height * 0.18)
+        let clampedY = max(minY, min(maxY, rawY))
+        let clampedX = max(canvasRect.minX + 40, min(canvasRect.maxX - 40, rawX))
+        return CGPoint(x: clampedX, y: clampedY)
+    }
+
     /// Bar-3 edits and history changes must not leave stale windows open.
     /// The settings panel itself stays open while its own controls are used.
     private func dismissBar3Windows(keepPenPanel: Bool = false) {
@@ -1591,6 +1663,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func closePreparedPanel(restoreTool: Bool) {
         guard let kind = preparedPanelKind else { return }
         preparedPanelKind = nil
+        showingImageSettings = false
         preparedPanel.layer.removeAllAnimations()
         preparedPanel.isUserInteractionEnabled = false
         UIView.animate(withDuration: 0.17, delay: 0,
@@ -1605,16 +1678,60 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if restoreTool && preparedTool == kind {
             // Images and objects are transient placeholders, never each
             // other's remembered tool. Returning is automatic: no button haptic.
-            if let previous = preparedBeforePreparedPanel, previous != .images,
-               previous != .stickers,
-               let button = preparedButtons.first(where: { $0.0 == previous })?.1 {
-                selectPrepared(previous, from: button, userInitiated: false)
-            } else { select(toolBeforePreparedPanel) }
+            restoreToolAfterPreparedPanel()
         }
     }
 
     @objc private func closePreparedPanelButton(_ sender: GlassCloseButton) {
         closePreparedPanel(restoreTool: true)
+    }
+
+    @objc private func openImageToolSettingsButton(_ sender: GlassIconButton) {
+        guard preparedPanelKind == .images else { return }
+        showingImageSettings = true
+        preparedPanelTitle.text = "Einstellungen"
+        refreshLockedImagesSettingsList()
+        layoutPreparedPanel()
+    }
+
+    @objc private func backFromImageToolSettingsButton(_ sender: GlassBackButton) {
+        guard preparedPanelKind == .images else { return }
+        showingImageSettings = false
+        preparedPanelTitle.text = "Bilder"
+        layoutPreparedPanel()
+    }
+
+    private func refreshLockedImagesSettingsList() {
+        let locked = page.strokes.filter { $0.isImage && $0.isLocked }
+        imageSettingsView.reload(lockedStrokes: locked)
+    }
+
+    private func refreshImageAddMenu() {
+        var actions: [UIAction] = [
+            UIAction(title: "Fotos", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in
+                self?.openSystemPhotoPicker()
+            },
+            UIAction(title: "Kamera", image: UIImage(systemName: "camera")) { [weak self] _ in
+                self?.openSystemCamera()
+            },
+            UIAction(title: "Dokument scannen", image: UIImage(systemName: "doc.viewfinder")) { [weak self] _ in
+                self?.openDocumentScanner()
+            },
+            UIAction(title: "Dateien", image: UIImage(systemName: "folder")) { [weak self] _ in
+                self?.openFilesImagePicker()
+            }
+        ]
+        #if canImport(ImagePlayground)
+        if #available(iOS 18.2, *), ImagePlaygroundViewController.isAvailable {
+            let icon = UIImage(systemName: "apple.image.playground")
+                ?? UIImage(systemName: "sparkles")
+            actions.append(UIAction(title: "Playground", image: icon) { [weak self] _ in
+                self?.openImagePlayground()
+            })
+        }
+        #endif
+        preparedPanelAdd.menu = UIMenu(title: "", children: actions)
+        preparedPanelAdd.showsMenuAsPrimaryAction = true
     }
 
     @objc private func selectPen(_ sender: ToolButton) {
@@ -1846,10 +1963,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         preparedPanel.contentView.addSubview(preparedPanelTitle)
         preparedPanelClose.addTarget(self, action: #selector(closePreparedPanelButton), for: .touchUpInside)
         preparedPanel.contentView.addSubview(preparedPanelClose)
+        preparedPanelBack.addTarget(self, action: #selector(backFromImageToolSettingsButton), for: .touchUpInside)
+        preparedPanelBack.isHidden = true
+        preparedPanel.contentView.addSubview(preparedPanelBack)
+        preparedPanelAdd.isHidden = true
+        preparedPanel.contentView.addSubview(preparedPanelAdd)
+        preparedPanelSettings.addTarget(self, action: #selector(openImageToolSettingsButton), for: .touchUpInside)
+        preparedPanelSettings.isHidden = true
+        preparedPanel.contentView.addSubview(preparedPanelSettings)
         imagePickerGrid.isHidden = true
         imagePickerGrid.onSelectImage = { [weak self] image in
             guard let self else { return }
-            let anchorScreen = self.preparedPanel.center
+            let anchorScreen = self.imageInsertionAnchorScreenPoint()
             self.closePreparedPanel(restoreTool: false)
             self.insertCanvasImage(image, atScreenPoint: anchorScreen)
         }
@@ -1857,6 +1982,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self?.openSystemPhotoPicker()
         }
         preparedPanel.contentView.addSubview(imagePickerGrid)
+        imageSettingsView.isHidden = true
+        imageSettingsView.onUnlock = { [weak self] strokeID in
+            self?.unlockLockedImage(withID: strokeID)
+        }
+        imageSettingsView.onUnlockAll = { [weak self] in
+            self?.unlockAllLockedImages()
+        }
+        preparedPanel.contentView.addSubview(imageSettingsView)
         preparedPanel.isHidden = true
         addSubview(preparedPanel)
         squeezeRing.isHidden = true
@@ -3869,7 +4002,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func hitImageStroke(at point: CGPoint, among candidates: [InkStroke]) -> UUID? {
-        for stroke in candidates.reversed() where stroke.isImage {
+        for stroke in candidates.reversed() where stroke.isImage && !stroke.isLocked {
             if SelectionGeometry.contains(point, polygon: ImageGeometry.corners(of: stroke)) {
                 return stroke.id
             }
@@ -4590,13 +4723,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 emitCanvasSnapFeedback(at: touch.location(in: self), pathCompleted: false, isPencil: true)
             }
             if barrelRotationActive {
-                // V85 (#6): Fix inverted barrel rotation sign so rolling Pencil
-                // right rotates clockwise (+angle) and rolling left rotates
-                // counter-clockwise (-angle), continuous across 0°.
+                // V87 (#4): Flip barrel rotation direction back so rolling Pencil
+                // right rotates the selection right, continuous across 0°, and
+                // rotate around the exact Apple Pencil touch point.
                 let signedBeyond = accumulatedRoll - barrelRotationOriginRoll
                 if abs(signedBeyond) > 0.18 { barrelRotationHasMovedOffStart = true }
                 rotate = true
-                angle = signedBeyond
+                angle = -signedBeyond
             }
         }
         if transformRotation && !barrelRotationActive {
@@ -4721,14 +4854,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let moved = CGPoint(x: p.x + (transformRotation ? 0 : delta.x),
                                 y: p.y + (transformRotation ? 0 : delta.y))
             if !rotate { return moved }
-            let ox = p.x - center.x
-            let oy = (p.y - center.y) * InkGeometry.pageAspect
+            // V87 (#4): Apple Pencil barrel rotation pivots around the exact
+            // Pencil contact point (`transformStart` -> `point`), whereas the
+            // Resize rotation knob pivots around the selection center.
+            let rotationPivot = barrelRotationActive ? transformStart : center
+            let ox = p.x - rotationPivot.x
+            let oy = (p.y - rotationPivot.y) * InkGeometry.pageAspect
             let translationX: CGFloat = transformRotation ? 0 : delta.x
             let translationY: CGFloat = transformRotation ? 0 : delta.y
             let rotatedX: CGFloat = ox * cos(angle) - oy * sin(angle)
             let rotatedY: CGFloat = ox * sin(angle) + oy * cos(angle)
-            let x: CGFloat = center.x + translationX + rotatedX
-            let y: CGFloat = center.y + translationY + rotatedY / InkGeometry.pageAspect
+            let x: CGFloat = rotationPivot.x + translationX + rotatedX
+            let y: CGFloat = rotationPivot.y + translationY + rotatedY / InkGeometry.pageAspect
             return CGPoint(x: x, y: y)
         }
         let directHandle = !selectionResize && transformHandle != nil && selectionDirectShape != nil
@@ -4806,10 +4943,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if rotate && (!selectionResize || transformHandle == nil) {
                 // Rigid rotation + translation preserves ALL 6 geometric shapes
                 // including rotated ellipses (`shape.rotation += angle`).
+                // V87 (#4): Pivot barrel-roll around Apple Pencil point, Resize knob around center.
                 let tx = transformRotation ? 0 : delta.x
                 let ty = transformRotation ? 0 : delta.y
                 let moved = SelectionGeometry.translated(original, dx: tx, dy: ty)
-                let pivot = CGPoint(x: center.x + tx, y: center.y + ty)
+                let rotationPivot = barrelRotationActive ? transformStart : center
+                let pivot = CGPoint(x: rotationPivot.x + tx, y: rotationPivot.y + ty)
                 return SelectionGeometry.rotated(moved, around: pivot, angle: angle)
             }
             // V85 (#5): Always preserve geometric shape parameters during Resize
@@ -5005,6 +5144,49 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes = remaining
             }
         }
+        // V87 (#6): When shrinking/resizing an unfolded Sticky Note, silently
+        // detach any child objects that no longer even touch the note's edge
+        // so they seamlessly become normal paper strokes (no visual effect).
+        if !cancelled && selectionResize && transformHandle != nil && !transformRotation {
+            let resizedNotes = selectedStrokes.filter { $0.isNote && !$0.noteCollapsed }
+            for note in resizedNotes {
+                let newRect = StickyNoteGeometry.rect(note)
+                guard let oldNote = before.first(where: { $0.id == note.id }) else { continue }
+                let oldRect = StickyNoteGeometry.rect(oldNote)
+                let shrankOrTrimmed = newRect.width < oldRect.width - 1e-4 ||
+                    newRect.height < oldRect.height - 1e-4 ||
+                    newRect.minX > oldRect.minX + 1e-4 ||
+                    newRect.minY > oldRect.minY + 1e-4 ||
+                    newRect.maxX < oldRect.maxX - 1e-4 ||
+                    newRect.maxY < oldRect.maxY - 1e-4
+                guard shrankOrTrimmed else { continue }
+                var detached: [InkStroke] = []
+                var remaining: [InkStroke] = []
+                remaining.reserveCapacity(page.strokes.count)
+                for stroke in page.strokes {
+                    if stroke.noteParent == note.id &&
+                       !StickyNoteGeometry.touchesOrIntersects(stroke, noteRect: newRect) {
+                        var copy = stroke
+                        copy.noteParent = nil
+                        detached.append(copy)
+                    } else {
+                        remaining.append(stroke)
+                    }
+                }
+                if !detached.isEmpty {
+                    if let noteIdx = remaining.firstIndex(where: { $0.id == note.id }) {
+                        var insertAt = noteIdx + 1
+                        while insertAt < remaining.count && remaining[insertAt].noteParent == note.id {
+                            insertAt += 1
+                        }
+                        remaining.insert(contentsOf: detached, at: insertAt)
+                    } else {
+                        remaining.append(contentsOf: detached)
+                    }
+                    page.strokes = remaining
+                }
+            }
+        }
         suppressPencilKitModelSync = previousSuppress
         dropTargetNoteID = nil
         dragSourceNoteID = nil
@@ -5170,6 +5352,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let canFold = selectionBar.noteAction == .fold
             let canUnfold = selectionBar.noteAction == .unfold
             let hasSelection = !selectedIDs.isEmpty
+            let hasSelectedImages = selectedStrokes.contains(where: \.isImage)
             let canRecolorEnabled = hasSelection && canRecolor
             let canPaste = !clipboard.isEmpty
             // V85 (#19): Always list ALL actions the app supports, with
@@ -5177,10 +5360,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Built via explicit appends so Swift's type-checker finishes in O(N).
             typealias MenuEntry = SelectionListViewController.Entry
             var entries: [MenuEntry] = []
-            entries.reserveCapacity(15)
+            entries.reserveCapacity(16)
             entries.append(MenuEntry(action: .fold, title: "Einklappen", icon: "NoteFold", enabled: canFold))
             entries.append(MenuEntry(action: .unfold, title: "Ausklappen", icon: "NoteUnfold", enabled: canUnfold))
             entries.append(MenuEntry(action: .cropImage, title: "Bild zuschneiden", icon: "B06CropImage", enabled: canCropImage))
+            if hasSelectedImages {
+                entries.append(MenuEntry(action: .lockImages, title: "Sperren", icon: "lock.fill", enabled: true))
+            }
             entries.append(MenuEntry(action: .resize, title: "Größe anpassen", icon: "arrow.up.left.and.arrow.down.right", enabled: canResize))
             entries.append(MenuEntry(action: .pointsMode, title: "Punkte verschieben", icon: "circle.dotted", enabled: canPoints))
             entries.append(MenuEntry(action: .recolor, title: "Farbe ändern", icon: "paintpalette", enabled: canRecolorEnabled))
@@ -5281,12 +5467,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let moved = selectedStrokes
             page.strokes.removeAll { selectedIDs.contains($0.id) }
             page.strokes += moved
+            enforceLockedImagesAtBack()
             commitSelectionMutation(before)
         case .back:
             let moved = selectedStrokes
             page.strokes.removeAll { selectedIDs.contains($0.id) }
-            page.strokes.insert(contentsOf: moved, at: 0)
+            let lockedPrefix = page.strokes.prefix(while: \.isLocked).count
+            page.strokes.insert(contentsOf: moved, at: lockedPrefix)
+            enforceLockedImagesAtBack()
             commitSelectionMutation(before)
+        case .lockImages:
+            // V87 (#18): Permanently lock all selected images to the very back
+            // background layer and clear the selection.
+            let targetImageIDs = Set(selectedStrokes.filter(\.isImage).map(\.id))
+            guard !targetImageIDs.isEmpty else { return }
+            for i in page.strokes.indices where targetImageIDs.contains(page.strokes[i].id) {
+                page.strokes[i].isLocked = true
+                page.strokes[i].noteParent = nil
+            }
+            enforceLockedImagesAtBack()
+            clearSelection()
+            commitSelectionMutation(before)
+            if showingImageSettings { refreshLockedImagesSettingsList() }
         case .cropImage:
             let images = selectedStrokes.filter(\.isImage)
             guard selectedStrokes.count == 1, let target = images.first else { return }
@@ -5519,14 +5721,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if self?.imageCropOverlay === overlay { self?.imageCropOverlay = nil }
             })
         }
-        overlay.onApply = { [weak self, weak overlay] newCrop in
+        overlay.onFinish = { [weak self, weak overlay] result in
             guard let self else { return }
             if let idx = self.strokeIndex[targetID], self.page.strokes.indices.contains(idx) {
                 let before = self.page.strokes
-                let cropped = ImageGeometry.applyingCrop(newCrop, to: self.page.strokes[idx])
-                self.page.strokes[idx] = cropped
-                self.selectedIDs = [cropped.id]
-                self.selectionPath = ImageGeometry.corners(of: cropped)
+                let updated: InkStroke
+                switch result {
+                case .standardRect(let newCrop):
+                    updated = ImageGeometry.applyingCrop(newCrop, to: self.page.strokes[idx])
+                case .processedImage(let newImage):
+                    updated = ImageGeometry.applyingProcessedImage(newImage, to: self.page.strokes[idx])
+                }
+                self.page.strokes[idx] = updated
+                self.selectedIDs = [updated.id]
+                self.selectionPath = ImageGeometry.corners(of: updated)
                 self.selectionResize = true
                 self.commitSelectionMutation(before)
                 self.updateSelectionOverlay()
@@ -5546,7 +5754,42 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         UIView.animate(withDuration: 0.18) { overlay.alpha = 1 }
     }
 
+    private func enforceLockedImagesAtBack() {
+        var locked: [InkStroke] = []
+        var unlocked: [InkStroke] = []
+        locked.reserveCapacity(4)
+        unlocked.reserveCapacity(page.strokes.count)
+        for stroke in page.strokes {
+            if stroke.isLocked { locked.append(stroke) }
+            else { unlocked.append(stroke) }
+        }
+        guard !locked.isEmpty else { return }
+        page.strokes = locked + unlocked
+    }
+
+    private func unlockLockedImage(withID strokeID: UUID) {
+        let before = page.strokes
+        guard let idx = indexOfStroke(withID: strokeID), page.strokes[idx].isLocked else { return }
+        page.strokes[idx].isLocked = false
+        enforceLockedImagesAtBack()
+        commitSelectionMutation(before)
+        refreshLockedImagesSettingsList()
+    }
+
+    private func unlockAllLockedImages() {
+        let before = page.strokes
+        var changed = false
+        for i in page.strokes.indices where page.strokes[i].isLocked {
+            page.strokes[i].isLocked = false
+            changed = true
+        }
+        guard changed else { return }
+        commitSelectionMutation(before)
+        refreshLockedImagesSettingsList()
+    }
+
     private func insertCanvasImage(_ image: UIImage, atScreenPoint screenAnchor: CGPoint) {
+        systemImageImportDelivered = true
         let registered = ImageAssetStore.shared.register(image)
         let anchorNorm = normalized(screenAnchor)
         let stroke = ImageGeometry.make(assetID: registered.id,
@@ -5556,6 +5799,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                         canvasRect: canvasRect)
         let before = page.strokes
         page.strokes.append(stroke)
+        enforceLockedImagesAtBack()
         rebuildStrokeIndex()
         select(.lasso)
         selectSingleStroke(stroke.id)
@@ -5563,17 +5807,91 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         commitSelectionMutation(before)
     }
 
-    private func openSystemPhotoPicker() {
-        guard let root = window?.rootViewController else { return }
-        pendingImageAnchorScreen = preparedPanel.center
+    private func beginSystemImageImport() -> UIViewController? {
+        guard let root = window?.rootViewController else { return nil }
+        pendingImageAnchorScreen = imageInsertionAnchorScreenPoint()
+        systemImageImportDelivered = false
         closePreparedPanel(restoreTool: false)
+        return root
+    }
+
+    private func openSystemPhotoPicker() {
+        guard let root = beginSystemImageImport() else { return }
         var config = PHPickerConfiguration(photoLibrary: .shared())
         config.selectionLimit = 1
         // Allow normal photos, Live Photos (key frame), and screenshots; exclude videos.
         config.filter = .any(of: [.images, .livePhotos, .screenshots])
         let picker = PHPickerViewController(configuration: config)
         picker.delegate = self
+        picker.presentationController?.delegate = self
         root.present(picker, animated: true)
+    }
+
+    private func openSystemCamera() {
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            showNotice("Kamera auf diesem Gerät nicht verfügbar")
+            return
+        }
+        guard let root = beginSystemImageImport() else { return }
+        let camera = UIImagePickerController()
+        camera.sourceType = .camera
+        camera.mediaTypes = [UTType.image.identifier]
+        camera.delegate = self
+        camera.presentationController?.delegate = self
+        root.present(camera, animated: true)
+    }
+
+    private func openDocumentScanner() {
+        guard VNDocumentCameraViewController.isSupported else {
+            showNotice("Dokument-Scanner nicht verfügbar")
+            return
+        }
+        guard let root = beginSystemImageImport() else { return }
+        let scanner = VNDocumentCameraViewController()
+        scanner.delegate = self
+        scanner.presentationController?.delegate = self
+        root.present(scanner, animated: true)
+    }
+
+    private func openFilesImagePicker() {
+        guard let root = beginSystemImageImport() else { return }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = self
+        picker.presentationController?.delegate = self
+        root.present(picker, animated: true)
+    }
+
+    private func openImagePlayground() {
+        #if canImport(ImagePlayground)
+        if #available(iOS 18.2, *), ImagePlaygroundViewController.isAvailable {
+            guard let root = beginSystemImageImport() else { return }
+            let controller = ImagePlaygroundViewController()
+            let bridge = ImagePlaygroundBridge(
+                onCreate: { [weak self] url in
+                    guard let self else { return }
+                    let anchor = self.pendingImageAnchorScreen ?? self.imageInsertionAnchorScreenPoint()
+                    self.pendingImageAnchorScreen = nil
+                    self.activeImagePlaygroundDelegate = nil
+                    if let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
+                        self.insertCanvasImage(image, atScreenPoint: anchor)
+                    } else {
+                        self.restoreToolAfterPreparedPanel()
+                    }
+                },
+                onCancel: { [weak self] in
+                    guard let self else { return }
+                    self.pendingImageAnchorScreen = nil
+                    self.activeImagePlaygroundDelegate = nil
+                    self.restoreToolAfterPreparedPanel()
+                }
+            )
+            activeImagePlaygroundDelegate = bridge
+            controller.delegate = bridge
+            controller.presentationController?.delegate = self
+            root.present(controller, animated: true)
+        }
+        #endif
     }
 
     private func showPasteContext(at point: CGPoint) {
@@ -5626,6 +5944,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             var specific: [UIMenuElement] = []
+            if selectedStrokes.contains(where: \.isImage) {
+                specific.append(item(.lockImages, "Sperren", "lock.fill"))
+            }
             if selectedStrokes.contains(where: eligibleForStrokeSettings) {
                 specific.append(item(.strokeSettings, "Stiftdicke anpassen", "lineweight"))
             }
@@ -6636,7 +6957,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-        return containsPage(location) && selectionContains(normalized(location))
+        return canvasRect.contains(location) && selectionContains(normalized(location))
     }
 
     private func setSelectionHiddenForNavigation(_ hidden: Bool) {
@@ -6665,18 +6986,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               !fingerScrollView.isDragging, !fingerScrollView.isZooming,
               !pasteMenuVisible else { return }
         let location = gesture.location(in: self)
-        guard containsPage(location) else {
+        let onPage = containsPage(location)
+        // V87 (#2): Allow interacting with protruding Lasso objects & handles
+        // outside the paper margin anywhere within `canvasRect`.
+        guard canvasRect.contains(location) else {
             if !selectedIDs.isEmpty { clearSelection() }
             return
         }
         let point = normalized(location)
         // 1. Folded Sticky Note: single tap in ANY tool unfolds it immediately.
-        if let found = note(at: point), found.noteCollapsed {
+        if onPage, let found = note(at: point), found.noteCollapsed {
             toggleNote(found.id)
             return
         }
         // 2. Notes tool on empty paper: place square Sticky Note and switch to Lasso Resize.
         if preparedTool == .note {
+            guard onPage else { return }
             if let existing = note(at: point) {
                 let targetID = resolveNoteTapTarget(at: point, note: existing, hitRadiusPoints: 12)
                 select(.lasso)
@@ -6699,7 +7024,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // 5. Unfolded Sticky Note tap in ANY tool: switch to Lasso, prioritize
         // front items or editable content inside, else select the note directly in Resize mode (#11)!
-        if let found = note(at: point) {
+        if onPage, let found = note(at: point) {
             let targetID = resolveNoteTapTarget(at: point, note: found, hitRadiusPoints: 12)
             select(.lasso)
             selectSingleStroke(targetID)
@@ -7357,10 +7682,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let subPoints = Array(smoothed[drawFirstLocal...drawLastLocal])
             let subForces = Array(forces[drawFirstLocal...drawLastLocal])
             let subRolls = Array(rolls[drawFirstLocal...drawLastLocal])
+            // V87 (#14): Only taper true start (sample 0) and active trailing
+            // end (sample count-1) so incremental live chunks never pinch into
+            // alternating thick/thin bumps mid-stroke.
+            let isTrueStart = (windowStart + drawFirstLocal) == 0
+            let isTrueEnd = (windowStart + drawLastLocal) >= count - 1
             ctx.addPath(FountainNib.sweptPath(points: subPoints, forces: subForces,
                 rolls: subRolls, baseWidth: width, pressure: appearance.pressure,
                 rounding: appearance.rounding, sharpness: appearance.sharpness,
-                rotates: appearance.fountainRotation))
+                rotates: appearance.fountainRotation,
+                taperStart: isTrueStart, taperEnd: isTrueEnd))
             ctx.fillPath()
         } else {
             // Ballpoint Catmull-Rom curve over the local slice with clamped tangents.
@@ -7785,6 +8116,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func hasUnderlayPaperImages() -> Bool {
+        if page.strokes.contains(where: { $0.isImage && $0.isLocked }) { return true }
         guard let lastInk = lastPaperInkStrokeIndex() else { return false }
         for index in 0..<lastInk {
             let s = page.strokes[index]
@@ -7794,7 +8126,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawPencilKitUnderlayObjects(in context: CGContext, dirty: CGRect) {
-        guard let lastInk = lastPaperInkStrokeIndex() else { return }
         let referenceFrame = CGRect(origin: .zero,
                                     size: PencilKitProjectionView.referenceSize)
         context.saveGState()
@@ -7802,15 +8133,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let hiddenTransformIDs: Set<UUID> = (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
             ? transformPreviewIDs : []
         let source = pencilKitOverlayStrokes()
-        let limit = min(lastInk, source.count)
-        for idx in 0..<limit {
-            let stroke = source[idx]
-            guard stroke.isImage && stroke.noteParent == nil,
-                  !hiddenTransformIDs.contains(stroke.id),
-                  !lassoLiveEditedStrokeIDs.contains(stroke.id),
-                  !precisionEraserHiddenIDs.contains(stroke.id) else { continue }
+        // 1. V87 (#18): Locked background images ALWAYS render first on the very back layer.
+        for stroke in source where stroke.isImage && stroke.isLocked {
             renderInk(stroke, in: context, frame: referenceFrame, preview: false,
                       stage: .liveCanvas)
+        }
+        // 2. Unlocked paper images layered beneath normal ink.
+        if let lastInk = lastPaperInkStrokeIndex() {
+            let limit = min(lastInk, source.count)
+            for idx in 0..<limit {
+                let stroke = source[idx]
+                guard !stroke.isLocked && stroke.isImage && stroke.noteParent == nil,
+                      !hiddenTransformIDs.contains(stroke.id),
+                      !lassoLiveEditedStrokeIDs.contains(stroke.id),
+                      !precisionEraserHiddenIDs.contains(stroke.id) else { continue }
+                renderInk(stroke, in: context, frame: referenceFrame, preview: false,
+                          stage: .liveCanvas)
+            }
         }
         context.restoreGState()
     }
@@ -7825,9 +8164,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ? transformPreviewIDs : []
         let source = pencilKitOverlayStrokes()
         let lastInk = lastPaperInkStrokeIndex() ?? -1
-        // 1. Foreground paper-level images (sitting above all normal paper ink).
+        // 1. Foreground paper-level unlocked images (sitting above all normal paper ink).
         for (idx, stroke) in source.enumerated() where idx > lastInk {
-            guard stroke.isImage && stroke.noteParent == nil,
+            guard !stroke.isLocked && stroke.isImage && stroke.noteParent == nil,
                   stroke.id != liveID,
                   !hiddenTransformIDs.contains(stroke.id),
                   !lassoLiveEditedStrokeIDs.contains(stroke.id),
@@ -10485,8 +10824,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 resetPinchReference()
                 // Laser can begin in the empty former Bar 3 strip too; a
                 // captured Pencil line subsequently crosses Bars 1/2/3.
-                if !containsPage(touch.location(in: self)) && preparedTool != .laser {
-                    outsidePencilDown[touch] = touch.location(in: self)
+                // V87 (#2): Lasso gestures and active selection handles/bodies
+                // also remain interactive outside the paper edge within canvasRect.
+                let allowOffPageLasso = (tool == .lasso || !selectedIDs.isEmpty) &&
+                    preparedTool == nil && canvasRect.contains(location)
+                if !containsPage(location) && preparedTool != .laser && !allowOffPageLasso {
+                    outsidePencilDown[touch] = location
                     continue
                 }
                 if preparedTool == .note {
@@ -12136,27 +12479,166 @@ private final class LaserOverlay: UIView {
     }
 }
 
-extension NotebookView: PHPickerViewControllerDelegate {
-    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        let anchorScreen = pendingImageAnchorScreen ?? CGPoint(x: bounds.midX, y: bounds.midY)
+extension NotebookView: PHPickerViewControllerDelegate,
+                        UIImagePickerControllerDelegate,
+                        UINavigationControllerDelegate,
+                        VNDocumentCameraViewControllerDelegate,
+                        UIDocumentPickerDelegate,
+                        UIAdaptivePresentationControllerDelegate {
+    private func consumePendingImageAnchor() -> CGPoint {
+        let anchor = pendingImageAnchorScreen ?? imageInsertionAnchorScreenPoint()
         pendingImageAnchorScreen = nil
+        return anchor
+    }
+
+    private func restoreToolIfSystemImportCanceled() {
+        if !systemImageImportDelivered {
+            restoreToolAfterPreparedPanel()
+        }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        pendingImageAnchorScreen = nil
+        activeImagePlaygroundDelegate = nil
+        restoreToolIfSystemImportCanceled()
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        let anchorScreen = consumePendingImageAnchor()
         picker.dismiss(animated: true)
-        guard let provider = results.first?.itemProvider else { return }
-        // V85 (#22): Reject animated GIFs (normal photos, Live Photos key frame,
-        // and screenshots are accepted; videos are already excluded by PHPicker filter).
-        if provider.hasItemConformingToTypeIdentifier(UTType.gif.identifier) {
-            showNotice("GIFs werden nicht unterstützt")
+        guard let provider = results.first?.itemProvider else {
+            // V87 (#10): Closing PHPicker without picking restores the previous tool.
+            restoreToolIfSystemImportCanceled()
             return
         }
-        guard provider.canLoadObject(ofClass: UIImage.self) else { return }
+        // Reject animated GIFs (normal photos, Live Photos key frame, and screenshots accepted).
+        if provider.hasItemConformingToTypeIdentifier(UTType.gif.identifier) {
+            showNotice("GIFs werden nicht unterstützt")
+            restoreToolIfSystemImportCanceled()
+            return
+        }
+        guard provider.canLoadObject(ofClass: UIImage.self) else {
+            restoreToolIfSystemImportCanceled()
+            return
+        }
         provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
-            guard let image = object as? UIImage else { return }
             DispatchQueue.main.async {
-                self?.insertCanvasImage(image, atScreenPoint: anchorScreen)
+                guard let self else { return }
+                if let image = object as? UIImage {
+                    self.insertCanvasImage(image, atScreenPoint: anchorScreen)
+                } else {
+                    self.restoreToolIfSystemImportCanceled()
+                }
             }
         }
     }
+
+    func imagePickerController(_ picker: UIImagePickerController,
+                               didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        let anchorScreen = consumePendingImageAnchor()
+        let image = (info[.editedImage] as? UIImage) ?? (info[.originalImage] as? UIImage)
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            if let image {
+                self.insertCanvasImage(image, atScreenPoint: anchorScreen)
+            } else {
+                self.restoreToolIfSystemImportCanceled()
+            }
+        }
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        pendingImageAnchorScreen = nil
+        picker.dismiss(animated: true) { [weak self] in
+            self?.restoreToolIfSystemImportCanceled()
+        }
+    }
+
+    func documentCameraViewController(_ controller: VNDocumentCameraViewController,
+                                      didFinishWith scan: VNDocumentCameraScan) {
+        let anchorScreen = consumePendingImageAnchor()
+        controller.dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            guard scan.pageCount > 0 else {
+                self.restoreToolIfSystemImportCanceled()
+                return
+            }
+            for pageIdx in 0..<scan.pageCount {
+                let offset = CGFloat(pageIdx) * 18
+                let pt = CGPoint(x: anchorScreen.x + offset, y: anchorScreen.y + offset)
+                self.insertCanvasImage(scan.imageOfPage(at: pageIdx), atScreenPoint: pt)
+            }
+        }
+    }
+
+    func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+        pendingImageAnchorScreen = nil
+        controller.dismiss(animated: true) { [weak self] in
+            self?.restoreToolIfSystemImportCanceled()
+        }
+    }
+
+    func documentCameraViewController(_ controller: VNDocumentCameraViewController,
+                                      didFailWithError error: Error) {
+        pendingImageAnchorScreen = nil
+        controller.dismiss(animated: true) { [weak self] in
+            self?.restoreToolIfSystemImportCanceled()
+        }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let anchorScreen = consumePendingImageAnchor()
+        guard let url = urls.first else {
+            restoreToolIfSystemImportCanceled()
+            return
+        }
+        if url.pathExtension.lowercased() == "gif" {
+            showNotice("GIFs werden nicht unterstützt")
+            restoreToolIfSystemImportCanceled()
+            return
+        }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        if let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
+            insertCanvasImage(image, atScreenPoint: anchorScreen)
+        } else {
+            showNotice("Bild konnte nicht geladen werden")
+            restoreToolIfSystemImportCanceled()
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        pendingImageAnchorScreen = nil
+        restoreToolIfSystemImportCanceled()
+    }
 }
+
+#if canImport(ImagePlayground)
+@MainActor
+@available(iOS 18.2, *)
+private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewController.Delegate {
+    private let onCreate: (URL) -> Void
+    private let onCancel: () -> Void
+
+    init(onCreate: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+        self.onCreate = onCreate
+        self.onCancel = onCancel
+    }
+
+    func imagePlaygroundViewController(_ imagePlaygroundViewController: ImagePlaygroundViewController,
+                                       didCreateImageAt imageURL: URL) {
+        imagePlaygroundViewController.dismiss(animated: true) { [onCreate] in
+            onCreate(imageURL)
+        }
+    }
+
+    func imagePlaygroundViewControllerDidCancel(_ imagePlaygroundViewController: ImagePlaygroundViewController) {
+        imagePlaygroundViewController.dismiss(animated: true) { [onCancel] in
+            onCancel()
+        }
+    }
+}
+#endif
 
 /// Screen-space live ink rendered by NotebookView's original Core Graphics
 /// renderer. It is never converted to PencilKit until Pencil lift.

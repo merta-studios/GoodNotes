@@ -86,9 +86,89 @@ enum StickyNoteGeometry {
                 CGPoint(x: rect.maxX - fold, y: rect.maxY)]
     }
 
-    /// Any non-note ink stroke (pen, highlighter, pencil, shape, tape) can attach.
+    /// Any non-note, unlocked object (pen, highlighter, pencil, shape, tape, image) can attach.
     static func canAttach(_ stroke: InkStroke) -> Bool {
-        !stroke.isNote
+        !stroke.isNote && !stroke.isLocked
+    }
+
+    /// V87 (#6): Returns true if any painted part of `stroke` (including visual
+    /// stroke half-width, filled shape interior, or image quad) lies inside or
+    /// even touches the boundary of `noteRect`. Used when shrinking a Sticky
+    /// Note to silently detach child objects left completely outside.
+    static func touchesOrIntersects(_ stroke: InkStroke, noteRect: CGRect) -> Bool {
+        guard noteRect.width > 0, noteRect.height > 0 else { return false }
+        if stroke.isImage {
+            let corners = ImageGeometry.corners(of: stroke)
+            guard corners.count == 4 else { return false }
+            let noteCorners = [
+                CGPoint(x: noteRect.minX, y: noteRect.minY),
+                CGPoint(x: noteRect.maxX, y: noteRect.minY),
+                CGPoint(x: noteRect.maxX, y: noteRect.maxY),
+                CGPoint(x: noteRect.minX, y: noteRect.maxY),
+            ]
+            if corners.contains(where: { noteRect.contains($0) }) { return true }
+            if noteCorners.contains(where: { SelectionGeometry.contains($0, polygon: corners) }) {
+                return true
+            }
+            for i in 0..<4 {
+                if segmentIntersectsRect(corners[i], corners[(i + 1) % 4], rect: noteRect) {
+                    return true
+                }
+            }
+            return false
+        }
+        if stroke.appearance.fillOpacity >= 0.1 && SelectionGeometry.isClosedShape(stroke) {
+            let probes = [
+                CGPoint(x: noteRect.midX, y: noteRect.midY),
+                CGPoint(x: noteRect.minX, y: noteRect.minY),
+                CGPoint(x: noteRect.maxX, y: noteRect.minY),
+                CGPoint(x: noteRect.maxX, y: noteRect.maxY),
+                CGPoint(x: noteRect.minX, y: noteRect.maxY),
+            ]
+            if probes.contains(where: { SelectionGeometry.containsShapeInterior($0, stroke: stroke) }) {
+                return true
+            }
+        }
+        let aspect = InkGeometry.pageAspect
+        let halfW = SelectionGeometry.paintedHalfWidth(for: stroke)
+        let expanded = noteRect.insetBy(dx: -halfW, dy: -halfW / aspect)
+        let count = stroke.samples.count
+        guard count > 0 else { return false }
+        if count == 1 {
+            return expanded.contains(stroke.samples[0].point)
+        }
+        let segCount = stroke.isClosedFragment ? count : (count - 1)
+        for i in 0..<segCount {
+            let a = stroke.samples[i].point
+            let b = stroke.samples[(i + 1) % count].point
+            if expanded.contains(a) || expanded.contains(b) ||
+               segmentIntersectsRect(a, b, rect: expanded) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func segmentIntersectsRect(_ a: CGPoint, _ b: CGPoint, rect: CGRect) -> Bool {
+        var t0: CGFloat = 0, t1: CGFloat = 1
+        let dx = b.x - a.x, dy = b.y - a.y
+        func clip(_ p: CGFloat, _ q: CGFloat) -> Bool {
+            if abs(p) < 1e-12 { return q >= 0 }
+            let r = q / p
+            if p < 0 {
+                if r > t1 { return false }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 { return false }
+                if r < t1 { t1 = r }
+            }
+            return true
+        }
+        return clip(-dx, a.x - rect.minX) &&
+               clip(dx, rect.maxX - a.x) &&
+               clip(-dy, a.y - rect.minY) &&
+               clip(dy, rect.maxY - a.y) &&
+               t0 <= t1
     }
 
     static func toggle(_ note: InkStroke) -> InkStroke {
