@@ -829,7 +829,7 @@ private final class PenWavePreview: UIView {
             let rolls = points.indices.map { CGFloat($0) / 36 * .pi / 2 }
             let shape = TapeNib.sweptPath(points: points, height: max(22, width * 1.5), rolls: rolls)
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: 2.5)
+            ctx.translateBy(x: 0, y: 3.5)
             ctx.addPath(shape)
             ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
             ctx.fillPath()
