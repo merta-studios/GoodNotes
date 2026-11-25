@@ -889,11 +889,15 @@ private final class PenWavePreview: UIView {
                 sharpness: sharpness, rotates: false))
             ctx.fillPath()
         } else if kind == "brush" && family == .main {
-            let widths: [CGFloat] = points.indices.map { i in
+            let rawWidths: [CGFloat] = points.indices.map { i in
                 let t = CGFloat(i) / 36
-                let force = 0.12 + 0.8 * pow(max(0, sin(.pi * t)), 1.25)
+                let force = 0.04 + 0.64 * pow(max(0, sin(.pi * t)), 1.25)
                 return width * BrushNib.widthFactor(pressure: force, sensitivity: pressure)
             }
+            let maxPreviewDiameter = max(24, bounds.height - amplitude * 2 - 12)
+            let peak = rawWidths.max() ?? 1
+            let scale = peak > maxPreviewDiameter ? (maxPreviewDiameter / peak) : 1
+            let widths = rawWidths.map { $0 * scale }
             ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
             ctx.addPath(BrushNib.sweptPath(points: points, widths: widths))
             ctx.fillPath()
