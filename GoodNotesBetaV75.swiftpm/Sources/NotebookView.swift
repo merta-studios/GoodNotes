@@ -8817,6 +8817,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             previewOverlay.fountainNib = tool == .fineliner && mainOptions.activeKind == "fountain"
             previewOverlay.brushNib = tool == .fineliner && mainOptions.activeKind == "brush"
             previewOverlay.brushPressure = mainOptions.subtype.pressure
+            previewOverlay.brushForce = brushHoverForce
             previewOverlay.fountainRounding = mainOptions.subtype.rounding
             previewOverlay.fountainPressure = mainOptions.subtype.pressure
             previewOverlay.fountainForce = fountainHoverForce
@@ -9156,6 +9157,7 @@ private final class ToolPreviewOverlay: UIView {
     var fountainNib = false
     var brushNib = false
     var brushPressure = 2
+    var brushForce: CGFloat = 0.42
     var fountainRounding = 0
     var fountainPressure = 2
     var fountainForce: CGFloat = 0.5
@@ -9221,7 +9223,7 @@ private final class ToolPreviewOverlay: UIView {
                 // Brush hover must show the same pressure-shaped stamp as the
                 // first painted sample, not the unscaled base width.
                 let diameter = brushNib ? max(0.7, inkDiameter *
-                    BrushNib.widthFactor(pressure: brushHoverForce,
+                    BrushNib.widthFactor(pressure: brushForce,
                                          sensitivity: brushPressure)) : inkDiameter
                 ctx.fillEllipse(in: CGRect(x: location.x - diameter / 2,
                                            y: location.y - diameter / 2,
