@@ -300,8 +300,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pencilKitModelRevision: UInt64 = 0
     private var pencilKitProjectionRevision: UInt64?
     private var legacyLiveStroke: InkStroke?
+    private var pendingHandoffStrokes: [(stroke: InkStroke, layer: Int, revision: UInt64)] = []
     private var liveInkHandoffWork: DispatchWorkItem?
     private var liveInkHandoffGeneration: UInt64 = 0
+    // O(1) incremental live-stroke prefix cache for long opaque freehand strokes.
+    private var liveFrozenStrokeID: UUID?
+    private var liveFrozenSampleCount = 0
+    private var liveFrozenContext: CGContext?
+    private var liveFrozenScreenRect: CGRect = .null
+    private var liveFrozenScale: CGFloat = 1
+    private var liveFrozenPencilSoftenedForce: CGFloat = 0
+    // GPU-accelerated Lasso transform snapshot (120 FPS) and live direct-handle preview.
+    private let lassoTransformClipContainer = UIView(frame: .zero)
+    private let lassoTransformPreviewView = UIImageView(frame: .zero)
+    private var lassoTransformSnapshotActive = false
+    private var lassoTransformAwaitingSwap = false
+    private var lassoTransformSwapFallbackWork: DispatchWorkItem?
+    private var lassoTransformStartRefRect: CGRect = .null
+    private var lassoTransformSnapshotPaperRect: CGRect = .null
+    private var lassoDirectLiveStrokeID: UUID?
+    // Variante B Precision Eraser: hide touched strokes once, render exact live cuts
+    // on alpha-transparent overlays at 120 FPS, commit once on lift.
+    private var precisionEraserHiddenIDs: Set<UUID> = []
+    private var precisionEraserActiveLayers: Set<Int> = []
+    private var precisionEraserHandoffPieces: [Int: [InkStroke]] = [:]
+    private var precisionEraserAwaitingSwap = false
+    private var precisionEraserSwapFallbackWork: DispatchWorkItem?
+    private var selectedTileEpoch: UInt64 = 0
     private var page = NotebookPage() {
         didSet {
             pencilKitModelRevision &+= 1
@@ -391,7 +416,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             performanceDiagnostics.increment(.wideDrawInvalidations)
         }
         pendingInkRect = pendingInkRect.isNull ? clipped : pendingInkRect.union(clipped)
-        setNeedsDisplay(pendingInkRect)
+        if fingerScrollView.superview == nil || pencilKitProjection.superview == nil {
+            setNeedsDisplay(pendingInkRect)
+        }
     }
 
     /// Page-normalized coordinates to canvas points.
@@ -1042,11 +1069,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
             self?.drawLiveInk(in: context, dirty: dirty)
         }
+        pencilKitProjection.drawLiveInkForLayer = { [weak self] context, dirty, layer in
+            self?.drawLiveInk(in: context, dirty: dirty, layer: layer)
+        }
         // The committed tiles and the live vector must never be visible in the
-        // same frame. Remove the vector in the exact turn the tiles swap in.
+        // same frame. Remove handoff overlays in the exact turn the tiles swap in.
         pencilKitProjection.onCommittedTilesSwapped = { [weak self] in
-            guard let self, self.activePencil == nil else { return }
-            self.clearLegacyLiveInk()
+            guard let self else { return }
+            self.handleCommittedTilesSwapped()
         }
         pencilKitProjection.coordinateHostView = self
         fingerScrollView.backgroundColor = .clear
@@ -1081,6 +1111,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollContent.layer.shadowRadius = 11
         fingerScrollContent.layer.shadowOpacity = 0.21
         fingerScrollContent.addSubview(pencilKitProjection)
+        lassoTransformClipContainer.backgroundColor = .clear
+        lassoTransformClipContainer.isOpaque = false
+        lassoTransformClipContainer.isUserInteractionEnabled = false
+        lassoTransformClipContainer.clipsToBounds = true
+        lassoTransformPreviewView.backgroundColor = .clear
+        lassoTransformPreviewView.isOpaque = false
+        lassoTransformPreviewView.isUserInteractionEnabled = false
+        lassoTransformPreviewView.contentMode = .scaleToFill
+        lassoTransformPreviewView.isHidden = true
+        lassoTransformClipContainer.addSubview(lassoTransformPreviewView)
+        fingerScrollContent.addSubview(lassoTransformClipContainer)
         fingerScrollView.addSubview(fingerScrollContent)
         insertSubview(fingerScrollView, at: 0)
         selectionOverlay.isHidden = true
@@ -1296,6 +1337,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if kind == .laser {
                 laserChevron.layer.removeAllAnimations()
+                laserChevron.isHidden = false
+                laserChevron.alpha = 1
                 laserChevron.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
                 selectedTile.layer.removeAllAnimations()
                 selectedTile.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
@@ -1347,6 +1390,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.setNeedsLayout()
             }
         }
+        selectedTileEpoch &+= 1
+        let tileEpoch = selectedTileEpoch
+        let lassoWasVisible = comingFromLasso || (!lassoChevron.isHidden && lassoChevron.alpha > 0.01)
+        let laserWasVisible = !laserChevron.isHidden && laserChevron.alpha > 0.01
+        let laserWillShow = kind == .laser
         animatingSelectedTile = true
         animatingLassoWidth = false
         animatingLaserWidth = false
@@ -1356,12 +1404,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let destination = button.frame.insetBy(dx: 1, dy: 1)
         let rowTarget = captureToolRow(presentation: false)
         animateToolRow(from: rowStart, to: rowTarget)
-        if comingFromLasso {
-            lassoChevron.isHidden = false
-            lassoChevron.alpha = 1
-            laserChevron.isHidden = false
-            laserChevron.alpha = 0
-        }
+        lassoChevron.layer.removeAllAnimations()
+        laserChevron.layer.removeAllAnimations()
+        lassoChevron.transform = .identity
+        laserChevron.transform = .identity
+        lassoChevron.isHidden = !lassoWasVisible
+        lassoChevron.alpha = lassoWasVisible ? 1 : 0
+        laserChevron.isHidden = !(laserWasVisible || laserWillShow)
+        laserChevron.alpha = laserWasVisible ? 1 : 0
         // One white selection surface slides across the whole row; neither
         // end is replaced by a newly popping pill/snapshot.
         selectedTile.frame = oldTile
@@ -1373,9 +1423,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectedTile.transform = .identity
             self.selectedTile.alpha = 1
             self.lassoChevron.alpha = 0
-            self.laserChevron.alpha = kind == .laser ? 1 : 0
+            self.laserChevron.alpha = laserWillShow ? 1 : 0
         } completion: { _ in
+            guard self.selectedTileEpoch == tileEpoch else { return }
             self.animatingSelectedTile = false
+            self.syncToolChevrons()
             self.setNeedsLayout()
         }
         updateHoverCursor()
@@ -1574,6 +1626,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if newTool != .lasso { configureFloating(square: false, edge: floatingDock) }
         let previousTileFrame = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
         selectedTile.layer.removeAllAnimations()
+        selectedTileEpoch &+= 1
+        let tileEpoch = selectedTileEpoch
+        let lassoWasVisible = !lassoChevron.isHidden && lassoChevron.alpha > 0.01
+        let laserWasVisible = comingFromLaser || (!laserChevron.isHidden && laserChevron.alpha > 0.01)
+        let lassoWillShow = returningToLasso || newTool == .lasso
         animatingSelectedTile = true // Layout must not move the white tile yet.
         animatingLassoWidth = false
         animatingLaserWidth = false
@@ -1587,14 +1644,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let tileTarget = targetButton.frame.insetBy(dx: 1, dy: 1)
         let rowTarget = captureToolRow(presentation: false)
         animateToolRow(from: rowStart, to: rowTarget)
-        if returningToLasso {
-            lassoChevron.isHidden = false
-            lassoChevron.alpha = 0
-            if comingFromLaser {
-                laserChevron.isHidden = false
-                laserChevron.alpha = 1
-            }
-        }
+        lassoChevron.layer.removeAllAnimations()
+        laserChevron.layer.removeAllAnimations()
+        lassoChevron.transform = .identity
+        laserChevron.transform = .identity
+        lassoChevron.isHidden = !(lassoWillShow || lassoWasVisible)
+        lassoChevron.alpha = lassoWasVisible ? 1 : 0
+        laserChevron.isHidden = !laserWasVisible
+        laserChevron.alpha = laserWasVisible ? 1 : 0
         selectedTile.frame = previousTileFrame
         selectedTile.alpha = 1
         selectedTile.transform = .identity
@@ -1603,12 +1660,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectedTile.frame = tileTarget
             self.selectedTile.alpha = 1
             self.selectedTile.transform = .identity
-            if returningToLasso {
-                self.lassoChevron.alpha = 1
-                if comingFromLaser { self.laserChevron.alpha = 0 }
-            }
+            self.lassoChevron.alpha = lassoWillShow ? 1 : 0
+            self.laserChevron.alpha = 0
         } completion: { _ in
+            guard self.selectedTileEpoch == tileEpoch else { return }
             self.animatingSelectedTile = false
+            self.syncToolChevrons()
             self.setNeedsLayout()
         }
         refreshFloatingIcon()
@@ -3555,7 +3612,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return inside && (onInk || filled)
     }
 
+    private func clearLassoTransformPreview() {
+        lassoTransformSwapFallbackWork?.cancel()
+        lassoTransformSwapFallbackWork = nil
+        lassoTransformSnapshotActive = false
+        lassoTransformAwaitingSwap = false
+        lassoTransformStartRefRect = .null
+        lassoTransformSnapshotPaperRect = .null
+        lassoDirectLiveStrokeID = nil
+        lassoTransformPreviewView.transform = .identity
+        lassoTransformPreviewView.image = nil
+        lassoTransformPreviewView.isHidden = true
+    }
+
+    private func referenceDirtyRect(for strokes: [InkStroke]) -> CGRect {
+        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
+        var unionRect = CGRect.null
+        for stroke in strokes {
+            let rect = dirtyRect(for: stroke, frame: refFrame)
+            if !rect.isNull && !rect.isEmpty {
+                unionRect = unionRect.isNull ? rect : unionRect.union(rect)
+            }
+        }
+        return unionRect.isNull ? .null : unionRect.intersection(refFrame)
+    }
+
     private func prepareSelectionTransformRaster() {
+        clearLassoTransformPreview()
         var indices = Set<Int>()
         for id in selectedIDs {
             indices.formUnion(strokeIndices(of: id))
@@ -3603,6 +3686,69 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // PencilKit already displays the live page beneath the selection
             // controls; no custom CGLayer backdrop is needed for transforms.
             transformBackdropReady = true
+            let previewStrokes = transformPreviewIndices.compactMap { index -> InkStroke? in
+                transformBefore.indices.contains(index) ? transformBefore[index] : nil
+            }
+            let startRefRect = referenceDirtyRect(for: previewStrokes)
+            lassoTransformStartRefRect = startRefRect
+            let isDirectHandle = !selectionResize && transformHandle != nil &&
+                selectionDirectShape != nil
+            let allOrdinaryInk = !previewStrokes.isEmpty && previewStrokes.allSatisfy {
+                !$0.isNote && $0.noteParent == nil
+            }
+            if isDirectHandle, allOrdinaryInk, let directID = selectionDirectShape,
+               previewStrokes.contains(where: { $0.id == directID }) {
+                lassoDirectLiveStrokeID = directID
+                let dirtyList = startRefRect.isNull ? nil : [startRefRect]
+                pencilKitProjection.setHiddenStrokeIDs(transformPreviewIDs,
+                    dirtyRects: dirtyList, allowsHighResolutionRefresh: true)
+                syncActiveLiveOverlayLayers()
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
+            } else if !isDirectHandle, allOrdinaryInk,
+                      pageSize.width > 0, pageSize.height > 0,
+                      !startRefRect.isNull, !startRefRect.isEmpty {
+                let refSize = PencilKitProjectionView.referenceSize
+                let paperRect = CGRect(
+                    x: startRefRect.minX * pageSize.width / refSize.width,
+                    y: startRefRect.minY * pageSize.height / refSize.height,
+                    width: startRefRect.width * pageSize.width / refSize.width,
+                    height: startRefRect.height * pageSize.height / refSize.height
+                ).intersection(CGRect(origin: .zero, size: pageSize))
+                if !paperRect.isNull && paperRect.width >= 1 && paperRect.height >= 1 {
+                    let screenScale = window?.screen.scale ?? UIScreen.main.scale
+                    let targetScale = screenScale * max(1, zoom) * 1.15
+                    let maxDimScale = 2400 / max(paperRect.width, paperRect.height)
+                    let maxPixelScale = sqrt(6_000_000 / max(1, paperRect.width * paperRect.height))
+                    let renderScale = max(1, min(targetScale, min(maxDimScale, maxPixelScale)))
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = renderScale
+                    format.opaque = false
+                    let paperFrame = CGRect(origin: .zero, size: pageSize)
+                    let renderer = UIGraphicsImageRenderer(size: paperRect.size, format: format)
+                    let image = renderer.image { rendererContext in
+                        let ctx = rendererContext.cgContext
+                        ctx.translateBy(x: -paperRect.minX, y: -paperRect.minY)
+                        for layer in 0...1 {
+                            for index in transformPreviewIndicesByLayer[layer]
+                                where transformBefore.indices.contains(index) {
+                                renderInk(transformBefore[index], in: ctx, frame: paperFrame,
+                                          preview: false, stage: .selection)
+                            }
+                        }
+                    }
+                    lassoTransformClipContainer.frame = CGRect(origin: .zero, size: pageSize)
+                    lassoTransformPreviewView.transform = .identity
+                    lassoTransformPreviewView.frame = paperRect
+                    lassoTransformPreviewView.image = image
+                    lassoTransformPreviewView.isHidden = false
+                    lassoTransformSnapshotPaperRect = paperRect
+                    lassoTransformSnapshotActive = true
+                    let dirtyList = [startRefRect]
+                    pencilKitProjection.setHiddenStrokeIDs(transformPreviewIDs,
+                        dirtyRects: dirtyList, allowsHighResolutionRefresh: true)
+                }
+            }
             return
         }
 
@@ -4066,10 +4212,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // Only selected strokes and the children of selected notes can change.
         // Avoid mapping and replacing the whole page on every touch sample.
+        // During GPU snapshot or single-stroke direct-handle previews, suppress
+        // full PencilKit sync on every touch frame and commit once on lift.
+        let useFastPreview = pencilKitProjection.superview != nil &&
+            (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
+        let previousSuppress = suppressPencilKitModelSync
+        if useFastPreview { suppressPencilKitModelSync = true }
         for index in transformPreviewIndices where
             transformBefore.indices.contains(index) && page.strokes.indices.contains(index) {
             page.strokes[index] = updatedStroke(transformBefore[index])
         }
+        suppressPencilKitModelSync = previousSuppress
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         let editingNoteShapeInPoints: Bool
@@ -4089,6 +4242,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     StickyNoteGeometry.contains(point, note: page.strokes[index])
             }).map { page.strokes[$0].id }
             if target != source { dropTargetNoteID = target; dragSourceNoteID = source }
+        }
+        if lassoTransformSnapshotActive, pageSize.width > 0, pageSize.height > 0 {
+            let W = pageSize.width, H = pageSize.height
+            let q0 = apply(CGPoint(x: 0, y: 0))
+            let q1 = apply(CGPoint(x: 1, y: 0))
+            let q2 = apply(CGPoint(x: 0, y: 1))
+            let paperTransform = CGAffineTransform(
+                a: q1.x - q0.x,
+                b: (q1.y - q0.y) * H / W,
+                c: (q2.x - q0.x) * W / H,
+                d: q2.y - q0.y,
+                tx: q0.x * W,
+                ty: q0.y * H)
+            let cx = lassoTransformSnapshotPaperRect.midX
+            let cy = lassoTransformSnapshotPaperRect.midY
+            let viewTransform = CGAffineTransform(translationX: cx, y: cy)
+                .concatenating(paperTransform)
+                .concatenating(CGAffineTransform(translationX: -cx, y: -cy))
+            let clippingToNote = dropTargetNoteID != nil || dragSourceNoteID != nil
+            lassoTransformPreviewView.isHidden = clippingToNote
+            lassoTransformPreviewView.transform = viewTransform
+            if clippingToNote {
+                syncActiveLiveOverlayLayers()
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
+            } else {
+                syncActiveLiveOverlayLayers()
+            }
+        } else if lassoDirectLiveStrokeID != nil {
+            updateLiveOverlayTipRectForCurrentState()
+            pencilKitProjection.invalidateLiveInk()
         }
         selectionPath = transformPathSnapshot.map(apply)
         if directHandle, let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
@@ -4133,6 +4317,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func finishSelectionTransform(cancelled: Bool) {
         guard transformTouch != nil else { return }
         let before = transformBefore
+        let usedFastPreview = pencilKitProjection.superview != nil &&
+            (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
+        let hadGPUTransformSnapshot = lassoTransformSnapshotActive
+        let startRefRect = lassoTransformStartRefRect
+        let finalPreviewStrokes = selectedStrokes
+        let previousSuppress = suppressPencilKitModelSync
+        if usedFastPreview { suppressPencilKitModelSync = true }
         if cancelled { page.strokes = before; selectionPath = transformPathSnapshot }
         else if let target = mergingFragment { joinFragmentsIfPossible(target) }
         else if closingFragment, let id = selectionDirectShape,
@@ -4156,6 +4347,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes[index].noteParent = dropTargetNoteID
             }
         }
+        suppressPencilKitModelSync = previousSuppress
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         closingFragment = false
@@ -4181,6 +4373,43 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                           options: [.transitionCrossDissolve, .allowAnimatedContent]) {
             self.selectionOverlay.manipulating = false
             self.selectionOverlay.activeHandle = nil
+        }
+        if usedFastPreview {
+            let endRefRect = cancelled ? startRefRect : referenceDirtyRect(for: finalPreviewStrokes)
+            var dirtyRects: [CGRect] = []
+            if !startRefRect.isNull && !startRefRect.isEmpty { dirtyRects.append(startRefRect) }
+            if !endRefRect.isNull && !endRefRect.isEmpty { dirtyRects.append(endRefRect) }
+            lassoDirectLiveStrokeID = nil
+            if cancelled || !hadGPUTransformSnapshot || lassoTransformPreviewView.isHidden {
+                clearLassoTransformPreview()
+            } else {
+                // Keep the crisp GPU preview at its final resting transform until
+                // the background tile bake swaps the destination tiles in.
+                lassoTransformSnapshotActive = false
+                lassoTransformAwaitingSwap = true
+                lassoTransformSwapFallbackWork?.cancel()
+                let fallback = DispatchWorkItem { [weak self] in
+                    self?.clearLassoTransformPreview()
+                }
+                lassoTransformSwapFallbackWork = fallback
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: fallback)
+            }
+            if !cancelled {
+                rebuildStrokeIndex()
+                commitSelectionMutation(before, rasterAlreadyUpdated: true)
+            }
+            pencilKitProjection.setHiddenStrokeIDs([], dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                                                   allowsHighResolutionRefresh: false)
+            pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
+                force: true,
+                dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                preserveUnaffectedTiles: !dirtyRects.isEmpty,
+                allowsHighResolutionRefresh: true)
+            pencilKitProjectionRevision = pencilKitModelRevision
+            syncActiveLiveOverlayLayers()
+            invalidateInk(bounds)
+            updateSelectionOverlay()
+            return
         }
         if !cancelled { commitSelectionMutation(before) }
         // Cancellation restores the pre-gesture page; retained pixels were
@@ -4616,10 +4845,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } completion: { _ in
             guard self.toolRowEpoch == epoch else { return }
             self.animatingToolRow = false
-            self.lassoChevron.isHidden = self.tool != .lasso || self.preparedTool != nil
-            self.laserChevron.isHidden = self.preparedTool != .laser
+            if !self.animatingSelectedTile { self.syncToolChevrons() }
             self.setNeedsLayout()
         }
+    }
+
+    private func syncToolChevrons() {
+        let showLasso = preparedTool == nil && tool == .lasso
+        let showLaser = preparedTool == .laser
+        lassoChevron.isHidden = !showLasso
+        lassoChevron.alpha = showLasso ? 1 : 0
+        lassoChevron.transform = .identity
+        laserChevron.isHidden = !showLaser
+        laserChevron.alpha = showLaser ? 1 : 0
+        laserChevron.transform = .identity
     }
 
     private func updateSelectedTilePress() {
@@ -4639,7 +4878,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func refreshSelection() {
         selectedTile.isHidden = false
-        laserChevron.isHidden = preparedTool != .laser
         laserChevron.contentMode = .scaleAspectFit
         let light = UITraitCollection(userInterfaceStyle: .light)
         for (kind, button) in preparedButtons {
@@ -4649,11 +4887,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             button.isSelectedTool = selected
             button.accessibilityTraits = selected ? [.button, .selected] : .button
         }
-        if !animatingLassoWidth { lassoChevron.isHidden = tool != .lasso }
-        setLassoIconInsets(selected: tool == .lasso)
+        let lassoSelected = preparedTool == nil && tool == .lasso
+        if !animatingSelectedTile && !animatingToolRow { syncToolChevrons() }
+        setLassoIconInsets(selected: lassoSelected)
         setNeedsLayout()
         updateToolArtwork()
-        for (button, isSelected) in [(lassoButton, preparedTool == nil && tool == .lasso),
+        for (button, isSelected) in [(lassoButton, lassoSelected),
                                      (penButton, preparedTool == nil && tool != .lasso && tool != .eraser),
                                      (eraserButton, preparedTool == nil && tool == .eraser)] {
             button.isSelectedTool = isSelected
@@ -5361,6 +5600,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } ?? (tool == .lasso ? lassoButton : tool == .eraser ? eraserButton : penButton)
         if !animatingSelectedTile {
             selectedTile.frame = selectedButton.frame.insetBy(dx: 1, dy: 1)
+            syncToolChevrons()
         }
         selectedTile.isHidden = false
         }
@@ -5457,6 +5697,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollContent.layer.shadowPath =
             UIBezierPath(rect: CGRect(origin: .zero, size: pageSize)).cgPath
         pencilKitProjection.setHostedPageSize(pageSize)
+        lassoTransformClipContainer.frame = CGRect(origin: .zero, size: pageSize)
         fingerScrollView.contentSize = pageSize
         fingerScrollView.zoomScale = currentZoom
         let insets = restingFingerScrollViewInsets(for: currentZoom)
@@ -5479,11 +5720,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return UIEdgeInsets(top: y, left: x, bottom: y, right: x)
     }
 
+    /// Extra edge travel granted smoothly as the user zooms in so page margins
+    /// can be slid comfortably toward the middle of the screen to start new
+    /// lines without writing right against the iPad bezel. At 100 % zoom the
+    /// sheet remains centered with zero extra drift.
+    private func edgeOverscrollInset(scaled: CGFloat, viewport: CGFloat,
+                                     zoomScale: CGFloat, fraction: CGFloat) -> CGFloat {
+        let centerInset = max(0, (viewport - scaled) / 2)
+        guard zoomScale > 1.02 else { return centerInset }
+        let progress = min(1, max(0, (zoomScale - 1.02) / 0.65))
+        let smooth = progress * progress * (3 - 2 * progress)
+        let comfortMargin = viewport * fraction * smooth
+        return max(centerInset, comfortMargin)
+    }
+
+    private func zoomingFingerScrollViewInsets() -> UIEdgeInsets {
+        let base = baseFingerScrollViewInsets()
+        let x = max(base.left, canvasRect.width * 0.42)
+        let y = max(base.top, canvasRect.height * 0.38)
+        return UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+    }
+
     private func restingFingerScrollViewInsets(for zoomScale: CGFloat) -> UIEdgeInsets {
         let scaledWidth = pageSize.width * zoomScale
         let scaledHeight = pageSize.height * zoomScale
-        let x = max(0, (canvasRect.width - scaledWidth) / 2)
-        let y = max(0, (canvasRect.height - scaledHeight) / 2)
+        let x = edgeOverscrollInset(scaled: scaledWidth, viewport: canvasRect.width,
+                                    zoomScale: zoomScale, fraction: 0.42)
+        let y = edgeOverscrollInset(scaled: scaledHeight, viewport: canvasRect.height,
+                                    zoomScale: zoomScale, fraction: 0.38)
         return UIEdgeInsets(top: y, left: x, bottom: y, right: x)
     }
 
@@ -5570,7 +5834,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if pencilKitProjection.superview != nil {
             pencilKitProjection.setPageFrame(screenFrame, viewport: canvasRect,
                 allowsHighResolutionRefresh: refreshAllowed)
-            if legacyLiveStroke != nil { pencilKitProjection.invalidateLiveInk() }
+            if !desiredLiveOverlayLayers().isEmpty {
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
+            }
         }
         updateLaserVisibleRegion()
         if hoverActive { updateHoverCursor(updateLaser: false) }
@@ -5593,11 +5860,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerHoldTimer?.invalidate()
         fingerScrollDidMove = true
         needsFingerInsetSettle = true
-        let base = baseFingerScrollViewInsets()
-        if scrollView.contentInset != base {
+        let zoomInsets = zoomingFingerScrollViewInsets()
+        if scrollView.contentInset != zoomInsets {
             let currentOffset = scrollView.contentOffset
             syncingFingerScrollView = true
-            scrollView.contentInset = base
+            scrollView.contentInset = zoomInsets
             scrollView.contentOffset = currentOffset
             syncingFingerScrollView = false
         }
@@ -5727,13 +5994,78 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    private func resetLiveStrokeBacking() {
+        liveFrozenStrokeID = nil
+        liveFrozenSampleCount = 0
+        liveFrozenContext = nil
+        liveFrozenScreenRect = .null
+        liveFrozenScale = 1
+        liveFrozenPencilSoftenedForce = 0
+        pencilKitProjection.clearAllFrozenLiveImages()
+    }
+
+    private func desiredLiveOverlayLayers() -> Set<Int> {
+        var layers: Set<Int> = []
+        if let live = legacyLiveStroke, !live.samples.isEmpty {
+            layers.insert(inkLayer(for: live))
+        }
+        for entry in pendingHandoffStrokes {
+            layers.insert(entry.layer)
+        }
+        layers.formUnion(precisionEraserActiveLayers)
+        for layer in precisionEraserHandoffPieces.keys {
+            layers.insert(layer)
+        }
+        if let directID = lassoDirectLiveStrokeID, let stroke = indexedStroke(withID: directID) {
+            layers.insert(inkLayer(for: stroke))
+        }
+        if lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
+            layers.insert(3)
+        }
+        return layers
+    }
+
+    private func syncActiveLiveOverlayLayers() {
+        guard pencilKitProjection.superview != nil else { return }
+        let layers = desiredLiveOverlayLayers()
+        pencilKitProjection.setActiveLiveInkLayers(layers)
+    }
+
+    private func handleCommittedTilesSwapped() {
+        if lassoTransformAwaitingSwap {
+            clearLassoTransformPreview()
+        }
+        if precisionEraserAwaitingSwap {
+            clearPrecisionEraserHandoff()
+        }
+        if !pendingHandoffStrokes.isEmpty {
+            let committed = pencilKitProjectionRevision ?? pencilKitModelRevision
+            pendingHandoffStrokes.removeAll { $0.revision <= committed }
+        }
+        if activePencil == nil {
+            liveInkHandoffWork?.cancel()
+            liveInkHandoffWork = nil
+            liveInkHandoffGeneration &+= 1
+            if legacyLiveStroke != nil {
+                legacyLiveStroke = nil
+                resetLiveStrokeBacking()
+            }
+            pencilKitProjection.invalidateDecorations()
+        }
+        syncActiveLiveOverlayLayers()
+        if !desiredLiveOverlayLayers().isEmpty {
+            updateLiveOverlayTipRectForCurrentState()
+            pencilKitProjection.invalidateLiveInk()
+        }
+    }
+
     private func syncLegacyLiveInk() {
         guard pencilKitProjection.superview != nil else { return }
         let isLiveDrawing = activePencil != nil && tool != .eraser && tool != .lasso &&
             preparedTool == nil
         guard isLiveDrawing, let live = page.strokes.last,
               !live.samples.isEmpty else {
-            clearLegacyLiveInk()
+            clearLegacyLiveInk(includeHandoff: false)
             return
         }
         let oldNeedsDecoration = legacyLiveStroke.map {
@@ -5744,28 +6076,358 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         liveInkHandoffWork = nil
         liveInkHandoffGeneration &+= 1
         legacyLiveStroke = live
-        if newStroke { pencilKitProjection.setLiveInkLayer(inkLayer(for: live)) }
+        if newStroke || live.shape != nil || heldShape != nil || previewShape != nil {
+            if liveFrozenStrokeID != nil && (newStroke || live.shape != nil || heldShape != nil || previewShape != nil) {
+                resetLiveStrokeBacking()
+            }
+        }
+        if newStroke {
+            syncActiveLiveOverlayLayers()
+        }
         if oldNeedsDecoration || live.isNote || live.noteParent != nil ||
             live.appearance.fillOpacity > 0 {
             pencilKitProjection.invalidateDecorations()
         }
     }
 
+    private func canIncrementallyFreeze(_ stroke: InkStroke) -> Bool {
+        guard activePencil != nil,
+              stroke.shape == nil, heldShape == nil, previewShape == nil,
+              !stroke.isNote, stroke.noteParent == nil,
+              !stroke.isClosedFragment, !stroke.wasPrecisionClipped,
+              stroke.appearance.pattern == .solid,
+              stroke.appearance.fillOpacity == 0 else { return false }
+        if stroke.tool == .pencil { return true }
+        if stroke.tool == .fineliner {
+            return stroke.appearance.kind == "ballpoint" ||
+                stroke.appearance.kind == "brush" ||
+                stroke.appearance.kind == "fountain"
+        }
+        return false
+    }
+
+    private func prepareLiveInkFrame() {
+        guard pencilKitProjection.superview != nil else { return }
+        advanceFrozenLiveStrokeIfEligible()
+        updateLiveOverlayTipRectForCurrentState()
+    }
+
+    private func advanceFrozenLiveStrokeIfEligible() {
+        guard let stroke = legacyLiveStroke, canIncrementallyFreeze(stroke) else {
+            if liveFrozenSampleCount > 0 { resetLiveStrokeBacking() }
+            return
+        }
+        let frame = pageFrame
+        let visiblePaper = frame.intersection(canvasRect).integral
+        guard !visiblePaper.isNull, visiblePaper.width >= 2, visiblePaper.height >= 2 else { return }
+        let screenScale = window?.screen.scale ?? UIScreen.main.scale
+        if liveFrozenStrokeID != stroke.id || liveFrozenScreenRect != visiblePaper ||
+            abs(liveFrozenScale - screenScale) > 0.01 {
+            if liveFrozenSampleCount > 0 { resetLiveStrokeBacking() }
+        }
+        let stabilization = penSettings.options(activePenFamily).subtype.stabilization
+        let isFastMainNib = stroke.tool == .fineliner &&
+            ["brush", "fountain"].contains(stroke.appearance.kind)
+        let isFountain = stroke.tool == .fineliner && stroke.appearance.kind == "fountain"
+        let adjusted = isFountain ? min(85, stabilization) :
+            (isFastMainNib || stroke.tool == .pencil ? min(25, stabilization) : stabilization)
+        let radius = adjusted > 0 ? min(12, 3 + adjusted / 10) : 0
+        let lockTail = adjusted > 0 ? (2 * radius + 10) : 12
+        let minimumChunk = 8
+        guard stroke.samples.count >= liveFrozenSampleCount + lockTail + minimumChunk else { return }
+
+        if liveFrozenContext == nil {
+            let pixelWidth = Int(ceil(visiblePaper.width * screenScale))
+            let pixelHeight = Int(ceil(visiblePaper.height * screenScale))
+            guard pixelWidth > 0, pixelHeight > 0,
+                  pixelWidth * pixelHeight <= 12_000_000 else { return }
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue |
+                CGBitmapInfo.byteOrder32Little.rawValue
+            guard let ctx = CGContext(data: nil, width: pixelWidth, height: pixelHeight,
+                                      bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: colorSpace, bitmapInfo: bitmapInfo) else { return }
+            // Convert CG bitmap origin to top-left UIKit coordinates in screen points.
+            ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+            ctx.scaleBy(x: screenScale, y: -screenScale)
+            ctx.translateBy(x: -visiblePaper.minX, y: -visiblePaper.minY)
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            liveFrozenContext = ctx
+            liveFrozenStrokeID = stroke.id
+            liveFrozenScreenRect = visiblePaper
+            liveFrozenScale = screenScale
+            liveFrozenSampleCount = 0
+            if let firstSample = stroke.samples.first {
+                liveFrozenPencilSoftenedForce = CGFloat(firstSample.force)
+            }
+        }
+
+        guard let ctx = liveFrozenContext else { return }
+        let newFrozenEnd = stroke.samples.count - lockTail
+        guard newFrozenEnd > liveFrozenSampleCount else { return }
+        renderIncrementalStrokeRange(stroke, in: ctx, frame: frame,
+                                     startIndex: liveFrozenSampleCount,
+                                     endIndex: newFrozenEnd,
+                                     softenedForce: &liveFrozenPencilSoftenedForce)
+        liveFrozenSampleCount = newFrozenEnd
+        if let frozenImage = ctx.makeImage() {
+            pencilKitProjection.setFrozenLiveImage(frozenImage,
+                                                   screenRect: visiblePaper,
+                                                   scale: screenScale,
+                                                   forLayer: inkLayer(for: stroke))
+        }
+    }
+
+    /// Renders an incremental settled sample range `[startIndex, endIndex)` into
+    /// either the persistent frozen bitmap or the active live tip context.
+    private func renderIncrementalStrokeRange(_ stroke: InkStroke, in ctx: CGContext,
+                                              frame: CGRect,
+                                              startIndex: Int, endIndex: Int,
+                                              softenedForce: inout CGFloat) {
+        let count = stroke.samples.count
+        guard count > 0, startIndex < endIndex, endIndex <= count else { return }
+        let appearance = stroke.appearance
+        let color = PenPalette.color(appearance.color)
+        let width = inkWidth(for: stroke, frame: frame)
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: frame)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setFillColor(color.cgColor)
+        ctx.setLineWidth(width)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        if stroke.tool == .pencil {
+            let pixelScale = frame.width / max(1, pageSize.width)
+            let densityScale = CGFloat(renderQuality.pencilGrainScale)
+            for index in startIndex..<endIndex {
+                let end = stroke.samples[index]
+                let start = stroke.samples[max(0, index - 1)]
+                let previous = CGPoint(x: frame.minX + CGFloat(start.x) * frame.width,
+                                       y: frame.minY + CGFloat(start.y) * frame.height)
+                let current = CGPoint(x: frame.minX + CGFloat(end.x) * frame.width,
+                                      y: frame.minY + CGFloat(end.y) * frame.height)
+                let part = index == 0 ? 0 : 1
+                let fraction: CGFloat = index == 0 ? 0 : 1
+                let center = CGPoint(x: previous.x + (current.x - previous.x) * fraction,
+                                     y: previous.y + (current.y - previous.y) * fraction)
+                let nx = CGFloat(start.x) + (CGFloat(end.x) - CGFloat(start.x)) * fraction
+                let ny = CGFloat(start.y) + (CGFloat(end.y) - CGFloat(start.y)) * fraction
+                let rawForce = CGFloat(start.force) + (CGFloat(end.force) - CGFloat(start.force)) * fraction
+                softenedForce += (rawForce - softenedForce) * 0.23
+                let altitude = CGFloat(start.altitude) +
+                    (CGFloat(end.altitude) - CGFloat(start.altitude)) * fraction
+                let angleDelta = CGFloat(end.azimuth - start.azimuth)
+                let shortestTurn = atan2(sin(angleDelta), cos(angleDelta))
+                let azimuth = CGFloat(start.azimuth) + shortestTurn * fraction
+                _ = PencilGrain.draw(in: ctx, at: center, diameter: width,
+                    altitude: appearance.pencilTilt ? altitude : .pi / 2,
+                    azimuth: azimuth,
+                    force: appearance.pencilPressure ? softenedForce : 0.35,
+                    seed: PencilGrain.seed(x: nx, y: ny, sequence: index * 7 + part),
+                    opacity: 1, previewQuality: false,
+                    particleScale: pixelScale,
+                    densityScale: densityScale)
+            }
+            return
+        }
+
+        // Opaque fineliner families (ballpoint, brush, fountain): smooth only a
+        // small local window around [startIndex, endIndex) and draw from
+        // max(0, startIndex - 1) so the overlap join is completely seamless.
+        let windowStart = max(0, startIndex - 10)
+        let windowEnd = min(count, endIndex + 6)
+        var rawPoints: [CGPoint] = []
+        rawPoints.reserveCapacity(windowEnd - windowStart)
+        for i in windowStart..<windowEnd {
+            let s = stroke.samples[i]
+            rawPoints.append(CGPoint(x: frame.minX + CGFloat(s.x) * frame.width,
+                                     y: frame.minY + CGFloat(s.y) * frame.height))
+        }
+        let smoothed = smoothStroke(rawPoints)
+        let drawFirstLocal = max(0, startIndex - 1) - windowStart
+        let drawLastLocal = min(smoothed.count - 1, endIndex - 1 - windowStart)
+        guard drawFirstLocal <= drawLastLocal else { return }
+
+        if appearance.kind == "brush" {
+            let windowSamples = Array(stroke.samples[windowStart..<windowEnd])
+            let allWidths = BrushNib.strokeWidths(
+                points: smoothed, samples: windowSamples, baseWidth: width,
+                pageWidth: frame.width, sensitivity: appearance.pressure,
+                initialForce: windowStart == 0 && smoothed.count > 1 ? brushHoverForce : nil)
+            let subPoints = Array(smoothed[drawFirstLocal...drawLastLocal])
+            let subWidths = Array(allWidths[drawFirstLocal...drawLastLocal])
+            ctx.addPath(BrushNib.sweptPath(points: subPoints, widths: subWidths))
+            ctx.fillPath()
+        } else if appearance.kind == "fountain" {
+            var forces: [CGFloat] = []
+            var rolls: [CGFloat] = []
+            forces.reserveCapacity(smoothed.count)
+            rolls.reserveCapacity(smoothed.count)
+            let initialDistance = smoothed.count > 1
+                ? hypot(smoothed[1].x - smoothed[0].x, smoothed[1].y - smoothed[0].y) : 0
+            var eased = windowStart == 0 ? fountainHoverForce : CGFloat(stroke.samples[windowStart].force)
+            for i in smoothed.indices {
+                let sampleIndex = windowStart + i
+                let previousSampleIndex = max(0, sampleIndex - 1)
+                let distance = i == 0 ? initialDistance :
+                    hypot(smoothed[i].x - smoothed[i - 1].x, smoothed[i].y - smoothed[i - 1].y)
+                let interval = stroke.samples[sampleIndex].time - stroke.samples[previousSampleIndex].time
+                let raw = CGFloat(stroke.samples[sampleIndex].force)
+                let force = (sampleIndex == 0) ? fountainHoverForce :
+                    (appearance.speedPressure ? FountainNib.speedForce(
+                        distance: distance, interval: interval) : raw)
+                eased += (force - eased) * 0.50
+                forces.append(eased)
+                rolls.append(-CGFloat(stroke.samples[sampleIndex].roll))
+            }
+            let subPoints = Array(smoothed[drawFirstLocal...drawLastLocal])
+            let subForces = Array(forces[drawFirstLocal...drawLastLocal])
+            let subRolls = Array(rolls[drawFirstLocal...drawLastLocal])
+            ctx.addPath(FountainNib.sweptPath(points: subPoints, forces: subForces,
+                rolls: subRolls, baseWidth: width, pressure: appearance.pressure,
+                rounding: appearance.rounding, sharpness: appearance.sharpness,
+                rotates: appearance.fountainRotation))
+            ctx.fillPath()
+        } else {
+            // Ballpoint Catmull-Rom curve over the local slice with clamped tangents.
+            var curvePoints: [CGPoint] = [smoothed[drawFirstLocal]]
+            curvePoints.reserveCapacity(drawLastLocal - drawFirstLocal + 1)
+            if drawLastLocal > drawFirstLocal {
+                for idx in (drawFirstLocal + 1)..<drawLastLocal {
+                    let pt = smoothed[idx]
+                    if let prev = curvePoints.last, hypot(pt.x - prev.x, pt.y - prev.y) >= 0.15 {
+                        curvePoints.append(pt)
+                    }
+                }
+                let lastPt = smoothed[drawLastLocal]
+                if let prev = curvePoints.last, hypot(lastPt.x - prev.x, lastPt.y - prev.y) >= 0.15 {
+                    curvePoints.append(lastPt)
+                } else if curvePoints.count > 1 {
+                    curvePoints[curvePoints.count - 1] = lastPt
+                }
+            }
+            if curvePoints.count == 1 {
+                let dot = curvePoints[0]
+                ctx.fillEllipse(in: CGRect(x: dot.x - width / 2, y: dot.y - width / 2,
+                                           width: width, height: width))
+            } else {
+                ctx.beginPath()
+                ctx.move(to: curvePoints[0])
+                for i in 0..<(curvePoints.count - 1) {
+                    let a = curvePoints[max(0, i - 1)], b = curvePoints[i]
+                    let c = curvePoints[i + 1], d = curvePoints[min(curvePoints.count - 1, i + 2)]
+                    let segX = c.x - b.x, segY = c.y - b.y
+                    let segLength = hypot(segX, segY)
+                    guard segLength > 0.0001 else { continue }
+                    var t1x = (c.x - a.x) / 6, t1y = (c.y - a.y) / 6
+                    var t2x = (d.x - b.x) / 6, t2y = (d.y - b.y) / 6
+                    if (t1x * segX + t1y * segY) < 0 { t1x = segX / 3; t1y = segY / 3 }
+                    if (t2x * segX + t2y * segY) < 0 { t2x = segX / 3; t2y = segY / 3 }
+                    let maxHandle = segLength * 0.45
+                    let len1 = hypot(t1x, t1y)
+                    if len1 > maxHandle { let s = maxHandle / len1; t1x *= s; t1y *= s }
+                    let len2 = hypot(t2x, t2y)
+                    if len2 > maxHandle { let s = maxHandle / len2; t2x *= s; t2y *= s }
+                    ctx.addCurve(to: c,
+                                 control1: CGPoint(x: b.x + t1x, y: b.y + t1y),
+                                 control2: CGPoint(x: c.x - t2x, y: c.y - t2y))
+                }
+                ctx.strokePath()
+            }
+        }
+    }
+
+    private func screenTipRect(for samples: ArraySlice<StrokeSample>,
+                               stroke: InkStroke, frame: CGRect) -> CGRect {
+        guard let first = samples.first else { return .null }
+        var minX = CGFloat(first.x), maxX = CGFloat(first.x)
+        var minY = CGFloat(first.y), maxY = CGFloat(first.y)
+        for sample in samples.dropFirst() {
+            minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
+            minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
+        }
+        let pad = max(40, inkPadding(for: stroke, frame: frame) * 2.5)
+        return CGRect(
+            x: frame.minX + minX * frame.width - pad,
+            y: frame.minY + minY * frame.height - pad,
+            width: (maxX - minX) * frame.width + 2 * pad,
+            height: (maxY - minY) * frame.height + 2 * pad)
+    }
+
+    private func updateLiveOverlayTipRectForCurrentState() {
+        guard pencilKitProjection.superview != nil else { return }
+        let frame = pageFrame
+        let visiblePaper = frame.intersection(canvasRect)
+        guard !visiblePaper.isNull, !visiblePaper.isEmpty else { return }
+        let layers = desiredLiveOverlayLayers()
+        for layer in layers {
+            var unionRect = CGRect.null
+            if let live = legacyLiveStroke, !live.samples.isEmpty, inkLayer(for: live) == layer {
+                let tailStart = (liveFrozenStrokeID == live.id && liveFrozenSampleCount > 0)
+                    ? max(0, liveFrozenSampleCount - 2) : 0
+                let tailRect = screenTipRect(for: live.samples[tailStart...], stroke: live, frame: frame)
+                if !tailRect.isNull { unionRect = unionRect.isNull ? tailRect : unionRect.union(tailRect) }
+                if !predictedGhostSamples.isEmpty {
+                    let predRect = screenTipRect(for: predictedGhostSamples[...], stroke: live, frame: frame)
+                    if !predRect.isNull { unionRect = unionRect.isNull ? predRect : unionRect.union(predRect) }
+                }
+                if live.tool == .drawShape, let shape = previewShape {
+                    var preview = live
+                    preview.setShape(shape)
+                    let shapeRect = screenTipRect(for: preview.samples[...], stroke: preview, frame: frame)
+                    if !shapeRect.isNull { unionRect = unionRect.isNull ? shapeRect : unionRect.union(shapeRect) }
+                }
+            }
+            for entry in pendingHandoffStrokes where entry.layer == layer {
+                let rect = screenTipRect(for: entry.stroke.samples[...], stroke: entry.stroke, frame: frame)
+                if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
+            }
+            if activePencil != nil && tool == .eraser && eraserMode == .precision {
+                for (index, pieces) in eraserWorkingStrokes
+                    where page.strokes.indices.contains(index) &&
+                          page.strokes[index].noteParent == nil &&
+                          inkLayer(for: page.strokes[index]) == layer {
+                    for piece in pieces {
+                        let rect = screenTipRect(for: piece.samples[...], stroke: piece, frame: frame)
+                        if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
+                    }
+                }
+            }
+            if let handoffPieces = precisionEraserHandoffPieces[layer] {
+                for piece in handoffPieces {
+                    let rect = screenTipRect(for: piece.samples[...], stroke: piece, frame: frame)
+                    if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
+                }
+            }
+            if let directID = lassoDirectLiveStrokeID, let stroke = indexedStroke(withID: directID),
+               inkLayer(for: stroke) == layer {
+                let rect = screenTipRect(for: stroke.samples[...], stroke: stroke, frame: frame)
+                if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
+            }
+            if layer == 3 && lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
+                unionRect = visiblePaper
+            }
+            let clamped = unionRect.isNull ? .zero : unionRect.intersection(visiblePaper).integral
+            pencilKitProjection.updateLiveTipRect(clamped, forLayer: layer)
+        }
+    }
+
     private func scheduleLegacyLiveInkHandoff(for strokeID: UUID,
                                               after delay: TimeInterval? = nil,
                                               until deadline: TimeInterval? = nil) {
-        guard legacyLiveStroke?.id == strokeID else { return }
+        let isTracked = legacyLiveStroke?.id == strokeID ||
+            pendingHandoffStrokes.contains(where: { $0.stroke.id == strokeID })
+        guard isTracked else { return }
         liveInkHandoffWork?.cancel()
         liveInkHandoffGeneration &+= 1
         let generation = liveInkHandoffGeneration
-        let retryDeadline = deadline ?? CACurrentMediaTime() + 1.2
-        // Every committed family now lives on the PencilKit surface. Keep the
-        // sharp live vector for one frame, then wait only for the atomic tile
-        // swap; no fixed zoom-dependent delay is left in the handoff.
+        let retryDeadline = deadline ?? CACurrentMediaTime() + 0.65
         let handoffDelay = delay ?? (1.0 / 60.0)
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.liveInkHandoffGeneration == generation,
-                  self.legacyLiveStroke?.id == strokeID else { return }
+            guard let self, self.liveInkHandoffGeneration == generation else { return }
             if CACurrentMediaTime() < retryDeadline &&
                 !self.pencilKitProjection.hasCurrentHighResolutionTilesForViewport() {
                 self.scheduleLegacyLiveInkHandoff(for: strokeID,
@@ -5774,45 +6436,119 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return
             }
             self.liveInkHandoffWork = nil
-            self.legacyLiveStroke = nil
-            self.pencilKitProjection.setLiveInkLayer(nil)
+            self.pendingHandoffStrokes.removeAll { $0.stroke.id == strokeID }
+            if self.legacyLiveStroke?.id == strokeID && self.activePencil == nil {
+                self.legacyLiveStroke = nil
+                self.resetLiveStrokeBacking()
+            }
+            self.syncActiveLiveOverlayLayers()
             self.pencilKitProjection.invalidateDecorations()
         }
         liveInkHandoffWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + handoffDelay, execute: work)
     }
 
-    private func clearLegacyLiveInk() {
+    private func clearLegacyLiveInk(includeHandoff: Bool = true) {
         liveInkHandoffWork?.cancel()
         liveInkHandoffWork = nil
         liveInkHandoffGeneration &+= 1
-        guard legacyLiveStroke != nil else { return }
+        let hadLive = legacyLiveStroke != nil || liveFrozenSampleCount > 0 ||
+            (includeHandoff && !pendingHandoffStrokes.isEmpty)
         legacyLiveStroke = nil
-        pencilKitProjection.setLiveInkLayer(nil)
+        resetLiveStrokeBacking()
+        if includeHandoff {
+            pendingHandoffStrokes.removeAll(keepingCapacity: true)
+        }
+        guard hadLive else { return }
+        syncActiveLiveOverlayLayers()
         pencilKitProjection.invalidateDecorations()
     }
 
-    private func drawLiveInk(in context: CGContext, dirty: CGRect) {
+    private func drawLiveInk(in context: CGContext, dirty: CGRect, layer: Int? = nil) {
         _ = dirty
-        guard let stroke = legacyLiveStroke else { return }
         let frame = pageFrame
         guard !frame.isNull, !frame.isEmpty else { return }
         context.saveGState()
         context.clip(to: frame)
-        if activePencil != nil, stroke.tool == .drawShape, let shape = previewShape {
-            renderInk(stroke, in: context, frame: frame, preview: false,
-                      stage: .liveCanvas)
-            var preview = stroke
-            preview.setShape(shape)
-            renderInk(preview, in: context, frame: frame, preview: true,
-                      stage: .liveCanvas)
-        } else {
-            renderInk(stroke, in: context, frame: frame, preview: false,
+
+        // 1. Pending handoff strokes waiting for async background tile bake swap.
+        for entry in pendingHandoffStrokes where layer == nil || entry.layer == layer {
+            renderInk(entry.stroke, in: context, frame: frame, preview: false,
                       stage: .liveCanvas)
         }
-        if activePencil != nil, let ghost = predictedGhostInk {
-            renderInk(ghost, in: context, frame: frame, preview: false,
-                      opacity: 0.55, stage: .predictedGhost)
+
+        // 2. Precision Eraser Variante B: live precision-cut pieces (100% alpha-transparent).
+        if activePencil != nil && tool == .eraser && eraserMode == .precision {
+            for (index, pieces) in eraserWorkingStrokes
+                where page.strokes.indices.contains(index) &&
+                      page.strokes[index].noteParent == nil &&
+                      (layer == nil || inkLayer(for: page.strokes[index]) == layer) {
+                for piece in pieces {
+                    renderInk(piece, in: context, frame: frame, preview: false,
+                              stage: .eraserPreview)
+                }
+            }
+        }
+        if let handoffLayer = layer, let handoffPieces = precisionEraserHandoffPieces[handoffLayer] {
+            for piece in handoffPieces {
+                renderInk(piece, in: context, frame: frame, preview: false,
+                          stage: .eraserPreview)
+            }
+        }
+
+        // 3. Lasso direct-shape vertex editing (single stroke) or note-transfer clip preview.
+        if let directID = lassoDirectLiveStrokeID, let stroke = indexedStroke(withID: directID),
+           layer == nil || inkLayer(for: stroke) == layer {
+            renderInk(stroke, in: context, frame: frame, preview: false,
+                      stage: .selection)
+        }
+        if layer == 3 && lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
+            for stroke in selectedStrokes {
+                renderInk(stroke, in: context, frame: frame, preview: false,
+                          stage: .selection)
+            }
+        }
+
+        // 4. Active stroke under the Apple Pencil (incremental frozen tail + seamless full-opacity prediction).
+        if let stroke = legacyLiveStroke, layer == nil || inkLayer(for: stroke) == layer {
+            if activePencil != nil, stroke.tool == .drawShape, let shape = previewShape {
+                renderInk(stroke, in: context, frame: frame, preview: false,
+                          stage: .liveCanvas)
+                var preview = stroke
+                preview.setShape(shape)
+                renderInk(preview, in: context, frame: frame, preview: true,
+                          stage: .liveCanvas)
+            } else if activePencil != nil,
+                      stroke.tool == .highlighter,
+                      stroke.shape == nil,
+                      !predictedGhostSamples.isEmpty {
+                // Combine real + predicted highlighter samples inside ONE transparency
+                // layer so there is zero overlap seam and seamless full opacity to the tip.
+                var combined = stroke
+                combined.samples.append(contentsOf: predictedGhostSamples)
+                renderInk(combined, in: context, frame: frame, preview: false,
+                          opacity: 1, stage: .liveCanvas)
+            } else if liveFrozenStrokeID == stroke.id && liveFrozenSampleCount > 0 &&
+                      liveFrozenSampleCount < stroke.samples.count {
+                // Prefix [0, liveFrozenSampleCount) is already painted in frozenLayer.
+                // Paint ONLY the active tail + predicted tip in O(1) time.
+                var tailStroke = stroke
+                if activePencil != nil && !predictedGhostSamples.isEmpty && stroke.shape == nil {
+                    tailStroke.samples.append(contentsOf: predictedGhostSamples)
+                }
+                var tailForce = liveFrozenPencilSoftenedForce
+                renderIncrementalStrokeRange(tailStroke, in: context, frame: frame,
+                                             startIndex: liveFrozenSampleCount,
+                                             endIndex: tailStroke.samples.count,
+                                             softenedForce: &tailForce)
+            } else {
+                renderInk(stroke, in: context, frame: frame, preview: false,
+                          stage: .liveCanvas)
+                if activePencil != nil, let ghost = predictedGhostInk {
+                    renderInk(ghost, in: context, frame: frame, preview: false,
+                              opacity: 1, stage: .predictedGhost)
+                }
+            }
         }
         context.restoreGState()
     }
@@ -5831,7 +6567,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let live = legacyLiveStroke,
            !page.strokes.contains(where: { $0.id == live.id && $0 == live }) {
             // Do not let a stale lift overlay resurrect an undone or edited ink.
-            clearLegacyLiveInk()
+            clearLegacyLiveInk(includeHandoff: false)
+        }
+        if !pendingHandoffStrokes.isEmpty {
+            let validIDs = Set(page.strokes.map(\.id))
+            pendingHandoffStrokes.removeAll { !validIDs.contains($0.stroke.id) }
+        }
+        if forceCommitted && lassoTransformAwaitingSwap {
+            clearLassoTransformPreview()
+        }
+        if forceCommitted && precisionEraserAwaitingSwap {
+            clearPrecisionEraserHandoff()
         }
         if forceCommitted || pencilKitProjectionRevision != pencilKitModelRevision {
             pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
@@ -5842,10 +6588,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if preserveLiveDuringCommit {
             if let strokeID = legacyLiveStroke?.id {
                 scheduleLegacyLiveInkHandoff(for: strokeID)
+            } else if let latestHandoff = pendingHandoffStrokes.last {
+                scheduleLegacyLiveInkHandoff(for: latestHandoff.stroke.id)
             }
         } else {
-            clearLegacyLiveInk()
+            clearLegacyLiveInk(includeHandoff: true)
         }
+        syncActiveLiveOverlayLayers()
     }
 
     private func displayedPencilKitStrokes() -> [InkStroke] {
@@ -5878,8 +6627,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         context.saveGState()
         context.clip(to: dirty)
         let liveID = legacyLiveStroke?.id
+        let hiddenTransformIDs: Set<UUID> = (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
+            ? transformPreviewIDs : []
         for stroke in pencilKitOverlayStrokes() where stroke.appearance.fillOpacity > 0 &&
-            stroke.id != liveID {
+            stroke.id != liveID &&
+            !hiddenTransformIDs.contains(stroke.id) &&
+            !precisionEraserHiddenIDs.contains(stroke.id) {
             let points: [CGPoint]
             if stroke.isClosedFragment {
                 points = stroke.samples.map(\.point)
@@ -6680,6 +7433,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    allowsHighResolutionRefresh: true) {
                 inkLayerCount = page.strokes.count
                 pencilKitProjectionRevision = pencilKitModelRevision
+                // Move lifted stroke into the handoff queue so a rapid follow-up
+                // stroke starts immediately on live layers without blocking or flicker.
+                pendingHandoffStrokes.append((stroke: stroke,
+                                              layer: inkLayer(for: stroke),
+                                              revision: pencilKitModelRevision))
+                legacyLiveStroke = nil
+                resetLiveStrokeBacking()
+                syncActiveLiveOverlayLayers()
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
                 scheduleLegacyLiveInkHandoff(for: stroke.id)
                 return
             }
@@ -7782,6 +8545,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       height: (maxY - minY) * frame.height + 2 * padding)
     }
 
+    private func clearPrecisionEraserHandoff() {
+        precisionEraserSwapFallbackWork?.cancel()
+        precisionEraserSwapFallbackWork = nil
+        precisionEraserAwaitingSwap = false
+        precisionEraserHandoffPieces.removeAll(keepingCapacity: true)
+    }
+
     private func eraseAtPoints(_ points: [CGPoint]) {
         let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
         defer {
@@ -7798,6 +8568,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // immutable during contact, so its IDs, bounds, and indices stay valid.
         let frame = pageFrame
         let localFrame = CGRect(origin: .zero, size: frame.size)
+        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
         let sweep = eraserSweepRect(for: points, frame: frame, inkPadding: 0)
         let candidateIDs = strokeIDs(near: sweep)
         var candidateIndices: [Int] = []
@@ -7811,6 +8582,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var projectionChanged = false
         var changedInkPadding: CGFloat = 0
         var changedShapeBounds = CGRect.null
+        var stepDirtyReferenceRects: [CGRect] = []
+        var newlyHiddenPrecisionRects: [CGRect] = []
+        var changedNoteInk = false
         for index in candidateIndices where page.strokes.indices.contains(index) {
             let original = page.strokes[index]
             // An eraser gesture is constrained to its initial note or paper
@@ -7848,6 +8622,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let affected = dirtyRect(for: original, frame: localFrame)
             changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
             changedInkPadding = max(changedInkPadding, inkPadding(for: original, frame: frame))
+            let refAffected = dirtyRect(for: original, frame: refFrame)
+            if original.noteParent != nil {
+                changedNoteInk = true
+            } else if eraserMode == .precision {
+                if precisionEraserHiddenIDs.insert(original.id).inserted {
+                    if !refAffected.isNull && !refAffected.isEmpty {
+                        newlyHiddenPrecisionRects.append(refAffected)
+                    }
+                    precisionEraserActiveLayers.insert(inkLayer(for: original))
+                }
+            } else if !refAffected.isNull && !refAffected.isEmpty {
+                stepDirtyReferenceRects.append(refAffected)
+            }
             if original.shape != nil {
                 let shapeBounds = spatialBounds(for: original, referenceFrame: localFrame)
                 if !shapeBounds.isNull {
@@ -7856,7 +8643,36 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-        if projectionChanged { pencilKitModelRevision &+= 1 }
+        if projectionChanged {
+            if pencilKitProjection.superview != nil {
+                if eraserMode == .precision {
+                    // Variante B: hide touched strokes once on PencilKit and render
+                    // exact precision-cut pieces live on transparent Retina overlays.
+                    if !newlyHiddenPrecisionRects.isEmpty {
+                        pencilKitProjection.setHiddenStrokeIDs(precisionEraserHiddenIDs,
+                            dirtyRects: newlyHiddenPrecisionRects,
+                            allowsHighResolutionRefresh: true)
+                        syncActiveLiveOverlayLayers()
+                    }
+                    updateLiveOverlayTipRectForCurrentState()
+                    pencilKitProjection.invalidateLiveInk()
+                    if changedNoteInk { pencilKitProjection.invalidateDecorations() }
+                } else {
+                    // Variante A: reuse per-stroke PKStroke cache and re-bake only
+                    // the 1-2 local tiles intersecting erased strokes in background.
+                    pencilKitModelRevision &+= 1
+                    pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
+                        revision: pencilKitModelRevision, force: true,
+                        dirtyRects: stepDirtyReferenceRects.isEmpty ? nil : stepDirtyReferenceRects,
+                        preserveUnaffectedTiles: !stepDirtyReferenceRects.isEmpty,
+                        allowsHighResolutionRefresh: true)
+                    pencilKitProjectionRevision = pencilKitModelRevision
+                    if changedNoteInk { pencilKitProjection.invalidateDecorations() }
+                }
+            } else {
+                pencilKitModelRevision &+= 1
+            }
+        }
         eraserDirtyRegion = changedRegion
         var liveDirty = eraserSweepRect(for: points, frame: frame,
                                         inkPadding: changedInkPadding)
@@ -7868,10 +8684,43 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func finishEraserPreview(cancelled: Bool) {
-        guard !eraserWorkingStrokes.isEmpty else { return }
+        let hadPrecisionHidden = !precisionEraserHiddenIDs.isEmpty
+        guard !eraserWorkingStrokes.isEmpty || hadPrecisionHidden else { return }
+        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
+        var editedRefRects: [CGRect] = []
+        for index in eraserWorkingStrokes.keys where page.strokes.indices.contains(index) {
+            let rect = dirtyRect(for: page.strokes[index], frame: refFrame)
+            if !rect.isNull && !rect.isEmpty { editedRefRects.append(rect) }
+        }
+        if hadPrecisionHidden && !cancelled {
+            var handoff: [Int: [InkStroke]] = [:]
+            for (index, pieces) in eraserWorkingStrokes
+                where page.strokes.indices.contains(index) && page.strokes[index].noteParent == nil {
+                let layer = inkLayer(for: page.strokes[index])
+                handoff[layer, default: []].append(contentsOf: pieces)
+            }
+            clearPrecisionEraserHandoff()
+            if !handoff.isEmpty {
+                precisionEraserHandoffPieces = handoff
+                precisionEraserAwaitingSwap = true
+                let fallback = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.clearPrecisionEraserHandoff()
+                    self.syncActiveLiveOverlayLayers()
+                }
+                precisionEraserSwapFallbackWork = fallback
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: fallback)
+            }
+        } else {
+            clearPrecisionEraserHandoff()
+        }
+        precisionEraserHiddenIDs.removeAll(keepingCapacity: true)
+        precisionEraserActiveLayers.removeAll(keepingCapacity: true)
         if !cancelled {
             let edited = eraserWorkingStrokes
             let originalPage = page.strokes
+            let previousSuppress = suppressPencilKitModelSync
+            if pencilKitProjection.superview != nil { suppressPencilKitModelSync = true }
             page.strokes = originalPage.indices.flatMap { index in
                 let original = originalPage[index]
                 guard let pieces = edited[index] else { return [original] }
@@ -7881,8 +8730,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     return kept
                 }
             }
+            suppressPencilKitModelSync = previousSuppress
         }
         eraserWorkingStrokes.removeAll(keepingCapacity: true)
+        if pencilKitProjection.superview != nil {
+            let dirtyList = editedRefRects.isEmpty ? nil : editedRefRects
+            pencilKitProjection.setHiddenStrokeIDs([], dirtyRects: dirtyList,
+                                                   allowsHighResolutionRefresh: false)
+            if !cancelled {
+                pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
+                    force: true, dirtyRects: dirtyList,
+                    preserveUnaffectedTiles: dirtyList != nil,
+                    allowsHighResolutionRefresh: true)
+                pencilKitProjectionRevision = pencilKitModelRevision
+            } else if hadPrecisionHidden {
+                pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
+                    force: true, dirtyRects: dirtyList,
+                    preserveUnaffectedTiles: dirtyList != nil,
+                    allowsHighResolutionRefresh: true)
+                pencilKitProjectionRevision = pencilKitModelRevision
+            }
+            syncActiveLiveOverlayLayers()
+            updateLiveOverlayTipRectForCurrentState()
+            pencilKitProjection.invalidateLiveInk()
+        }
     }
 
     private func currentAppearance() -> InkAppearance {
@@ -8103,6 +8974,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             predictedGhostRect.isNull ? previousPrediction :
             previousPrediction.union(predictedGhostRect)
         invalidateInk(predictionDirty)
+        if tool != .eraser { prepareLiveInkFrame() }
         pencilKitProjection.invalidateLiveInk(predictionDirty)
         invalidateInkTail()
         updateHoverCursor() // The topmost Pencil shadow follows contact, too.
@@ -8192,6 +9064,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.page.strokes[index].setShape(shape)
             let dirty = self.dirtyRect(for: self.page.strokes[index], frame: self.pageFrame)
             self.invalidateInk(dirty)
+            self.prepareLiveInkFrame()
+            self.pencilKitProjection.invalidateLiveInk(dirty)
             let location = self.hoverOverlay.location
             if #available(iOS 17.5, *) {
                 self.canvasFeedback.pathCompleted(at: location)
@@ -8451,6 +9325,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 lastEraserPoint = nil
                 eraserDirtyRegion = .null
                 eraserWorkingStrokes.removeAll(keepingCapacity: true)
+                clearPrecisionEraserHandoff()
+                if !precisionEraserHiddenIDs.isEmpty {
+                    precisionEraserHiddenIDs.removeAll(keepingCapacity: true)
+                    precisionEraserActiveLayers.removeAll(keepingCapacity: true)
+                    pencilKitProjection.setHiddenStrokeIDs([], allowsHighResolutionRefresh: false)
+                }
+                if lassoTransformAwaitingSwap { clearLassoTransformPreview() }
                 eraserCachedStrokeCount = tool == .eraser ? inkLayerCount : -1
                 eraserNoteID = tool == .eraser ? note(at: normalized(location))?.id : nil
                 if tool != .eraser {
@@ -8649,7 +9530,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 eraserCachedStrokeCount = -1
                 if !region.isNull {
                     rebuildStrokeIndex()
-                    if !rebakeInkRegion(region, previousStrokeCount: previousStrokeCount) {
+                    if pencilKitProjection.superview == nil,
+                       !rebakeInkRegion(region, previousStrokeCount: previousStrokeCount) {
                         rebuildInkLayers()
                     }
                 }
@@ -8884,13 +9766,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 updateHistoryButtons()
                 lastEraserPoint = nil
                 eraserNoteID = nil
-                // Hover recognition may pause during contact. Show a provisional
-                // cursor immediately after lift, then expire it if hover does not resume.
+                // Hover recognition may pause briefly during contact. Show a short
+                // provisional cursor bridge on lift without ever sticking in place.
                 if hasSeenPencilHover && !suppressHoverUntilLift {
                     hoverActive = true
                     hoverOverlay.location = touch.location(in: self)
                     hoverExpiry?.invalidate()
-                    hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: false) { [weak self] _ in
+                    hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
                         self?.hoverActive = false
                         self?.updateHoverCursor()
                     }
@@ -9215,10 +10097,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if updateLaser { updateLaserVisibleRegion() }
         let laserBlocked = suppressHoverUntilLift || anyWindowOpen || draggingFloating ||
             pencilOnAccessory || !laserPositionIsAllowed(position)
-        laserOverlay.hover = !laserBlocked && preparedTool == .laser &&
+        let newLaserHover: CGPoint? = !laserBlocked && preparedTool == .laser &&
             hoverActive && laserTouch == nil ? position : nil
+        let laserNeedsRedraw = laserOverlay.hover != newLaserHover ||
+            !laserOverlay.marks.isEmpty || laserOverlay.contact != nil
+        laserOverlay.hover = newLaserHover
         // The mark opacity is independent of the live cursor and shadow.
-        laserOverlay.setNeedsDisplay()
+        if laserNeedsRedraw { laserOverlay.setNeedsDisplay() }
         let showPreview = preparedTool == nil && tool != .lasso && !suppressPreview && containsPage(previewPosition) &&
             (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
         if showPreview {
@@ -9713,23 +10598,78 @@ private final class ToolPreviewOverlay: UIView {
 }
 
 // A separate, pass-through overlay keeps the projected shadow above every toolbar.
+// Renders the silhouette into a compact cached sprite layer and updates position
+// and rotation on the GPU with zero full-screen backing store or per-frame redraw.
 private final class PencilHoverOverlay: UIView {
     var location: CGPoint = .zero
     var azimuth: CGFloat = 0
     var altitude: CGFloat = .pi / 2
-    var showShadow = false
-
-    override func draw(_ rect: CGRect) {
-        guard showShadow, let ctx = UIGraphicsGetCurrentContext() else { return }
-        drawShadow(in: ctx)
+    var showShadow = false {
+        didSet {
+            if !showShadow {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                shadowSpriteLayer.isHidden = true
+                CATransaction.commit()
+            }
+        }
     }
 
-    private func drawShadow(in ctx: CGContext) {
+    private let shadowSpriteLayer = CALayer()
+    private var renderedTilt: CGFloat = -1
+    private var renderedScale: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        shadowSpriteLayer.actions = [
+            "position": NSNull(),
+            "transform": NSNull(),
+            "bounds": NSNull(),
+            "anchorPoint": NSNull(),
+            "contents": NSNull(),
+            "hidden": NSNull(),
+            "contentsScale": NSNull(),
+        ]
+        shadowSpriteLayer.isHidden = true
+        layer.addSublayer(shadowSpriteLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        shadowSpriteLayer.contentsScale = scale
+        if showShadow { updateShadowSprite() }
+    }
+
+    override func setNeedsDisplay() {
+        updateShadowSprite()
+    }
+
+    private func updateShadowSprite() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard showShadow else {
+            shadowSpriteLayer.isHidden = true
+            return
+        }
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let tilt = pow(max(0, min(1, 1 - altitude / (.pi / 2))), 1.5)
+        if shadowSpriteLayer.contents == nil ||
+            abs(tilt - renderedTilt) > 0.02 ||
+            abs(scale - renderedScale) > 0.01 {
+            rebuildShadowSprite(tilt: tilt, screenScale: scale)
+        }
+        shadowSpriteLayer.isHidden = false
+        shadowSpriteLayer.position = location
+        shadowSpriteLayer.setAffineTransform(CGAffineTransform(rotationAngle: azimuth))
+    }
+
+    private func rebuildShadowSprite(tilt: CGFloat, screenScale: CGFloat) {
         // 2.25× the previous silhouette. Upright => short visible shaft;
         // shallow shading => a long projected shaft and correspondingly long fade.
-        let direction = CGVector(dx: cos(azimuth), dy: sin(azimuth))
-        let normal = CGVector(dx: -direction.dy, dy: direction.dx)
-        let tilt = pow(max(0, min(1, 1 - altitude / (.pi / 2))), 1.5)
         let scale: CGFloat = 2.25
         // At full sideways tilt the shaft and its fade are 1.5× longer.
         let length = (76 + 92 * tilt) * scale * (1 + 0.5 * tilt)
@@ -9746,43 +10686,62 @@ private final class PencilHoverOverlay: UIView {
         let cut = min(10, (shoulderX - tipX) * 0.23)
         let tipSlope = (halfWidth - tipHalfWidth) / (shoulderX - tipX)
         let shoulderSide = halfWidth - tipSlope * cut
+
+        let originPadX: CGFloat = 12
+        let spriteWidth = ceil(length + originPadX + 6)
+        let spriteHeight = ceil(halfWidth * 2 + 8)
+        let centerY = spriteHeight / 2
         func p(_ forward: CGFloat, _ side: CGFloat) -> CGPoint {
-            CGPoint(x: location.x + direction.dx * forward + normal.dx * side,
-                    y: location.y + direction.dy * forward + normal.dy * side)
+            CGPoint(x: originPadX + forward, y: centerY + side)
         }
-        let path = UIBezierPath()
-        // Straight triangular flanks until the short shoulder fillet.
-        path.move(to: p(tipX, -tipHalfWidth))
-        path.addLine(to: p(shoulderX - cut, -shoulderSide))
-        path.addQuadCurve(to: p(shoulderX + cut, -halfWidth),
-                          controlPoint: p(shoulderX, -halfWidth))
-        path.addLine(to: p(length - halfWidth * 0.7, -halfWidth))
-        path.addQuadCurve(to: p(length, -halfWidth * 0.3),
-                          controlPoint: p(length, -halfWidth))
-        path.addLine(to: p(length, halfWidth * 0.3))
-        path.addQuadCurve(to: p(length - halfWidth * 0.7, halfWidth),
-                          controlPoint: p(length, halfWidth))
-        path.addLine(to: p(shoulderX + cut, halfWidth))
-        path.addQuadCurve(to: p(shoulderX - cut, shoulderSide),
-                          controlPoint: p(shoulderX, halfWidth))
-        path.addLine(to: p(tipX, tipHalfWidth))
-        path.addQuadCurve(to: p(tipX, -tipHalfWidth), controlPoint: p(-5, 0))
-        path.close()
-        ctx.saveGState()
-        ctx.addPath(path.cgPath)
-        ctx.clip()
-        // 84% transparent at the tip (was 70%); the far end fades to zero.
-        // At a vertical angle the body vanishes quickly; when shading the
-        // gradient covers almost the entire, much longer body.
-        let fadeEnd = length * (0.65 + 0.35 * tilt) // The longer tip stays visible upright.
-        let colors = [UIColor.black.withAlphaComponent(0.16).cgColor,
-                      UIColor.black.withAlphaComponent(0.12).cgColor,
-                      UIColor.black.withAlphaComponent(0).cgColor] as CFArray
-        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                     colors: colors, locations: [0, 0.24, 1]) {
-            ctx.drawLinearGradient(gradient, start: p(0, 0), end: p(fadeEnd, 0), options: [])
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = screenScale
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(
+            size: CGSize(width: spriteWidth, height: spriteHeight), format: format)
+        let image = renderer.image { rendererContext in
+            let ctx = rendererContext.cgContext
+            let path = UIBezierPath()
+            // Straight triangular flanks until the short shoulder fillet.
+            path.move(to: p(tipX, -tipHalfWidth))
+            path.addLine(to: p(shoulderX - cut, -shoulderSide))
+            path.addQuadCurve(to: p(shoulderX + cut, -halfWidth),
+                              controlPoint: p(shoulderX, -halfWidth))
+            path.addLine(to: p(length - halfWidth * 0.7, -halfWidth))
+            path.addQuadCurve(to: p(length, -halfWidth * 0.3),
+                              controlPoint: p(length, -halfWidth))
+            path.addLine(to: p(length, halfWidth * 0.3))
+            path.addQuadCurve(to: p(length - halfWidth * 0.7, halfWidth),
+                              controlPoint: p(length, halfWidth))
+            path.addLine(to: p(shoulderX + cut, halfWidth))
+            path.addQuadCurve(to: p(shoulderX - cut, shoulderSide),
+                              controlPoint: p(shoulderX, halfWidth))
+            path.addLine(to: p(tipX, tipHalfWidth))
+            path.addQuadCurve(to: p(tipX, -tipHalfWidth), controlPoint: p(-5, 0))
+            path.close()
+            ctx.saveGState()
+            ctx.addPath(path.cgPath)
+            ctx.clip()
+            // 84% transparent at the tip (was 70%); the far end fades to zero.
+            // At a vertical angle the body vanishes quickly; when shading the
+            // gradient covers almost the entire, much longer body.
+            let fadeEnd = length * (0.65 + 0.35 * tilt) // The longer tip stays visible upright.
+            let colors = [UIColor.black.withAlphaComponent(0.16).cgColor,
+                          UIColor.black.withAlphaComponent(0.12).cgColor,
+                          UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: colors, locations: [0, 0.24, 1]) {
+                ctx.drawLinearGradient(gradient, start: p(0, 0), end: p(fadeEnd, 0), options: [])
+            }
+            ctx.restoreGState()
         }
-        ctx.restoreGState()
+        renderedTilt = tilt
+        renderedScale = screenScale
+        shadowSpriteLayer.contentsScale = screenScale
+        shadowSpriteLayer.bounds = CGRect(x: 0, y: 0, width: spriteWidth, height: spriteHeight)
+        shadowSpriteLayer.anchorPoint = CGPoint(x: originPadX / spriteWidth, y: 0.5)
+        shadowSpriteLayer.contents = image.cgImage
     }
 }
 
@@ -9810,6 +10769,16 @@ private final class LaserOverlay: UIView {
     var hover: CGPoint?
     var contact: CGPoint?
     var pointMode = true
+
+    override func setNeedsDisplay() {
+        let hasContent = !marks.isEmpty || hover != nil || contact != nil
+        if !hasContent {
+            if !isHidden { isHidden = true }
+            return
+        }
+        if isHidden { isHidden = false }
+        super.setNeedsDisplay()
+    }
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }

@@ -40,6 +40,17 @@ final class PencilKitProjectionView: UIView {
         let coreRect: CGRect
         let renderRect: CGRect
     }
+    private struct BakedTileResult {
+        let descriptor: ZoomTileDescriptor
+        let images: [UIImage?]
+        let estimatedBytes: Int
+    }
+    private struct CachedProjectedStroke {
+        let stroke: InkStroke
+        let projected: [PKStroke]
+    }
+    private static var projectedStrokeCache: [UUID: CachedProjectedStroke] = [:]
+    private static let projectedStrokeCacheLimit = 2000
 
     private enum WidthCalibrationMode: Hashable {
         case pen
@@ -78,8 +89,9 @@ final class PencilKitProjectionView: UIView {
     private let committedCanvases = (0..<PencilKitProjectionView.layerCount).map { _ in PKCanvasView(frame: .zero) }
     private let highResolutionTileContainers = (0..<PencilKitProjectionView.layerCount).map { _ in UIView(frame: .zero) }
     private let committedCanvasMasks = (0..<PencilKitProjectionView.layerCount).map { _ in CAShapeLayer() }
-    private let liveInkOverlays = (0..<4).map { _ in ProjectionOverlayView(frame: .zero) }
+    private let liveInkOverlays = (0..<4).map { _ in LiveInkContainerView(frame: .zero) }
     private var liveInkLayer: Int?
+    private var activeLiveInkLayers: Set<Int> = []
     private var zoomTiles: [ZoomTileKey: ZoomTile] = [:]
     private var zoomTileMemoryBytes = 0
     private var zoomTileAccessClock: UInt64 = 0
@@ -90,6 +102,14 @@ final class PencilKitProjectionView: UIView {
     private var pendingFullRefresh = false
     private var highResolutionRefreshWork: DispatchWorkItem?
     private var highResolutionGeneration: UInt64 = 0
+    private let tileBakeQueue = DispatchQueue(
+        label: "de.mertastudios.goodnotes.tilebake", qos: .userInitiated)
+    private let bakeGate = TileBakeGate()
+    private var inFlightBakeGeneration: UInt64?
+    private var inFlightDirtyRects: [CGRect] = []
+    private var inFlightFullRefresh = false
+    private var tileRevisionCounter: UInt64 = 0
+    private var baselineValidTileRevision: UInt64?
     private var pageScreenFrame = CGRect.zero
     private var screenViewport = CGRect.null
     private var lastConfiguredPageFrame = CGRect.zero
@@ -99,6 +119,8 @@ final class PencilKitProjectionView: UIView {
     private let objectOverlay = ProjectionOverlayView(frame: .zero)
     private var committedRevision: UInt64?
     private var committedSourceCount = 0
+    private var committedSourceStrokes: [InkStroke] = []
+    private var hiddenStrokeIDs: Set<UUID> = []
     private var committedProjectedStrokes = Array(repeating: [PKStroke](), count: PencilKitProjectionView.layerCount)
     private var committedLayerDrawings = Array(repeating: PKDrawing(), count: PencilKitProjectionView.layerCount)
     /// Screen-space host (`NotebookView`) when this projection lives inside
@@ -107,7 +129,32 @@ final class PencilKitProjectionView: UIView {
     private var hostedPageSize: CGSize = .zero
 
     var drawLiveInk: ((CGContext, CGRect) -> Void)? {
-        didSet { liveInkOverlays.forEach { $0.drawObjects = drawLiveInk } }
+        didSet {
+            for (index, overlay) in liveInkOverlays.enumerated() {
+                overlay.drawObjects = { [weak self] context, rect in
+                    guard let self else { return }
+                    if let layered = self.drawLiveInkForLayer {
+                        layered(context, rect, index)
+                    } else {
+                        self.drawLiveInk?(context, rect)
+                    }
+                }
+            }
+        }
+    }
+    var drawLiveInkForLayer: ((CGContext, CGRect, Int) -> Void)? {
+        didSet {
+            for (index, overlay) in liveInkOverlays.enumerated() {
+                overlay.drawObjects = { [weak self] context, rect in
+                    guard let self else { return }
+                    if let layered = self.drawLiveInkForLayer {
+                        layered(context, rect, index)
+                    } else {
+                        self.drawLiveInk?(context, rect)
+                    }
+                }
+            }
+        }
     }
     /// Called after a committed tile set has been swapped in, inside the same
     /// transaction. The live vector can be removed at exactly this moment.
@@ -187,8 +234,7 @@ final class PencilKitProjectionView: UIView {
             canvas.setNeedsDisplay()
         }
         for overlay in liveInkOverlays {
-            overlay.contentScaleFactor = scale
-            overlay.layer.contentsScale = scale
+            overlay.applyScreenScale(scale)
         }
         if let host = coordinateHostView ?? superview {
             updateLiveInkOverlayGeometry(screenBounds: host.bounds)
@@ -280,6 +326,7 @@ final class PencilKitProjectionView: UIView {
             // Keep the already queued incremental commit refresh instead of
             // replacing it with a full-page rebuild.
             let hasQueuedRefresh = highResolutionRefreshWork != nil ||
+                inFlightBakeGeneration != nil ||
                 !pendingDirtyRects.isEmpty || pendingFullRefresh
             if !geometryUnchanged || (!hasQueuedRefresh && !hasCurrentHighResolutionTilesForViewport()) {
                 scheduleHighResolutionRefresh(after: geometryUnchanged ? 0 : 0.05)
@@ -305,49 +352,87 @@ final class PencilKitProjectionView: UIView {
             y: (screenBounds.midY - pageScreenFrame.minY) / scaleY)
         let screenScale = window?.screen.scale ?? UIScreen.main.scale
         for overlay in liveInkOverlays {
-            overlay.bounds = screenBounds
+            overlay.syncBounds(screenBounds)
             overlay.center = localCenter
             overlay.transform = CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY)
-            overlay.contentScaleFactor = screenScale
-            overlay.layer.contentsScale = screenScale
+            overlay.applyScreenScale(screenScale)
         }
     }
 
     func setLiveInkLayer(_ layer: Int?) {
-        let selected = layer.flatMap { liveInkOverlays.indices.contains($0) ? $0 : nil }
-        liveInkLayer = selected
-        if selected != nil, let host = coordinateHostView ?? superview {
+        let layers: Set<Int> = layer.flatMap { liveInkOverlays.indices.contains($0) ? [$0] : [] } ?? []
+        setActiveLiveInkLayers(layers)
+    }
+
+    func setActiveLiveInkLayers(_ layers: Set<Int>) {
+        let valid = layers.filter { liveInkOverlays.indices.contains($0) }
+        activeLiveInkLayers = valid
+        liveInkLayer = valid.sorted().last
+        if !valid.isEmpty, let host = coordinateHostView ?? superview {
             updateLiveInkOverlayGeometry(screenBounds: host.bounds)
         }
         for (index, overlay) in liveInkOverlays.enumerated() {
-            let isSelected = selected.map { $0 == index } ?? false
+            let isSelected = valid.contains(index)
             overlay.isHidden = !isSelected
-            if isSelected { overlay.setNeedsDisplay() }
+            if !isSelected {
+                overlay.setFrozenImage(nil, screenRect: .zero, scale: 1)
+                overlay.setTipFrame(nil)
+            } else {
+                overlay.invalidateTip()
+            }
+        }
+    }
+
+    func updateLiveTipRect(_ screenRect: CGRect?, forLayer layer: Int? = nil) {
+        let targetLayers: [Int]
+        if let layer, liveInkOverlays.indices.contains(layer) {
+            targetLayers = [layer]
+        } else {
+            targetLayers = Array(activeLiveInkLayers)
+        }
+        for index in targetLayers {
+            liveInkOverlays[index].setTipFrame(screenRect)
+        }
+    }
+
+    func setFrozenLiveImage(_ image: CGImage?, screenRect: CGRect,
+                            scale: CGFloat, forLayer layer: Int) {
+        guard liveInkOverlays.indices.contains(layer) else { return }
+        liveInkOverlays[layer].setFrozenImage(image, screenRect: screenRect, scale: scale)
+    }
+
+    func clearAllFrozenLiveImages() {
+        for overlay in liveInkOverlays {
+            overlay.setFrozenImage(nil, screenRect: .zero, scale: 1)
+            overlay.setTipFrame(nil)
         }
     }
 
     func invalidateLiveInk(_ rect: CGRect? = nil) {
         _ = rect
-        guard let liveInkLayer, liveInkOverlays.indices.contains(liveInkLayer) else { return }
-        // Always repaint the full live overlay: partial dirty rectangles clip
+        guard !activeLiveInkLayers.isEmpty else { return }
+        // Always repaint the full live tip view: partial dirty rectangles clip
         // round start/end caps into angular flats whenever the tail invalidates.
-        liveInkOverlays[liveInkLayer].setNeedsDisplay()
+        for index in activeLiveInkLayers where liveInkOverlays.indices.contains(index) {
+            liveInkOverlays[index].invalidateTip()
+        }
     }
 
     /// Keep the screen-resolved lift overlay until the viewport's committed
     /// layer tiles have caught up; at ordinary zoom the PencilKit canvases are
     /// already at device resolution, so no tile wait is needed.
     func hasCurrentHighResolutionTilesForViewport() -> Bool {
-        // While a swap is pending the old tiles are still the visible, stable
-        // image. The live vector overlay must not be removed before the new
-        // tiles carry the committed stroke.
+        // While a swap is pending or baking in the background, the old tiles are
+        // still the visible, stable image. The live vector overlay must not be
+        // removed before the new tiles carry the committed stroke.
         guard !pendingFullRefresh, pendingDirtyRects.isEmpty,
-              highResolutionRefreshWork == nil else { return false }
+              highResolutionRefreshWork == nil,
+              inFlightBakeGeneration == nil else { return false }
         guard !isHidden, window != nil, pageScale > 0,
               committedProjectedStrokes.contains(where: { !$0.isEmpty }) else { return true }
         let descriptors = visibleZoomTileDescriptors()
         guard !descriptors.isEmpty else { return true }
-        let revision = committedRevision ?? 0
+        let revision = tileRevisionCounter
         let scale = zoomTileRasterScale(for: descriptors)
         return descriptors.allSatisfy { descriptor in
             guard let tile = zoomTiles[descriptor.key],
@@ -359,12 +444,25 @@ final class PencilKitProjectionView: UIView {
         }
     }
 
+    private func advanceBakeGeneration() -> UInt64 {
+        bakeGate.advance()
+    }
+
+    private func currentBakeGeneration() -> UInt64 {
+        bakeGate.current()
+    }
+
     private func cancelHighResolutionRefresh() {
         pendingDirtyRects.removeAll()
         pendingFullRefresh = false
+        inFlightDirtyRects.removeAll()
+        inFlightFullRefresh = false
+        inFlightBakeGeneration = nil
+        baselineValidTileRevision = nil
         highResolutionRefreshWork?.cancel()
         highResolutionRefreshWork = nil
         highResolutionGeneration &+= 1
+        _ = advanceBakeGeneration()
     }
 
     private func scheduleHighResolutionRefresh(after delay: TimeInterval) {
@@ -376,6 +474,17 @@ final class PencilKitProjectionView: UIView {
     /// the incremental rebuild.
     private func requestHighResolutionRefresh(dirtyRects: [CGRect]?,
                                               after delay: TimeInterval) {
+        if inFlightBakeGeneration != nil {
+            if inFlightFullRefresh {
+                pendingFullRefresh = true
+            } else if !pendingFullRefresh {
+                pendingDirtyRects.append(contentsOf: inFlightDirtyRects)
+            }
+            inFlightFullRefresh = false
+            inFlightDirtyRects.removeAll(keepingCapacity: true)
+            inFlightBakeGeneration = nil
+            _ = advanceBakeGeneration()
+        }
         if let dirtyRects {
             if !pendingFullRefresh { pendingDirtyRects.append(contentsOf: dirtyRects) }
         } else {
@@ -445,25 +554,9 @@ final class PencilKitProjectionView: UIView {
 
     /// PencilKit paints committed ink with a soft translucent edge while the
     /// live Core Graphics vector has a hard edge. At high zoom the difference
-    /// is visible even with a 1:1 raster. A very small unsharp mask on the
-    /// ordinary-ink tile only (never the translucent highlighter) restores
-    /// edge contrast without adding a second committed overlay.
-    private static let tileSharpenContext = CIContext(options: [.cacheIntermediates: false])
-
-    private static func sharpenedTileImage(_ image: UIImage) -> UIImage? {
-        guard let cgImage = image.cgImage,
-              let filter = CIFilter(name: "CIUnsharpMask") else { return image }
-        let input = CIImage(cgImage: cgImage)
-        filter.setValue(input, forKey: kCIInputImageKey)
-        filter.setValue(0.45, forKey: kCIInputRadiusKey)
-        filter.setValue(0.32, forKey: "inputIntensity")
-        guard let output = filter.outputImage,
-              let sharpened = tileSharpenContext.createCGImage(output, from: input.extent) else {
-            return image
-        }
-        return UIImage(cgImage: sharpened,
-                       scale: image.scale, orientation: image.imageOrientation)
-    }
+    /// is visible even with a 1:1 raster. TileImageSharpener applies a very
+    /// small unsharp mask off-main-thread on the ordinary-ink tile only (never
+    /// the translucent highlighter) to restore edge contrast.
 
     private func zoomTileRasterScale(for descriptors: [ZoomTileDescriptor]) -> CGFloat {
         let area = descriptors.reduce(CGFloat(0)) { $0 + $1.renderRect.width * $1.renderRect.height }
@@ -488,26 +581,32 @@ final class PencilKitProjectionView: UIView {
     private func refreshHighResolutionTiles(dirtyRects: [CGRect]?) {
         guard !isHidden, pageScale > 0,
               committedProjectedStrokes.contains(where: { !$0.isEmpty }) else {
+            for tile in zoomTiles.values { tile.views.forEach { $0.removeFromSuperview() } }
+            zoomTiles.removeAll(keepingCapacity: true)
+            zoomTileMemoryBytes = 0
+            baselineValidTileRevision = nil
             for container in highResolutionTileContainers { container.isHidden = true }
             for canvas in committedCanvases { canvas.layer.mask = nil }
+            onCommittedTilesSwapped?()
             return
         }
         let descriptors = visibleZoomTileDescriptors()
         guard !descriptors.isEmpty else {
             for container in highResolutionTileContainers { container.isHidden = true }
             for canvas in committedCanvases { canvas.layer.mask = nil }
+            onCommittedTilesSwapped?()
             return
         }
-        let revision = committedRevision ?? 0
+        let revision = tileRevisionCounter
+        let acceptedBaseRevision = baselineValidTileRevision ?? revision
         let scale = zoomTileRasterScale(for: descriptors)
         let screenScale = window?.screen.scale ?? UIScreen.main.scale
         let sharpenInk = layerIndexSharpeningEnabled(screenScale: screenScale, scale: scale)
         let required = Set(descriptors.map(\.key))
         var coveredRects: [CGRect] = []
         coveredRects.reserveCapacity(descriptors.count)
-        var staleKeys: Set<ZoomTileKey> = []
-        var rebuiltTiles: [ZoomTileKey: ZoomTile] = [:]
-        var rebuiltBytes = 0
+        var staleDescriptors: [ZoomTileDescriptor] = []
+        let hasDirtySubset = dirtyRects.map { !$0.isEmpty } ?? false
 
         for descriptor in descriptors {
             zoomTileAccessClock &+= 1
@@ -517,101 +616,175 @@ final class PencilKitProjectionView: UIView {
             } else {
                 intersectsChange = true // An empty request means full rebuild.
             }
-            if var cached = zoomTiles[descriptor.key], cached.revision == revision,
-               cached.rasterScale >= scale * 0.9, !intersectsChange {
-                // Untouched tile: keep the exact same visible bitmap.
-                for view in cached.views { view.frame = descriptor.coreRect }
+            if var cached = zoomTiles[descriptor.key],
+               cached.rasterScale >= scale * 0.9,
+               !intersectsChange,
+               cached.revision >= acceptedBaseRevision {
+                // Untouched tile: keep the exact same visible bitmap and mark it
+                // current for this revision instead of re-baking the whole page.
+                for view in cached.views {
+                    view.frame = descriptor.coreRect
+                    view.isHidden = false
+                }
+                cached.revision = revision
                 cached.lastUse = zoomTileAccessClock
                 zoomTiles[descriptor.key] = cached
                 coveredRects.append(cached.coreRect)
                 continue
             }
+            if var cached = zoomTiles[descriptor.key], cached.revision == revision,
+               cached.rasterScale >= scale * 0.9, !hasDirtySubset {
+                for view in cached.views {
+                    view.frame = descriptor.coreRect
+                    view.isHidden = false
+                }
+                cached.lastUse = zoomTileAccessClock
+                zoomTiles[descriptor.key] = cached
+                coveredRects.append(cached.coreRect)
+                continue
+            }
+            staleDescriptors.append(descriptor)
+            coveredRects.append(descriptor.coreRect)
+        }
 
-            staleKeys.insert(descriptor.key)
-            var tileViews: [UIView] = []
-            var imageBytes = 0
-            tileViews.reserveCapacity(Self.layerCount)
-            for layerIndex in 0..<Self.layerCount {
-                let tileView = UIView(frame: descriptor.coreRect)
-                tileView.backgroundColor = .clear
-                tileView.isOpaque = false
-                tileView.isUserInteractionEnabled = false
-                tileView.clipsToBounds = true
-                if !committedProjectedStrokes[layerIndex].isEmpty {
+        if staleDescriptors.isEmpty {
+            baselineValidTileRevision = nil
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (key, tile) in zoomTiles where !required.contains(key) {
+                tile.views.forEach { $0.isHidden = true }
+            }
+            updateCommittedCanvasMasks(coveredRects: coveredRects)
+            for container in highResolutionTileContainers {
+                container.isHidden = coveredRects.isEmpty
+            }
+            CATransaction.commit()
+            onCommittedTilesSwapped?()
+            return
+        }
+
+        // Snapshot immutable inputs for off-main-thread rasterization so pencil
+        // lifts, rapid follow-up strokes, hover shadows, and eraser sweeps never
+        // stall the Main Thread.
+        let generation = advanceBakeGeneration()
+        inFlightBakeGeneration = generation
+        inFlightFullRefresh = !hasDirtySubset
+        inFlightDirtyRects = dirtyRects ?? []
+        let drawingsSnapshot = committedLayerDrawings
+        let layerHasInk = committedProjectedStrokes.map { !$0.isEmpty }
+        let layerCount = Self.layerCount
+        let gate = bakeGate
+
+        tileBakeQueue.async { [weak self] in
+            guard gate.current() == generation else { return }
+            var bakedResults: [BakedTileResult] = []
+            bakedResults.reserveCapacity(staleDescriptors.count)
+            var totalBytes = 0
+
+            for descriptor in staleDescriptors {
+                if gate.current() != generation { return }
+                var images: [UIImage?] = Array(repeating: nil, count: layerCount)
+                var imageBytes = 0
+                for layerIndex in 0..<layerCount where layerHasInk[layerIndex] {
+                    if gate.current() != generation { return }
                     var image: UIImage?
                     // `PKDrawing.image` resolves adaptive ink colours against
                     // the current trait collection. Pin it to light because
                     // the paper underneath is always light.
                     UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                        image = committedLayerDrawings[layerIndex].image(
+                        image = drawingsSnapshot[layerIndex].image(
                             from: descriptor.renderRect, scale: scale)
                     }
                     if sharpenInk && layerIndex == 1, let raster = image {
-                        image = Self.sharpenedTileImage(raster)
+                        image = TileImageSharpener.sharpen(raster)
                     }
-                    let imageView = UIImageView(frame: CGRect(
-                        x: descriptor.renderRect.minX - descriptor.coreRect.minX,
-                        y: descriptor.renderRect.minY - descriptor.coreRect.minY,
-                        width: descriptor.renderRect.width, height: descriptor.renderRect.height))
-                    imageView.backgroundColor = .clear
-                    imageView.isOpaque = false
-                    imageView.isUserInteractionEnabled = false
-                    imageView.contentMode = .scaleToFill
-                    // At 1:1 device pixels nearest sampling avoids the extra
-                    // bilinear blend of a fractional page transform. Below
-                    // that density linear minification is still the right fit.
-                    imageView.layer.magnificationFilter = scale >= screenScale ? .nearest : .linear
-                    imageView.layer.minificationFilter = .linear
-                    imageView.layer.allowsEdgeAntialiasing = true
-                    imageView.image = image
-                    tileView.addSubview(imageView)
+                    images[layerIndex] = image
                     imageBytes += (image?.cgImage).map { $0.bytesPerRow * $0.height } ??
                         Int(ceil(descriptor.renderRect.width * scale) *
                             ceil(descriptor.renderRect.height * scale) * 4)
                 }
-                tileViews.append(tileView)
+                totalBytes += imageBytes
+                bakedResults.append(BakedTileResult(
+                    descriptor: descriptor,
+                    images: images,
+                    estimatedBytes: imageBytes))
             }
-            rebuiltBytes += imageBytes
-            rebuiltTiles[descriptor.key] = ZoomTile(views: tileViews,
-                coreRect: descriptor.coreRect, rasterScale: scale, revision: revision,
-                lastUse: zoomTileAccessClock, estimatedBytes: imageBytes)
-            coveredRects.append(descriptor.coreRect)
-        }
 
-        // Old tiles keep covering the canvas while the replacements are built.
-        // Evict only offscreen caches to make room for this pass; the visible
-        // old tiles are removed inside the swap transaction below.
-        trimZoomTiles(keeping: required,
-                      budget: max(0, Self.zoomTileMemoryBudget - rebuiltBytes))
+            DispatchQueue.main.async { [weak self] in
+                guard let self, gate.current() == generation else { return }
+                self.inFlightBakeGeneration = nil
+                self.inFlightFullRefresh = false
+                self.inFlightDirtyRects.removeAll(keepingCapacity: true)
+                if !self.pendingFullRefresh && self.pendingDirtyRects.isEmpty {
+                    self.baselineValidTileRevision = nil
+                }
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for key in staleKeys {
-            if let old = zoomTiles.removeValue(forKey: key) {
-                old.views.forEach { $0.removeFromSuperview() }
-                zoomTileMemoryBytes = max(0, zoomTileMemoryBytes - old.estimatedBytes)
+                // Old tiles keep covering the canvas while the replacements are built.
+                // Evict only offscreen caches to make room for this pass; the visible
+                // old tiles are removed inside the swap transaction below.
+                self.trimZoomTiles(keeping: required,
+                                   budget: max(0, Self.zoomTileMemoryBudget - totalBytes))
+
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for baked in bakedResults {
+                    let descriptor = baked.descriptor
+                    self.zoomTileAccessClock &+= 1
+                    if let old = self.zoomTiles.removeValue(forKey: descriptor.key) {
+                        old.views.forEach { $0.removeFromSuperview() }
+                        self.zoomTileMemoryBytes = max(0, self.zoomTileMemoryBytes - old.estimatedBytes)
+                    }
+                    var tileViews: [UIView] = []
+                    tileViews.reserveCapacity(layerCount)
+                    for layerIndex in 0..<layerCount {
+                        let tileView = UIView(frame: descriptor.coreRect)
+                        tileView.backgroundColor = .clear
+                        tileView.isOpaque = false
+                        tileView.isUserInteractionEnabled = false
+                        tileView.clipsToBounds = true
+                        if let image = baked.images[layerIndex] {
+                            let imageView = UIImageView(frame: CGRect(
+                                x: descriptor.renderRect.minX - descriptor.coreRect.minX,
+                                y: descriptor.renderRect.minY - descriptor.coreRect.minY,
+                                width: descriptor.renderRect.width,
+                                height: descriptor.renderRect.height))
+                            imageView.backgroundColor = .clear
+                            imageView.isOpaque = false
+                            imageView.isUserInteractionEnabled = false
+                            imageView.contentMode = .scaleToFill
+                            imageView.layer.magnificationFilter = scale >= screenScale ? .nearest : .linear
+                            imageView.layer.minificationFilter = .linear
+                            imageView.layer.allowsEdgeAntialiasing = true
+                            imageView.image = image
+                            tileView.addSubview(imageView)
+                        }
+                        self.highResolutionTileContainers[layerIndex].addSubview(tileView)
+                        tileView.frame = descriptor.coreRect
+                        tileView.isHidden = false
+                        tileViews.append(tileView)
+                    }
+                    let tile = ZoomTile(
+                        views: tileViews,
+                        coreRect: descriptor.coreRect,
+                        rasterScale: scale,
+                        revision: revision,
+                        lastUse: self.zoomTileAccessClock,
+                        estimatedBytes: baked.estimatedBytes)
+                    self.zoomTiles[descriptor.key] = tile
+                    self.zoomTileMemoryBytes += baked.estimatedBytes
+                }
+                for (key, tile) in self.zoomTiles where !required.contains(key) {
+                    tile.views.forEach { $0.isHidden = true }
+                }
+                self.updateCommittedCanvasMasks(coveredRects: coveredRects)
+                for container in self.highResolutionTileContainers {
+                    container.isHidden = coveredRects.isEmpty
+                }
+                CATransaction.commit()
+                // Remove the live vector in the same run-loop turn in which the
+                // committed tiles became visible: no frame can show both.
+                self.onCommittedTilesSwapped?()
             }
-            guard let tile = rebuiltTiles[key] else { continue }
-            for (index, view) in tile.views.enumerated() {
-                highResolutionTileContainers[index].addSubview(view)
-                view.frame = tile.coreRect
-                view.isHidden = false
-            }
-            zoomTiles[key] = tile
-            zoomTileMemoryBytes += tile.estimatedBytes
-        }
-        for (key, tile) in zoomTiles where !required.contains(key) {
-            tile.views.forEach { $0.isHidden = true }
-        }
-        updateCommittedCanvasMasks(coveredRects: coveredRects)
-        for container in highResolutionTileContainers {
-            container.isHidden = coveredRects.isEmpty
-        }
-        CATransaction.commit()
-        if !staleKeys.isEmpty {
-            // Remove the live vector in the same run-loop turn in which the
-            // committed tiles became visible: no frame can show both.
-            onCommittedTilesSwapped?()
         }
     }
 
@@ -646,11 +819,7 @@ final class PencilKitProjectionView: UIView {
     }
 
     private func invalidateHighResolutionTiles() {
-        pendingDirtyRects.removeAll()
-        pendingFullRefresh = false
-        highResolutionRefreshWork?.cancel()
-        highResolutionRefreshWork = nil
-        highResolutionGeneration &+= 1
+        cancelHighResolutionRefresh()
         for tile in zoomTiles.values { tile.views.forEach { $0.removeFromSuperview() } }
         zoomTiles.removeAll(keepingCapacity: true)
         zoomTileMemoryBytes = 0
@@ -658,25 +827,65 @@ final class PencilKitProjectionView: UIView {
         for canvas in committedCanvases { canvas.layer.mask = nil }
     }
 
-    func setCommitted(_ strokes: [InkStroke], revision: UInt64, force: Bool = false,
-                      dirtyRects: [CGRect]? = nil,
-                      allowsHighResolutionRefresh: Bool = true) {
-        guard force || committedRevision != revision else { return }
-        // Structural changes (eraser, lasso, undo, note moves) must not keep
-        // stale old tiles on screen. Only a freshly written stroke uses the
-        // incremental A+B handoff in appendCommitted.
-        invalidateHighResolutionTiles()
-        committedRevision = revision
-        committedSourceCount = strokes.count
-        committedProjectedStrokes = Self.project(strokes)
+    private func rebuildProjectedDrawingsFromSource() {
+        let visible = hiddenStrokeIDs.isEmpty
+            ? committedSourceStrokes
+            : committedSourceStrokes.filter { !hiddenStrokeIDs.contains($0.id) }
+        committedProjectedStrokes = Self.project(visible)
         committedLayerDrawings = committedProjectedStrokes.map { PKDrawing(strokes: $0) }
         for layer in 0..<Self.layerCount {
             committedCanvases[layer].drawing = committedLayerDrawings[layer]
         }
+    }
+
+    func setCommitted(_ strokes: [InkStroke], revision: UInt64, force: Bool = false,
+                      dirtyRects: [CGRect]? = nil,
+                      preserveUnaffectedTiles: Bool = false,
+                      allowsHighResolutionRefresh: Bool = true) {
+        guard force || committedRevision != revision else { return }
+        let canPreserveTiles = preserveUnaffectedTiles &&
+            (dirtyRects.map { !$0.isEmpty } ?? false) && !zoomTiles.isEmpty
+        if canPreserveTiles {
+            if baselineValidTileRevision == nil {
+                baselineValidTileRevision = tileRevisionCounter
+            }
+        } else {
+            // Structural full-page changes (undo, clear, note moves) replace
+            // the tile set cleanly instead of leaving stale tiles behind.
+            invalidateHighResolutionTiles()
+        }
+        tileRevisionCounter &+= 1
+        committedRevision = revision
+        committedSourceStrokes = strokes
+        committedSourceCount = strokes.count
+        rebuildProjectedDrawingsFromSource()
         fillOverlay.setNeedsDisplay()
         objectOverlay.setNeedsDisplay()
         if allowsHighResolutionRefresh {
-            requestHighResolutionRefresh(dirtyRects: dirtyRects, after: 0)
+            requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
+        }
+    }
+
+    /// Temporarily hides specific stroke IDs from the committed PencilKit layers
+    /// (used for GPU Lasso transform previews and Precision Eraser live cuts)
+    /// while updating only the local tiles that intersect those strokes.
+    func setHiddenStrokeIDs(_ ids: Set<UUID>, dirtyRects: [CGRect]? = nil,
+                            allowsHighResolutionRefresh: Bool = true) {
+        guard ids != hiddenStrokeIDs else { return }
+        hiddenStrokeIDs = ids
+        let canPreserveTiles = (dirtyRects.map { !$0.isEmpty } ?? false) && !zoomTiles.isEmpty
+        if canPreserveTiles {
+            if baselineValidTileRevision == nil {
+                baselineValidTileRevision = tileRevisionCounter
+            }
+        } else if !zoomTiles.isEmpty {
+            invalidateHighResolutionTiles()
+        }
+        tileRevisionCounter &+= 1
+        rebuildProjectedDrawingsFromSource()
+        fillOverlay.setNeedsDisplay()
+        if allowsHighResolutionRefresh {
+            requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
         }
     }
 
@@ -690,10 +899,17 @@ final class PencilKitProjectionView: UIView {
               !stroke.samples.isEmpty else { return false }
         let appended = Self.project([stroke])
         guard appended.contains(where: { !$0.isEmpty }) else { return false }
-        for layer in 0..<Self.layerCount where !appended[layer].isEmpty {
-            committedProjectedStrokes[layer].append(contentsOf: appended[layer])
-            committedLayerDrawings[layer] = PKDrawing(strokes: committedProjectedStrokes[layer])
-            committedCanvases[layer].drawing = committedLayerDrawings[layer]
+        if !zoomTiles.isEmpty, dirtyRect != nil, baselineValidTileRevision == nil {
+            baselineValidTileRevision = tileRevisionCounter
+        }
+        tileRevisionCounter &+= 1
+        committedSourceStrokes.append(stroke)
+        if !hiddenStrokeIDs.contains(stroke.id) {
+            for layer in 0..<Self.layerCount where !appended[layer].isEmpty {
+                committedProjectedStrokes[layer].append(contentsOf: appended[layer])
+                committedLayerDrawings[layer] = PKDrawing(strokes: committedProjectedStrokes[layer])
+                committedCanvases[layer].drawing = committedLayerDrawings[layer]
+            }
         }
         committedSourceCount += 1
         committedRevision = revision
@@ -710,6 +926,18 @@ final class PencilKitProjectionView: UIView {
         objectOverlay.setNeedsDisplay()
     }
 
+    private static func cachedProjectedStrokes(for stroke: InkStroke) -> [PKStroke] {
+        if let cached = projectedStrokeCache[stroke.id], cached.stroke == stroke {
+            return cached.projected
+        }
+        let built = makeStrokes(stroke)
+        if projectedStrokeCache.count >= projectedStrokeCacheLimit {
+            projectedStrokeCache.removeAll(keepingCapacity: true)
+        }
+        projectedStrokeCache[stroke.id] = CachedProjectedStroke(stroke: stroke, projected: built)
+        return built
+    }
+
     private static func project(_ source: [InkStroke]) -> [[PKStroke]] {
         // Note-owned marks and note cards remain app objects and are painted by
         // the overlay because PencilKit has no note/clip primitive.
@@ -724,7 +952,7 @@ final class PencilKitProjectionView: UIView {
         }
         var result = Array(repeating: [PKStroke](), count: layerCount)
         for item in ordered {
-            result[layer(for: item.element)].append(contentsOf: makeStrokes(item.element))
+            result[layer(for: item.element)].append(contentsOf: cachedProjectedStrokes(for: item.element))
         }
         return result
     }
@@ -1547,6 +1775,151 @@ final class PencilKitProjectionView: UIView {
             }
         }
         return result
+    }
+}
+
+private final class TileBakeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+
+    func advance() -> UInt64 {
+        lock.lock()
+        generation &+= 1
+        let value = generation
+        lock.unlock()
+        return value
+    }
+
+    func current() -> UInt64 {
+        lock.lock()
+        let value = generation
+        lock.unlock()
+        return value
+    }
+}
+
+private enum TileImageSharpener {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    static func sharpen(_ image: UIImage) -> UIImage? {
+        guard let cgImage = image.cgImage,
+              let filter = CIFilter(name: "CIUnsharpMask") else { return image }
+        let input = CIImage(cgImage: cgImage)
+        filter.setValue(input, forKey: kCIInputImageKey)
+        filter.setValue(0.45, forKey: kCIInputRadiusKey)
+        filter.setValue(0.32, forKey: "inputIntensity")
+        guard let output = filter.outputImage,
+              let sharpened = context.createCGImage(output, from: input.extent) else {
+            return image
+        }
+        return UIImage(cgImage: sharpened,
+                       scale: image.scale, orientation: image.imageOrientation)
+    }
+}
+
+private final class LiveInkContainerView: UIView {
+    private let frozenLayer = CALayer()
+    private let tipView = ProjectionOverlayView(frame: .zero)
+    private var customTipFrame: CGRect?
+
+    var drawObjects: ((CGContext, CGRect) -> Void)? {
+        didSet { updateTipDrawClosure() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        layer.shouldRasterize = false
+        layer.allowsEdgeAntialiasing = true
+
+        frozenLayer.actions = [
+            "contents": NSNull(),
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "hidden": NSNull(),
+            "contentsScale": NSNull(),
+        ]
+        frozenLayer.isHidden = true
+        frozenLayer.contentsGravity = .resize
+        layer.addSublayer(frozenLayer)
+
+        tipView.backgroundColor = .clear
+        tipView.isOpaque = false
+        tipView.isUserInteractionEnabled = false
+        tipView.layer.shouldRasterize = false
+        tipView.layer.allowsEdgeAntialiasing = true
+        addSubview(tipView)
+        updateTipDrawClosure()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func applyScreenScale(_ scale: CGFloat) {
+        contentScaleFactor = scale
+        layer.contentsScale = scale
+        frozenLayer.contentsScale = scale
+        tipView.contentScaleFactor = scale
+        tipView.layer.contentsScale = scale
+    }
+
+    func syncBounds(_ screenBounds: CGRect) {
+        bounds = screenBounds
+        if customTipFrame == nil {
+            tipView.frame = screenBounds
+        }
+    }
+
+    func setTipFrame(_ rect: CGRect?) {
+        guard let rect, !rect.isNull, !rect.isEmpty else {
+            customTipFrame = nil
+            tipView.frame = bounds
+            return
+        }
+        let clamped = bounds.isEmpty ? rect.integral : rect.integral.intersection(bounds)
+        if clamped.isNull || clamped.isEmpty {
+            customTipFrame = .zero
+            tipView.frame = .zero
+        } else {
+            customTipFrame = clamped
+            tipView.frame = clamped
+        }
+    }
+
+    func setFrozenImage(_ image: CGImage?, screenRect: CGRect, scale: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let image, !screenRect.isNull, !screenRect.isEmpty {
+            frozenLayer.contentsScale = scale
+            frozenLayer.frame = screenRect
+            frozenLayer.contents = image
+            frozenLayer.isHidden = false
+        } else {
+            frozenLayer.contents = nil
+            frozenLayer.isHidden = true
+        }
+        CATransaction.commit()
+    }
+
+    func invalidateTip() {
+        guard !tipView.bounds.isEmpty else { return }
+        tipView.setNeedsDisplay()
+    }
+
+    private func updateTipDrawClosure() {
+        tipView.drawObjects = { [weak self] context, localRect in
+            guard let self, let draw = self.drawObjects else { return }
+            let origin = self.tipView.frame.origin
+            if origin != .zero {
+                context.saveGState()
+                context.translateBy(x: -origin.x, y: -origin.y)
+                draw(context, localRect.offsetBy(dx: origin.x, dy: origin.y))
+                context.restoreGState()
+            } else {
+                draw(context, localRect)
+            }
+        }
     }
 }
 
