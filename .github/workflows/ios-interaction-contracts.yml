@@ -19,6 +19,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Parse all app sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          for source in GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift; do
+            xcrun swiftc -parse "$source"
+          done
       - name: Run shape-chain geometry contract
         shell: bash
         run: |

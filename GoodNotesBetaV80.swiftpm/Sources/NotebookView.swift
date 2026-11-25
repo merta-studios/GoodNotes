@@ -642,6 +642,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPinchDistance: CGFloat?
     private var canvasPinch: UIPinchGestureRecognizer?
     private let fingerScrollView = FingerCanvasScrollView()
+    private let fingerScrollContent = UIView()
+    private var lastFingerContentSize: CGSize = .zero
     private var syncingFingerScrollView = false
     private var recognizerPinching = false
     private var recognizerPinchCenter: CGPoint = .zero
@@ -1047,12 +1049,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.delegate = self
         fingerScrollView.panGestureRecognizer.allowedTouchTypes =
             [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerScrollView.panGestureRecognizer.cancelsTouchesInView = false
         fingerScrollView.pinchGestureRecognizer?.allowedTouchTypes =
             [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        let scrollContent = UIView(frame: .zero)
-        scrollContent.backgroundColor = .clear
-        scrollContent.isOpaque = false
-        fingerScrollView.addSubview(scrollContent)
+        fingerScrollView.pinchGestureRecognizer?.cancelsTouchesInView = false
+        fingerScrollContent.backgroundColor = .clear
+        fingerScrollContent.isOpaque = false
+        fingerScrollContent.isUserInteractionEnabled = false
+        fingerScrollView.addSubview(fingerScrollContent)
         insertSubview(fingerScrollView, aboveSubview: pencilKitProjection)
         selectionOverlay.isHidden = true
         insertSubview(selectionOverlay, aboveSubview: pencilKitProjection) // Custom Lasso stays above projected/live ink.
@@ -5393,42 +5397,58 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard pageSize.width > 0, canvasRect.width > 0 else { return }
         fingerScrollView.frame = canvasRect
         fingerScrollView.contentSize = pageSize
-        fingerScrollView.subviews.first?.frame = CGRect(origin: .zero, size: pageSize)
+        // A zoomed view reports its transformed frame. Only the untransformed
+        // bounds may be assigned here, and only when the page size really
+        // changed, or the native zoom anchor is destroyed on every layout.
+        if lastFingerContentSize != pageSize || fingerScrollContent.bounds.size != pageSize {
+            fingerScrollContent.bounds = CGRect(origin: .zero, size: pageSize)
+            fingerScrollContent.center = CGPoint(x: pageSize.width / 2,
+                                                  y: pageSize.height / 2)
+            lastFingerContentSize = pageSize
+        }
         fingerScrollView.maximumZoomScale = effectiveMaximumZoom
         fingerScrollView.contentInset = fingerScrollViewInsets(zoom: zoom)
         fingerScrollView.shouldPassThroughAllTouches =
             penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
             (tool == .lasso && !selectedIDs.isEmpty)
         guard !syncingFingerScrollView else { return }
+        // Never fight a live pinch/inertia with programmatic geometry writes.
+        guard !fingerScrollView.isTracking, !fingerScrollView.isDragging,
+              !fingerScrollView.isDecelerating else { return }
         let targetZoom = min(max(1, zoom), effectiveMaximumZoom)
         if abs(fingerScrollView.zoomScale - targetZoom) > 0.0001 {
             fingerScrollView.zoomScale = targetZoom
         }
         let insets = fingerScrollViewInsets(zoom: targetZoom)
-        let offsetX = insets.left + pageSize.width * targetZoom / 2 -
-            (canvasRect.width / 2 + pan.x)
-        let offsetY = insets.top + pageSize.height * targetZoom / 2 -
-            (canvasRect.height / 2 + pan.y)
         let targetOffset = CGPoint(
-            x: min(max(0, offsetX), max(0, pageSize.width * targetZoom - canvasRect.width)),
-            y: min(max(0, offsetY), max(0, pageSize.height * targetZoom - canvasRect.height)))
+            x: insets.left + pageSize.width * targetZoom / 2 -
+                (canvasRect.width / 2 + pan.x),
+            y: insets.top + pageSize.height * targetZoom / 2 -
+                (canvasRect.height / 2 + pan.y))
         if fingerScrollView.contentOffset != targetOffset {
             fingerScrollView.contentOffset = targetOffset
         }
     }
 
+    /// Fixed base-zoom insets centre the page at 100 % without moving the
+    /// content under a pinch. Changing insets inside `scrollViewDidZoom` would
+    /// fight UIKit's native zoom anchor and is what stopped zooming entirely.
     private func fingerScrollViewInsets(zoom: CGFloat) -> UIEdgeInsets {
-        let x = max(0, (canvasRect.width - pageSize.width * zoom) / 2)
-        let y = max(0, (canvasRect.height - pageSize.height * zoom) / 2)
+        _ = zoom
+        let x = max(0, (canvasRect.width - pageSize.width) / 2)
+        let y = max(0, (canvasRect.height - pageSize.height) / 2)
         return UIEdgeInsets(top: y, left: x, bottom: y, right: x)
     }
 
     private func adoptFingerScrollViewState(_ scrollView: UIScrollView) {
-        guard !syncingFingerScrollView else { return }
+        guard !syncingFingerScrollView, scrollView === fingerScrollView,
+              pageSize.width > 0, canvasRect.width > 0,
+              scrollView.zoomScale.isFinite,
+              scrollView.contentOffset.x.isFinite,
+              scrollView.contentOffset.y.isFinite else { return }
         syncingFingerScrollView = true
         zoom = min(max(1, scrollView.zoomScale), effectiveMaximumZoom)
         let insets = fingerScrollViewInsets(zoom: zoom)
-        if scrollView.contentInset != insets { scrollView.contentInset = insets }
         let centerX = insets.left + pageSize.width * zoom / 2 - scrollView.contentOffset.x
         let centerY = insets.top + pageSize.height * zoom / 2 - scrollView.contentOffset.y
         pan = CGPoint(x: centerX - canvasRect.width / 2,
@@ -5441,7 +5461,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-        scrollView.subviews.first
+        fingerScrollContent
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -9319,6 +9339,38 @@ private final class FingerCanvasScrollView: UIScrollView {
         if let touches = event?.allTouches,
            touches.contains(where: { $0.type == .pencil }) { return nil }
         return super.hitTest(point, with: event)
+    }
+
+    /// `hitTest` cannot always see the touch that is currently being routed.
+    /// Forwarding Pencil touches explicitly guarantees that writing never dies
+    /// just because this transparent navigation layer owns the finger gestures.
+    private func splitTouches(_ touches: Set<UITouch>) -> (pencil: Set<UITouch>, fingers: Set<UITouch>) {
+        let pencil = Set(touches.filter { $0.type == .pencil })
+        return (pencil, touches.subtracting(pencil))
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let parts = splitTouches(touches)
+        if !parts.pencil.isEmpty { next?.touchesBegan(parts.pencil, with: event) }
+        if !parts.fingers.isEmpty { super.touchesBegan(parts.fingers, with: event) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let parts = splitTouches(touches)
+        if !parts.pencil.isEmpty { next?.touchesMoved(parts.pencil, with: event) }
+        if !parts.fingers.isEmpty { super.touchesMoved(parts.fingers, with: event) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let parts = splitTouches(touches)
+        if !parts.pencil.isEmpty { next?.touchesEnded(parts.pencil, with: event) }
+        if !parts.fingers.isEmpty { super.touchesEnded(parts.fingers, with: event) }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let parts = splitTouches(touches)
+        if !parts.pencil.isEmpty { next?.touchesCancelled(parts.pencil, with: event) }
+        if !parts.fingers.isEmpty { super.touchesCancelled(parts.fingers, with: event) }
     }
 }
 
