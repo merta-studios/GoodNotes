@@ -31,11 +31,33 @@ jobs:
         run: |
           set -euo pipefail
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
-          xcrun --sdk iphonesimulator swiftc -typecheck \
+          set +e
+          OUTPUT=$(xcrun --sdk iphonesimulator swiftc -typecheck \
+            -parse-as-library \
             -sdk "$SDK" \
             -target arm64-apple-ios17.0-simulator \
             -module-name AppModule \
-            GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift
+            GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift 2>&1)
+          STATUS=$?
+          set -e
+          printf '%s\n' "$OUTPUT"
+          python3 - "$OUTPUT" <<'PY'
+          import re, sys
+          pattern = re.compile(r'^(.+?):(\d+):(\d+):\s+(error|warning):\s+(.*)$')
+          emitted = 0
+          for line in sys.argv[1].splitlines():
+              m = pattern.match(line)
+              if m:
+                  path, line_no, col_no, level, msg = m.groups()
+                  print(f"::{level} file={path},line={line_no},col={col_no}::{msg}")
+                  emitted += 1
+              elif "error:" in line:
+                  print(f"::error::{line}")
+                  emitted += 1
+          if emitted == 0 and sys.argv[1].strip():
+              print(f"::notice::{sys.argv[1].strip()[:500]}")
+          PY
+          exit "$STATUS"
       - name: Run shape-chain geometry contract
         shell: bash
         run: |
