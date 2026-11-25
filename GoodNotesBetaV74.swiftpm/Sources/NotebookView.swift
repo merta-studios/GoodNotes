@@ -645,6 +645,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // spatial index remain stable until lift, avoiding a full rebuild per sample.
     private var eraserWorkingStrokes: [Int: [InkStroke]] = [:]
     private var spring: CADisplayLink?
+    private var springLastTimestamp: CFTimeInterval = 0
     private var springPanTarget: CGPoint = .zero
     private var springFreezePanTarget = false
     private var hoverActive = false
@@ -652,6 +653,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var observedPencilRoll = false
     private var currentNibRoll: CGFloat = 0
     private let fountainHoverForce: CGFloat = 0.42
+    private let brushHoverForce: CGFloat = 0.42
     private var previewTargetVisible = false
     private var shadowTargetVisible = false
     private var hoverExpiry: Timer?
@@ -6442,7 +6444,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func inkLayer(for stroke: InkStroke) -> Int {
         if stroke.isNote || stroke.noteParent != nil { return 3 }
         if stroke.tool == .highlighter { return 0 }
-        if stroke.tool == .tape { return 2 }
         return 1
     }
 
@@ -6941,7 +6942,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     ctx.saveGState()
                     ctx.translateBy(x: 0, y: 1.5)
                     ctx.addPath(nib)
-                    ctx.setFillColor(UIColor.gray.withAlphaComponent(0.36).cgColor)
+                    ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
                     ctx.fillPath()
                     ctx.restoreGState()
                     ctx.addPath(nib)
@@ -6983,7 +6984,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ctx.saveGState()
             ctx.translateBy(x: 0, y: 1.5)
             ctx.addPath(ribbon)
-            ctx.setFillColor(UIColor.gray.withAlphaComponent(0.36).cgColor)
+            ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
             ctx.fillPath()
             ctx.restoreGState()
             ctx.addPath(ribbon)
@@ -7877,7 +7878,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let scale = max(0.2, min(5, gesture.scale))
             let pageX = (recognizerPinchCenter.x - canvasRect.midX - gesturePan.x) / zoom
             let pageY = (recognizerPinchCenter.y - canvasRect.midY - gesturePan.y) / zoom
-            gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * pow(scale, 1.6)))
+            gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * scale))
             zoom = rubberBandZoom(gestureZoom)
             gesturePan = CGPoint(x: center.x - canvasRect.midX - pageX * zoom,
                                  y: center.y - canvasRect.midY - pageY * zoom)
@@ -8212,7 +8213,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let distance = hypot(positions[0].x - positions[1].x, positions[0].y - positions[1].y)
             if let previous = lastPinchCenter, let previousDistance = lastPinchDistance,
                previousDistance > 1 {
-                gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * pow(distance / previousDistance, 1.4)))
+                gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * (distance / previousDistance)))
                 let displayedZoom = rubberBandZoom(gestureZoom)
                 let previousPageX = (previous.x - canvasRect.midX - gesturePan.x) / zoom
                 let previousPageY = (previous.y - canvasRect.midY - gesturePan.y) / zoom
@@ -8228,8 +8229,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastPinchDistance = distance
         } else if positions.count == 1, !recognizerPinching, let touch = fingers.keys.first,
                   let before = oldFingers[touch], let after = fingers[touch] {
-            let dx = (after.x - before.x) * 1.08
-            let dy = (after.y - before.y) * 1.08
+            let dx = after.x - before.x
+            let dy = after.y - before.y
             gesturePan.x += dx
             gesturePan.y += dy
             let dt = touch.timestamp - panSampleTime
@@ -8676,6 +8677,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         spring?.invalidate()
+        springLastTimestamp = 0
         spring = CADisplayLink(target: self, selector: #selector(springStep))
         spring?.preferredFramesPerSecond = 60
         spring?.add(to: .main, forMode: .common)
@@ -8689,11 +8691,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func springStep() {
+        // UIScrollView's normal deceleration is a per-millisecond exponential
+        // decay (about 0.998/ms). Integrate it with the real frame delta so
+        // inertia feels the same at 60 and 120 Hz instead of stopping early.
+        let now = spring?.timestamp ?? CACurrentMediaTime()
+        let dt = springLastTimestamp == 0 ? 1 / 60 :
+            min(1 / 30, max(1 / 240, now - springLastTimestamp))
+        springLastTimestamp = now
         if hypot(panVelocity.x, panVelocity.y) > 8 {
-            pan = rubberBand(CGPoint(x: pan.x + panVelocity.x / 60,
-                                     y: pan.y + panVelocity.y / 60))
-            panVelocity.x *= 0.95
-            panVelocity.y *= 0.95
+            pan = rubberBand(CGPoint(x: pan.x + panVelocity.x * CGFloat(dt),
+                                     y: pan.y + panVelocity.y * CGFloat(dt)))
+            let decay = CGFloat(pow(0.998, dt * 1000))
+            panVelocity.x *= decay
+            panVelocity.y *= decay
         } else { panVelocity = .zero }
         let targetZoom = min(maximumZoom, max(1, zoom))
         zoom += (targetZoom - zoom) * 0.12
@@ -8805,6 +8815,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             previewOverlay.inkDiameter = inkWidth
             let mainOptions = penSettings.options(.main)
             previewOverlay.fountainNib = tool == .fineliner && mainOptions.activeKind == "fountain"
+            previewOverlay.brushNib = tool == .fineliner && mainOptions.activeKind == "brush"
+            previewOverlay.brushPressure = mainOptions.subtype.pressure
             previewOverlay.fountainRounding = mainOptions.subtype.rounding
             previewOverlay.fountainPressure = mainOptions.subtype.pressure
             previewOverlay.fountainForce = fountainHoverForce
@@ -9142,6 +9154,8 @@ private final class ToolPreviewOverlay: UIView {
     var inkDiameter: CGFloat = 1.8
     var markerRectangular = false
     var fountainNib = false
+    var brushNib = false
+    var brushPressure = 2
     var fountainRounding = 0
     var fountainPressure = 2
     var fountainForce: CGFloat = 0.5
@@ -9204,8 +9218,14 @@ private final class ToolPreviewOverlay: UIView {
                                                  inkWidth: inkDiameter, rolls: [nibRoll]))
                 ctx.fillPath()
             } else {
-                ctx.fillEllipse(in: CGRect(x: location.x - radius, y: location.y - radius,
-                                           width: inkDiameter, height: inkDiameter))
+                // Brush hover must show the same pressure-shaped stamp as the
+                // first painted sample, not the unscaled base width.
+                let diameter = brushNib ? max(0.7, inkDiameter *
+                    BrushNib.widthFactor(pressure: brushHoverForce,
+                                         sensitivity: brushPressure)) : inkDiameter
+                ctx.fillEllipse(in: CGRect(x: location.x - diameter / 2,
+                                           y: location.y - diameter / 2,
+                                           width: diameter, height: diameter))
             }
         case .eraser:
             let radius = eraserDiameter / 2

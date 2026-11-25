@@ -6,12 +6,12 @@ import UIKit
 /// in screen-resolved overlays between the matching semantic ink layers.
 final class PencilKitProjectionView: UIView {
     static let referenceSize = CGSize(width: 720, height: 720 * 210 / 148)
-    private static let layerCount = 3 // marker, ordinary ink, tape
+    private static let layerCount = 2 // highlighter, all other ink
     private static let zoomTileSize: CGFloat = 128
     private static let zoomTileBleed: CGFloat = 2
     private static let zoomTileMaximumDimension: CGFloat = 3072
     private static let zoomTileMemoryBudget = 96 * 1024 * 1024
-    private static let zoomTileSupersampling: CGFloat = 4.0
+    private static let zoomTileSupersampling: CGFloat = 1.0
 
     private struct ZoomTileKey: Hashable {
         let x: Int
@@ -62,9 +62,9 @@ final class PencilKitProjectionView: UIView {
     private static let calibrationRasterScale: CGFloat = 4
     private static let calibrationProbeLength: CGFloat = 64
 
-    private let committedCanvases = (0..<3).map { _ in PKCanvasView(frame: .zero) }
-    private let highResolutionTileContainers = (0..<3).map { _ in UIView(frame: .zero) }
-    private let committedCanvasMasks = (0..<3).map { _ in CAShapeLayer() }
+    private let committedCanvases = (0..<PencilKitProjectionView.layerCount).map { _ in PKCanvasView(frame: .zero) }
+    private let highResolutionTileContainers = (0..<PencilKitProjectionView.layerCount).map { _ in UIView(frame: .zero) }
+    private let committedCanvasMasks = (0..<PencilKitProjectionView.layerCount).map { _ in CAShapeLayer() }
     private let liveInkOverlays = (0..<4).map { _ in ProjectionOverlayView(frame: .zero) }
     private var liveInkLayer: Int?
     private var zoomTiles: [ZoomTileKey: ZoomTile] = [:]
@@ -86,8 +86,8 @@ final class PencilKitProjectionView: UIView {
     private let objectOverlay = ProjectionOverlayView(frame: .zero)
     private var committedRevision: UInt64?
     private var committedSourceCount = 0
-    private var committedProjectedStrokes = Array(repeating: [PKStroke](), count: 3)
-    private var committedLayerDrawings = Array(repeating: PKDrawing(), count: 3)
+    private var committedProjectedStrokes = Array(repeating: [PKStroke](), count: PencilKitProjectionView.layerCount)
+    private var committedLayerDrawings = Array(repeating: PKDrawing(), count: PencilKitProjectionView.layerCount)
 
     var drawLiveInk: ((CGContext, CGRect) -> Void)? {
         didSet { liveInkOverlays.forEach { $0.drawObjects = drawLiveInk } }
@@ -654,8 +654,8 @@ final class PencilKitProjectionView: UIView {
     }
 
     private static func layer(for stroke: InkStroke) -> Int {
+        // Only the highlighter keeps its own layer behind all normal ink.
         if stroke.tool == .highlighter { return 0 }
-        if stroke.tool == .tape { return 2 }
         return 1
     }
 
@@ -747,10 +747,9 @@ final class PencilKitProjectionView: UIView {
     }
 
     private static func calibrationPointSize(for mode: WidthCalibrationMode) -> CGFloat {
-        // The 2x internal canvas keeps this anchor well above the engine's
-        // invisibility floor while leaving scale >= 1 down to ~0.6 mm.
-        _ = mode
-        return calibrationPointSize
+        // Pencil's textured ink needs a larger anchor for a legible grain;
+        // the mask supplies geometry, so the visible width stays unchanged.
+        return mode == .pencil ? 6 : calibrationPointSize
     }
 
     private static func fallbackRenderedWidth(for mode: WidthCalibrationMode,
@@ -865,6 +864,17 @@ final class PencilKitProjectionView: UIView {
         var distanceAlong: CGFloat = 0
         var pencilMaskWidths: [CGFloat] = []
         pencilMaskWidths.reserveCapacity(samples.count)
+        // Brush and fountain use the exact same nib outlines on paper as in
+        // the live renderer: point sizes alone cannot carry extreme pressure
+        // ratios without hitting PencilKit's invisible-size floor.
+        var brushMaskWidths: [CGFloat] = []
+        brushMaskWidths.reserveCapacity(samples.count)
+        var fountainMaskForces: [CGFloat] = []
+        var fountainMaskRolls: [CGFloat] = []
+        fountainMaskForces.reserveCapacity(samples.count)
+        fountainMaskRolls.reserveCapacity(samples.count)
+        let isBrush = stroke.tool == .fineliner && appearance.kind == "brush"
+        var brushEasedForce = CGFloat(first.force).clamped(to: 0...1)
         for (index, sample) in samples.enumerated() {
             let point = location(for: sample)
             let rawForce = CGFloat(sample.force).clamped(to: 0...1)
@@ -883,6 +893,21 @@ final class PencilKitProjectionView: UIView {
 
             let untrimmedWidth = width(for: stroke, base: baseWidth, force: easedForce,
                                        distance: distance, interval: interval)
+            if isFountain {
+                fountainMaskForces.append(force)
+                fountainMaskRolls.append(appearance.fountainRotation ?
+                    -CGFloat(sample.roll) : 0)
+            }
+            if isBrush {
+                let velocity = distance / CGFloat(max(0.004, interval))
+                let fast = min(1, max(0, (velocity - 250) / 750))
+                let adjusted = force * (1 - 0.58 * fast)
+                brushEasedForce += (adjusted - brushEasedForce) *
+                    (adjusted > brushEasedForce ? 0.27 : 0.29)
+                brushMaskWidths.append(max(0.05, baseWidth *
+                    BrushNib.widthFactor(pressure: brushEasedForce,
+                                         sensitivity: appearance.pressure)))
+            }
             let nibWidth: CGFloat
             if isFountain && samples.count > 1 {
                 let edgeDistance = min(distanceAlong, max(0, totalTravel - distanceAlong))
@@ -894,7 +919,9 @@ final class PencilKitProjectionView: UIView {
                 nibWidth = untrimmedWidth
             }
             if stroke.tool == .pencil {
-                pencilMaskWidths.append(max(1.5, baseWidth * (0.55 + 0.45 * rawForce)))
+                // Keep the mask, grain and PencilKit's own force all in step;
+                // a pressure-independent mask was the flat, grey pencil line.
+                pencilMaskWidths.append(max(1.5, untrimmedWidth))
             }
             let minorFactor: CGFloat
             if isFountain {
@@ -921,13 +948,10 @@ final class PencilKitProjectionView: UIView {
             let targetPointSize: CGSize
             if stroke.tool == .tape {
                 let tapeHeight = max(8, nibWidth)
-                // TapeNib's ellipse is 9.5% as wide as it is tall (with a
-                // 2-point minimum), not 19%. Apply the in-plane roll to its
-                // local bounds instead of misusing PencilKit's tilt azimuth.
-                let tapeSize = CGSize(width: max(2, tapeHeight * 0.095),
-                                      height: tapeHeight)
-                targetPointSize = rotatedNibBounds(tapeSize, angle: rotation,
-                                                    rectangular: false)
+                // The mask carries the rolled oval. Keep the local point
+                // bounds square so the stroke transform is uniform: a rotating
+                // oval must sweep a circle, not a scaling rectangle.
+                targetPointSize = CGSize(width: tapeHeight, height: tapeHeight)
             } else {
                 let nibSize = CGSize(width: nibWidth,
                     height: max(isFountain ? 0.16 : 0.5, nibWidth * minorFactor))
@@ -954,7 +978,7 @@ final class PencilKitProjectionView: UIView {
             // Keep enough force for a dark, opaque grain while leaving room
             // for pressure-driven texture. The live pencil is untouched.
             let projectedForce: CGFloat = stroke.tool == .pencil ?
-                0.7 + 0.3 * easedForce : 1.0
+                0.55 + 0.45 * easedForce : 1.0
             referencePoints.append(PKStrokePoint(
                 location: point,
                 timeOffset: elapsed,
@@ -1004,11 +1028,28 @@ final class PencilKitProjectionView: UIView {
             // twice.
             primaryMaskPath = outline
             tapeShadowMaskPath = outline
-        } else if stroke.tool == .pencil, samples.count > 1 {
+        } else if stroke.tool == .pencil {
             // A pressure-shaped ribbon keeps the pencil grain on PencilKit and
             // restores visible hand pressure instead of a flat, noobig stripe.
             primaryMaskPath = pencilRibbonPath(points: samples.map { location(for: $0) },
                                                widths: pencilMaskWidths)
+            tapeShadowMaskPath = nil
+        } else if isBrush {
+            // PencilKit's point-size floor erased the thin half of a brush
+            // stroke; the same convex nib hull as the live renderer keeps
+            // pressure visible from 0.1 mm up to the widest brush.
+            primaryMaskPath = BrushNib.sweptPath(
+                points: samples.map { location(for: $0) }, widths: brushMaskWidths)
+            tapeShadowMaskPath = nil
+        } else if isFountain {
+            // The swept oval carries the user's sharpness/rounding settings;
+            // PencilKit's generic calligraphy nib renders a different tip.
+            primaryMaskPath = FountainNib.sweptPath(
+                points: samples.map { location(for: $0) },
+                forces: fountainMaskForces, rolls: fountainMaskRolls,
+                baseWidth: baseWidth, pressure: appearance.pressure,
+                rounding: appearance.rounding, sharpness: appearance.sharpness,
+                rotates: appearance.fountainRotation)
             tapeShadowMaskPath = nil
         } else {
             primaryMaskPath = nil
@@ -1047,8 +1088,14 @@ final class PencilKitProjectionView: UIView {
             // A mask already carries the exact silhouette. A constant flood
             // cross-section prevents PencilKit's own nib variation from
             // creating thin patches inside tape or rounded marker strokes.
-            let localSize = usesMask ? CGSize(width: calibration.pointSize,
-                                              height: calibration.pointSize) :
+            // The flood has to cover the whole local-space mask even when a
+            // sub-one stroke transform magnifies sample spacing. A 12 pt
+            // cross-section is still clipped by the mask, so it changes no
+            // visible edge but prevents thin pencil/brush strokes from
+            // breaking into separate islands.
+            let floodSize = max(calibration.pointSize, 12)
+            let localSize = usesMask ? CGSize(width: floodSize,
+                                              height: floodSize) :
                 CGSize(
                     width: max(0.01, calibration.pointSize * point.size.width / referenceWidth),
                     height: max(0.01, calibration.pointSize * point.size.height / referenceHeight))
@@ -1070,7 +1117,7 @@ final class PencilKitProjectionView: UIView {
         for group in patternGroups {
             guard let path = makePath(group.map(localPoint)) else { continue }
             if stroke.tool == .tape {
-                let shadowAlpha = 0.36 * alpha
+                let shadowAlpha = 0.22 * alpha
                 let shadowInk = PKInk(inkType,
                     color: UIColor.gray.withAlphaComponent(shadowAlpha))
                 if let shadow = makeStroke(ink: shadowInk, path: path,
@@ -1120,14 +1167,14 @@ final class PencilKitProjectionView: UIView {
     private static func width(for stroke: InkStroke, base: CGFloat, force: CGFloat,
                               distance: CGFloat, interval: TimeInterval) -> CGFloat {
         if stroke.tool == .fineliner && stroke.appearance.kind == "fountain" {
-            return max(0.7, base * FountainNib.widthFactor(force: force,
+            return max(0.05, base * FountainNib.widthFactor(force: force,
                 sensitivity: stroke.appearance.pressure))
         }
         if stroke.tool == .fineliner && stroke.appearance.kind == "brush" {
             let velocity = distance / CGFloat(max(0.004, interval))
             let fast = min(1, max(0, (velocity - 250) / 750))
             let adjustedForce = force * (1 - 0.58 * fast)
-            return max(0.7, base * BrushNib.widthFactor(pressure: adjustedForce,
+            return max(0.05, base * BrushNib.widthFactor(pressure: adjustedForce,
                 sensitivity: stroke.appearance.pressure))
         }
         if stroke.tool == .pencil { return base }

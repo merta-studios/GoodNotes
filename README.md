@@ -1,9 +1,9 @@
-# GoodNotesBetaV73 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV74 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV73.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV73.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV74.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV74.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
@@ -22,6 +22,15 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Über der gesamten App kann ein Pencil-Pro-Schlagschatten erscheinen, nachdem tatsächlich Rollwinkeldaten beobachtet wurden; beim Schreiben/Radieren folgt er der Touch-Pose weiter. Seine Richtung und Länge folgen Azimut und Neigung, die **Dicke bleibt unabhängig davon konstant**. Die bestätigte runde Spitze bleibt erhalten; die dreieckige Form endet an zwei kurzen tangentialen, nicht ausladenden Schulter-Rundungen; beim aufrechten Stift ist die Spitze kürzer und bei maximaler seitlicher Neigung so lang wie zuvor. Auch bei Pencil-Kontakt außerhalb des Blatts, etwa auf Werkzeugflächen, bleibt der Schatten am Stift. Der Winkelwert `0` kann auch auf anderen Stiften auftreten, daher ist eine eindeutige Pro-Erkennung **ohne vorher beobachtete Rollbewegung** über die öffentliche API nicht möglich.
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
+
+## Neu in Version 74
+
+- **Weniger weich:** Die hochauflösenden PencilKit-Viewport-Tiles werden jetzt mit 1:1-Pixeldichte pro Bildschirmpunkt gerastert statt 4-fach zu übersampeln und wieder herunterzurechnen. Das lineare Downsampling war die verbleibende Weichzeichnung; 96-MiB- und 3072-Pixel-Grenzen bleiben.
+- **Eine Ebene für alle Stifte:** Nur der Textmarker bleibt hinter der normalen Tinte. Tape, Bleistift, Kugelschreiber, Pinsel und Füller liegen in derselben Ebene und überdecken sich in Zeichenreihenfolge.
+- **Tape-Schatten und Drehung:** Die Vorschau zeigt einen kräftigeren Schatten (0,55), auf Papier ist er leichter (0,22). Beim Drehen bleibt die lokale Punktgeometrie quadratisch, sodass das rotierende Oval eine runde Fläche überstreicht statt eines Rechtecks.
+- **Bleistift, Pinsel, Füller:** Der Bleistift nutzt einen größeren Kalibrieranker für lesbare Körnung und eine mit dem Druck gehende Maske. Pinsel und Füller erhalten auf Papier exakt dieselbe Nib-Silhouette wie in der Live-Vorschau; die Hover-Größe des Pinsels folgt nun dem ersten Pinselabdruck.
+- **Scrollen und Zoomen:** Pinch und Pan reagieren 1:1 ohne die alten Überhöhungen; die Inertia nutzt eine UIScrollView-ähnliche Exponentialdämpfung pro Millisekunde und echte Framezeiten.
+- Die 0,05-Punkt-Untergrenze, die frame-genaue Übergabe, A+B nur beim Schreiben, Notizzettel und der Laser bleiben unverändert. iPad-/Pencil-Sichtprüfung steht aus.
 
 ## Neu in Version 73
 

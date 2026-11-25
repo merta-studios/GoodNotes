@@ -1,6 +1,6 @@
 import Foundation
 
-// Pure-Swift mirror of the V73 width projection. Research correction: earlier
+// Pure-Swift mirror of the V74 width projection. Research correction: earlier
 // versions assumed a stroke transform below 1 was clamped by PencilKit. Apple
 // documents `PKDrawing.transformed(using: .init(scaleX: 0.5, ...))` as a normal
 // way to scale a drawing down, so the app-side floor was the real clamp. The
@@ -26,7 +26,10 @@ func drawnReferenceWidth(mm: CGFloat, anchor: Anchor) -> CGFloat {
 }
 
 let anchors = [Anchor(pointSize: 3, renderedWidth: 2),
-               Anchor(pointSize: 3, renderedWidth: 3)]
+               Anchor(pointSize: 3, renderedWidth: 3),
+               // Pencil uses a larger anchor for a legible grain; the mask
+               // still carries the true pressure-shaped width.
+               Anchor(pointSize: 6, renderedWidth: 6)]
 for anchor in anchors {
     for mm in [CGFloat(0.1), 0.2, 0.3, 0.5, 1, 2, 9.7, 37.5, 74.9] {
         let scale = strokeScale(requestedWidth: referenceWidth(forMillimeters: mm),
@@ -43,4 +46,4 @@ for anchor in anchors {
 // use the same 0.05 pt floor, so 0.1 and 0.2 mm differ everywhere.
 assert(referenceWidth(forMillimeters: 0.1) < referenceWidth(forMillimeters: 0.2))
 
-print("OK: V73 3 pt anchor + sub-one transforms reproduce 0.1 mm without an app-side clamp")
+print("OK: V74 3 pt anchor + sub-one transforms reproduce 0.1 mm without an app-side clamp")

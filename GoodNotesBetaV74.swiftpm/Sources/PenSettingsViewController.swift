@@ -831,7 +831,7 @@ private final class PenWavePreview: UIView {
             ctx.saveGState()
             ctx.translateBy(x: 0, y: 1.5)
             ctx.addPath(shape)
-            ctx.setFillColor(UIColor.gray.withAlphaComponent(0.28).cgColor)
+            ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
             ctx.fillPath()
             ctx.restoreGState()
             ctx.addPath(shape)
