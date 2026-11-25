@@ -26,6 +26,16 @@ jobs:
           for source in GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift; do
             xcrun swiftc -parse "$source"
           done
+      - name: Typecheck all iOS app sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun --sdk iphonesimulator swiftc -typecheck \
+            -sdk "$SDK" \
+            -target arm64-apple-ios17.0-simulator \
+            -module-name AppModule \
+            GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift
       - name: Run shape-chain geometry contract
         shell: bash
         run: |

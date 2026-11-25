@@ -3715,13 +3715,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateSelectionOverlay()
     }
 
+    private func isDirectEditableShape(_ stroke: InkStroke?) -> Bool {
+        guard let stroke, !stroke.isNote, !stroke.isImage, stroke.tool != .tape else { return false }
+        return stroke.shape != nil || stroke.wasPrecisionClipped || stroke.isClosedFragment
+    }
+
     private func selectSingleStroke(_ id: UUID) {
         selectedIDs = [id]
         selectionResize = false
         let stroke = indexedStroke(withID: id)
-        selectionDirectShape = (stroke?.isNote == true || stroke?.isImage == true) ? nil :
-            stroke?.tool != .tape && (stroke?.shape != nil || stroke?.wasPrecisionClipped == true ||
-            stroke?.isClosedFragment == true) ? id : nil
+        selectionDirectShape = isDirectEditableShape(stroke) ? id : nil
         if let stroke, stroke.wasPrecisionClipped && stroke.shape == nil {
             clippedHandleIndices = SelectionGeometry.editableIndices(of: stroke)
         } else { clippedHandleIndices = [] }
@@ -5126,7 +5129,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .recolor:
             if let button = selectionBar.buttons.first(where: { $0.0 == .recolor })?.1 {
                 if penPanel is PenPaletteViewController ||
-                   penPanel is LassoColorPickerViewController ||
                    penPanel is StickyNoteColorPanel {
                     closePenPanel(animated: true)
                     return
@@ -5168,40 +5170,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let canFold = selectionBar.noteAction == .fold
             let canUnfold = selectionBar.noteAction == .unfold
             let hasSelection = !selectedIDs.isEmpty
+            let canRecolorEnabled = hasSelection && canRecolor
+            let canPaste = !clipboard.isEmpty
             // V85 (#19): Always list ALL actions the app supports, with
             // currently inapplicable options cleanly grayed out / disabled.
-            let entries: [SelectionListViewController.Entry] = [
-                .init(action: .fold, title: "Einklappen", icon: "NoteFold",
-                      enabled: canFold),
-                .init(action: .unfold, title: "Ausklappen", icon: "NoteUnfold",
-                      enabled: canUnfold),
-                .init(action: .cropImage, title: "Bild zuschneiden", icon: "B06CropImage",
-                      enabled: canCropImage),
-                .init(action: .resize, title: "Größe anpassen", icon: "arrow.up.left.and.arrow.down.right",
-                      enabled: canResize),
-                .init(action: .pointsMode, title: "Punkte verschieben", icon: "circle.dotted",
-                      enabled: canPoints),
-                .init(action: .recolor, title: "Farbe ändern", icon: "paintpalette",
-                      enabled: hasSelection && canRecolor),
-                .init(action: .strokeSettings, title: "Stiftdicke anpassen", icon: "lineweight",
-                      enabled: canStrokeSettings),
-                .init(action: .cut, title: "Ausschneiden", icon: "scissors",
-                      enabled: hasSelection),
-                .init(action: .copy, title: "Kopieren", icon: "doc.on.doc",
-                      enabled: hasSelection),
-                .init(action: .duplicate, title: "Duplizieren", icon: "square.on.square",
-                      enabled: hasSelection),
-                .init(action: .paste, title: "Einsetzen", icon: "doc.on.clipboard",
-                      enabled: !clipboard.isEmpty),
-                .init(action: .front, title: "Nach vorne", icon: "square.3.layers.3d.top.filled",
-                      enabled: hasSelection),
-                .init(action: .back, title: "Nach hinten", icon: "square.3.layers.3d.bottom.filled",
-                      enabled: hasSelection),
-                .init(action: .screenshot, title: "Bildschirmfoto", icon: "camera.viewfinder",
-                      enabled: hasSelection),
-                .init(action: .delete, title: "Löschen", icon: "trash",
-                      enabled: hasSelection, destructive: true)
-            ]
+            // Built via explicit appends so Swift's type-checker finishes in O(N).
+            typealias MenuEntry = SelectionListViewController.Entry
+            var entries: [MenuEntry] = []
+            entries.reserveCapacity(15)
+            entries.append(MenuEntry(action: .fold, title: "Einklappen", icon: "NoteFold", enabled: canFold))
+            entries.append(MenuEntry(action: .unfold, title: "Ausklappen", icon: "NoteUnfold", enabled: canUnfold))
+            entries.append(MenuEntry(action: .cropImage, title: "Bild zuschneiden", icon: "B06CropImage", enabled: canCropImage))
+            entries.append(MenuEntry(action: .resize, title: "Größe anpassen", icon: "arrow.up.left.and.arrow.down.right", enabled: canResize))
+            entries.append(MenuEntry(action: .pointsMode, title: "Punkte verschieben", icon: "circle.dotted", enabled: canPoints))
+            entries.append(MenuEntry(action: .recolor, title: "Farbe ändern", icon: "paintpalette", enabled: canRecolorEnabled))
+            entries.append(MenuEntry(action: .strokeSettings, title: "Stiftdicke anpassen", icon: "lineweight", enabled: canStrokeSettings))
+            entries.append(MenuEntry(action: .cut, title: "Ausschneiden", icon: "scissors", enabled: hasSelection))
+            entries.append(MenuEntry(action: .copy, title: "Kopieren", icon: "doc.on.doc", enabled: hasSelection))
+            entries.append(MenuEntry(action: .duplicate, title: "Duplizieren", icon: "square.on.square", enabled: hasSelection))
+            entries.append(MenuEntry(action: .paste, title: "Einsetzen", icon: "doc.on.clipboard", enabled: canPaste))
+            entries.append(MenuEntry(action: .front, title: "Nach vorne", icon: "square.3.layers.3d.top.filled", enabled: hasSelection))
+            entries.append(MenuEntry(action: .back, title: "Nach hinten", icon: "square.3.layers.3d.bottom.filled", enabled: hasSelection))
+            entries.append(MenuEntry(action: .screenshot, title: "Bildschirmfoto", icon: "camera.viewfinder", enabled: hasSelection))
+            entries.append(MenuEntry(action: .delete, title: "Löschen", icon: "trash", enabled: hasSelection, destructive: true))
             let panel = SelectionListViewController(entries: entries)
             panel.onActivation = { [weak self] button, pencil in
                 self?.selectionActionFeedback(button, pencil: pencil)
@@ -5422,8 +5413,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func showSelectionScreenshot() {
-        guard let presenter = window?.rootViewController,
-              !selectedIDs.isEmpty, pageFrame.width > 0 else { return }
+        guard !selectedIDs.isEmpty, pageFrame.width > 0 else { return }
         let points: [CGPoint]
         if selectionPath.isEmpty {
             points = selectedStrokes.flatMap { stroke -> [CGPoint] in
@@ -5492,8 +5482,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func showNotice(_ text: String) {
         copyNotice.text = text
-        let textW = (text as NSString).size(withAttributes: [.font: copyNotice.font ?? AppTheme.futuraDemi(18)]).width
-        let pillW = max(144, min(bounds.width - 32, ceil(textW) + 40))
+        let noticeFont: UIFont = copyNotice.font ?? AppTheme.futuraDemi(18)
+        let textW: CGFloat = (text as NSString).size(withAttributes: [.font: noticeFont]).width
+        let maxW: CGFloat = bounds.width - 32
+        let pillW: CGFloat = max(144, min(maxW, ceil(textW) + 40))
         copyNotice.frame = CGRect(x: bounds.midX - pillW / 2, y: bounds.midY - 23,
                                   width: pillW, height: 46)
         bringSubviewToFront(copyNotice)
@@ -9351,11 +9343,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             var rolls: [CGFloat] = []
             forces.reserveCapacity(points.count)
             rolls.reserveCapacity(points.count)
-            let firstIndex = sourceIndices[0]
-            let secondIndex = sourceIndices[min(1, sourceIndices.count - 1)]
             let initialDistance = hypot(points[min(1, points.count - 1)].x - points[0].x,
                                         points[min(1, points.count - 1)].y - points[0].y)
-            let initialInterval = stroke.samples[secondIndex].time - stroke.samples[firstIndex].time
             let initialForce = fountainHoverForce
             var eased = initialForce
             for i in points.indices {
@@ -10347,12 +10336,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // already snapped to a cardinal/45° angle so dragging immediately
             // afterward never emits a duplicate snap haptic!
             if shape.kind == .line {
-                let ldx = shape.end.x - shape.start.x
-                let ldy = (shape.end.y - shape.start.y) * InkGeometry.pageAspect
+                let ldx: CGFloat = shape.end.x - shape.start.x
+                let ldy: CGFloat = (shape.end.y - shape.start.y) * InkGeometry.pageAspect
+                let lineAngle: CGFloat = atan2(ldy, ldx)
                 let step: CGFloat = self.page.strokes[index].tool == .highlighter ? (.pi / 2) : (.pi / 4)
-                let dir = Int((atan2(ldy, ldx) / step).rounded())
-                let snapped = CGFloat(dir) * step
-                if abs(atan2(sin(atan2(ldy, ldx) - snapped), cos(atan2(ldy, ldx) - snapped))) < 0.02 {
+                let dir = Int((lineAngle / step).rounded())
+                let snapped: CGFloat = CGFloat(dir) * step
+                let deltaAngle: CGFloat = lineAngle - snapped
+                if abs(atan2(sin(deltaAngle), cos(deltaAngle))) < 0.02 {
                     self.angleSnapDirection = dir
                 }
             }
@@ -11832,7 +11823,6 @@ private final class ToolPreviewOverlay: UIView {
                     pressureEnabled: true, tiltEnabled: true)
                 break
             }
-            let radius = inkDiameter / 2
             ctx.setFillColor(inkColor.withAlphaComponent(tool == .highlighter ? 0.5 : 0.9).cgColor)
             if tool == .tape {
                 ctx.addPath(TapeNib.sweptPath(points: [location],
