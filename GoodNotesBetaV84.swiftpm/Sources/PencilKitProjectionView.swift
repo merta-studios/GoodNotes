@@ -108,6 +108,8 @@ final class PencilKitProjectionView: UIView {
     private var pageScale: CGFloat = 1
     private let fillOverlay = ProjectionOverlayView(frame: .zero)
     private let objectOverlay = ProjectionOverlayView(frame: .zero)
+    private let crispObjectView = UIImageView(frame: .zero)
+    var hasAnyObjects: (() -> Bool)?
     private var committedRevision: UInt64?
     private var committedSourceCount = 0
     private var committedSourceStrokes: [InkStroke] = []
@@ -202,7 +204,14 @@ final class PencilKitProjectionView: UIView {
         objectOverlay.backgroundColor = .clear
         objectOverlay.isOpaque = false
         objectOverlay.isUserInteractionEnabled = false
+        objectOverlay.isHidden = true
         addSubview(objectOverlay)
+        crispObjectView.backgroundColor = .clear
+        crispObjectView.isOpaque = false
+        crispObjectView.isUserInteractionEnabled = false
+        crispObjectView.contentMode = .scaleToFill
+        crispObjectView.isHidden = true
+        addSubview(crispObjectView)
         let noteLiveOverlay = liveInkOverlays[3]
         noteLiveOverlay.backgroundColor = .clear
         noteLiveOverlay.isOpaque = false
@@ -372,6 +381,61 @@ final class PencilKitProjectionView: UIView {
                 overlay.invalidateTip()
             }
         }
+        syncCommittedCanvasVisibility()
+    }
+
+    /// Prevents the unmasked low-resolution PKCanvasView from flashing behind
+    /// the crisp vector live/handoff stroke on the first stroke(s) of a page
+    /// before high-resolution tiles have been baked and swapped in.
+    private func syncCommittedCanvasVisibility() {
+        let tilesReady = !zoomTiles.isEmpty
+        for layer in 0..<Self.layerCount {
+            committedCanvases[layer].isHidden = !tilesReady && activeLiveInkLayers.contains(layer)
+        }
+    }
+
+    func refreshCrispObjects() {
+        let hasObjects = hasAnyObjects?() ??
+            committedSourceStrokes.contains { $0.isNote || $0.noteParent != nil }
+        guard hasObjects, let drawObjects else {
+            crispObjectView.image = nil
+            crispObjectView.isHidden = true
+            return
+        }
+        let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
+        var targetRect = pageBounds
+        if pageScreenFrame.width > 1, pageScreenFrame.height > 1,
+           !screenViewport.isNull, !screenViewport.isEmpty {
+            let visibleScreen = pageScreenFrame.intersection(screenViewport)
+            if !visibleScreen.isNull && !visibleScreen.isEmpty {
+                let scaleX = pageScreenFrame.width / Self.referenceSize.width
+                let scaleY = pageScreenFrame.height / Self.referenceSize.height
+                let visiblePage = CGRect(
+                    x: (visibleScreen.minX - pageScreenFrame.minX) / scaleX,
+                    y: (visibleScreen.minY - pageScreenFrame.minY) / scaleY,
+                    width: visibleScreen.width / scaleX,
+                    height: visibleScreen.height / scaleY)
+                let padded = visiblePage.insetBy(dx: -24, dy: -24).intersection(pageBounds)
+                if !padded.isNull && padded.width >= 2 && padded.height >= 2 {
+                    targetRect = padded
+                }
+            }
+        }
+        let screenScale = window?.screen.scale ?? UIScreen.main.scale
+        let desiredScale = screenScale * max(1, pageScale)
+        let maxDim = max(1, max(targetRect.width, targetRect.height))
+        let safeScale = max(1, min(desiredScale, min(12, 2048 / maxDim)))
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = safeScale
+        let image = UIGraphicsImageRenderer(size: targetRect.size, format: format).image { renderer in
+            let ctx = renderer.cgContext
+            ctx.translateBy(x: -targetRect.minX, y: -targetRect.minY)
+            drawObjects(ctx, targetRect)
+        }
+        crispObjectView.frame = targetRect
+        crispObjectView.image = image
+        crispObjectView.isHidden = false
     }
 
     func updateLiveTipRect(_ screenRect: CGRect?, forLayer layer: Int? = nil) {
@@ -771,6 +835,8 @@ final class PencilKitProjectionView: UIView {
                 for container in self.highResolutionTileContainers {
                     container.isHidden = coveredRects.isEmpty
                 }
+                self.syncCommittedCanvasVisibility()
+                self.refreshCrispObjects()
                 CATransaction.commit()
                 // Remove the live vector in the same run-loop turn in which the
                 // committed tiles became visible: no frame can show both.
@@ -816,6 +882,7 @@ final class PencilKitProjectionView: UIView {
         zoomTileMemoryBytes = 0
         for container in highResolutionTileContainers { container.isHidden = true }
         for canvas in committedCanvases { canvas.layer.mask = nil }
+        syncCommittedCanvasVisibility()
     }
 
     private func rebuildProjectedDrawingsFromSource() {
@@ -851,7 +918,7 @@ final class PencilKitProjectionView: UIView {
         committedSourceCount = strokes.count
         rebuildProjectedDrawingsFromSource()
         fillOverlay.setNeedsDisplay()
-        objectOverlay.setNeedsDisplay()
+        refreshCrispObjects()
         if allowsHighResolutionRefresh {
             requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
         }
@@ -875,6 +942,7 @@ final class PencilKitProjectionView: UIView {
         tileRevisionCounter &+= 1
         rebuildProjectedDrawingsFromSource()
         fillOverlay.setNeedsDisplay()
+        refreshCrispObjects()
         if allowsHighResolutionRefresh {
             requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
         }
@@ -905,16 +973,18 @@ final class PencilKitProjectionView: UIView {
         committedSourceCount += 1
         committedRevision = revision
         if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
-        objectOverlay.setNeedsDisplay()
+        if stroke.isNote || stroke.noteParent != nil { refreshCrispObjects() }
+        syncCommittedCanvasVisibility()
         if allowsHighResolutionRefresh {
-            requestHighResolutionRefresh(dirtyRects: dirtyRect.map { [$0] }, after: 0)
+            let rects: [CGRect]? = zoomTiles.isEmpty ? nil : dirtyRect.map { [$0] }
+            requestHighResolutionRefresh(dirtyRects: rects, after: 0)
         }
         return true
     }
 
     func invalidateDecorations() {
         fillOverlay.setNeedsDisplay()
-        objectOverlay.setNeedsDisplay()
+        refreshCrispObjects()
     }
 
     private static func cachedProjectedStrokes(for stroke: InkStroke) -> [PKStroke] {
@@ -1125,8 +1195,7 @@ final class PencilKitProjectionView: UIView {
         var alpha: CGFloat = 1
         if stroke.tool == .highlighter { alpha = CGFloat(appearance.markerOpacity) }
         if stroke.tool == .pencil { alpha = 0.72 }
-        // Tape's colored layer is intentionally opaque; only its separate
-        // shadow carries alpha. A legacy reveal tap must not wash out the ink.
+        if stroke.tool == .tape && stroke.tapeRevealed { alpha = 0.38 }
         let ink = PKInk(inkType,
                         color: PenPalette.color(appearance.color).withAlphaComponent(alpha))
 
@@ -1303,7 +1372,9 @@ final class PencilKitProjectionView: UIView {
                 let direction = atan2(lastPoint.y - firstPoint.y, lastPoint.x - firstPoint.x)
                 rolls = Array(repeating: direction + .pi / 2, count: samplePoints.count)
             } else {
-                rolls = samples.map { appearance.reactToRotation ? -CGFloat($0.roll) : 0 }
+                // Default upright ("tower") nib orientation (+π/2) when Pencil
+                // rotation is off or unavailable; Pencil Pro roll rotates around it.
+                rolls = samples.map { (appearance.reactToRotation ? -CGFloat($0.roll) : 0) + .pi / 2 }
             }
             primaryMaskPath = MarkerNib.sweptPath(points: samplePoints,
                                                  inkWidth: baseWidth, rolls: rolls)
@@ -1320,11 +1391,9 @@ final class PencilKitProjectionView: UIView {
             }
             let outline = TapeNib.sweptPath(points: samplePoints,
                                            height: max(8, baseWidth), rolls: rolls)
-            // Both layers use the identical silhouette; the shadow's +1.5 pt
-            // offset comes from shadowTransform so the mask is never shifted
-            // twice.
+            // Revealed tape drops its shadow and becomes semi-transparent.
             primaryMaskPath = outline
-            tapeShadowMaskPath = outline
+            tapeShadowMaskPath = stroke.tapeRevealed ? nil : outline
         } else if isBrush {
             // PencilKit's point-size floor erased the thin half of a brush
             // stroke; the same convex nib hull as the live renderer keeps
@@ -1411,7 +1480,7 @@ final class PencilKitProjectionView: UIView {
         result.reserveCapacity(patternGroups.count * (stroke.tool == .tape ? 2 : 1))
         for group in patternGroups {
             guard let path = makePath(group.map(localPoint)) else { continue }
-            if stroke.tool == .tape {
+            if stroke.tool == .tape && !stroke.tapeRevealed {
                 let shadowAlpha = 0.22 * alpha
                 let shadowInk = PKInk(inkType,
                     color: UIColor.gray.withAlphaComponent(shadowAlpha))

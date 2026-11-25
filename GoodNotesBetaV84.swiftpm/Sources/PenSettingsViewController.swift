@@ -12,8 +12,12 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     var onChange: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
     var onRemoveTapes: (() -> Void)?
+    var onRevealAllTapes: (() -> Void)?
+    var onHideAllTapes: (() -> Void)?
     var onChooseKind: ((AccessoryButton) -> Void)?
     var hasTapes = false
+    var hasCoveredTapes = false
+    var hasRevealedTapes = false
     private var details = false
     private let header = UIView()
     private let heading = UILabel()
@@ -454,6 +458,57 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         }, for: .touchUpInside)
         append(button, height: 50)
     }
+
+    private func groupedActionRows(_ items: [(title: String, enabled: Bool,
+                                              destructive: Bool, action: () -> Void)]) {
+        guard !items.isEmpty else { return }
+        let rowHeight: CGFloat = 50
+        let container = UIView()
+        container.backgroundColor = .clear
+        for (idx, item) in items.enumerated() {
+            let button = RoundedActionButton(frame: .zero)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            if items.count == 1 {
+                button.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                              .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else if idx == 0 {
+                button.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            } else if idx == items.count - 1 {
+                button.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else {
+                button.layer.maskedCorners = []
+            }
+            button.setLabel(item.title, destructive: item.destructive)
+            button.isEnabled = item.enabled
+            button.alpha = item.enabled ? 1 : 0.42
+            button.addAction(UIAction { [weak self] _ in
+                self?.selectedOption(button, pencil: button.wasPressedByPencil)
+                item.action()
+            }, for: .touchUpInside)
+            container.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                button.topAnchor.constraint(equalTo: container.topAnchor,
+                                            constant: CGFloat(idx) * rowHeight),
+                button.heightAnchor.constraint(equalToConstant: rowHeight)
+            ])
+            if idx > 0 {
+                let separator = UIView()
+                separator.translatesAutoresizingMaskIntoConstraints = false
+                separator.backgroundColor = AppTheme.border
+                container.addSubview(separator)
+                NSLayoutConstraint.activate([
+                    separator.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                    separator.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                    separator.topAnchor.constraint(equalTo: container.topAnchor,
+                                                   constant: CGFloat(idx) * rowHeight),
+                    separator.heightAnchor.constraint(equalToConstant: 1)
+                ])
+            }
+        }
+        append(container, height: CGFloat(items.count) * rowHeight)
+    }
     private func edit(_ change: (inout PenFamilyOptions) -> Void) {
         store.edit(family, change)
         if adjustingSlider {
@@ -538,34 +593,37 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         optionsButton.isHidden = details || sizing == nil
         if let index = sizing {
             if details {
+                let currentAtDefault =
+                    abs(options.sizes[index] - family.initialSizes[index]) < 0.001 &&
+                    options.patterns[index] == .solid
                 let allStrokesAtDefaults = (0..<min(options.sizes.count, family.initialSizes.count)).allSatisfy { slot in
                     abs(options.sizes[slot] - family.initialSizes[slot]) < 0.001 &&
                     options.patterns[slot] == .solid
                 }
-                actionRow("Strich zurücksetzen", destructive: true) { [weak self] in
-                    guard let self else { return }
-                    self.confirm("Strich zurücksetzen") {
-                        self.edit { o in
-                            o.sizes[index] = self.family.initialSizes[index]
-                            o.patterns[index] = .solid
-                        }
-                        self.rebuild()
-                    }
-                }
-                actionRow("Alle Striche zurücksetzen",
-                          enabled: !allStrokesAtDefaults,
-                          destructive: true) { [weak self] in
-                    guard let self else { return }
-                    self.confirm("Alle Striche zurücksetzen") {
-                        self.edit { o in
-                            for slot in 0..<min(o.sizes.count, self.family.initialSizes.count) {
-                                o.sizes[slot] = self.family.initialSizes[slot]
-                                o.patterns[slot] = .solid
+                groupedActionRows([
+                    (title: "Strich zurücksetzen", enabled: !currentAtDefault, destructive: true, action: { [weak self] in
+                        guard let self else { return }
+                        self.confirm("Strich zurücksetzen") {
+                            self.edit { o in
+                                o.sizes[index] = self.family.initialSizes[index]
+                                o.patterns[index] = .solid
                             }
+                            self.rebuild()
                         }
-                        self.rebuild()
-                    }
-                }
+                    }),
+                    (title: "Alle Striche zurücksetzen", enabled: !allStrokesAtDefaults, destructive: true, action: { [weak self] in
+                        guard let self else { return }
+                        self.confirm("Alle Striche zurücksetzen") {
+                            self.edit { o in
+                                for slot in 0..<min(o.sizes.count, self.family.initialSizes.count) {
+                                    o.sizes[slot] = self.family.initialSizes[slot]
+                                    o.patterns[slot] = .solid
+                                }
+                            }
+                            self.rebuild()
+                        }
+                    })
+                ])
             } else {
                 if family == .main || family == .shape {
                     patternCards(options.patterns[index], at: index)
@@ -676,6 +734,22 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             actionRow("Alle Tapes entfernen", enabled: hasTapes, destructive: true) { [weak self] in
                 self?.confirm("Alle Tapes entfernen") { self?.onRemoveTapes?() }
             }
+            groupedActionRows([
+                (title: "Alle Tapes aufdecken", enabled: hasCoveredTapes, destructive: false, action: { [weak self] in
+                    guard let self else { return }
+                    self.onRevealAllTapes?()
+                    self.hasCoveredTapes = false
+                    self.hasRevealedTapes = self.hasTapes
+                    self.rebuild()
+                }),
+                (title: "Alle Tapes zudecken", enabled: hasRevealedTapes, destructive: false, action: { [weak self] in
+                    guard let self else { return }
+                    self.onHideAllTapes?()
+                    self.hasRevealedTapes = false
+                    self.hasCoveredTapes = self.hasTapes
+                    self.rebuild()
+                })
+            ])
             resetRow()
         } else {
             toggle("An anderen Formen ausrichten", value: options.alignShapes) { [weak self] on in

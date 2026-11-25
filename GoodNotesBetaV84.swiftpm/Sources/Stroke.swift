@@ -332,6 +332,52 @@ struct InkStroke: Codable, Identifiable, Equatable {
     var noteParent: UUID? = nil
     var noteCollapsed = false
     var noteOpenShape: InkShape? = nil
+    /// V84: Tape can be temporarily revealed (no shadow, semi-transparent) on tap.
+    var tapeRevealed = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, tool, samples, shape, wasPrecisionClipped, wasShapeFragment,
+             isClosedFragment, appearance, isNote, noteParent, noteCollapsed,
+             noteOpenShape, tapeRevealed
+    }
+
+    init(id: UUID = UUID(), tool: DrawingTool = .fineliner,
+         samples: [StrokeSample], shape: InkShape? = nil,
+         wasPrecisionClipped: Bool = false, wasShapeFragment: Bool = false,
+         isClosedFragment: Bool = false, appearance: InkAppearance = InkAppearance(),
+         isNote: Bool = false, noteParent: UUID? = nil, noteCollapsed: Bool = false,
+         noteOpenShape: InkShape? = nil, tapeRevealed: Bool = false) {
+        self.id = id
+        self.tool = tool
+        self.samples = samples
+        self.shape = shape
+        self.wasPrecisionClipped = wasPrecisionClipped
+        self.wasShapeFragment = wasShapeFragment
+        self.isClosedFragment = isClosedFragment
+        self.appearance = appearance
+        self.isNote = isNote
+        self.noteParent = noteParent
+        self.noteCollapsed = noteCollapsed
+        self.noteOpenShape = noteOpenShape
+        self.tapeRevealed = tapeRevealed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        tool = (try? c.decode(DrawingTool.self, forKey: .tool)) ?? .fineliner
+        samples = (try? c.decode([StrokeSample].self, forKey: .samples)) ?? []
+        shape = try? c.decode(InkShape.self, forKey: .shape)
+        wasPrecisionClipped = (try? c.decode(Bool.self, forKey: .wasPrecisionClipped)) ?? false
+        wasShapeFragment = (try? c.decode(Bool.self, forKey: .wasShapeFragment)) ?? false
+        isClosedFragment = (try? c.decode(Bool.self, forKey: .isClosedFragment)) ?? false
+        appearance = (try? c.decode(InkAppearance.self, forKey: .appearance)) ?? InkAppearance()
+        isNote = (try? c.decode(Bool.self, forKey: .isNote)) ?? false
+        noteParent = try? c.decode(UUID.self, forKey: .noteParent)
+        noteCollapsed = (try? c.decode(Bool.self, forKey: .noteCollapsed)) ?? false
+        noteOpenShape = try? c.decode(InkShape.self, forKey: .noteOpenShape)
+        tapeRevealed = (try? c.decode(Bool.self, forKey: .tapeRevealed)) ?? false
+    }
 
     mutating func setShape(_ newShape: InkShape) {
         let template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,
