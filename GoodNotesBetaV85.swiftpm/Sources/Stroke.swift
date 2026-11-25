@@ -334,11 +334,15 @@ struct InkStroke: Codable, Identifiable, Equatable {
     var noteOpenShape: InkShape? = nil
     /// V84: Tape can be temporarily revealed (no shadow, semi-transparent) on tap.
     var tapeRevealed = false
+    /// V85: Inserted image object backed by ImageAssetStore (lossless crop in 0...1).
+    var isImage = false
+    var imageAssetID: UUID? = nil
+    var imageCropRect: CGRect? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, tool, samples, shape, wasPrecisionClipped, wasShapeFragment,
              isClosedFragment, appearance, isNote, noteParent, noteCollapsed,
-             noteOpenShape, tapeRevealed
+             noteOpenShape, tapeRevealed, isImage, imageAssetID, imageCropRect
     }
 
     init(id: UUID = UUID(), tool: DrawingTool = .fineliner,
@@ -346,7 +350,8 @@ struct InkStroke: Codable, Identifiable, Equatable {
          wasPrecisionClipped: Bool = false, wasShapeFragment: Bool = false,
          isClosedFragment: Bool = false, appearance: InkAppearance = InkAppearance(),
          isNote: Bool = false, noteParent: UUID? = nil, noteCollapsed: Bool = false,
-         noteOpenShape: InkShape? = nil, tapeRevealed: Bool = false) {
+         noteOpenShape: InkShape? = nil, tapeRevealed: Bool = false,
+         isImage: Bool = false, imageAssetID: UUID? = nil, imageCropRect: CGRect? = nil) {
         self.id = id
         self.tool = tool
         self.samples = samples
@@ -360,6 +365,9 @@ struct InkStroke: Codable, Identifiable, Equatable {
         self.noteCollapsed = noteCollapsed
         self.noteOpenShape = noteOpenShape
         self.tapeRevealed = tapeRevealed
+        self.isImage = isImage
+        self.imageAssetID = imageAssetID
+        self.imageCropRect = imageCropRect
     }
 
     init(from decoder: Decoder) throws {
@@ -377,6 +385,9 @@ struct InkStroke: Codable, Identifiable, Equatable {
         noteCollapsed = (try? c.decode(Bool.self, forKey: .noteCollapsed)) ?? false
         noteOpenShape = try? c.decode(InkShape.self, forKey: .noteOpenShape)
         tapeRevealed = (try? c.decode(Bool.self, forKey: .tapeRevealed)) ?? false
+        isImage = (try? c.decode(Bool.self, forKey: .isImage)) ?? false
+        imageAssetID = try? c.decode(UUID.self, forKey: .imageAssetID)
+        imageCropRect = try? c.decode(CGRect.self, forKey: .imageCropRect)
     }
 
     mutating func setShape(_ newShape: InkShape) {

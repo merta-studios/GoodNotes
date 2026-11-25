@@ -25,10 +25,12 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     private let back = GlassBackButton(frame: .zero)
     private let optionsButton = GlassBackButton(frame: .zero)
     private let pageWindow = UIView()
-    private var scroll = UIScrollView()
+    private var scroll = BubbleScrollView()
     private var stack = UIStackView()
     private var contentHeight: CGFloat = 0
     private weak var previewView: PenWavePreview?
+    private weak var revealAllTapesButton: RoundedActionButton?
+    private weak var hideAllTapesButton: RoundedActionButton?
     private var adjustingSlider = false
     private var sliderRefreshTask: DispatchWorkItem?
     private lazy var optionFeedback: UISelectionFeedbackGenerator = {
@@ -72,7 +74,8 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         optionsButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
         optionsButton.addTarget(self, action: #selector(showDetails), for: .touchUpInside)
         header.addSubview(optionsButton)
-        scroll.alwaysBounceVertical = true
+        scroll.alwaysBounceVertical = false
+        scroll.isScrollEnabled = false
         scroll.delaysContentTouches = false
         scroll.canCancelContentTouches = true
         scroll.contentInsetAdjustmentBehavior = .never
@@ -97,9 +100,15 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         pageWindow.frame = CGRect(x: 10, y: 68, width: view.bounds.width - 20,
                                   height: max(0, view.bounds.height - 76))
         scroll.frame = pageWindow.bounds
-        stack.frame = CGRect(x: 0, y: 0, width: scroll.bounds.width,
-                             height: contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing)
+        let totalHeight = contentHeight + CGFloat(max(0, stack.arrangedSubviews.count - 1)) * stack.spacing
+        stack.frame = CGRect(x: 0, y: 0, width: scroll.bounds.width, height: totalHeight)
         scroll.contentSize = stack.bounds.size
+        let needsScroll = totalHeight > scroll.bounds.height + 1
+        scroll.isScrollEnabled = needsScroll
+        scroll.alwaysBounceVertical = needsScroll
+        if !needsScroll && scroll.contentOffset.y != 0 {
+            scroll.contentOffset = .zero
+        }
     }
 
     private func append(_ view: UIView, height: CGFloat) {
@@ -459,12 +468,14 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         append(button, height: 50)
     }
 
+    @discardableResult
     private func groupedActionRows(_ items: [(title: String, enabled: Bool,
-                                              destructive: Bool, action: () -> Void)]) {
-        guard !items.isEmpty else { return }
+                                              destructive: Bool, action: () -> Void)]) -> [RoundedActionButton] {
+        guard !items.isEmpty else { return [] }
         let rowHeight: CGFloat = 50
         let container = UIView()
         container.backgroundColor = .clear
+        var createdButtons: [RoundedActionButton] = []
         for (idx, item) in items.enumerated() {
             let button = RoundedActionButton(frame: .zero)
             button.translatesAutoresizingMaskIntoConstraints = false
@@ -486,6 +497,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                 item.action()
             }, for: .touchUpInside)
             container.addSubview(button)
+            createdButtons.append(button)
             NSLayoutConstraint.activate([
                 button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
                 button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -508,6 +520,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             }
         }
         append(container, height: CGFloat(items.count) * rowHeight)
+        return createdButtons
     }
     private func edit(_ change: (inout PenFamilyOptions) -> Void) {
         store.edit(family, change)
@@ -734,22 +747,31 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             actionRow("Alle Tapes entfernen", enabled: hasTapes, destructive: true) { [weak self] in
                 self?.confirm("Alle Tapes entfernen") { self?.onRemoveTapes?() }
             }
-            groupedActionRows([
+            let tapeButtons = groupedActionRows([
                 (title: "Alle Tapes aufdecken", enabled: hasCoveredTapes, destructive: false, action: { [weak self] in
                     guard let self else { return }
                     self.onRevealAllTapes?()
                     self.hasCoveredTapes = false
                     self.hasRevealedTapes = self.hasTapes
-                    self.rebuild()
+                    // Update enabled state in-place to avoid any re-layout slide animation.
+                    self.revealAllTapesButton?.isEnabled = false
+                    self.revealAllTapesButton?.alpha = 0.42
+                    self.hideAllTapesButton?.isEnabled = self.hasRevealedTapes
+                    self.hideAllTapesButton?.alpha = self.hasRevealedTapes ? 1 : 0.42
                 }),
                 (title: "Alle Tapes zudecken", enabled: hasRevealedTapes, destructive: false, action: { [weak self] in
                     guard let self else { return }
                     self.onHideAllTapes?()
                     self.hasRevealedTapes = false
                     self.hasCoveredTapes = self.hasTapes
-                    self.rebuild()
+                    self.revealAllTapesButton?.isEnabled = self.hasCoveredTapes
+                    self.revealAllTapesButton?.alpha = self.hasCoveredTapes ? 1 : 0.42
+                    self.hideAllTapesButton?.isEnabled = false
+                    self.hideAllTapesButton?.alpha = 0.42
                 })
             ])
+            revealAllTapesButton = tapeButtons.first
+            hideAllTapesButton = tapeButtons.count > 1 ? tapeButtons[1] : nil
             resetRow()
         } else {
             toggle("An anderen Formen ausrichten", value: options.alignShapes) { [weak self] on in
@@ -831,8 +853,11 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     private func transitionContent(forward: Bool, change: () -> Void) {
         view.layoutIfNeeded()
         let old = scroll
-        let replacement = UIScrollView()
-        replacement.alwaysBounceVertical = true
+        let replacement = BubbleScrollView()
+        replacement.alwaysBounceVertical = false
+        replacement.isScrollEnabled = false
+        replacement.delaysContentTouches = false
+        replacement.canCancelContentTouches = true
         replacement.contentInsetAdjustmentBehavior = .never
         let newStack = UIStackView()
         newStack.axis = .vertical
@@ -944,19 +969,21 @@ private final class PenWavePreview: UIView {
             }
         } else if family == .pencil {
             ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
-            let steps = 90
+            // Dense overlapping colored-pencil stamps showcasing authentic dry
+            // paper-tooth grain: whisper-light touch on left, rich bold press in
+            // the middle, and broad tilted shading on the right.
+            let steps = 150
             for i in 0...steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 let step = t * 36
                 let a = min(35, Int(step))
                 let point = CGPoint(x: points[a].x + (points[a + 1].x - points[a].x) * (step - CGFloat(a)),
                                     y: points[a].y + (points[a + 1].y - points[a].y) * (step - CGFloat(a)))
-                let diameter = max(2.4, width * 1.15)
-                // Showcase faint light-touch left, bold pressed center, and tilted hatching right.
-                let force: CGFloat = 0.22 + 0.68 * sin(.pi * t)
-                let altitude: CGFloat = t > 0.62 ? (.pi / 2 - (t - 0.62) * 2.4) : (.pi / 2)
+                let diameter = max(3.6, width * 1.45)
+                let force: CGFloat = 0.16 + 0.78 * pow(sin(.pi * t), 0.9)
+                let altitude: CGFloat = t > 0.60 ? (.pi / 2 - (t - 0.60) * 2.6) : (.pi / 2)
                 PencilGrain.draw(in: ctx, at: point, diameter: diameter,
-                    altitude: max(0.32, altitude),
+                    altitude: max(0.30, altitude),
                     azimuth: atan2(points[a + 1].y - points[a].y,
                                    points[a + 1].x - points[a].x),
                     force: force,
