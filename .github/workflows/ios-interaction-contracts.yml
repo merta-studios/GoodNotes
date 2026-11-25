@@ -26,17 +26,24 @@ jobs:
           for source in GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift; do
             xcrun swiftc -parse "$source"
           done
-      - name: Typecheck all iOS app sources
+      - name: Typecheck and diagnose all iOS app sources
         shell: bash
         run: |
           set -euo pipefail
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          cat > "$RUNNER_TEMP/resource_bundle_accessor.swift" <<'SWIFT'
+          import Foundation
+          extension Foundation.Bundle {
+              static let module: Bundle = .main
+          }
+          SWIFT
           set +e
-          OUTPUT=$(xcrun --sdk iphonesimulator swiftc -typecheck \
+          OUTPUT=$(xcrun --sdk iphonesimulator swiftc -emit-sil -o /dev/null \
             -parse-as-library \
             -sdk "$SDK" \
             -target arm64-apple-ios17.0-simulator \
             -module-name AppModule \
+            "$RUNNER_TEMP/resource_bundle_accessor.swift" \
             GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift 2>&1)
           STATUS=$?
           set -e
@@ -44,18 +51,21 @@ jobs:
           python3 - "$OUTPUT" <<'PY'
           import re, sys
           pattern = re.compile(r'^(.+?):(\d+):(\d+):\s+(error|warning):\s+(.*)$')
-          emitted = 0
+          errors = 0
+          warnings = 0
           for line in sys.argv[1].splitlines():
               m = pattern.match(line)
               if m:
                   path, line_no, col_no, level, msg = m.groups()
                   print(f"::{level} file={path},line={line_no},col={col_no}::{msg}")
-                  emitted += 1
-              elif "error:" in line:
+                  if level == "error":
+                      errors += 1
+                  else:
+                      warnings += 1
+              elif "error:" in line and not line.lstrip().startswith("|"):
                   print(f"::error::{line}")
-                  emitted += 1
-          if emitted == 0 and sys.argv[1].strip():
-              print(f"::notice::{sys.argv[1].strip()[:500]}")
+                  errors += 1
+          print(f"::notice::iOS swiftc diagnostics: {errors} error(s), {warnings} warning(s)")
           PY
           exit "$STATUS"
       - name: Run shape-chain geometry contract
