@@ -618,7 +618,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var canvasRect: CGRect = .zero { didSet { updatePencilKitSurfaceGeometry() } }
     private var zoom: CGFloat = 1 { didSet { updatePencilKitSurfaceGeometry() } }
     private var gestureZoom: CGFloat = 1
-    private let maximumZoom: CGFloat = 8
+    // At maximum zoom only 30 % of the sheet width remains visible.
+    private let maximumZoom: CGFloat = 1 / 0.30
     private var pan: CGPoint = .zero { didSet { updatePencilKitSurfaceGeometry() } }
     // Unrestricted finger translation is kept separately from the rubber-banded display.
     // Never feed the softened position back into the active gesture.
@@ -648,6 +649,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var springLastTimestamp: CFTimeInterval = 0
     private var springPanTarget: CGPoint = .zero
     private var springFreezePanTarget = false
+    private var springAnchorScreen: CGPoint?
+    private var springAnchorPage: CGPoint?
     private var hoverActive = false
     private var hasSeenPencilHover = false
     private var observedPencilRoll = false
@@ -1355,6 +1358,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.preparedPanel.alpha = 1
             self.preparedPanel.transform = .identity
         }
+    }
+
+    /// Bar-3 edits and history changes must not leave stale windows open.
+    /// The settings panel itself stays open while its own controls are used.
+    private func dismissBar3Windows(keepPenPanel: Bool = false) {
+        if !keepPenPanel { closePenPanel(animated: false) }
+        if openPopover != nil { closePopover(animated: false) }
+        if preparedPanelKind != nil { closePreparedPanel(restoreTool: false) }
     }
 
     private func closePreparedPanel(restoreTool: Bool) {
@@ -2373,6 +2384,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         eraserSizeIndex = button.index
         UserDefaults.standard.set(eraserSizeIndex, forKey: PreferenceKey.eraserSize)
         sizeButtons.forEach { $0.isSelectedSize = $0.index == eraserSizeIndex }
+        dismissBar3Windows()
         updateHoverCursor()
     }
 
@@ -2924,6 +2936,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func performUndo(steps: Int) {
         guard activePencil == nil, steps > 0, !undoStack.isEmpty else { return }
+        dismissBar3Windows()
         clearSelection()
         let before = page.strokes
         for _ in 0..<min(steps, undoStack.count) {
@@ -2950,6 +2963,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func performRedo(steps: Int) {
         guard activePencil == nil, steps > 0, !redoStack.isEmpty else { return }
+        dismissBar3Windows()
         clearSelection()
         let before = page.strokes
         for _ in 0..<min(steps, redoStack.count) {
@@ -4745,6 +4759,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             else {
                 self.penSettings.edit(family) { $0.activeSize = index }
                 self.refreshPenUI()
+                self.dismissBar3Windows()
             }
         }
         penDock.onColor = { [weak self] index, selected, source in
@@ -4755,6 +4770,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             else {
                 self.penSettings.edit(family) { $0.activeColor = index }
                 self.refreshPenUI()
+                self.dismissBar3Windows()
             }
         }
         penDock.onAddColor = { [weak self] source in
@@ -4956,7 +4972,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let panel = PenSettingsViewController(family: family, section: section, store: penSettings)
         panel.hasTapes = page.strokes.contains { $0.tool == .tape }
-        panel.onChange = { [weak self] in self?.refreshPenUI() }
+        panel.onChange = { [weak self] in
+            self?.refreshPenUI()
+            self?.dismissBar3Windows(keepPenPanel: true)
+        }
         panel.onInteraction = { [weak self] button, pencil in
             guard let self else { return }
             self.interactionFeedback(button, pencil: pencil)
@@ -6852,7 +6871,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             rawPoints[rawPoints.count - 1] = CGPoint(x: averageX, y: averageY)
         }
         let points: [CGPoint]
-        if appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 {
+        let straightMarker = stroke.tool == .highlighter && appearance.straightMarker &&
+            stroke.shape == nil && rawPoints.count > 1
+        if straightMarker {
+            points = [rawPoints[0], rawPoints[rawPoints.count - 1]]
+        } else if appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 {
             points = [rawPoints[0], rawPoints[rawPoints.count - 1]]
         } else if stroke.shape == nil && !stroke.wasPrecisionClipped &&
                     stroke.tool != .highlighter && stroke.tool != .tape &&
@@ -6926,7 +6949,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 diameter = max(0.7, width * BrushNib.widthFactor(
                     pressure: CGFloat(stroke.samples[0].force), sensitivity: appearance.pressure))
             } else if stroke.tool == .fineliner && appearance.kind == "fountain" {
-                let force = appearance.speedPressure ? CGFloat(0.5) : CGFloat(stroke.samples[0].force)
+                let force = fountainHoverForce
                 diameter = max(0.7, width * FountainNib.widthFactor(force: force,
                     sensitivity: appearance.pressure))
             } else { diameter = width }
@@ -6940,7 +6963,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let nib = TapeNib.sweptPath(points: [first], height: max(8, diameter),
                         rolls: [appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0])
                     ctx.saveGState()
-                    ctx.translateBy(x: 0, y: 0.5)
+                    ctx.translateBy(x: 0, y: 2.5)
                     ctx.addPath(nib)
                     ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
                     ctx.fillPath()
@@ -6982,7 +7005,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             // Linked shadow: the exact footprint, displaced below the tape.
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: 0.5)
+            ctx.translateBy(x: 0, y: 2.5)
             ctx.addPath(ribbon)
             ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
             ctx.fillPath()
@@ -7011,7 +7034,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // rectangle used by hover. One path and one transparency layer preserve a single
             // opacity across the whole stroke, even at turns and on roll.
             let rolls: [CGFloat]
-            if stroke.shape?.kind == .line,
+            if (stroke.shape?.kind == .line || straightMarker),
                let first = points.first, let last = points.last {
                 let direction = atan2(last.y - first.y, last.x - first.x)
                 rolls = Array(repeating: direction + .pi / 2, count: points.count)
@@ -7032,9 +7055,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let initialDistance = hypot(points[min(1, points.count - 1)].x - points[0].x,
                                         points[min(1, points.count - 1)].y - points[0].y)
             let initialInterval = stroke.samples[secondIndex].time - stroke.samples[firstIndex].time
-            let initialForce = appearance.speedPressure ? FountainNib.speedForce(
-                distance: initialDistance, interval: initialInterval) :
-                CGFloat(stroke.samples[firstIndex].force)
+            let initialForce = fountainHoverForce
             var eased = initialForce
             for i in points.indices {
                 let currentIndex = sourceIndices[i]
@@ -7043,8 +7064,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
                 let interval = stroke.samples[currentIndex].time - stroke.samples[previousIndex].time
                 let raw = CGFloat(stroke.samples[currentIndex].force)
-                let force = appearance.speedPressure ? FountainNib.speedForce(
-                    distance: distance, interval: interval) : raw
+                let force = i == 0 ? fountainHoverForce :
+                    (appearance.speedPressure ? FountainNib.speedForce(
+                        distance: distance, interval: interval) : raw)
                 eased += (force - eased) * 0.50
                 forces.append(eased)
                 rolls.append(-CGFloat(stroke.samples[currentIndex].roll))
@@ -7055,14 +7077,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 rotates: appearance.fountainRotation))
             ctx.fillPath()
         } else if stroke.tool == .fineliner && appearance.kind == "brush" {
-            // The first cap uses the actual initial Pencil force, not the
-            // later low-pass default; subsequent samples recover gradually.
-            var eased: CGFloat = CGFloat(stroke.samples[sourceIndices[0]].force)
+            // The first cap uses the same force as the hover preview so the
+            // stamp grows exactly as shown; later samples recover real force.
+            var eased: CGFloat = brushHoverForce
             var widths: [CGFloat] = []
             widths.reserveCapacity(points.count)
             for index in points.indices {
                 let sampleIndex = sourceIndices[index]
-                let rawForce = CGFloat(stroke.samples[sampleIndex].force)
+                let rawForce = index == 0 ? brushHoverForce :
+                    CGFloat(stroke.samples[sampleIndex].force)
                 let previousIndex = sourceIndices[max(0, index - 1)]
                 let distance = index == 0 ? 0 : hypot(points[index].x - points[index - 1].x,
                                                      points[index].y - points[index - 1].y)
@@ -7826,6 +7849,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else { shape = fitted ?? polygon }
             guard let shape else { return }
             self.heldShape = shape
+            // A recognised geometric shape uses the round marker tip; the
+            // rolled capsule belongs only to freehand rounded strokes.
+            if self.page.strokes[index].tool == .highlighter,
+               self.page.strokes[index].appearance.kind == "rounded" {
+                self.page.strokes[index].appearance.kind = "round"
+            }
             self.page.strokes[index].setShape(shape)
             let dirty = self.dirtyRect(for: self.page.strokes[index], frame: self.pageFrame)
             self.invalidateInk(dirty)
@@ -8661,10 +8690,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return CGPoint(x: min(x, max(-x, pan.x)), y: min(y, max(-y, pan.y)))
     }
 
+    private func anchoredPan(at settledZoom: CGFloat) -> CGPoint? {
+        guard let screen = springAnchorScreen, let page = springAnchorPage else { return nil }
+        let desired = CGPoint(x: screen.x - canvasRect.midX - page.x * settledZoom,
+                              y: screen.y - canvasRect.midY - page.y * settledZoom)
+        let limitX = panLimit(pageSize.width, viewport: canvasRect.width)
+        let limitY = panLimit(pageSize.height, viewport: canvasRect.height)
+        return CGPoint(x: min(limitX, max(-limitX, desired.x)),
+                       y: min(limitY, max(-limitY, desired.y)))
+    }
+
     private func startSpring() {
         let targetZoom = min(maximumZoom, max(1, zoom))
         springFreezePanTarget = abs(targetZoom - zoom) > 0.0003
-        springPanTarget = restingPanTarget(at: targetZoom)
+        if springFreezePanTarget {
+            // Keep the point under the fingers fixed while the zoom settles.
+            // UIScrollView does the same; using the old pan as the target made
+            // the sheet jump to an unrelated place on release.
+            let center = recognizerPinching ? recognizerPinchCenter :
+                (lastPinchCenter ?? CGPoint(x: canvasRect.midX, y: canvasRect.midY))
+            springAnchorScreen = center
+            springAnchorPage = CGPoint(x: (center.x - canvasRect.midX - pan.x) / zoom,
+                                       y: (center.y - canvasRect.midY - pan.y) / zoom)
+            springPanTarget = anchoredPan(at: targetZoom) ?? restingPanTarget(at: targetZoom)
+        } else {
+            springAnchorScreen = nil
+            springAnchorPage = nil
+            springPanTarget = restingPanTarget(at: targetZoom)
+        }
         let target = springPanTarget
         guard abs(targetZoom - zoom) > 0.0003 ||
               hypot(target.x - pan.x, target.y - pan.y) > 0.25 ||
@@ -8698,21 +8751,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let dt = springLastTimestamp == 0 ? 1 / 60 :
             min(1 / 30, max(1 / 240, now - springLastTimestamp))
         springLastTimestamp = now
-        if hypot(panVelocity.x, panVelocity.y) > 8 {
-            pan = rubberBand(CGPoint(x: pan.x + panVelocity.x * CGFloat(dt),
-                                     y: pan.y + panVelocity.y * CGFloat(dt)))
-            let decay = CGFloat(pow(0.998, dt * 1000))
-            panVelocity.x *= decay
-            panVelocity.y *= decay
-        } else { panVelocity = .zero }
         let targetZoom = min(maximumZoom, max(1, zoom))
         zoom += (targetZoom - zoom) * 0.12
-        // Preserve ordinary finger-pan inertia. Only a zoom release freezes
-        // the center target across the fit-to-viewport threshold.
-        if !springFreezePanTarget { springPanTarget = restingPanTarget(at: targetZoom) }
-        let target = springPanTarget
-        pan.x += (target.x - pan.x) * 0.12
-        pan.y += (target.y - pan.y) * 0.12
+        let target: CGPoint
+        if springFreezePanTarget, let anchored = anchoredPan(at: zoom) {
+            // Follow the pinch anchor during the zoom animation instead of
+            // interpolating two unrelated offsets. No visible position jump.
+            springPanTarget = anchored
+            panVelocity = .zero
+            pan.x += (anchored.x - pan.x) * 0.35
+            pan.y += (anchored.y - pan.y) * 0.35
+            target = anchored
+        } else {
+            if hypot(panVelocity.x, panVelocity.y) > 8 {
+                pan = rubberBand(CGPoint(x: pan.x + panVelocity.x * CGFloat(dt),
+                                         y: pan.y + panVelocity.y * CGFloat(dt)))
+                let decay = CGFloat(pow(0.998, dt * 1000))
+                panVelocity.x *= decay
+                panVelocity.y *= decay
+            } else { panVelocity = .zero }
+            springPanTarget = restingPanTarget(at: targetZoom)
+            pan.x += (springPanTarget.x - pan.x) * 0.12
+            pan.y += (springPanTarget.y - pan.y) * 0.12
+            target = springPanTarget
+        }
         if abs(targetZoom - zoom) < 0.0003 &&
            hypot(target.x - pan.x, target.y - pan.y) < 0.25 &&
            hypot(panVelocity.x, panVelocity.y) < 8 {

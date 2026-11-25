@@ -7,7 +7,10 @@ enum BrushNib {
     static func widthFactor(pressure: CGFloat, sensitivity: Int) -> CGFloat {
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
         let force = max(0, min(1, pressure))
-        return 0.30 + (0.65 + 11.9 * level * level) * force
+        // The selected millimetre width is the real brush body; pressure is
+        // added on top. Multiplying a tiny base by a huge gain was what made
+        // isolated spots balloon and made the smallest setting unusable.
+        return 1.0 + (0.6 + 2.4 * level) * force
     }
 
     static func sweptPath(points: [CGPoint], widths: [CGFloat]) -> CGPath {

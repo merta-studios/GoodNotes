@@ -60,6 +60,9 @@ final class PencilKitProjectionView: UIView {
     }
     private static var widthCalibrationCache: [WidthCalibrationMode: WidthCalibration] = [:]
     private static let calibrationPointSize: CGFloat = 3
+    /// Hover and the first painted sample use one force; otherwise the cursor
+    /// and the first ink segment disagree before real pressure has arrived.
+    private static let hoverForce: CGFloat = 0.42
     private static let calibrationRasterScale: CGFloat = 4
     private static let calibrationProbeLength: CGFloat = 64
 
@@ -844,8 +847,11 @@ final class PencilKitProjectionView: UIView {
         let appearance = stroke.appearance
         let straightTape = stroke.tool == .tape && appearance.straightTape &&
             stroke.samples.count > 1
+        let straightMarker = stroke.tool == .highlighter && appearance.straightMarker &&
+            stroke.shape == nil && stroke.samples.count > 1
         let samples: [StrokeSample]
         if straightTape, let last = stroke.samples.last { samples = [first, last] }
+        else if straightMarker, let last = stroke.samples.last { samples = [first, last] }
         else { samples = stroke.samples }
 
         let requestedReferenceWidth = CGFloat(max(0.1, appearance.widthMM) / 148) *
@@ -875,6 +881,7 @@ final class PencilKitProjectionView: UIView {
         }
 
         let isFountain = stroke.tool == .fineliner && appearance.kind == "fountain"
+        let isBrush = stroke.tool == .fineliner && appearance.kind == "brush"
         let fountainSharpness = CGFloat(max(0, min(100, appearance.sharpness))) / 100
         let fountainRounding = CGFloat(max(0, min(3, appearance.rounding))) / 3
         let fountainCapLength = max(2, baseWidth *
@@ -894,12 +901,15 @@ final class PencilKitProjectionView: UIView {
         // with the same millimetre geometry the live renderer uses.
         var referencePoints: [PKStrokePoint] = []
         referencePoints.reserveCapacity(samples.count + 1)
-        var easedForce = CGFloat(first.force).clamped(to: 0...1)
+        var easedForce: CGFloat = (isFountain || isBrush) ? Self.hoverForce :
+            CGFloat(first.force).clamped(to: 0...1)
         var previousTime = first.time
         var previousLocation = location(for: first)
         var distanceAlong: CGFloat = 0
         var pencilMaskWidths: [CGFloat] = []
+        var pencilMaskForces: [CGFloat] = []
         pencilMaskWidths.reserveCapacity(samples.count)
+        pencilMaskForces.reserveCapacity(samples.count)
         // Brush and fountain use the exact same nib outlines on paper as in
         // the live renderer: point sizes alone cannot carry extreme pressure
         // ratios without hitting PencilKit's invisible-size floor.
@@ -909,8 +919,7 @@ final class PencilKitProjectionView: UIView {
         var fountainMaskRolls: [CGFloat] = []
         fountainMaskForces.reserveCapacity(samples.count)
         fountainMaskRolls.reserveCapacity(samples.count)
-        let isBrush = stroke.tool == .fineliner && appearance.kind == "brush"
-        var brushEasedForce = CGFloat(first.force).clamped(to: 0...1)
+        var brushEasedForce: CGFloat = Self.hoverForce
         for (index, sample) in samples.enumerated() {
             let point = location(for: sample)
             let rawForce = CGFloat(sample.force).clamped(to: 0...1)
@@ -920,7 +929,9 @@ final class PencilKitProjectionView: UIView {
                                                   point.y - previousLocation.y)
             distanceAlong += distance
             let force: CGFloat
-            if isFountain && appearance.speedPressure {
+            if index == 0 && (isFountain || isBrush) {
+                force = Self.hoverForce
+            } else if isFountain && appearance.speedPressure {
                 force = FountainNib.speedForce(distance: distance, interval: interval)
             } else {
                 force = rawForce
@@ -963,6 +974,7 @@ final class PencilKitProjectionView: UIView {
                 let shapingForce = appearance.pencilPressure ? rawForce : 0.35
                 pencilMaskWidths.append(max(1.5, baseWidth *
                     (0.40 + 0.60 * shapingForce)))
+                pencilMaskForces.append(shapingForce)
             }
             let minorFactor: CGFloat
             if isFountain {
@@ -979,7 +991,8 @@ final class PencilKitProjectionView: UIView {
             } else if stroke.tool == .fineliner && appearance.kind == "fountain" {
                 rotation = appearance.fountainRotation ? -CGFloat(sample.roll) : 0
             } else if stroke.tool == .highlighter && appearance.kind == "rounded" {
-                rotation = appearance.reactToRotation ? -CGFloat(sample.roll) : 0
+                rotation = straightMarker ? straightMarkerAngle(samples) :
+                    (appearance.reactToRotation ? -CGFloat(sample.roll) : 0)
             } else if stroke.tool == .tape {
                 rotation = appearance.reactToRotation ? -CGFloat(sample.roll) : 0
             } else {
@@ -1041,7 +1054,7 @@ final class PencilKitProjectionView: UIView {
         if stroke.tool == .highlighter, appearance.kind == "rounded" {
             let points = samples.map { location(for: $0) }
             let rolls: [CGFloat]
-            if stroke.shape?.kind == .line,
+            if stroke.shape?.kind == .line || straightMarker,
                let first = points.first, let last = points.last {
                 let direction = atan2(last.y - first.y, last.x - first.x)
                 rolls = Array(repeating: direction + .pi / 2, count: points.count)
@@ -1064,7 +1077,7 @@ final class PencilKitProjectionView: UIView {
             }
             let outline = TapeNib.sweptPath(points: points,
                                            height: max(8, baseWidth), rolls: rolls)
-            // Both layers use the identical silhouette; the shadow's +2.5 pt
+            // Both layers use the identical silhouette; the shadow's +0.5 pt
             // offset comes from shadowTransform so the mask is never shifted
             // twice.
             primaryMaskPath = outline
@@ -1072,8 +1085,8 @@ final class PencilKitProjectionView: UIView {
         } else if stroke.tool == .pencil {
             // A pressure-shaped ribbon keeps the pencil grain on PencilKit and
             // restores visible hand pressure instead of a flat, noobig stripe.
-            primaryMaskPath = pencilRibbonPath(points: samples.map { location(for: $0) },
-                                               widths: pencilMaskWidths)
+            primaryMaskPath = pencilGrainMaskPath(points: samples.map { location(for: $0) },
+                widths: pencilMaskWidths, forces: pencilMaskForces)
             tapeShadowMaskPath = nil
         } else if isBrush {
             // PencilKit's point-size floor erased the thin half of a brush
@@ -1111,7 +1124,7 @@ final class PencilKitProjectionView: UIView {
         let scaleY = min(256, max(0.001, referenceHeight / calibration.renderedHeight))
         let strokeTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
         let shadowTransform = CGAffineTransform(a: scaleX, b: 0, c: 0,
-                                                d: scaleY, tx: 0, ty: 2.5)
+                                                d: scaleY, tx: 0, ty: 0.5)
         func localMask(_ path: CGPath?) -> UIBezierPath? {
             guard let path else { return nil }
             let result = UIBezierPath(cgPath: path)
@@ -1340,20 +1353,59 @@ final class PencilKitProjectionView: UIView {
         }
     }
 
+    private static func straightMarkerAngle(_ samples: [StrokeSample]) -> CGFloat {
+        guard let first = samples.first, let last = samples.last else { return 0 }
+        let a = location(for: first), b = location(for: last)
+        return atan2(b.y - a.y, b.x - a.x)
+    }
+
+    /// A pencil is not a uniform fineliner: a narrower core plus two faint
+    /// offset grain ribbons give PencilKit's textured ink actual hatching.
+    /// Both density and width follow pressure, so hard strokes darken and
+    /// spread while light strokes stay fine and open.
+    private static func pencilGrainMaskPath(points: [CGPoint], widths: [CGFloat],
+                                             forces: [CGFloat]) -> CGPath {
+        let path = CGMutablePath()
+        guard !points.isEmpty else { return path }
+        let coreWidths = widths.map { max(1.0, $0 * 0.74) }
+        path.addPath(pencilRibbonPath(points: points, widths: coreWidths))
+        guard points.count > 1 else { return path }
+        for side in [-1.0, 1.0] as [CGFloat] {
+            var centers: [CGPoint] = []
+            var diameters: [CGFloat] = []
+            centers.reserveCapacity(points.count)
+            diameters.reserveCapacity(points.count)
+            for index in points.indices {
+                let before = points[max(0, index - 1)]
+                let after = points[min(points.count - 1, index + 1)]
+                let dx = after.x - before.x, dy = after.y - before.y
+                let length = max(0.0001, hypot(dx, dy))
+                let force = forces.indices.contains(index) ? forces[index] : 0.5
+                let offset = side * (coreWidths[index] / 2 +
+                    max(0.4, coreWidths[index] * 0.10))
+                centers.append(CGPoint(x: points[index].x - dy / length * offset,
+                                       y: points[index].y + dx / length * offset))
+                diameters.append(max(0.5, coreWidths[index] * (0.12 + 0.16 * force)))
+            }
+            path.addPath(pencilRibbonPath(points: centers, widths: diameters))
+        }
+        return path
+    }
+
     private static func pencilRibbonPath(points: [CGPoint], widths: [CGFloat]) -> CGPath {
         let path = CGMutablePath()
         guard let maximumWidth = widths.max() else { return path }
         let kept = StrokePointDecimator.indices(points,
             minDistance: max(1.5, maximumWidth * 0.12))
         var previous: [CGPoint] = []
+        var reference: [CGPoint]?
         for index in kept {
             let width = widths.indices.contains(index) ? widths[index] : maximumWidth
             let current = circularOutline(at: points[index], radius: max(0.75, width / 2))
             let polygon = previous.isEmpty ? current : MarkerNib.hull(previous + current)
-            if let first = polygon.first {
-                path.move(to: first)
-                for vertex in polygon.dropFirst() { path.addLine(to: vertex) }
-                path.closeSubpath()
+            if reference == nil { reference = polygon }
+            if let reference {
+                MarkerNib.appendOrientedPolygon(polygon, matching: reference, to: path)
             }
             previous = current
         }
