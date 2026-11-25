@@ -170,6 +170,6 @@ for request in (8.1, 8.5, 10., 50.):
 assert abs(89*pi/180) < pi/2 <= abs(90*pi/180)
 assert max(0, abs(89*pi/180) - pi/2) == 0
 assert abs(max(0, abs(100*pi/180) - pi/2) - 10*pi/180) < 1e-10
-assert "angle = signedBeyond" in view  # V85 (#6): clockwise roll rotates right (+angle).
+assert "angle = -signedBeyond" in view  # V87 (#4): barrel roll flipped back & pivoted around Apple Pencil point.
 assert "let snappedAngle = CGFloat(direction) * eighthTurn" in view  # Shared 45-degree line guide.
 print("OK: bar arcs, docks, canvas, rotated corner resize, snapping, history and geometry")

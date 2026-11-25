@@ -625,13 +625,18 @@ final class EmptyRadialBar: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        // V85: ~25% closer to Pencil hover position (114 -> 85.5 pt center radius)
-        // and rotated 5° left (counter-clockwise) across all four orientations.
-        let radius = min(bounds.width, bounds.height) / 2 - 73.5
+        let hoverCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        // V87 (#5): Restore original pre-V85 larger circle radius (114 pt) and
+        // gentle arc curvature while keeping the exact V85/V86 closer gap
+        // (61.2 pt from hover position to inner edge) by shifting the circle's
+        // center 28.5 pt behind the hover position along -midAngle.
+        let radius = min(bounds.width, bounds.height) / 2 - 45.0
+        let centerOffset: CGFloat = 28.5
         let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
         let midAngle = CGFloat((sector + 2) & 3) * .pi / 2 + .pi / 4 - 5 * .pi / 180
+        let center = CGPoint(x: hoverCenter.x - centerOffset * cos(midAngle),
+                             y: hoverCenter.y - centerOffset * sin(midAngle))
         let span = min(CGFloat.pi * 0.72, (.pi / 2) * (126.0 / max(1, radius)))
         let start = midAngle - span / 2
         let end = midAngle + span / 2
@@ -681,6 +686,20 @@ final class GlassBackButton: GlassCloseButton {
         accessibilityLabel = "Zurück"
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+}
+
+/// V87 (#17): Circular Liquid Glass icon button matching `GlassCloseButton`
+/// for the Images window `+` import menu and Settings gear controls.
+final class GlassIconButton: GlassCloseButton {
+    init(systemName: String, accessibilityLabel label: String, pointSize: CGFloat = 17) {
+        super.init(frame: .zero)
+        var style = configuration
+        style?.image = UIImage(systemName: systemName, withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold))
+        configuration = style
+        accessibilityLabel = label
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(systemName:accessibilityLabel:)") }
 }
 
 final class LassoModeChoice: AccessoryButton {

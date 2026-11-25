@@ -2,7 +2,8 @@ import UIKit
 
 enum SelectionAction: Equatable, Hashable {
     case recolor, strokeSettings, pointsMode, duplicate, delete, resize, menu,
-         cut, front, back, copy, paste, screenshot, fold, unfold, cropImage
+         cut, front, back, copy, paste, screenshot, fold, unfold, cropImage,
+         lockImages
 }
 
 // Small original glyphs for the selection bar. The edit menu itself is UIKit's
@@ -48,6 +49,13 @@ enum SelectionGlyph {
         if action == .strokeSettings { return UIImage(named: "B05Thickness") }
         if action == .pointsMode { return UIImage(named: "B05BezierPoints") }
         if action == .delete { return UIImage(systemName: "trash") }
+        if action == .lockImages {
+            // V87 (#18): Temporary placeholder icon until the user provides a custom asset.
+            let cfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+            let accent = UIColor(red: 0.20, green: 0.66, blue: 0.33, alpha: 1)
+            return UIImage(systemName: "lock.fill", withConfiguration: cfg)?
+                .withTintColor(accent, renderingMode: .alwaysOriginal)
+        }
         if action != .copy && action != .duplicate && action != .resize { return nil }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
         return renderer.image { context in

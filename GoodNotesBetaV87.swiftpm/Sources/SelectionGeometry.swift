@@ -253,6 +253,34 @@ enum SelectionGeometry {
         return best
     }
 
+    private static func strokeCrossesPolygon(_ stroke: InkStroke,
+                                             polygon: [CGPoint],
+                                             minX: CGFloat, maxX: CGFloat,
+                                             minY: CGFloat, maxY: CGFloat,
+                                             requiredCrossings: Int) -> Bool {
+        let count = stroke.samples.count
+        guard count >= 2, polygon.count >= 3 else { return false }
+        let polyCount = polygon.count
+        var crossings = 0
+        let totalSegments = stroke.isClosedFragment ? count : (count - 1)
+        for sIdx in 0..<totalSegments {
+            let a = stroke.samples[sIdx].point
+            let b = stroke.samples[(sIdx + 1) % count].point
+            // Fast AABB reject per stroke segment.
+            if max(a.x, b.x) < minX || min(a.x, b.x) > maxX ||
+               max(a.y, b.y) < minY || min(a.y, b.y) > maxY { continue }
+            for pIdx in 0..<polyCount {
+                let c = polygon[pIdx]
+                let d = polygon[(pIdx + 1) % polyCount]
+                if segmentsCross(a, b, c, d) {
+                    crossings += 1
+                    if crossings >= requiredCrossings { return true }
+                }
+            }
+        }
+        return false
+    }
+
     static func selectedIDs(in strokes: [InkStroke], polygon: [CGPoint],
                             mode: LassoMode, includePen: Bool) -> Set<UUID> {
         guard polygon.count >= 3 else { return [] }
@@ -266,6 +294,8 @@ enum SelectionGeometry {
         let indexedPolygon = mode == .rectangle ? nil :
             SelectionCoverage.Polygon(points: polygon, aspect: aspect)
         return Set(strokes.compactMap { stroke -> UUID? in
+            // V87 (#18): Locked images are permanently unselectable until unlocked in Settings.
+            if stroke.isLocked { return nil }
             guard includePen || stroke.tool != .fineliner else { return nil }
             let halfWidth = paintedHalfWidth(for: stroke)
             let expandedMinX = minX - halfWidth, expandedMaxX = maxX + halfWidth
@@ -298,6 +328,18 @@ enum SelectionGeometry {
                    (polygon.first.map { contains($0, polygon: corners) } ?? false) {
                     return stroke.id
                 }
+                // Also select image if the lasso crosses any edge of the image frame.
+                if corners.count == 4 {
+                    for i in 0..<4 {
+                        let ea = corners[i], eb = corners[(i + 1) % 4]
+                        for j in polygon.indices {
+                            if segmentsCross(ea, eb, polygon[j], polygon[(j + 1) % polygon.count]) {
+                                return stroke.id
+                            }
+                        }
+                    }
+                }
+                return nil
             }
             // A contour wholly INSIDE a filled shape selects its fill; an
             // unfilled outline still requires contact with the actual painted ink.
@@ -305,10 +347,41 @@ enum SelectionGeometry {
                containsShapeInterior(center, stroke: stroke) {
                 return stroke.id
             }
-            guard SelectionCoverage.meetsThreshold(sampleCount: stroke.samples.count,
-                aspect: aspect, threshold: 0.08,
-                pointAt: { stroke.samples[$0].point }, contains: containsCenter) else { return nil }
-            return stroke.id
+            // V87 (#7): Reliable Lasso selection — geometric shapes/fragments
+            // select reliably whenever the lasso catches any outline point or
+            // crosses an edge (while still never selecting unfilled shapes from
+            // their empty interior), and regular ink uses a responsive 0.04
+            // coverage threshold or explicit boundary crossings.
+            let isGeometric = stroke.shape != nil || stroke.wasShapeFragment
+            if isGeometric {
+                for sample in stroke.samples {
+                    let p = sample.point
+                    if p.x >= expandedMinX && p.x <= expandedMaxX &&
+                       p.y >= expandedMinY && p.y <= expandedMaxY &&
+                       containsCenter(p) {
+                        return stroke.id
+                    }
+                }
+                if strokeCrossesPolygon(stroke, polygon: polygon,
+                                        minX: expandedMinX, maxX: expandedMaxX,
+                                        minY: expandedMinY, maxY: expandedMaxY,
+                                        requiredCrossings: 1) {
+                    return stroke.id
+                }
+                return nil
+            }
+            if SelectionCoverage.meetsThreshold(sampleCount: stroke.samples.count,
+                aspect: aspect, threshold: 0.04,
+                pointAt: { stroke.samples[$0].point }, contains: containsCenter) {
+                return stroke.id
+            }
+            if strokeCrossesPolygon(stroke, polygon: polygon,
+                                    minX: expandedMinX, maxX: expandedMaxX,
+                                    minY: expandedMinY, maxY: expandedMaxY,
+                                    requiredCrossings: 2) {
+                return stroke.id
+            }
+            return nil
         })
     }
 
@@ -350,7 +423,7 @@ enum SelectionGeometry {
     // circles, ovals, and rectangles are never selected inside their empty interior).
     static func hitEditableShape(_ point: CGPoint, strokes: [InkStroke], radius: CGFloat) -> UUID? {
         for stroke in strokes.reversed() {
-            guard !stroke.isNote, !stroke.isImage, stroke.tool != .tape,
+            guard !stroke.isLocked, !stroke.isNote, !stroke.isImage, stroke.tool != .tape,
                   stroke.shape != nil || stroke.wasShapeFragment else { continue }
             if stroke.appearance.fillOpacity >= 0.1 &&
                isClosedShape(stroke) && containsShapeInterior(point, stroke: stroke) {
@@ -371,7 +444,7 @@ enum SelectionGeometry {
 
     static func hit(_ point: CGPoint, strokes: [InkStroke],
                     radius: CGFloat, includePen: Bool) -> UUID? {
-        for stroke in strokes.reversed() where includePen || stroke.tool != .fineliner {
+        for stroke in strokes.reversed() where !stroke.isLocked && (includePen || stroke.tool != .fineliner) {
             if stroke.isNote && StickyNoteGeometry.contains(point, note: stroke) {
                 return stroke.id
             }

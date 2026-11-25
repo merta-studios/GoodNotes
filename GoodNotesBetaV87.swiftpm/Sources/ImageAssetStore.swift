@@ -231,6 +231,54 @@ enum ImageGeometry {
         return updated
     }
 
+    /// V87 (#16): Replaces the image stroke's bitmap with a processed result
+    /// (3D perspective-corrected scan, Freihand cutout, or Chroma Key output),
+    /// preserving the stroke's on-page center and rotation while matching the
+    /// new aspect ratio cleanly.
+    static func applyingProcessedImage(_ image: UIImage, to stroke: InkStroke) -> InkStroke {
+        let registered = ImageAssetStore.shared.register(image)
+        let c = corners(of: stroke)
+        let aspect = InkGeometry.pageAspect
+        let center = CGPoint(
+            x: c.reduce(0) { $0 + $1.x } / CGFloat(max(1, c.count)),
+            y: c.reduce(0) { $0 + $1.y } / CGFloat(max(1, c.count))
+        )
+        let uX = c[1].x - c[0].x
+        let uY = (c[1].y - c[0].y) * aspect
+        let vX = c[3].x - c[0].x
+        let vY = (c[3].y - c[0].y) * aspect
+        let oldW = max(0.02, hypot(uX, uY))
+        let oldH = max(0.02, hypot(vX, vY))
+        let ux = uX / oldW, uy = uY / oldW
+        let vx = vX / oldH, vy = vY / oldH
+        let newRatio = max(0.1, min(10.0, registered.pixelSize.width / max(1, registered.pixelSize.height)))
+        let area = oldW * oldH
+        var newW = sqrt(area * newRatio)
+        var newH = newW / newRatio
+        let maxSide = max(oldW, oldH) * 1.35
+        if max(newW, newH) > maxSide {
+            let s = maxSide / max(newW, newH)
+            newW *= s; newH *= s
+        }
+        let hw = newW * 0.5, hh = newH * 0.5
+        func pt(_ du: CGFloat, _ dv: CGFloat) -> CGPoint {
+            let px = du * ux + dv * vx
+            let py = du * uy + dv * vy
+            return CGPoint(x: center.x + px, y: center.y + py / aspect)
+        }
+        let nTL = pt(-hw, -hh)
+        let nTR = pt(hw, -hh)
+        let nBR = pt(hw, hh)
+        let nBL = pt(-hw, hh)
+        let shape = InkShape(kind: .rectangle, start: nTL, end: nBR,
+                             corners: [nTL, nTR, nBR, nBL])
+        var updated = stroke
+        updated.imageAssetID = registered.id
+        updated.imageCropRect = nil
+        updated.setShape(shape)
+        return updated
+    }
+
     /// Draws an image stroke into `ctx` inside `frame` supporting arbitrary
     /// rotation and non-uniform width/height stretching cleanly.
     static func draw(_ stroke: InkStroke, in ctx: CGContext, frame: CGRect) {
