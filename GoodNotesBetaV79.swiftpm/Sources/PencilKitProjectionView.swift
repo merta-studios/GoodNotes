@@ -943,7 +943,7 @@ final class PencilKitProjectionView: UIView {
             let untrimmedWidth = width(for: stroke, base: baseWidth, force: easedForce,
                                        distance: distance, interval: interval)
             if isFountain {
-                fountainMaskForces.append(force)
+                fountainMaskForces.append(easedForce)
                 fountainMaskRolls.append(appearance.fountainRotation ?
                     -CGFloat(sample.roll) : 0)
             }
@@ -953,9 +953,13 @@ final class PencilKitProjectionView: UIView {
                 let adjusted = force * (1 - 0.58 * fast)
                 brushEasedForce += (adjusted - brushEasedForce) *
                     (adjusted > brushEasedForce ? 0.27 : 0.29)
-                brushMaskWidths.append(max(0.05, baseWidth *
+                let desired = max(0.05, baseWidth *
                     BrushNib.widthFactor(pressure: brushEasedForce,
-                                         sensitivity: appearance.pressure)))
+                                         sensitivity: appearance.pressure))
+                let previous = brushMaskWidths.last ?? desired
+                let step = max(0.9, distance * 0.48)
+                brushMaskWidths.append(index == 0 ? desired :
+                    max(previous - step, min(previous + step, desired)))
             }
             let nibWidth: CGFloat
             if isFountain && samples.count > 1 {
@@ -972,8 +976,10 @@ final class PencilKitProjectionView: UIView {
                 // The mask now follows the same force as the grain; hatching
                 // and light touch visibly change the committed width too.
                 let shapingForce = appearance.pencilPressure ? rawForce : 0.35
+                let altitude = CGFloat(sample.altitude).clamped(to: 0...(.pi / 2))
+                let tilt = 1 - altitude / (.pi / 2)
                 pencilMaskWidths.append(max(1.5, baseWidth *
-                    (0.40 + 0.60 * shapingForce)))
+                    (0.32 + 0.68 * shapingForce) * (1 + 0.45 * tilt)))
                 pencilMaskForces.append(shapingForce)
             }
             let minorFactor: CGFloat
@@ -1032,7 +1038,7 @@ final class PencilKitProjectionView: UIView {
             // Keep enough force for a dark, opaque grain while leaving room
             // for pressure-driven texture. The live pencil is untouched.
             let projectedForce: CGFloat = stroke.tool == .pencil ?
-                0.35 + 0.65 * easedForce : 1.0
+                0.22 + 0.58 * easedForce : 1.0
             referencePoints.append(PKStrokePoint(
                 location: point,
                 timeOffset: elapsed,
@@ -1373,37 +1379,21 @@ final class PencilKitProjectionView: UIView {
         return atan2(b.y - a.y, b.x - a.x)
     }
 
-    /// A pencil is not a uniform fineliner: a narrower core plus two faint
-    /// offset grain ribbons give PencilKit's textured ink actual hatching.
-    /// Both density and width follow pressure, so hard strokes darken and
-    /// spread while light strokes stay fine and open.
+    /// One organic graphite ribbon: no three parallel lines. A small
+    /// deterministic edge variation keeps PencilKit's own pencil texture from
+    /// looking like a clean fineliner, while pressure and tilt decide the
+    /// actual width before this mask is applied.
     private static func pencilGrainMaskPath(points: [CGPoint], widths: [CGFloat],
                                              forces: [CGFloat]) -> CGPath {
-        let path = CGMutablePath()
-        guard !points.isEmpty else { return path }
-        let coreWidths = widths.map { max(1.0, $0 * 0.55) }
-        path.addPath(pencilRibbonPath(points: points, widths: coreWidths))
-        guard points.count > 1 else { return path }
-        for side in [-1.0, 1.0] as [CGFloat] {
-            var centers: [CGPoint] = []
-            var diameters: [CGFloat] = []
-            centers.reserveCapacity(points.count)
-            diameters.reserveCapacity(points.count)
-            for index in points.indices {
-                let before = points[max(0, index - 1)]
-                let after = points[min(points.count - 1, index + 1)]
-                let dx = after.x - before.x, dy = after.y - before.y
-                let length = max(0.0001, hypot(dx, dy))
-                let force = forces.indices.contains(index) ? forces[index] : 0.5
-                let offset = side * (coreWidths[index] / 2 +
-                    max(1.0, widths[index] * 0.30))
-                centers.append(CGPoint(x: points[index].x - dy / length * offset,
-                                       y: points[index].y + dx / length * offset))
-                diameters.append(max(0.8, widths[index] * (0.14 + 0.22 * force)))
-            }
-            path.addPath(pencilRibbonPath(points: centers, widths: diameters))
+        guard !points.isEmpty else { return CGMutablePath() }
+        var shaped: [CGFloat] = []
+        shaped.reserveCapacity(widths.count)
+        for index in widths.indices {
+            let force = forces.indices.contains(index) ? forces[index] : 0.5
+            let jitter = 0.94 + 0.12 * CGFloat((index * 37) % 13) / 12
+            shaped.append(max(1.0, widths[index] * jitter * (0.92 + 0.08 * force)))
         }
-        return path
+        return pencilRibbonPath(points: points, widths: shaped)
     }
 
     private static func pencilRibbonPath(points: [CGPoint], widths: [CGFloat]) -> CGPath {

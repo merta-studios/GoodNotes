@@ -1,10 +1,11 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 78** (`VERSION` ist maßgeblich). V78 korrigiert Zoommaximum und Pinch-Verhältnis, Textmarker-Gerade-Linie, Bleistiftkörnung, Tape-Schatten, Hover-Druck 0 und animierte Bar-3-Fenster. Vorherige Versionen bleiben in der Historie.
+**Aktuelle Version: 79** (`VERSION` ist maßgeblich). V79 nutzt echte UIScrollView-Gesten, korrigiert Fenster-, Textmarker-, Tape-, Bleistift- und Pinselverhalten. Vorherige Versionen bleiben in der Historie.
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
-| 78 (aktiv) | `GoodNotesBetaV78.swiftpm` | [#99](https://github.com/merta-studios/GoodNotes/pull/99) | 30-%-Zoom mit absolutem Pinch-Verhältnis, iOS-Pangrenzen, Commit-Straightening nur bei Einstellung, stärkere Bleistiftkörnung, tiefere Tape-Schatten, Hover bei Druck 0, animierte Fenster. iPad-/Pencil-Test ausstehend. |
+| 79 (aktiv) | `GoodNotesBetaV79.swiftpm` | [#100](https://github.com/merta-studios/GoodNotes/pull/100) | System-Zoom/-Pan via UIScrollView, Fenster nur bei Farbe/Schließen zu, Commit-Gerade nur mit Einstellung, Tape-Schatten exakt abgeglichen, organischer Bleistift, stärkerer Pinseldruck. iPad-/Pencil-Test ausstehend. |
+| 78 | `GoodNotesBetaV78.swiftpm` | [#99](https://github.com/merta-studios/GoodNotes/pull/99) | 30-%-Zoom mit absolutem Pinch-Verhältnis, iOS-Pangrenzen, Commit-Straightening nur bei Einstellung, stärkere Bleistiftkörnung, tiefere Tape-Schatten, Hover bei Druck 0, animierte Fenster. iPad-/Pencil-Test ausstehend. |
 | 77 | `GoodNotesBetaV77.swiftpm` | [#98](https://github.com/merta-studios/GoodNotes/pull/98) | 30-%-Zoom mit Anker beim Loslassen, echte Bleistiftkörnung, gerade Textmarkerlinie, Formen mit runder Spitze, additiver Pinseldruck, Hover-Gleichheit, Tape-Schatten und Bar-3-Fenster. iPad-/Pencil-Test ausstehend. |
 | 76 | `GoodNotesBetaV76.swiftpm` | [#97](https://github.com/merta-studios/GoodNotes/pull/97) | Leichte Unschärfe-Maske und 1:1-Nearest-Sampling bei Zoom, vollständige runde Nib-Enden im Live-Render, drucksensitiver Bleistift, angleichener Tape-Schatten. iPad-/Pencil-Test ausstehend. |
 | 75 | `GoodNotesBetaV75.swiftpm` | [#96](https://github.com/merta-studios/GoodNotes/pull/96) | Pinsel-Hover-Konstante in `ToolPreviewOverlay` verschoben, damit die App wieder kompiliert; V74-Änderungen unverändert. iPad-/Pencil-Test ausstehend. |
