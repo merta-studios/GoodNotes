@@ -289,6 +289,10 @@ final class AccessoryBubble: UIView {
     var pointerEdge: PointerEdge = .top { didSet { setNeedsLayout() } }
     var pointerX: CGFloat = 55 { didSet { setNeedsLayout() } }
     var pointerY: CGFloat = 55 { didSet { setNeedsLayout() } }
+    /// Clips scrolling panel content strictly inside the rounded bubble body
+    /// (excluding the 12pt pointer triangle so scrolled rows never spill over
+    /// the bottom edge when pointing upward).
+    var clipsContentToBody = false { didSet { setNeedsLayout() } }
     private let shape = CAShapeLayer()
     let contentView = BubbleScrollView()
 
@@ -382,7 +386,14 @@ final class AccessoryBubble: UIView {
         path.addQuadCurve(to: CGPoint(x: body.minX + r, y: body.minY),
                           controlPoint: CGPoint(x: body.minX, y: body.minY))
         path.close()
-        contentView.frame = bounds
+        if clipsContentToBody {
+            contentView.frame = body
+            contentView.layer.cornerRadius = r
+            contentView.clipsToBounds = true
+        } else {
+            contentView.frame = bounds
+            contentView.layer.cornerRadius = 0
+        }
         shape.frame = bounds
         shape.path = path.cgPath
     }
@@ -562,7 +573,7 @@ final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerD
         let delta = translation(in: view)
         // Generous downward cone so even angled pulls from the bar's edges
         // trigger the scrub rail immediately without requiring exact verticality.
-        return delta.y > 1.5 && delta.y >= abs(delta.x) * 0.35
+        return delta.y > 1.0 && delta.y >= abs(delta.x) * 0.25
     }
 }
 
@@ -604,15 +615,17 @@ final class EmptyRadialBar: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let radius = min(bounds.width, bounds.height) / 2 - 33
+        // V84: shift closer to Pencil tip while preserving overall arc length,
+        // 90% of V83 thickness (54 -> 48.6 pt), and slightly softer corners.
+        let radius = min(bounds.width, bounds.height) / 2 - 45
         let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
-        // The free quarter turns 90° left. Draw ONLY this quarter:
-        // explicit short segments avoid an arc API taking the other 270°.
-        let start = CGFloat((sector + 2) & 3) * .pi / 2
-        let end = start + .pi / 2
-        let inner = radius - 27, outer = radius + 27 // ~20% thinner than V46
-        let corner: CGFloat = 8 // Slightly softer quarter-ring corners.
+        let midAngle = CGFloat((sector + 2) & 3) * .pi / 2 + .pi / 4
+        let span = (.pi / 2) * (126.0 / max(1, radius))
+        let start = midAngle - span / 2
+        let end = midAngle + span / 2
+        let inner = radius - 24.3, outer = radius + 24.3
+        let corner: CGFloat = 11
         func point(_ r: CGFloat, _ t: CGFloat) -> CGPoint {
             CGPoint(x: center.x + r * cos(t), y: center.y + r * sin(t))
         }
@@ -625,7 +638,7 @@ final class EmptyRadialBar: UIView {
         for step in 1...24 {
             let progress = CGFloat(step) / 24
             path.addLine(to: point(outer,
-                start + corner / outer + progress * (.pi / 2 - 2 * corner / outer)))
+                start + corner / outer + progress * (span - 2 * corner / outer)))
         }
         path.addQuadCurve(to: point(outer - corner, end), controlPoint: point(outer, end))
         path.addLine(to: point(inner + corner, end))
@@ -634,7 +647,7 @@ final class EmptyRadialBar: UIView {
         for step in 1...24 {
             let progress = CGFloat(step) / 24
             path.addLine(to: point(inner,
-                end - corner / inner - progress * (.pi / 2 - 2 * corner / inner)))
+                end - corner / inner - progress * (span - 2 * corner / inner)))
         }
         path.close()
         ctx.addPath(path.cgPath)

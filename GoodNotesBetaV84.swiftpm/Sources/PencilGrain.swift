@@ -62,8 +62,10 @@ enum PencilGrain {
     }
 
     static func seed(x: CGFloat, y: CGFloat, sequence: Int) -> UInt64 {
-        let qx = UInt64(bitPattern: Int64((x * 10000).rounded()))
-        let qy = UInt64(bitPattern: Int64((y * 10000).rounded()))
+        let clampedX = x.isFinite ? max(-1_000_000, min(1_000_000, x)) : 0
+        let clampedY = y.isFinite ? max(-1_000_000, min(1_000_000, y)) : 0
+        let qx = UInt64(bitPattern: Int64((clampedX * 10000).rounded()))
+        let qy = UInt64(bitPattern: Int64((clampedY * 10000).rounded()))
         return qx &* 0x9E3779B97F4A7C15 ^ qy &* 0xBF58476D1CE4E5B9 ^
             UInt64(bitPattern: Int64(sequence)) &* 0x94D049BB133111EB
     }
@@ -79,7 +81,9 @@ enum PencilGrain {
 
         @inline(__always)
         func hash2D(_ ix: Int, _ iy: Int, _ s: UInt32) -> Double {
-            var n = UInt32(bitPattern: Int32(ix &* 374761393 &+ iy &* 668265263)) ^ s
+            let hx = UInt32(truncatingIfNeeded: ix) &* 374761393
+            let hy = UInt32(truncatingIfNeeded: iy) &* 668265263
+            var n = (hx &+ hy) ^ s
             n = (n ^ (n >> 13)) &* 1274126177
             n = n ^ (n >> 16)
             return Double(n & 0xFFFF) / 65535.0
@@ -107,7 +111,7 @@ enum PencilGrain {
             variants.reserveCapacity(variantCount)
             for variant in 0..<variantCount {
                 var pixels = [UInt8](repeating: 0, count: size * size)
-                let seedA = UInt32(variant &* 2654435761 &+ 0xA511E9B3)
+                let seedA = UInt32(truncatingIfNeeded: variant) &* 2654435761 &+ 0xA511E9B3
                 let seedB = seedA ^ 0x63D83595
                 let seedC = seedA ^ 0x1B873593
                 let offsetX = Double(variant) * 17.3

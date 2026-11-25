@@ -89,7 +89,8 @@ final class SelectionOverlay: UIView {
             let target = screen(note)
             ctx.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.55).cgColor)
             ctx.setLineWidth(6)
-            ctx.addPath(UIBezierPath(roundedRect: target, cornerRadius: 13).cgPath)
+            ctx.setLineJoin(.round)
+            ctx.addPath(StickyNoteGeometry.unfoldedPath(in: target, frameWidth: paper.width).cgPath)
             ctx.strokePath()
         }
         let route = lasso.isEmpty ? selectedPath : lasso
@@ -103,6 +104,8 @@ final class SelectionOverlay: UIView {
             ctx.strokePath()
             ctx.setLineDash(phase: 0, lengths: [])
         }
+        // V84: Circles and ovals in Edit Points mode show ONLY handles without
+        // dashed frame lines (shapeFrameCorners stays empty for circles/ovals).
         if directShape && !resizeMode && shapeFrameCorners.count == 4 {
             let corners = shapeFrameCorners.map(screen)
             ctx.setStrokeColor(inkColor.withAlphaComponent(0.45).cgColor)

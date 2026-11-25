@@ -266,7 +266,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPencilRoll: CGFloat?
     private var accumulatedRoll: CGFloat = 0
     private var barrelRotationActive = false
+    private var barrelRotationOriginRoll: CGFloat = 0
+    private var barrelRotationHasMovedOffStart = false
     private var lastRotationSnap: Int?
+    private var selectionHiddenForNavigation = false
+    private var lassoLiveEditedStrokeIDs: Set<UUID> = []
     private var lastShapePreviewTime: TimeInterval = 0
     private var previewShape: InkShape?
     private var fingerDown: [UITouch: CGPoint] = [:]
@@ -452,7 +456,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                               width: note.width * frame.width,
                               height: note.height * frame.height)
             // Include the sheet/fold shadow in the canonical tile footprint.
-            let padding = max(12, 20 * frame.width / max(1, inkCacheBasePageWidth))
+            // Derive metric scale from spatialReferenceWidth (never inkCacheBasePageWidth,
+            // which is 0 under PencilKit projection and previously overflowed by 720×).
+            let padding = max(12, 20 * frame.width / spatialReferenceWidth)
             return rect.insetBy(dx: -padding, dy: -padding)
         }
         let points = stroke.shape?.points() ?? stroke.samples.map(\.point)
@@ -883,6 +889,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         undoTimeline.isHidden = true
         historyBar.insertSubview(undoTimeline, at: 0)
         configurePopover()
+        penBubble.clipsContentToBody = true
         penBubble.isHidden = true
         addSubview(penBubble)
         let dismiss = OutsidePopoverTouch(target: nil, action: nil)
@@ -1070,6 +1077,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self else { return }
             self.drawPencilKitObjects(in: context, dirty: dirty)
         }
+        pencilKitProjection.hasAnyObjects = { [weak self] in
+            guard let self else { return false }
+            if !self.noteIndices.isEmpty { return true }
+            return self.page.strokes.contains { $0.isNote || $0.noteParent != nil }
+        }
         pencilKitProjection.isHidden = true
         pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
             self?.drawLiveInk(in: context, dirty: dirty)
@@ -1104,6 +1116,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.pinchGestureRecognizer?.allowedTouchTypes =
             [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerScrollView.pinchGestureRecognizer?.cancelsTouchesInView = false
+        fingerScrollView.shouldClaimDirectTouchAtPoint = { [weak self] scrollPoint in
+            guard let self, !self.selectedIDs.isEmpty, self.activePencil == nil else { return false }
+            if self.transformTouch?.type == .direct { return true }
+            let location = self.fingerScrollView.convert(scrollPoint, to: self)
+            return self.pointHitsActiveSelectionControlOrBody(location)
+        }
+        let fingerTap = UITapGestureRecognizer(target: self, action: #selector(handleFingerCanvasTap(_:)))
+        fingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerTap.cancelsTouchesInView = false
+        fingerTap.delaysTouchesBegan = false
+        fingerTap.delegate = self
+        fingerScrollView.addGestureRecognizer(fingerTap)
+        let fingerLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleFingerCanvasLongPress(_:)))
+        fingerLongPress.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerLongPress.minimumPressDuration = 0.55
+        fingerLongPress.allowableMovement = 8
+        fingerLongPress.cancelsTouchesInView = false
+        fingerLongPress.delaysTouchesBegan = false
+        fingerLongPress.delegate = self
+        fingerScrollView.addGestureRecognizer(fingerLongPress)
         // The zoomed UIScrollView content IS the white paper sheet and hosts
         // the PencilKit ink projection so paper, shadow, and ink transform
         // atomically on GPU during native pinch/pan/inertia with zero lag.
@@ -2718,8 +2750,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 nearStart = distance < 10 && reach > 24
             } else { nearStart = false }
             if let polygon, recognized == nil || recognized?.kind == .polyline ||
-                recognized?.kind == .line || recognized?.kind == .curve ||
-                (recognized?.kind != .rectangle && polygon.vertices.count >= 6) {
+                recognized?.kind == .line || recognized?.kind == .curve {
                 page.strokes[index].setShape(ShapeChains.snappingEndpoints(polygon,
                     to: existingAnchors, pageWidth: pageFrame.width))
                 reportSnap(page.strokes[index].shape?.end)
@@ -2740,7 +2771,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         recognized.end = corners[corners.count - 1]
                     }
                 }
-                recognized = ShapeRecognition.snapRightAngles(recognized, thresholdDegrees: 9)
+                // Snap lines in ONE pass via snappingRecognizedLine below so a
+                // line never double-snaps (first to 90° and then again to 45°).
+                if recognized.kind != .line {
+                    recognized = ShapeRecognition.snapRightAngles(recognized, thresholdDegrees: 9)
+                }
                 if alignEnabled && recognized.kind == .curve, !existingAnchors.isEmpty {
                     let reach = 15 / max(1, pageFrame.width)
                     func snapCurveEnd(_ pt: CGPoint) -> CGPoint {
@@ -2758,8 +2793,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     to: existingAnchors, pageWidth: pageFrame.width))
             }
             if let line = page.strokes[index].shape, line.kind == .line {
-                // Apply the guide after shape classification, so an optional
-                // contour/near-start branch cannot replace the snapped line.
+                // Single unified snap pass for recognized straight lines.
                 page.strokes[index].setShape(snappingRecognizedLine(line, touch: activePencil))
             }
             if alignEnabled {
@@ -2786,9 +2820,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                  (last.y - first.y) * pageFrame.height) > 8 {
             let line = InkShape(kind: .line, start: first, end: last)
             let snapped = snappingHighlighterLineToRightAngle(line)
-            if page.strokes[index].appearance.kind == "rounded" {
-                page.strokes[index].appearance.kind = "round"
-            }
+            // V84: preserve "rounded" marker kind on straight lines so ends stay
+            // crisp rounded rectangles perpendicular to the line direction.
             page.strokes[index].setShape(snapped)
             if legacyLiveStroke?.id == page.strokes[index].id {
                 legacyLiveStroke = page.strokes[index]
@@ -2845,23 +2878,50 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else { (scrubRedoMode ? redoButton : undoButton).frame = target }
     }
 
+    /// Canonical resting geometry for the top-left Undo/Redo rail and buttons.
+    /// Shared by `layoutSubviews()` and `scrubUndo(_:)` so rapid back-to-back
+    /// scrubs can never snapshot an animated/shrunk frame as the resting size.
+    private func canonicalHistoryFrames() -> (rail: CGRect, undo: CGRect, redo: CGRect) {
+        let historyWidth = 2 * barHeight
+        let rail = CGRect(x: 12, y: dockCenter(.top).y - barHeight / 2,
+                          width: historyWidth, height: barHeight)
+        let historyButtonWidth: CGFloat = 44
+        let historyButtonHeight: CGFloat = 42
+        let historyGap: CGFloat = 4
+        let historyStart = (historyWidth - 2 * historyButtonWidth - historyGap) / 2
+        let undo = CGRect(x: historyStart, y: (barHeight - historyButtonHeight) / 2,
+                          width: historyButtonWidth, height: historyButtonHeight)
+        let redo = CGRect(x: historyStart + historyButtonWidth + historyGap,
+                          y: (barHeight - historyButtonHeight) / 2,
+                          width: historyButtonWidth, height: historyButtonHeight)
+        return (rail, undo, redo)
+    }
+
     @objc private func scrubUndo(_ gesture: HistoryScrubRecognizer) {
         switch gesture.state {
         case .began:
             restoringHistoryBar = false
             undoTimeline.alpha = 1
             historyBar.layer.removeAllAnimations()
-            scrubRedoMode = gesture.initialLocationInView.x >= historyBar.bounds.midX
+            undoButton.layer.removeAllAnimations()
+            redoButton.layer.removeAllAnimations()
+            let canonical = canonicalHistoryFrames()
+            scrubRedoMode = gesture.initialLocationInView.x >= canonical.rail.width / 2
             guard activePencil == nil,
-                  !(scrubRedoMode ? redoStack : undoStack).isEmpty else { return }
+                  !(scrubRedoMode ? redoStack : undoStack).isEmpty else {
+                historyBar.frame = canonical.rail
+                undoButton.frame = canonical.undo
+                redoButton.frame = canonical.redo
+                return
+            }
             closePopover()
             scrubOriginal = page.strokes
             scrubIsPencil = gesture.wasPressedByPencil
             scrubCount = 0
             scrubTravel = 0
-            scrubRailFrame = historyBar.frame
-            scrubUndoFrame = undoButton.frame
-            scrubRedoFrame = redoButton.frame
+            scrubRailFrame = canonical.rail
+            scrubUndoFrame = canonical.undo
+            scrubRedoFrame = canonical.redo
             (scrubRedoMode ? undoButton : redoButton).isHidden = true
             clearSelection()
             (scrubRedoMode ? redoButton : undoButton).isScrubbing = true
@@ -2919,9 +2979,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             undoButton.isHidden = false
             redoButton.isHidden = false
             restoringHistoryBar = true
-            let targetRail = scrubRailFrame
-            let targetUndo = scrubUndoFrame
-            let targetRedo = scrubRedoFrame
+            let canonical = canonicalHistoryFrames()
+            let targetRail = canonical.rail
+            let targetUndo = canonical.undo
+            let targetRedo = canonical.redo
             UIView.animate(withDuration: 0.27, delay: 0,
                            usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -2936,6 +2997,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.undoTimeline.isHidden = true
                 self.undoTimeline.alpha = 1
                 self.restoringHistoryBar = false
+                let rest = self.canonicalHistoryFrames()
+                self.historyBar.frame = rest.rail
+                self.undoButton.frame = rest.undo
+                self.redoButton.frame = rest.redo
             }
             if steps > 0 {
                 if scrubRedoMode { performRedo(steps: steps) }
@@ -3401,20 +3466,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let clipTop = canvasRect.minY
         selectionOverlay.clipRect = pageFrame.intersection(CGRect(x: 0, y: clipTop,
             width: bounds.width, height: max(0, bounds.height - clipTop)))
-        let owners = Set(selectedStrokes.compactMap(\.noteParent))
-        // Note-owned point grips may move outside the sheet; keep those handles
-        // visible on the paper while renderInk clips the actual form to its parent.
-        if selectionDirectShape == nil && dropTargetNoteID == nil && dragSourceNoteID == nil,
-           owners.count == 1, let id = owners.first,
-           selectedStrokes.allSatisfy({ $0.noteParent == id }),
-           let note = indexedNote(withID: id),
-           !note.noteCollapsed {
-            let box = StickyNoteGeometry.rect(note)
-            let clipped = CGRect(x: pageFrame.minX + box.minX * pageFrame.width,
-                y: pageFrame.minY + box.minY * pageFrame.height,
-                width: box.width * pageFrame.width, height: box.height * pageFrame.height)
-            selectionOverlay.clipRect = selectionOverlay.clipRect.intersection(clipped)
-        }
         selectionOverlay.transferHighlight = (dropTargetNoteID ?? dragSourceNoteID).flatMap { id in
             indexedNote(withID: id).map(StickyNoteGeometry.rect)
         }
@@ -3428,18 +3479,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 (stroke.wasPrecisionClipped ? clippedHandleIndices.compactMap {
                     stroke.samples.indices.contains($0) ? stroke.samples[$0].point : nil
                 } : [])
-            if let shape = stroke.shape, shape.kind == .ellipse || shape.kind == .circle {
-                selectionOverlay.shapeFrameCorners = shape.frameCorners() ?? []
-            } else {
-                selectionOverlay.shapeFrameCorners = []
-            }
+            // V84: Never show dashed frame lines around circles/ovals in Edit Points.
+            selectionOverlay.shapeFrameCorners = []
         } else {
             selectionOverlay.shapeHandles = []
             selectionOverlay.shapeFrameCorners = []
         }
         selectionOverlay.resizeMode = selectionResize
         selectionOverlay.allowsRotation = !selectedStrokes.contains(where: { $0.isNote })
-        let visible = lassoPoints.count >= 2 || !selectedIDs.isEmpty
+        let visible = !selectionHiddenForNavigation && (lassoPoints.count >= 2 || !selectedIDs.isEmpty)
         let wasHidden = selectionOverlay.isHidden
         selectionOverlay.isHidden = !visible
         if visible && wasHidden {
@@ -3466,7 +3514,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func layoutSelectionControls() {
-        guard transformTouch == nil, !selectedIDs.isEmpty,
+        guard !selectionHiddenForNavigation, transformTouch == nil, !selectedIDs.isEmpty,
               let selected = SelectionGeometry.bounds(of: selectedStrokes) else {
             setSelectionBarVisible(false)
             return
@@ -3477,11 +3525,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         selectionBar.allowsStrokeSettings = selectedStrokes.contains { eligibleForStrokeSettings($0) }
         selectionBar.allowsResize = !selectedStrokes.allSatisfy { $0.isNote && $0.noteCollapsed }
         let notes = selectedStrokes.filter(\.isNote)
+        // V84: "Einklappen" is available whenever min 1 & max 1 unfolded note is selected
+        // (and "Aufklappen" when a single folded note is selected in Normal mode).
         selectionBar.noteAction = notes.count == 1 ?
             (notes[0].noteCollapsed && !selectionResize ? .unfold :
                 !notes[0].noteCollapsed ? .fold : nil) : nil
-        selectionBar.allowsPointsMode = selectionDirectShape == nil &&
-            selectedStrokes.count == 1 && editablePointShape(selectedStrokes[0])
+        // V84: "Punkte verschieben" is available whenever min 1 & max 1 editable geometric object is selected.
+        let editableGeometryCount = selectedStrokes.filter { editablePointShape($0) }.count
+        selectionBar.allowsPointsMode = selectionDirectShape == nil && editableGeometryCount == 1
         // Unified screen-edge placement across all 3 modes (Normal, Resize,
         // Edit Points): compare free vertical space above vs below the
         // selection relative to the screen edges (below Bar 2) and clamp the
@@ -3558,6 +3609,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         selectedIDs.removeAll()
         dropTargetNoteID = nil
         dragSourceNoteID = nil
+        selectionHiddenForNavigation = false
+        if !lassoLiveEditedStrokeIDs.isEmpty {
+            lassoLiveEditedStrokeIDs.removeAll()
+            pencilKitProjection.setHiddenStrokeIDs([], allowsHighResolutionRefresh: true)
+            syncActiveLiveOverlayLayers()
+            pencilKitProjection.invalidateLiveInk()
+        }
         selectionPath.removeAll()
         lassoPoints.removeAll()
         selectionDirectShape = nil
@@ -3669,11 +3727,70 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func handleTapeTap(at point: CGPoint, pencil: Bool = false) -> Bool {
-        // Tape remains opaque. Consume hits on its painted oval so taps cannot
-        // accidentally start a lasso or another tool gesture; tapping never
-        // changes the stored ink, color, alpha, or committed projection.
+        // V84: Tapping Tape (Pencil in Lasso or finger in ANY tool) toggles reveal
+        // (no shadow + semi-transparent; second tap restores opaque + shadow).
         if pencil && (tool != .lasso || !extraLassoFilters[2]) { return false }
-        return tapeIndex(at: point) != nil
+        guard let index = tapeIndex(at: point), page.strokes.indices.contains(index) else {
+            return false
+        }
+        let before = page.strokes
+        let previousSuppress = suppressPencilKitModelSync
+        if pencilKitProjection.superview != nil { suppressPencilKitModelSync = true }
+        page.strokes[index].tapeRevealed.toggle()
+        suppressPencilKitModelSync = previousSuppress
+        rebuildStrokeIndex()
+        if !syncPencilKitDiff(from: before, to: page.strokes) {
+            let dirty = changedRegion(before: before, after: page.strokes)
+            if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: before.count) {
+                rebuildInkLayers()
+            }
+        }
+        return true
+    }
+
+    /// Places a square Sticky Note sized relative to the current screen/zoom in
+    /// fixed page coordinates, in the selected note color, unfolded, and switches
+    /// immediately to Lasso Resize mode with the new note selected.
+    private func placeStickyNote(at location: CGPoint) {
+        guard containsPage(location), pageFrame.width > 0, pageFrame.height > 0 else { return }
+        let before = page.strokes
+        let color = NoteColorDock.colors[noteDock.selectedIndex]
+        let screenSide: CGFloat = min(190, max(120, min(canvasRect.width, canvasRect.height) * 0.24))
+        let note = StickyNoteGeometry.make(
+            at: normalized(location),
+            color: color,
+            size: CGSize(width: screenSide / pageFrame.width,
+                         height: screenSide / pageFrame.height))
+        page.strokes.append(note)
+        commitSelectionMutation(before)
+        select(.lasso)
+        selectSingleStroke(note.id)
+        performSelectionAction(.resize, feedback: false)
+    }
+
+    /// Picks the highest-priority target when tapping at a normalized point on
+    /// an unfolded note: front objects layered above the note, then tappable
+    /// editable content inside the note, otherwise the note itself.
+    private func resolveNoteTapTarget(at point: CGPoint, note: InkStroke,
+                                      hitRadiusPoints: CGFloat) -> UUID {
+        let radius = hitRadiusPoints / max(1, pageFrame.width)
+        if let noteIdx = indexedNoteIndex(withID: note.id) {
+            let frontCandidates = page.strokes[(noteIdx + 1)...].filter { stroke in
+                !stroke.isNote && stroke.noteParent == nil && stroke.tool != .tape
+            }
+            if let frontHit = SelectionGeometry.hitEditableShape(point, strokes: frontCandidates,
+                                                                 radius: radius) {
+                return frontHit
+            }
+        }
+        let insideCandidates = nearbyStrokes(at: point, radiusInPoints: hitRadiusPoints).filter {
+            $0.noteParent == note.id && editablePointShape($0)
+        }
+        if let insideHit = SelectionGeometry.hitEditableShape(point, strokes: insideCandidates,
+                                                              radius: radius) {
+            return insideHit
+        }
+        return note.id
     }
 
     private func finishLasso(at point: CGPoint) {
@@ -3703,24 +3820,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !selectionContains(end) { clearSelection() }
                 return
             }
-            let sourceNote = note(at: end)
-            let insideInk = sourceNote.flatMap { note in
-                SelectionGeometry.hitEditableShape(end, strokes: nearbyStrokes(at: end, radiusInPoints: 10).filter {
-                    $0.noteParent == note.id && tappableNoteGeometry($0)
-                }, radius: 10 / max(1, pageFrame.width))
-            }
-            if insideInk == nil && handleTapeTap(at: end, pencil: true) { return }
-            let hit = insideInk ?? sourceNote.flatMap { lassoIncludeNotes ? $0.id : nil } ??
-                SelectionGeometry.hitEditableShape(end,
-                    strokes: nearbyStrokes(at: end, radiusInPoints: 10)
-                        .filter { $0.noteParent == nil },
-                    radius: 10 / max(1, pageFrame.width))
-            if let hit, let stroke = indexedStroke(withID: hit) {
-                if stroke.isNote && stroke.noteCollapsed { toggleNote(hit) }
-                else {
-                    selectSingleStroke(hit)
-                    if stroke.isNote { performSelectionAction(.resize, feedback: false) }
+            if let sourceNote = note(at: end) {
+                if sourceNote.noteCollapsed {
+                    toggleNote(sourceNote.id)
+                    return
                 }
+                if handleTapeTap(at: end, pencil: true) { return }
+                let targetID = resolveNoteTapTarget(at: end, note: sourceNote, hitRadiusPoints: 10)
+                if targetID == sourceNote.id && !lassoIncludeNotes { return }
+                selectSingleStroke(targetID)
+                return
+            }
+            if handleTapeTap(at: end, pencil: true) { return }
+            let hit = SelectionGeometry.hitEditableShape(end,
+                strokes: nearbyStrokes(at: end, radiusInPoints: 10)
+                    .filter { $0.noteParent == nil },
+                radius: 10 / max(1, pageFrame.width))
+            if let hit {
+                selectSingleStroke(hit)
             }
             return
         }
@@ -3757,21 +3874,36 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if diagnosticStart > 0 {
             diagnosticCandidateSamples = lassoCandidates.reduce(0) { $0 + $1.samples.count }
         }
-        let internalInk = source.map { id in lassoCandidates.filter { $0.noteParent == id } } ?? []
-        // Crossing the note edge selects the note and paper, not its ink.
-        let staysInside = source.flatMap { id in
-            indexedStroke(withID: id)
-        }.map { note in polygon.allSatisfy { StickyNoteGeometry.contains($0, note: note) } } ?? false
-        let internalIDs = staysInside ? SelectionGeometry.selectedIDs(in: internalInk,
-            polygon: polygon, mode: lassoMode, includePen: true) : []
-        let paperStrokes = lassoCandidates.filter { $0.noteParent == nil && filtered($0, lasso: true) }
-        var ids = internalIDs.isEmpty ? SelectionGeometry.selectedIDs(in: paperStrokes,
-            polygon: polygon, mode: lassoMode, includePen: true) : internalIDs
-        // An empty contour started inside a note selects that sheet, even
-        // when the contour is too small to surround its center.
-        if internalIDs.isEmpty, let source,
-           let note = indexedStroke(withID: source),
-           filtered(note, lasso: true) { ids.insert(source) }
+        // V84 Sticky Note Lasso rule:
+        // 1. Strictly inside an unfolded note -> select ONLY contents inside that note.
+        // 2. Crossing the border of an unfolded note -> select ONLY that note (not its contents).
+        let strictlyInsideNote: InkStroke? = source.flatMap { indexedStroke(withID: $0) }.flatMap { sheet in
+            polygon.allSatisfy({ StickyNoteGeometry.contains($0, note: sheet) }) ? sheet : nil
+        }
+        var ids: Set<UUID>
+        if let sheet = strictlyInsideNote {
+            let internalInk = lassoCandidates.filter { $0.noteParent == sheet.id && filtered($0, lasso: true) }
+            ids = SelectionGeometry.selectedIDs(in: internalInk,
+                                                polygon: polygon, mode: lassoMode, includePen: true)
+        } else {
+            // Check if the lasso crosses the border of any unfolded note.
+            let crossedNotes = noteIndices.reversed().compactMap { index -> InkStroke? in
+                guard page.strokes.indices.contains(index) else { return nil }
+                let sheet = page.strokes[index]
+                guard sheet.isNote, filtered(sheet, lasso: true),
+                      SelectionGeometry.intersectsNoteBorder(polygon, note: sheet) else { return nil }
+                return sheet
+            }
+            if !crossedNotes.isEmpty {
+                ids = Set(crossedNotes.map(\.id))
+            } else {
+                let paperStrokes = lassoCandidates.filter {
+                    $0.noteParent == nil && !$0.isNote && filtered($0, lasso: true)
+                }
+                ids = SelectionGeometry.selectedIDs(in: paperStrokes,
+                                                    polygon: polygon, mode: lassoMode, includePen: true)
+            }
+        }
         if ids.isEmpty { clearSelection(); return }
         selectedIDs = ids
         selectionDirectShape = nil
@@ -4126,42 +4258,46 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let rot = shape.kind == .ellipse ? shape.rotation : 0
             let ux = cos(rot), uy = sin(rot)
             let vx = -uy, vy = ux
+            let (oldRx, oldRy) = shape.radialSemiAxes()
             if handle < 4 {
+                // V84: Corner handles scale BOTH circles and ovals strictly
+                // proportionally about the opposite corner and mirror cleanly.
                 let opposite = corners[(handle + 2) % 4]
                 let dx = target.x - opposite.x
                 let dy = (target.y - opposite.y) * aspect
                 let projU = dx * ux + dy * uy
                 let projV = dx * vx + dy * vy
+                let signU: CGFloat = projU >= 0 ? 1 : -1
+                let signV: CGFloat = projV >= 0 ? 1 : -1
+                let oldW = max(0.002, oldRx * 2)
+                let oldH = max(0.002, oldRy * 2)
+                let minScale = 0.004 / min(oldW, oldH)
+                let scale = max(minScale,
+                                (abs(projU) * oldW + abs(projV) * oldH) / (oldW * oldW + oldH * oldH))
+                let newRx = max(0.002, oldRx * scale)
+                let newRy = max(0.002, oldRy * scale)
+                let cx = opposite.x + ux * (signU * newRx) + vx * (signV * newRy)
+                let cy = opposite.y + (uy * (signU * newRx) + vy * (signV * newRy)) / aspect
+                shape.start = CGPoint(x: cx, y: cy)
                 if shape.kind == .circle {
-                    let signU: CGFloat = projU >= 0 ? 1 : -1
-                    let signV: CGFloat = projV >= 0 ? 1 : -1
-                    let diameter = max(0.004, (abs(projU) + abs(projV)) * 0.5)
-                    let half = diameter * 0.5
-                    let cx = opposite.x + ux * (signU * half) + vx * (signV * half)
-                    let cy = opposite.y + (uy * (signU * half) + vy * (signV * half)) / aspect
-                    shape.start = CGPoint(x: cx, y: cy)
-                    shape.end = CGPoint(x: cx + half, y: cy)
+                    shape.end = CGPoint(x: cx + newRx, y: cy)
                 } else {
-                    let newRx = max(0.002, abs(projU) * 0.5)
-                    let newRy = max(0.002, abs(projV) * 0.5)
-                    let cx = opposite.x + (ux * projU + vx * projV) * 0.5
-                    let cy = opposite.y + (uy * projU + vy * projV) * 0.5 / aspect
-                    shape.start = CGPoint(x: cx, y: cy)
                     shape.end = CGPoint(x: cx + newRx, y: cy + newRy / aspect)
                 }
             } else {
                 // Edge midpoints: 4=top(-v), 5=right(+u), 6=bottom(+v), 7=left(-u).
-                let (oldRx, oldRy) = shape.radialSemiAxes()
+                // V84: Allow unrestricted mirroring/flipping past the opposite side.
                 let isHorizontal = (handle == 5 || handle == 7)
                 let dirSign: CGFloat = (handle == 5 || handle == 6) ? 1 : -1
                 if isHorizontal {
                     let anchorX = shape.start.x - ux * (dirSign * oldRx)
                     let anchorY = shape.start.y - uy * (dirSign * oldRx) / aspect
                     let proj = (target.x - anchorX) * ux + (target.y - anchorY) * aspect * uy
-                    let span = max(0.004, proj * dirSign)
-                    let newRx = span * 0.5
-                    let cx = anchorX + ux * (dirSign * newRx)
-                    let cy = anchorY + uy * (dirSign * newRx) / aspect
+                    let magnitude = max(0.004, abs(proj))
+                    let effSign: CGFloat = proj >= 0 ? 1 : -1
+                    let newRx = magnitude * 0.5
+                    let cx = anchorX + ux * (effSign * newRx)
+                    let cy = anchorY + uy * (effSign * newRx) / aspect
                     shape.start = CGPoint(x: cx, y: cy)
                     if shape.kind == .circle {
                         if abs(newRx - oldRy) > 0.002 {
@@ -4177,10 +4313,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let anchorX = shape.start.x - vx * (dirSign * oldRy)
                     let anchorY = shape.start.y - vy * (dirSign * oldRy) / aspect
                     let proj = (target.x - anchorX) * vx + (target.y - anchorY) * aspect * vy
-                    let span = max(0.004, proj * dirSign)
-                    let newRy = span * 0.5
-                    let cx = anchorX + vx * (dirSign * newRy)
-                    let cy = anchorY + vy * (dirSign * newRy) / aspect
+                    let magnitude = max(0.004, abs(proj))
+                    let effSign: CGFloat = proj >= 0 ? 1 : -1
+                    let newRy = magnitude * 0.5
+                    let cx = anchorX + vx * (effSign * newRy)
+                    let cy = anchorY + vy * (effSign * newRy) / aspect
                     shape.start = CGPoint(x: cx, y: cy)
                     if shape.kind == .circle {
                         if abs(newRy - oldRx) > 0.002 {
@@ -4259,6 +4396,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if shape.vertices.indices.contains(handle) {
                 let last = shape.vertices.count - 1
                 let wasClosed = shape.isClosed
+                let hasTwoNeighbors = wasClosed || (handle > 0 && handle < last)
                 var snappedToClosure = false
                 if !wasClosed && (handle == 0 || handle == last) && shape.vertices.count >= 3 {
                     let other = shape.vertices[handle == 0 ? last : 0]
@@ -4270,7 +4408,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         reportSnap(other)
                     }
                 }
-                if snapped == nil && !snappedToClosure && shape.vertices.count >= 2 {
+                // V84: Any vertex connected to two neighbors must NOT angle-snap.
+                if !hasTwoNeighbors && snapped == nil && !snappedToClosure && shape.vertices.count >= 2 {
                     let referenceIndex = handle > 0 ? (handle - 1) : 1
                     if shape.vertices.indices.contains(referenceIndex) {
                         target = snappedLineEnd(from: shape.vertices[referenceIndex],
@@ -4313,13 +4452,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastPencilRoll = now
             if !barrelRotationActive && abs(accumulatedRoll) >= .pi / 2 {
                 barrelRotationActive = true // A deliberate 90° roll arms rotation.
+                barrelRotationOriginRoll = accumulatedRoll
+                barrelRotationHasMovedOffStart = false
                 canvasFeedback.alignmentOccurred(at: touch.location(in: self))
             }
             if barrelRotationActive {
-                // Start continuously past 90°; do not rotate or convert shapes
-                // while the barrel is still inside the initial dead zone.
-                let beyond = max(0, abs(accumulatedRoll) - .pi / 2)
-                rotate = beyond > 0.001
+                // Once armed, rotate continuously around barrelRotationOriginRoll
+                // with zero extra dead zone when returning to or crossing 0°.
+                let signedBeyond = accumulatedRoll - barrelRotationOriginRoll
+                let beyond = accumulatedRoll < 0 ? -signedBeyond : signedBeyond
+                if abs(signedBeyond) > 0.18 { barrelRotationHasMovedOffStart = true }
+                rotate = true
                 angle = accumulatedRoll < 0 ? beyond : -beyond
             }
         }
@@ -4333,7 +4476,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if rotate && (selectionResize || barrelRotationActive) {
             let step = CGFloat.pi / 4
             let base: CGFloat
-            if let shapeAngle = transformPrimarySource?.shape?.worldRotationAngle() {
+            if selectionResize {
+                // V84: Resize mode snaps ONLY to the Resize bounding box's own
+                // screen-aligned 45° steps, never to the rotated contents inside.
+                base = frame.count == 4 ? atan2(
+                    (frame[1].y - frame[0].y) * InkGeometry.pageAspect,
+                    frame[1].x - frame[0].x) : 0
+            } else if let shapeAngle = transformPrimarySource?.shape?.worldRotationAngle() {
                 base = shapeAngle
             } else {
                 let reference = transformPrimarySource?.shape?.corners
@@ -4344,9 +4493,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             let sector = Int(((base + angle) / step).rounded())
             let nearest = CGFloat(sector) * step - base
-            // The first 90° only arms the barrel. Do not magnetize the
-            // starting angle; afterward every absolute 45° sector is equal.
-            if (!barrelRotationActive || abs(accumulatedRoll) > .pi / 2 + 0.18) &&
+            // Skip snapping only before first leaving the start threshold; once
+            // moved off start, returning to 0° snaps normally with haptic click.
+            if (!barrelRotationActive || barrelRotationHasMovedOffStart) &&
                abs(angle - nearest) < 0.12 {
                 angle = nearest
                 if lastRotationSnap != sector {
@@ -4393,7 +4542,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             case 2, 3, 5: hiV = height + movedV
             default: break
             }
-            if handle < 4 { // Corners keep aspect ratio about their opposite corner.
+            let noteOnlyResize = !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isNote)
+            if handle < 4 && !noteOnlyResize { // Corners keep aspect ratio about their opposite corner.
                 let ux = (hiU - loU) / width
                 let vy = (hiV - loV) / height
                 // Project the finger delta onto the diagonal. Switching
@@ -4404,6 +4554,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 else { hiU = width * ratio }
                 if [0, 1].contains(handle) { loV = height * (1 - ratio) }
                 else { hiV = height * ratio }
+            } else if handle < 4 && noteOnlyResize {
+                // Sticky notes allow free width & height resizing from any corner or edge.
+                let minSize: CGFloat = 0.04
+                if hiU - loU < minSize {
+                    if [0, 3].contains(handle) { loU = hiU - minSize }
+                    else { hiU = loU + minSize }
+                }
+                if hiV - loV < minSize {
+                    if [0, 1].contains(handle) { loV = hiV - minSize }
+                    else { hiV = loV + minSize }
+                }
             } // Mid-edge grips only stretch the touched axis.
             scaleX = (hiU - loU) / width
             scaleY = (hiV - loV) / height
@@ -4590,6 +4751,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else if lassoDirectLiveStrokeID != nil {
             updateLiveOverlayTipRectForCurrentState()
             pencilKitProjection.invalidateLiveInk()
+        } else if pencilKitProjection.superview != nil {
+            pencilKitProjection.refreshCrispObjects()
         }
         selectionPath = transformPathSnapshot.map(apply)
         if directHandle, let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
@@ -4660,8 +4823,54 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !cancelled && !transformRotation &&
            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach),
            (dropTargetNoteID != nil || dragSourceNoteID != nil) {
-            for index in page.strokes.indices where selectedIDs.contains(page.strokes[index].id) {
-                page.strokes[index].noteParent = dropTargetNoteID
+            if let targetID = dropTargetNoteID {
+                var attached: [InkStroke] = []
+                var remaining: [InkStroke] = []
+                remaining.reserveCapacity(page.strokes.count)
+                for stroke in page.strokes {
+                    if selectedIDs.contains(stroke.id) {
+                        var copy = stroke
+                        copy.noteParent = targetID
+                        attached.append(copy)
+                    } else {
+                        remaining.append(stroke)
+                    }
+                }
+                if let noteIdx = remaining.firstIndex(where: { $0.id == targetID }) {
+                    var insertAt = noteIdx + 1
+                    while insertAt < remaining.count && remaining[insertAt].noteParent == targetID {
+                        insertAt += 1
+                    }
+                    remaining.insert(contentsOf: attached, at: insertAt)
+                } else {
+                    remaining.append(contentsOf: attached)
+                }
+                page.strokes = remaining
+            } else if let source = dragSourceNoteID,
+                      let note = indexedStroke(withID: source), !note.noteCollapsed {
+                // V84: Detached contents land directly on the source note's Z-layer + 1.
+                var detached: [InkStroke] = []
+                var remaining: [InkStroke] = []
+                remaining.reserveCapacity(page.strokes.count)
+                for stroke in page.strokes {
+                    if selectedIDs.contains(stroke.id) {
+                        var copy = stroke
+                        copy.noteParent = nil
+                        detached.append(copy)
+                    } else {
+                        remaining.append(stroke)
+                    }
+                }
+                if let noteIdx = remaining.firstIndex(where: { $0.id == source }) {
+                    var insertAt = noteIdx + 1
+                    while insertAt < remaining.count && remaining[insertAt].noteParent == source {
+                        insertAt += 1
+                    }
+                    remaining.insert(contentsOf: detached, at: insertAt)
+                } else {
+                    remaining.append(contentsOf: detached)
+                }
+                page.strokes = remaining
             }
         }
         suppressPencilKitModelSync = previousSuppress
@@ -4910,18 +5119,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 var copy = SelectionGeometry.translated(stroke, dx: target.x - center.x,
                                                         dy: target.y - center.y)
                 copy.id = noteIDs[stroke.id] ?? UUID()
-                if let parent = stroke.noteParent { copy.noteParent = noteIDs[parent] ?? parent }
+                if let parent = stroke.noteParent {
+                    copy.noteParent = noteIDs[parent] ?? (action == .paste ? nil : parent)
+                }
                 copies.append(copy)
             }
             // Select only objects that were explicitly selected before the
             // duplicate. Children copied with their note remain grouped, while
             // independently selected inner strokes remain movable afterward.
             let copiedSelection = Set(zip(originals, copies).compactMap { source, copy in
-                selectedIDs.contains(source.id) || action == .paste && source.noteParent == nil
+                selectedIDs.contains(source.id) ||
+                    (action == .paste && copy.noteParent == nil)
                     ? copy.id : nil
             })
             page.strokes += copies
             rebuildStrokeIndex()
+            if action == .paste && (tool != .lasso || preparedTool != nil) {
+                select(.lasso)
+            }
             selectedIDs = copiedSelection
             // Build the controls from COPIES; never leave the stale old
             // contour between the copy commit and the new resize handles.
@@ -4987,27 +5202,79 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             showPatterns: hasPattern)
         let before = page.strokes
         let ids = Set(eligible.map(\.id))
+        let startRefRect = referenceDirtyRect(for: eligible)
         panel.onEdit = { [weak self] mm, pattern in
             guard let self else { return }
+            let quantized = (mm * 20).rounded() / 20
+            var changed = false
+            for index in self.page.strokes.indices where ids.contains(self.page.strokes[index].id) {
+                if abs(self.page.strokes[index].appearance.widthMM - quantized) > 0.0001 {
+                    changed = true; break
+                }
+                if self.page.strokes[index].tool != .pencil &&
+                   self.page.strokes[index].appearance.pattern != pattern {
+                    changed = true; break
+                }
+            }
+            guard changed else { return }
+            if self.pencilKitProjection.superview != nil {
+                if self.lassoLiveEditedStrokeIDs.isEmpty {
+                    self.lassoLiveEditedStrokeIDs = ids
+                    let hideRects = startRefRect.isNull ? nil : [startRefRect]
+                    self.pencilKitProjection.setHiddenStrokeIDs(ids, dirtyRects: hideRects,
+                                                                allowsHighResolutionRefresh: true)
+                }
+                let previousSuppress = self.suppressPencilKitModelSync
+                self.suppressPencilKitModelSync = true
+                for index in self.page.strokes.indices where ids.contains(self.page.strokes[index].id) {
+                    self.page.strokes[index].appearance.widthMM = quantized
+                    if self.page.strokes[index].tool != .pencil {
+                        self.page.strokes[index].appearance.pattern = pattern
+                    }
+                }
+                self.suppressPencilKitModelSync = previousSuppress
+                self.syncActiveLiveOverlayLayers()
+                self.updateLiveOverlayTipRectForCurrentState()
+                self.pencilKitProjection.invalidateLiveInk()
+                self.updateSelectionOverlay()
+                return
+            }
             let previous = self.page.strokes
             let previousCount = previous.count
             for index in self.page.strokes.indices where ids.contains(self.page.strokes[index].id) {
-                self.page.strokes[index].appearance.widthMM = (mm * 20).rounded() / 20
+                self.page.strokes[index].appearance.widthMM = quantized
                 if self.page.strokes[index].tool != .pencil {
                     self.page.strokes[index].appearance.pattern = pattern
                 }
             }
             self.rebuildStrokeIndex()
-            if !self.syncPencilKitDiff(from: previous, to: self.page.strokes) {
-                let dirty = self.changedRegion(before: previous, after: self.page.strokes)
-                if dirty.isNull || !self.rebakeInkRegion(dirty, previousStrokeCount: previousCount) {
-                    self.rebuildInkLayers()
-                }
+            let dirty = self.changedRegion(before: previous, after: self.page.strokes)
+            if dirty.isNull || !self.rebakeInkRegion(dirty, previousStrokeCount: previousCount) {
+                self.rebuildInkLayers()
             }
             self.updateSelectionOverlay()
         }
         panel.onFinish = { [weak self] in
-            self?.commitSelectionMutation(before, rasterAlreadyUpdated: true)
+            guard let self else { return }
+            let hadLiveOverlay = !self.lassoLiveEditedStrokeIDs.isEmpty
+            if hadLiveOverlay {
+                let endRefRect = self.referenceDirtyRect(
+                    for: self.page.strokes.filter { ids.contains($0.id) })
+                var dirtyRects: [CGRect] = []
+                if !startRefRect.isNull && !startRefRect.isEmpty { dirtyRects.append(startRefRect) }
+                if !endRefRect.isNull && !endRefRect.isEmpty { dirtyRects.append(endRefRect) }
+                self.lassoLiveEditedStrokeIDs.removeAll()
+                self.pencilKitProjection.setHiddenStrokeIDs(
+                    [], dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                    allowsHighResolutionRefresh: false)
+                self.rebuildStrokeIndex()
+                if !self.syncPencilKitDiff(from: before, to: self.page.strokes) {
+                    self.syncPencilKitProjection(forceCommitted: true)
+                }
+                self.syncActiveLiveOverlayLayers()
+                self.pencilKitProjection.invalidateLiveInk()
+            }
+            self.commitSelectionMutation(before, rasterAlreadyUpdated: true)
         }
         let button = selectionBar.buttons.first { $0.0 == .strokeSettings }?.1
         showPenPanel(panel, from: button ?? selectionBar, forSelection: true)
@@ -5577,16 +5844,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penBubble.pointerEdge = pointer
         penBubble.pointerX = anchor.midX - target.minX
         penBubble.pointerY = anchor.midY - target.minY
-        let padX: CGFloat = pointer == .left ? 12 : 4
-        let padY: CGFloat = pointer == .top ? 12 : 0
-        let panelWidth = max(1, width - (side ? 16 : 8))
+        // penBubble.clipsContentToBody insets contentView to the rounded bubble
+        // body (excluding the 12pt pointer), so panel content starts cleanly
+        // inside body coordinates and never overflows the bottom border.
+        let bodyWidth = side ? max(1, width - 12) : width
+        let bodyHeight = side ? height : max(1, height - 12)
+        let padX: CGFloat = side ? 2 : 4
+        let padY: CGFloat = 0
+        let panelWidth = max(1, bodyWidth - 2 * padX)
+        let panelHeight: CGFloat
+        if panel is SelectionListViewController {
+            panelHeight = min(panel.preferredContentSize.height, max(80, bodyHeight))
+        } else {
+            panelHeight = panel.preferredContentSize.height
+        }
         panel.view.frame = CGRect(x: padX, y: padY,
-                                  width: panelWidth, height: panel.preferredContentSize.height)
-        // The outer shell scrolls even if the system cannot fit the content
-        // between the dock and an iPad edge (including the custom color tab).
-        penBubble.contentView.contentSize = CGSize(width: width,
-            height: max(height, padY + panel.preferredContentSize.height + 8))
-        penBubble.contentView.isScrollEnabled = desiredHeight > height
+                                  width: panelWidth, height: panelHeight)
+        penBubble.contentView.contentSize = CGSize(width: bodyWidth,
+            height: max(bodyHeight, padY + panelHeight + (panel is SelectionListViewController ? 0 : 8)))
+        penBubble.contentView.isScrollEnabled = !(panel is SelectionListViewController) &&
+            (padY + panelHeight + 8) > bodyHeight
         if animated {
             UIView.animate(withDuration: 0.24, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -5642,6 +5919,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let panel = PenSettingsViewController(family: family, section: section, store: penSettings)
         panel.hasTapes = page.strokes.contains { $0.tool == .tape }
+        panel.hasCoveredTapes = page.strokes.contains { $0.tool == .tape && !$0.tapeRevealed }
+        panel.hasRevealedTapes = page.strokes.contains { $0.tool == .tape && $0.tapeRevealed }
         panel.onChange = { [weak self] in self?.refreshPenUI() }
         panel.onInteraction = { [weak self] button, pencil in
             guard let self else { return }
@@ -5657,7 +5936,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.commitSelectionMutation(before)
             PopoverChrome.dismiss(panel)
         }
+        panel.onRevealAllTapes = { [weak self] in
+            self?.setAllTapesRevealed(true)
+        }
+        panel.onHideAllTapes = { [weak self] in
+            self?.setAllTapesRevealed(false)
+        }
         showPenPanel(panel, from: source)
+    }
+
+    private func setAllTapesRevealed(_ revealed: Bool) {
+        let before = page.strokes
+        let previousSuppress = suppressPencilKitModelSync
+        if pencilKitProjection.superview != nil { suppressPencilKitModelSync = true }
+        var changed = false
+        for i in page.strokes.indices where page.strokes[i].tool == .tape {
+            if page.strokes[i].tapeRevealed != revealed {
+                page.strokes[i].tapeRevealed = revealed
+                changed = true
+            }
+        }
+        suppressPencilKitModelSync = previousSuppress
+        guard changed else { return }
+        rebuildStrokeIndex()
+        if !syncPencilKitDiff(from: before, to: page.strokes) {
+            let dirty = changedRegion(before: before, after: page.strokes)
+            if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: before.count) {
+                rebuildInkLayers()
+            }
+        }
     }
 
     private func showPenPalette(for family: PenFamily, adding: Bool,
@@ -5741,6 +6048,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer.view === fingerScrollView {
+            guard touch.type == .direct, activePencil == nil, scrubOriginal == nil else {
+                return false
+            }
+            let point = touch.location(in: self)
+            if barContainer.frame.contains(point) ||
+               (!floatingBar.isHidden && floatingBar.frame.contains(point)) ||
+               historyBar.frame.contains(point) ||
+               (!selectionBar.isHidden && selectionBar.frame.contains(point)) ||
+               (penPanel != nil && penBubble.frame.contains(point)) ||
+               (openPopover != nil && popover.frame.contains(point)) ||
+               (preparedPanelKind != nil && preparedPanel.frame.contains(point)) {
+                return false
+            }
+            return true
+        }
         if let canvasPinch, gestureRecognizer === canvasPinch {
             let point = touch.location(in: self)
             return touch.type == .direct && canvasRect.contains(point) &&
@@ -5754,6 +6077,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let point = touch.location(in: penDock.colorsScroll)
         guard penDock.isHidden || !penDock.colorsScroll.bounds.contains(point) else { return false }
         return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer.view === fingerScrollView &&
+           (other === fingerScrollView.panGestureRecognizer ||
+            other === fingerScrollView.pinchGestureRecognizer) {
+            return true
+        }
+        return false
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -5967,20 +6300,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Fixed 2:1 sibling of the movable bar; never receives the dock pan.
         let historyWidth = 2 * barHeight
         if scrubOriginal == nil && !restoringHistoryBar {
-            historyBar.frame = CGRect(x: 12, y: dockCenter(.top).y - barHeight / 2,
-                                      width: historyWidth, height: barHeight)
+            let canonical = canonicalHistoryFrames()
+            historyBar.frame = canonical.rail
+            undoButton.frame = canonical.undo
+            redoButton.frame = canonical.redo
         }
-        let historyButtonWidth: CGFloat = 44
-        let historyButtonHeight: CGFloat = 42
-        let historyGap: CGFloat = 4
-        let historyStart = (historyWidth - 2 * historyButtonWidth - historyGap) / 2
-        if scrubOriginal == nil && !restoringHistoryBar {
-            undoButton.frame = CGRect(x: historyStart, y: (barHeight - historyButtonHeight) / 2,
-                                      width: historyButtonWidth, height: historyButtonHeight)
-            redoButton.frame = CGRect(x: historyStart + historyButtonWidth + historyGap,
-                                      y: (barHeight - historyButtonHeight) / 2,
-                                      width: historyButtonWidth, height: historyButtonHeight)
-        }
+        _ = historyWidth
         if !draggingFloating && tool != .lasso {
             configureFloating(square: false, edge: floatingDock)
             if !animatingFloatingVisibility && !dockSettleAnimation {
@@ -6032,9 +6357,119 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func updateFingerScrollViewTouchPolicy() {
         fingerScrollView.shouldBlockFingerNavigation = activePencil != nil
+        // V84: Allow finger pan/zoom behind an active selection; direct selection
+        // dragging is claimed per-point via shouldClaimDirectTouchAtPoint.
         fingerScrollView.shouldPassThroughAllTouches =
-            penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
-            (tool == .lasso && !selectedIDs.isEmpty)
+            penPanel != nil || openPopover != nil || preparedPanelKind != nil
+    }
+
+    private func pointHitsActiveSelectionControlOrBody(_ location: CGPoint) -> Bool {
+        guard !selectedIDs.isEmpty else { return false }
+        if selectionResize {
+            if let rot = selectionOverlay.rotationHandle(),
+               hypot(rot.x - location.x, rot.y - location.y) < 26 {
+                return true
+            }
+            let handles = selectionOverlay.resizeHandles()
+            for idx in selectionOverlay.visibleResizeHandleIndices() where handles.indices.contains(idx) {
+                if hypot(handles[idx].x - location.x, handles[idx].y - location.y) < 24 {
+                    return true
+                }
+            }
+        } else if selectionDirectShape != nil {
+            for handle in selectionOverlay.shapeHandles.map(selectionOverlay.screen) {
+                if hypot(handle.x - location.x, handle.y - location.y) < 24 {
+                    return true
+                }
+            }
+        }
+        return containsPage(location) && selectionContains(normalized(location))
+    }
+
+    private func setSelectionHiddenForNavigation(_ hidden: Bool) {
+        guard selectionHiddenForNavigation != hidden else { return }
+        selectionHiddenForNavigation = hidden
+        if hidden {
+            selectionOverlay.isHidden = true
+            setSelectionBarVisible(false)
+            if penSelectionOnly && penPanel != nil { closePenPanel(animated: false) }
+        } else {
+            updateSelectionOverlay()
+        }
+    }
+
+    private func restoreSelectionAfterNavigationIfSettled() {
+        guard selectionHiddenForNavigation,
+              !fingerScrollView.isDragging,
+              !fingerScrollView.isDecelerating,
+              !fingerScrollView.isZooming,
+              fingers.isEmpty else { return }
+        setSelectionHiddenForNavigation(false)
+    }
+
+    @objc private func handleFingerCanvasTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, activePencil == nil, scrubOriginal == nil,
+              !fingerScrollView.isDragging, !fingerScrollView.isZooming,
+              !pasteMenuVisible else { return }
+        let location = gesture.location(in: self)
+        guard containsPage(location) else {
+            if !selectedIDs.isEmpty { clearSelection() }
+            return
+        }
+        let point = normalized(location)
+        // 1. Folded Sticky Note: single tap in ANY tool unfolds it immediately.
+        if let found = note(at: point), found.noteCollapsed {
+            toggleNote(found.id)
+            return
+        }
+        // 2. Notes tool on empty paper: place square Sticky Note and switch to Lasso Resize.
+        if preparedTool == .note {
+            if let existing = note(at: point) {
+                let targetID = resolveNoteTapTarget(at: point, note: existing, hitRadiusPoints: 12)
+                select(.lasso)
+                selectSingleStroke(targetID)
+                if targetID == existing.id { performSelectionAction(.resize, feedback: false) }
+            } else {
+                placeStickyNote(at: location)
+            }
+            return
+        }
+        // 3. Tape tap in ANY tool toggles reveal/hide.
+        if handleTapeTap(at: point, pencil: false) {
+            if !selectedIDs.isEmpty { clearSelection() }
+            return
+        }
+        // 4. Active selection: tapping outside clears it cleanly.
+        if !selectedIDs.isEmpty {
+            if !selectionContains(point) { clearSelection() }
+            return
+        }
+        // 5. Unfolded Sticky Note tap in ANY tool: switch to Lasso, prioritize
+        // front items or editable content inside, else select the note itself.
+        if let found = note(at: point) {
+            let targetID = resolveNoteTapTarget(at: point, note: found, hitRadiusPoints: 12)
+            select(.lasso)
+            selectSingleStroke(targetID)
+            return
+        }
+        // 6. Editable geometric shape tap in ANY tool (strictly on painted edge
+        // unless filled) enters Lasso Edit Points mode.
+        if let hit = SelectionGeometry.hitEditableShape(point,
+                strokes: nearbyStrokes(at: point, radiusInPoints: 12)
+                    .filter { $0.noteParent == nil },
+                radius: 12 / max(1, pageFrame.width)) {
+            select(.lasso)
+            selectSingleStroke(hit)
+        }
+    }
+
+    @objc private func handleFingerCanvasLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, activePencil == nil, scrubOriginal == nil,
+              !fingerScrollView.isDragging, !fingerScrollView.isZooming,
+              selectedIDs.isEmpty else { return }
+        let location = gesture.location(in: self)
+        guard containsPage(location) else { return }
+        showPasteContext(at: location)
     }
 
     private func syncFingerScrollViewGeometry() {
@@ -6213,6 +6648,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard scrollView === fingerScrollView else { return }
         fingerHoldTimer?.invalidate()
         fingerScrollDidMove = true
+        if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
     }
 
@@ -6221,6 +6657,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerHoldTimer?.invalidate()
         fingerScrollDidMove = true
         needsFingerInsetSettle = true
+        if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
         let zoomInsets = zoomingFingerScrollViewInsets()
         if scrollView.contentInset != zoomInsets {
             let currentOffset = scrollView.contentOffset
@@ -6245,6 +6682,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !decelerate {
             pruneInactiveFingerTouches()
             settleFingerScrollViewInsets(animated: true)
+            restoreSelectionAfterNavigationIfSettled()
         }
     }
 
@@ -6252,6 +6690,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard scrollView === fingerScrollView else { return }
         pruneInactiveFingerTouches()
         settleFingerScrollViewInsets(animated: true)
+        restoreSelectionAfterNavigationIfSettled()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?,
@@ -6261,6 +6700,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !scrollView.isDragging && !scrollView.isDecelerating {
             pruneInactiveFingerTouches()
             settleFingerScrollViewInsets(animated: true)
+            restoreSelectionAfterNavigationIfSettled()
         }
     }
 
@@ -6378,6 +6818,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let directID = lassoDirectLiveStrokeID, let stroke = indexedStroke(withID: directID) {
             layers.insert(inkLayer(for: stroke))
+        }
+        for editedID in lassoLiveEditedStrokeIDs {
+            if let stroke = indexedStroke(withID: editedID) {
+                layers.insert(inkLayer(for: stroke))
+            }
         }
         if lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
             layers.insert(3)
@@ -6770,6 +7215,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let rect = screenTipRect(for: stroke.samples[...], stroke: stroke, frame: frame)
                 if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
             }
+            for editedID in lassoLiveEditedStrokeIDs {
+                if let stroke = indexedStroke(withID: editedID), inkLayer(for: stroke) == layer {
+                    let rect = screenTipRect(for: stroke.samples[...], stroke: stroke, frame: frame)
+                    if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
+                }
+            }
             if layer == 3 && lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
                 unionRect = visiblePaper
             }
@@ -6859,11 +7310,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
 
-        // 3. Lasso direct-shape vertex editing (single stroke) or note-transfer clip preview.
+        // 3. Lasso direct-shape vertex editing, live thickness slider preview, or note-transfer clip preview.
         if let directID = lassoDirectLiveStrokeID, let stroke = indexedStroke(withID: directID),
            layer == nil || inkLayer(for: stroke) == layer {
             renderInk(stroke, in: context, frame: frame, preview: false,
                       stage: .selection)
+        }
+        if !lassoLiveEditedStrokeIDs.isEmpty {
+            for stroke in page.strokes where lassoLiveEditedStrokeIDs.contains(stroke.id) &&
+                (layer == nil || inkLayer(for: stroke) == layer) {
+                renderInk(stroke, in: context, frame: frame, preview: false,
+                          stage: .selection)
+            }
         }
         if layer == 3 && lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
             for stroke in selectedStrokes {
@@ -6943,10 +7401,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             clearPrecisionEraserHandoff()
         }
         if forceCommitted || pencilKitProjectionRevision != pencilKitModelRevision {
+            let allowRefresh = canBakeInkTilesWhileIdle || (forceCommitted && tool != .eraser)
             pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
                 revision: pencilKitModelRevision, force: forceCommitted,
-                allowsHighResolutionRefresh: canBakeInkTilesWhileIdle)
+                allowsHighResolutionRefresh: allowRefresh)
             pencilKitProjectionRevision = pencilKitModelRevision
+            if !isLiveDrawing { inkLayerCount = page.strokes.count }
         }
         if preserveLiveDuringCommit {
             if let strokeID = legacyLiveStroke?.id {
@@ -6992,7 +7452,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let liveID = legacyLiveStroke?.id
         let hiddenTransformIDs: Set<UUID> = (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
             ? transformPreviewIDs : []
-        for stroke in pencilKitOverlayStrokes() where stroke.appearance.fillOpacity > 0 &&
+        for stroke in pencilKitOverlayStrokes() where !stroke.isNote &&
+            stroke.appearance.fillOpacity > 0 &&
             stroke.id != liveID &&
             !hiddenTransformIDs.contains(stroke.id) &&
             !precisionEraserHiddenIDs.contains(stroke.id) {
@@ -7018,19 +7479,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard points.count >= 3 else { continue }
             context.saveGState()
             if let parentID = stroke.noteParent {
+                // Hide children of folded notes, but allow unfolded note
+                // children to extend outside the note border without clipping.
                 guard let index = strokeIndex[parentID], page.strokes.indices.contains(index),
                       page.strokes[index].id == parentID, page.strokes[index].isNote,
                       !page.strokes[index].noteCollapsed else {
                     context.restoreGState()
                     continue
                 }
-                let note = StickyNoteGeometry.rect(page.strokes[index])
-                let noteRect = CGRect(x: note.minX * frame.width,
-                    y: note.minY * frame.height, width: note.width * frame.width,
-                    height: note.height * frame.height)
-                context.addPath(notePath(noteRect, collapsed: false,
-                                         frameWidth: frame.width).cgPath)
-                context.clip(using: .evenOdd)
             }
             context.beginPath()
             context.move(to: CGPoint(x: points[0].x * frame.width,
@@ -7055,8 +7511,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         context.saveGState()
         context.clip(to: dirty)
         let liveID = legacyLiveStroke?.id
+        let hiddenTransformIDs: Set<UUID> = (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
+            ? transformPreviewIDs : []
         let objects = pencilKitOverlayStrokes().filter {
-            ($0.isNote || $0.noteParent != nil) && $0.id != liveID
+            ($0.isNote || $0.noteParent != nil) &&
+            $0.id != liveID &&
+            !hiddenTransformIDs.contains($0.id) &&
+            !lassoLiveEditedStrokeIDs.contains($0.id) &&
+            !precisionEraserHiddenIDs.contains($0.id)
         }
         for stroke in orderedLayerStrokes(objects, layer: 3) {
             renderInk(stroke, in: context, frame: referenceFrame, preview: false,
@@ -7785,7 +8247,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// retained tile-cache implementation remains the projection-free fallback.
     private func commitStrokeToCache(_ stroke: InkStroke?) {
         if pencilKitProjection.superview != nil {
-            let previousCount = inkLayerCount
+            // On a fresh empty page inkLayerCount starts at -1; treat that as 0
+            // so Stroke #1 takes the crisp incremental append + handoff path
+            // instead of flashing the unmasked low-res PKCanvasView.
+            let previousCount = max(0, inkLayerCount)
             let referenceFrame = CGRect(origin: .zero,
                                         size: PencilKitProjectionView.referenceSize)
             let changedRect = stroke.map { dirtyRect(for: $0, frame: referenceFrame) }
@@ -7810,7 +8275,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return
             }
             inkLayerCount = page.strokes.count
-            syncPencilKitProjection(forceCommitted: true)
+            if let stroke {
+                pendingHandoffStrokes.append((stroke: stroke,
+                                              layer: inkLayer(for: stroke),
+                                              revision: pencilKitModelRevision))
+                legacyLiveStroke = nil
+                resetLiveStrokeBacking()
+            }
+            syncPencilKitProjection(forceCommitted: true, preserveLiveDuringCommit: stroke != nil)
+            if let stroke {
+                syncActiveLiveOverlayLayers()
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
+                scheduleLegacyLiveInkHandoff(for: stroke.id)
+            }
             return
         }
         let frame = pageFrame
@@ -8135,17 +8613,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func noteFoldSize(_ rect: CGRect, collapsed: Bool,
                               frameWidth: CGFloat) -> CGFloat {
-        min((collapsed ? 9 : 13) * frameWidth / 720,
-            rect.width / 3, rect.height / 3)
+        StickyNoteGeometry.foldSize(in: rect, collapsed: collapsed, frameWidth: frameWidth)
     }
 
     private func notePath(_ rect: CGRect, collapsed: Bool,
                           frameWidth: CGFloat) -> UIBezierPath {
-        let corner: CGFloat = min((collapsed ? 4 : 9) * frameWidth / 720,
-                                  rect.width / 4, rect.height / 4)
-        // Both states retain a continuous rounded sheet. The folded triangle
-        // is a shaded overlay, never a complementary cutout in the paper.
-        return UIBezierPath(roundedRect: rect, cornerRadius: corner)
+        if collapsed {
+            let corner = StickyNoteGeometry.cornerRadius(in: rect, collapsed: true,
+                                                         frameWidth: frameWidth)
+            return UIBezierPath(roundedRect: rect, cornerRadius: corner)
+        }
+        // Unfolded sticky note: small fixed-page-size rounded corners with a
+        // crisp 45° diagonal cut on the bottom-right corner.
+        return StickyNoteGeometry.unfoldedPath(in: rect, frameWidth: frameWidth)
     }
 
     private func renderInk(_ stroke: InkStroke, in ctx: CGContext,
@@ -8185,59 +8665,115 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let parentID = transferring ? dropTargetNoteID : stroke.noteParent
         if let parentID {
             let source = cachedBase && transformTouch != nil ? transformBefore : page.strokes
+            // Hide strokes attached to a folded note, but do NOT clip strokes
+            // attached to an unfolded note — children may extend past the border.
             guard let index = strokeIndex[parentID], source.indices.contains(index),
                   source[index].id == parentID, source[index].isNote,
                   !source[index].noteCollapsed else { return }
-            let parent = source[index]
-            let box = StickyNoteGeometry.rect(parent)
-            let clip = CGRect(x: frame.minX + box.minX * frame.width,
-                              y: frame.minY + box.minY * frame.height,
-                              width: box.width * frame.width, height: box.height * frame.height)
-            ctx.addPath(notePath(clip, collapsed: false, frameWidth: frame.width).cgPath)
-            ctx.clip(using: .evenOdd)
         }
         let appearance = stroke.appearance
         let color = PenPalette.color(appearance.color)
         if stroke.isNote {
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
             color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-            let foldedColor = UIColor(red: red * 0.78, green: green * 0.78,
-                                      blue: blue * 0.78, alpha: 1)
+            let foldedColor = UIColor(red: red * 0.74, green: green * 0.74,
+                                      blue: blue * 0.74, alpha: 1)
+            let outlineColor = UIColor(red: red * 0.52, green: green * 0.52,
+                                       blue: blue * 0.52, alpha: 1)
             let box = StickyNoteGeometry.rect(stroke)
             let noteRect = CGRect(x: frame.minX + box.minX * frame.width,
                 y: frame.minY + box.minY * frame.height,
                 width: box.width * frame.width, height: box.height * frame.height)
-            let tileMetricScale = frame.width == spatialReferenceWidth
-                ? spatialReferenceWidth / max(1, inkCacheBasePageWidth) : CGFloat(1)
-            ctx.setShadow(offset: CGSize(width: 0, height: 3 * tileMetricScale),
-                          blur: 7 * tileMetricScale,
-                          color: UIColor.black.withAlphaComponent(0.17).cgColor)
-            color.setFill()
-            notePath(noteRect, collapsed: stroke.noteCollapsed, frameWidth: frame.width).fill()
-            ctx.setShadow(offset: .zero, blur: 0)
+            // V84 crash fix: ALWAYS scale metrics from spatialReferenceWidth
+            // (720 pt), never inkCacheBasePageWidth (which is 0 under PencilKit
+            // projection and previously caused a 5040pt blur -> 1.92 GB OOM).
+            let metricScale = max(0.25, frame.width / spatialReferenceWidth)
             if stroke.noteCollapsed {
-                ctx.setStrokeColor(foldedColor.cgColor)
-                ctx.setLineWidth(2.4 * frame.width / 720)
-                let inset = noteRect.insetBy(dx: 1.5, dy: 1.5)
-                let outline = UIBezierPath(roundedRect: inset,
-                    cornerRadius: min(3 * frame.width / 720,
-                                      inset.width / 5, inset.height / 5))
-                // Draw the complete icon outline first; the shaded flap and
-                // its shadow then cover it naturally, without a reverse-corner mask.
-                ctx.addPath(outline.cgPath)
-                ctx.strokePath()
+                // Folded note: fixed page-size modern outlined folded-document
+                // icon anchored at the unfolded note's top-left corner, tinted
+                // in the note's color (vecteezy thin-outline document style).
+                let strokeW = max(1.0, 1.8 * metricScale)
+                let docRect = noteRect.insetBy(dx: strokeW * 0.6, dy: strokeW * 0.6)
+                let fold = min(docRect.width * 0.34, docRect.height * 0.30)
+                let r = min(2.2 * metricScale, docRect.width / 6, docRect.height / 6)
+                let bodyPath = UIBezierPath()
+                bodyPath.move(to: CGPoint(x: docRect.minX + r, y: docRect.minY))
+                bodyPath.addLine(to: CGPoint(x: docRect.maxX - fold, y: docRect.minY))
+                bodyPath.addLine(to: CGPoint(x: docRect.maxX, y: docRect.minY + fold))
+                bodyPath.addLine(to: CGPoint(x: docRect.maxX, y: docRect.maxY - r))
+                bodyPath.addQuadCurve(to: CGPoint(x: docRect.maxX - r, y: docRect.maxY),
+                                      controlPoint: CGPoint(x: docRect.maxX, y: docRect.maxY))
+                bodyPath.addLine(to: CGPoint(x: docRect.minX + r, y: docRect.maxY))
+                bodyPath.addQuadCurve(to: CGPoint(x: docRect.minX, y: docRect.maxY - r),
+                                      controlPoint: CGPoint(x: docRect.minX, y: docRect.maxY))
+                bodyPath.addLine(to: CGPoint(x: docRect.minX, y: docRect.minY + r))
+                bodyPath.addQuadCurve(to: CGPoint(x: docRect.minX + r, y: docRect.minY),
+                                      controlPoint: CGPoint(x: docRect.minX, y: docRect.minY))
+                bodyPath.close()
+
+                ctx.setShadow(offset: CGSize(width: 0, height: 1.5 * metricScale),
+                              blur: 3.5 * metricScale,
+                              color: UIColor.black.withAlphaComponent(0.14).cgColor)
+                // Soft paper-tinted fill inside the outlined folded document icon.
+                color.withAlphaComponent(0.32).setFill()
+                bodyPath.fill()
+                ctx.setShadow(offset: .zero, blur: 0)
+
+                // Clean thin outline + top-right dog-ear fold crease + subtle note lines.
+                outlineColor.setStroke()
+                bodyPath.lineWidth = strokeW
+                bodyPath.lineJoinStyle = .round
+                bodyPath.lineCapStyle = .round
+                bodyPath.stroke()
+
+                let dogEar = UIBezierPath()
+                dogEar.move(to: CGPoint(x: docRect.maxX - fold, y: docRect.minY))
+                dogEar.addLine(to: CGPoint(x: docRect.maxX - fold, y: docRect.minY + fold))
+                dogEar.addLine(to: CGPoint(x: docRect.maxX, y: docRect.minY + fold))
+                dogEar.lineWidth = strokeW
+                dogEar.lineJoinStyle = .round
+                dogEar.lineCapStyle = .round
+                dogEar.stroke()
+
+                let lineInsetX = docRect.width * 0.22
+                let lineX0 = docRect.minX + lineInsetX
+                let lineX1 = docRect.maxX - lineInsetX
+                let lineYs: [CGFloat] = [
+                    docRect.minY + docRect.height * 0.50,
+                    docRect.minY + docRect.height * 0.66,
+                    docRect.minY + docRect.height * 0.80
+                ]
+                for (i, ly) in lineYs.enumerated() {
+                    let endX = i == 2 ? (lineX0 + (lineX1 - lineX0) * 0.62) : lineX1
+                    let rule = UIBezierPath()
+                    rule.move(to: CGPoint(x: lineX0, y: ly))
+                    rule.addLine(to: CGPoint(x: endX, y: ly))
+                    rule.lineWidth = max(0.8, strokeW * 0.78)
+                    rule.lineCapStyle = .round
+                    rule.stroke()
+                }
+                return
             }
-            // Keep the one desired dark, sharp-edged triangle and its shadow.
-            let fold = noteFoldSize(noteRect, collapsed: stroke.noteCollapsed,
-                                    frameWidth: frame.width)
+            // Unfolded sticky note: crisp diagonal bottom-right cut, fixed
+            // page-size rounded corners, subtle drop shadow, and inward-folded
+            // darker triangle.
+            let silhouette = notePath(noteRect, collapsed: false, frameWidth: frame.width)
+            ctx.setShadow(offset: CGSize(width: 0, height: 2.5 * metricScale),
+                          blur: 6.5 * metricScale,
+                          color: UIColor.black.withAlphaComponent(0.16).cgColor)
+            color.setFill()
+            silhouette.fill()
+            ctx.setShadow(offset: .zero, blur: 0)
+
+            let fold = noteFoldSize(noteRect, collapsed: false, frameWidth: frame.width)
             let triangle = StickyNoteGeometry.foldTriangle(in: noteRect, size: fold)
             ctx.saveGState()
-            ctx.addPath(notePath(noteRect, collapsed: stroke.noteCollapsed, frameWidth: frame.width).cgPath)
+            ctx.addPath(silhouette.cgPath)
             ctx.clip(using: .evenOdd)
-            ctx.setShadow(offset: CGSize(width: tileMetricScale,
-                                          height: 2 * tileMetricScale),
-                          blur: 4 * tileMetricScale,
-                          color: UIColor.black.withAlphaComponent(0.28).cgColor)
+            ctx.setShadow(offset: CGSize(width: -1.0 * metricScale,
+                                          height: 1.5 * metricScale),
+                          blur: 3.5 * metricScale,
+                          color: UIColor.black.withAlphaComponent(0.24).cgColor)
             ctx.setFillColor(foldedColor.cgColor)
             if triangle.count == 3 {
                 ctx.move(to: triangle[0])
@@ -8362,20 +8898,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if stroke.tool == .tape ||
                (stroke.tool == .highlighter && appearance.kind == "rounded") {
                 if stroke.tool == .highlighter {
-                    let roll = appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0
+                    // Default upright ("tower") nib orientation (+π/2).
+                    let roll = (appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0) + .pi / 2
                     ctx.addPath(MarkerNib.sweptPath(points: [first], inkWidth: diameter,
                                                      rolls: [roll]))
                 } else {
                     let nib = TapeNib.sweptPath(points: [first], height: max(8, diameter),
                         rolls: [appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0])
-                    ctx.saveGState()
-                    let offset = 1.5 * frame.width / PencilKitProjectionView.referenceSize.width
-                    ctx.translateBy(x: 0, y: offset)
+                    if !stroke.tapeRevealed {
+                        ctx.saveGState()
+                        let offset = 1.5 * frame.width / PencilKitProjectionView.referenceSize.width
+                        ctx.translateBy(x: 0, y: offset)
+                        ctx.addPath(nib)
+                        ctx.setFillColor(UIColor.gray.withAlphaComponent(0.22).cgColor)
+                        ctx.fillPath()
+                        ctx.restoreGState()
+                    }
                     ctx.addPath(nib)
-                    ctx.setFillColor(UIColor.gray.withAlphaComponent(0.22).cgColor)
-                    ctx.fillPath()
-                    ctx.restoreGState()
-                    ctx.addPath(nib)
+                    ctx.setFillColor(color.withAlphaComponent(stroke.tapeRevealed ? 0.38 : 1).cgColor)
                 }
                 ctx.fillPath()
             } else if stroke.tool == .fineliner && appearance.kind == "fountain" {
@@ -8410,16 +8950,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 tapeRolls = [angle, angle]
             } else { tapeRolls = TapeNib.stabilizedRolls(rolls) }
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
-            // Linked shadow: the exact footprint, displaced below the tape.
-            ctx.saveGState()
-            let offset = 1.5 * frame.width / PencilKitProjectionView.referenceSize.width
-            ctx.translateBy(x: 0, y: offset)
+            // V84: Revealed tape drops its shadow and turns semi-transparent.
+            if !stroke.tapeRevealed {
+                ctx.saveGState()
+                let offset = 1.5 * frame.width / PencilKitProjectionView.referenceSize.width
+                ctx.translateBy(x: 0, y: offset)
+                ctx.addPath(ribbon)
+                ctx.setFillColor(UIColor.gray.withAlphaComponent(0.22).cgColor)
+                ctx.fillPath()
+                ctx.restoreGState()
+            }
             ctx.addPath(ribbon)
-            ctx.setFillColor(UIColor.gray.withAlphaComponent(0.22).cgColor)
-            ctx.fillPath()
-            ctx.restoreGState()
-            ctx.addPath(ribbon)
-            ctx.setFillColor(color.cgColor)
+            ctx.setFillColor(color.withAlphaComponent(stroke.tapeRevealed ? 0.38 : 1).cgColor)
             ctx.fillPath()
         } else if stroke.isClosedFragment {
             func outline() {
@@ -8447,8 +8989,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let direction = atan2(last.y - first.y, last.x - first.x)
                 rolls = Array(repeating: direction + .pi / 2, count: points.count)
             } else {
+                // Default upright ("tower") nib orientation (+π/2) when Pencil
+                // rotation is off or unavailable; Pencil Pro roll rotates around it.
                 rolls = sourceIndices.map { index in
-                    appearance.reactToRotation ? -CGFloat(stroke.samples[index].roll) : 0
+                    (appearance.reactToRotation ? -CGFloat(stroke.samples[index].roll) : 0) + .pi / 2
                 }
             }
             ctx.addPath(MarkerNib.sweptPath(points: points, inkWidth: width, rolls: rolls))
@@ -9092,6 +9636,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             suppressPencilKitModelSync = previousSuppress
+            // V84: Rebuild stroke/spatial index immediately so precision-erased
+            // Bezier curves and polyline fragments are selectable right away.
+            rebuildStrokeIndex()
         }
         eraserWorkingStrokes.removeAll(keepingCapacity: true)
         if pencilKitProjection.superview != nil {
@@ -9453,20 +10000,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // ellipse fit may have a low radial error on a soft triangle; its
                 // strong corners must win. Rectangles retain their dedicated fit.
                 let rawShape: InkShape?
-                if let polygon, polygon.vertices.count == 4 ||
-                    (polygon.vertices.count >= 6 && fitted?.kind != .rectangle) {
+                if let polygon, polygon.vertices.count == 4,
+                   fitted?.kind != .circle && fitted?.kind != .ellipse {
                     rawShape = polygon
                 } else { rawShape = fitted ?? polygon }
                 shape = rawShape.map { ShapeRecognition.snapRightAngles($0, thresholdDegrees: 9) }
             }
             guard let shape else { return }
             self.heldShape = shape
-            // A recognised geometric shape uses the round marker tip; the
-            // rolled capsule belongs only to freehand rounded strokes.
-            if self.page.strokes[index].tool == .highlighter,
-               self.page.strokes[index].appearance.kind == "rounded" {
-                self.page.strokes[index].appearance.kind = "round"
-            }
+            // V84: Keep "rounded" marker kind on straight highlighter lines so
+            // they render with clean rounded-rectangle ends perpendicular to the line.
             self.page.strokes[index].setShape(shape)
             let dirty = self.dirtyRect(for: self.page.strokes[index], frame: self.pageFrame)
             self.invalidateInk(dirty)
@@ -9612,16 +10155,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     continue
                 }
                 if preparedTool == .note {
-                    let before = page.strokes
-                    let color = NoteColorDock.colors[noteDock.selectedIndex]
-                    let note = StickyNoteGeometry.make(at: normalized(location), color: color,
-                        size: CGSize(width: 220 / max(1, pageFrame.width),
-                                     height: 150 / max(1, pageFrame.height)))
-                    page.strokes.append(note)
-                    commitSelectionMutation(before)
-                    select(.lasso)
-                    selectSingleStroke(note.id)
-                    performSelectionAction(.resize, feedback: false)
+                    placeStickyNote(at: location)
                     continue
                 }
                 if preparedTool == .laser {
@@ -9743,6 +10277,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // navigation rather than getting rejected by transformTouch.
                 if let first = transformTouch, first.type == .direct {
                     finishSelectionTransform(cancelled: true)
+                    if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
                     let firstPoint = first.location(in: self)
                     fingers[first] = firstPoint
                     fingerDown[first] = firstPoint
@@ -9768,21 +10303,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 guard touch.majorRadius < 42 &&
                     !(nearPencil && touch.majorRadius > 32) else { continue }
                 fingerDown[touch] = location
-                // A tap on another note wins over the stale selection's
-                // bounding box; an already-selected sheet remains draggable.
-                let pendingNote = containsPage(location) ? note(at: normalized(location)) : nil
-                if let pendingNote, !selectedIDs.contains(pendingNote.id) {
-                    clearSelection()
-                }
                 if startSelectionTransform(touch, at: location) {
                     schedulePasteHold(touch, point: location)
                     continue
-                }
-                // Deselect on touchdown, not on lift after a possible pan.
-                // Toolbar/window touches never reach this canvas path.
-                if tool == .lasso && !selectedIDs.isEmpty &&
-                   !selectionContains(normalized(location)) {
-                    clearSelection()
                 }
                 if fingers.isEmpty {
                     gestureHadMultipleFingers = false
@@ -9791,7 +10314,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     panVelocity = .zero; panSampleTime = touch.timestamp
                 }
                 fingers[touch] = location
-                if fingers.count >= 2 { gestureHadMultipleFingers = true }
+                if fingers.count >= 2 {
+                    gestureHadMultipleFingers = true
+                    if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
+                }
                 if fingers.count == 1 { schedulePasteHold(touch, point: location) }
                 else { fingerHoldTimer?.invalidate() } // Pinch is never a long-press menu.
             }
@@ -9851,7 +10377,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let oldFingers = fingers
         for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
         let positions = Array(fingers.values)
-        if positions.count >= 2 && canvasPinch == nil && !recognizerPinching {
+        if positions.count >= 2 && (canvasPinch?.isEnabled != true) && !recognizerPinching {
             panVelocity = .zero
             let center = CGPoint(x: (positions[0].x + positions[1].x) / 2,
                                  y: (positions[0].y + positions[1].y) / 2)
@@ -10190,19 +10716,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if containsPage(start), let found = note(at: normalized(start)) {
                     if found.noteCollapsed { toggleNote(found.id) }
                     else {
-                        let internalHit = SelectionGeometry.hit(normalized(start),
-                            strokes: nearbyStrokes(at: normalized(start), radiusInPoints: 12)
-                                .filter { $0.noteParent == found.id && tappableNoteGeometry($0) },
-                            radius: 12 / max(1, pageFrame.width), includePen: true)
+                        let targetID = resolveNoteTapTarget(at: normalized(start), note: found,
+                                                            hitRadiusPoints: 12)
                         select(.lasso)
-                        if let internalHit { selectSingleStroke(internalHit) }
-                        else {
-                            selectSingleStroke(found.id)
-                            performSelectionAction(.resize, feedback: false)
-                        }
+                        selectSingleStroke(targetID)
                     }
                 } else if containsPage(start) {
-                    if handleTapeTap(at: normalized(start)) {
+                    if preparedTool == .note {
+                        placeStickyNote(at: start)
+                    } else if handleTapeTap(at: normalized(start)) {
                         if !selectedIDs.isEmpty { clearSelection() }
                     } else if !selectedIDs.isEmpty {
                         // When something is already selected, tapping outside it
@@ -10210,27 +10732,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         if !selectionContains(normalized(start)) { clearSelection() }
                     } else {
                         // Finger tap in ANY tool enters Edit Points mode when
-                        // tapping exact ink of an editable geometric shape (or
-                        // interior of a closed geometric shape).
-                        let note = note(at: normalized(start))
-                        let insideInk = note.flatMap { sheet in
-                            SelectionGeometry.hitEditableShape(normalized(start),
-                                strokes: nearbyStrokes(at: normalized(start), radiusInPoints: 12)
-                                    .filter { $0.noteParent == sheet.id && tappableNoteGeometry($0) },
-                                radius: 12 / max(1, pageFrame.width))
-                        }
-                        let hit = insideInk ?? note.flatMap { lassoIncludeNotes ? $0.id : nil } ??
-                            SelectionGeometry.hitEditableShape(normalized(start),
-                                strokes: nearbyStrokes(at: normalized(start), radiusInPoints: 12)
-                                    .filter { $0.noteParent == nil },
-                                radius: 12 / max(1, pageFrame.width))
+                        // tapping exact ink of an editable geometric shape.
+                        let hit = SelectionGeometry.hitEditableShape(normalized(start),
+                            strokes: nearbyStrokes(at: normalized(start), radiusInPoints: 12)
+                                .filter { $0.noteParent == nil },
+                            radius: 12 / max(1, pageFrame.width))
                         if let hit, let stroke = indexedStroke(withID: hit) {
-                            if stroke.isNote && stroke.noteCollapsed { toggleNote(hit) }
-                            else {
-                                select(.lasso)
-                                selectSingleStroke(hit)
-                                if stroke.isNote { performSelectionAction(.resize, feedback: false) }
-                            }
+                            _ = stroke
+                            select(.lasso)
+                            selectSingleStroke(hit)
                         }
                     }
                 } else if !selectedIDs.isEmpty { clearSelection() }
@@ -10245,6 +10755,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         fingerHoldTimer?.invalidate()
         resetPinchReference()
+        restoreSelectionAfterNavigationIfSettled()
         if (releasedFinger || releasedPencil) && fingers.isEmpty && !recognizerPinching {
             gesturePan = pan
             gestureZoom = zoom
@@ -10527,7 +11038,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 penSettings.options(.marker).activeKind == "rounded"
             let rotationFamily: PenFamily = tool == .tape ? .tape : .marker
             let rotateNib: Bool = penSettings.options(rotationFamily).reactToRotation
-            previewOverlay.nibRoll = rotateNib ? -currentNibRoll : 0
+            let baseRoll: CGFloat = previewOverlay.markerRectangular ? .pi / 2 : 0
+            previewOverlay.nibRoll = (rotateNib ? -currentNibRoll : 0) + baseRoll
             let palette = penSettings.options(activePenFamily)
             let selectedHex = palette.colors[palette.activeColor]
             previewOverlay.inkColor = PenPalette.color(selectedHex)
@@ -10874,6 +11386,7 @@ private final class ToolButton: UIButton {
 private final class FingerCanvasScrollView: UIScrollView {
     var shouldPassThroughAllTouches = false
     var shouldBlockFingerNavigation = false
+    var shouldClaimDirectTouchAtPoint: ((CGPoint) -> Bool)?
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer ||
@@ -10887,6 +11400,7 @@ private final class FingerCanvasScrollView: UIScrollView {
         if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return nil }
         if let touches = event?.allTouches,
            touches.contains(where: { $0.type == .pencil }) { return nil }
+        if let shouldClaim = shouldClaimDirectTouchAtPoint, shouldClaim(point) { return nil }
         return super.hitTest(point, with: event)
     }
 

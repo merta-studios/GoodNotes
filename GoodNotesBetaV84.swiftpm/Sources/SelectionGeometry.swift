@@ -193,14 +193,49 @@ enum SelectionGeometry {
         })
     }
 
+    /// True when the lasso polygon crosses or touches any border edge of the
+    /// note (as opposed to staying strictly inside or wholly outside).
+    static func intersectsNoteBorder(_ polygon: [CGPoint], note: InkStroke) -> Bool {
+        guard note.isNote, polygon.count >= 2 else { return false }
+        let box = StickyNoteGeometry.rect(note)
+        let corners = [
+            CGPoint(x: box.minX, y: box.minY),
+            CGPoint(x: box.maxX, y: box.minY),
+            CGPoint(x: box.maxX, y: box.maxY),
+            CGPoint(x: box.minX, y: box.maxY)
+        ]
+        var anyInside = false
+        var anyOutside = false
+        for p in polygon {
+            if box.contains(p) { anyInside = true } else { anyOutside = true }
+            if anyInside && anyOutside { return true }
+        }
+        if anyInside && !anyOutside { return false }
+        // All polygon vertices are outside: check if any edge cuts a border or
+        // if the polygon completely encloses the note.
+        if polygon.count >= 3 && contains(CGPoint(x: box.midX, y: box.midY), polygon: polygon) {
+            return true
+        }
+        for i in polygon.indices {
+            let a = polygon[i]
+            let b = polygon[(i + 1) % polygon.count]
+            for j in 0..<4 {
+                if segmentsCross(a, b, corners[j], corners[(j + 1) % 4]) { return true }
+            }
+        }
+        return false
+    }
+
     // A tap in any tool picks an editable geometric shape by exact painted ink
-    // edge (exception: closed geometric shapes also allow interior taps).
+    // edge (exception: filled closed shapes also allow interior taps; unfilled
+    // circles, ovals, and rectangles are never selected inside their empty interior).
     static func hitEditableShape(_ point: CGPoint, strokes: [InkStroke], radius: CGFloat) -> UUID? {
         let target = CGPoint(x: point.x, y: point.y * InkGeometry.pageAspect)
         for stroke in strokes.reversed() {
             guard !stroke.isNote, stroke.tool != .tape,
                   stroke.shape != nil || stroke.wasShapeFragment else { continue }
-            if isClosedShape(stroke) && containsShapeInterior(point, stroke: stroke) {
+            if stroke.appearance.fillOpacity >= 0.1 &&
+               isClosedShape(stroke) && containsShapeInterior(point, stroke: stroke) {
                 return stroke.id
             }
             let paintedRadius = radius + paintedHalfWidth(for: stroke)
