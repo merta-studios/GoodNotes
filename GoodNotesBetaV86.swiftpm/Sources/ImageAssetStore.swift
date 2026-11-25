@@ -204,7 +204,7 @@ enum ImageGeometry {
             stroke.imageCropRect ?? CGRect(x: 0, y: 0, width: 1, height: 1))
         let clampedNew = ImageAssetStore.clampedCropRect(newCrop)
         let c = corners(of: stroke)
-        let tl = c[0], tr = c[1], br = c[2], bl = c[3]
+        let tl = c[0], tr = c[1], bl = c[3]
         // Express new crop corners in the old crop's local [0..1] UV coordinates.
         let u0 = (clampedNew.minX - oldCrop.minX) / max(1e-5, oldCrop.width)
         let u1 = (clampedNew.maxX - oldCrop.minX) / max(1e-5, oldCrop.width)

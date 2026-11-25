@@ -72,13 +72,14 @@ enum PencilGrain {
             UInt64(bitPattern: Int64(sequence)) &* 0x94D049BB133111EB
     }
 
-    // Pre-baked 64×64 alphaOnly clip masks (alpha 255 = pigment peak, alpha 0 =
-    // transparent paper valley). Using CGImageAlphaInfo.alphaOnly avoids
-    // CoreGraphics' inverted non-alpha DeviceGray mask semantics where 255 was
-    // clipped away and 0 painted solid black corners.
+    // Pre-baked 64×64 RGBA alpha clip masks (R=G=B=A=coverage, alpha 255 =
+    // pigment peak, alpha 0 = transparent paper valley). Using premultiplied
+    // RGBA with DeviceRGB satisfies non-optional CGColorSpace across all iOS
+    // SDKs and avoids CoreGraphics' inverted non-alpha DeviceGray semantics.
     private static let toothMasks: [[CGImage]] = {
         let size = maskResolution
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         var levels: [[CGImage]] = []
         levels.reserveCapacity(densityLevelCount)
 
@@ -113,7 +114,7 @@ enum PencilGrain {
             var variants: [CGImage] = []
             variants.reserveCapacity(variantCount)
             for variant in 0..<variantCount {
-                var pixels = [UInt8](repeating: 0, count: size * size)
+                var pixels = [UInt8](repeating: 0, count: size * size * 4)
                 let seedA = UInt32(truncatingIfNeeded: variant) &* 2654435761 &+ 0xA511E9B3
                 let seedB = seedA ^ 0x63D83595
                 let seedC = seedA ^ 0x1B873593
@@ -140,17 +141,20 @@ enum PencilGrain {
                         let coreBias = 0.04 + 0.34 * t * t
                         let coverage = (peak * (1.0 - coreBias) + coreBias) * edge
                         let value = max(0.0, min(1.0, coverage))
-                        pixels[py * size + px] = UInt8((value * 255.0).rounded())
+                        let byte = UInt8((value * 255.0).rounded())
+                        let offset = (py * size + px) * 4
+                        pixels[offset] = byte
+                        pixels[offset + 1] = byte
+                        pixels[offset + 2] = byte
+                        pixels[offset + 3] = byte
                     }
                 }
-                // Use CGContext with space: nil + CGImageAlphaInfo.alphaOnly
-                // (Apple's canonical alpha-only CGImage factory; CGImage.init
-                // with DeviceGray + 8 bpp + alphaOnly returns nil on iOS).
                 let created: CGImage? = pixels.withUnsafeMutableBytes { raw in
                     guard let base = raw.baseAddress,
                           let maskCtx = CGContext(data: base, width: size, height: size,
-                                                  bitsPerComponent: 8, bytesPerRow: size,
-                                                  space: nil, bitmapInfo: bitmapInfo.rawValue) else {
+                                                  bitsPerComponent: 8, bytesPerRow: size * 4,
+                                                  space: colorSpace,
+                                                  bitmapInfo: bitmapInfo.rawValue) else {
                         return nil
                     }
                     return maskCtx.makeImage()

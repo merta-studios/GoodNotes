@@ -85,7 +85,7 @@ enum MarkerNib {
     static func appendOrientedPolygon(_ polygon: [CGPoint],
                                       matching reference: [CGPoint],
                                       to path: CGMutablePath) {
-        guard polygon.count >= 3, let first = polygon.first else { return }
+        guard polygon.count >= 3 else { return }
         func area(_ vertices: [CGPoint]) -> CGFloat {
             guard vertices.count >= 3 else { return 0 }
             var sum: CGFloat = 0

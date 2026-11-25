@@ -1,6 +1,8 @@
 name: iOS interaction contracts
 on:
   push:
+    branches:
+      - main
     paths:
       - 'GoodNotesBetaV*.swiftpm/Sources/**'
       - 'VERSIONS.md'
@@ -15,7 +17,7 @@ on:
 
 jobs:
   interaction-contracts:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +28,60 @@ jobs:
           for source in GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift; do
             xcrun swiftc -parse "$source"
           done
+      - name: Typecheck and diagnose all iOS app sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          SDK_VER=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          SDK_MAJOR=${SDK_VER%%.*}
+          cat > "$RUNNER_TEMP/resource_bundle_accessor.swift" <<'SWIFT'
+          import Foundation
+          extension Foundation.Bundle {
+              static let module: Bundle = .main
+          }
+          SWIFT
+          if [ "$SDK_MAJOR" -lt 26 ]; then
+            cat >> "$RUNNER_TEMP/resource_bundle_accessor.swift" <<'SWIFT'
+          import UIKit
+          @available(iOS 26.0, *)
+          extension UIButton.Configuration {
+              static func glass() -> UIButton.Configuration { .filled() }
+          }
+          SWIFT
+          fi
+          set +e
+          OUTPUT=$(xcrun --sdk iphonesimulator swiftc -emit-sil -whole-module-optimization \
+            -parse-as-library \
+            -sdk "$SDK" \
+            -target arm64-apple-ios17.0-simulator \
+            -module-name AppModule \
+            -o "$RUNNER_TEMP/AppModule.sil" \
+            "$RUNNER_TEMP/resource_bundle_accessor.swift" \
+            GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift 2>&1)
+          STATUS=$?
+          set -e
+          printf '%s\n' "$OUTPUT"
+          python3 - "$OUTPUT" <<'PY'
+          import re, sys
+          pattern = re.compile(r'^(.+?):(\d+):(\d+):\s+(error|warning):\s+(.*)$')
+          errors = 0
+          warnings = 0
+          for line in sys.argv[1].splitlines():
+              m = pattern.match(line)
+              if m:
+                  path, line_no, col_no, level, msg = m.groups()
+                  print(f"::{level} file={path},line={line_no},col={col_no}::{msg}")
+                  if level == "error":
+                      errors += 1
+                  else:
+                      warnings += 1
+              elif "error:" in line and not line.lstrip().startswith("|"):
+                  print(f"::error::{line}")
+                  errors += 1
+          print(f"::notice::iOS swiftc diagnostics: {errors} error(s), {warnings} warning(s)")
+          PY
+          exit "$STATUS"
       - name: Run shape-chain geometry contract
         shell: bash
         run: |
