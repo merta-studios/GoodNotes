@@ -35,9 +35,10 @@ enum StickyNoteGeometry {
     }
 
     /// Fixed page-space corner fold size (never scales when the note is resized).
+    /// V85: 70% of V84's 14pt unfolded fold (9.8pt at 720pt reference width).
     static func foldSizeInPage(_ note: InkStroke) -> CGSize {
         let bounds = rect(note)
-        let nominal = (note.noteCollapsed ? CGFloat(7.5) : CGFloat(14)) / 720
+        let nominal = (note.noteCollapsed ? CGFloat(7.5) : CGFloat(9.8)) / 720
         let width = min(nominal, bounds.width / 3,
                         bounds.height * InkGeometry.pageAspect / 3)
         return CGSize(width: width, height: width / InkGeometry.pageAspect)
@@ -51,7 +52,7 @@ enum StickyNoteGeometry {
 
     /// Fixed-page-size diagonal bottom-right fold size in render coordinates.
     static func foldSize(in rect: CGRect, collapsed: Bool, frameWidth: CGFloat) -> CGFloat {
-        let base: CGFloat = (collapsed ? 7.5 : 14) * frameWidth / 720
+        let base: CGFloat = (collapsed ? 7.5 : 9.8) * frameWidth / 720
         return min(base, rect.width / 3, rect.height / 3)
     }
 

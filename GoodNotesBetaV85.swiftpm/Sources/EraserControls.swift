@@ -281,7 +281,12 @@ final class EraserSizeButton: UIButton {
 // The body's white outline and the triangular tail are one continuous
 // speech-bubble shape; the tail points toward its source button.
 final class BubbleScrollView: UIScrollView {
-    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        // Never hijack horizontal slider drags or switches with vertical scroll.
+        if view is UISlider || view is UISwitch { return false }
+        if view is UIControl && !(view is UIButton) { return false }
+        return super.touchesShouldCancel(in: view)
+    }
 }
 
 final class AccessoryBubble: UIView {
@@ -396,6 +401,12 @@ final class AccessoryBubble: UIView {
         }
         shape.frame = bounds
         shape.path = path.cgPath
+        let needsVerticalScroll = contentView.contentSize.height > contentView.bounds.height + 1
+        contentView.isScrollEnabled = needsVerticalScroll
+        contentView.alwaysBounceVertical = needsVerticalScroll
+        if !needsVerticalScroll && contentView.contentOffset.y != 0 {
+            contentView.contentOffset = .zero
+        }
     }
 }
 
@@ -615,13 +626,13 @@ final class EmptyRadialBar: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        // V84: shift closer to Pencil tip while preserving overall arc length,
-        // 90% of V83 thickness (54 -> 48.6 pt), and slightly softer corners.
-        let radius = min(bounds.width, bounds.height) / 2 - 45
+        // V85: ~25% closer to Pencil hover position (114 -> 85.5 pt center radius)
+        // and rotated 5° left (counter-clockwise) across all four orientations.
+        let radius = min(bounds.width, bounds.height) / 2 - 73.5
         let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
-        let midAngle = CGFloat((sector + 2) & 3) * .pi / 2 + .pi / 4
-        let span = (.pi / 2) * (126.0 / max(1, radius))
+        let midAngle = CGFloat((sector + 2) & 3) * .pi / 2 + .pi / 4 - 5 * .pi / 180
+        let span = min(CGFloat.pi * 0.72, (.pi / 2) * (126.0 / max(1, radius)))
         let start = midAngle - span / 2
         let end = midAngle + span / 2
         let inner = radius - 24.3, outer = radius + 24.3

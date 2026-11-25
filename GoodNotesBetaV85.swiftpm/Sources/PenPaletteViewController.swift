@@ -179,6 +179,12 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             gridLayoutWidth = grid.bounds.width
             layoutGrid()
         }
+        let gridNeedsScroll = grid.contentSize.height > grid.bounds.height + 1
+        grid.isScrollEnabled = gridNeedsScroll
+        grid.alwaysBounceVertical = gridNeedsScroll
+        if !gridNeedsScroll && grid.contentOffset.y != 0 {
+            grid.contentOffset = .zero
+        }
     }
     private func refresh() {
         guard isViewLoaded else { return }

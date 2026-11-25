@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <!-- Soft cropped photo frame interior (L: #D5F2CF, H: #F5FFF0) -->
+  <rect x="17" y="17" width="30" height="30" rx="2.5" fill="#D5F2CF"/>
+  <!-- Minimal stylized mountain & sun inside crop window (B: #58BD8B, A: #DBEC79) -->
+  <circle cx="25.5" cy="25.5" r="3.4" fill="#DBEC79" stroke="#174C40" stroke-width="1.8"/>
+  <path d="M18 45 L28 33 L35 40 L40 35 L46 45 Z" fill="#58BD8B" stroke="#174C40" stroke-width="1.8" stroke-linejoin="round"/>
+  <!-- Outer top-left & bottom-right L-crop arms (B: #58BD8B, I: #174C40) -->
+  <path d="M17 8 V47 H56" fill="none" stroke="#174C40" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M8 17 H47 V56" fill="none" stroke="#174C40" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M17 8 V47 H56" fill="none" stroke="#58BD8B" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M8 17 H47 V56" fill="none" stroke="#58BD8B" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Crisp corner accent dots -->
+  <circle cx="17" cy="17" r="2.2" fill="#F5FFF0" stroke="#174C40" stroke-width="1.6"/>
+  <circle cx="47" cy="47" r="2.2" fill="#F5FFF0" stroke="#174C40" stroke-width="1.6"/>
+</svg>

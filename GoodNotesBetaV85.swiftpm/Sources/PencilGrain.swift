@@ -2,23 +2,25 @@ import CoreGraphics
 import Foundation
 import UIKit
 
-// Rebuilt V83 Colored Pencil (Buntstift) grain engine.
-// Replaces the legacy 190-dot Core Graphics loop with a pre-baked set of
-// procedural cold-pressed paper-tooth masks (8 pressure density levels × 4
-// phase variants, 64×64 grayscale = 128 KB total). Each stamp performs ONE
-// clipped fill instead of hundreds of ellipses, eliminating draw & erase lag
-// while producing a realistic faint-at-light-pressure, tilt-hatchable feel.
+// Rebuilt V85 Colored Pencil (Buntstift) grain engine.
+// Uses pre-baked 64×64 alpha-only cold-pressed paper-tooth masks (alpha 255 =
+// pigment peak, alpha 0 = paper valley — never inverted DeviceGray) plus a
+// steeper pressure curve so feather-light touches stay airy and firm pressure
+// fills deeply into the paper valleys.
 enum PencilGrain {
     static let densityLevelCount = 8
     static let variantCount = 4
     private static let maskResolution = 64
 
-    /// Nonlinear colored-pencil pressure curve: feather-light strokes stay
-    /// genuinely faint so deliberate pressure is required for rich, bold color.
+    /// Steeper colored-pencil pressure curve: barely touching stays genuinely
+    /// light/faint, while pressing harder ramps strongly to rich, bold color.
     static func pressureStrength(force: CGFloat, pressureEnabled: Bool = true) -> CGFloat {
-        guard pressureEnabled else { return 0.56 }
+        guard pressureEnabled else { return 0.42 }
         let clamped = max(0, min(1, force))
-        return CGFloat(pow(Double(clamped), 1.85))
+        // Remap Apple Pencil's resting touch floor (~0.06) cleanly down to 0
+        // and apply a strong 2.35 gamma so pressure differences feel unmistakable.
+        let normalized = max(0, min(1, (clamped - 0.04) / 0.96))
+        return CGFloat(pow(Double(normalized), 2.35))
     }
 
     /// Smooth tilt ramp (0 upright above ~64°, 1 flat around ~16°) for broad
@@ -45,16 +47,16 @@ enum PencilGrain {
                              tiltEnabled: Bool = true) -> StampMetrics {
         let strength = pressureStrength(force: force, pressureEnabled: pressureEnabled)
         let tilt = tiltAmount(altitude: altitude, tiltEnabled: tiltEnabled)
-        let baseRadius = max(0.45, diameter * 0.5)
-        let uprightScale = 0.78 + 0.34 * sqrt(strength)
-        let minorRadius = max(0.45, baseRadius * uprightScale * (1.0 + 0.55 * tilt))
+        let baseRadius = max(0.6, diameter * 0.52)
+        let uprightScale = 0.82 + 0.36 * sqrt(strength)
+        let minorRadius = max(0.6, baseRadius * uprightScale * (1.0 + 0.50 * tilt))
         // Tilting stretches the contact patch broadly along the lead's side.
-        let majorRadius = max(minorRadius, baseRadius * uprightScale * (1.0 + 4.4 * tilt * tilt))
-        // Light pressure is deliberately airy (5%–12%); firm pressure fills in
-        // to rich wax; tilting softens single-pass alpha for smooth layering.
-        let uprightAlpha = 0.055 + 0.865 * strength
-        let alpha = min(0.95, max(0.03, uprightAlpha * (1.0 - 0.52 * tilt)))
-        let toothFill = max(0, min(1, strength * (1.0 - 0.32 * tilt)))
+        let majorRadius = max(minorRadius, baseRadius * uprightScale * (1.0 + 4.2 * tilt * tilt))
+        // V85: noticeably weaker at light pressure (3%–10%), ramping strongly
+        // up to rich saturated pigment (~92%) under firm pressure.
+        let uprightAlpha = 0.035 + 0.885 * strength
+        let alpha = min(0.94, max(0.02, uprightAlpha * (1.0 - 0.45 * tilt)))
+        let toothFill = max(0, min(1, strength * (1.0 - 0.28 * tilt)))
         let level = min(densityLevelCount - 1,
                         max(0, Int((toothFill * CGFloat(densityLevelCount - 1)).rounded())))
         return StampMetrics(majorRadius: majorRadius, minorRadius: minorRadius,
@@ -70,12 +72,13 @@ enum PencilGrain {
             UInt64(bitPattern: Int64(sequence)) &* 0x94D049BB133111EB
     }
 
-    // Pre-baked 64×64 DeviceGray clip masks (white = pigment, black = paper
-    // valley). Computed once on first pencil use (< 2 ms) and reused forever.
+    // Pre-baked 64×64 alphaOnly clip masks (alpha 255 = pigment peak, alpha 0 =
+    // transparent paper valley). Using CGImageAlphaInfo.alphaOnly avoids
+    // CoreGraphics' inverted non-alpha DeviceGray mask semantics where 255 was
+    // clipped away and 0 painted solid black corners.
     private static let toothMasks: [[CGImage]] = {
         let size = maskResolution
-        let colorSpace = CGColorSpaceCreateDeviceGray()
-        let bitmapInfo = CGImageAlphaInfo.none.rawValue
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue)
         var levels: [[CGImage]] = []
         levels.reserveCapacity(densityLevelCount)
 
@@ -103,10 +106,10 @@ enum PencilGrain {
 
         for level in 0..<densityLevelCount {
             let t = Double(level) / Double(max(1, densityLevelCount - 1))
-            // High threshold at light pressure catches only paper tooth peaks;
-            // low threshold at heavy pressure fills into the valleys.
-            let threshold = 0.62 - 0.50 * pow(t, 0.78)
-            let softness = 0.24 + 0.10 * t
+            // High threshold at light pressure leaves crisp dry speckles on
+            // paper peaks; heavy pressure progressively fills the valleys.
+            let threshold = 0.68 - 0.56 * pow(t, 0.72)
+            let softness = 0.16 + 0.10 * t
             var variants: [CGImage] = []
             variants.reserveCapacity(variantCount)
             for variant in 0..<variantCount {
@@ -125,30 +128,34 @@ enum PencilGrain {
                         let radial = hypot(nx, ny)
                         if radial >= 1.0 { continue }
                         let falloff = 1.0 - radial * radial
-                        let edge = falloff * falloff
-                        // Three octaves of cold-pressed paper tooth grain.
+                        let edge = pow(falloff, 1.35)
+                        // Crisp high-frequency dry graphite grain + medium paper tooth.
                         let gx = Double(px) + offsetX
                         let gy = Double(py) + offsetY
-                        let coarse = valueNoise(gx * 0.14, gy * 0.14, seedA)
-                        let medium = valueNoise(gx * 0.34, gy * 0.34, seedB)
-                        let fine = valueNoise(gx * 0.78, gy * 0.78, seedC)
-                        let tooth = coarse * 0.44 + medium * 0.36 + fine * 0.20
+                        let coarse = valueNoise(gx * 0.18, gy * 0.18, seedA)
+                        let medium = valueNoise(gx * 0.46, gy * 0.46, seedB)
+                        let fine = hash2D(px + variant * 31, py + variant * 53, seedC)
+                        let tooth = coarse * 0.34 + medium * 0.36 + fine * 0.30
                         let peak = max(0.0, min(1.0, (tooth - threshold) / softness))
-                        // Blend tooth coverage with solid core at high pressure.
-                        let coverage = (peak * (0.85 - 0.35 * t) + (0.15 + 0.35 * t)) * edge
+                        let coreBias = 0.04 + 0.34 * t * t
+                        let coverage = (peak * (1.0 - coreBias) + coreBias) * edge
                         let value = max(0.0, min(1.0, coverage))
                         pixels[py * size + px] = UInt8((value * 255.0).rounded())
                     }
                 }
-                let data = Data(pixels) as CFData
-                if let provider = CGDataProvider(data: data),
-                   let image = CGImage(width: size, height: size,
-                                       bitsPerComponent: 8, bitsPerPixel: 8,
-                                       bytesPerRow: size, space: colorSpace,
-                                       bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
-                                       provider: provider, decode: nil,
-                                       shouldInterpolate: true,
-                                       intent: .defaultIntent) {
+                // Use CGContext with space: nil + CGImageAlphaInfo.alphaOnly
+                // (Apple's canonical alpha-only CGImage factory; CGImage.init
+                // with DeviceGray + 8 bpp + alphaOnly returns nil on iOS).
+                let created: CGImage? = pixels.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress,
+                          let maskCtx = CGContext(data: base, width: size, height: size,
+                                                  bitsPerComponent: 8, bytesPerRow: size,
+                                                  space: nil, bitmapInfo: bitmapInfo.rawValue) else {
+                        return nil
+                    }
+                    return maskCtx.makeImage()
+                }
+                if let image = created {
                     variants.append(image)
                 }
             }
@@ -157,7 +164,7 @@ enum PencilGrain {
         return levels
     }()
 
-    /// Draws one colored-pencil dab using a cached paper-tooth clip mask.
+    /// Draws one colored-pencil dab using a cached alphaOnly paper-tooth clip mask.
     /// Returns 1 (single mask blit) for diagnostics parity.
     @discardableResult
     static func draw(in ctx: CGContext, at center: CGPoint, diameter: CGFloat,
@@ -172,12 +179,11 @@ enum PencilGrain {
         guard !levelMasks.isEmpty else { return 0 }
         let variantIndex = Int(seed % UInt64(levelMasks.count))
         let mask = levelMasks[variantIndex]
-        // Subtle deterministic angular jitter prevents visible stamp repetition
-        // on upright strokes while keeping tilted hatching aligned to azimuth.
-        let jitter = (CGFloat((seed >> 8) & 0xFF) / 255.0 - 0.5) * (1.0 - metrics.tilt * 0.85) * 0.7
+        // Keep tilted hatching aligned to azimuth; vary upright stamps subtly.
+        let jitter = (CGFloat((seed >> 8) & 0xFF) / 255.0 - 0.5) * (1.0 - metrics.tilt * 0.85) * 0.8
         let angle = azimuth + .pi / 2 + jitter
         let dabAlpha = min(0.95, max(0.015, metrics.alpha * opacity *
-                                     (previewQuality ? 0.92 : 1.0) *
+                                     (previewQuality ? 1.0 : 0.92) *
                                      min(1.0, max(0.45, densityScale))))
         let rect = CGRect(x: -metrics.majorRadius, y: -metrics.minorRadius,
                           width: metrics.majorRadius * 2, height: metrics.minorRadius * 2)
@@ -192,11 +198,11 @@ enum PencilGrain {
     }
 
     /// Optimal spacing between consecutive live pencil stamps so strokes stay
-    /// velvety continuous without ever wasting draw calls on tiny micro-steps.
+    /// velvety continuous with crisp visible paper tooth.
     static func stampStep(diameter: CGFloat, altitude: CGFloat,
                           tiltEnabled: Bool = true) -> CGFloat {
         let metrics = stampMetrics(diameter: diameter, altitude: altitude, force: 0.5,
                                    pressureEnabled: false, tiltEnabled: tiltEnabled)
-        return max(1.6, min(metrics.minorRadius * 0.55, max(2.2, diameter * 0.35)))
+        return max(1.4, min(metrics.minorRadius * 0.58, max(2.0, diameter * 0.38)))
     }
 }

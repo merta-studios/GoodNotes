@@ -28,7 +28,7 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
 
-    private let scroll = UIScrollView()
+    private let scroll = BubbleScrollView()
     private var rowButtons: [AccessoryButton] = []
 
     init(entries: [Entry]) {
@@ -41,7 +41,8 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        scroll.alwaysBounceVertical = true
+        scroll.alwaysBounceVertical = false
+        scroll.isScrollEnabled = false
         scroll.showsVerticalScrollIndicator = true
         scroll.contentInsetAdjustmentBehavior = .never
         view.addSubview(scroll)
@@ -85,7 +86,14 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
         for (index, button) in rowButtons.enumerated() {
             button.frame = CGRect(x: 4, y: CGFloat(index) * 43, width: rowWidth, height: 41)
         }
-        scroll.contentSize = CGSize(width: scroll.bounds.width, height: CGFloat(entries.count) * 43)
+        let totalHeight = CGFloat(entries.count) * 43
+        scroll.contentSize = CGSize(width: scroll.bounds.width, height: totalHeight)
+        let needsScroll = totalHeight > scroll.bounds.height + 1
+        scroll.isScrollEnabled = needsScroll
+        scroll.alwaysBounceVertical = needsScroll
+        if !needsScroll && scroll.contentOffset.y != 0 {
+            scroll.contentOffset = .zero
+        }
     }
 
     @objc private func choose(_ button: AccessoryButton) {

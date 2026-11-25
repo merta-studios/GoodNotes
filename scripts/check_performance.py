@@ -287,8 +287,9 @@ finish_eraser = method_body("private func finishEraserPreview(", "private func c
 assert "page.strokes = originalPage.indices.flatMap" in finish_eraser
 assert "if tool == .eraser { finishEraserPreview(cancelled: false) }" in method_body(
     "private func finishTouches(", "private func resetPinchReference()")
-assert "noteIndices.compactMap" in method_body("private func updateHoverCursor(updateLaser: Bool = true)",
-                                                "private func positionSqueezeRing(at point: CGPoint)")
+hover_cursor = method_body("private func updateHoverCursor(updateLaser: Bool = true)",
+                           "private func positionSqueezeRing(at point: CGPoint)")
+assert "previewOverlay.eraserOcclusions = []" in hover_cursor and "page.strokes.filter" not in hover_cursor
 transform = method_body("private func updateSelectionTransform(", "private func joinFragmentsIfPossible(")
 assert "for index in transformPreviewIndices" in transform
 assert "transformBefore.map(updatedStroke)" not in transform

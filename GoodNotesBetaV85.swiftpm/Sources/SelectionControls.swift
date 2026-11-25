@@ -2,7 +2,7 @@ import UIKit
 
 enum SelectionAction: Equatable, Hashable {
     case recolor, strokeSettings, pointsMode, duplicate, delete, resize, menu,
-         cut, front, back, copy, paste, screenshot, fold, unfold
+         cut, front, back, copy, paste, screenshot, fold, unfold, cropImage
 }
 
 // Small original glyphs for the selection bar. The edit menu itself is UIKit's
@@ -33,7 +33,7 @@ enum SelectionGlyph {
             .copy: "B01Copy", .duplicate: "B01DuplicateGreen",
             .resize: "B01Resize", .cut: "B01Cut", .paste: "B01Paste",
             .delete: "B01Delete", .front: "B02Front", .back: "B02Back",
-            .screenshot: "B04Screenshot"
+            .screenshot: "B04Screenshot", .cropImage: "B06CropImage"
         ]
         if let name = names[action], let image = UIImage(named: name, in: .module,
                                                            compatibleWith: nil) {
@@ -104,19 +104,23 @@ final class SelectionActionBar: UIView {
     private let scrollView = UIScrollView()
     private let colorDivider = UIView()
     var resizing = false { didSet { setNeedsLayout() } }
+    var allowsRecolor = true { didSet { setNeedsLayout() } }
     var allowsStrokeSettings = false { didSet { setNeedsLayout() } }
     var allowsPointsMode = false { didSet { setNeedsLayout() } }
+    var allowsCropImage = false { didSet { setNeedsLayout() } }
     var allowsResize = true { didSet { setNeedsLayout() } }
     var noteAction: SelectionAction? { didSet { setNeedsLayout() } }
     var preferredWidth: CGFloat { CGFloat(visibleButtons.count) * 43 + 7 }
     private var visibleButtons: [(SelectionAction, AccessoryButton)] {
         buttons.filter { pair in
+            if pair.0 == .recolor && !allowsRecolor { return false }
             if pair.0 == .resize && (resizing || !allowsResize) { return false }
             if pair.0 == .fold || pair.0 == .unfold {
                 return pair.0 == noteAction
             }
             if pair.0 == .strokeSettings && !allowsStrokeSettings { return false }
             if pair.0 == .pointsMode && !allowsPointsMode { return false }
+            if pair.0 == .cropImage && !allowsCropImage { return false }
             return true
         }
     }
@@ -137,7 +141,8 @@ final class SelectionActionBar: UIView {
         addSubview(scrollView)
         colorDivider.backgroundColor = AppTheme.border
         scrollView.addSubview(colorDivider)
-        for action in [SelectionAction.recolor, .strokeSettings, .pointsMode, .copy, .duplicate, .resize, .fold, .unfold, .menu] {
+        for action in [SelectionAction.recolor, .strokeSettings, .pointsMode, .cropImage,
+                       .copy, .duplicate, .resize, .fold, .unfold, .delete, .menu] {
             let button: AccessoryButton = action == .menu ? TransientMenuButton(frame: .zero) :
                 AccessoryButton(frame: .zero)
             let glyph = SelectionGlyph.image(for: action)
@@ -151,9 +156,11 @@ final class SelectionActionBar: UIView {
             button.accessibilityLabel = [SelectionAction.recolor: "Farbe ändern",
                                          .strokeSettings: "Stricheinstellungen",
                                          .pointsMode: "Punkte verschieben",
+                                         .cropImage: "Bild zuschneiden",
                                          .copy: "Kopieren",
                                          .duplicate: "Duplizieren",
                                          .resize: "Größe anpassen",
+                                         .delete: "Löschen",
                                          .menu: "Weitere Aktionen",
                                          .fold: "Einklappen", .unfold: "Ausklappen"][action]
             button.layer.cornerRadius = 18 // A round gray hover, never a rectangle.
@@ -222,7 +229,9 @@ final class SelectionActionBar: UIView {
             pair.1.frame = CGRect(x: 7 + CGFloat(index) * 43, y: 2,
                                   width: 36, height: 36)
         }
-        colorDivider.frame = CGRect(x: allowsStrokeSettings ? 90 : 47,
+        let leadingStyleCount = (allowsRecolor ? 1 : 0) + (allowsStrokeSettings ? 1 : 0)
+        colorDivider.isHidden = leadingStyleCount == 0
+        colorDivider.frame = CGRect(x: 4 + CGFloat(leadingStyleCount) * 43,
                                     y: 9, width: 1, height: 22)
         let contentWidth = CGFloat(shown.count) * 43 + 7
         scrollView.contentSize = CGSize(width: contentWidth, height: bounds.height)
