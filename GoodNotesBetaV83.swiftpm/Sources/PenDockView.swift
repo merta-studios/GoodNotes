@@ -471,13 +471,13 @@ final class PenDockView: UIView {
                 // The control previews the actual graphite grain, not a
                 // smooth solid line. Width only changes the footprint.
                 let diameter = 2.5 + CGFloat(mm / 2) * 9
-                for step in 0..<10 {
-                    let t = CGFloat(step) / 9
-                    let jitter = sin(CGFloat(step) * 7.3) * 0.65
+                for step in 0..<12 {
+                    let t = CGFloat(step) / 11
+                    let jitter = sin(CGFloat(step) * 7.3) * 0.55
                     PencilGrain.draw(in: ctx,
                         at: CGPoint(x: 3 + t * 22, y: 14 + jitter),
                         diameter: diameter, altitude: .pi / 2, azimuth: 0,
-                        force: 0.38 + 0.06 * sin(t * 12),
+                        force: 0.68 + 0.12 * sin(t * 12),
                         seed: UInt64(step + 1) &* 0x9e3779b97f4a7c15,
                         previewQuality: true)
                 }
@@ -507,13 +507,16 @@ final class PenDockView: UIView {
                 ctx.scaleBy(x: scale, y: scale)
                 ctx.translateBy(x: -14, y: -14)
                 if family == .tape {
-                    // Tape widens only through 10 mm, then scales back down.
-                    // Keep the dock sample visibly flatter than the earlier oval.
+                    // Up to 8 mm the tape preview grows naturally; from 8 mm
+                    // upward it scales downward in height while growing wider
+                    // proportionally so thick tapes never look shrunken.
                     let millimeters = CGFloat(mm)
-                    let scale = millimeters <= 10 ? CGFloat(1) : max(0.62, 10 / millimeters)
-                    let widthAtTen = min(25, 16 + min(10, millimeters) * 0.90)
-                    let ovalWidth = max(17, widthAtTen * scale)
-                    let ovalHeight = max(1.6, 2.6 * scale)
+                    let scale = millimeters <= 8 ? CGFloat(1) : max(0.58, 8 / millimeters)
+                    let widthAtEight = 11.0 + min(8, millimeters) * 1.25
+                    let heightAtEight = 1.6 + min(8, millimeters) * 0.25
+                    let growth = millimeters <= 8 ? CGFloat(0) : min(1, (millimeters - 8) / 7.4)
+                    let ovalWidth = min(27.0, widthAtEight + growth * 6.0)
+                    let ovalHeight = max(1.8, heightAtEight * scale)
                     ctx.addEllipse(in: CGRect(x: 14 - ovalWidth / 2, y: 14 - ovalHeight / 2,
                                                 width: ovalWidth, height: ovalHeight))
                 } else {

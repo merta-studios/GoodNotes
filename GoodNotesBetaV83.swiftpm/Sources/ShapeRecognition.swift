@@ -120,11 +120,10 @@ enum ShapeRecognition {
             }
         }
         guard fitted.count == 4,
-              bestError < max(5 / pageWidth, size * 0.038) else { return nil }
-        // A barely tilted quadrilateral is truly axis-aligned, not merely
-        // classified as straight while retaining a three-degree rotation.
-        let straight = bestAngle < 5 * .pi / 180 ||
-            abs(bestAngle - .pi / 2) < 5 * .pi / 180
+              bestError < max(5.5 / pageWidth, size * 0.042) else { return nil }
+        // Almost axis-aligned quadrilaterals snap cleanly to exact 90° axes.
+        let straight = bestAngle < 9 * .pi / 180 ||
+            abs(bestAngle - .pi / 2) < 9 * .pi / 180
         if straight {
             let x0 = points.map(\.x).min()!, x1 = points.map(\.x).max()!
             let y0 = points.map(\.y).min()!, y1 = points.map(\.y).max()!
@@ -140,6 +139,156 @@ enum ShapeRecognition {
         }
         return InkShape(kind: .rectangle, start: corners[(handle + 2) % 4],
                         end: corners[handle], corners: corners, draggedCorner: handle)
+    }
+
+    /// Fits an arbitrarily oriented ellipse or circle in physical page space
+    /// using 2×2 covariance principal axes (PCA), snapping near-orthogonal
+    /// orientations within ±9° to exact horizontal/vertical axes.
+    private static func fitOrientedOval(_ points: [CGPoint]) -> (shape: InkShape, error: CGFloat)? {
+        guard points.count >= 10 else { return nil }
+        var meanX: CGFloat = 0, meanY: CGFloat = 0
+        for p in points { meanX += p.x; meanY += p.y }
+        meanX /= CGFloat(points.count)
+        meanY /= CGFloat(points.count)
+        var cxx: CGFloat = 0, cyy: CGFloat = 0, cxy: CGFloat = 0
+        for p in points {
+            let dx = p.x - meanX, dy = p.y - meanY
+            cxx += dx * dx
+            cyy += dy * dy
+            cxy += dx * dy
+        }
+        var theta: CGFloat = 0.5 * atan2(2 * cxy, cxx - cyy)
+        let quarter = CGFloat.pi / 2
+        let nearestAxis = (theta / quarter).rounded() * quarter
+        if abs(atan2(sin(theta - nearestAxis), cos(theta - nearestAxis))) < 9 * .pi / 180 {
+            theta = nearestAxis
+        }
+        let ux = cos(theta), uy = sin(theta)
+        let vx = -uy, vy = ux
+        var loU = CGFloat.greatestFiniteMagnitude, hiU = -CGFloat.greatestFiniteMagnitude
+        var loV = CGFloat.greatestFiniteMagnitude, hiV = -CGFloat.greatestFiniteMagnitude
+        for p in points {
+            let u = (p.x - meanX) * ux + (p.y - meanY) * uy
+            let v = (p.x - meanX) * vx + (p.y - meanY) * vy
+            loU = min(loU, u); hiU = max(hiU, u)
+            loV = min(loV, v); hiV = max(hiV, v)
+        }
+        let rx = (hiU - loU) / 2
+        let ry = (hiV - loV) / 2
+        guard rx > 0.001, ry > 0.001 else { return nil }
+        let midU = (loU + hiU) / 2, midV = (loV + hiV) / 2
+        let centerPhys = CGPoint(x: meanX + midU * ux + midV * vx,
+                                 y: meanY + midU * uy + midV * vy)
+        var radialError: CGFloat = 0
+        for p in points {
+            let dx = p.x - centerPhys.x, dy = p.y - centerPhys.y
+            let u = (dx * ux + dy * uy) / rx
+            let v = (dx * vx + dy * vy) / ry
+            radialError += abs(hypot(u, v) - 1)
+        }
+        radialError /= CGFloat(points.count)
+        let aspectRatio = max(rx, ry) / min(rx, ry)
+        let centerPage = pagePoint(centerPhys)
+        if aspectRatio < 1.16 {
+            let radius = (rx + ry) / 2
+            let circle = InkShape(kind: .circle, start: centerPage,
+                                  end: CGPoint(x: centerPage.x + radius, y: centerPage.y))
+            return (circle, radialError)
+        }
+        let ellipse = InkShape(kind: .ellipse, start: centerPage,
+                               end: CGPoint(x: centerPage.x + rx,
+                                            y: centerPage.y + ry / aspect),
+                               rotation: theta)
+        return (ellipse, radialError)
+    }
+
+    /// Snaps recognized Draw & Hold lines, rectangles, ovals, and individual
+    /// polyline segments to exact 90° horizontal/vertical angles when close.
+    static func snapRightAngles(_ shape: InkShape,
+                                thresholdDegrees: CGFloat = 8) -> InkShape {
+        let threshold = thresholdDegrees * .pi / 180
+        let quarter = CGFloat.pi / 2
+        var result = shape
+        switch shape.kind {
+        case .line:
+            let dx = shape.end.x - shape.start.x
+            let dy = (shape.end.y - shape.start.y) * aspect
+            let length = hypot(dx, dy)
+            guard length > 0.0005 else { return shape }
+            let angle = atan2(dy, dx)
+            let step = Int((angle / quarter).rounded())
+            let snapped = CGFloat(step) * quarter
+            if abs(atan2(sin(angle - snapped), cos(angle - snapped))) <= threshold {
+                if abs(step) % 2 == 0 {
+                    result.end = CGPoint(x: shape.end.x, y: shape.start.y)
+                } else {
+                    result.end = CGPoint(x: shape.start.x, y: shape.end.y)
+                }
+            }
+            return result
+        case .rectangle:
+            let corners = shape.normalizedCorners()
+            guard corners.count == 4 else { return shape }
+            let dx = corners[1].x - corners[0].x
+            let dy = (corners[1].y - corners[0].y) * aspect
+            guard hypot(dx, dy) > 0.0005 else { return shape }
+            let angle = atan2(dy, dx)
+            let snapped = (angle / quarter).rounded() * quarter
+            let delta = atan2(sin(snapped - angle), cos(snapped - angle))
+            guard abs(delta) <= threshold * 1.15 else { return shape }
+            let cx = corners.reduce(CGFloat(0)) { $0 + $1.x } / 4
+            let cy = corners.reduce(CGFloat(0)) { $0 + $1.y } / 4
+            let c = cos(delta), s = sin(delta)
+            let rotated = corners.map { p -> CGPoint in
+                let ox = p.x - cx, oy = (p.y - cy) * aspect
+                return CGPoint(x: cx + ox * c - oy * s,
+                               y: cy + (ox * s + oy * c) / aspect)
+            }
+            result.corners = rotated
+            let handle = (0..<4).contains(shape.draggedCorner) ? shape.draggedCorner : 2
+            result.start = rotated[(handle + 2) % 4]
+            result.end = rotated[handle]
+            return result
+        case .ellipse:
+            let snapped = (shape.rotation / quarter).rounded() * quarter
+            let delta = abs(atan2(sin(shape.rotation - snapped), cos(shape.rotation - snapped)))
+            if delta <= threshold * 1.15 {
+                result.rotation = snapped
+            }
+            return result
+        case .polyline:
+            guard shape.vertices.count >= 2 else { return shape }
+            var verts = shape.vertices
+            let isClosed = shape.isClosed
+            let segmentCount = verts.count - 1
+            for i in 0..<segmentCount {
+                // Keep the closing vertex anchored to verts[0] on closed loops.
+                if isClosed && i == segmentCount - 1 { continue }
+                let a = verts[i], b = verts[i + 1]
+                let dx = b.x - a.x
+                let dy = (b.y - a.y) * aspect
+                guard hypot(dx, dy) > 0.008 else { continue }
+                let angle = atan2(dy, dx)
+                let step = Int((angle / quarter).rounded())
+                let snapped = CGFloat(step) * quarter
+                if abs(atan2(sin(angle - snapped), cos(angle - snapped))) <= threshold {
+                    if abs(step) % 2 == 0 {
+                        verts[i + 1] = CGPoint(x: b.x, y: a.y)
+                    } else {
+                        verts[i + 1] = CGPoint(x: a.x, y: b.y)
+                    }
+                }
+            }
+            if isClosed && verts.count >= 4 {
+                verts[verts.count - 1] = verts[0]
+            }
+            result.vertices = verts
+            result.start = verts[0]
+            result.end = verts[verts.count - 1]
+            return result
+        case .curve, .circle:
+            return shape
+        }
     }
 
     private static func quadratic(_ points: [CGPoint]) -> (middle: CGPoint, error: CGFloat) {
@@ -197,7 +346,6 @@ enum ShapeRecognition {
                      distance(points[0], points[points.count - 1]) < size * 0.33
         let tolerance = max(2.5 / pageWidth, size * 0.018)
         if closed {
-            let center = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
             var ring = points
             ring.append(points[0])
             var pivot = 1
@@ -209,43 +357,31 @@ enum ShapeRecognition {
             let firstHalf = simplify(Array(points[0...pivot]), tolerance: tolerance)
             let secondHalf = simplify(Array(ring[pivot...]), tolerance: tolerance)
             let candidate = firstHalf + Array(secondHalf.dropFirst())
-            // A smooth near-closed oval/circle has low NORMALIZED radial error.
-            // Test this BEFORE rectangle support: noisy circles can populate
-            // all four fitted edges and were being misclassified as squares.
-            let rx = (maxX - minX) / 2, ry = (maxY - minY) / 2
-            let normalizedError = points.reduce(CGFloat.zero) { sum, p in
-                let r = hypot((p.x - center.x) / rx, (p.y - center.y) / ry)
-                return sum + abs(r - 1)
-            } / CGFloat(points.count)
-            let aspectRatio = max(rx, ry) / max(0.00001, min(rx, ry))
-            if candidate.count >= 5 && normalizedError < 0.12 {
-                let centerPage = pagePoint(center)
-                if aspectRatio < 1.18 {
-                    let radius = (rx + ry) / 2
-                    return InkShape(kind: .circle, start: centerPage,
-                                    end: CGPoint(x: centerPage.x + radius, y: centerPage.y))
-                }
-                // A near-circular oval stays a circle; only visibly elongated
-                // closed outlines become ellipses in physical page units.
-                if aspectRatio >= 1.18 {
-                    return InkShape(kind: .ellipse, start: centerPage,
-                        end: CGPoint(x: centerPage.x + rx,
-                                     y: centerPage.y + ry / aspect))
-                }
-            }
-            // Triangle: exactly three strong direction changes and a real
-            // closed fourth vertex, regardless of which corner began the pen.
             let corners = ShapeChains.strongCorners(candidate.map { pagePoint($0) },
                                                     pageWidth: pageWidth)
+            let ovalFit = fitOrientedOval(points)
+            let rectFit = candidate.count >= 3 ?
+                rectangle(points, candidates: candidate, size: size,
+                          pageWidth: pageWidth, end: end) : nil
+            // Triangle: three strong corners forming a closed loop wins over
+            // noisy ellipse/rectangle fits.
             if corners.count == 4,
-               distance(physical(corners[0]), physical(corners[3])) < 18 / pageWidth {
+               distance(physical(corners[0]), physical(corners[3])) < 18 / pageWidth,
+               (ovalFit?.error ?? 1) > 0.085 {
                 return InkShape(kind: .polyline, start: corners[0], end: corners[0],
                                 vertices: [corners[0], corners[1], corners[2], corners[0]])
             }
-            if candidate.count >= 3,
-               let fitted = rectangle(points, candidates: candidate, size: size,
-                                      pageWidth: pageWidth, end: end) {
-                return fitted
+            // Prefer rectangle when the stroke clearly traces 4 crisp edges
+            // (4–5 strong corners), and prefer circle/oriented oval when the
+            // contour is smoothly curved (low radial error).
+            if let rectFit, corners.count <= 6, (ovalFit?.error ?? 1) >= 0.075 {
+                return rectFit
+            }
+            if let ovalFit, candidate.count >= 5, ovalFit.error < 0.135 {
+                return ovalFit.shape
+            }
+            if let rectFit {
+                return rectFit
             }
             let simplified = candidate.map { pagePoint($0) }
             return InkShape(kind: .polyline, start: start, end: end, vertices: simplified)

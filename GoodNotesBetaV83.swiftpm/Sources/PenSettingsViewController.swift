@@ -444,7 +444,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     private func actionRow(_ title: String, chevron: Bool = false, enabled: Bool = true,
                            destructive: Bool = false, action: @escaping () -> Void) {
         let button = RoundedActionButton(frame: .zero)
-        button.setLabel(title, destructive: destructive)
+        button.setLabel(title, destructive: destructive && enabled)
         button.showsArrow = chevron
         button.isEnabled = enabled
         button.alpha = enabled ? 1 : 0.42
@@ -538,6 +538,10 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         optionsButton.isHidden = details || sizing == nil
         if let index = sizing {
             if details {
+                let allStrokesAtDefaults = (0..<min(options.sizes.count, family.initialSizes.count)).allSatisfy { slot in
+                    abs(options.sizes[slot] - family.initialSizes[slot]) < 0.001 &&
+                    options.patterns[slot] == .solid
+                }
                 actionRow("Strich zurücksetzen", destructive: true) { [weak self] in
                     guard let self else { return }
                     self.confirm("Strich zurücksetzen") {
@@ -545,6 +549,21 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                             o.sizes[index] = self.family.initialSizes[index]
                             o.patterns[index] = .solid
                         }
+                        self.rebuild()
+                    }
+                }
+                actionRow("Alle Striche zurücksetzen",
+                          enabled: !allStrokesAtDefaults,
+                          destructive: true) { [weak self] in
+                    guard let self else { return }
+                    self.confirm("Alle Striche zurücksetzen") {
+                        self.edit { o in
+                            for slot in 0..<min(o.sizes.count, self.family.initialSizes.count) {
+                                o.sizes[slot] = self.family.initialSizes[slot]
+                                o.patterns[slot] = .solid
+                            }
+                        }
+                        self.rebuild()
                     }
                 }
             } else {
@@ -635,7 +654,6 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
                 self?.edit { $0.setHold(on) }
             }
-            fillControls(options)
             resetRow()
         } else if family == .pencil {
             title("Apple Pencil Features")
@@ -646,16 +664,6 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             toggle("Mit Stiftneigung schraffieren", value: options.pencilTilt) { [weak self] on in
                 self?.edit { $0.pencilTilt = on }
             }
-            let separator = UIView()
-            separator.backgroundColor = AppTheme.border
-            append(separator, height: 1)
-            title("Sonstiges")
-            toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
-                self?.edit { $0.setHold(on) }
-            }
-            toggle("An anderen Formen ausrichten", enabled: options.drawAndHold,
-                   value: options.alignShapes) { [weak self] on in self?.edit { $0.alignShapes = on } }
-            fillControls(options)
             resetRow()
         } else if family == .tape {
             toggle("Gerades Tape", value: options.straightTape) { [weak self] on in
@@ -862,18 +870,22 @@ private final class PenWavePreview: UIView {
             }
         } else if family == .pencil {
             ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
-            for i in 0..<points.count * 2 {
-                let t = CGFloat(i) / CGFloat(points.count * 2 - 1)
+            let steps = 90
+            for i in 0...steps {
+                let t = CGFloat(i) / CGFloat(steps)
                 let step = t * 36
                 let a = min(35, Int(step))
-                let irregular = sin(t * 79) * 0.75 + sin(t * 37) * 0.55
                 let point = CGPoint(x: points[a].x + (points[a + 1].x - points[a].x) * (step - CGFloat(a)),
-                                    y: points[a].y + (points[a + 1].y - points[a].y) * (step - CGFloat(a)) + irregular)
-                let diameter = max(2.8, width * (1.35 + 0.10 * sin(t * 23)))
+                                    y: points[a].y + (points[a + 1].y - points[a].y) * (step - CGFloat(a)))
+                let diameter = max(2.4, width * 1.15)
+                // Showcase faint light-touch left, bold pressed center, and tilted hatching right.
+                let force: CGFloat = 0.22 + 0.68 * sin(.pi * t)
+                let altitude: CGFloat = t > 0.62 ? (.pi / 2 - (t - 0.62) * 2.4) : (.pi / 2)
                 PencilGrain.draw(in: ctx, at: point, diameter: diameter,
-                    altitude: .pi / 2 - t * .pi / 3, azimuth: atan2(points[a + 1].y - points[a].y,
-                        points[a + 1].x - points[a].x),
-                    force: 0.36 + 0.11 * sin(t * 16),
+                    altitude: max(0.32, altitude),
+                    azimuth: atan2(points[a + 1].y - points[a].y,
+                                   points[a + 1].x - points[a].x),
+                    force: force,
                     seed: UInt64(i + 1) &* 0x9e3779b97f4a7c15,
                     previewQuality: true)
             }

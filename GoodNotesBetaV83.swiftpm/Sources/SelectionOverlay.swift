@@ -9,6 +9,7 @@ final class SelectionOverlay: UIView {
     var selectedPath: [CGPoint] = [] { didSet { setNeedsDisplay() } }
     var closeWhileDrawing = false { didSet { setNeedsDisplay() } }
     var shapeHandles: [CGPoint] = [] { didSet { setNeedsDisplay() } }
+    var shapeFrameCorners: [CGPoint] = [] { didSet { setNeedsDisplay() } }
     var directShape = false { didSet { setNeedsDisplay() } }
     var resizeMode = false { didSet { setNeedsDisplay() } }
     var allowsRotation = true { didSet { setNeedsDisplay() } }
@@ -100,6 +101,16 @@ final class SelectionOverlay: UIView {
             for p in route.dropFirst() { ctx.addLine(to: screen(p)) }
             if lasso.isEmpty || closeWhileDrawing { ctx.addLine(to: screen(route[0])) }
             ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
+        if directShape && !resizeMode && shapeFrameCorners.count == 4 {
+            let corners = shapeFrameCorners.map(screen)
+            ctx.setStrokeColor(inkColor.withAlphaComponent(0.45).cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.setLineDash(phase: 0, lengths: [5, 4])
+            ctx.move(to: corners[0])
+            for p in corners.dropFirst() { ctx.addLine(to: p) }
+            ctx.closePath(); ctx.strokePath()
             ctx.setLineDash(phase: 0, lengths: [])
         }
         if resizeMode && selectedPath.count == 4 {
