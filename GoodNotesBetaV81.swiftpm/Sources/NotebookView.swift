@@ -410,7 +410,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func inkPadding(for stroke: InkStroke, frame: CGRect) -> CGFloat {
         let multiplier: CGFloat
         if stroke.tool == .pencil { multiplier = 2.6 }
-        else if stroke.tool == .fineliner && stroke.appearance.kind == "brush" { multiplier = 7 }
+        else if stroke.tool == .fineliner && stroke.appearance.kind == "brush" { multiplier = 8 }
         else if stroke.tool == .fineliner && stroke.appearance.kind == "fountain" { multiplier = 3.5 }
         else { multiplier = 1.6 }
         return inkWidth(for: stroke, frame: frame) * multiplier + 8
@@ -614,9 +614,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var suppressHoverUntilLift = false
     private var windowDismissalLiftObserved = false
     private var dismissedHoverPoint: CGPoint = .zero
-    private var pageSize: CGSize = .zero { didSet { updatePencilKitSurfaceGeometry() } }
-    private var canvasRect: CGRect = .zero { didSet { updatePencilKitSurfaceGeometry() } }
-    private var zoom: CGFloat = 1 { didSet { updatePencilKitSurfaceGeometry() } }
+    private var pageSize: CGSize = .zero {
+        didSet { if !syncingFingerScrollView { updatePencilKitSurfaceGeometry() } }
+    }
+    private var canvasRect: CGRect = .zero {
+        didSet { if !syncingFingerScrollView { updatePencilKitSurfaceGeometry() } }
+    }
+    private var zoom: CGFloat = 1 {
+        didSet { if !syncingFingerScrollView { updatePencilKitSurfaceGeometry() } }
+    }
     private var gestureZoom: CGFloat = 1
     private var pinchStartZoom: CGFloat = 1
     private var pinchStartScale: CGFloat = 1
@@ -625,9 +631,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // from the real viewport instead of assuming the page fills the canvas.
     private var effectiveMaximumZoom: CGFloat {
         guard pageSize.width > 0, canvasRect.width > 0 else { return 1 / 0.30 }
-        return canvasRect.width / (pageSize.width * 0.30)
+        return max(1 / 0.30, canvasRect.width / (pageSize.width * 0.30))
     }
-    private var pan: CGPoint = .zero { didSet { updatePencilKitSurfaceGeometry() } }
+    private var pan: CGPoint = .zero {
+        didSet { if !syncingFingerScrollView { updatePencilKitSurfaceGeometry() } }
+    }
     // Unrestricted finger translation is kept separately from the rubber-banded display.
     // Never feed the softened position back into the active gesture.
     private var gesturePan: CGPoint = .zero
@@ -643,11 +651,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var canvasPinch: UIPinchGestureRecognizer?
     private let fingerScrollView = FingerCanvasScrollView()
     private let fingerScrollContent = UIView()
+    private var lastFingerCanvasRect: CGRect = .zero
     private var lastFingerContentSize: CGSize = .zero
     private var syncingFingerScrollView = false
+    private var fingerScrollDidMove = false
+    private var needsFingerInsetSettle = false
     private var recognizerPinching = false
     private var recognizerPinchCenter: CGPoint = .zero
-    private var activePencil: UITouch?
+    private var activePencil: UITouch? {
+        didSet { updateFingerScrollViewTouchPolicy() }
+    }
     private var strokeStart: TimeInterval = 0
     private var lastEraserPoint: CGPoint?
     private var eraserDirtyRegion: CGRect = .null
@@ -1035,16 +1048,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self, self.activePencil == nil else { return }
             self.clearLegacyLiveInk()
         }
-        insertSubview(pencilKitProjection, at: 0)
+        pencilKitProjection.coordinateHostView = self
         fingerScrollView.backgroundColor = .clear
         fingerScrollView.isOpaque = false
+        fingerScrollView.contentInsetAdjustmentBehavior = .never
         fingerScrollView.showsHorizontalScrollIndicator = false
         fingerScrollView.showsVerticalScrollIndicator = false
         fingerScrollView.delaysContentTouches = false
         fingerScrollView.clipsToBounds = true
         fingerScrollView.bounces = true
+        fingerScrollView.bouncesZoom = true
         fingerScrollView.alwaysBounceHorizontal = true
         fingerScrollView.alwaysBounceVertical = true
+        fingerScrollView.decelerationRate = .normal
         fingerScrollView.minimumZoomScale = 1
         fingerScrollView.delegate = self
         fingerScrollView.panGestureRecognizer.allowedTouchTypes =
@@ -1053,13 +1069,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.pinchGestureRecognizer?.allowedTouchTypes =
             [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerScrollView.pinchGestureRecognizer?.cancelsTouchesInView = false
-        fingerScrollContent.backgroundColor = .clear
+        // The zoomed UIScrollView content IS the white paper sheet and hosts
+        // the PencilKit ink projection so paper, shadow, and ink transform
+        // atomically on GPU during native pinch/pan/inertia with zero lag.
+        fingerScrollContent.backgroundColor = .white
         fingerScrollContent.isOpaque = false
+        fingerScrollContent.clipsToBounds = false
         fingerScrollContent.isUserInteractionEnabled = false
+        fingerScrollContent.layer.shadowColor = UIColor.black.cgColor
+        fingerScrollContent.layer.shadowOffset = CGSize(width: 0, height: 9)
+        fingerScrollContent.layer.shadowRadius = 11
+        fingerScrollContent.layer.shadowOpacity = 0.21
+        fingerScrollContent.addSubview(pencilKitProjection)
         fingerScrollView.addSubview(fingerScrollContent)
-        insertSubview(fingerScrollView, aboveSubview: pencilKitProjection)
+        insertSubview(fingerScrollView, at: 0)
         selectionOverlay.isHidden = true
-        insertSubview(selectionOverlay, aboveSubview: pencilKitProjection) // Custom Lasso stays above projected/live ink.
+        insertSubview(selectionOverlay, aboveSubview: fingerScrollView) // Custom Lasso stays above projected/live ink.
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
         selectionBar.menuProvider = { [weak self] in self?.selectionActionsMenu() ?? UIMenu(children: []) }
@@ -1173,6 +1198,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func applyTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        fingerScrollContent.layer.shadowOpacity = dark ? 0.55 : 0.21
         floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
         historyBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
         undoButton.setArtwork(BlattwerkArtwork.fixed("BWUndo" +
@@ -2658,10 +2685,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-        if tool == .highlighter, let index = page.strokes.indices.last,
+        if tool == .highlighter, penSettings.options(.marker).straightLine,
+           let index = page.strokes.indices.last,
+           page.strokes[index].shape == nil,
            let shape = ShapeRecognition.recognize(page.strokes[index].samples,
                                                 pageWidth: pageFrame.width),
-           shape.kind == .line { page.strokes[index].setShape(shape) }
+           shape.kind == .line {
+            let snapped = snappingHighlighterLineToRightAngle(shape)
+            page.strokes[index].setShape(snapped)
+            if legacyLiveStroke?.id == page.strokes[index].id {
+                legacyLiveStroke = page.strokes[index]
+            }
+        }
         // A connected Draw Shape chain is committed as ONE undo step from
         // the pre-gesture snapshot; unrelated ink remains independent.
         previewShape = nil
@@ -3133,6 +3168,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func updateSelectionOverlay() {
+        updateFingerScrollViewTouchPolicy()
         selectionOverlay.paper = pageFrame
         let clipTop = canvasRect.minY
         selectionOverlay.clipRect = pageFrame.intersection(CGRect(x: 0, y: clipTop,
@@ -5393,69 +5429,150 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateSelectionOverlay()
     }
 
-    private func syncFingerScrollViewGeometry() {
-        guard pageSize.width > 0, canvasRect.width > 0 else { return }
-        fingerScrollView.frame = canvasRect
-        fingerScrollView.contentSize = pageSize
-        // A zoomed view reports its transformed frame. Only the untransformed
-        // bounds may be assigned here, and only when the page size really
-        // changed, or the native zoom anchor is destroyed on every layout.
-        if lastFingerContentSize != pageSize || fingerScrollContent.bounds.size != pageSize {
-            fingerScrollContent.bounds = CGRect(origin: .zero, size: pageSize)
-            fingerScrollContent.center = CGPoint(x: pageSize.width / 2,
-                                                  y: pageSize.height / 2)
-            lastFingerContentSize = pageSize
-        }
-        fingerScrollView.maximumZoomScale = effectiveMaximumZoom
-        fingerScrollView.contentInset = fingerScrollViewInsets(zoom: zoom)
+    private func updateFingerScrollViewTouchPolicy() {
+        fingerScrollView.shouldBlockFingerNavigation = activePencil != nil
         fingerScrollView.shouldPassThroughAllTouches =
             penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
             (tool == .lasso && !selectedIDs.isEmpty)
-        guard !syncingFingerScrollView else { return }
-        // Never fight a live pinch/inertia with programmatic geometry writes.
-        guard !fingerScrollView.isTracking, !fingerScrollView.isDragging,
-              !fingerScrollView.isDecelerating else { return }
-        let targetZoom = min(max(1, zoom), effectiveMaximumZoom)
-        if abs(fingerScrollView.zoomScale - targetZoom) > 0.0001 {
-            fingerScrollView.zoomScale = targetZoom
-        }
-        let insets = fingerScrollViewInsets(zoom: targetZoom)
-        let targetOffset = CGPoint(
-            x: insets.left + pageSize.width * targetZoom / 2 -
-                (canvasRect.width / 2 + pan.x),
-            y: insets.top + pageSize.height * targetZoom / 2 -
-                (canvasRect.height / 2 + pan.y))
-        if fingerScrollView.contentOffset != targetOffset {
-            fingerScrollView.contentOffset = targetOffset
-        }
     }
 
-    /// Fixed base-zoom insets centre the page at 100 % without moving the
-    /// content under a pinch. Changing insets inside `scrollViewDidZoom` would
-    /// fight UIKit's native zoom anchor and is what stopped zooming entirely.
-    private func fingerScrollViewInsets(zoom: CGFloat) -> UIEdgeInsets {
-        _ = zoom
+    private func syncFingerScrollViewGeometry() {
+        updateFingerScrollViewTouchPolicy()
+        guard pageSize.width > 0, canvasRect.width > 0 else { return }
+        guard lastFingerCanvasRect != canvasRect || lastFingerContentSize != pageSize ||
+              fingerScrollContent.bounds.size != pageSize else { return }
+        guard !syncingFingerScrollView else { return }
+        // Reconfigure UIScrollView geometry only when canvasRect or pageSize
+        // genuinely changes (launch, rotation, split view), never mid-gesture.
+        syncingFingerScrollView = true
+        let currentZoom = min(max(1, zoom), effectiveMaximumZoom)
+        fingerScrollView.frame = canvasRect
+        fingerScrollView.minimumZoomScale = 1
+        fingerScrollView.maximumZoomScale = effectiveMaximumZoom
+        fingerScrollView.zoomScale = 1
+        fingerScrollContent.transform = .identity
+        fingerScrollContent.bounds = CGRect(origin: .zero, size: pageSize)
+        fingerScrollContent.center = CGPoint(x: pageSize.width / 2,
+                                             y: pageSize.height / 2)
+        fingerScrollContent.layer.shadowPath =
+            UIBezierPath(rect: CGRect(origin: .zero, size: pageSize)).cgPath
+        pencilKitProjection.setHostedPageSize(pageSize)
+        fingerScrollView.contentSize = pageSize
+        fingerScrollView.zoomScale = currentZoom
+        let insets = restingFingerScrollViewInsets(for: currentZoom)
+        fingerScrollView.contentInset = insets
+        let desiredOffset = CGPoint(
+            x: pageSize.width * currentZoom / 2 - (canvasRect.width / 2 + pan.x),
+            y: pageSize.height * currentZoom / 2 - (canvasRect.height / 2 + pan.y))
+        fingerScrollView.contentOffset = clampedFingerOffset(desiredOffset, for: insets,
+                                                             zoomScale: currentZoom)
+        lastFingerCanvasRect = canvasRect
+        lastFingerContentSize = pageSize
+        syncingFingerScrollView = false
+        adoptFingerScrollViewState(fingerScrollView,
+                                   allowsHighResolutionRefresh: canBakeInkTilesWhileIdle)
+    }
+
+    private func baseFingerScrollViewInsets() -> UIEdgeInsets {
         let x = max(0, (canvasRect.width - pageSize.width) / 2)
         let y = max(0, (canvasRect.height - pageSize.height) / 2)
         return UIEdgeInsets(top: y, left: x, bottom: y, right: x)
     }
 
-    private func adoptFingerScrollViewState(_ scrollView: UIScrollView) {
+    private func restingFingerScrollViewInsets(for zoomScale: CGFloat) -> UIEdgeInsets {
+        let scaledWidth = pageSize.width * zoomScale
+        let scaledHeight = pageSize.height * zoomScale
+        let x = max(0, (canvasRect.width - scaledWidth) / 2)
+        let y = max(0, (canvasRect.height - scaledHeight) / 2)
+        return UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+    }
+
+    private func clampedFingerOffset(_ offset: CGPoint, for insets: UIEdgeInsets,
+                                     zoomScale: CGFloat) -> CGPoint {
+        let scaledWidth = pageSize.width * zoomScale
+        let scaledHeight = pageSize.height * zoomScale
+        let minX = -insets.left
+        let maxX = max(minX, scaledWidth + insets.right - canvasRect.width)
+        let minY = -insets.top
+        let maxY = max(minY, scaledHeight + insets.bottom - canvasRect.height)
+        return CGPoint(x: min(maxX, max(minX, offset.x)),
+                       y: min(maxY, max(minY, offset.y)))
+    }
+
+    private func pruneInactiveFingerTouches() {
+        fingers = fingers.filter { $0.key.phase != .ended && $0.key.phase != .cancelled }
+        fingerDown = fingerDown.filter { $0.key.phase != .ended && $0.key.phase != .cancelled }
+        if !fingerScrollView.isTracking && !fingerScrollView.isDragging &&
+           !fingerScrollView.isZooming {
+            fingers.removeAll()
+            fingerDown.removeAll()
+        }
+    }
+
+    private func settleFingerScrollViewInsets(animated: Bool) {
+        guard pageSize.width > 0, canvasRect.width > 0 else { return }
+        guard !fingerScrollView.isTracking, !fingerScrollView.isDragging,
+              !fingerScrollView.isDecelerating, !fingerScrollView.isZooming,
+              !fingerScrollView.isZoomBouncing else {
+            needsFingerInsetSettle = true
+            return
+        }
+        needsFingerInsetSettle = false
+        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let targetInsets = restingFingerScrollViewInsets(for: currentZoom)
+        let currentOffset = fingerScrollView.contentOffset
+        let targetOffset = clampedFingerOffset(currentOffset, for: targetInsets,
+                                               zoomScale: currentZoom)
+        let insetsChanged = fingerScrollView.contentInset != targetInsets
+        let offsetNeedsSpring = hypot(targetOffset.x - currentOffset.x,
+                                      targetOffset.y - currentOffset.y) > 0.5
+        guard insetsChanged || offsetNeedsSpring else {
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+            return
+        }
+        syncingFingerScrollView = true
+        fingerScrollView.contentInset = targetInsets
+        if animated && offsetNeedsSpring {
+            fingerScrollView.contentOffset = currentOffset
+            syncingFingerScrollView = false
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.fingerScrollView.contentOffset = targetOffset
+            } completion: { [weak self] _ in
+                guard let self else { return }
+                self.adoptFingerScrollViewState(self.fingerScrollView,
+                                                allowsHighResolutionRefresh: true)
+            }
+        } else {
+            fingerScrollView.contentOffset = targetOffset
+            syncingFingerScrollView = false
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+        }
+    }
+
+    private func adoptFingerScrollViewState(_ scrollView: UIScrollView,
+                                            allowsHighResolutionRefresh: Bool? = nil) {
         guard !syncingFingerScrollView, scrollView === fingerScrollView,
               pageSize.width > 0, canvasRect.width > 0,
               scrollView.zoomScale.isFinite,
               scrollView.contentOffset.x.isFinite,
               scrollView.contentOffset.y.isFinite else { return }
+        let screenFrame = scrollView.convert(fingerScrollContent.frame, to: self)
+        guard screenFrame.width > 0, screenFrame.height > 0,
+              screenFrame.minX.isFinite, screenFrame.minY.isFinite else { return }
         syncingFingerScrollView = true
-        zoom = min(max(1, scrollView.zoomScale), effectiveMaximumZoom)
-        let insets = fingerScrollViewInsets(zoom: zoom)
-        let centerX = insets.left + pageSize.width * zoom / 2 - scrollView.contentOffset.x
-        let centerY = insets.top + pageSize.height * zoom / 2 - scrollView.contentOffset.y
-        pan = CGPoint(x: centerX - canvasRect.width / 2,
-                      y: centerY - canvasRect.height / 2)
+        zoom = max(0.25, screenFrame.width / pageSize.width)
+        pan = CGPoint(x: screenFrame.midX - canvasRect.midX,
+                      y: screenFrame.midY - canvasRect.midY)
         syncingFingerScrollView = false
+        let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle
+        if pencilKitProjection.superview != nil {
+            pencilKitProjection.setPageFrame(screenFrame, viewport: canvasRect,
+                allowsHighResolutionRefresh: refreshAllowed)
+            if legacyLiveStroke != nil { pencilKitProjection.invalidateLiveInk() }
+        }
         updateLaserVisibleRegion()
-        invalidateInk(bounds)
         if hoverActive { updateHoverCursor(updateLaser: false) }
         if !selectedIDs.isEmpty { updateSelectionOverlay() }
     }
@@ -5464,12 +5581,59 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollContent
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        guard scrollView === fingerScrollView else { return }
+        fingerHoldTimer?.invalidate()
+        fingerScrollDidMove = true
+        adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        guard scrollView === fingerScrollView else { return }
+        fingerHoldTimer?.invalidate()
+        fingerScrollDidMove = true
+        needsFingerInsetSettle = true
+        let base = baseFingerScrollViewInsets()
+        if scrollView.contentInset != base {
+            let currentOffset = scrollView.contentOffset
+            syncingFingerScrollView = true
+            scrollView.contentInset = base
+            scrollView.contentOffset = currentOffset
+            syncingFingerScrollView = false
+        }
+        adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        adoptFingerScrollViewState(scrollView)
+        adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        adoptFingerScrollViewState(scrollView)
+        adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard scrollView === fingerScrollView else { return }
+        if !decelerate {
+            pruneInactiveFingerTouches()
+            settleFingerScrollViewInsets(animated: true)
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard scrollView === fingerScrollView else { return }
+        pruneInactiveFingerTouches()
+        settleFingerScrollViewInsets(animated: true)
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?,
+                                 atScale scale: CGFloat) {
+        guard scrollView === fingerScrollView else { return }
+        needsFingerInsetSettle = true
+        if !scrollView.isDragging && !scrollView.isDecelerating {
+            pruneInactiveFingerTouches()
+            settleFingerScrollViewInsets(animated: true)
+        }
     }
 
     private func updatePencilKitSurfaceGeometry() {
@@ -5536,9 +5700,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)).setFill()
         ctx.fill(rect)
         guard pageSize.width > 0 else { return }
-        // This view paints only the paper. Committed ordinary ink is shown by
-        // PencilKit; PencilKitProjectionView hosts the old vector renderer in a
+        // This view paints only the backdrop when fingerScrollView hosts the
+        // white paper sheet. Committed ordinary ink is shown by PencilKit;
+        // PencilKitProjectionView hosts the old vector renderer in a
         // screen-resolved semantic layer while the Pencil is down. Notes remain app-owned.
+        guard fingerScrollView.superview == nil else { return }
         let frame = pageFrame
         let paperZone = frame.insetBy(dx: -28, dy: -28)
         if rect.intersects(paperZone) {
@@ -5627,12 +5793,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func drawLiveInk(in context: CGContext, dirty: CGRect) {
+        _ = dirty
         guard let stroke = legacyLiveStroke else { return }
         let frame = pageFrame
-        let clip = dirty.intersection(frame)
-        guard !clip.isNull, !clip.isEmpty else { return }
+        guard !frame.isNull, !frame.isEmpty else { return }
         context.saveGState()
-        context.clip(to: clip)
+        context.clip(to: frame)
         if activePencil != nil, stroke.tool == .drawShape, let shape = previewShape {
             renderInk(stroke, in: context, frame: frame, preview: false,
                       stage: .liveCanvas)
@@ -5981,7 +6147,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private var canBakeInkTilesWhileIdle: Bool {
         window != nil && activePencil == nil && transformTouch == nil && fingers.isEmpty &&
-            spring == nil && !recognizerPinching && !draggingFloating && !diagnosticPanelVisible
+            spring == nil && !recognizerPinching && !draggingFloating && !diagnosticPanelVisible &&
+            !fingerScrollView.isTracking && !fingerScrollView.isDragging &&
+            !fingerScrollView.isDecelerating && !fingerScrollView.isZooming &&
+            !fingerScrollView.isZoomBouncing
     }
 
     private func hasPendingInkTileResolutionUpgrade(frame: CGRect) -> Bool {
@@ -7188,34 +7357,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 rotates: appearance.fountainRotation))
             ctx.fillPath()
         } else if stroke.tool == .fineliner && appearance.kind == "brush" {
-            // The first cap uses the same force as the hover preview so the
-            // stamp grows exactly as shown; later samples recover real force.
-            var eased: CGFloat = brushHoverForce
-            var widths: [CGFloat] = []
-            widths.reserveCapacity(points.count)
-            for index in points.indices {
-                let sampleIndex = sourceIndices[index]
-                let rawForce = index == 0 ? brushHoverForce :
-                    CGFloat(stroke.samples[sampleIndex].force)
-                let previousIndex = sourceIndices[max(0, index - 1)]
-                let distance = index == 0 ? 0 : hypot(points[index].x - points[index - 1].x,
-                                                     points[index].y - points[index - 1].y)
-                let seconds = max(0.004, stroke.samples[sampleIndex].time -
-                                         stroke.samples[previousIndex].time)
-                let velocity = distance / CGFloat(seconds)
-                // At fast handwriting speed a maximal pressure stamp should
-                // not swallow the gap to the next letter. Preserve pressure
-                // at slow speeds, and bound edge growth per pixel of travel.
-                let fast = min(1, max(0, (velocity - 250) / 750))
-                let force = rawForce * (1 - 0.58 * fast)
-                eased += (force - eased) * (force > eased ? 0.27 : 0.29)
-                let desired = width * BrushNib.widthFactor(pressure: eased,
-                    sensitivity: appearance.pressure)
-                let previous = widths.last ?? desired
-                widths.append(index == 0 ? desired :
-                    max(previous - max(0.9, distance * 0.48),
-                        min(previous + max(0.9, distance * 0.48), desired)))
-            }
+            let brushSamples = sourceIndices.map { stroke.samples[$0] }
+            let widths = BrushNib.strokeWidths(
+                points: points, samples: brushSamples, baseWidth: width,
+                pageWidth: frame.width, sensitivity: appearance.pressure,
+                initialForce: points.count > 1 ? brushHoverForce : nil)
             ctx.addPath(BrushNib.sweptPath(points: points, widths: widths))
             ctx.fillPath()
         } else if stroke.tool == .pencil ||
@@ -7299,34 +7445,82 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             if appearance.pattern == .dashed { ctx.setLineDash(phase: 0, lengths: [width*3, width*2]) }
             if appearance.pattern == .dotted { ctx.setLineDash(phase: 0, lengths: [0.1, width*2.3]) }
-            ctx.beginPath()
-            ctx.move(to: first)
-            if stroke.shape != nil || stroke.tool == .tape || stroke.wasShapeFragment {
-                for point in points.dropFirst() { ctx.addLine(to: point) }
-            } else {
-                for i in 0..<(points.count - 1) {
-                    let a = points[max(0, i - 1)], b = points[i]
-                    let c = points[i + 1], d = points[min(points.count - 1, i + 2)]
-                    ctx.addCurve(to: c,
-                        control1: CGPoint(x: b.x + (c.x - a.x) / 6,
-                                          y: b.y + (c.y - a.y) / 6),
-                        control2: CGPoint(x: c.x - (d.x - b.x) / 6,
-                                          y: c.y - (d.y - b.y) / 6))
+            // Deduplicate near-coincident points that can make Core Graphics
+            // compute degenerate zero-length tangents or clip round caps flat.
+            var curvePoints: [CGPoint] = [first]
+            curvePoints.reserveCapacity(points.count)
+            for point in points.dropFirst().dropLast() {
+                if let previous = curvePoints.last,
+                   hypot(point.x - previous.x, point.y - previous.y) >= 0.15 {
+                    curvePoints.append(point)
                 }
             }
-            if let shape = stroke.shape, appearance.fillOpacity > 0,
-               [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
-               shape.kind != .polyline || hypot(first.x - points.last!.x,
-                                               first.y - points.last!.y) < 12 {
-                ctx.saveGState()
-                ctx.closePath()
-                ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
-                ctx.fillPath()
-                ctx.restoreGState()
-                ctx.move(to: first)
-                for point in points.dropFirst() { ctx.addLine(to: point) }
+            if let last = points.last {
+                if let previous = curvePoints.last,
+                   hypot(last.x - previous.x, last.y - previous.y) >= 0.15 {
+                    curvePoints.append(last)
+                } else if curvePoints.count > 1 {
+                    curvePoints[curvePoints.count - 1] = last
+                }
             }
-            ctx.strokePath()
+            if curvePoints.count == 1 {
+                let dot = curvePoints[0]
+                ctx.fillEllipse(in: CGRect(x: dot.x - width / 2,
+                                           y: dot.y - width / 2,
+                                           width: width, height: width))
+            } else {
+                ctx.beginPath()
+                ctx.move(to: curvePoints[0])
+                if stroke.shape != nil || stroke.tool == .tape || stroke.wasShapeFragment {
+                    for point in curvePoints.dropFirst() { ctx.addLine(to: point) }
+                } else {
+                    for i in 0..<(curvePoints.count - 1) {
+                        let a = curvePoints[max(0, i - 1)], b = curvePoints[i]
+                        let c = curvePoints[i + 1], d = curvePoints[min(curvePoints.count - 1, i + 2)]
+                        let segX = c.x - b.x, segY = c.y - b.y
+                        let segLength = hypot(segX, segY)
+                        guard segLength > 0.0001 else { continue }
+                        var t1x = (c.x - a.x) / 6, t1y = (c.y - a.y) / 6
+                        var t2x = (d.x - b.x) / 6, t2y = (d.y - b.y) / 6
+                        // Prevent backward hairpin cusps when short start/end
+                        // samples sit next to a longer segment so round caps
+                        // always render as full semicircles.
+                        if (t1x * segX + t1y * segY) < 0 {
+                            t1x = segX / 3; t1y = segY / 3
+                        }
+                        if (t2x * segX + t2y * segY) < 0 {
+                            t2x = segX / 3; t2y = segY / 3
+                        }
+                        let maxHandle = segLength * 0.45
+                        let len1 = hypot(t1x, t1y)
+                        if len1 > maxHandle {
+                            let scale = maxHandle / len1
+                            t1x *= scale; t1y *= scale
+                        }
+                        let len2 = hypot(t2x, t2y)
+                        if len2 > maxHandle {
+                            let scale = maxHandle / len2
+                            t2x *= scale; t2y *= scale
+                        }
+                        ctx.addCurve(to: c,
+                            control1: CGPoint(x: b.x + t1x, y: b.y + t1y),
+                            control2: CGPoint(x: c.x - t2x, y: c.y - t2y))
+                    }
+                }
+                if let shape = stroke.shape, appearance.fillOpacity > 0,
+                   [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
+                   shape.kind != .polyline || hypot(first.x - points.last!.x,
+                                                   first.y - points.last!.y) < 12 {
+                    ctx.saveGState()
+                    ctx.closePath()
+                    ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                    ctx.fillPath()
+                    ctx.restoreGState()
+                    ctx.move(to: curvePoints[0])
+                    for point in curvePoints.dropFirst() { ctx.addLine(to: point) }
+                }
+                ctx.strokePath()
+            }
             ctx.setLineDash(phase: 0, lengths: [])
         }
         if stroke.tool == .highlighter { ctx.endTransparencyLayer() }
@@ -7544,6 +7738,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var line = shape
         line.end = snappedLineEnd(from: shape.start, toward: shape.end, touch: touch)
         return line
+    }
+
+    /// Snaps a straight highlighter line onto the nearest 90° horizontal or
+    /// vertical axis when the physical endpoint angle lies within ±8°.
+    private func snappingHighlighterLineToRightAngle(_ shape: InkShape) -> InkShape {
+        guard shape.kind == .line else { return shape }
+        let dx = shape.end.x - shape.start.x
+        let dy = (shape.end.y - shape.start.y) * InkGeometry.pageAspect
+        guard hypot(dx, dy) > 0.0001 else { return shape }
+        let angle = atan2(dy, dx)
+        let quarterTurn = CGFloat.pi / 2
+        let nearestStep = Int((angle / quarterTurn).rounded())
+        let snappedAngle = CGFloat(nearestStep) * quarterTurn
+        let angularDistance = abs(atan2(sin(angle - snappedAngle),
+                                        cos(angle - snappedAngle)))
+        let threshold: CGFloat = 8 * .pi / 180
+        guard angularDistance <= threshold else { return shape }
+        var snapped = shape
+        if abs(nearestStep) % 2 == 0 {
+            snapped.end = CGPoint(x: shape.end.x, y: shape.start.y)
+        } else {
+            snapped.end = CGPoint(x: shape.start.x, y: shape.end.y)
+        }
+        return snapped
     }
 
     private func eraserSweepRect(for points: [CGPoint], frame: CGRect,
@@ -7960,8 +8178,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else { shape = fitted ?? polygon }
             guard var shape else { return }
             if self.page.strokes[index].tool == .highlighter,
-               !self.penSettings.options(.marker).straightLine,
-               case .line = shape.kind { return }
+               self.penSettings.options(.marker).straightLine,
+               case .line = shape.kind {
+                shape = self.snappingHighlighterLineToRightAngle(shape)
+            }
             self.heldShape = shape
             // A recognised geometric shape uses the round marker tip; the
             // rolled capsule belongs only to freehand rounded strokes.
@@ -8219,6 +8439,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                          excludingCurrent: false) : nil
                 // Joining a new stroke at an old endpoint is silent; only
                 // dragging an endpoint INTO an anchor gives snap feedback.
+                if fingerScrollView.isDecelerating {
+                    fingerScrollView.setContentOffset(fingerScrollView.contentOffset,
+                                                      animated: false)
+                }
                 activePencil = touch
                 hoverGrainSequence &+= 1
                 updateHistoryButtons()
@@ -8290,6 +8514,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 if fingers.isEmpty {
                     gestureHadMultipleFingers = false
+                    fingerScrollDidMove = false
                     gesturePan = pan; gestureZoom = zoom
                     panVelocity = .zero; panSampleTime = touch.timestamp
                 }
@@ -8682,7 +8907,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !cancelled { updateSelectionTransform(touch) }
                 finishSelectionTransform(cancelled: cancelled)
             } else if let start = fingerDown[touch],
-                      activePencil == nil && !cancelled && !pasteMenuVisible && !gestureHadMultipleFingers &&
+                      activePencil == nil && !cancelled && !pasteMenuVisible &&
+                      !gestureHadMultipleFingers && !fingerScrollDidMove &&
                       hypot(touch.location(in: self).x - start.x,
                             touch.location(in: self).y - start.y) < 8 {
                 if containsPage(start), let found = note(at: normalized(start)) {
@@ -9333,9 +9559,18 @@ private final class ToolButton: UIButton {
 /// explicit modal interactions pass straight through to NotebookView.
 private final class FingerCanvasScrollView: UIScrollView {
     var shouldPassThroughAllTouches = false
+    var shouldBlockFingerNavigation = false
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer ||
+           gestureRecognizer === pinchGestureRecognizer {
+            if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return false }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if shouldPassThroughAllTouches { return nil }
+        if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return nil }
         if let touches = event?.allTouches,
            touches.contains(where: { $0.type == .pencil }) { return nil }
         return super.hitTest(point, with: event)

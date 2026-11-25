@@ -1,0 +1,104 @@
+import UIKit
+
+// A union of convex circular sweeps. Unlike the former left/right quadratic
+// contour, a stationary loop or a sharp pressure turn cannot self-intersect
+// and cut white holes out of the middle of the brush mark.
+enum BrushNib {
+    /// Converts normalized Apple Pencil force into a brush width multiplier.
+    /// Real Apple Pencil writing uses roughly 0.04…0.68 of `maximumPossibleForce`,
+    /// so saturating at 0.68 keeps light hairlines delicate while giving medium
+    /// and firm presses unmistakable calligraphic swell at high sensitivity.
+    static func widthFactor(pressure: CGFloat, sensitivity: Int) -> CGFloat {
+        let level = CGFloat(max(0, min(4, sensitivity))) / 4
+        let normalized = min(1, max(0, pressure) / 0.68)
+        let response = pow(normalized, 1.10)
+        let base = 1.0 - 0.35 * level
+        let gain = 1.2 + 9.8 * level
+        return base + gain * response
+    }
+
+    /// Computes identical pressure-driven brush widths for both the live Core
+    /// Graphics renderer and the committed PencilKit mask so live ink never
+    /// jumps on lift and high sensitivity produces a wide dynamic range.
+    static func strokeWidths(points: [CGPoint], samples: [StrokeSample],
+                             baseWidth: CGFloat, pageWidth: CGFloat,
+                             sensitivity: Int,
+                             initialForce: CGFloat? = nil) -> [CGFloat] {
+        guard !points.isEmpty, points.count == samples.count else { return [] }
+        let referenceScale = pageWidth > 0 ? (720 / pageWidth) : 1
+        var widths: [CGFloat] = []
+        widths.reserveCapacity(points.count)
+        var easedForce: CGFloat = 0
+        var previousWidth: CGFloat = 0
+        for i in points.indices {
+            let rawForce = (i == 0 ? initialForce : nil) ??
+                max(0, min(1, CGFloat(samples[i].force)))
+            var distance: CGFloat = 0
+            var speedAttenuation: CGFloat = 1
+            if i > 0 {
+                let dt = max(0.002, samples[i].time - samples[i - 1].time)
+                distance = hypot(points[i].x - points[i - 1].x,
+                                 points[i].y - points[i - 1].y)
+                let referenceSpeed = (distance * referenceScale) / CGFloat(dt)
+                // Only very fast flicks taper slightly; ordinary writing speed
+                // must never suppress real Apple Pencil pressure.
+                speedAttenuation = max(0.82, 1.0 - max(0, referenceSpeed - 700) / 3600)
+            }
+            let targetForce = rawForce * speedAttenuation
+            if i == 0 {
+                easedForce = targetForce
+            } else {
+                let blend: CGFloat = targetForce > easedForce ? 0.62 : 0.52
+                easedForce += (targetForce - easedForce) * blend
+            }
+            let desired = max(0.05, baseWidth * widthFactor(
+                pressure: easedForce, sensitivity: sensitivity))
+            let width: CGFloat
+            if i == 0 {
+                width = desired
+            } else {
+                let maxStep = max(baseWidth * 0.45, distance * 1.45)
+                width = max(0.05, previousWidth + min(maxStep, max(-maxStep, desired - previousWidth)))
+            }
+            previousWidth = width
+            widths.append(width)
+        }
+        return widths
+    }
+
+    static func sweptPath(points: [CGPoint], widths: [CGFloat]) -> CGPath {
+        let path = CGMutablePath()
+        guard !points.isEmpty, points.count == widths.count else { return path }
+        var previous: [CGPoint] = []
+        var firstOutline: [CGPoint]?
+        var firstCap: [CGPoint]?
+        var lastCap: [CGPoint]?
+        for i in points.indices {
+            let radius = max(0.35, widths[i] / 2)
+            var disc: [CGPoint] = []
+            disc.reserveCapacity(20)
+            for n in 0..<20 {
+                let a = CGFloat(n) * .pi / 10
+                disc.append(CGPoint(x: points[i].x + radius * cos(a),
+                                    y: points[i].y + radius * sin(a)))
+            }
+            let hull = previous.isEmpty ? disc : MarkerNib.hull(previous + disc)
+            if previous.isEmpty {
+                firstOutline = hull
+                firstCap = disc
+            }
+            lastCap = disc
+            if let first = hull.first {
+                path.move(to: first)
+                for vertex in hull.dropFirst() { path.addLine(to: vertex) }
+                path.closeSubpath()
+            }
+            previous = disc
+        }
+        if let firstOutline, let firstCap, let lastCap {
+            MarkerNib.appendOrientedPolygon(firstCap, matching: firstOutline, to: path)
+            MarkerNib.appendOrientedPolygon(lastCap, matching: firstOutline, to: path)
+        }
+        return path
+    }
+}

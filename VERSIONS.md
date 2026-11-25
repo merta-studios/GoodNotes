@@ -1,10 +1,11 @@
 # GoodNotes-Beta – Versionsverlauf
 
-**Aktuelle Version: 80** (`VERSION` ist maßgeblich). V80 behebt den V79-Zeichen- und Zoomausfall: echte Zoom-View, Pencil-Touchweiterleitung und stabile Scroll-Geometrie. Vorherige Versionen bleiben in der Historie.
+**Aktuelle Version: 81** (`VERSION` ist maßgeblich). V81 behebt fünf Kernprobleme: natives Apple-Pan/Zoom mit direkter Papier-/PencilKit-Einbettung in `UIScrollView`, vollständige runde Linienenden ohne Clipping/Cusp-Artefakte, präzise „gerade Linie zeichnen“-Steuerung mit 90°-Einrasten beim Textmarker, echte `PencilGrain`-Körnung auf der PencilKit-Fläche für den Bleistift sowie stark erweiterten Apple-Pencil-Druck beim Pinsel. Vorherige Versionen bleiben in der Historie.
 
 | Version | Swift-Playgrounds-App | PR | Inhalt |
 | --- | --- | --- | --- |
-| 80 (aktiv) | `GoodNotesBetaV80.swiftpm` | [#101](https://github.com/merta-studios/GoodNotes/pull/101) | Zeichnen und PencilKit-Render nach V79 wiederhergestellt; echte UIScrollView-Zoom-View, stabile Insets, Pencil-Touchweiterleitung. iPad-/Pencil-Test ausstehend. |
+| 81 (aktiv) | `GoodNotesBetaV81.swiftpm` | [#102](https://github.com/merta-studios/GoodNotes/pull/102) | Natives UIScrollView-Pan/Zoom mit eingebettetem Papier+PencilKit (kein Rechtsversatz, kein Lag/Flackern, gleichzeitiges Pinch+Pan); runde Endkappen ohne Abschneiden; Textmarker-Gerade nur bei aktiver Option mit ±8°-Einrasten auf 90°; committed Bleistift mit echter PencilGrain-Körnung; deutlich stärkerer Pinseldruck. iPad-/Pencil-Test ausstehend. |
+| 80 | `GoodNotesBetaV80.swiftpm` | [#101](https://github.com/merta-studios/GoodNotes/pull/101) | Zeichnen und PencilKit-Render nach V79 wiederhergestellt; echte UIScrollView-Zoom-View, stabile Insets, Pencil-Touchweiterleitung. iPad-/Pencil-Test ausstehend. |
 | 79 | `GoodNotesBetaV79.swiftpm` | [#100](https://github.com/merta-studios/GoodNotes/pull/100) | System-Zoom/-Pan via UIScrollView, Fenster nur bei Farbe/Schließen zu, Commit-Gerade nur mit Einstellung, Tape-Schatten exakt abgeglichen, organischer Bleistift, stärkerer Pinseldruck. iPad-/Pencil-Test ausstehend. |
 | 78 | `GoodNotesBetaV78.swiftpm` | [#99](https://github.com/merta-studios/GoodNotes/pull/99) | 30-%-Zoom mit absolutem Pinch-Verhältnis, iOS-Pangrenzen, Commit-Straightening nur bei Einstellung, stärkere Bleistiftkörnung, tiefere Tape-Schatten, Hover bei Druck 0, animierte Fenster. iPad-/Pencil-Test ausstehend. |
 | 77 | `GoodNotesBetaV77.swiftpm` | [#98](https://github.com/merta-studios/GoodNotes/pull/98) | 30-%-Zoom mit Anker beim Loslassen, echte Bleistiftkörnung, gerade Textmarkerlinie, Formen mit runder Spitze, additiver Pinseldruck, Hover-Gleichheit, Tape-Schatten und Bar-3-Fenster. iPad-/Pencil-Test ausstehend. |
