@@ -62,7 +62,7 @@ final class PencilKitProjectionView: UIView {
     private static let calibrationPointSize: CGFloat = 3
     /// Hover and the first painted sample use one force; otherwise the cursor
     /// and the first ink segment disagree before real pressure has arrived.
-    private static let hoverForce: CGFloat = 0.42
+    private static let hoverForce: CGFloat = 0
     private static let calibrationRasterScale: CGFloat = 4
     private static let calibrationProbeLength: CGFloat = 64
 
@@ -848,7 +848,7 @@ final class PencilKitProjectionView: UIView {
         let straightTape = stroke.tool == .tape && appearance.straightTape &&
             stroke.samples.count > 1
         let straightMarker = stroke.tool == .highlighter && appearance.straightMarker &&
-            stroke.shape == nil && stroke.samples.count > 1
+            stroke.shape == nil && isNearlyStraight(stroke.samples)
         let samples: [StrokeSample]
         if straightTape, let last = stroke.samples.last { samples = [first, last] }
         else if straightMarker, let last = stroke.samples.last { samples = [first, last] }
@@ -1077,7 +1077,7 @@ final class PencilKitProjectionView: UIView {
             }
             let outline = TapeNib.sweptPath(points: points,
                                            height: max(8, baseWidth), rolls: rolls)
-            // Both layers use the identical silhouette; the shadow's +0.5 pt
+            // Both layers use the identical silhouette; the shadow's +1.5 pt
             // offset comes from shadowTransform so the mask is never shifted
             // twice.
             primaryMaskPath = outline
@@ -1124,7 +1124,7 @@ final class PencilKitProjectionView: UIView {
         let scaleY = min(256, max(0.001, referenceHeight / calibration.renderedHeight))
         let strokeTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
         let shadowTransform = CGAffineTransform(a: scaleX, b: 0, c: 0,
-                                                d: scaleY, tx: 0, ty: 0.5)
+                                                d: scaleY, tx: 0, ty: 1.5)
         func localMask(_ path: CGPath?) -> UIBezierPath? {
             guard let path else { return nil }
             let result = UIBezierPath(cgPath: path)
@@ -1353,6 +1353,20 @@ final class PencilKitProjectionView: UIView {
         }
     }
 
+    private static func isNearlyStraight(_ samples: [StrokeSample]) -> Bool {
+        guard samples.count > 2, let first = samples.first, let last = samples.last else { return false }
+        let a = location(for: first), b = location(for: last)
+        let dx = b.x - a.x, dy = b.y - a.y
+        let length = hypot(dx, dy)
+        guard length > 8 else { return false }
+        let limit = max(4, length * 0.06)
+        return samples.dropFirst().dropLast().allSatisfy { sample in
+            let p = location(for: sample)
+            let deviation = abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / length
+            return deviation <= limit
+        }
+    }
+
     private static func straightMarkerAngle(_ samples: [StrokeSample]) -> CGFloat {
         guard let first = samples.first, let last = samples.last else { return 0 }
         let a = location(for: first), b = location(for: last)
@@ -1367,7 +1381,7 @@ final class PencilKitProjectionView: UIView {
                                              forces: [CGFloat]) -> CGPath {
         let path = CGMutablePath()
         guard !points.isEmpty else { return path }
-        let coreWidths = widths.map { max(1.0, $0 * 0.74) }
+        let coreWidths = widths.map { max(1.0, $0 * 0.55) }
         path.addPath(pencilRibbonPath(points: points, widths: coreWidths))
         guard points.count > 1 else { return path }
         for side in [-1.0, 1.0] as [CGFloat] {
@@ -1382,10 +1396,10 @@ final class PencilKitProjectionView: UIView {
                 let length = max(0.0001, hypot(dx, dy))
                 let force = forces.indices.contains(index) ? forces[index] : 0.5
                 let offset = side * (coreWidths[index] / 2 +
-                    max(0.4, coreWidths[index] * 0.10))
+                    max(1.0, widths[index] * 0.30))
                 centers.append(CGPoint(x: points[index].x - dy / length * offset,
                                        y: points[index].y + dx / length * offset))
-                diameters.append(max(0.5, coreWidths[index] * (0.12 + 0.16 * force)))
+                diameters.append(max(0.8, widths[index] * (0.14 + 0.22 * force)))
             }
             path.addPath(pencilRibbonPath(points: centers, widths: diameters))
         }

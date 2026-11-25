@@ -618,8 +618,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var canvasRect: CGRect = .zero { didSet { updatePencilKitSurfaceGeometry() } }
     private var zoom: CGFloat = 1 { didSet { updatePencilKitSurfaceGeometry() } }
     private var gestureZoom: CGFloat = 1
-    // At maximum zoom only 30 % of the sheet width remains visible.
-    private let maximumZoom: CGFloat = 1 / 0.30
+    private var pinchStartZoom: CGFloat = 1
+    private var pinchStartScale: CGFloat = 1
+    private var pinchStartDistance: CGFloat = 0
+    // At maximum zoom only 30 % of the sheet width remains visible. Derive it
+    // from the real viewport instead of assuming the page fills the canvas.
+    private var effectiveMaximumZoom: CGFloat {
+        guard pageSize.width > 0, canvasRect.width > 0 else { return 1 / 0.30 }
+        return canvasRect.width / (pageSize.width * 0.30)
+    }
     private var pan: CGPoint = .zero { didSet { updatePencilKitSurfaceGeometry() } }
     // Unrestricted finger translation is kept separately from the rubber-banded display.
     // Never feed the softened position back into the active gesture.
@@ -655,8 +662,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var hasSeenPencilHover = false
     private var observedPencilRoll = false
     private var currentNibRoll: CGFloat = 0
-    private let fountainHoverForce: CGFloat = 0.42
-    private let brushHoverForce: CGFloat = 0.42
+    private let fountainHoverForce: CGFloat = 0
+    private let brushHoverForce: CGFloat = 0
     private var previewTargetVisible = false
     private var shadowTargetVisible = false
     private var hoverExpiry: Timer?
@@ -1363,8 +1370,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Bar-3 edits and history changes must not leave stale windows open.
     /// The settings panel itself stays open while its own controls are used.
     private func dismissBar3Windows(keepPenPanel: Bool = false) {
-        if !keepPenPanel { closePenPanel(animated: false) }
-        if openPopover != nil { closePopover(animated: false) }
+        if !keepPenPanel { closePenPanel(animated: true) }
+        if openPopover != nil { closePopover(animated: true) }
         if preparedPanelKind != nil { closePreparedPanel(restoreTool: false) }
     }
 
@@ -4974,7 +4981,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.hasTapes = page.strokes.contains { $0.tool == .tape }
         panel.onChange = { [weak self] in
             self?.refreshPenUI()
-            self?.dismissBar3Windows(keepPenPanel: true)
+            self?.dismissBar3Windows()
         }
         panel.onInteraction = { [weak self] button, pencil in
             guard let self else { return }
@@ -6871,11 +6878,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             rawPoints[rawPoints.count - 1] = CGPoint(x: averageX, y: averageY)
         }
         let points: [CGPoint]
-        let straightMarker = stroke.tool == .highlighter && appearance.straightMarker &&
-            stroke.shape == nil && rawPoints.count > 1
-        if straightMarker {
-            points = [rawPoints[0], rawPoints[rawPoints.count - 1]]
-        } else if appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 {
+        if appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 {
             points = [rawPoints[0], rawPoints[rawPoints.count - 1]]
         } else if stroke.shape == nil && !stroke.wasPrecisionClipped &&
                     stroke.tool != .highlighter && stroke.tool != .tape &&
@@ -6963,7 +6966,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let nib = TapeNib.sweptPath(points: [first], height: max(8, diameter),
                         rolls: [appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0])
                     ctx.saveGState()
-                    ctx.translateBy(x: 0, y: 2.5)
+                    ctx.translateBy(x: 0, y: 3.5)
                     ctx.addPath(nib)
                     ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
                     ctx.fillPath()
@@ -7005,7 +7008,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             // Linked shadow: the exact footprint, displaced below the tape.
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: 2.5)
+            ctx.translateBy(x: 0, y: 3.5)
             ctx.addPath(ribbon)
             ctx.setFillColor(UIColor.gray.withAlphaComponent(0.55).cgColor)
             ctx.fillPath()
@@ -7034,7 +7037,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // rectangle used by hover. One path and one transparency layer preserve a single
             // opacity across the whole stroke, even at turns and on roll.
             let rolls: [CGFloat]
-            if (stroke.shape?.kind == .line || straightMarker),
+            if stroke.shape?.kind == .line,
                let first = points.first, let last = points.last {
                 let direction = atan2(last.y - first.y, last.x - first.x)
                 rolls = Array(repeating: direction + .pi / 2, count: points.count)
@@ -7900,20 +7903,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             recognizerPinching = true
             gesturePan = pan
             gestureZoom = zoom
+            pinchStartZoom = zoom
+            pinchStartScale = max(0.001, gesture.scale)
             recognizerPinchCenter = gesture.location(in: self)
         case .changed:
             guard recognizerPinching else { return }
             let center = gesture.location(in: self)
-            let scale = max(0.2, min(5, gesture.scale))
+            // UIScrollView compares the current recognizer scale with the
+            // scale at touch-down; accumulating reset scales never reaches
+            // the real maximum. Keep the absolute finger ratio.
+            let ratio = max(0.2, min(20, gesture.scale / pinchStartScale))
             let pageX = (recognizerPinchCenter.x - canvasRect.midX - gesturePan.x) / zoom
             let pageY = (recognizerPinchCenter.y - canvasRect.midY - gesturePan.y) / zoom
-            gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * scale))
+            gestureZoom = min(effectiveMaximumZoom + 3,
+                              max(0.5, pinchStartZoom * ratio))
             zoom = rubberBandZoom(gestureZoom)
             gesturePan = CGPoint(x: center.x - canvasRect.midX - pageX * zoom,
                                  y: center.y - canvasRect.midY - pageY * zoom)
             pan = rubberBand(gesturePan)
             recognizerPinchCenter = center
-            gesture.scale = 1
             panVelocity = .zero
             updateLaserVisibleRegion()
             invalidateInk(bounds)
@@ -8240,9 +8248,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let center = CGPoint(x: (positions[0].x + positions[1].x) / 2,
                                  y: (positions[0].y + positions[1].y) / 2)
             let distance = hypot(positions[0].x - positions[1].x, positions[0].y - positions[1].y)
+            if pinchStartDistance <= 1 {
+                pinchStartDistance = distance
+                pinchStartZoom = zoom
+            }
             if let previous = lastPinchCenter, let previousDistance = lastPinchDistance,
                previousDistance > 1 {
-                gestureZoom = min(maximumZoom + 3, max(0.5, gestureZoom * (distance / previousDistance)))
+                gestureZoom = min(effectiveMaximumZoom + 3,
+                                  max(0.5, pinchStartZoom * distance / max(1, pinchStartDistance)))
                 let displayedZoom = rubberBandZoom(gestureZoom)
                 let previousPageX = (previous.x - canvasRect.midX - gesturePan.x) / zoom
                 let previousPageY = (previous.y - canvasRect.midY - gesturePan.y) / zoom
@@ -8626,6 +8639,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func resetPinchReference() {
         lastPinchCenter = nil
         lastPinchDistance = nil
+        pinchStartDistance = 0
         if fingers.count >= 2 {
             let positions = Array(fingers.values)
             lastPinchCenter = CGPoint(x: (positions[0].x + positions[1].x) / 2,
@@ -8639,13 +8653,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard pageSize.width > 0 else { return 0 }
         // Keep the pinch anchor while temporarily rubber-banding below 1x.
         // At rest, a fully visible sheet must return to its original limit.
-        guard fingers.count >= 2 || zoom < 1 ||
-              pageSize.width * zoom > canvasRect.width ||
-              pageSize.height * zoom > canvasRect.height else { return 0 }
-        // As soon as ANY edge is no longer fully visible, EACH edge may reach
-        // the center of the viewport, independently of zoom or aspect ratio.
-        // The other edge stays at or past the center: the sheet cannot disappear.
-        return dimension * zoom / 2
+        // UIScrollView contentOffset stops when the far edge reaches the
+        // viewport edge. Rubber-banding above this limit still gives the
+        // familiar iOS overscroll bounce.
+        return max(0, (dimension * zoom - viewport) / 2)
     }
 
     private func constrained(_ point: CGPoint) -> CGPoint {
@@ -8656,10 +8667,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
-        if requested > maximumZoom {
-            let excess = requested - maximumZoom
+        if requested > effectiveMaximumZoom {
+            let excess = requested - effectiveMaximumZoom
             let resistance: CGFloat = 0.34
-            return maximumZoom + resistance * excess / (resistance + excess)
+            return effectiveMaximumZoom + resistance * excess / (resistance + excess)
         }
         guard requested < 1 else { return requested }
         // Same diminishing resistance as dragging past a page boundary: the
@@ -8701,7 +8712,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func startSpring() {
-        let targetZoom = min(maximumZoom, max(1, zoom))
+        let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
         springFreezePanTarget = abs(targetZoom - zoom) > 0.0003
         if springFreezePanTarget {
             // Keep the point under the fingers fixed while the zoom settles.
@@ -8751,7 +8762,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let dt = springLastTimestamp == 0 ? 1 / 60 :
             min(1 / 30, max(1 / 240, now - springLastTimestamp))
         springLastTimestamp = now
-        let targetZoom = min(maximumZoom, max(1, zoom))
+        let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
         zoom += (targetZoom - zoom) * 0.12
         let target: CGPoint
         if springFreezePanTarget, let anchored = anchoredPan(at: zoom) {
@@ -9219,10 +9230,10 @@ private final class ToolPreviewOverlay: UIView {
     var fountainNib = false
     var brushNib = false
     var brushPressure = 2
-    var brushForce: CGFloat = 0.42
+    var brushForce: CGFloat = 0
     var fountainRounding = 0
     var fountainPressure = 2
-    var fountainForce: CGFloat = 0.5
+    var fountainForce: CGFloat = 0
     var fountainSharpness = 50
     var fountainRoll: CGFloat = 0
     var nibRoll: CGFloat = 0
