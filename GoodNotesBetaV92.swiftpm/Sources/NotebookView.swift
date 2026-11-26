@@ -361,8 +361,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lassoTransformStartRefRect: CGRect = .null
     private var lassoTransformSnapshotPaperRect: CGRect = .null
     private var lassoDirectLiveStrokeID: UUID?
-    // Variante B Precision Eraser: hide touched strokes once, render exact live cuts
-    // on alpha-transparent overlays at 120 FPS, commit once on lift.
+    /// V92: Live Retina vector transform for handle-resizing Sticky Notes, Text Boxes,
+    /// and note-attached items in Unified Layer 1 without mid-drag tile re-bakes.
+    private var lassoLiveSelectionTransform = false
+    // V92 Unified Hide-Once Eraser (Precision, Standard, & Stroke): hide touched strokes once,
+    // render remaining pieces on alpha-transparent overlays at 120 FPS, commit once on lift.
     private var precisionEraserHiddenIDs: Set<UUID> = []
     private var precisionEraserActiveLayers: Set<Int> = []
     private var precisionEraserHandoffPieces: [Int: [InkStroke]] = [:]
@@ -812,8 +815,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var activeTextPopoverControl: TextDockView.Control?
     private var activeSelectionTextAction: SelectionAction?
     private var textSelectionMode: TextSelectionMode = .none
-    /// V88 (#15): Ephemeral in-memory pin flag — resets to `false` on every app restart.
+    /// V88 (#15) + V92: Ephemeral in-memory pin flag — resets to `false` on every app restart
+    /// and automatically expires whenever the user leaves the text creation workflow.
     private var isTextToolPinned = false
+    /// Tracks whether the current `.textEdit` -> `.textBoxEdit` workflow originated from the
+    /// Text tool so clearing the selection returns to `.text` when `isTextToolPinned` is active.
+    private var returnToTextToolWhenCleared = false
     private var toolBeforeTextTool: DrawingTool = .fineliner
     private var preparedBeforeTextTool: PreparedTool?
     private var editingTextStrokeID: UUID?
@@ -1096,7 +1103,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateLassoIcon()
         setLassoIconInsets(selected: false)
         lassoChevron.contentMode = .scaleAspectFit
-        lassoChevron.tintColor = AppTheme.muted
+        // V92: Keep Bar 2 chevrons medium-gray in both Light and Dark Mode
+        // (selected tile stays white in both appearances!).
+        lassoChevron.tintColor = UIColor(white: 0.42, alpha: 1)
         lassoChevron.isUserInteractionEnabled = false
         lassoButton.addSubview(lassoChevron)
         lassoDivider.backgroundColor = AppTheme.border
@@ -1134,7 +1143,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.selectPrepared(kind, from: button)
             }, for: .touchUpInside)
             if kind == .laser {
-                laserChevron.tintColor = AppTheme.muted
+                laserChevron.tintColor = UIColor(white: 0.42, alpha: 1)
                 laserChevron.isUserInteractionEnabled = false
                 laserChevron.isHidden = true
                 button.addSubview(laserChevron)
@@ -1201,8 +1210,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self else { return false }
             if !self.noteIndices.isEmpty { return true }
             return self.page.strokes.contains {
-                $0.isNote || $0.noteParent != nil || $0.isImage || $0.isText
+                $0.isNote || $0.noteParent != nil || ($0.isImage && !$0.isLocked) || $0.isText
             }
+        }
+        // V92 Unified Layer 1: Main-thread snapshot callbacks for Text Boxes & Sticky Notes (+ children).
+        pencilKitProjection.snapshotTextBox = { [weak self] stroke, scale in
+            self?.snapshotTextBoxForLayer1(stroke, scale: scale)
+        }
+        pencilKitProjection.snapshotStickyNoteGroup = { [weak self] note, children, scale in
+            self?.snapshotStickyNoteGroupForLayer1(note, children: children, scale: scale)
         }
         pencilKitProjection.isHidden = true
         pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
@@ -1472,6 +1488,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         closePreparedPanel(restoreTool: false)
         if preparedTool == .text && kind != .text {
             commitActiveTextEditing(returnIfUnpinned: false)
+        }
+        // V92: Switching away from `.text` to any other prepared tool expires the Red Pin!
+        if kind != .text && (isTextToolPinned || returnToTextToolWhenCleared) {
+            isTextToolPinned = false
+            returnToTextToolWhenCleared = false
+            refreshTextDock()
         }
         if kind == .text && preparedTool != .text {
             if let prevPrepared = preparedTool, prevPrepared != .images, prevPrepared != .stickers {
@@ -1910,6 +1932,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard scrubOriginal == nil else { return }
         if editingTextStrokeID != nil && !keepActiveTextEdit {
             commitActiveTextEditing(returnIfUnpinned: false)
+        }
+        // V92: Manually switching to any drawing/eraser/lasso tool outside the active
+        // text creation flow expires the ephemeral Red Pin immediately.
+        if !keepActiveTextEdit && (isTextToolPinned || returnToTextToolWhenCleared) {
+            isTextToolPinned = false
+            returnToTextToolWhenCleared = false
+            refreshTextDock()
         }
         closePreparedPanel(restoreTool: false)
         let fromPencil = pencilGesture || button?.wasPressedByPencil == true
@@ -4042,9 +4071,48 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let clampedY = max(safeTop, min(safeBottom - barHeight, y))
         let clampedX = max(safeLeft, min(safeRight - barWidth, box.midX - barWidth / 2))
         selectionBar.frame = CGRect(x: clampedX, y: clampedY, width: barWidth, height: barHeight)
-        selectionBar.setColors(selectedStrokes.map { $0.appearance.color })
+        selectionBar.setColors(selectedColorsForSelectionBar())
         setSelectionBarVisible(true)
         if penSelectionOnly && penPanel != nil { layoutPenPanel(animated: false) }
+    }
+
+    /// V92: Resolves exact colors for the Selection Bar color circle:
+    /// - In `.textEdit`: selected character range colors (`TextBoxData.colorHexes(in:)`)
+    ///   or current caret typing color when selection is empty.
+    /// - In `.textBoxEdit` / general selection: all distinct colors inside selected Text Boxes
+    ///   plus appearance colors of selected non-image ink/shapes (enabling split/rainbow circles).
+    private func selectedColorsForSelectionBar() -> [String] {
+        if let editID = editingTextStrokeID,
+           let data = indexedStroke(withID: editID)?.textData {
+            let sel = textEditorView.selectedRange
+            if sel.length > 0 {
+                let colors = data.colorHexes(in: sel)
+                if !colors.isEmpty { return colors }
+            }
+            return [activeTypingFormatting.colorHex]
+        }
+        var colors: [String] = []
+        for stroke in selectedStrokes {
+            if stroke.isText, let data = stroke.textData {
+                let len = (data.text as NSString).length
+                if len > 0 {
+                    colors.append(contentsOf: data.colorHexes(in: NSRange(location: 0, length: len)))
+                } else {
+                    colors.append(data.formatting.colorHex)
+                }
+            } else if !stroke.isImage {
+                colors.append(stroke.appearance.color)
+            }
+        }
+        return colors
+    }
+
+    private func returnToTextToolPreservingPin() {
+        returnToTextToolWhenCleared = false
+        guard isTextToolPinned,
+              let textBtn = preparedButtons.first(where: { $0.0 == .text })?.1 else { return }
+        selectPrepared(.text, from: textBtn, userInitiated: false)
+        refreshTextDock()
     }
 
     private func reconcileSelectionAfterHistory() {
@@ -4071,7 +4139,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         selectionHiddenForNavigation = false
         if !lassoLiveEditedStrokeIDs.isEmpty {
             lassoLiveEditedStrokeIDs.removeAll()
-            pencilKitProjection.setHiddenStrokeIDs([], allowsHighResolutionRefresh: true)
+            syncProjectionHiddenStrokeIDs(allowsHighResolutionRefresh: true)
             syncActiveLiveOverlayLayers()
             pencilKitProjection.invalidateLiveInk()
         }
@@ -4099,6 +4167,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         textSelectionMode = .none
         let stroke = indexedStroke(withID: id)
         selectionDirectShape = isDirectEditableShape(stroke) ? id : nil
+        if stroke?.isText != true && (isTextToolPinned || returnToTextToolWhenCleared) {
+            isTextToolPinned = false
+            returnToTextToolWhenCleared = false
+            refreshTextDock()
+        }
         if let stroke, stroke.wasPrecisionClipped && stroke.shape == nil {
             clippedHandleIndices = SelectionGeometry.editableIndices(of: stroke)
         } else { clippedHandleIndices = [] }
@@ -4255,13 +4328,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// Picks the highest-priority target when tapping at a normalized point on
     /// an unfolded note: front objects layered above the note, then tappable
-    /// editable content or images inside the note, otherwise the note itself.
+    /// text boxes, editable content, or images inside the note, otherwise the note itself.
     private func resolveNoteTapTarget(at point: CGPoint, note: InkStroke,
                                       hitRadiusPoints: CGFloat) -> UUID {
         let radius = hitRadiusPoints / max(1, pageFrame.width)
         if let noteIdx = indexedNoteIndex(withID: note.id) {
             let frontCandidates = page.strokes[(noteIdx + 1)...].filter { stroke in
                 !stroke.isNote && stroke.noteParent == nil && stroke.tool != .tape
+            }
+            if lassoIncludeText, let frontText = hitTextStroke(at: point, among: Array(frontCandidates)) {
+                return frontText
             }
             if let frontHit = SelectionGeometry.hitEditableShape(point, strokes: frontCandidates,
                                                                  radius: radius) {
@@ -4273,6 +4349,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let insideAll = nearbyStrokes(at: point, radiusInPoints: hitRadiusPoints).filter {
             $0.noteParent == note.id
+        }
+        // V92: Tapping a Text Box inside an unfolded Sticky Note selects it into `.textBoxEdit`!
+        if lassoIncludeText, let insideText = hitTextStroke(at: point, among: insideAll) {
+            return insideText
         }
         let insideCandidates = insideAll.filter { editablePointShape($0) }
         if let insideHit = SelectionGeometry.hitEditableShape(point, strokes: insideCandidates,
@@ -4316,15 +4396,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 // Strict 3-mode rule: when something is already selected,
                 // tapping inside keeps the selection and tapping outside clears it.
-                if !selectionContains(end) { clearSelection() }
+                // V92 Red Pin: clearing a `.textBoxEdit` selection that originated from
+                // the pinned Text tool returns immediately to `.text` (keeping Pin active).
+                if !selectionContains(end) {
+                    let returnToText = textSelectionMode == .textBoxEdit &&
+                        returnToTextToolWhenCleared && isTextToolPinned
+                    clearSelection()
+                    if returnToText { returnToTextToolPreservingPin() }
+                }
                 return
             }
-            // V89: Text boxes sit on the VERY HIGHEST layer — check BEFORE Sticky Notes!
-            if lassoIncludeText, let textHit = hitTextStroke(at: end, among: page.strokes) {
+            // V92 Unified Layer Order: check topmost paper object (Text Box / Note / Image / Shape)
+            // in reverse `page.strokes` array order so frontmost item wins every tap!
+            let topNote = note(at: end)
+            let topText = lassoIncludeText ? hitTextStroke(at: end, among: page.strokes.filter { $0.noteParent == nil }) : nil
+            let topNoteIdx = topNote.flatMap { indexedNoteIndex(withID: $0.id) } ?? -1
+            let topTextIdx = topText.flatMap { indexOfStroke(withID: $0) } ?? -1
+            if let textHit = topText, topTextIdx > topNoteIdx {
                 enterTextBoxEdit(for: textHit)
                 return
             }
-            if let sourceNote = note(at: end) {
+            if let sourceNote = topNote {
                 if sourceNote.noteCollapsed {
                     toggleNote(sourceNote.id)
                     return
@@ -4332,11 +4424,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if handleTapeTap(at: end, pencil: true) { return }
                 let targetID = resolveNoteTapTarget(at: end, note: sourceNote, hitRadiusPoints: 10)
                 if targetID == sourceNote.id && !lassoIncludeNotes { return }
+                if indexedStroke(withID: targetID)?.isText == true {
+                    enterTextBoxEdit(for: targetID)
+                    return
+                }
                 selectSingleStroke(targetID)
                 // V85 (#11 & #22): Tapping an unfolded Sticky Note or Image enters Resize mode directly!
                 if targetID == sourceNote.id || indexedStroke(withID: targetID)?.isImage == true {
                     performSelectionAction(.resize, feedback: false)
                 }
+                return
+            }
+            if let textHit = topText {
+                enterTextBoxEdit(for: textHit)
                 return
             }
             if handleTapeTap(at: end, pencil: true) { return }
@@ -4446,6 +4546,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoTransformStartRefRect = .null
         lassoTransformSnapshotPaperRect = .null
         lassoDirectLiveStrokeID = nil
+        lassoLiveSelectionTransform = false
         lassoTransformPreviewView.transform = .identity
         lassoTransformPreviewView.image = nil
         lassoTransformPreviewView.isHidden = true
@@ -4542,8 +4643,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                previewStrokes.contains(where: { $0.id == directID }) {
                 lassoDirectLiveStrokeID = directID
                 let dirtyList = startRefRect.isNull ? nil : [startRefRect]
-                pencilKitProjection.setHiddenStrokeIDs(transformPreviewIDs,
-                    dirtyRects: dirtyList, allowsHighResolutionRefresh: true)
+                syncProjectionHiddenStrokeIDs(dirtyRects: dirtyList, allowsHighResolutionRefresh: true)
                 syncActiveLiveOverlayLayers()
                 updateLiveOverlayTipRectForCurrentState()
                 pencilKitProjection.invalidateLiveInk()
@@ -4587,9 +4687,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     lassoTransformSnapshotPaperRect = paperRect
                     lassoTransformSnapshotActive = true
                     let dirtyList = [startRefRect]
-                    pencilKitProjection.setHiddenStrokeIDs(transformPreviewIDs,
-                        dirtyRects: dirtyList, allowsHighResolutionRefresh: true)
+                    syncProjectionHiddenStrokeIDs(dirtyRects: dirtyList, allowsHighResolutionRefresh: true)
                 }
+            } else if !previewStrokes.isEmpty {
+                // V92: Live Retina vector transform for Sticky Note & Text Box handle resizing
+                // and note-child drags in Unified Layer 1 (zero mid-drag tile re-bakes!).
+                lassoLiveSelectionTransform = true
+                let dirtyList = startRefRect.isNull ? nil : [startRefRect]
+                syncProjectionHiddenStrokeIDs(dirtyRects: dirtyList, allowsHighResolutionRefresh: true)
+                syncActiveLiveOverlayLayers()
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
             }
             return
         }
@@ -5089,13 +5197,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // dominant axes mid-drag produces a visible size jump.
                 var ratio = max(0.04, (ux * width * width + vy * height * height) /
                     (width * width + height * height))
-                // V91 (#36): When ALL selected items in General Resize are Text Boxes,
-                // clamp the selection frame ratio at their 1...100 pt font limits so
-                // the bounding box never outruns the clamped text and causes drifting.
+                // V91 (#36) + V92: Compute 1...100 pt font clamp ratios strictly from
+                // immutable `transformBefore` (NEVER from already-mutated `page.strokes`!)
+                // so General Resize of Text Boxes NEVER flickers or oscillates mid-drag!
                 if textOnlyResize {
                     var minAllowed: CGFloat = 0.04
                     var maxAllowed: CGFloat = 100.0
-                    for s in selectedStrokes {
+                    for idx in transformPreviewIndices where transformBefore.indices.contains(idx) {
+                        let s = transformBefore[idx]
+                        guard selectedIDs.contains(s.id) else { continue }
                         let fs = CGFloat(max(1, s.textData?.formatting.fontSize ?? TextToolPreferences.defaultFontSize))
                         minAllowed = max(minAllowed, CGFloat(TextToolPreferences.minFontSize) / fs)
                         maxAllowed = min(maxAllowed, CGFloat(TextToolPreferences.maxFontSize) / fs)
@@ -5374,7 +5484,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // During GPU snapshot or single-stroke direct-handle previews, suppress
         // full PencilKit sync on every touch frame and commit once on lift.
         let useFastPreview = pencilKitProjection.superview != nil &&
-            (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
+            (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil || lassoLiveSelectionTransform)
         let previousSuppress = suppressPencilKitModelSync
         if useFastPreview { suppressPencilKitModelSync = true }
         for index in transformPreviewIndices where
@@ -5424,15 +5534,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else {
                 syncActiveLiveOverlayLayers()
             }
-        } else if lassoDirectLiveStrokeID != nil {
+        } else if lassoDirectLiveStrokeID != nil || lassoLiveSelectionTransform {
+            syncActiveLiveOverlayLayers()
             updateLiveOverlayTipRectForCurrentState()
             pencilKitProjection.invalidateLiveInk()
         } else if pencilKitProjection.superview != nil {
             pencilKitProjection.refreshCrispObjects()
         }
         selectionPath = transformPathSnapshot.map(apply)
-        if textSelectionMode == .textBoxEdit, selectedIDs.count == 1,
-           let id = selectedIDs.first, let stroke = indexedStroke(withID: id), stroke.isText {
+        if selectedIDs.count == 1,
+           let id = selectedIDs.first, let stroke = indexedStroke(withID: id), stroke.isText,
+           (textSelectionMode == .textBoxEdit || (selectionResize && transformHandle != nil)) {
             selectionPath = TextBoxGeometry.corners(of: stroke)
         } else if directHandle, let id = selectionDirectShape, let stroke = indexedStroke(withID: id) {
             selectionPath = stroke.shape?.points() ?? stroke.samples.map(\.point)
@@ -5481,10 +5593,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let tappedTextBoxScreenPoint = transformLastScreenPoint
         let before = transformBefore
         let usedFastPreview = pencilKitProjection.superview != nil &&
-            (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
+            (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil || lassoLiveSelectionTransform)
         let hadGPUTransformSnapshot = lassoTransformSnapshotActive
+        let hadLiveSelectionTransform = lassoLiveSelectionTransform
         let startRefRect = lassoTransformStartRefRect
         let finalPreviewStrokes = selectedStrokes
+        let finalPreviewIDs = transformPreviewIDs
         let previousSuppress = suppressPencilKitModelSync
         if usedFastPreview { suppressPencilKitModelSync = true }
         if cancelled || tappedTextBoxEditID != nil { page.strokes = before; selectionPath = transformPathSnapshot }
@@ -5627,11 +5741,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.selectionOverlay.activeHandle = nil
         }
         if usedFastPreview {
-            let endRefRect = cancelled ? startRefRect : referenceDirtyRect(for: finalPreviewStrokes)
+            // Capture final transformed/detached strokes (including children of moved notes!)
+            // for dirty-rect calculation AND zero-flicker atomic handoff!
+            let finalAllStrokes = page.strokes.filter { finalPreviewIDs.contains($0.id) }
+            let endRefRect = cancelled ? startRefRect : referenceDirtyRect(for: finalAllStrokes.isEmpty ? finalPreviewStrokes : finalAllStrokes)
             var dirtyRects: [CGRect] = []
             if !startRefRect.isNull && !startRefRect.isEmpty { dirtyRects.append(startRefRect) }
             if !endRefRect.isNull && !endRefRect.isEmpty { dirtyRects.append(endRefRect) }
             lassoDirectLiveStrokeID = nil
+            lassoLiveSelectionTransform = false
+            let needsVectorHandoff = !cancelled && tappedTextBoxEditID == nil &&
+                (!hadGPUTransformSnapshot || lassoTransformPreviewView.isHidden || hadLiveSelectionTransform)
             if cancelled || !hadGPUTransformSnapshot || lassoTransformPreviewView.isHidden {
                 clearLassoTransformPreview()
             } else {
@@ -5650,8 +5770,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 rebuildStrokeIndex()
                 commitSelectionMutation(before, rasterAlreadyUpdated: true)
             }
-            pencilKitProjection.setHiddenStrokeIDs([], dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
-                                                   allowsHighResolutionRefresh: false)
+            // V92 Zero-Flicker Sticky Note Detach/Attach & Handle Resize Handoff:
+            // keep final transformed strokes visible on the live overlay until
+            // `onCommittedTilesSwapped` swaps the freshly baked Layer 1 tiles in atomically!
+            if needsVectorHandoff && !finalAllStrokes.isEmpty {
+                let targetRev = pencilKitModelRevision
+                for stroke in finalAllStrokes {
+                    pendingHandoffStrokes.append((stroke: stroke, layer: 3, revision: targetRev))
+                }
+                if let lastID = finalAllStrokes.last?.id {
+                    scheduleLegacyLiveInkHandoff(for: lastID, after: 0.45)
+                }
+            }
+            syncProjectionHiddenStrokeIDs(dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                                          allowsHighResolutionRefresh: false)
             pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
                 force: true,
                 dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
@@ -5659,6 +5791,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 allowsHighResolutionRefresh: true)
             pencilKitProjectionRevision = pencilKitModelRevision
             syncActiveLiveOverlayLayers()
+            if !desiredLiveOverlayLayers().isEmpty {
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
+            }
             invalidateInk(bounds)
             if let tapEditID = tappedTextBoxEditID {
                 clearLassoTransformPreview()
@@ -5928,16 +6064,90 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             clearSelection()
             commitSelectionMutation(before)
         case .front:
-            let moved = selectedStrokes
-            page.strokes.removeAll { selectedIDs.contains($0.id) }
-            page.strokes += moved
+            // V92 Unified Single Layer Group: move selected items (and any children of
+            // selected Sticky Notes, kept grouped right after their parent!) to the front
+            // of `page.strokes` (or front of parent Sticky Note's child block if note-scoped).
+            let selectedNoteIDs = Set(selectedStrokes.filter(\.isNote).map(\.id))
+            let unitIDs: Set<UUID> = Set(page.strokes.compactMap { s in
+                if selectedIDs.contains(s.id) { return s.id }
+                if let p = s.noteParent, selectedNoteIDs.contains(p) { return s.id }
+                return nil
+            })
+            let owners = Set(selectedStrokes.compactMap(\.noteParent))
+            let sameNoteOnly = selectedNoteIDs.isEmpty && owners.count == 1 &&
+                selectedStrokes.allSatisfy { $0.noteParent == owners.first }
+            var moved: [InkStroke] = []
+            var remaining: [InkStroke] = []
+            remaining.reserveCapacity(page.strokes.count)
+            for s in page.strokes {
+                if unitIDs.contains(s.id) { moved.append(s) } else { remaining.append(s) }
+            }
+            if sameNoteOnly, let parentID = owners.first,
+               let noteIdx = remaining.firstIndex(where: { $0.id == parentID }) {
+                var insertAt = noteIdx + 1
+                while insertAt < remaining.count && remaining[insertAt].noteParent == parentID {
+                    insertAt += 1
+                }
+                remaining.insert(contentsOf: moved, at: insertAt)
+            } else {
+                // Keep Sticky Note children directly adjacent to their parent note.
+                var orderedMoved: [InkStroke] = []
+                var emitted = Set<UUID>()
+                for s in moved where !emitted.contains(s.id) {
+                    if let p = s.noteParent, selectedNoteIDs.contains(p) { continue }
+                    orderedMoved.append(s)
+                    emitted.insert(s.id)
+                    if s.isNote {
+                        for child in moved where child.noteParent == s.id && !emitted.contains(child.id) {
+                            orderedMoved.append(child)
+                            emitted.insert(child.id)
+                        }
+                    }
+                }
+                for s in moved where !emitted.contains(s.id) { orderedMoved.append(s) }
+                remaining.append(contentsOf: orderedMoved)
+            }
+            page.strokes = remaining
             enforceLockedImagesAtBack()
             commitSelectionMutation(before)
         case .back:
-            let moved = selectedStrokes
-            page.strokes.removeAll { selectedIDs.contains($0.id) }
-            let lockedPrefix = page.strokes.prefix(while: \.isLocked).count
-            page.strokes.insert(contentsOf: moved, at: lockedPrefix)
+            let selectedNoteIDs = Set(selectedStrokes.filter(\.isNote).map(\.id))
+            let unitIDs: Set<UUID> = Set(page.strokes.compactMap { s in
+                if selectedIDs.contains(s.id) { return s.id }
+                if let p = s.noteParent, selectedNoteIDs.contains(p) { return s.id }
+                return nil
+            })
+            let owners = Set(selectedStrokes.compactMap(\.noteParent))
+            let sameNoteOnly = selectedNoteIDs.isEmpty && owners.count == 1 &&
+                selectedStrokes.allSatisfy { $0.noteParent == owners.first }
+            var moved: [InkStroke] = []
+            var remaining: [InkStroke] = []
+            remaining.reserveCapacity(page.strokes.count)
+            for s in page.strokes {
+                if unitIDs.contains(s.id) { moved.append(s) } else { remaining.append(s) }
+            }
+            if sameNoteOnly, let parentID = owners.first,
+               let noteIdx = remaining.firstIndex(where: { $0.id == parentID }) {
+                remaining.insert(contentsOf: moved, at: noteIdx + 1)
+            } else {
+                var orderedMoved: [InkStroke] = []
+                var emitted = Set<UUID>()
+                for s in moved where !emitted.contains(s.id) {
+                    if let p = s.noteParent, selectedNoteIDs.contains(p) { continue }
+                    orderedMoved.append(s)
+                    emitted.insert(s.id)
+                    if s.isNote {
+                        for child in moved where child.noteParent == s.id && !emitted.contains(child.id) {
+                            orderedMoved.append(child)
+                            emitted.insert(child.id)
+                        }
+                    }
+                }
+                for s in moved where !emitted.contains(s.id) { orderedMoved.append(s) }
+                let lockedPrefix = remaining.prefix(while: \.isLocked).count
+                remaining.insert(contentsOf: orderedMoved, at: lockedPrefix)
+            }
+            page.strokes = remaining
             enforceLockedImagesAtBack()
             commitSelectionMutation(before)
         case .lockImages:
@@ -6036,8 +6246,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if self.lassoLiveEditedStrokeIDs.isEmpty {
                     self.lassoLiveEditedStrokeIDs = ids
                     let hideRects = startRefRect.isNull ? nil : [startRefRect]
-                    self.pencilKitProjection.setHiddenStrokeIDs(ids, dirtyRects: hideRects,
-                                                                allowsHighResolutionRefresh: true)
+                    self.syncProjectionHiddenStrokeIDs(dirtyRects: hideRects,
+                                                       allowsHighResolutionRefresh: true)
                 }
                 let previousSuppress = self.suppressPencilKitModelSync
                 self.suppressPencilKitModelSync = true
@@ -6079,8 +6289,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !startRefRect.isNull && !startRefRect.isEmpty { dirtyRects.append(startRefRect) }
                 if !endRefRect.isNull && !endRefRect.isEmpty { dirtyRects.append(endRefRect) }
                 self.lassoLiveEditedStrokeIDs.removeAll()
-                self.pencilKitProjection.setHiddenStrokeIDs(
-                    [], dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                self.syncProjectionHiddenStrokeIDs(
+                    dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
                     allowsHighResolutionRefresh: false)
                 self.rebuildStrokeIndex()
                 if !self.syncPencilKitDiff(from: before, to: self.page.strokes) {
@@ -7495,7 +7705,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             canvasLayoutBottomInset = safeAreaInsets.bottom
             // Bar 3 is an overlay, not a permanent dead strip in the page.
             // In Lasso mode its old height remains drawable when the bar hides.
-            let paperTop = upperGreenBaseHeight + secondBarHeight + statusInset + 3
+            // V92: Remove the old +3 pt vertical gap so the canvas meets Bar 2 cleanly.
+            let paperTop = upperGreenBaseHeight + secondBarHeight + statusInset
             canvasRect = CGRect(x: 0, y: paperTop, width: bounds.width,
                                 height: max(0, bounds.height - paperTop - safeAreaInsets.bottom))
             let availableWidth = max(1, canvasRect.width - 64)
@@ -7587,27 +7798,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             toggleNote(found.id)
             return
         }
-        // 2. Text tool / active inline text editing (V91).
+        // 2. Text tool / active inline text editing (V92 Two-Step Tap-Outside + Red Pin).
         if editingTextStrokeID != nil {
             if isPointInsideTextEditor(location) ||
                (!selectionBar.isHidden && selectionBar.frame.contains(location)) ||
                (penPanel != nil && penBubble.frame.contains(location)) {
                 return
             }
-            let wasPinned = isTextToolPinned
-            commitActiveTextEditing(returnIfUnpinned: true)
-            if wasPinned && preparedTool == .text && onPage {
-                if let existingID = hitTextStroke(at: point, among: page.strokes) {
-                    beginEditingTextStroke(withID: existingID, newlyCreated: false, tapScreenPoint: location)
-                } else {
-                    createAndEditTextBox(at: location)
-                }
-            }
+            // First tap outside in `.textEdit`: commit text & transition smoothly to `.textBoxEdit`!
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             return
         }
         if preparedTool == .text {
             guard onPage else { return }
             if let existingID = hitTextStroke(at: point, among: page.strokes) {
+                returnToTextToolWhenCleared = isTextToolPinned
                 beginEditingTextStroke(withID: existingID, newlyCreated: false, tapScreenPoint: location)
             } else {
                 createAndEditTextBox(at: location)
@@ -7620,8 +7825,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let existing = note(at: point) {
                 let targetID = resolveNoteTapTarget(at: point, note: existing, hitRadiusPoints: 12)
                 select(.lasso)
-                selectSingleStroke(targetID)
-                if targetID == existing.id { performSelectionAction(.resize, feedback: false) }
+                if indexedStroke(withID: targetID)?.isText == true {
+                    enterTextBoxEdit(for: targetID)
+                } else {
+                    selectSingleStroke(targetID)
+                    if targetID == existing.id { performSelectionAction(.resize, feedback: false) }
+                }
             } else {
                 placeStickyNote(at: location)
             }
@@ -7633,33 +7842,50 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         // 4. Active selection: second tap on Textfeld bearbeiten -> Text bearbeiten;
-        //    tapping outside clears it cleanly.
+        //    tapping outside clears it (returning to Text tool if Red Pin is active!).
         if !selectedIDs.isEmpty {
             if textSelectionMode == .textBoxEdit, selectedIDs.count == 1,
                let id = selectedIDs.first, selectionContains(point) {
                 beginEditingTextStroke(withID: id, newlyCreated: false, tapScreenPoint: location)
                 return
             }
-            if !selectionContains(point) { clearSelection() }
-            return
-        }
-        // 4b. V89: Text Boxes sit on the VERY HIGHEST layer — finger tap in ANY tool
-        // selects the Text Box directly in Textfeld bearbeiten!
-        if onPage, let textHit = hitTextStroke(at: point, among: page.strokes) {
-            select(.lasso)
-            enterTextBoxEdit(for: textHit)
-            return
-        }
-        // 5. Unfolded Sticky Note tap in ANY tool: switch to Lasso, prioritize
-        // front items or editable content inside, else select the note directly in Resize mode (#11)!
-        if onPage, let found = note(at: point) {
-            let targetID = resolveNoteTapTarget(at: point, note: found, hitRadiusPoints: 12)
-            select(.lasso)
-            selectSingleStroke(targetID)
-            if targetID == found.id || indexedStroke(withID: targetID)?.isImage == true {
-                performSelectionAction(.resize, feedback: false)
+            if !selectionContains(point) {
+                let returnToText = textSelectionMode == .textBoxEdit &&
+                    returnToTextToolWhenCleared && isTextToolPinned
+                clearSelection()
+                if returnToText { returnToTextToolPreservingPin() }
             }
             return
+        }
+        // 4b & 5. V92 Unified Layer Order: compare topmost paper Text Box vs Sticky Note!
+        if onPage {
+            let topNote = note(at: point)
+            let topText = hitTextStroke(at: point, among: page.strokes.filter { $0.noteParent == nil })
+            let topNoteIdx = topNote.flatMap { indexedNoteIndex(withID: $0.id) } ?? -1
+            let topTextIdx = topText.flatMap { indexOfStroke(withID: $0) } ?? -1
+            if let textHit = topText, topTextIdx > topNoteIdx {
+                select(.lasso)
+                enterTextBoxEdit(for: textHit)
+                return
+            }
+            if let found = topNote {
+                let targetID = resolveNoteTapTarget(at: point, note: found, hitRadiusPoints: 12)
+                select(.lasso)
+                if indexedStroke(withID: targetID)?.isText == true {
+                    enterTextBoxEdit(for: targetID)
+                } else {
+                    selectSingleStroke(targetID)
+                    if targetID == found.id || indexedStroke(withID: targetID)?.isImage == true {
+                        performSelectionAction(.resize, feedback: false)
+                    }
+                }
+                return
+            }
+            if let textHit = topText {
+                select(.lasso)
+                enterTextBoxEdit(for: textHit)
+                return
+            }
         }
         // 6. Editable geometric shape (including protruding shapes owned by an
         // unfolded note, #14) or Image tap in ANY tool.
@@ -8061,7 +8287,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 layers.insert(inkLayer(for: stroke))
             }
         }
-        if lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
+        if (lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil)) ||
+            lassoLiveSelectionTransform {
             layers.insert(3)
         }
         return layers
@@ -8404,6 +8631,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func screenTipRect(for samples: ArraySlice<StrokeSample>,
                                stroke: InkStroke, frame: CGRect) -> CGRect {
+        if stroke.isNote || stroke.isImage || stroke.isText {
+            return SelectionGeometry.bounds(of: stroke, in: frame).insetBy(dx: -36, dy: -36)
+        }
         guard let first = samples.first else { return .null }
         var minX = CGFloat(first.x), maxX = CGFloat(first.x)
         var minY = CGFloat(first.y), maxY = CGFloat(first.y)
@@ -8447,11 +8677,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let rect = screenTipRect(for: entry.stroke.samples[...], stroke: entry.stroke, frame: frame)
                 if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
             }
-            if activePencil != nil && tool == .eraser && eraserMode == .precision {
+            if activePencil != nil && tool == .eraser && !precisionEraserHiddenIDs.isEmpty {
                 for (index, pieces) in eraserWorkingStrokes
-                    where page.strokes.indices.contains(index) &&
-                          page.strokes[index].noteParent == nil &&
-                          inkLayer(for: page.strokes[index]) == layer {
+                    where page.strokes.indices.contains(index) {
+                    let orig = page.strokes[index]
+                    let targetLayer = orig.noteParent != nil ? 3 : inkLayer(for: orig)
+                    guard targetLayer == layer else { continue }
                     for piece in pieces {
                         let rect = screenTipRect(for: piece.samples[...], stroke: piece, frame: frame)
                         if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
@@ -8475,7 +8706,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     if !rect.isNull { unionRect = unionRect.isNull ? rect : unionRect.union(rect) }
                 }
             }
-            if layer == 3 && lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
+            if layer == 3 && ((lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil)) ||
+                              lassoLiveSelectionTransform) {
                 unionRect = visiblePaper
             }
             let clamped = unionRect.isNull ? .zero : unionRect.intersection(visiblePaper).integral
@@ -8545,12 +8777,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       stage: .liveCanvas)
         }
 
-        // 2. Precision Eraser Variante B: live precision-cut pieces (100% alpha-transparent).
-        if activePencil != nil && tool == .eraser && eraserMode == .precision {
+        // 2. V92 Unified Hide-Once Eraser (Precision, Standard, & Stroke; Paper & Sticky Notes):
+        // live remaining cut pieces rendered on alpha-transparent Retina overlays at 120 FPS!
+        if activePencil != nil && tool == .eraser && !precisionEraserHiddenIDs.isEmpty {
             for (index, pieces) in eraserWorkingStrokes
-                where page.strokes.indices.contains(index) &&
-                      page.strokes[index].noteParent == nil &&
-                      (layer == nil || inkLayer(for: page.strokes[index]) == layer) {
+                where page.strokes.indices.contains(index) {
+                let orig = page.strokes[index]
+                let targetLayer = orig.noteParent != nil ? 3 : inkLayer(for: orig)
+                guard layer == nil || targetLayer == layer else { continue }
                 for piece in pieces {
                     renderInk(piece, in: context, frame: frame, preview: false,
                               stage: .eraserPreview)
@@ -8564,7 +8798,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
 
-        // 3. Lasso direct-shape vertex editing, live thickness slider preview, or note-transfer clip preview.
+        // 3. Lasso direct-shape vertex editing, live thickness slider preview, live handle resize, or note-transfer clip preview.
         if let directID = lassoDirectLiveStrokeID, let stroke = indexedStroke(withID: directID),
            layer == nil || inkLayer(for: stroke) == layer {
             renderInk(stroke, in: context, frame: frame, preview: false,
@@ -8577,7 +8811,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                           stage: .selection)
             }
         }
-        if layer == 3 && lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
+        if layer == 3 && lassoLiveSelectionTransform {
+            // Render all transformed strokes (Sticky Notes + their children, Text Boxes, Images, Ink)
+            // in exact `page.strokes` order so handle resizing stays 100% crisp at 120 FPS!
+            for idx in transformPreviewIndices where page.strokes.indices.contains(idx) {
+                let stroke = page.strokes[idx]
+                if stroke.noteParent != nil && transformPreviewIDs.contains(stroke.noteParent!) {
+                    continue // Drawn immediately after its parent Sticky Note below.
+                }
+                renderInk(stroke, in: context, frame: frame, preview: false, stage: .selection)
+                if stroke.isNote && !stroke.noteCollapsed {
+                    for childIdx in transformPreviewIndices where page.strokes.indices.contains(childIdx) {
+                        let child = page.strokes[childIdx]
+                        if child.noteParent == stroke.id && child.tool == .highlighter {
+                            renderInk(child, in: context, frame: frame, preview: false, stage: .selection)
+                        }
+                    }
+                    for childIdx in transformPreviewIndices where page.strokes.indices.contains(childIdx) {
+                        let child = page.strokes[childIdx]
+                        if child.noteParent == stroke.id && child.tool != .highlighter {
+                            renderInk(child, in: context, frame: frame, preview: false, stage: .selection)
+                        }
+                    }
+                }
+            }
+        } else if layer == 3 && lassoTransformSnapshotActive && (dropTargetNoteID != nil || dragSourceNoteID != nil) {
             for stroke in selectedStrokes {
                 renderInk(stroke, in: context, frame: frame, preview: false,
                           stage: .selection)
@@ -8783,19 +9041,88 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return nil
     }
 
+    /// V92 Unified Layer 1: Only Locked Background Images live in the underlay layer (-1).
+    /// Unlocked images, Sticky Notes (+ children), Text Boxes, Pen, Shapes, Pencil, and Tape
+    /// share ONE unified Layer 1 array-order group (above Layer 0 Highlighter).
     private func underlayPaperImageCount() -> Int {
-        let lockedCount = page.strokes.reduce(0) { $0 + (($1.isImage && $1.isLocked) ? 1 : 0) }
-        guard let lastInk = lastPaperInkStrokeIndex() else { return lockedCount }
-        var count = lockedCount
-        for index in 0..<lastInk {
-            let s = page.strokes[index]
-            if !s.isLocked && s.isImage && s.noteParent == nil { count += 1 }
-        }
-        return count
+        page.strokes.reduce(0) { $0 + (($1.isImage && $1.isLocked) ? 1 : 0) }
     }
 
     private func hasUnderlayPaperImages() -> Bool {
         underlayPaperImageCount() > 0
+    }
+
+    private func currentHiddenProjectionStrokeIDs() -> Set<UUID> {
+        var ids = precisionEraserHiddenIDs
+        if lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil || lassoLiveSelectionTransform {
+            ids.formUnion(transformPreviewIDs)
+        }
+        ids.formUnion(lassoLiveEditedStrokeIDs)
+        if let editID = editingTextStrokeID {
+            ids.insert(editID)
+        }
+        return ids
+    }
+
+    private func syncProjectionHiddenStrokeIDs(dirtyRects: [CGRect]? = nil,
+                                               allowsHighResolutionRefresh: Bool = true) {
+        guard pencilKitProjection.superview != nil else { return }
+        pencilKitProjection.setHiddenStrokeIDs(currentHiddenProjectionStrokeIDs(),
+                                               dirtyRects: dirtyRects,
+                                               allowsHighResolutionRefresh: allowsHighResolutionRefresh)
+    }
+
+    private func snapshotTextBoxForLayer1(_ stroke: InkStroke, scale: CGFloat)
+        -> (image: CGImage, referenceRect: CGRect)? {
+        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
+        let rawBounds = SelectionGeometry.bounds(of: stroke, in: refFrame).insetBy(dx: -24, dy: -24)
+        let targetRect = rawBounds.intersection(refFrame.insetBy(dx: -24, dy: -24))
+        guard !targetRect.isNull, targetRect.width >= 1, targetRect.height >= 1 else { return nil }
+        let maxDim = max(targetRect.width, targetRect.height)
+        let safeScale = max(1, min(scale, min(8, 2048 / maxDim)))
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.opaque = false
+        fmt.scale = safeScale
+        let uiImage = UIGraphicsImageRenderer(size: targetRect.size, format: fmt).image { renderer in
+            let ctx = renderer.cgContext
+            ctx.translateBy(x: -targetRect.minX, y: -targetRect.minY)
+            TextBoxGeometry.draw(stroke, in: ctx, frame: refFrame)
+        }
+        guard let cg = uiImage.cgImage else { return nil }
+        return (cg, targetRect)
+    }
+
+    private func snapshotStickyNoteGroupForLayer1(_ note: InkStroke, children: [InkStroke],
+                                                  scale: CGFloat)
+        -> (image: CGImage, referenceRect: CGRect)? {
+        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
+        var unionRect = SelectionGeometry.bounds(of: note, in: refFrame).insetBy(dx: -28, dy: -28)
+        for child in children {
+            let cb = SelectionGeometry.bounds(of: child, in: refFrame).insetBy(dx: -24, dy: -24)
+            if !cb.isNull && !cb.isEmpty { unionRect = unionRect.union(cb) }
+        }
+        let targetRect = unionRect.intersection(refFrame.insetBy(dx: -32, dy: -32))
+        guard !targetRect.isNull, targetRect.width >= 1, targetRect.height >= 1 else { return nil }
+        let maxDim = max(targetRect.width, targetRect.height)
+        let safeScale = max(1, min(scale, min(8, 2048 / maxDim)))
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.opaque = false
+        fmt.scale = safeScale
+        let uiImage = UIGraphicsImageRenderer(size: targetRect.size, format: fmt).image { renderer in
+            let ctx = renderer.cgContext
+            ctx.translateBy(x: -targetRect.minX, y: -targetRect.minY)
+            renderInk(note, in: ctx, frame: refFrame, preview: false, stage: .liveCanvas)
+            if !note.noteCollapsed {
+                for child in children where child.tool == .highlighter {
+                    renderInk(child, in: ctx, frame: refFrame, preview: false, stage: .liveCanvas)
+                }
+                for child in children where child.tool != .highlighter {
+                    renderInk(child, in: ctx, frame: refFrame, preview: false, stage: .liveCanvas)
+                }
+            }
+        }
+        guard let cg = uiImage.cgImage else { return nil }
+        return (cg, targetRect)
     }
 
     private func drawPencilKitUnderlayObjects(in context: CGContext, dirty: CGRect) {
@@ -8803,30 +9130,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                     size: PencilKitProjectionView.referenceSize)
         context.saveGState()
         context.clip(to: dirty)
-        let hiddenTransformIDs: Set<UUID> = (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
-            ? transformPreviewIDs : []
         let source = pencilKitOverlayStrokes()
-        // 1. V87 (#18) + V88 (#7): Locked background images render first with viewport culling.
+        // Locked background images ONLY render beneath Layer 0 Highlighter & Unified Layer 1.
         for stroke in source where stroke.isImage && stroke.isLocked {
             let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
             guard b.intersects(dirty) else { continue }
             renderInk(stroke, in: context, frame: referenceFrame, preview: false,
                       stage: .liveCanvas)
-        }
-        // 2. Unlocked paper images layered beneath normal ink (viewport-culled).
-        if let lastInk = lastPaperInkStrokeIndex() {
-            let limit = min(lastInk, source.count)
-            for idx in 0..<limit {
-                let stroke = source[idx]
-                guard !stroke.isLocked && stroke.isImage && stroke.noteParent == nil,
-                      !hiddenTransformIDs.contains(stroke.id),
-                      !lassoLiveEditedStrokeIDs.contains(stroke.id),
-                      !precisionEraserHiddenIDs.contains(stroke.id) else { continue }
-                let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
-                guard b.intersects(dirty) else { continue }
-                renderInk(stroke, in: context, frame: referenceFrame, preview: false,
-                          stage: .liveCanvas)
-            }
         }
         context.restoreGState()
     }
@@ -8837,50 +9147,44 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         context.saveGState()
         context.clip(to: dirty)
         let liveID = legacyLiveStroke?.id
-        let editingID = editingTextStrokeID
-        let hiddenTransformIDs: Set<UUID> = (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
-            ? transformPreviewIDs : []
+        let hiddenIDs = currentHiddenProjectionStrokeIDs()
         let source = pencilKitOverlayStrokes()
-        let lastInk = lastPaperInkStrokeIndex() ?? -1
-        // 1. Foreground paper-level unlocked images (viewport-culled).
-        for (idx, stroke) in source.enumerated() where idx > lastInk {
-            guard !stroke.isLocked && stroke.isImage && stroke.noteParent == nil,
+        var childrenByNote: [UUID: [InkStroke]] = [:]
+        for s in source where s.noteParent != nil {
+            if let p = s.noteParent, s.id != liveID, !hiddenIDs.contains(s.id) {
+                childrenByNote[p, default: []].append(s)
+            }
+        }
+        // Fallback pre-tile draw in EXACT unified `page.strokes` array order.
+        for stroke in source {
+            guard stroke.noteParent == nil,
+                  !(stroke.isImage && stroke.isLocked),
                   stroke.id != liveID,
-                  !hiddenTransformIDs.contains(stroke.id),
-                  !lassoLiveEditedStrokeIDs.contains(stroke.id),
-                  !precisionEraserHiddenIDs.contains(stroke.id) else { continue }
-            let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
-            guard b.intersects(dirty) else { continue }
-            renderInk(stroke, in: context, frame: referenceFrame, preview: false,
-                      stage: .liveCanvas)
-        }
-        // 2. Sticky Notes and all note-owned children (viewport-culled per note/stroke!).
-        let objects = source.filter {
-            ($0.isNote || $0.noteParent != nil) &&
-            $0.id != liveID &&
-            $0.id != editingID &&
-            !hiddenTransformIDs.contains($0.id) &&
-            !lassoLiveEditedStrokeIDs.contains($0.id) &&
-            !precisionEraserHiddenIDs.contains($0.id)
-        }
-        for stroke in orderedLayerStrokes(objects, layer: 3) {
-            let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -28, dy: -28)
-            guard b.intersects(dirty) else { continue }
-            renderInk(stroke, in: context, frame: referenceFrame, preview: false,
-                      stage: .liveCanvas)
-        }
-        // 3. V89: Text Boxes ALWAYS render on the VERY HIGHEST layer above
-        // paper ink, images, AND Sticky Notes! Hidden while inline UITextView edits it.
-        for stroke in source where stroke.isText && stroke.noteParent == nil {
-            guard stroke.id != liveID,
-                  stroke.id != editingID,
-                  !hiddenTransformIDs.contains(stroke.id),
-                  !lassoLiveEditedStrokeIDs.contains(stroke.id),
-                  !precisionEraserHiddenIDs.contains(stroke.id) else { continue }
-            let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
-            guard b.intersects(dirty) else { continue }
-            renderInk(stroke, in: context, frame: referenceFrame, preview: false,
-                      stage: .liveCanvas)
+                  !hiddenIDs.contains(stroke.id) else { continue }
+            if stroke.isNote {
+                let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -28, dy: -28)
+                if b.intersects(dirty) {
+                    renderInk(stroke, in: context, frame: referenceFrame, preview: false, stage: .liveCanvas)
+                }
+                if !stroke.noteCollapsed, let kids = childrenByNote[stroke.id] {
+                    for c in kids where c.tool == .highlighter {
+                        let cb = SelectionGeometry.bounds(of: c, in: referenceFrame).insetBy(dx: -24, dy: -24)
+                        if cb.intersects(dirty) {
+                            renderInk(c, in: context, frame: referenceFrame, preview: false, stage: .liveCanvas)
+                        }
+                    }
+                    for c in kids where c.tool != .highlighter {
+                        let cb = SelectionGeometry.bounds(of: c, in: referenceFrame).insetBy(dx: -24, dy: -24)
+                        if cb.intersects(dirty) {
+                            renderInk(c, in: context, frame: referenceFrame, preview: false, stage: .liveCanvas)
+                        }
+                    }
+                }
+            } else if stroke.isImage || stroke.isText {
+                let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
+                guard b.intersects(dirty) else { continue }
+                renderInk(stroke, in: context, frame: referenceFrame, preview: false, stage: .liveCanvas)
+            }
         }
         context.restoreGState()
     }
@@ -10922,7 +11226,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var projectionChanged = false
         var changedInkPadding: CGFloat = 0
         var changedShapeBounds = CGRect.null
-        var stepDirtyReferenceRects: [CGRect] = []
         var newlyHiddenPrecisionRects: [CGRect] = []
         var changedNoteInk = false
         for index in candidateIndices where page.strokes.indices.contains(index) {
@@ -10963,17 +11266,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             changedRegion = changedRegion.isNull ? affected : changedRegion.union(affected)
             changedInkPadding = max(changedInkPadding, inkPadding(for: original, frame: frame))
             let refAffected = dirtyRect(for: original, frame: refFrame)
-            if original.noteParent != nil {
-                changedNoteInk = true
-            } else if eraserMode == .precision {
-                if precisionEraserHiddenIDs.insert(original.id).inserted {
-                    if !refAffected.isNull && !refAffected.isEmpty {
-                        newlyHiddenPrecisionRects.append(refAffected)
+            // V92 Unified Hide-Once Eraser across ALL 3 modes (.precision, .standard, .stroke)
+            // for both paper strokes AND Sticky Note children: hide each touched stroke ONCE
+            // in Layer 0/1 tiles and render remaining fragments at 120 FPS on the live overlay!
+            if precisionEraserHiddenIDs.insert(original.id).inserted {
+                if !refAffected.isNull && !refAffected.isEmpty {
+                    newlyHiddenPrecisionRects.append(refAffected)
+                }
+                if let parentID = original.noteParent, let parentNote = indexedStroke(withID: parentID) {
+                    let parentRect = dirtyRect(for: parentNote, frame: refFrame)
+                    if !parentRect.isNull && !parentRect.isEmpty {
+                        newlyHiddenPrecisionRects.append(parentRect)
                     }
+                    changedNoteInk = true
+                    precisionEraserActiveLayers.insert(3)
+                } else {
                     precisionEraserActiveLayers.insert(inkLayer(for: original))
                 }
-            } else if !refAffected.isNull && !refAffected.isEmpty {
-                stepDirtyReferenceRects.append(refAffected)
             }
             if original.shape != nil {
                 let shapeBounds = spatialBounds(for: original, referenceFrame: localFrame)
@@ -10985,30 +11294,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if projectionChanged {
             if pencilKitProjection.superview != nil {
-                if eraserMode == .precision {
-                    // Variante B: hide touched strokes once on PencilKit and render
-                    // exact precision-cut pieces live on transparent Retina overlays.
-                    if !newlyHiddenPrecisionRects.isEmpty {
-                        pencilKitProjection.setHiddenStrokeIDs(precisionEraserHiddenIDs,
-                            dirtyRects: newlyHiddenPrecisionRects,
-                            allowsHighResolutionRefresh: true)
-                        syncActiveLiveOverlayLayers()
-                    }
-                    updateLiveOverlayTipRectForCurrentState()
-                    pencilKitProjection.invalidateLiveInk()
-                    if changedNoteInk { pencilKitProjection.invalidateDecorations() }
-                } else {
-                    // Variante A: reuse per-stroke PKStroke cache and re-bake only
-                    // the 1-2 local tiles intersecting erased strokes in background.
-                    pencilKitModelRevision &+= 1
-                    pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
-                        revision: pencilKitModelRevision, force: true,
-                        dirtyRects: stepDirtyReferenceRects.isEmpty ? nil : stepDirtyReferenceRects,
-                        preserveUnaffectedTiles: !stepDirtyReferenceRects.isEmpty,
-                        allowsHighResolutionRefresh: true)
-                    pencilKitProjectionRevision = pencilKitModelRevision
-                    if changedNoteInk { pencilKitProjection.invalidateDecorations() }
+                // Zero mid-drag tile re-bakes in ALL 3 eraser modes (.precision, .standard, .stroke):
+                // hide newly-touched strokes once and redraw ONLY the lightweight live overlay!
+                if !newlyHiddenPrecisionRects.isEmpty {
+                    syncProjectionHiddenStrokeIDs(dirtyRects: newlyHiddenPrecisionRects,
+                                                  allowsHighResolutionRefresh: true)
+                    syncActiveLiveOverlayLayers()
                 }
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
+                if changedNoteInk { pencilKitProjection.invalidateDecorations() }
             } else {
                 pencilKitModelRevision &+= 1
             }
@@ -11029,14 +11324,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
         var editedRefRects: [CGRect] = []
         for index in eraserWorkingStrokes.keys where page.strokes.indices.contains(index) {
-            let rect = dirtyRect(for: page.strokes[index], frame: refFrame)
+            let orig = page.strokes[index]
+            let rect = dirtyRect(for: orig, frame: refFrame)
             if !rect.isNull && !rect.isEmpty { editedRefRects.append(rect) }
+            if let parentID = orig.noteParent, let parentNote = indexedStroke(withID: parentID) {
+                let parentRect = dirtyRect(for: parentNote, frame: refFrame)
+                if !parentRect.isNull && !parentRect.isEmpty { editedRefRects.append(parentRect) }
+            }
         }
         if hadPrecisionHidden && !cancelled {
             var handoff: [Int: [InkStroke]] = [:]
-            for (index, pieces) in eraserWorkingStrokes
-                where page.strokes.indices.contains(index) && page.strokes[index].noteParent == nil {
-                let layer = inkLayer(for: page.strokes[index])
+            for (index, pieces) in eraserWorkingStrokes where page.strokes.indices.contains(index) {
+                let orig = page.strokes[index]
+                let layer = orig.noteParent != nil ? 3 : inkLayer(for: orig)
                 handoff[layer, default: []].append(contentsOf: pieces)
             }
             clearPrecisionEraserHandoff()
@@ -11078,8 +11378,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         eraserWorkingStrokes.removeAll(keepingCapacity: true)
         if pencilKitProjection.superview != nil {
             let dirtyList = editedRefRects.isEmpty ? nil : editedRefRects
-            pencilKitProjection.setHiddenStrokeIDs([], dirtyRects: dirtyList,
-                                                   allowsHighResolutionRefresh: false)
+            syncProjectionHiddenStrokeIDs(dirtyRects: dirtyList,
+                                          allowsHighResolutionRefresh: false)
             if !cancelled {
                 pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
                     force: true, dirtyRects: dirtyList,
@@ -11614,16 +11914,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         (!selectionBar.isHidden && selectionBar.frame.contains(location)) ||
                         (penPanel != nil && penBubble.frame.contains(location))
                     if !onControls {
-                        let wasPinned = isTextToolPinned
-                        commitActiveTextEditing(returnIfUnpinned: true)
-                        if wasPinned && preparedTool == .text && containsPage(location) {
-                            let pt = normalized(location)
-                            if let existingID = hitTextStroke(at: pt, among: page.strokes) {
-                                beginEditingTextStroke(withID: existingID, newlyCreated: false, tapScreenPoint: location)
-                            } else {
-                                createAndEditTextBox(at: location)
-                            }
-                        }
+                        // V92 Two-Step Tap-Outside: first tap outside `.textEdit` commits
+                        // and transitions smoothly into `.textBoxEdit`!
+                        commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                         continue
                     }
                 }
@@ -11657,6 +11950,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if preparedTool == .text {
                     let pt = normalized(location)
                     if let existingID = hitTextStroke(at: pt, among: page.strokes) {
+                        returnToTextToolWhenCleared = isTextToolPinned
                         beginEditingTextStroke(withID: existingID, newlyCreated: false, tapScreenPoint: location)
                     } else {
                         createAndEditTextBox(at: location)
@@ -11760,7 +12054,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !precisionEraserHiddenIDs.isEmpty {
                     precisionEraserHiddenIDs.removeAll(keepingCapacity: true)
                     precisionEraserActiveLayers.removeAll(keepingCapacity: true)
-                    pencilKitProjection.setHiddenStrokeIDs([], allowsHighResolutionRefresh: false)
+                    syncProjectionHiddenStrokeIDs(allowsHighResolutionRefresh: false)
                 }
                 if lassoTransformAwaitingSwap { clearLassoTransformPreview() }
                 eraserCachedStrokeCount = tool == .eraser ? inkLayerCount : -1
@@ -12718,6 +13012,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                        active: hoverActive && !shadowContact && !noteDock.isHidden)
         textDock.hover(at: textDock.convert(position, from: self),
                        active: hoverActive && !shadowContact && !textDock.isHidden)
+        if !squeezeRing.isHidden {
+            squeezeRing.updateHover(at: squeezeRing.convert(position, from: self),
+                                    active: hoverActive && !shadowContact)
+        }
         for button in selectionBar.buttons.map({ $0.1 }) {
             let point = button.convert(position, from: self)
             button.isPencilHovered = hoverActive && !button.isHidden &&
@@ -12760,6 +13058,7 @@ extension NotebookView: UIPencilInteractionDelegate {
 
     private func hideSqueezeRing() {
         guard !squeezeRing.isHidden else { return }
+        squeezeRing.resetButtonStates()
         squeezeRing.layer.removeAllAnimations()
         UIView.animate(withDuration: 0.11, animations: {
             self.squeezeRing.alpha = 0
@@ -12780,6 +13079,7 @@ extension NotebookView: UIPencilInteractionDelegate {
         let location = squeeze.hoverPose?.location ??
             (hasSeenPencilHover ? hoverOverlay.location : CGPoint(x: bounds.midX, y: bounds.midY))
         positionSqueezeRing(at: location)
+        squeezeRing.resetButtonStates()
         squeezeRing.direction = hoverOverlay.azimuth
         squeezeRing.layer.removeAllAnimations()
         squeezeRing.alpha = 0
@@ -13756,6 +14056,7 @@ extension NotebookView: UITextViewDelegate {
             let vc = TextFontSizePopoverViewController(
                 fontSize: fmt.fontSize,
                 defaultSize: TextToolPreferences.shared.defaultFormatting.fontSize)
+            vc.hideSettingsButton = true
             vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
             vc.onChangeSize = { [weak self] sz in
                 guard let self else { return }
@@ -13780,6 +14081,7 @@ extension NotebookView: UITextViewDelegate {
             let vc = TextFontFamilyPopoverViewController(
                 selectedFamily: fmt.fontFamily,
                 defaultFamily: TextToolPreferences.shared.defaultFormatting.fontFamily)
+            vc.hideSettingsButton = true
             vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
             vc.onSelectFont = { [weak self] fam in
                 guard let self else { return }
@@ -13805,6 +14107,7 @@ extension NotebookView: UITextViewDelegate {
 
         case .textBoxStyle:
             let vc = TextBoxStylePopoverViewController(formatting: fmt, penStore: penSettings)
+            vc.hideSettingsButton = true
             vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
             vc.onChangeBoxStyle = { [weak self] style in
                 guard let self else { return }
@@ -13842,6 +14145,7 @@ extension NotebookView: UITextViewDelegate {
             let vc = TextLineSpacingPopoverViewController(
                 lineSpacing: fmt.lineSpacing,
                 defaultLineSpacing: TextToolPreferences.shared.defaultFormatting.lineSpacing)
+            vc.hideSettingsButton = true
             vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
             vc.onChangeLineSpacing = { [weak self] spacing in
                 guard let self else { return }
@@ -14049,12 +14353,14 @@ extension NotebookView: UITextViewDelegate {
                     for: activeTypingFormatting, scale: scale)
             }
             refreshTextDock()
+            selectionBar.setColors(selectedColorsForSelectionBar())
             return
         }
         if !selectedIDs.isEmpty && selectedStrokes.allSatisfy(\.isText) {
             recolorSelection(hex)
         }
         refreshTextDock()
+        selectionBar.setColors(selectedColorsForSelectionBar())
     }
 
     private func currentEditorFormatStates()
@@ -14217,6 +14523,8 @@ extension NotebookView: UITextViewDelegate {
         editingTextBeforeStrokes = before
         textEditorIsAutoGrowing = true
         textEditorAnchorPointNorm = CGPoint(x: clampedAnchorX, y: rect.minY)
+        // V92 Red Pin: Remember pinned creation flow across `.textEdit` -> `.textBoxEdit`!
+        returnToTextToolWhenCleared = isTextToolPinned
         beginEditingTextStroke(withID: stroke.id, newlyCreated: true, tapScreenPoint: nil)
     }
 
@@ -14248,17 +14556,19 @@ extension NotebookView: UITextViewDelegate {
         textSelectionMode = .textEdit
         selectionPath = TextBoxGeometry.corners(of: page.strokes[idx])
 
-        // V91 (#26, #32):
-        // - Creating a new text box while UNPINNED immediately switches active tool to `.lasso`
-        //   (keeping the active text editor & Selection Bar open!).
-        // - Editing an existing text box NEVER force-switches to `.text` (stays in `.lasso` or current tool).
-        if newlyCreated && !isTextToolPinned && preparedTool == .text {
+        // V92: Creating (or opening) a text box from `.text` ALWAYS switches active tool
+        // to `.lasso` in `.textEdit` mode (preserving `isTextToolPinned` & `returnToTextToolWhenCleared`!).
+        if preparedTool == .text {
             select(.lasso, keepActiveTextEdit: true)
         } else {
             refreshTextDock()
         }
 
-        // Hide the committed text box in object overlay while UITextView edits it.
+        // V92 Unified Layer 1: Hide the committed text box from Layer 1 tiles while
+        // inline `UITextView` edits it cleanly on top!
+        let refRect = referenceDirtyRect(for: [page.strokes[idx]])
+        syncProjectionHiddenStrokeIDs(dirtyRects: refRect.isNull ? nil : [refRect],
+                                      allowsHighResolutionRefresh: true)
         pencilKitProjection.refreshCrispObjects(scope: .foreground, contentChanged: true)
 
         syncLiveTextEditorStyle(from: page.strokes[idx], preserveRange: false)
@@ -14388,12 +14698,16 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
-    private func commitActiveTextEditing(returnIfUnpinned: Bool) {
+    private func commitActiveTextEditing(returnIfUnpinned: Bool,
+                                         enterTextBoxEditOnCommit: Bool = false) {
         guard let id = editingTextStrokeID else { return }
         let before = editingTextBeforeStrokes
         let wasNew = editingTextWasNewlyCreated
         let attributedSnapshot = textEditorView.attributedText ?? NSAttributedString()
         let finalText = attributedSnapshot.string
+        let editRefRect: CGRect = indexOfStroke(withID: id).map {
+            referenceDirtyRect(for: [page.strokes[$0]])
+        } ?? .null
 
         editingTextStrokeID = nil
         editingTextBeforeStrokes = nil
@@ -14403,27 +14717,23 @@ extension NotebookView: UITextViewDelegate {
         textEditorContainer.isHidden = true
         textEditorContainer.transform = .identity
 
-        // Clear the Mode 1 selection frame cleanly.
-        if textSelectionMode == .textEdit {
-            selectedIDs.removeAll()
-            selectionPath.removeAll()
-            textSelectionMode = .none
-            selectionResize = false
-            updateSelectionOverlay()
-        }
-
         let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var keptBoxID: UUID?
         if let idx = indexOfStroke(withID: id) {
             if trimmed.isEmpty {
                 page.strokes.remove(at: idx)
                 rebuildStrokeIndex()
+                syncProjectionHiddenStrokeIDs(dirtyRects: editRefRect.isNull ? nil : [editRefRect],
+                                              allowsHighResolutionRefresh: false)
                 if !wasNew, let before {
                     commitSelectionMutation(before)
                 } else {
                     pencilKitModelRevision &+= 1
                     pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
                                                      revision: pencilKitModelRevision,
-                                                     force: false,
+                                                     force: true,
+                                                     dirtyRects: editRefRect.isNull ? nil : [editRefRect],
+                                                     preserveUnaffectedTiles: !editRefRect.isNull,
                                                      allowsHighResolutionRefresh: true)
                     pencilKitProjectionRevision = pencilKitModelRevision
                     inkLayerCount = page.strokes.count
@@ -14435,18 +14745,52 @@ extension NotebookView: UITextViewDelegate {
                 page.strokes[idx].textData = data
                 page.strokes[idx].appearance.color = data.formatting.colorHex
                 page.strokes[idx] = TextBoxGeometry.updatingHeight(of: page.strokes[idx])
+                keptBoxID = id
+                let finalRefRect = referenceDirtyRect(for: [page.strokes[idx]])
+                var dirtyRects: [CGRect] = []
+                if !editRefRect.isNull && !editRefRect.isEmpty { dirtyRects.append(editRefRect) }
+                if !finalRefRect.isNull && !finalRefRect.isEmpty { dirtyRects.append(finalRefRect) }
+                syncProjectionHiddenStrokeIDs(dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                                              allowsHighResolutionRefresh: false)
                 if let before {
                     commitSelectionMutation(before)
                 } else {
                     pencilKitModelRevision &+= 1
                     pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
                                                      revision: pencilKitModelRevision,
-                                                     force: false,
+                                                     force: true,
+                                                     dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                                                     preserveUnaffectedTiles: !dirtyRects.isEmpty,
                                                      allowsHighResolutionRefresh: true)
                     pencilKitProjectionRevision = pencilKitModelRevision
                     inkLayerCount = page.strokes.count
                 }
             }
+        } else {
+            syncProjectionHiddenStrokeIDs(allowsHighResolutionRefresh: true)
+        }
+
+        // V92 Two-Step Tap-Outside:
+        // - If non-empty & `enterTextBoxEditOnCommit`: transition smoothly from `.textEdit` -> `.textBoxEdit`!
+        // - If empty (deleted) & Red Pin is active: return immediately to `.text` tool!
+        if enterTextBoxEditOnCommit, let keptBoxID, indexedStroke(withID: keptBoxID) != nil {
+            if penSelectionOnly && penPanel != nil { closePenPanel(animated: false) }
+            enterTextBoxEdit(for: keptBoxID)
+            return
+        }
+
+        // Clear the Mode 1 selection frame cleanly.
+        if textSelectionMode == .textEdit {
+            selectedIDs.removeAll()
+            selectionPath.removeAll()
+            textSelectionMode = .none
+            selectionResize = false
+            updateSelectionOverlay()
+        }
+
+        if enterTextBoxEditOnCommit && keptBoxID == nil && returnToTextToolWhenCleared && isTextToolPinned {
+            returnToTextToolPreservingPin()
+            return
         }
 
         if returnIfUnpinned && !isTextToolPinned && preparedTool == .text {
@@ -14536,6 +14880,7 @@ extension NotebookView: UITextViewDelegate {
         guard textView === textEditorView else { return }
         recomputeEditingTextBoxGeometry()
         layoutActiveTextEditor()
+        selectionBar.setColors(selectedColorsForSelectionBar())
         ensureEditingTextBoxVisibleAboveKeyboard(animated: true)
     }
 
@@ -14574,6 +14919,8 @@ extension NotebookView: UITextViewDelegate {
                 refreshTextDock()
             }
         }
+        // V92: Immediately reflect single, split, or multi-color text ranges on the Selection Bar color circle!
+        selectionBar.setColors(selectedColorsForSelectionBar())
         // Keep open Format popover synchronized with mixed / uniform range states!
         if let formatVC = penPanel as? TextFormattingPopoverViewController {
             let states = currentEditorFormatStates()

@@ -1,12 +1,82 @@
 import UIKit
 
-/// V91 Redesigned Bar 3 dock displayed when the Text Tool (`.text`) is active.
+/// Dropdown pill button mirroring `EraserModeButton` 1:1 so the ENTIRE button
+/// (surface + icon + label + chevron) animates its press scale atomically without
+/// parent `layoutSubviews()` ever interfering with its `transform`.
+private final class TextDropdownPillButton: AccessoryButton {
+    let iconView = UIImageView()
+    let titleLabelView = UILabel()
+    let chevronView = UIImageView()
+    var showsIcon = false { didSet { setNeedsLayout() } }
+    var compact = false { didSet { setNeedsLayout() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        restingColor = AppTheme.modeRest
+        selectedSurfaceColor = AppTheme.penSelection
+        layer.cornerRadius = 11
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        titleLabelView.textColor = AppTheme.ink
+        titleLabelView.lineBreakMode = .byTruncatingTail
+        titleLabelView.isUserInteractionEnabled = false
+        addSubview(titleLabelView)
+
+        chevronView.image = UIImage(
+            systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        )
+        chevronView.tintColor = AppTheme.muted
+        chevronView.contentMode = .scaleAspectFit
+        chevronView.isUserInteractionEnabled = false
+        addSubview(chevronView)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, h = bounds.height
+        guard w > 1, h > 1 else { return }
+        if compact {
+            chevronView.frame = CGRect(x: max(1, w - 13), y: (h - 10) * 0.5, width: 10, height: 10)
+            if showsIcon {
+                let iconS: CGFloat = min(20, h - 10)
+                iconView.isHidden = false
+                titleLabelView.isHidden = true
+                iconView.frame = CGRect(x: 3, y: (h - iconS) * 0.5, width: iconS, height: iconS)
+            } else {
+                iconView.isHidden = true
+                titleLabelView.isHidden = false
+                titleLabelView.frame = CGRect(x: 2, y: 0, width: max(1, w - 15), height: h)
+            }
+        } else {
+            chevronView.frame = CGRect(x: max(1, w - 22), y: (h - 15) * 0.5, width: 16, height: 15)
+            if showsIcon {
+                let iconS: CGFloat = 24
+                iconView.isHidden = false
+                titleLabelView.isHidden = false
+                iconView.frame = CGRect(x: 6, y: (h - iconS) * 0.5, width: iconS, height: iconS)
+                titleLabelView.frame = CGRect(x: 33, y: 0, width: max(1, w - 57), height: h)
+            } else {
+                iconView.isHidden = true
+                titleLabelView.isHidden = false
+                titleLabelView.frame = CGRect(x: 10, y: 0, width: max(1, w - 33), height: h)
+            }
+        }
+    }
+}
+
+/// V92 Bar 3 dock displayed when the Text Tool (`.text`) is active.
 /// - Exact order: Farbe | Schriftart | Schriftgröße | Divider | Format | Ausrichtung | Zeilenabstand | Stil | Divider | Stecknadel.
-/// - Favorites completely removed.
-/// - Color button reuses `PenSwatchButton` with the exact selected-color look, ring, downward arrow, and press animation from Pen Bar 3.
-/// - Font Family & Font Size buttons match `EraserModeButton` chrome, press/scale animation, and chevron size/tint — never turning green while open, and rendering Font Family in its actual font with tail truncation (`…`).
-/// - Left/right docked (vertical) orientation places smaller left-shifted content alongside a right-hand downward chevron, matching `EraserModeButton.compact`.
-/// - Right-side buttons match Pen Bar 3's thickness buttons (`36×36`, `cornerRadius = 10`, gray press/selection surfaces) with enlarged icons.
+/// - Wider horizontal layout (`498 pt`) so the Pin button has comfortable breathing room on top/bottom edges.
+/// - Color button uses `PenSwatchButton` with `bounds`/`center` layout so its dot & outer selection ring
+///   animate straight toward each other — 100% identical to Pen Bar 3's selected swatch animation.
+/// - Font Family & Font Size use `TextDropdownPillButton` (exact mirror of `EraserModeButton`) so the
+///   entire button scales smoothly as one unit on click.
+/// - Box Style button live-updates to match any custom `TextBoxStyle` change immediately.
 final class TextDockView: UIView {
     enum Control: Int, CaseIterable {
         case color = 0
@@ -19,8 +89,8 @@ final class TextDockView: UIView {
         case pin = 7
     }
 
-    static let horizontalPreferredWidth: CGFloat = 468
-    static let verticalPreferredHeight: CGFloat = 368
+    static let horizontalPreferredWidth: CGFloat = 498
+    static let verticalPreferredHeight: CGFloat = 376
 
     var onSelectControl: ((Control, UIView, Bool) -> Void)?
 
@@ -28,21 +98,17 @@ final class TextDockView: UIView {
     private var formatting = TextFormatting()
     private var isPinned = false
     private var activeControl: Control?
+    private var lastLaidOutBounds: CGRect = .zero
+    private var lastLaidOutVertical: Bool?
 
     // Exact Pen Bar selected-color swatch button with downward arrow
-    private let colorButton = PenSwatchButton(frame: .zero)
+    private let colorButton = PenSwatchButton(frame: CGRect(x: 0, y: 0, width: 34, height: 34))
     private let colorDot = UIView(frame: CGRect(x: 7, y: 7, width: 20, height: 20))
     private let colorArrow = UIImageView(image: UIImage(systemName: "chevron.down"))
 
     // Exact EraserModeButton-styled dropdown pills
-    private let fontFamilyButton = AccessoryButton(frame: .zero)
-    private let fontFamilyIcon = UIImageView()
-    private let fontFamilyLabel = UILabel()
-    private let fontFamilyChevron = UIImageView()
-
-    private let fontSizeButton = AccessoryButton(frame: .zero)
-    private let fontSizeLabel = UILabel()
-    private let fontSizeChevron = UIImageView()
+    private let fontFamilyButton = TextDropdownPillButton(frame: .zero)
+    private let fontSizeButton = TextDropdownPillButton(frame: .zero)
 
     // Right-side normal buttons matching Pen Bar thickness buttons
     private let formattingButton = AccessoryButton(frame: .zero)
@@ -102,43 +168,18 @@ final class TextDockView: UIView {
         colorDot.addSubview(colorArrow)
         addSubview(colorButton)
 
-        // 2. Font Family & Font Size buttons (exact EraserModeButton chrome & chevron)
-        let eraserChevron = UIImage(
-            systemName: "chevron.down",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-        )
-        for (control, button, label) in [
-            (Control.fontFamily, fontFamilyButton, "Schriftart"),
-            (Control.fontSize,   fontSizeButton,   "Schriftgröße")
-        ] {
-            button.tag = control.rawValue
-            button.accessibilityLabel = label
-            button.restingColor = AppTheme.modeRest
-            button.selectedSurfaceColor = AppTheme.penSelection
-            button.layer.cornerRadius = 11
-            button.addTarget(self, action: #selector(controlPressed(_:)), for: .touchUpInside)
-            addSubview(button)
-        }
+        // 2. Font Family & Font Size buttons (exact EraserModeButton subclass)
+        fontFamilyButton.tag = Control.fontFamily.rawValue
+        fontFamilyButton.accessibilityLabel = "Schriftart"
+        fontFamilyButton.showsIcon = true
+        fontFamilyButton.addTarget(self, action: #selector(controlPressed(_:)), for: .touchUpInside)
+        addSubview(fontFamilyButton)
 
-        fontFamilyIcon.contentMode = .scaleAspectFit
-        fontFamilyIcon.isUserInteractionEnabled = false
-        fontFamilyButton.addSubview(fontFamilyIcon)
-
-        for (lbl, chev, parent) in [
-            (fontFamilyLabel, fontFamilyChevron, fontFamilyButton),
-            (fontSizeLabel, fontSizeChevron, fontSizeButton)
-        ] {
-            lbl.textColor = AppTheme.ink
-            lbl.lineBreakMode = .byTruncatingTail
-            lbl.isUserInteractionEnabled = false
-            parent.addSubview(lbl)
-
-            chev.image = eraserChevron
-            chev.tintColor = AppTheme.muted
-            chev.contentMode = .scaleAspectFit
-            chev.isUserInteractionEnabled = false
-            parent.addSubview(chev)
-        }
+        fontSizeButton.tag = Control.fontSize.rawValue
+        fontSizeButton.accessibilityLabel = "Schriftgröße"
+        fontSizeButton.showsIcon = false
+        fontSizeButton.addTarget(self, action: #selector(controlPressed(_:)), for: .touchUpInside)
+        addSubview(fontSizeButton)
 
         // 3. Right-side normal buttons (matching PenDockView's 3 thickness buttons)
         let normalSpecs: [(Control, AccessoryButton, String)] = [
@@ -190,12 +231,15 @@ final class TextDockView: UIView {
 
     func update(formatting: TextFormatting, isPinned: Bool,
                 activeControl: Control?, vertical: Bool) {
+        let orientationChanged = (self.vertical != vertical)
         self.formatting = formatting
         self.isPinned = isPinned
         self.activeControl = activeControl
         self.vertical = vertical
         refreshVisuals()
-        setNeedsLayout()
+        if orientationChanged || lastLaidOutVertical != vertical {
+            setNeedsLayout()
+        }
     }
 
     func anchorView(for control: Control) -> UIView {
@@ -250,44 +294,38 @@ final class TextDockView: UIView {
         colorButton.isActiveSwatch = true
         colorArrow.tintColor = Self.isLightHex(formatting.colorHex) ? .black : .white
 
-        // 2. Font Family button (stays normal AppTheme.modeRest even when popover is open;
-        //    renders actual font family with tail truncation `…`)
-        fontFamilyIcon.image = assetImage("B02FontGreen")
+        // 2. Font Family button (exact EraserModeButton chrome; actual font with tail truncation)
+        fontFamilyButton.compact = vertical
+        fontFamilyButton.iconView.image = assetImage("B02FontGreen")
         fontFamilyButton.restingColor = AppTheme.modeRest
         fontFamilyButton.isSelectedMode = false
-        fontFamilyLabel.textColor = AppTheme.ink
-        fontFamilyChevron.tintColor = AppTheme.muted
-        fontFamilyChevron.isHidden = false
-        if vertical {
-            fontFamilyIcon.isHidden = false
-            fontFamilyLabel.isHidden = true
-        } else {
-            fontFamilyIcon.isHidden = false
-            fontFamilyLabel.isHidden = false
-            fontFamilyLabel.text = formatting.fontFamily == "System" ? "System" : formatting.fontFamily
-            fontFamilyLabel.font = TextToolPreferences.resolveFont(
+        fontFamilyButton.titleLabelView.textColor = AppTheme.ink
+        fontFamilyButton.chevronView.tintColor = AppTheme.muted
+        if !vertical {
+            fontFamilyButton.titleLabelView.text = formatting.fontFamily == "System" ? "System" : formatting.fontFamily
+            fontFamilyButton.titleLabelView.font = TextToolPreferences.resolveFont(
                 family: formatting.fontFamily, size: 14, bold: false, italic: false
             )
-            fontFamilyLabel.textAlignment = .left
+            fontFamilyButton.titleLabelView.textAlignment = .left
         }
 
-        // 3. Font Size button (stays normal AppTheme.modeRest even when popover is open)
+        // 3. Font Size button (exact EraserModeButton chrome)
+        fontSizeButton.compact = vertical
         fontSizeButton.restingColor = AppTheme.modeRest
         fontSizeButton.isSelectedMode = false
-        fontSizeLabel.textColor = AppTheme.ink
-        fontSizeChevron.tintColor = AppTheme.muted
-        fontSizeChevron.isHidden = false
+        fontSizeButton.titleLabelView.textColor = AppTheme.ink
+        fontSizeButton.chevronView.tintColor = AppTheme.muted
         if vertical {
-            fontSizeLabel.text = "\(formatting.fontSize)"
-            fontSizeLabel.font = AppTheme.futuraDemi(12.5)
-            fontSizeLabel.textAlignment = .center
-            fontSizeLabel.adjustsFontSizeToFitWidth = true
-            fontSizeLabel.minimumScaleFactor = 0.7
+            fontSizeButton.titleLabelView.text = "\(formatting.fontSize)"
+            fontSizeButton.titleLabelView.font = AppTheme.futuraDemi(12.5)
+            fontSizeButton.titleLabelView.textAlignment = .center
+            fontSizeButton.titleLabelView.adjustsFontSizeToFitWidth = true
+            fontSizeButton.titleLabelView.minimumScaleFactor = 0.7
         } else {
-            fontSizeLabel.text = "\(formatting.fontSize) pt"
-            fontSizeLabel.font = AppTheme.futuraDemi(13.5)
-            fontSizeLabel.textAlignment = .left
-            fontSizeLabel.adjustsFontSizeToFitWidth = false
+            fontSizeButton.titleLabelView.text = "\(formatting.fontSize) pt"
+            fontSizeButton.titleLabelView.font = AppTheme.futuraDemi(13.5)
+            fontSizeButton.titleLabelView.textAlignment = .left
+            fontSizeButton.titleLabelView.adjustsFontSizeToFitWidth = false
         }
 
         // 4. Format, Alignment, Line Spacing, Style, Pin
@@ -298,6 +336,7 @@ final class TextDockView: UIView {
         )
         lineSpacingIcon.image = assetImage("B02LineSpacingGreen")
         boxStylePreview.boxStyle = formatting.boxStyle
+        boxStylePreview.setNeedsDisplay()
         let pinName = isPinned ? "B03PinColor" : (isDark ? "B03PinWhite" : "B03PinBlack")
         pinIcon.image = assetImage(pinName)
 
@@ -309,47 +348,45 @@ final class TextDockView: UIView {
         pinButton.isSelectedMode = false
     }
 
+    /// Transform-safe layout: sets `bounds` and `center` so active press scale transforms
+    /// (such as `AccessoryButton`'s 0.94 press scale and `PenSwatchButton`'s 1.25 dot scale)
+    /// are NEVER corrupted by `.frame` assignments.
+    private func place(_ view: UIView, rect: CGRect) {
+        let size = CGSize(width: max(0, rect.width), height: max(0, rect.height))
+        if view.bounds.size != size {
+            view.bounds = CGRect(origin: .zero, size: size)
+        }
+        let targetCenter = CGPoint(x: rect.midX, y: rect.midY)
+        if view.center != targetCenter {
+            view.center = targetCenter
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 1, bounds.height > 1 else { return }
+        if lastLaidOutBounds == bounds && lastLaidOutVertical == vertical {
+            return
+        }
+        lastLaidOutBounds = bounds
+        lastLaidOutVertical = vertical
+
         if vertical {
             layoutVertical()
-            // Exact EraserModeButton compact layout: smaller left-shifted content + right downward chevron
-            let fw = fontFamilyButton.bounds.width, fh = fontFamilyButton.bounds.height
-            let compactIconS: CGFloat = min(20, fh - 10)
-            fontFamilyIcon.frame = CGRect(x: 3, y: (fh - compactIconS) * 0.5,
-                                          width: compactIconS, height: compactIconS)
-            fontFamilyChevron.frame = CGRect(x: max(1, fw - 13), y: (fh - 10) * 0.5,
-                                             width: 10, height: 10)
-
-            let sw = fontSizeButton.bounds.width, sh = fontSizeButton.bounds.height
-            fontSizeLabel.frame = CGRect(x: 2, y: 0, width: max(1, sw - 15), height: sh)
-            fontSizeChevron.frame = CGRect(x: max(1, sw - 13), y: (sh - 10) * 0.5,
-                                           width: 10, height: 10)
         } else {
             layoutHorizontal()
-            let fw = fontFamilyButton.bounds.width, fh = fontFamilyButton.bounds.height
-            let iconS: CGFloat = 24
-            fontFamilyIcon.frame = CGRect(x: 6, y: (fh - iconS) * 0.5, width: iconS, height: iconS)
-            fontFamilyChevron.frame = CGRect(x: max(1, fw - 22), y: (fh - 15) * 0.5,
-                                             width: 16, height: 15)
-            fontFamilyLabel.frame = CGRect(x: 33, y: 0, width: max(1, fw - 57), height: fh)
-
-            let sw = fontSizeButton.bounds.width, sh = fontSizeButton.bounds.height
-            fontSizeChevron.frame = CGRect(x: max(1, sw - 22), y: (sh - 15) * 0.5,
-                                           width: 16, height: 15)
-            fontSizeLabel.frame = CGRect(x: 10, y: 0, width: max(1, sw - 33), height: sh)
         }
 
-        // Center PenSwatchButton dot cleanly inside the 34×34 button
+        // Transform-safe centering of colorDot & untransformed selectionRing inside PenSwatchButton
         let dotS: CGFloat = 20
-        colorDot.frame = CGRect(
+        let dotRect = CGRect(
             x: (colorButton.bounds.width - dotS) * 0.5,
             y: (colorButton.bounds.height - dotS) * 0.5,
             width: dotS, height: dotS
         )
+        place(colorDot, rect: dotRect)
         colorButton.selectionRing.path = UIBezierPath(
-            roundedRect: colorDot.frame.insetBy(dx: -3, dy: -3),
+            roundedRect: dotRect.insetBy(dx: -3, dy: -3),
             cornerRadius: colorDot.layer.cornerRadius + 3
         ).cgPath
         colorArrow.frame = CGRect(x: (dotS - 8) * 0.5, y: (dotS - 6) * 0.5 + 0.5, width: 8, height: 6)
@@ -389,51 +426,52 @@ final class TextDockView: UIView {
         let divH: CGFloat = h - 14
         let divY = (h - divH) * 0.5
 
-        let scale = min(1.0, max(0.72, w / Self.horizontalPreferredWidth))
+        let contentTarget: CGFloat = 474
+        let scale = min(1.0, max(0.72, (w - 18) / contentTarget))
         let colorW = floor(swatchSide * scale)
         let fontW = floor(128 * scale)
         let sizeW = floor(74 * scale)
         let iconW = floor(btnSide * scale)
         let gap = floor(5 * scale)
-        let divGap = floor(7 * scale)
+        let divGap = floor(8 * scale)
 
         let totalW = colorW + gap + fontW + gap + sizeW +
             divGap + 1 + divGap +
             iconW * 4 + gap * 3 +
             divGap + 1 + divGap +
             iconW
-        var x = max(6, (w - totalW) * 0.5)
+        var x = max(10, (w - totalW) * 0.5)
 
         // Exact order: Farbe, Schriftart, Schriftgröße | Format, Ausrichtung, Zeilenabstand, Stil | Stecknadel
-        colorButton.frame = CGRect(x: x, y: swatchY, width: colorW, height: swatchSide)
+        place(colorButton, rect: CGRect(x: x, y: swatchY, width: colorW, height: swatchSide))
         x += colorW + gap
-        fontFamilyButton.frame = CGRect(x: x, y: pillY, width: fontW, height: pillH)
+        place(fontFamilyButton, rect: CGRect(x: x, y: pillY, width: fontW, height: pillH))
         x += fontW + gap
-        fontSizeButton.frame = CGRect(x: x, y: pillY, width: sizeW, height: pillH)
+        place(fontSizeButton, rect: CGRect(x: x, y: pillY, width: sizeW, height: pillH))
         x += sizeW + divGap
 
         div1.frame = CGRect(x: x, y: divY, width: 1, height: divH)
         x += 1 + divGap
 
-        formattingButton.frame = CGRect(x: x, y: btnY, width: iconW, height: btnSide)
+        place(formattingButton, rect: CGRect(x: x, y: btnY, width: iconW, height: btnSide))
         x += iconW + gap
-        alignmentButton.frame = CGRect(x: x, y: btnY, width: iconW, height: btnSide)
+        place(alignmentButton, rect: CGRect(x: x, y: btnY, width: iconW, height: btnSide))
         x += iconW + gap
-        lineSpacingButton.frame = CGRect(x: x, y: btnY, width: iconW, height: btnSide)
+        place(lineSpacingButton, rect: CGRect(x: x, y: btnY, width: iconW, height: btnSide))
         x += iconW + gap
-        boxStyleButton.frame = CGRect(x: x, y: btnY, width: iconW, height: btnSide)
+        place(boxStyleButton, rect: CGRect(x: x, y: btnY, width: iconW, height: btnSide))
         x += iconW + divGap
 
         div2.frame = CGRect(x: x, y: divY, width: 1, height: divH)
         x += 1 + divGap
 
-        pinButton.frame = CGRect(x: x, y: btnY, width: iconW, height: btnSide)
+        place(pinButton, rect: CGRect(x: x, y: btnY, width: iconW, height: btnSide))
     }
 
     private func layoutVertical() {
         let w = bounds.width
         let h = bounds.height
-        let scale = min(1.0, max(0.72, h / Self.verticalPreferredHeight))
+        let scale = min(1.0, max(0.72, (h - 14) / (Self.verticalPreferredHeight - 14)))
         let pillSide: CGFloat = max(36, w - 10) // Exact EraserModeButton compact square
         let btnSide: CGFloat = min(36, max(32, w - 12))
         let swatchSide: CGFloat = 34
@@ -450,31 +488,31 @@ final class TextDockView: UIView {
             iconH * 4 + gap * 3 +
             divGap + 1 + divGap +
             iconH
-        var y = max(6, (h - totalH) * 0.5)
+        var y = max(8, (h - totalH) * 0.5)
 
-        colorButton.frame = CGRect(x: (w - swatchSide) * 0.5, y: y, width: swatchSide, height: colorH)
+        place(colorButton, rect: CGRect(x: (w - swatchSide) * 0.5, y: y, width: swatchSide, height: colorH))
         y += colorH + gap
-        fontFamilyButton.frame = CGRect(x: (w - pillSide) * 0.5, y: y, width: pillSide, height: pillH)
+        place(fontFamilyButton, rect: CGRect(x: (w - pillSide) * 0.5, y: y, width: pillSide, height: pillH))
         y += pillH + gap
-        fontSizeButton.frame = CGRect(x: (w - pillSide) * 0.5, y: y, width: pillSide, height: pillH)
+        place(fontSizeButton, rect: CGRect(x: (w - pillSide) * 0.5, y: y, width: pillSide, height: pillH))
         y += pillH + divGap
 
         div1.frame = CGRect(x: divX, y: y, width: divW, height: 1)
         y += 1 + divGap
 
-        formattingButton.frame = CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH)
+        place(formattingButton, rect: CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH))
         y += iconH + gap
-        alignmentButton.frame = CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH)
+        place(alignmentButton, rect: CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH))
         y += iconH + gap
-        lineSpacingButton.frame = CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH)
+        place(lineSpacingButton, rect: CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH))
         y += iconH + gap
-        boxStyleButton.frame = CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH)
+        place(boxStyleButton, rect: CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH))
         y += iconH + divGap
 
         div2.frame = CGRect(x: divX, y: y, width: divW, height: 1)
         y += 1 + divGap
 
-        pinButton.frame = CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH)
+        place(pinButton, rect: CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH))
     }
 }
 
@@ -488,6 +526,10 @@ final class TextBoxStyleSwatchView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in
+            view.setNeedsDisplay()
+        }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 

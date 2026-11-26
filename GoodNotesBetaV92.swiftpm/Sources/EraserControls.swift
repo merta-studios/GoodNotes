@@ -615,8 +615,132 @@ final class UndoTimelineView: UIView {
 }
 
 // Empty contextual bar, deliberately pass-through until actions are defined.
+private final class RadialPlaceholderButton: UIControl {
+    private let bgCircle = UIView()
+    private let iconView = UIImageView()
+    private var hovered = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        bgCircle.isUserInteractionEnabled = false
+        bgCircle.backgroundColor = .clear
+        addSubview(bgCircle)
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+        iconView.image = UIImage(systemName: "wand.and.stars", withConfiguration: cfg)
+        iconView.contentMode = .scaleAspectFit
+        iconView.tintColor = AppTheme.ink
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (btn: Self, _: UITraitCollection) in
+            btn.iconView.tintColor = AppTheme.ink
+            btn.applySurface(animated: false)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        bgCircle.frame = bounds
+        bgCircle.layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
+        iconView.frame = CGRect(x: (bounds.width - 22) * 0.5,
+                                y: (bounds.height - 22) * 0.5,
+                                width: 22, height: 22)
+    }
+
+    func setPencilHovered(_ active: Bool) {
+        guard hovered != active else { return }
+        hovered = active
+        if !isHighlighted {
+            applySurface(animated: true)
+        }
+    }
+
+    func resetVisualState() {
+        hovered = false
+        isHighlighted = false
+        bgCircle.layer.removeAllAnimations()
+        bgCircle.backgroundColor = .clear
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            // Immediate darker gray on press; smooth animation back on release.
+            applySurface(animated: !isHighlighted)
+        }
+    }
+
+    private func targetBackgroundColor() -> UIColor {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        if isHighlighted {
+            return dark ? UIColor.white.withAlphaComponent(0.28)
+                        : UIColor(white: 0.0, alpha: 0.19)
+        }
+        if hovered {
+            return dark ? UIColor.white.withAlphaComponent(0.15)
+                        : UIColor(white: 0.0, alpha: 0.09)
+        }
+        return .clear
+    }
+
+    private func applySurface(animated: Bool) {
+        let target = targetBackgroundColor()
+        bgCircle.layer.removeAllAnimations()
+        if animated {
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
+                self.bgCircle.backgroundColor = target
+            }
+        } else {
+            bgCircle.backgroundColor = target
+        }
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed:
+            setPencilHovered(true)
+        default:
+            setPencilHovered(false)
+        }
+    }
+}
+
 final class EmptyRadialBar: UIView {
-    var direction: CGFloat = 0 { didSet { setNeedsDisplay() } }
+    private struct ArcGeometry {
+        let path: UIBezierPath
+        let center: CGPoint
+        let radius: CGFloat
+        let inner: CGFloat
+        let outer: CGFloat
+        let start: CGFloat
+        let end: CGFloat
+        /// Bar start is ALWAYS the lowest endpoint on screen (largest screen Y).
+        let lowerAngle: CGFloat
+        /// Bar end is ALWAYS the highest endpoint on screen (smallest screen Y).
+        let upperAngle: CGFloat
+        /// +1 when moving from lowerAngle toward upperAngle increases angle, else -1.
+        let stepSign: CGFloat
+    }
+
+    var direction: CGFloat = 0 {
+        didSet {
+            setNeedsLayout()
+            setNeedsDisplay()
+        }
+    }
+
+    private let placeholderButtons = [RadialPlaceholderButton(frame: .zero),
+                                      RadialPlaceholderButton(frame: .zero)]
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -624,20 +748,38 @@ final class EmptyRadialBar: UIView {
         // V88 (#11): Interactive strictly along the visible arc so tapping/swiping
         // on the squeeze bar keeps it open and never leaks strokes underneath.
         isUserInteractionEnabled = true
+        for (index, button) in placeholderButtons.enumerated() {
+            button.accessibilityLabel = "Platzhalter \(index + 1)"
+            addSubview(button)
+        }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    /// Exact arc path used identically for rendering and hit-testing (V91).
-    /// Preserves the exact V89 curvature, thickness (48.6 pt), corner radius (11 pt),
-    /// inner distance (61.2 pt), circle center, and visible arc midpoint, while
-    /// expanding symmetrically from 90° to 100° of 360° (`100 * π / 180`).
-    private func arcPath() -> UIBezierPath {
+    func resetButtonStates() {
+        placeholderButtons.forEach { $0.resetVisualState() }
+    }
+
+    /// Updates Pencil hover highlight on the 2 start placeholder buttons from NotebookView's hover loop.
+    func updateHover(at point: CGPoint, active: Bool) {
+        for button in placeholderButtons {
+            let hit = active && !isHidden && alpha > 0.01 &&
+                hypot(point.x - button.center.x, point.y - button.center.y) <= button.bounds.width * 0.55
+            button.setPencilHovered(hit)
+        }
+    }
+
+    /// Exact arc geometry used identically for rendering, button placement, and hit-testing (V92).
+    /// Preserves the exact V91 arc length (100°), curvature (radius 142 pt), thickness (48.6 pt),
+    /// corner radius (11 pt), and bright 0.65 pt border, while moving 25% closer to the last
+    /// Pencil hover position (inner distance 61.2 -> 45.9 pt).
+    private func arcGeometry() -> ArcGeometry {
         let hoverCenter = CGPoint(x: bounds.midX, y: bounds.midY)
         let radius: CGFloat = 142.0
         let halfThickness: CGFloat = 24.3
         let inner = radius - halfThickness // 117.7 pt
         let outer = radius + halfThickness // 166.3 pt
-        let centerOffset: CGFloat = inner - 61.2 // 56.5 pt -> exact 61.2 pt inner gap!
+        let innerDistance: CGFloat = 61.2 * 0.75 // 45.9 pt (25% closer than V91's 61.2 pt)
+        let centerOffset: CGFloat = inner - innerDistance // 71.8 pt
         let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
         let midAngle = CGFloat((sector + 2) & 3) * .pi / 2 + .pi / 4 - 5 * .pi / 180
@@ -657,7 +799,7 @@ final class EmptyRadialBar: UIView {
             start90 = baseStart
             end90 = baseEnd + extraSpan
         }
-        // Keep exact current position & midpoint unchanged, widen span to 100° of 360°.
+        // Keep exact 100° span and arc midpoint.
         let arcMid = (start90 + end90) * 0.5
         let span: CGFloat = 100.0 * .pi / 180.0
         let start = arcMid - span * 0.5
@@ -687,11 +829,37 @@ final class EmptyRadialBar: UIView {
                 end - corner / inner - progress * (span - 2 * corner / inner)))
         }
         path.close()
-        return path
+        let startPt = point(radius, start)
+        let endPt = point(radius, end)
+        let lowerAngle = startPt.y >= endPt.y ? start : end
+        let upperAngle = startPt.y >= endPt.y ? end : start
+        let stepSign: CGFloat = upperAngle >= lowerAngle ? 1 : -1
+        return ArcGeometry(path: path, center: center, radius: radius,
+                           inner: inner, outer: outer,
+                           start: start, end: end,
+                           lowerAngle: lowerAngle, upperAngle: upperAngle,
+                           stepSign: stepSign)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let geo = arcGeometry()
+        let buttonDiameter: CGFloat = 38
+        let firstArcOffset: CGFloat = 25.5
+        let arcPitch: CGFloat = 41.0
+        for (index, button) in placeholderButtons.enumerated() {
+            let arcDist = firstArcOffset + CGFloat(index) * arcPitch
+            let theta = geo.lowerAngle + geo.stepSign * (arcDist / geo.radius)
+            let cx = geo.center.x + geo.radius * cos(theta)
+            let cy = geo.center.y + geo.radius * sin(theta)
+            button.bounds = CGRect(x: 0, y: 0, width: buttonDiameter, height: buttonDiameter)
+            button.center = CGPoint(x: cx, y: cy)
+        }
     }
 
     func containsArcPoint(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
-        let path = arcPath()
+        let path = arcGeometry().path
         if path.contains(point) { return true }
         guard tolerance > 0 else { return false }
         let stroked = path.cgPath.copy(strokingWithWidth: tolerance * 2,
@@ -712,12 +880,45 @@ final class EmptyRadialBar: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let path = arcPath()
+        let geo = arcGeometry()
+        let path = geo.path
         ctx.addPath(path.cgPath)
         ctx.setFillColor(AppTheme.surface.cgColor)
         ctx.fillPath()
+
+        // V92: Inward-facing medium-gray edge shadow at the END of the bar (upperAngle).
+        ctx.saveGState()
+        ctx.addPath(path.cgPath)
+        ctx.clip()
+        let endMid = CGPoint(x: geo.center.x + geo.radius * cos(geo.upperAngle),
+                             y: geo.center.y + geo.radius * sin(geo.upperAngle))
+        let inward = CGPoint(x: sin(geo.upperAngle) * geo.stepSign,
+                             y: -cos(geo.upperAngle) * geo.stepSign)
+        let shadowLength: CGFloat = 28
+        let gradStart = CGPoint(x: endMid.x - inward.x * 2, y: endMid.y - inward.y * 2)
+        let gradEnd = CGPoint(x: endMid.x + inward.x * shadowLength,
+                              y: endMid.y + inward.y * shadowLength)
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let edgeColor = dark
+            ? UIColor(white: 0.0, alpha: 0.50).cgColor
+            : UIColor(white: 0.45, alpha: 0.36).cgColor
+        let midColor = dark
+            ? UIColor(white: 0.0, alpha: 0.16).cgColor
+            : UIColor(white: 0.45, alpha: 0.12).cgColor
+        let clearColor = (dark ? UIColor.black : UIColor(white: 0.45, alpha: 1))
+            .withAlphaComponent(0).cgColor
+        if let gradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [edgeColor, midColor, clearColor] as CFArray,
+            locations: [0.0, 0.45, 1.0]
+        ) {
+            ctx.drawLinearGradient(gradient, start: gradStart, end: gradEnd,
+                                   options: [.drawsBeforeStartLocation])
+        }
+        ctx.restoreGState()
+
         // V91 (#2): Slightly thinner and brighter/lighter border around the radial arc.
-        let borderTint: UIColor = traitCollection.userInterfaceStyle == .dark
+        let borderTint: UIColor = dark
             ? UIColor.white.withAlphaComponent(0.24)
             : UIColor(white: 0.78, alpha: 0.85)
         ctx.addPath(path.cgPath)

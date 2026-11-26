@@ -542,7 +542,19 @@ enum InkGeometry {
                                radius: CGFloat) -> [InkStroke] {
         guard !points.isEmpty else { return strokes }
         let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
+        var sweepMinX = centers[0].x, sweepMaxX = centers[0].x
+        var sweepMinY = centers[0].y, sweepMaxY = centers[0].y
+        for c in centers.dropFirst() {
+            if c.x < sweepMinX { sweepMinX = c.x }
+            if c.x > sweepMaxX { sweepMaxX = c.x }
+            if c.y < sweepMinY { sweepMinY = c.y }
+            if c.y > sweepMaxY { sweepMaxY = c.y }
+        }
+        sweepMinX -= radius; sweepMaxX += radius
+        sweepMinY -= radius; sweepMaxY += radius
+        let radiusSq = radius * radius
         var result: [InkStroke] = []
+        result.reserveCapacity(strokes.count)
         for stroke in strokes {
             if stroke.isLocked { result.append(stroke); continue }
             let samples = stroke.shape.map { shape -> [StrokeSample] in
@@ -557,21 +569,42 @@ enum InkGeometry {
             } ?? (stroke.isClosedFragment ? stroke.samples + Array(stroke.samples.prefix(1)) : stroke.samples)
             guard let first = samples.first else { result.append(stroke); continue }
             if samples.count == 1 {
-                let point = CGPoint(x: CGFloat(first.x), y: CGFloat(first.y) * pageAspect)
-                if !centers.contains(where: { hypot(point.x - $0.x, point.y - $0.y) < radius }) {
-                    result.append(stroke)
+                let px = CGFloat(first.x), py = CGFloat(first.y) * pageAspect
+                if px >= sweepMinX && px <= sweepMaxX && py >= sweepMinY && py <= sweepMaxY &&
+                   centers.contains(where: { let dx = px - $0.x, dy = py - $0.y; return dx * dx + dy * dy < radiusSq }) {
+                    continue
                 }
+                result.append(stroke)
                 continue
             }
 
             var current = [first]
+            current.reserveCapacity(samples.count)
             var pieces: [[StrokeSample]] = []
             var hit = false
+            var cuts: [ClosedRange<CGFloat>] = []
+            cuts.reserveCapacity(centers.count)
+            var merged: [ClosedRange<CGFloat>] = []
+            merged.reserveCapacity(centers.count)
+            var ax = CGFloat(first.x), ay = CGFloat(first.y) * pageAspect
             for index in 1..<samples.count {
                 let a = samples[index - 1], b = samples[index]
-                var cuts: [ClosedRange<CGFloat>] = []
-                cuts.reserveCapacity(centers.count)
+                let bx = CGFloat(b.x), by = CGFloat(b.y) * pageAspect
+                let segMinX = ax < bx ? ax : bx, segMaxX = ax > bx ? ax : bx
+                let segMinY = ay < by ? ay : by, segMaxY = ay > by ? ay : by
+                ax = bx; ay = by
+                if segMaxX < sweepMinX || segMinX > sweepMaxX ||
+                   segMaxY < sweepMinY || segMinY > sweepMaxY {
+                    if current.isEmpty { current = [a] }
+                    current.append(b)
+                    continue
+                }
+                cuts.removeAll(keepingCapacity: true)
                 for center in centers {
+                    if center.x + radius < segMinX || center.x - radius > segMaxX ||
+                       center.y + radius < segMinY || center.y - radius > segMaxY {
+                        continue
+                    }
                     if let cut = coveredInterval(a, b, center: center, radius: radius) {
                         cuts.append(cut)
                     }
@@ -582,9 +615,8 @@ enum InkGeometry {
                     continue
                 }
                 hit = true
-                cuts.sort { $0.lowerBound < $1.lowerBound }
-                var merged: [ClosedRange<CGFloat>] = []
-                merged.reserveCapacity(cuts.count)
+                if cuts.count > 1 { cuts.sort { $0.lowerBound < $1.lowerBound } }
+                merged.removeAll(keepingCapacity: true)
                 for cut in cuts {
                     if let last = merged.last, cut.lowerBound <= last.upperBound {
                         merged[merged.count - 1] = last.lowerBound...max(last.upperBound, cut.upperBound)
@@ -803,27 +835,55 @@ enum InkGeometry {
                                   radius: CGFloat) -> [InkStroke] {
         guard !points.isEmpty else { return strokes }
         let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
+        var sweepMinX = centers[0].x, sweepMaxX = centers[0].x
+        var sweepMinY = centers[0].y, sweepMaxY = centers[0].y
+        for c in centers.dropFirst() {
+            if c.x < sweepMinX { sweepMinX = c.x }
+            if c.x > sweepMaxX { sweepMaxX = c.x }
+            if c.y < sweepMinY { sweepMinY = c.y }
+            if c.y > sweepMaxY { sweepMaxY = c.y }
+        }
+        sweepMinX -= radius; sweepMaxX += radius
+        sweepMinY -= radius; sweepMaxY += radius
+        let radiusSq = radius * radius
         return strokes.filter { stroke in
             if stroke.isLocked { return true }
             if stroke.isClosedFragment, let first = stroke.samples.first?.point,
                let last = stroke.samples.last?.point {
                 let a = CGPoint(x: last.x, y: last.y * pageAspect)
                 let b = CGPoint(x: first.x, y: first.y * pageAspect)
-                if centers.contains(where: { distance($0, to: a, b) <= radius }) { return false }
+                if max(a.x, b.x) >= sweepMinX && min(a.x, b.x) <= sweepMaxX &&
+                   max(a.y, b.y) >= sweepMinY && min(a.y, b.y) <= sweepMaxY &&
+                   centers.contains(where: { distance($0, to: a, b) <= radius }) { return false }
             }
+            var prevPoint = CGPoint.zero
             for (index, sample) in stroke.samples.enumerated() {
                 let current = CGPoint(x: CGFloat(sample.x),
                                       y: CGFloat(sample.y) * pageAspect)
-                if centers.contains(where: { hypot($0.x - current.x, $0.y - current.y) <= radius }) {
-                    return false
-                }
-                if index > 0 {
-                    let previous = stroke.samples[index - 1].point
-                    let start = CGPoint(x: previous.x, y: previous.y * pageAspect)
-                    if centers.contains(where: { distance($0, to: start, current) <= radius }) {
-                        return false
+                if index == 0 {
+                    if current.x >= sweepMinX && current.x <= sweepMaxX &&
+                       current.y >= sweepMinY && current.y <= sweepMaxY &&
+                       centers.contains(where: {
+                           let dx = $0.x - current.x, dy = $0.y - current.y
+                           return dx * dx + dy * dy <= radiusSq
+                       }) { return false }
+                } else {
+                    let minX = min(prevPoint.x, current.x), maxX = max(prevPoint.x, current.x)
+                    let minY = min(prevPoint.y, current.y), maxY = max(prevPoint.y, current.y)
+                    if maxX >= sweepMinX && minX <= sweepMaxX &&
+                       maxY >= sweepMinY && minY <= sweepMaxY {
+                        for center in centers {
+                            let dx = center.x - current.x, dy = center.y - current.y
+                            if dx * dx + dy * dy <= radiusSq { return false }
+                            if center.x + radius >= minX && center.x - radius <= maxX &&
+                               center.y + radius >= minY && center.y - radius <= maxY &&
+                               distance(center, to: prevPoint, current) <= radius {
+                                return false
+                            }
+                        }
                     }
                 }
+                prevPoint = current
             }
             return true
         }
@@ -844,6 +904,17 @@ enum InkGeometry {
         let shapes = strokes.filter { $0.shape != nil || $0.wasPrecisionClipped }
         let clippedShapes = erasePrecision(shapes, along: points, radius: radius)
         let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
+        var sweepMinX = centers[0].x, sweepMaxX = centers[0].x
+        var sweepMinY = centers[0].y, sweepMaxY = centers[0].y
+        for c in centers.dropFirst() {
+            if c.x < sweepMinX { sweepMinX = c.x }
+            if c.x > sweepMaxX { sweepMaxX = c.x }
+            if c.y < sweepMinY { sweepMinY = c.y }
+            if c.y > sweepMaxY { sweepMaxY = c.y }
+        }
+        sweepMinX -= radius; sweepMaxX += radius
+        sweepMinY -= radius; sweepMaxY += radius
+        let radiusSq = radius * radius
         let hits = centers.map { center in
             (right: abs(center.x - 1) <= radius,
              left: abs(center.x) <= radius,
@@ -851,27 +922,42 @@ enum InkGeometry {
              top: abs(center.y) <= radius)
         }
         var result: [InkStroke] = []
+        result.reserveCapacity(strokes.count)
         for stroke in strokes where stroke.shape == nil && !stroke.wasPrecisionClipped {
             var fragment: [StrokeSample] = []
+            fragment.reserveCapacity(stroke.samples.count)
             var fragments: [[StrokeSample]] = []
             var hit = false
             var clipRightEdge = false, clipLeftEdge = false
             var clipBottomEdge = false, clipTopEdge = false
+            var prev = CGPoint.zero
             for (index, sample) in stroke.samples.enumerated() {
                 let p = CGPoint(x: CGFloat(sample.x), y: CGFloat(sample.y) * pageAspect)
-                let previous = index > 0 ? stroke.samples[index - 1].point : .zero
-                let a = CGPoint(x: previous.x, y: previous.y * pageAspect)
+                let a = prev
+                prev = p
                 var sampleHit = false
-                for (centerIndex, center) in centers.enumerated() {
-                    let near = hypot(center.x - p.x, center.y - p.y) <= radius
-                    let crossing = index > 0 && distance(center, to: a, p) <= radius
-                    if near || crossing {
-                        sampleHit = true
-                        let edge = hits[centerIndex]
-                        clipRightEdge = clipRightEdge || edge.right
-                        clipLeftEdge = clipLeftEdge || edge.left
-                        clipBottomEdge = clipBottomEdge || edge.bottom
-                        clipTopEdge = clipTopEdge || edge.top
+                let segMinX = index > 0 ? min(a.x, p.x) : p.x
+                let segMaxX = index > 0 ? max(a.x, p.x) : p.x
+                let segMinY = index > 0 ? min(a.y, p.y) : p.y
+                let segMaxY = index > 0 ? max(a.y, p.y) : p.y
+                if segMaxX >= sweepMinX && segMinX <= sweepMaxX &&
+                   segMaxY >= sweepMinY && segMinY <= sweepMaxY {
+                    for (centerIndex, center) in centers.enumerated() {
+                        if center.x + radius < segMinX || center.x - radius > segMaxX ||
+                           center.y + radius < segMinY || center.y - radius > segMaxY {
+                            continue
+                        }
+                        let dx = center.x - p.x, dy = center.y - p.y
+                        let near = dx * dx + dy * dy <= radiusSq
+                        let crossing = !near && index > 0 && distance(center, to: a, p) <= radius
+                        if near || crossing {
+                            sampleHit = true
+                            let edge = hits[centerIndex]
+                            clipRightEdge = clipRightEdge || edge.right
+                            clipLeftEdge = clipLeftEdge || edge.left
+                            clipBottomEdge = clipBottomEdge || edge.bottom
+                            clipTopEdge = clipTopEdge || edge.top
+                        }
                     }
                 }
                 if sampleHit {
