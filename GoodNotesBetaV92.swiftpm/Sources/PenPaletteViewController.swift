@@ -26,7 +26,9 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     var selectionFill: Int? { didSet {
         if let selectionFill, isViewLoaded {
             fillLabel.text = "Ausfüllen: \(selectionFill * 10)%"
-            fillSlider.setValue(Float(selectionFill), animated: false)
+            if !fillSlider.isTracking {
+                fillSlider.setValue(Float(selectionFill), animated: false)
+            }
         }
     } }
     var onSelectionFill: ((Int) -> Void)?
@@ -103,13 +105,15 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         pageWindow.clipsToBounds = true
         view.addSubview(pageWindow)
         fillLabel.font = AppTheme.futuraDemi(14)
-        fillLabel.textColor = .black
+        fillLabel.textColor = AppTheme.ink
         view.addSubview(fillLabel)
         fillSlider.minimumValue = 0
         fillSlider.maximumValue = 10
         fillSlider.isContinuous = true
         fillSlider.accessibilityLabel = "Ausfüllen in zehn Stufen"
         fillSlider.addTarget(self, action: #selector(updateFill(_:)), for: .valueChanged)
+        fillSlider.addTarget(self, action: #selector(settleFillSlider(_:)),
+                             for: [.touchUpInside, .touchUpOutside, .touchCancel])
         view.addSubview(fillSlider)
         pageWindow.addSubview(contentHolder)
         titleLabel.font = AppTheme.futuraDemi(20)
@@ -220,7 +224,9 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         fillLabel.isHidden = selectionFill == nil || settingPage
         fillSlider.isHidden = fillLabel.isHidden
         if let selectionFill { fillLabel.text = "Ausfüllen: \(selectionFill * 10)%" }
-        fillSlider.setValue(Float(selectionFill ?? 0), animated: false)
+        if !fillSlider.isTracking {
+            fillSlider.setValue(Float(selectionFill ?? 0), animated: false)
+        }
         let extraClearRow: CGFloat = (!settingPage && allowsClearColor && !grid.isHidden) ? 46 : 0
         let rows = (store.options(family).presets.count + (addingFromDock ? 0 : 1) + 7) / 8
         // Header and actual 48pt grid rows with no phantom bottom rows.
@@ -233,11 +239,21 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         layoutGrid()
     }
     @objc private func updateFill(_ slider: UISlider) {
-        let step = Int(slider.value.rounded())
+        let step = max(0, min(10, Int(slider.value.rounded())))
         if step != selectionFill {
             fillFeedback.selectionChanged()
             selectionFill = step
             onSelectionFill?(step)
+        }
+    }
+    @objc private func settleFillSlider(_ slider: UISlider) {
+        let step = max(0, min(10, Int(slider.value.rounded())))
+        if step != selectionFill {
+            selectionFill = step
+            onSelectionFill?(step)
+        }
+        UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            slider.setValue(Float(step), animated: false)
         }
     }
     private func layoutGrid() {

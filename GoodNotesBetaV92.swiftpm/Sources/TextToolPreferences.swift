@@ -78,69 +78,108 @@ struct TextBoxStyle: Codable, Equatable, Identifiable {
         paddingPt: 6
     )
 
-    /// Clean default presets (slot 0 = fixed "Kein Stil", plus 6 balanced presets
-    /// leaving room up to the 10-preset cap so the user can add custom styles).
+    /// V92 default presets matching the 5x2 Textfeld-Stil reference grid:
+    /// Slot 0 = fixed "Kein Stil", Slots 1...9 = 4 rounded + 5 sharp standalone styles.
     static func defaultPresets() -> [TextBoxStyle] {
         [
             .none,
+            // Row 1, Col 2: rounded dark charcoal, no border, no shadow
             TextBoxStyle(
-                id: UUID(uuidString: "00000000-0000-4000-8000-000000000101")!,
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000201")!,
+                isNone: false,
+                backgroundColorHex: "343942",
+                borderColorHex: nil,
+                cornerRadiusPt: 10,
+                hasShadow: false,
+                borderWidthPt: 0,
+                paddingPt: 10
+            ),
+            // Row 1, Col 3: rounded bright lime green, thin green border, no shadow
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000202")!,
+                isNone: false,
+                backgroundColorHex: "A8FF56",
+                borderColorHex: "7AC73E",
+                cornerRadiusPt: 10,
+                hasShadow: false,
+                borderWidthPt: 1.5,
+                paddingPt: 10
+            ),
+            // Row 1, Col 4: rounded soft peach, thin coral-gray border, soft drop shadow
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000203")!,
+                isNone: false,
+                backgroundColorHex: "FFD4CB",
+                borderColorHex: "CEACA5",
+                cornerRadiusPt: 10,
+                hasShadow: true,
+                borderWidthPt: 1.5,
+                paddingPt: 10
+            ),
+            // Row 1, Col 5: rounded pure white, thin gray border, soft drop shadow
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000204")!,
                 isNone: false,
                 backgroundColorHex: "FFFFFF",
                 borderColorHex: "C7C7CC",
                 cornerRadiusPt: 10,
                 hasShadow: true,
-                borderWidthPt: 1,
+                borderWidthPt: 1.5,
                 paddingPt: 10
             ),
+            // Row 2, Col 1: sharp coral red, thin red border, no shadow
             TextBoxStyle(
-                id: UUID(uuidString: "00000000-0000-4000-8000-000000000102")!,
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000205")!,
                 isNone: false,
-                backgroundColorHex: "FFF6B8",
-                borderColorHex: "E5C85C",
-                cornerRadiusPt: 10,
-                hasShadow: true,
-                borderWidthPt: 2,
-                paddingPt: 10
-            ),
-            TextBoxStyle(
-                id: UUID(uuidString: "00000000-0000-4000-8000-000000000103")!,
-                isNone: false,
-                backgroundColorHex: "DCF5E4",
-                borderColorHex: "4AA96C",
-                cornerRadiusPt: 10,
+                backgroundColorHex: "FF4D4F",
+                borderColorHex: "C93A3C",
+                cornerRadiusPt: 0,
                 hasShadow: false,
-                borderWidthPt: 2,
+                borderWidthPt: 1.5,
                 paddingPt: 10
             ),
+            // Row 2, Col 2: sharp bright yellow, thin olive-yellow border, no shadow
             TextBoxStyle(
-                id: UUID(uuidString: "00000000-0000-4000-8000-000000000104")!,
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000206")!,
                 isNone: false,
-                backgroundColorHex: "DCEEFF",
-                borderColorHex: "3D8CE8",
-                cornerRadiusPt: 10,
+                backgroundColorHex: "FFFF52",
+                borderColorHex: "C9C93A",
+                cornerRadiusPt: 0,
                 hasShadow: false,
-                borderWidthPt: 2,
+                borderWidthPt: 1.5,
                 paddingPt: 10
             ),
+            // Row 2, Col 3: sharp pale ice blue, thin steel border, no shadow
             TextBoxStyle(
-                id: UUID(uuidString: "00000000-0000-4000-8000-000000000105")!,
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000207")!,
                 isNone: false,
-                backgroundColorHex: "FFE3E3",
-                borderColorHex: "E05A5A",
-                cornerRadiusPt: 16,
-                hasShadow: true,
-                borderWidthPt: 2,
+                backgroundColorHex: "F0F6FF",
+                borderColorHex: "B4C2D6",
+                cornerRadiusPt: 0,
+                hasShadow: false,
+                borderWidthPt: 1.5,
                 paddingPt: 10
             ),
+            // Row 2, Col 4: sharp muted navy slate, thin dark navy border, no shadow
             TextBoxStyle(
-                id: UUID(uuidString: "00000000-0000-4000-8000-000000000106")!,
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000208")!,
                 isNone: false,
-                backgroundColorHex: "26282B",
-                borderColorHex: "4B4F55",
-                cornerRadiusPt: 10,
-                hasShadow: true,
-                borderWidthPt: 1,
+                backgroundColorHex: "4C5C7D",
+                borderColorHex: "394763",
+                cornerRadiusPt: 0,
+                hasShadow: false,
+                borderWidthPt: 1.5,
+                paddingPt: 10
+            ),
+            // Row 2, Col 5: sharp pure white, thin gray border, no shadow
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000209")!,
+                isNone: false,
+                backgroundColorHex: "FFFFFF",
+                borderColorHex: "C7C7CC",
+                cornerRadiusPt: 0,
+                hasShadow: false,
+                borderWidthPt: 1.5,
                 paddingPt: 10
             )
         ]
@@ -504,13 +543,13 @@ final class TextToolPreferences {
     static let defaultFonts = ["Helvetica", "Georgia", "Chalkboard SE"]
     static let minFonts = 3
     static let maxFonts = 6
-    static let maxBoxStylePresets = 10
+    static let maxBoxStylePresets = 15
 
     private static let keyFormatting = "goodnotes.textTool.formatting.v1"
     private static let keyDefaultFormatting = "goodnotes.textTool.defaultFormatting.v1"
     private static let keyFavorites = "goodnotes.textTool.favorites.v1"
     private static let keyFonts = "goodnotes.textTool.fonts.v1"
-    private static let keyPresets = "goodnotes.textTool.boxPresets.v1"
+    private static let keyPresets = "goodnotes.textTool.boxPresets.v2"
 
     var formatting: TextFormatting {
         didSet { saveFormatting() }
@@ -623,9 +662,16 @@ final class TextToolPreferences {
         fontList.insert(item, at: destination)
     }
 
+    var areBoxStylesDefault: Bool {
+        boxStylePresets == TextBoxStyle.defaultPresets() &&
+        formatting.boxStyle.matchesVisually(.none) &&
+        defaultFormatting.boxStyle.matchesVisually(.none)
+    }
+
     func resetBoxStyles() {
         boxStylePresets = TextBoxStyle.defaultPresets()
         formatting.boxStyle = .none
+        defaultFormatting.boxStyle = .none
     }
 
     @discardableResult
@@ -1208,36 +1254,42 @@ enum TextBoxGeometry {
         return updated
     }
 
-    /// Draws the visual box preview swatch (used in Bar 3 button and Voreinstellungen 5x2 grid).
+    /// Draws the visual box preview swatch (used in Bar 3 button, Selection Bar, and 5x2 grid).
     static func drawStyleSwatch(_ style: TextBoxStyle, in ctx: CGContext, rect: CGRect,
                                 scaleFactor: CGFloat = 1.0) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         if style.isNone {
             let inset = rect.insetBy(dx: 2.5, dy: 2.5)
-            let radius = min(8, inset.width * 0.24)
+            let radius = min(10, inset.width * 0.24)
             let path = UIBezierPath(roundedRect: inset, cornerRadius: radius)
+            // Subtle crisp white/surface interior matching the reference Slot 0 tile.
             ctx.addPath(path.cgPath)
-            ctx.setStrokeColor(UIColor.systemGray2.cgColor)
-            ctx.setLineWidth(1.5)
+            ctx.setFillColor(AppTheme.surface.cgColor)
+            ctx.fillPath()
+            ctx.addPath(path.cgPath)
+            ctx.setStrokeColor(UIColor.systemGray3.cgColor)
+            ctx.setLineWidth(1.2)
             ctx.strokePath()
-            // 45° black diagonal slash across the unfilled rounded square (V88 #15).
-            let slashInset: CGFloat = 4.5
+            // Top-left to bottom-right diagonal slash `\` matching IMG_0689 reference.
+            let slashInset = max(4.0, inset.width * 0.14)
             ctx.setStrokeColor(AppTheme.ink.cgColor)
-            ctx.setLineWidth(1.8)
+            ctx.setLineWidth(max(1.5, 1.8 * min(1.2, scaleFactor)))
             ctx.setLineCap(.round)
-            ctx.move(to: CGPoint(x: inset.minX + slashInset, y: inset.maxY - slashInset))
-            ctx.addLine(to: CGPoint(x: inset.maxX - slashInset, y: inset.minY + slashInset))
+            ctx.move(to: CGPoint(x: inset.minX + slashInset, y: inset.minY + slashInset))
+            ctx.addLine(to: CGPoint(x: inset.maxX - slashInset, y: inset.maxY - slashInset))
             ctx.strokePath()
             return
         }
-        let inset = rect.insetBy(dx: 3.5, dy: 3.5)
+        let inset = rect.insetBy(dx: 3.0, dy: 3.0)
         let maxR = min(inset.width, inset.height) * 0.48
-        let r = min(maxR, (max(0, min(20, style.cornerRadiusPt)) / 20.0) * maxR)
+        let r = style.cornerRadiusPt <= 0.1
+            ? 0
+            : min(maxR, max(2, (min(24, style.cornerRadiusPt) / 20.0) * (min(inset.width, inset.height) * 0.42)))
         let path = UIBezierPath(roundedRect: inset, cornerRadius: r)
         if style.hasShadow {
-            ctx.setShadow(offset: CGSize(width: 0, height: 1.5 * scaleFactor),
-                          blur: 3.0 * scaleFactor,
+            ctx.setShadow(offset: CGSize(width: 0, height: 2.0 * scaleFactor),
+                          blur: 4.5 * scaleFactor,
                           color: UIColor.black.withAlphaComponent(0.24).cgColor)
         }
         if let bgHex = style.backgroundColorHex {
@@ -1245,14 +1297,13 @@ enum TextBoxGeometry {
             ctx.setFillColor(PenPalette.color(bgHex).cgColor)
             ctx.fillPath()
         } else {
-            // Subtle fill indicator when transparent background has border/shadow.
             ctx.addPath(path.cgPath)
             ctx.setFillColor(UIColor.clear.cgColor)
             ctx.fillPath()
         }
         ctx.setShadow(offset: .zero, blur: 0)
         if let borderHex = style.borderColorHex, style.borderWidthPt > 0 {
-            let bw = max(0.9, min(4.2, style.borderWidthPt * 0.25 * scaleFactor))
+            let bw = max(1.0, min(4.2, style.borderWidthPt * 0.45 * scaleFactor))
             let bPath = UIBezierPath(roundedRect: inset.insetBy(dx: bw * 0.5, dy: bw * 0.5),
                                      cornerRadius: max(0, r - bw * 0.5))
             ctx.addPath(bPath.cgPath)
@@ -1260,10 +1311,10 @@ enum TextBoxGeometry {
             ctx.setLineWidth(bw)
             ctx.strokePath()
         } else if style.backgroundColorHex == nil {
-            // Light dashed hint so a completely clear non-none style stays visible.
+            // Light dashed outline so a completely transparent non-none style stays legible.
             ctx.addPath(path.cgPath)
             ctx.setStrokeColor(UIColor.systemGray3.cgColor)
-            ctx.setLineWidth(1)
+            ctx.setLineWidth(1.1)
             ctx.setLineDash(phase: 0, lengths: [3, 2])
             ctx.strokePath()
         }

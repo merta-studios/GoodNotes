@@ -273,7 +273,16 @@ private final class TextValueSliderRow: UIView, UITextFieldDelegate {
     }
 }
 
-// MARK: - 1. Font Family Popover + Font Manager Modal (V91 #17, #18, #20)
+// MARK: - Shared Pen-Thickness-Matched Settings Glass Button (V92)
+
+private func makeTextSettingsGlassButton() -> GlassBackButton {
+    let button = GlassBackButton(frame: .zero)
+    button.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+    button.accessibilityLabel = "Einstellungen"
+    return button
+}
+
+// MARK: - 1. Font Family Popover + Font Manager Modal (V92)
 
 final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedPanel {
     var onBubbleDismiss: (() -> Void)?
@@ -282,6 +291,10 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
     var onSelectFont: ((String) -> Void)?
     var onResetFont: (() -> Void)?
     var onFontListChanged: (() -> Void)?
+    /// Hidden when opened from the Lasso Selection Bar; visible only in Text Tool Bar 3.
+    var hideSettingsButton: Bool = false {
+        didSet { if isViewLoaded { syncState(notifySize: false) } }
+    }
 
     private var selectedFamily: String
     private let defaultFamily: String
@@ -291,22 +304,18 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
     private let backButton = GlassBackButton(frame: .zero)
-    private let settingsButton = GlassIconButton(systemName: "slider.horizontal.3",
-                                                 accessibilityLabel: "Einstellungen",
-                                                 pointSize: 16)
+    private let settingsButton = makeTextSettingsGlassButton()
     private let pageWindow = UIView()
     private let mainContainer = UIView()
-    private let fontGroupCard = UIView()
     private let settingsContainer = UIView()
-    private let settingsGroupCard = UIView()
-    private let manageButton = AccessoryButton(frame: .zero)
+    private let manageButton = RoundedActionButton(frame: .zero)
     private let manageTitle = UILabel()
     private let manageCount = UILabel()
     private let manageChevron = UIImageView()
     private let settingsDivider = UIView()
     private let resetButton = RoundedActionButton(frame: .zero)
 
-    private var fontRows: [(family: String, button: AccessoryButton, label: UILabel, check: UIImageView, divider: UIView?)] = []
+    private var fontRows: [(family: String, button: RoundedActionButton, label: UILabel, check: UIImageView, divider: UIView?)] = []
 
     init(selectedFamily: String, defaultFamily: String = TextToolPreferences.defaultFonts[0]) {
         self.selectedFamily = selectedFamily
@@ -318,11 +327,11 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
 
     private func desiredSize(forSettings: Bool) -> CGSize {
         if forSettings {
-            return CGSize(width: 288, height: 184)
+            return CGSize(width: 296, height: 186)
         }
         let count = max(TextToolPreferences.minFonts, TextToolPreferences.shared.fontList.count)
-        let rowH: CGFloat = 46
-        return CGSize(width: 288, height: 68 + CGFloat(count) * rowH + 14)
+        let rowH: CGFloat = 50
+        return CGSize(width: 296, height: 74 + CGFloat(count) * rowH + 14)
     }
 
     override func viewDidLoad() {
@@ -345,31 +354,20 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
 
         pageWindow.clipsToBounds = true
         view.addSubview(pageWindow)
-
         pageWindow.addSubview(mainContainer)
-        fontGroupCard.backgroundColor = AppTheme.modeRest
-        fontGroupCard.layer.cornerRadius = 14
-        fontGroupCard.layer.borderWidth = 0.8
-        fontGroupCard.layer.borderColor = AppTheme.border.cgColor
-        fontGroupCard.clipsToBounds = true
-        mainContainer.addSubview(fontGroupCard)
 
         settingsContainer.isHidden = true
         pageWindow.addSubview(settingsContainer)
 
-        settingsGroupCard.backgroundColor = AppTheme.modeRest
-        settingsGroupCard.layer.cornerRadius = 14
-        settingsGroupCard.layer.borderWidth = 0.8
-        settingsGroupCard.layer.borderColor = AppTheme.border.cgColor
-        settingsGroupCard.clipsToBounds = true
-        settingsContainer.addSubview(settingsGroupCard)
-
-        manageButton.restingColor = .clear
+        // Stacked RoundedActionButton list matching PenPaletteViewController "Optionen" style
+        manageButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        manageButton.setTitle(nil, for: .normal)
+        manageButton.accessibilityLabel = "Schriftarten verwalten"
         manageButton.addTarget(self, action: #selector(manageFontsTapped), for: .touchUpInside)
-        settingsGroupCard.addSubview(manageButton)
+        settingsContainer.addSubview(manageButton)
 
         manageTitle.text = "Schriftarten verwalten"
-        manageTitle.font = AppTheme.futuraDemi(14.5)
+        manageTitle.font = AppTheme.futuraDemi(15)
         manageTitle.textColor = AppTheme.ink
         manageTitle.isUserInteractionEnabled = false
         manageButton.addSubview(manageTitle)
@@ -388,34 +386,44 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
         manageButton.addSubview(manageChevron)
 
         settingsDivider.backgroundColor = AppTheme.border
-        settingsGroupCard.addSubview(settingsDivider)
+        settingsDivider.isUserInteractionEnabled = false
+        settingsContainer.addSubview(settingsDivider)
 
-        resetButton.restingColor = .clear
-        resetButton.layer.cornerRadius = 0
+        resetButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         resetButton.setLabel("Schriftarten zurücksetzen", destructive: true)
         resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
-        settingsGroupCard.addSubview(resetButton)
+        settingsContainer.addSubview(resetButton)
 
         rebuildFontRows()
         syncState(notifySize: false)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (panel: Self, _: UITraitCollection) in
-            panel.fontGroupCard.layer.borderColor = AppTheme.border.cgColor
-            panel.settingsGroupCard.layer.borderColor = AppTheme.border.cgColor
+            panel.settingsDivider.backgroundColor = AppTheme.border
+            for item in panel.fontRows {
+                item.divider?.backgroundColor = AppTheme.border
+            }
             panel.syncState(notifySize: false)
         }
     }
 
     private func rebuildFontRows() {
-        fontGroupCard.subviews.forEach { $0.removeFromSuperview() }
+        mainContainer.subviews.forEach { $0.removeFromSuperview() }
         fontRows.removeAll()
         let fonts = TextToolPreferences.shared.fontList
         let checkCfg = UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
         for (i, family) in fonts.enumerated() {
-            let row = AccessoryButton(frame: .zero)
+            let row = RoundedActionButton(frame: .zero)
             row.tag = i
-            row.restingColor = .clear
-            row.layer.cornerRadius = 0
+            if fonts.count == 1 {
+                row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                           .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else if i == 0 {
+                row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            } else if i == fonts.count - 1 {
+                row.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else {
+                row.layer.maskedCorners = []
+            }
             row.addTarget(self, action: #selector(fontRowTapped(_:)), for: .touchUpInside)
 
             let lbl = UILabel()
@@ -431,13 +439,13 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
             check.isUserInteractionEnabled = false
             row.addSubview(check)
 
-            fontGroupCard.addSubview(row)
+            mainContainer.addSubview(row)
             var divider: UIView?
-            if i < fonts.count - 1 {
+            if i > 0 {
                 let d = UIView()
                 d.backgroundColor = AppTheme.border
                 d.isUserInteractionEnabled = false
-                fontGroupCard.addSubview(d)
+                mainContainer.addSubview(d)
                 divider = d
             }
             fontRows.append((family, row, lbl, check, divider))
@@ -445,29 +453,26 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
     }
 
     private func layoutMainContent(for size: CGSize) {
-        let rowH: CGFloat = 46
-        let groupH = CGFloat(fontRows.count) * rowH
-        fontGroupCard.frame = CGRect(x: 0, y: 2, width: size.width, height: groupH)
-        let gw = fontGroupCard.bounds.width
+        let rowH: CGFloat = 50
+        let gw = max(1, size.width - 4)
         for (i, item) in fontRows.enumerated() {
-            let y = CGFloat(i) * rowH
-            item.button.frame = CGRect(x: 0, y: y, width: gw, height: rowH)
-            item.label.frame = CGRect(x: 14, y: 0, width: max(1, gw - 54), height: rowH)
-            item.check.frame = CGRect(x: max(1, gw - 34), y: (rowH - 22) * 0.5, width: 22, height: 22)
-            item.divider?.frame = CGRect(x: 14, y: y + rowH - 0.5, width: max(1, gw - 28), height: 0.5)
+            let y = CGFloat(i) * rowH + 4
+            item.button.frame = CGRect(x: 2, y: y, width: gw, height: rowH)
+            item.label.frame = CGRect(x: 16, y: 0, width: max(1, gw - 56), height: rowH)
+            item.check.frame = CGRect(x: max(1, gw - 36), y: (rowH - 22) * 0.5, width: 22, height: 22)
+            item.divider?.frame = CGRect(x: 2, y: y, width: gw, height: 1)
         }
     }
 
     private func layoutSettingsContent(for size: CGSize) {
-        let rowH: CGFloat = 48
-        settingsGroupCard.frame = CGRect(x: 0, y: 4, width: size.width, height: rowH * 2)
-        let gw = settingsGroupCard.bounds.width
-        manageButton.frame = CGRect(x: 0, y: 0, width: gw, height: rowH)
+        let rowH: CGFloat = 50
+        let gw = max(1, size.width - 4)
+        manageButton.frame = CGRect(x: 2, y: 4, width: gw, height: rowH)
         manageChevron.frame = CGRect(x: gw - 26, y: (rowH - 14) * 0.5, width: 14, height: 14)
         manageCount.frame = CGRect(x: gw - 62, y: 0, width: 32, height: rowH)
-        manageTitle.frame = CGRect(x: 14, y: 0, width: max(1, gw - 80), height: rowH)
-        settingsDivider.frame = CGRect(x: 14, y: rowH - 0.5, width: max(1, gw - 28), height: 0.5)
-        resetButton.frame = CGRect(x: 0, y: rowH, width: gw, height: rowH)
+        manageTitle.frame = CGRect(x: 16, y: 0, width: max(1, gw - 84), height: rowH)
+        settingsDivider.frame = CGRect(x: 2, y: 4 + rowH, width: gw, height: 1)
+        resetButton.frame = CGRect(x: 2, y: 4 + rowH, width: gw, height: rowH)
     }
 
     override func viewDidLayoutSubviews() {
@@ -476,11 +481,11 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
         let h = view.bounds.height
         guard w > 1, h > 1 else { return }
 
-        titleLabel.frame = CGRect(x: 58, y: 15, width: max(1, w - 116), height: 30)
-        closeButton.frame = CGRect(x: w - 58, y: 8, width: 46, height: 46)
-        backButton.frame = CGRect(x: 12, y: 8, width: 46, height: 46)
-        settingsButton.frame = CGRect(x: 12, y: 8, width: 46, height: 46)
-        pageWindow.frame = CGRect(x: 12, y: 60, width: max(1, w - 24), height: max(1, h - 70))
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        settingsButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        pageWindow.frame = CGRect(x: 12, y: 66, width: max(1, w - 24), height: max(1, h - 76))
 
         guard !isTransitioning else { return }
         let pw = pageWindow.bounds.width
@@ -495,7 +500,7 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
 
     private func syncState(notifySize: Bool) {
         titleLabel.text = showingSettings ? "Einstellungen" : "Schriftart"
-        settingsButton.isHidden = showingSettings
+        settingsButton.isHidden = hideSettingsButton || showingSettings
         backButton.isHidden = !showingSettings
         if !isTransitioning {
             mainContainer.isHidden = showingSettings
@@ -504,7 +509,7 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
         manageCount.text = "\(TextToolPreferences.shared.fontList.count)/\(TextToolPreferences.maxFonts)"
         for item in fontRows {
             let isSelected = (item.family == selectedFamily)
-            item.button.restingColor = isSelected ? AppTheme.penSelection.withAlphaComponent(0.14) : .clear
+            item.button.restingColor = isSelected ? AppTheme.penSelection.withAlphaComponent(0.14) : AppTheme.modeRest
             item.label.textColor = isSelected ? AppTheme.selected : AppTheme.ink
             item.check.isHidden = !isSelected
         }
@@ -523,7 +528,7 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
         showingSettings = toSettings
         let targetSize = desiredSize(forSettings: toSettings)
         let targetPageSize = CGSize(width: max(1, targetSize.width - 24),
-                                    height: max(1, targetSize.height - 70))
+                                    height: max(1, targetSize.height - 76))
         if toSettings { layoutSettingsContent(for: targetPageSize) }
         else { layoutMainContent(for: targetPageSize) }
 
@@ -827,6 +832,9 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
     var onInteraction: ((UIView, Bool) -> Void)?
     var onChangeSize: ((Int) -> Void)?
     var onResetSize: (() -> Void)?
+    var hideSettingsButton: Bool = false {
+        didSet { if isViewLoaded { syncState() } }
+    }
 
     private var fontSize: Int
     private let defaultSize: Int
@@ -836,9 +844,7 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
     private let backButton = GlassBackButton(frame: .zero)
-    private let settingsButton = GlassIconButton(systemName: "slider.horizontal.3",
-                                                 accessibilityLabel: "Einstellungen",
-                                                 pointSize: 16)
+    private let settingsButton = makeTextSettingsGlassButton()
     private let pageWindow = UIView()
     private let mainContainer = UIView()
     private let settingsContainer = UIView()
@@ -920,11 +926,11 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
         let w = view.bounds.width
         let h = view.bounds.height
         guard w > 1, h > 1 else { return }
-        titleLabel.frame = CGRect(x: 58, y: 15, width: max(1, w - 116), height: 30)
-        closeButton.frame = CGRect(x: w - 58, y: 8, width: 46, height: 46)
-        backButton.frame = CGRect(x: 12, y: 8, width: 46, height: 46)
-        settingsButton.frame = CGRect(x: 12, y: 8, width: 46, height: 46)
-        pageWindow.frame = CGRect(x: 14, y: 60, width: max(1, w - 28), height: max(1, h - 72))
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        settingsButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        pageWindow.frame = CGRect(x: 14, y: 66, width: max(1, w - 28), height: max(1, h - 76))
 
         guard !isTransitioning else { return }
         let pw = pageWindow.bounds.width
@@ -945,7 +951,7 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
 
     private func syncState() {
         titleLabel.text = showingSettings ? "Einstellungen" : "Schriftgröße"
-        settingsButton.isHidden = showingSettings
+        settingsButton.isHidden = hideSettingsButton || showingSettings
         backButton.isHidden = !showingSettings
         if !isTransitioning {
             mainContainer.isHidden = showingSettings
@@ -962,7 +968,7 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
         showingSettings = toSettings
         let targetSize = desiredSize(forSettings: toSettings)
         let targetPageSize = CGSize(width: max(1, targetSize.width - 28),
-                                    height: max(1, targetSize.height - 72))
+                                    height: max(1, targetSize.height - 76))
         if toSettings { layoutSettingsContent(for: targetPageSize) }
         else { layoutMainContent(for: targetPageSize) }
 
@@ -1130,6 +1136,9 @@ final class TextLineSpacingPopoverViewController: UIViewController, BubbleHosted
     var onInteraction: ((UIView, Bool) -> Void)?
     var onChangeLineSpacing: ((Int) -> Void)?
     var onResetLineSpacing: (() -> Void)?
+    var hideSettingsButton: Bool = false {
+        didSet { if isViewLoaded { syncState() } }
+    }
 
     private var lineSpacing: Int
     private let defaultLineSpacing: Int
@@ -1139,9 +1148,7 @@ final class TextLineSpacingPopoverViewController: UIViewController, BubbleHosted
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
     private let backButton = GlassBackButton(frame: .zero)
-    private let settingsButton = GlassIconButton(systemName: "slider.horizontal.3",
-                                                 accessibilityLabel: "Einstellungen",
-                                                 pointSize: 16)
+    private let settingsButton = makeTextSettingsGlassButton()
     private let pageWindow = UIView()
     private let mainContainer = UIView()
     private let settingsContainer = UIView()
@@ -1223,11 +1230,11 @@ final class TextLineSpacingPopoverViewController: UIViewController, BubbleHosted
         let w = view.bounds.width
         let h = view.bounds.height
         guard w > 1, h > 1 else { return }
-        titleLabel.frame = CGRect(x: 58, y: 15, width: max(1, w - 116), height: 30)
-        closeButton.frame = CGRect(x: w - 58, y: 8, width: 46, height: 46)
-        backButton.frame = CGRect(x: 12, y: 8, width: 46, height: 46)
-        settingsButton.frame = CGRect(x: 12, y: 8, width: 46, height: 46)
-        pageWindow.frame = CGRect(x: 14, y: 60, width: max(1, w - 28), height: max(1, h - 72))
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        settingsButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        pageWindow.frame = CGRect(x: 14, y: 66, width: max(1, w - 28), height: max(1, h - 76))
 
         guard !isTransitioning else { return }
         let pw = pageWindow.bounds.width
@@ -1248,7 +1255,7 @@ final class TextLineSpacingPopoverViewController: UIViewController, BubbleHosted
 
     private func syncState() {
         titleLabel.text = showingSettings ? "Einstellungen" : "Zeilenabstand"
-        settingsButton.isHidden = showingSettings
+        settingsButton.isHidden = hideSettingsButton || showingSettings
         backButton.isHidden = !showingSettings
         if !isTransitioning {
             mainContainer.isHidden = showingSettings
@@ -1265,7 +1272,7 @@ final class TextLineSpacingPopoverViewController: UIViewController, BubbleHosted
         showingSettings = toSettings
         let targetSize = desiredSize(forSettings: toSettings)
         let targetPageSize = CGSize(width: max(1, targetSize.width - 28),
-                                    height: max(1, targetSize.height - 72))
+                                    height: max(1, targetSize.height - 76))
         if toSettings { layoutSettingsContent(for: targetPageSize) }
         else { layoutMainContent(for: targetPageSize) }
 
@@ -1460,22 +1467,12 @@ final class TextFormattingPopoverViewController: UIViewController, BubbleHostedP
     }
 }
 
-// MARK: - 6. Textfeld-Stil Popover (V91 #17, #18, #24, #25)
-// Main: 5x2 Voreinstellungen-Grid (Slot 0 fixed "Kein Stil" + up to 9 custom presets + `+` button,
-//       long-press delete, drag reorder) + "Erweitert" row.
-// Advanced ("Erweitert"): Stacked gray-bordered group in EXACT order:
-//   1. Hintergrundfarbe (opens centered LassoColorPickerViewController modal!)
-//   2. Rahmenfarbe      (opens centered LassoColorPickerViewController modal!)
-//   3. Abgerundete Ecken (connected ±1 pt stepper — NO slider)
-//   4. Schatten         (PencilSwitch)
-//   5. Rahmen           (connected ±1 pt stepper — NO slider)
-//   6. Rahmenabstand    (connected ±1 pt stepper — NO slider)
+// MARK: - 6. Textfeld-Stil Popover (V92 — IMG_0689 Segmented Control + Standalone 5x2 Tiles + Drag Reorder)
 
 final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPanel {
     private enum Page {
-        case main
+        case tabs
         case settings
-        case advanced
     }
 
     var onBubbleDismiss: (() -> Void)?
@@ -1483,35 +1480,38 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     var onInteraction: ((UIView, Bool) -> Void)?
     var onChangeBoxStyle: ((TextBoxStyle) -> Void)?
     var onResetBoxStyle: (() -> Void)?
+    /// Hidden when opened from the Lasso Selection Bar; visible only in Text Tool Bar 3.
+    var hideSettingsButton: Bool = false {
+        didSet { if isViewLoaded { syncAll() } }
+    }
 
     private var formatting: TextFormatting
     private let penStore: PenSettingsStore
-    private var page: Page = .main
+    private var page: Page = .tabs
     private var isTransitioning = false
 
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
     private let backButton = GlassBackButton(frame: .zero)
-    private let settingsButton = GlassIconButton(systemName: "slider.horizontal.3",
-                                                 accessibilityLabel: "Einstellungen",
-                                                 pointSize: 16)
+    private let settingsButton = makeTextSettingsGlassButton()
+    private let tabsControl = UISegmentedControl(items: ["Voreinstellungen", "Erweitert"])
     private let pageWindow = UIView()
 
-    // Main page: 5x2 Voreinstellungen-Grid + Erweitert row
-    private let mainView = UIView()
-    private let presetsHeaderLabel = UILabel()
+    // Tabs host (holds Voreinstellungen & Erweitert smoothly)
+    private let tabsContentView = UIView()
     private let presetsGridContainer = UIView()
     private var presetButtons: [AccessoryButton] = []
-    private let advancedGroupCard = UIView()
-    private let advancedRowButton = AccessoryButton(frame: .zero)
-    private let advancedRowTitle = UILabel()
-    private let advancedRowChevron = UIImageView()
+    private var presetSelectionRings: [CAShapeLayer] = []
+    private let reorderFeedback = UISelectionFeedbackGenerator()
+    private var draggingPresetIndex: Int?
+    private weak var draggingPresetButton: AccessoryButton?
+    private var dragTouchOffset: CGPoint = .zero
 
     // Settings page
     private let settingsView = UIView()
     private let resetButton = RoundedActionButton(frame: .zero)
 
-    // Advanced page: 6 stacked gray-bordered rows in exact order
+    // Advanced tab ("Erweitert"): 6 stacked gray-bordered rows in exact order + Save Preset
     private let advancedView = UIView()
     private let advGroupCard = UIView()
     private let bgColorRow = AccessoryButton(frame: .zero)
@@ -1531,6 +1531,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     private let paddingRowView = UIView()
     private let paddingValueLabel = UILabel()
     private let paddingStepper = ConnectedPillStepper(frame: .zero)
+    private let savePresetButton = RoundedActionButton(frame: .zero)
     private var advDividers: [UIView] = []
     private var advRowTitles: [UILabel] = []
 
@@ -1538,16 +1539,26 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         self.formatting = formatting
         self.penStore = penStore
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = desiredSize(for: .main)
+        preferredContentSize = desiredSize(for: .tabs, segment: 0)
     }
     required init?(coder: NSCoder) { fatalError("Use init(formatting:penStore:)") }
 
-    private func desiredSize(for p: Page) -> CGSize {
-        switch p {
-        case .main:     return CGSize(width: 316, height: 274)
-        case .settings: return CGSize(width: 296, height: 132)
-        case .advanced: return CGSize(width: 334, height: 378)
+    private func presetRowCount() -> Int {
+        max(2, (TextToolPreferences.shared.boxStylePresets.count + 4) / 5)
+    }
+
+    private func desiredSize(for p: Page, segment: Int) -> CGSize {
+        if p == .settings {
+            return CGSize(width: 318, height: 138)
         }
+        if segment == 0 {
+            let rows = presetRowCount()
+            // Header (64) + SegmentedControl (34 + 14) + standalone tiles (50pt each + 12pt gap) + bottom pad
+            let gridH = CGFloat(rows) * 52 + CGFloat(max(0, rows - 1)) * 12 + 12
+            return CGSize(width: 326, height: 112 + gridH + 10)
+        }
+        let hasSaveButton = TextToolPreferences.shared.boxStylePresets.count < TextToolPreferences.maxBoxStylePresets
+        return CGSize(width: 334, height: 112 + 6 * 49 + (hasSaveButton ? 62 : 16))
     }
 
     override func viewDidLoad() {
@@ -1568,6 +1579,10 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
         view.addSubview(settingsButton)
 
+        tabsControl.selectedSegmentIndex = 0
+        tabsControl.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
+        view.addSubview(tabsControl)
+
         pageWindow.clipsToBounds = true
         view.addSubview(pageWindow)
 
@@ -1577,7 +1592,6 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         syncAll()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (panel: Self, _: UITraitCollection) in
-            panel.advancedGroupCard.layer.borderColor = AppTheme.border.cgColor
             panel.advGroupCard.layer.borderColor = AppTheme.border.cgColor
             panel.bgSwatch.layer.borderColor = AppTheme.border.cgColor
             panel.borderSwatch.layer.borderColor = AppTheme.border.cgColor
@@ -1586,52 +1600,25 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     }
 
     private func setupMainPage() {
-        pageWindow.addSubview(mainView)
-
-        presetsHeaderLabel.text = "Voreinstellungen"
-        presetsHeaderLabel.font = AppTheme.futuraDemi(13.5)
-        presetsHeaderLabel.textColor = AppTheme.muted
-        mainView.addSubview(presetsHeaderLabel)
-
+        pageWindow.addSubview(tabsContentView)
         presetsGridContainer.backgroundColor = .clear
-        mainView.addSubview(presetsGridContainer)
-
-        advancedGroupCard.backgroundColor = AppTheme.modeRest
-        advancedGroupCard.layer.cornerRadius = 13
-        advancedGroupCard.layer.borderWidth = 0.8
-        advancedGroupCard.layer.borderColor = AppTheme.border.cgColor
-        advancedGroupCard.clipsToBounds = true
-        mainView.addSubview(advancedGroupCard)
-
-        advancedRowButton.restingColor = .clear
-        advancedRowButton.addTarget(self, action: #selector(openAdvancedTapped), for: .touchUpInside)
-        advancedGroupCard.addSubview(advancedRowButton)
-
-        advancedRowTitle.text = "Erweitert"
-        advancedRowTitle.font = AppTheme.futuraDemi(15)
-        advancedRowTitle.textColor = AppTheme.ink
-        advancedRowTitle.isUserInteractionEnabled = false
-        advancedRowButton.addSubview(advancedRowTitle)
-
-        advancedRowChevron.image = UIImage(systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-        advancedRowChevron.tintColor = AppTheme.muted
-        advancedRowChevron.contentMode = .scaleAspectFit
-        advancedRowChevron.isUserInteractionEnabled = false
-        advancedRowButton.addSubview(advancedRowChevron)
-
+        presetsGridContainer.clipsToBounds = false
+        tabsContentView.addSubview(presetsGridContainer)
         rebuildPresetGrid()
     }
 
     private func rebuildPresetGrid() {
         presetsGridContainer.subviews.forEach { $0.removeFromSuperview() }
         presetButtons.removeAll()
+        presetSelectionRings.removeAll()
         let presets = TextToolPreferences.shared.boxStylePresets
         for (index, style) in presets.enumerated() {
             let btn = AccessoryButton(frame: .zero)
             btn.tag = index
-            btn.restingColor = AppTheme.modeRest
-            btn.layer.cornerRadius = 11
+            // Standalone styled tile (no outer gray card chrome, matching IMG_0689)
+            btn.restingColor = .clear
+            btn.highlightsSurface = false
+            btn.layer.cornerRadius = style.isNone || style.cornerRadiusPt > 0 ? 10 : 0
             btn.clipsToBounds = false
             btn.accessibilityLabel = index == 0 ? "Kein Stil" : "Stil \(index)"
             btn.addTarget(self, action: #selector(presetTapped(_:)), for: .touchUpInside)
@@ -1642,26 +1629,21 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             swatch.isUserInteractionEnabled = false
             btn.addSubview(swatch)
 
+            let ring = CAShapeLayer()
+            ring.fillColor = UIColor.clear.cgColor
+            ring.strokeColor = AppTheme.penSelection.cgColor
+            ring.lineWidth = 2.4
+            ring.isHidden = true
+            btn.layer.addSublayer(ring)
+
             if index > 0 {
-                let hold = UILongPressGestureRecognizer(target: self, action: #selector(presetLongPressed(_:)))
-                hold.minimumPressDuration = 0.5
-                btn.addGestureRecognizer(hold)
+                let drag = UILongPressGestureRecognizer(target: self, action: #selector(handlePresetDrag(_:)))
+                drag.minimumPressDuration = 0.28
+                btn.addGestureRecognizer(drag)
             }
             presetsGridContainer.addSubview(btn)
             presetButtons.append(btn)
-        }
-        if presets.count < TextToolPreferences.maxBoxStylePresets {
-            let addBtn = AccessoryButton(frame: .zero)
-            addBtn.tag = -1
-            addBtn.restingColor = AppTheme.modeRest
-            addBtn.layer.cornerRadius = 11
-            addBtn.accessibilityLabel = "Aktuellen Stil speichern"
-            addBtn.setImage(UIImage(systemName: "plus",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
-            addBtn.tintColor = AppTheme.ink
-            addBtn.addTarget(self, action: #selector(addPresetTapped(_:)), for: .touchUpInside)
-            presetsGridContainer.addSubview(addBtn)
-            presetButtons.append(addBtn)
+            presetSelectionRings.append(ring)
         }
     }
 
@@ -1669,17 +1651,16 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         settingsView.isHidden = true
         pageWindow.addSubview(settingsView)
 
-        resetButton.layer.cornerRadius = 12
         resetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
                                            .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        resetButton.setLabel("Textfeld-Stil zurücksetzen", destructive: true)
+        resetButton.setLabel("Alle Textfeldstile zurücksetzen", destructive: true)
         resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
         settingsView.addSubview(resetButton)
     }
 
     private func setupAdvancedPage() {
         advancedView.isHidden = true
-        pageWindow.addSubview(advancedView)
+        tabsContentView.addSubview(advancedView)
 
         advGroupCard.backgroundColor = AppTheme.modeRest
         advGroupCard.layer.cornerRadius = 14
@@ -1794,40 +1775,63 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             advGroupCard.addSubview(d)
             advDividers.append(d)
         }
+
+        savePresetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                                .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        savePresetButton.setLabel("Als Voreinstellung speichern", destructive: false)
+        savePresetButton.addTarget(self, action: #selector(addPresetTapped(_:)), for: .touchUpInside)
+        advancedView.addSubview(savePresetButton)
     }
 
-    private func layoutMainContent(for size: CGSize) {
-        presetsHeaderLabel.frame = CGRect(x: 2, y: 2, width: size.width - 4, height: 20)
+    private func presetSlotFrame(index: Int, containerWidth: CGFloat) -> CGRect {
         let cols = 5
-        let gap: CGFloat = 8
-        let cellSide = floor((size.width - gap * CGFloat(cols - 1)) / CGFloat(cols))
-        let gridH = cellSide * 2 + gap
-        presetsGridContainer.frame = CGRect(x: 0, y: 28, width: size.width, height: gridH)
+        let gap: CGFloat = 10
+        let padX: CGFloat = 4
+        let availW = max(1, containerWidth - padX * 2)
+        let cellSide = min(52, floor((availW - gap * CGFloat(cols - 1)) / CGFloat(cols)))
+        let totalRowW = cellSide * CGFloat(cols) + gap * CGFloat(cols - 1)
+        let startX = (containerWidth - totalRowW) * 0.5
+        let col = index % cols
+        let row = index / cols
+        return CGRect(x: startX + CGFloat(col) * (cellSide + gap),
+                      y: 4 + CGFloat(row) * (cellSide + gap + 2),
+                      width: cellSide, height: cellSide)
+    }
 
+    private func layoutPresetTiles(for size: CGSize, skipDragging: Bool = false) {
+        presetsGridContainer.frame = CGRect(origin: .zero, size: size)
+        let presets = TextToolPreferences.shared.boxStylePresets
         for (i, btn) in presetButtons.enumerated() {
-            let col = i % cols
-            let row = i / cols
-            let x = CGFloat(col) * (cellSide + gap)
-            let y = CGFloat(row) * (cellSide + gap)
-            btn.frame = CGRect(x: x, y: y, width: cellSide, height: cellSide)
-            btn.viewWithTag(500)?.frame = btn.bounds.insetBy(dx: 5, dy: 5)
+            if skipDragging && btn === draggingPresetButton { continue }
+            let slot = presetSlotFrame(index: i, containerWidth: size.width)
+            btn.bounds = CGRect(origin: .zero, size: slot.size)
+            btn.center = CGPoint(x: slot.midX, y: slot.midY)
+            btn.viewWithTag(500)?.frame = btn.bounds
+            if presetSelectionRings.indices.contains(i), presets.indices.contains(i) {
+                let style = presets[i]
+                let inset = btn.bounds.insetBy(dx: 3.0, dy: 3.0)
+                let maxR = min(inset.width, inset.height) * 0.48
+                let baseR: CGFloat = style.isNone
+                    ? min(10, inset.width * 0.24)
+                    : (style.cornerRadiusPt <= 0.1
+                        ? 0
+                        : min(maxR, max(2, (min(24, style.cornerRadiusPt) / 20.0) * (min(inset.width, inset.height) * 0.42))))
+                let ringRect = inset.insetBy(dx: -3.2, dy: -3.2)
+                let ringR = baseR > 0 ? baseR + 3.2 : 2.5
+                presetSelectionRings[i].path = UIBezierPath(roundedRect: ringRect, cornerRadius: ringR).cgPath
+            }
         }
-
-        let advY = presetsGridContainer.frame.maxY + 14
-        advancedGroupCard.frame = CGRect(x: 0, y: advY, width: size.width, height: 46)
-        advancedRowButton.frame = advancedGroupCard.bounds
-        advancedRowTitle.frame = CGRect(x: 14, y: 0, width: max(1, size.width - 44), height: 46)
-        advancedRowChevron.frame = CGRect(x: size.width - 26, y: 16, width: 14, height: 14)
     }
 
     private func layoutSettingsContent(for size: CGSize) {
-        resetButton.frame = CGRect(x: 0, y: 6, width: size.width, height: 48)
+        resetButton.frame = CGRect(x: 2, y: 6, width: max(1, size.width - 4), height: 50)
     }
 
     private func layoutAdvancedContent(for size: CGSize) {
+        advancedView.frame = CGRect(origin: .zero, size: size)
         let rowH: CGFloat = 49
         let totalH = rowH * 6
-        advGroupCard.frame = CGRect(x: 0, y: 4, width: size.width, height: totalH)
+        advGroupCard.frame = CGRect(x: 0, y: 2, width: size.width, height: totalH)
         let gw = advGroupCard.bounds.width
 
         let orderedRows: [UIView] = [
@@ -1875,6 +1879,10 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         let swSize = shadowSwitch.sizeThatFits(.zero)
         shadowSwitch.frame = CGRect(x: gw - swSize.width - 14, y: (rowH - swSize.height) * 0.5,
                                     width: swSize.width, height: swSize.height)
+
+        let canSave = TextToolPreferences.shared.boxStylePresets.count < TextToolPreferences.maxBoxStylePresets
+        savePresetButton.isHidden = !canSave
+        savePresetButton.frame = CGRect(x: 0, y: advGroupCard.frame.maxY + 10, width: size.width, height: 44)
     }
 
     override func viewDidLayoutSubviews() {
@@ -1883,52 +1891,50 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         let h = view.bounds.height
         guard w > 1, h > 1 else { return }
 
-        titleLabel.frame = CGRect(x: 58, y: 15, width: max(1, w - 116), height: 30)
-        closeButton.frame = CGRect(x: w - 58, y: 8, width: 46, height: 46)
-        backButton.frame = CGRect(x: 12, y: 8, width: 46, height: 46)
-        settingsButton.frame = CGRect(x: 12, y: 8, width: 46, height: 46)
-        pageWindow.frame = CGRect(x: 14, y: 60, width: max(1, w - 28), height: max(1, h - 70))
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        settingsButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        tabsControl.frame = CGRect(x: 14, y: 66, width: max(1, w - 28), height: 32)
+        let contentTop: CGFloat = (page == .settings) ? 66 : 110
+        pageWindow.frame = CGRect(x: 14, y: contentTop,
+                                  width: max(1, w - 28), height: max(1, h - contentTop - 10))
 
         guard !isTransitioning else { return }
         let pw = pageWindow.bounds.width
         let ph = pageWindow.bounds.height
-        for container in [mainView, settingsView, advancedView] {
+        for container in [tabsContentView, settingsView] {
             container.bounds = CGRect(origin: .zero, size: CGSize(width: pw, height: ph))
             container.center = CGPoint(x: pw * 0.5, y: ph * 0.5)
         }
-        layoutMainContent(for: CGSize(width: pw, height: ph))
+        layoutPresetTiles(for: CGSize(width: pw, height: ph), skipDragging: draggingPresetButton != nil)
         layoutSettingsContent(for: CGSize(width: pw, height: ph))
         layoutAdvancedContent(for: CGSize(width: pw, height: ph))
     }
 
-    private func viewForPage(_ p: Page) -> UIView {
-        switch p {
-        case .main:     return mainView
-        case .settings: return settingsView
-        case .advanced: return advancedView
-        }
-    }
-
     private func syncAll() {
-        switch page {
-        case .main:     titleLabel.text = "Textfeld-Stil"
-        case .settings: titleLabel.text = "Einstellungen"
-        case .advanced: titleLabel.text = "Erweitert"
-        }
-        settingsButton.isHidden = (page != .main)
-        backButton.isHidden = (page == .main)
+        let onSettings = (page == .settings)
+        titleLabel.text = onSettings ? "Einstellungen" : "Textfeld-Stil"
+        settingsButton.isHidden = hideSettingsButton || onSettings
+        backButton.isHidden = !onSettings
+        tabsControl.isHidden = onSettings
+        let showPresets = (tabsControl.selectedSegmentIndex == 0)
         if !isTransitioning {
-            mainView.isHidden = (page != .main)
-            settingsView.isHidden = (page != .settings)
-            advancedView.isHidden = (page != .advanced)
+            tabsContentView.isHidden = onSettings
+            settingsView.isHidden = !onSettings
+            presetsGridContainer.isHidden = !showPresets
+            advancedView.isHidden = showPresets
         }
 
         let style = formatting.boxStyle
         let presets = TextToolPreferences.shared.boxStylePresets
-        for btn in presetButtons where btn.tag >= 0 && presets.indices.contains(btn.tag) {
-            let match = style.matchesVisually(presets[btn.tag])
-            btn.layer.borderWidth = match ? 2.2 : 0.8
-            btn.layer.borderColor = (match ? AppTheme.penSelection : AppTheme.border).cgColor
+        for (i, btn) in presetButtons.enumerated() where presets.indices.contains(i) {
+            let match = style.matchesVisually(presets[i])
+            if presetSelectionRings.indices.contains(i) {
+                presetSelectionRings[i].isHidden = !match
+                presetSelectionRings[i].strokeColor = AppTheme.penSelection.cgColor
+            }
+            btn.accessibilityTraits = match ? [.button, .selected] : .button
         }
 
         // Sync Advanced controls (exact integer 1-pt steps)
@@ -1970,26 +1976,27 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         paddingStepper.plusButton.isEnabled = padInt < 20
         paddingStepper.plusButton.alpha = padInt < 20 ? 1 : 0.35
 
-        let canReset = !style.isNone ||
-            TextToolPreferences.shared.boxStylePresets.count != TextBoxStyle.defaultPresets().count
+        let canReset = !TextToolPreferences.shared.areBoxStylesDefault || !style.isNone
         resetButton.isEnabled = canReset
         resetButton.alpha = canReset ? 1 : 0.42
-        preferredContentSize = desiredSize(for: page)
+        preferredContentSize = desiredSize(for: page, segment: tabsControl.selectedSegmentIndex)
     }
 
     private func navigate(to next: Page, forward: Bool) {
         guard next != page else { return }
         view.layoutIfNeeded()
-        let outgoing = viewForPage(page)
-        let incoming = viewForPage(next)
+        let outgoing = (page == .tabs) ? tabsContentView : settingsView
+        let incoming = (next == .tabs) ? tabsContentView : settingsView
         page = next
-        let targetSize = desiredSize(for: next)
+        let targetSize = desiredSize(for: next, segment: tabsControl.selectedSegmentIndex)
+        let contentTop: CGFloat = (next == .settings) ? 66 : 110
         let targetPageSize = CGSize(width: max(1, targetSize.width - 28),
-                                    height: max(1, targetSize.height - 70))
-        switch next {
-        case .main:     layoutMainContent(for: targetPageSize)
-        case .settings: layoutSettingsContent(for: targetPageSize)
-        case .advanced: layoutAdvancedContent(for: targetPageSize)
+                                    height: max(1, targetSize.height - contentTop - 10))
+        if next == .settings {
+            layoutSettingsContent(for: targetPageSize)
+        } else {
+            layoutPresetTiles(for: targetPageSize)
+            layoutAdvancedContent(for: targetPageSize)
         }
 
         isTransitioning = true
@@ -2007,6 +2014,16 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
                 self.view.setNeedsLayout()
             }
         )
+    }
+
+    @objc private func segmentChanged() {
+        onInteraction?(tabsControl, false)
+        let toAdvanced = (tabsControl.selectedSegmentIndex == 1)
+        presetsGridContainer.isHidden = toAdvanced
+        advancedView.isHidden = !toAdvanced
+        syncAll()
+        onBubbleSizeChange?()
+        view.setNeedsLayout()
     }
 
     private func mutateStyle(_ block: (inout TextBoxStyle) -> Void) {
@@ -2054,39 +2071,86 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         if current.isNone {
             current = TextBoxStyle(isNone: false, backgroundColorHex: "FFFFFF",
                                    borderColorHex: "C7C7CC", cornerRadiusPt: 10,
-                                   hasShadow: false, borderWidthPt: 1, paddingPt: 10)
+                                   hasShadow: false, borderWidthPt: 1.5, paddingPt: 10)
             formatting.boxStyle = current
             onChangeBoxStyle?(current)
         }
         TextToolPreferences.shared.formatting.boxStyle = current
         if TextToolPreferences.shared.addCurrentStyleToPresets() {
             rebuildPresetGrid()
-            view.setNeedsLayout()
+            tabsControl.selectedSegmentIndex = 0
             syncAll()
+            onBubbleSizeChange?()
+            view.setNeedsLayout()
         }
     }
 
-    @objc private func presetLongPressed(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began,
-              let btn = gesture.view as? AccessoryButton,
-              btn.tag > 0,
-              TextToolPreferences.shared.boxStylePresets.indices.contains(btn.tag) else { return }
-        let idx = btn.tag
-        let alert = UIAlertController(title: "Voreinstellung löschen?", message: nil, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
-            guard let self else { return }
-            TextToolPreferences.shared.removePreset(at: idx)
-            self.rebuildPresetGrid()
-            self.view.setNeedsLayout()
-            self.syncAll()
-        })
-        present(alert, animated: true)
-    }
-
-    @objc private func openAdvancedTapped() {
-        onInteraction?(advancedRowButton, advancedRowButton.wasPressedByPencil)
-        navigate(to: .advanced, forward: true)
+    /// Smooth drag-to-reorder presets across slots 1...N (Slot 0 "Kein Stil" stays fixed).
+    @objc private func handlePresetDrag(_ gesture: UILongPressGestureRecognizer) {
+        guard let btn = gesture.view as? AccessoryButton else { return }
+        let loc = gesture.location(in: presetsGridContainer)
+        switch gesture.state {
+        case .began:
+            guard let idx = presetButtons.firstIndex(where: { $0 === btn }), idx > 0 else { return }
+            draggingPresetIndex = idx
+            draggingPresetButton = btn
+            dragTouchOffset = CGPoint(x: btn.center.x - loc.x, y: btn.center.y - loc.y)
+            presetsGridContainer.bringSubviewToFront(btn)
+            reorderFeedback.selectionChanged()
+            reorderFeedback.prepare()
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.curveEaseOut, .beginFromCurrentState]) {
+                btn.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
+                btn.alpha = 0.92
+            }
+        case .changed:
+            guard let fromIdx = draggingPresetIndex, draggingPresetButton === btn else { return }
+            btn.center = CGPoint(x: loc.x + dragTouchOffset.x, y: loc.y + dragTouchOffset.y)
+            // Find nearest slot > 0
+            let count = presetButtons.count
+            var bestIdx = fromIdx
+            var bestDist = CGFloat.greatestFiniteMagnitude
+            for slotIdx in 1..<count {
+                let f = presetSlotFrame(index: slotIdx, containerWidth: presetsGridContainer.bounds.width)
+                let d = hypot(btn.center.x - f.midX, btn.center.y - f.midY)
+                if d < bestDist {
+                    bestDist = d
+                    bestIdx = slotIdx
+                }
+            }
+            if bestIdx != fromIdx && bestIdx > 0 {
+                TextToolPreferences.shared.movePreset(from: fromIdx, to: bestIdx)
+                let movedBtn = presetButtons.remove(at: fromIdx)
+                presetButtons.insert(movedBtn, at: bestIdx)
+                let movedRing = presetSelectionRings.remove(at: fromIdx)
+                presetSelectionRings.insert(movedRing, at: bestIdx)
+                for (i, b) in presetButtons.enumerated() { b.tag = i }
+                draggingPresetIndex = bestIdx
+                reorderFeedback.selectionChanged()
+                reorderFeedback.prepare()
+                UIView.animate(withDuration: 0.22, delay: 0,
+                               usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.layoutPresetTiles(for: self.presetsGridContainer.bounds.size, skipDragging: true)
+                }
+            }
+        case .ended, .cancelled, .failed:
+            guard let idx = draggingPresetIndex, draggingPresetButton === btn else { return }
+            let targetSlot = presetSlotFrame(index: idx, containerWidth: presetsGridContainer.bounds.width)
+            draggingPresetIndex = nil
+            draggingPresetButton = nil
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           usingSpringWithDamping: 0.80, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                btn.transform = .identity
+                btn.alpha = 1
+                btn.center = CGPoint(x: targetSlot.midX, y: targetSlot.midY)
+            } completion: { _ in
+                self.syncAll()
+            }
+        default:
+            break
+        }
     }
 
     @objc private func settingsTapped() {
@@ -2096,7 +2160,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
 
     @objc private func backTapped() {
         onInteraction?(backButton, backButton.wasPressedByPencil)
-        navigate(to: .main, forward: false)
+        navigate(to: .tabs, forward: false)
     }
 
     /// V91 (#25): Opens our centered custom color picker (`LassoColorPickerViewController`)
@@ -2157,16 +2221,20 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
 
     @objc private func resetTapped() {
         onInteraction?(resetButton, resetButton.wasPressedByPencil)
-        let alert = UIAlertController(title: "Textfeld-Stil zurücksetzen?",
-                                      message: nil, preferredStyle: .alert)
+        let alert = UIAlertController(
+            title: "Alle Textfeldstile zurücksetzen?",
+            message: "Setzt alle Textfeldstile und Voreinstellungen auf die Standardwerte zurück.",
+            preferredStyle: .alert
+        )
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
             guard let self else { return }
             TextToolPreferences.shared.resetBoxStyles()
             self.formatting.boxStyle = .none
+            self.tabsControl.selectedSegmentIndex = 0
             self.rebuildPresetGrid()
             self.onResetBoxStyle?()
-            self.navigate(to: .main, forward: false)
+            self.navigate(to: .tabs, forward: false)
         })
         present(alert, animated: true)
     }
