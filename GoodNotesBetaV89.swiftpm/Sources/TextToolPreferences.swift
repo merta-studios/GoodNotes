@@ -176,6 +176,49 @@ struct TextFormatting: Codable, Equatable {
     var lineSpacing: Int = 20
     var boxStyle: TextBoxStyle = .none
 
+    enum CodingKeys: String, CodingKey {
+        case colorHex, fontSize, fontFamily, isBold, isItalic,
+             isUnderline, isStrikethrough, alignment, lineSpacing, boxStyle
+    }
+
+    init(colorHex: String = "1D1B1C",
+         fontSize: Int = 25,
+         fontFamily: String = "Helvetica",
+         isBold: Bool = false,
+         isItalic: Bool = false,
+         isUnderline: Bool = false,
+         isStrikethrough: Bool = false,
+         alignment: TextAlignmentMode = .left,
+         lineSpacing: Int = 20,
+         boxStyle: TextBoxStyle = .none) {
+        self.colorHex = colorHex
+        self.fontSize = fontSize
+        self.fontFamily = fontFamily
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.isUnderline = isUnderline
+        self.isStrikethrough = isStrikethrough
+        self.alignment = alignment
+        self.lineSpacing = lineSpacing
+        self.boxStyle = boxStyle
+    }
+
+    /// V89: Backwards-compatible decoding for V88 saved notebooks & preferences
+    /// that did not yet persist `lineSpacing`.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "1D1B1C"
+        fontSize = try c.decodeIfPresent(Int.self, forKey: .fontSize) ?? 25
+        fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? "Helvetica"
+        isBold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? false
+        isItalic = try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? false
+        isUnderline = try c.decodeIfPresent(Bool.self, forKey: .isUnderline) ?? false
+        isStrikethrough = try c.decodeIfPresent(Bool.self, forKey: .isStrikethrough) ?? false
+        alignment = try c.decodeIfPresent(TextAlignmentMode.self, forKey: .alignment) ?? .left
+        lineSpacing = try c.decodeIfPresent(Int.self, forKey: .lineSpacing) ?? 20
+        boxStyle = try c.decodeIfPresent(TextBoxStyle.self, forKey: .boxStyle) ?? .none
+    }
+
     var hasAnyFormatToggle: Bool {
         isBold || isItalic || isUnderline || isStrikethrough
     }

@@ -3947,10 +3947,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Direct point mode must still expose the switch to bounding-box resize.
         let noResize = selectionResize
         selectionBar.resizing = noResize
-        let textOnlySelection = !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isText)
+        let textOnlySelection = textSelectionMode == .textBoxEdit &&
+            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isText)
         selectionBar.allowsTextActions = textOnlySelection
         if textOnlySelection, let fmt = selectedStrokes.first?.textData?.formatting {
-            selectionBar.updateTextActionVisuals(formatting: fmt)
+            selectionBar.updateTextActionVisuals(formatting: fmt, activeAction: activeSelectionTextAction)
         }
         selectionBar.allowsRecolor = selectedStrokes.contains { !$0.isImage }
         selectionBar.allowsStrokeSettings = selectedStrokes.contains { eligibleForStrokeSettings($0) }
@@ -4546,7 +4547,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         let ctx = rendererContext.cgContext
                         ctx.translateBy(x: -paperRect.minX, y: -paperRect.minY)
                         for layer in 0...3 {
-                            for index in transformPreviewIndicesByLayer[layer]
+                            for index in orderedLayerIndices(transformPreviewIndicesByLayer[layer], layer: layer)
                                 where transformBefore.indices.contains(index) {
                                 renderInk(transformBefore[index], in: ctx, frame: paperFrame,
                                           preview: false, stage: .selection)
@@ -5842,18 +5843,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .resize:
             selectedIDs.subtract(page.strokes.filter { $0.isNote && $0.noteCollapsed }.map(\.id))
             if selectedIDs.isEmpty { clearSelection(); return }
-            // V89: Single Text Box enters "Textfeld bearbeiten" (solid border +
-            // left/right width handles [6, 7] + top rotation handle).
-            if selectedStrokes.count == 1, selectedStrokes[0].isText {
-                enterTextBoxEdit(for: selectedStrokes[0].id)
-                return
-            }
+            // V89: From normal Lasso, `.resize` enters General Resize mode
+            // (corners proportionally scale font 1...100 pt, edges do not distort,
+            // and the 6 text options remain hidden). Direct tap enters `.textBoxEdit`.
             textSelectionMode = .none
             selectionResize = true
             selectionDirectShape = nil
             clippedHandleIndices = []
             if selectedStrokes.count == 1, selectedStrokes[0].isImage {
                 selectionPath = ImageGeometry.corners(of: selectedStrokes[0])
+            } else if selectedStrokes.count == 1, selectedStrokes[0].isText {
+                selectionPath = TextBoxGeometry.corners(of: selectedStrokes[0])
             } else if let box = SelectionGeometry.bounds(of: selectedStrokes) {
                 let tightFrame = selectedStrokes.allSatisfy { $0.isNote || $0.isImage || $0.isText }
                 let padX = (tightFrame ? 0 : 8) / max(1, pageFrame.width)
@@ -9545,11 +9545,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             result.append(note)
             result.append(contentsOf: strokes.filter { $0.noteParent == note.id })
         }
+        // V89: Text Boxes ALWAYS render on the VERY HIGHEST layer above Sticky Notes
+        // across every render path (screenshots, export, tiles, backdrops, fallbacks).
+        result.append(contentsOf: strokes.filter { $0.isText && $0.noteParent == nil })
         return result
     }
 
     /// The same order as orderedLayerStrokes, but on stroke indices: a note is
-    /// painted before the ink that belongs to it.
+    /// painted before the ink that belongs to it, and Text Boxes paint highest.
     private func orderedLayerIndices(_ indices: [Int], layer: Int) -> [Int] {
         guard layer == 3 else { return indices }
         var result: [Int] = []
@@ -9562,6 +9565,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes[$0].noteParent == parentID
             })
         }
+        result.append(contentsOf: indices.filter {
+            page.strokes.indices.contains($0) &&
+            page.strokes[$0].isText &&
+            page.strokes[$0].noteParent == nil
+        })
         return result
     }
 

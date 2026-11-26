@@ -367,7 +367,7 @@ final class TextDockView: UIView {
         let gap = floor(4 * scale)
         let divGap = floor(5 * scale)
 
-        let totalW = fontW + sizeW + iconW * 7 + gap * 8 + divGap * 6 + 3
+        let totalW = fontW + sizeW + iconW * 7 + gap * 5 + divGap * 6 + 3
         var x = max(5, (w - totalW) * 0.5)
 
         fontFamilyButton.frame = CGRect(x: x, y: pillY, width: fontW, height: pillH)

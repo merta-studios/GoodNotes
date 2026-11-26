@@ -122,9 +122,13 @@ assert "private enum TextSelectionMode" in nb
 assert "private func enterTextBoxEdit(for id: UUID)" in nb
 assert "private func handleSelectionTextAction(_ action: SelectionAction)" in nb
 assert "private func ensureEditingTextBoxVisibleAboveKeyboard(animated: Bool)" in nb
-# Text boxes render AFTER Sticky Notes (highest layer) inside drawCrispObjects:
+# Text boxes render AFTER Sticky Notes (highest layer) inside drawCrispObjects & orderedLayerStrokes:
 notes_pos = nb.index("// 2. Sticky Notes and all note-owned children")
 text_pos = nb.index("// 3. V89: Text Boxes ALWAYS render on the VERY HIGHEST layer")
 assert text_pos > notes_pos, "Text boxes must draw AFTER Sticky Notes (highest layer)"
+assert "result.append(contentsOf: strokes.filter { $0.isText && $0.noteParent == nil })" in nb
+assert "let textOnlySelection = textSelectionMode == .textBoxEdit &&" in nb
+assert "lineSpacing = try c.decodeIfPresent(Int.self, forKey: .lineSpacing) ?? 20" in text_prefs
+assert "palette.onBubbleDismiss = { [weak self] in self?.onBubbleDismiss?() }" in text_popovers
 
 print("OK: all V89 fixes, 28 BlattwerkIcons, and Text Tool contracts passed")

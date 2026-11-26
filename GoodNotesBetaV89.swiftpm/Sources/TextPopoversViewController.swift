@@ -1316,6 +1316,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
                                                initialColorHex: initialHex ?? "FFFFFF")
         palette.customTitle = forBackground ? "Hintergrundfarbe" : "Rahmenfarbe"
         palette.allowsClearColor = true
+        palette.onBubbleDismiss = { [weak self] in self?.onBubbleDismiss?() }
         palette.onInteraction = { [weak self] v, p in self?.onInteraction?(v, p) }
         palette.onBubbleSizeChange = { [weak self] in
             guard let self, let pal = self.embeddedPalette else { return }
