@@ -204,15 +204,13 @@ final class SelectionActionBar: UIView {
             scrollView.addSubview(button)
         }
         updateTextActionVisuals(formatting: lastTextFormatting, activeAction: nil)
-    }
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
-            updateTextActionVisuals(formatting: lastTextFormatting, activeAction: lastActiveTextAction)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (bar: Self, _: UITraitCollection) in
+            bar.updateTextActionVisuals(formatting: bar.lastTextFormatting,
+                                        activeAction: bar.lastActiveTextAction)
         }
     }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     /// Updates dynamic visuals for the 6 Text Selection Bar options (size badge,
     /// live box style swatch, Light/Dark alignment artwork, active highlight).

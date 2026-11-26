@@ -514,12 +514,9 @@ final class TextAlignmentPopoverViewController: UIViewController, BubbleHostedPa
             items.append((mode, btn, iv))
         }
         refresh()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
-            refresh()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (panel: Self, _: UITraitCollection) in
+            panel.refresh()
         }
     }
 
@@ -1513,12 +1510,9 @@ final class TextPinPopoverViewController: UIViewController, BubbleHostedPanel {
         view.addSubview(hintLabel)
 
         refreshPinIcon()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
-            refreshPinIcon()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (panel: Self, _: UITraitCollection) in
+            panel.refreshPinIcon()
         }
     }
 

@@ -9,6 +9,11 @@ import ImagePlayground
 // UIKit owns touch routing. Finger touches navigate; Pencil touches update
 // the session model, which is projected to a non-interactive PencilKit surface.
 final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate {
+    /// V90: Authoritative hosting view controller (`NotebookHostViewController`)
+    /// so all Bar 3 / Selection Bar `showPenPanel` child VCs attach to the exact VC
+    /// that owns `NotebookView`, preventing `UIViewControllerHierarchyInconsistency`.
+    weak var hostViewController: UIViewController?
+
     // The opener wins the hit test while its window is open. A bubble can
     // overlap the same button (especially in the first layout after launch).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -1703,18 +1708,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if kind == .images {
             refreshImageAddMenu()
         }
+        preparedPanel.layer.removeAllAnimations()
+        preparedPanel.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        preparedPanel.transform = .identity
         layoutPreparedPanel()
         if kind == .images {
             // V87 (#12): Always reload recent photos & reset scroll position to top.
             imagePickerGrid.prepareForPresentation()
         }
         preparedPanel.alpha = 0
-        preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
         preparedPanel.isHidden = false
         preparedPanel.isUserInteractionEnabled = true
         bringSubviewToFront(preparedPanel)
         bringSubviewToFront(hoverOverlay)
         preparedPanel.pinAnimationToPointer()
+        preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
         UIView.animate(withDuration: 0.28, delay: 0,
                        usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -2630,6 +2638,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Keep the taller Lasso viewport until the departing button has slid
         // past the mask. Shrinking to the advanced page NOW clips its bottom
         // row at touch-up, making the button seem to disappear instantly.
+        if !withinLasso {
+            popover.layer.removeAllAnimations()
+            popover.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            popover.transform = .identity
+        }
         positionPopover(animated: withinLasso && kind != .lassoAdvanced,
                         keepSize: withinLasso && kind == .lassoAdvanced)
         lassoDepartingButton?.removeFromSuperview()
@@ -2902,6 +2915,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             popover.isHidden = true
             popover.alpha = 1
             popover.transform = .identity
+            popover.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
             return
         }
         UIView.animate(withDuration: 0.17, delay: 0,
@@ -2912,6 +2926,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if self.openPopover == nil {
                 self.popover.isHidden = true
                 self.popover.transform = .identity
+                self.popover.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
             }
         }
     }
@@ -6064,9 +6079,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let origID = stroke.originalImageAssetID ?? assetID
         let origImage = ImageAssetStore.shared.fullImage(for: origID) ?? fullImage
         let wasModified = ImageGeometry.isModifiedFromOriginal(stroke)
-        // V89: Match crop modal orientation to the image's nearest 90° rotation on page.
+        // V89/V90: Match crop modal orientation to the image's nearest 90° rotation on page.
         let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
-        let angle = ImageGeometry.boxTransform(of: stroke, in: refFrame).angle
+        let angle = ImageGeometry.rotationAngle(of: stroke, in: refFrame)
         let quarterTurns = Int((angle / (.pi / 2)).rounded())
         let overlay = ImageCropOverlayView(
             image: fullImage,
@@ -6100,7 +6115,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.updateSelectionOverlay()
             }
         }
-        overlay.onFinish = { [weak self, weak overlay] result in
+        overlay.onFinish = { [weak self, weak overlay] (result: ImageCropOverlayView.CropResult) in
             guard let self else { return }
             if let idx = self.strokeIndex[targetID], self.page.strokes.indices.contains(idx) {
                 let before = self.page.strokes
@@ -6736,6 +6751,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     // The pen/size/palette windows use precisely the same AccessoryBubble,
     private func nearestViewController() -> UIViewController? {
+        if let hostViewController { return hostViewController }
         var responder: UIResponder? = next
         while let current = responder {
             if let vc = current as? UIViewController { return vc }

@@ -69,6 +69,10 @@ final class TextDockView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         configureButtons()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (dock: Self, _: UITraitCollection) in
+            dock.refreshVisuals()
+        }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
@@ -153,13 +157,6 @@ final class TextDockView: UIView {
     @objc private func controlPressed(_ sender: AccessoryButton) {
         guard let control = Control(rawValue: sender.tag) else { return }
         onSelectControl?(control, sender, sender.wasPressedByPencil)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
-            refreshVisuals()
-        }
     }
 
     func update(formatting: TextFormatting, isPinned: Bool,
