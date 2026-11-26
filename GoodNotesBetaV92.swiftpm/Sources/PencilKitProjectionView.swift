@@ -1540,20 +1540,52 @@ final class PencilKitProjectionView: UIView {
         }
     }
 
-    /// Reuse immutable PencilKit strokes for a simple page append, AND fast-path
-    /// Sticky Note / Note-child / Image / Text Box appends without ever touching
-    /// high-resolution paper ink tiles (V88 #3, #6, #7).
+    /// Reuse immutable PencilKit strokes for a simple page append, and update
+    /// Unified Layer 1 segments cleanly for unlocked Sticky Notes, Note-children,
+    /// Images, Text Boxes, Shape Fills, and Pencil strokes.
     func appendCommitted(_ stroke: InkStroke, previousSourceCount: Int,
                          revision: UInt64, dirtyRect: CGRect? = nil,
                          allowsHighResolutionRefresh: Bool = true) -> Bool {
         guard previousSourceCount == committedSourceCount else { return false }
-        if stroke.isNote || stroke.noteParent != nil || stroke.isImage || stroke.isText {
+        if stroke.isImage && stroke.isLocked {
             committedSourceStrokes.append(stroke)
             committedSourceCount += 1
             committedRevision = revision
+            refreshCrispObjects(scope: .underlay, contentChanged: true)
+            onCommittedTilesSwapped?()
+            return true
+        }
+        if stroke.isNote || stroke.noteParent != nil || stroke.isImage || stroke.isText {
+            let effectiveDirty: CGRect? = dirtyRect ?? {
+                var r = Self.referenceBounds(for: stroke)
+                if let parentID = stroke.noteParent,
+                   let parent = committedSourceStrokes.first(where: { $0.id == parentID }) {
+                    let pr = Self.referenceBounds(for: parent)
+                    if !pr.isNull { r = r.isNull ? pr : r.union(pr) }
+                }
+                return r.isNull || r.isEmpty ? nil : r
+            }()
+            if !zoomTiles.isEmpty, effectiveDirty != nil, baselineValidTileRevision == nil {
+                baselineValidTileRevision = tileRevisionCounter
+            }
+            tileRevisionCounter &+= 1
+            committedSourceStrokes.append(stroke)
+            if !hiddenStrokeIDs.contains(stroke.id) {
+                let visible = hiddenStrokeIDs.isEmpty
+                    ? committedSourceStrokes
+                    : committedSourceStrokes.filter { !hiddenStrokeIDs.contains($0.id) }
+                buildLayer1BakeSegments(from: visible)
+            }
+            hasCommittedPaperInkProjection = true
+            committedSourceCount += 1
+            committedRevision = revision
             if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
-            let scope: ObjectLayerScope = (stroke.isImage && stroke.isLocked) ? .underlay : .foreground
-            refreshCrispObjects(scope: scope, contentChanged: true)
+            refreshCrispObjects(scope: .foreground, contentChanged: true)
+            syncCommittedCanvasVisibility()
+            if allowsHighResolutionRefresh {
+                let rects: [CGRect]? = zoomTiles.isEmpty ? nil : effectiveDirty.map { [$0] }
+                requestHighResolutionRefresh(dirtyRects: rects, after: 0)
+            }
             return true
         }
         guard !stroke.samples.isEmpty else { return false }
@@ -1572,8 +1604,8 @@ final class PencilKitProjectionView: UIView {
             }
             if Self.layer(for: stroke) == 1 {
                 if stroke.tool == .pencil && !stroke.isClosedFragment {
-                    if !committedHasPencilStrokes {
-                        // V89: First Buntstift stroke after Pen/Shape strokes —
+                    if !committedHasHybridLayer1 {
+                        // V89/V92: First hybrid Layer-1 stroke after Pen/Shape strokes —
                         // populate ALL existing Layer-1 strokes into segments so
                         // hybrid tile bakes never erase preceding Pen ink!
                         let visible = hiddenStrokeIDs.isEmpty
@@ -1590,8 +1622,8 @@ final class PencilKitProjectionView: UIView {
                             committedLayer1Segments.append(.pencil([entry]))
                         }
                     }
-                } else if committedHasPencilStrokes {
-                    // Preserve exact z-order for strokes drawn on top of Buntstift.
+                } else if committedHasHybridLayer1 || stroke.appearance.fillOpacity > 0 {
+                    // Preserve exact z-order for strokes/fills drawn on top of hybrid Layer 1 items.
                     let visible = hiddenStrokeIDs.isEmpty
                         ? committedSourceStrokes
                         : committedSourceStrokes.filter { !hiddenStrokeIDs.contains($0.id) }
