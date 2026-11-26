@@ -11302,8 +11302,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // V91 (#6): Very slight speed-adaptive latency tuning — when drawing faster,
                 // gently trim stabilization radius by up to 18% for crisp low-lag tracking.
                 let speedFactor = max(0.0, min(1.0, (liveStrokeSpeedPtPerSec - 180.0) / 1400.0))
-                let adjusted = effectiveStabilization(for: page.strokes[page.strokes.count - 1]) *
-                    (1.0 - 0.18 * speedFactor)
+                let baseStab = effectiveStabilization(for: page.strokes[page.strokes.count - 1])
+                let adjusted = Int((CGFloat(baseStab) * (1.0 - 0.18 * speedFactor)).rounded())
                 if adjusted > 0 { stabilizeCurrentStroke(amount: adjusted) }
                 if tool == .drawShape, update.timestamp - lastShapePreviewTime >= 0.09 {
                     lastShapePreviewTime = update.timestamp
