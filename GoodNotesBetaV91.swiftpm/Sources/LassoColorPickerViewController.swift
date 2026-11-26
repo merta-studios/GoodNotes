@@ -5,6 +5,8 @@ import UIKit
 // to the app and preserves the exact selected RGB color via the caller.
 final class LassoColorPickerViewController: UIViewController {
     var onChange: ((UIColor) -> Void)?
+    var onClearColor: (() -> Void)?
+    var allowsClearColor = false { didSet { clearButton.isHidden = !allowsClearColor } }
     var showsDoneButton = true { didSet { doneButton.isHidden = !showsDoneButton } }
     var heading = "Lasso-Farbe" { didSet { titleLabel.text = heading } }
     private var hue: CGFloat = 0
@@ -15,6 +17,7 @@ final class LassoColorPickerViewController: UIViewController {
     private let saturationSlider = UISlider()
     private let brightnessSlider = UISlider()
     private let titleLabel = UILabel()
+    private let clearButton = UIButton(type: .system)
     private let doneButton = UIButton(type: .system)
     private let gradients = [CAGradientLayer(), CAGradientLayer(), CAGradientLayer()]
 
@@ -69,6 +72,12 @@ final class LassoColorPickerViewController: UIViewController {
             slider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
             view.addSubview(slider)
         }
+        clearButton.setTitle("Keine Farbe", for: .normal)
+        clearButton.titleLabel?.font = AppTheme.futuraDemi(16)
+        clearButton.setTitleColor(.systemRed, for: .normal)
+        clearButton.addTarget(self, action: #selector(clearTapped), for: .touchUpInside)
+        view.addSubview(clearButton)
+        clearButton.isHidden = !allowsClearColor
         doneButton.setTitle("Fertig", for: .normal)
         doneButton.titleLabel?.font = AppTheme.futuraDemi(17)
         doneButton.addTarget(self, action: #selector(close), for: .touchUpInside)
@@ -90,7 +99,13 @@ final class LassoColorPickerViewController: UIViewController {
             slider.frame = CGRect(x: 25, y: y + 29, width: w - 50, height: 34)
             gradients[index].frame = CGRect(x: 37, y: y + 42, width: w - 74, height: 8)
         }
+        clearButton.frame = CGRect(x: 22, y: 314, width: 120, height: 38)
         doneButton.frame = CGRect(x: w - 110, y: 314, width: 85, height: 38)
+    }
+
+    @objc private func clearTapped() {
+        onClearColor?()
+        dismiss(animated: true)
     }
 
     @objc private func sliderChanged() {

@@ -535,10 +535,104 @@ private final class PhotoLibraryTileCell: UICollectionViewCell {
     }
 }
 
-// MARK: - Image Tool Settings (V87 #17 & #18: Locked Images Manager)
+// MARK: - Image Tool Settings (V91 #4: Locked Images 2-Column Square Grid)
 
-/// Settings panel inside the Bilder window that lists all locked background
-/// images on the current page and lets the user unlock them individually or all at once.
+/// Interactive unlock pill with smooth hover lift, border glow, and spring press feedback.
+private final class LockedImageUnlockButton: AccessoryButton {
+    private let iconView = UIImageView()
+    private let titleLbl = UILabel()
+    private let greenTint = UIColor(red: 0.18, green: 0.65, blue: 0.32, alpha: 1)
+
+    init(title: String = "Entsperren", icon: UIImage?) {
+        super.init(frame: .zero)
+        highlightsSurface = false
+        layer.cornerRadius = 15
+        layer.borderWidth = 1
+        clipsToBounds = true
+
+        iconView.image = icon
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        titleLbl.text = title
+        titleLbl.font = AppTheme.futuraDemi(12.5)
+        titleLbl.textColor = greenTint
+        titleLbl.textAlignment = .center
+        titleLbl.isUserInteractionEnabled = false
+        addSubview(titleLbl)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+        applyVisualState(animated: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(title:icon:)") }
+
+    override var isHighlighted: Bool {
+        didSet { applyVisualState(animated: true) }
+    }
+
+    override var isPencilHovered: Bool {
+        didSet { applyVisualState(animated: true) }
+    }
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        isPencilHovered = recognizer.state == .began || recognizer.state == .changed
+    }
+
+    private func applyVisualState(animated: Bool) {
+        let active = isHighlighted
+        let hovered = isPencilHovered
+        let bg: UIColor
+        let border: UIColor
+        let scale: CGFloat
+        if active {
+            bg = greenTint.withAlphaComponent(0.28)
+            border = greenTint.withAlphaComponent(0.60)
+            scale = 0.94
+        } else if hovered {
+            bg = greenTint.withAlphaComponent(0.22)
+            border = greenTint.withAlphaComponent(0.42)
+            scale = 1.03
+        } else {
+            bg = greenTint.withAlphaComponent(0.13)
+            border = greenTint.withAlphaComponent(0.22)
+            scale = 1.0
+        }
+        let apply = {
+            self.backgroundColor = bg
+            self.layer.borderColor = border.cgColor
+            self.transform = CGAffineTransform(scaleX: scale, y: scale)
+        }
+        if animated {
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           usingSpringWithDamping: 0.78, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height
+        let iconS: CGFloat = 14
+        let textW = titleLbl.sizeThatFits(CGSize(width: bounds.width, height: h)).width
+        let gap: CGFloat = 5
+        let total = iconS + gap + textW
+        let startX = max(6, (bounds.width - total) * 0.5)
+        iconView.frame = CGRect(x: startX, y: (h - iconS) * 0.5, width: iconS, height: iconS)
+        titleLbl.frame = CGRect(x: startX + iconS + gap, y: 0,
+                                width: min(textW + 2, max(1, bounds.width - startX - iconS - gap - 4)),
+                                height: h)
+    }
+}
+
+/// Settings panel inside the Bilder window: section header "Gesperrte Bilder",
+/// description below, and a clean 2-per-row square thumbnail grid showing ONLY
+/// each square image and its interactive "Entsperren" button underneath (V91 #4).
 final class ImageToolSettingsView: UIView {
     struct LockedItem {
         let strokeID: UUID
@@ -550,19 +644,28 @@ final class ImageToolSettingsView: UIView {
     var onUnlock: ((UUID) -> Void)?
     var onUnlockAll: (() -> Void)?
 
+    private let sectionTitleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let scrollView = UIScrollView()
     private let emptyContainer = UIView()
     private let emptyIconView = UIImageView()
     private let emptyTitleLabel = UILabel()
     private let emptyHintLabel = UILabel()
-    private let unlockAllButton = UIButton(type: .system)
-    private var rowViews: [UIView] = []
+    private let unlockAllButton = LockedImageUnlockButton(
+        title: "Alle entsperren",
+        icon: ImageToolSettingsView.scaledAsset("B01UnlockGreen", size: 16)
+    )
+    private var tileViews: [UIView] = []
     private var items: [LockedItem] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+
+        sectionTitleLabel.text = "Gesperrte Bilder"
+        sectionTitleLabel.font = AppTheme.futuraDemi(16)
+        sectionTitleLabel.textColor = AppTheme.ink
+        addSubview(sectionTitleLabel)
 
         subtitleLabel.text = "Gesperrte Bilder liegen im Hintergrund und lassen sich nicht auswählen."
         subtitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
@@ -575,15 +678,7 @@ final class ImageToolSettingsView: UIView {
         scrollView.alwaysBounceVertical = false
         addSubview(scrollView)
 
-        let unlockIcon = Self.scaledAsset("B01UnlockGreen", size: 17)
-        var allStyle = UIButton.Configuration.tinted()
-        allStyle.title = "Alle entsperren"
-        allStyle.image = unlockIcon ?? UIImage(systemName: "lock.open.fill")
-        allStyle.imagePadding = 6
-        allStyle.cornerStyle = .capsule
-        allStyle.baseForegroundColor = UIColor(red: 0.20, green: 0.66, blue: 0.33, alpha: 1)
-        allStyle.baseBackgroundColor = UIColor(red: 0.20, green: 0.66, blue: 0.33, alpha: 0.14)
-        unlockAllButton.configuration = allStyle
+        unlockAllButton.layer.cornerRadius = 18
         unlockAllButton.addTarget(self, action: #selector(unlockAllTapped), for: .touchUpInside)
         unlockAllButton.isHidden = true
         addSubview(unlockAllButton)
@@ -622,31 +717,32 @@ final class ImageToolSettingsView: UIView {
                        cropRect: stroke.imageCropRect,
                        indexLabel: "Bild \(idx + 1)")
         }
-        rowViews.forEach { $0.removeFromSuperview() }
-        rowViews.removeAll()
+        tileViews.forEach { $0.removeFromSuperview() }
+        tileViews.removeAll()
 
         let empty = items.isEmpty
         emptyContainer.isHidden = !empty
         scrollView.isHidden = empty
-        subtitleLabel.isHidden = empty
         unlockAllButton.isHidden = items.count < 2
 
         for (index, item) in items.enumerated() {
-            let row = makeRow(for: item, tag: index)
-            scrollView.addSubview(row)
-            rowViews.append(row)
+            let tile = makeTile(for: item, tag: index)
+            scrollView.addSubview(tile)
+            tileViews.append(tile)
         }
         setNeedsLayout()
     }
 
-    private func makeRow(for item: LockedItem, tag: Int) -> UIView {
+    private func makeTile(for item: LockedItem, tag: Int) -> UIView {
         let card = UIView()
         card.backgroundColor = UIColor { trait in
             trait.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.08)
-                : UIColor.black.withAlphaComponent(0.045)
+                ? UIColor.white.withAlphaComponent(0.07)
+                : UIColor.black.withAlphaComponent(0.04)
         }
         card.layer.cornerRadius = 14
+        card.layer.borderWidth = 0.75
+        card.layer.borderColor = AppTheme.border.cgColor
         card.clipsToBounds = true
 
         let thumb = UIImageView()
@@ -660,35 +756,10 @@ final class ImageToolSettingsView: UIView {
         thumb.tag = 101
         card.addSubview(thumb)
 
-        let title = UILabel()
-        title.text = item.indexLabel
-        title.font = AppTheme.futuraDemi(14)
-        title.textColor = AppTheme.ink
-        title.tag = 102
-        card.addSubview(title)
-
-        let badge = UILabel()
-        badge.text = "Im Hintergrund gesperrt"
-        badge.font = UIFont.systemFont(ofSize: 11.5, weight: .regular)
-        badge.textColor = AppTheme.muted
-        badge.tag = 103
-        card.addSubview(badge)
-
-        let button = UIButton(type: .system)
-        var style = UIButton.Configuration.tinted()
-        style.title = "Entsperren"
-        style.image = Self.scaledAsset("B01UnlockGreen", size: 15)
-        style.imagePadding = 5
-        style.cornerStyle = .capsule
-        style.baseBackgroundColor = UIColor(red: 0.20, green: 0.66, blue: 0.33, alpha: 0.14)
-        style.baseForegroundColor = UIColor(red: 0.20, green: 0.66, blue: 0.33, alpha: 1)
-        style.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 12)
-        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = AppTheme.futuraDemi(12.5)
-            return out
-        }
-        button.configuration = style
+        let button = LockedImageUnlockButton(
+            title: "Entsperren",
+            icon: Self.scaledAsset("B01UnlockGreen", size: 14)
+        )
         button.tag = tag
         button.addTarget(self, action: #selector(unlockRowTapped(_:)), for: .touchUpInside)
         button.accessibilityIdentifier = "unlockButton"
@@ -718,11 +789,19 @@ final class ImageToolSettingsView: UIView {
         super.layoutSubviews()
         let pad: CGFloat = 14
         let contentW = max(120, bounds.width - pad * 2)
+
+        sectionTitleLabel.frame = CGRect(x: pad, y: 2, width: contentW, height: 22)
+        let subSize = subtitleLabel.sizeThatFits(CGSize(width: contentW, height: 60))
+        subtitleLabel.frame = CGRect(x: pad, y: sectionTitleLabel.frame.maxY + 4,
+                                     width: contentW, height: subSize.height)
+        let bodyTop = subtitleLabel.frame.maxY + 12
+
         if !emptyContainer.isHidden {
-            emptyContainer.frame = bounds
+            emptyContainer.frame = CGRect(x: 0, y: bodyTop, width: bounds.width,
+                                          height: max(0, bounds.height - bodyTop))
             let hintSize = emptyHintLabel.sizeThatFits(CGSize(width: contentW - 16, height: 100))
             let totalH = 38 + 10 + 22 + 8 + hintSize.height
-            var y = max(16, (bounds.height - totalH) * 0.45)
+            var y = max(12, (emptyContainer.bounds.height - totalH) * 0.44)
             emptyIconView.frame = CGRect(x: (bounds.width - 42) / 2, y: y, width: 42, height: 38)
             y += 48
             emptyTitleLabel.frame = CGRect(x: pad, y: y, width: contentW, height: 22)
@@ -730,41 +809,40 @@ final class ImageToolSettingsView: UIView {
             emptyHintLabel.frame = CGRect(x: pad + 8, y: y, width: contentW - 16, height: hintSize.height)
             return
         }
-        let subSize = subtitleLabel.sizeThatFits(CGSize(width: contentW, height: 60))
-        subtitleLabel.frame = CGRect(x: pad, y: 4, width: contentW, height: subSize.height)
+
         let footerH: CGFloat = unlockAllButton.isHidden ? 0 : 48
-        let scrollTop = subtitleLabel.frame.maxY + 10
-        scrollView.frame = CGRect(x: 0, y: scrollTop,
+        scrollView.frame = CGRect(x: 0, y: bodyTop,
                                   width: bounds.width,
-                                  height: max(0, bounds.height - scrollTop - footerH))
-        let rowHeight: CGFloat = 68
-        let rowGap: CGFloat = 8
-        var y: CGFloat = 2
-        for card in rowViews {
-            card.frame = CGRect(x: pad, y: y, width: contentW, height: rowHeight)
-            if let thumb = card.viewWithTag(101) {
-                thumb.frame = CGRect(x: 8, y: 8, width: 52, height: 52)
-            }
+                                  height: max(0, bounds.height - bodyTop - footerH))
+        let colGap: CGFloat = 10
+        let rowGap: CGFloat = 10
+        let tileW = floor((contentW - colGap) * 0.5)
+        let innerPad: CGFloat = 8
+        let thumbSide = max(44, tileW - innerPad * 2)
+        let btnH: CGFloat = 32
+        let tileH = innerPad + thumbSide + 8 + btnH + innerPad
+
+        for (index, card) in tileViews.enumerated() {
+            let col = index % 2
+            let row = index / 2
+            let x = pad + CGFloat(col) * (tileW + colGap)
+            let y = 2 + CGFloat(row) * (tileH + rowGap)
+            card.frame = CGRect(x: x, y: y, width: tileW, height: tileH)
+            card.viewWithTag(101)?.frame = CGRect(x: innerPad, y: innerPad,
+                                                  width: thumbSide, height: thumbSide)
             if let button = card.subviews.first(where: { $0.accessibilityIdentifier == "unlockButton" }) {
-                let btnSize = button.sizeThatFits(CGSize(width: 130, height: 34))
-                let bw = max(92, min(116, btnSize.width))
-                let bh = max(32, btnSize.height)
-                button.frame = CGRect(x: card.bounds.width - bw - 10,
-                                      y: (rowHeight - bh) / 2,
-                                      width: bw, height: bh)
-                let textX: CGFloat = 70
-                let textW = max(40, button.frame.minX - textX - 8)
-                card.viewWithTag(102)?.frame = CGRect(x: textX, y: 15, width: textW, height: 19)
-                card.viewWithTag(103)?.frame = CGRect(x: textX, y: 36, width: textW, height: 16)
+                button.frame = CGRect(x: innerPad, y: innerPad + thumbSide + 8,
+                                      width: thumbSide, height: btnH)
             }
-            y += rowHeight + rowGap
         }
-        scrollView.contentSize = CGSize(width: bounds.width, height: max(0, y + 4))
+        let rows = (tileViews.count + 1) / 2
+        let totalHeight = rows > 0 ? (2 + CGFloat(rows) * tileH + CGFloat(max(0, rows - 1)) * rowGap + 8) : 0
+        scrollView.contentSize = CGSize(width: bounds.width, height: totalHeight)
         let needsScroll = scrollView.contentSize.height > scrollView.bounds.height + 1
         scrollView.isScrollEnabled = needsScroll
         scrollView.alwaysBounceVertical = needsScroll
         if !unlockAllButton.isHidden {
-            let btnW = min(contentW, 190)
+            let btnW = min(contentW, 196)
             unlockAllButton.frame = CGRect(x: (bounds.width - btnW) / 2,
                                            y: bounds.height - footerH + 6,
                                            width: btnW, height: 36)

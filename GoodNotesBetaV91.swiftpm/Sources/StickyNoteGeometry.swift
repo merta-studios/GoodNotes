@@ -86,19 +86,18 @@ enum StickyNoteGeometry {
                 CGPoint(x: rect.maxX - fold, y: rect.maxY)]
     }
 
-    /// Any non-note, unlocked object (pen, highlighter, pencil, shape, tape, image) can attach.
+    /// Any non-note, unlocked object (pen, highlighter, pencil, shape, tape, image, text box) can attach (V91).
     static func canAttach(_ stroke: InkStroke) -> Bool {
-        !stroke.isNote && !stroke.isLocked && !stroke.isText
+        !stroke.isNote && !stroke.isLocked
     }
 
-    /// V87 (#6): Returns true if any painted part of `stroke` (including visual
-    /// stroke half-width, filled shape interior, or image quad) lies inside or
-    /// even touches the boundary of `noteRect`. Used when shrinking a Sticky
-    /// Note to silently detach child objects left completely outside.
+    /// V87 (#6) + V91: Returns true if any painted part of `stroke` (including visual
+    /// stroke half-width, filled shape interior, image quad, or text box quad) lies
+    /// inside or even touches the boundary of `noteRect`.
     static func touchesOrIntersects(_ stroke: InkStroke, noteRect: CGRect) -> Bool {
         guard noteRect.width > 0, noteRect.height > 0 else { return false }
-        if stroke.isImage {
-            let corners = ImageGeometry.corners(of: stroke)
+        if stroke.isImage || stroke.isText {
+            let corners = stroke.isImage ? ImageGeometry.corners(of: stroke) : TextBoxGeometry.corners(of: stroke)
             guard corners.count == 4 else { return false }
             let noteCorners = [
                 CGPoint(x: noteRect.minX, y: noteRect.minY),

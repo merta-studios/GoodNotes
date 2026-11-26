@@ -19,6 +19,8 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     var onSingleReset: (() -> Void)?
     /// V88 (#15): Embedded slide-in mode inside Textfeld-Stil ("Erweitert").
     var embeddedBackHandler: (() -> Void)?
+    /// V91 (#16): Hide top-left Settings button for the Text Tool color palette exception.
+    var hideSettingsButton: Bool = false
     var allowsClearColor: Bool = false
     var onClearColor: (() -> Void)?
     var selectionFill: Int? { didSet {
@@ -207,7 +209,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         titleLabel.text = settingPage ? "Einstellungen" :
             (customTitle ?? (addingFromDock ? "Farbe hinzufügen" :
             onSelectionColor != nil ? "Farbe ändern" : "Farbe"))
-        optionsButton.isHidden = settingPage || addingFromDock || isEmbedded
+        optionsButton.isHidden = settingPage || addingFromDock || isEmbedded || hideSettingsButton
         back.isHidden = !settingPage && !isEmbedded
         tabs.isHidden = settingPage || addingFromDock
         grid.isHidden = settingPage || (!addingFromDock && tabs.selectedSegmentIndex != 0)

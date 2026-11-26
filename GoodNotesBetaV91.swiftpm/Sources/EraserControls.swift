@@ -627,11 +627,10 @@ final class EmptyRadialBar: UIView {
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    /// Exact arc path used identically for rendering and hit-testing (V89).
-    /// Keeps the V88 curvature, thickness (48.6 pt), corner radius (11 pt),
-    /// inner distance (61.2 pt), and right-side endpoint identical, while
-    /// extending strictly leftward in every quadrant until the arc spans a
-    /// full 90° (`π/2`).
+    /// Exact arc path used identically for rendering and hit-testing (V91).
+    /// Preserves the exact V89 curvature, thickness (48.6 pt), corner radius (11 pt),
+    /// inner distance (61.2 pt), circle center, and visible arc midpoint, while
+    /// expanding symmetrically from 90° to 100° of 360° (`100 * π / 180`).
     private func arcPath() -> UIBezierPath {
         let hoverCenter = CGPoint(x: bounds.midX, y: bounds.midY)
         let radius: CGFloat = 142.0
@@ -645,21 +644,24 @@ final class EmptyRadialBar: UIView {
         let center = CGPoint(x: hoverCenter.x - centerOffset * cos(midAngle),
                              y: hoverCenter.y - centerOffset * sin(midAngle))
         let baseSpan = min(CGFloat.pi * 0.72, (.pi / 2) * (126.0 / max(1, radius)))
-        let span: CGFloat = .pi / 2
-        let extraSpan = max(0, span - baseSpan)
+        let span90: CGFloat = .pi / 2
+        let extraSpan = max(0, span90 - baseSpan)
         let baseStart = midAngle - baseSpan / 2
         let baseEnd = midAngle + baseSpan / 2
-        // Always anchor the right endpoint identically and extend the left
-        // endpoint further left to reach an exact 90° arc in all 4 sectors.
-        let start: CGFloat
-        let end: CGFloat
+        let start90: CGFloat
+        let end90: CGFloat
         if cos(baseStart) < cos(baseEnd) {
-            start = baseStart - extraSpan
-            end = baseEnd
+            start90 = baseStart - extraSpan
+            end90 = baseEnd
         } else {
-            start = baseStart
-            end = baseEnd + extraSpan
+            start90 = baseStart
+            end90 = baseEnd + extraSpan
         }
+        // Keep exact current position & midpoint unchanged, widen span to 100° of 360°.
+        let arcMid = (start90 + end90) * 0.5
+        let span: CGFloat = 100.0 * .pi / 180.0
+        let start = arcMid - span * 0.5
+        let end = arcMid + span * 0.5
         let corner: CGFloat = 11
         func point(_ r: CGFloat, _ t: CGFloat) -> CGPoint {
             CGPoint(x: center.x + r * cos(t), y: center.y + r * sin(t))
@@ -714,9 +716,13 @@ final class EmptyRadialBar: UIView {
         ctx.addPath(path.cgPath)
         ctx.setFillColor(AppTheme.surface.cgColor)
         ctx.fillPath()
+        // V91 (#2): Slightly thinner and brighter/lighter border around the radial arc.
+        let borderTint: UIColor = traitCollection.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.24)
+            : UIColor(white: 0.78, alpha: 0.85)
         ctx.addPath(path.cgPath)
-        ctx.setStrokeColor(AppTheme.border.cgColor)
-        ctx.setLineWidth(1)
+        ctx.setStrokeColor(borderTint.cgColor)
+        ctx.setLineWidth(0.65)
         ctx.strokePath()
     }
 }
