@@ -1,0 +1,1189 @@
+import CoreGraphics
+import Foundation
+import UIKit
+
+/// Text alignment modes for V88 Text Tool.
+enum TextAlignmentMode: String, Codable, CaseIterable {
+    case left, center, right
+
+    var nsAlignment: NSTextAlignment {
+        switch self {
+        case .left: return .left
+        case .center: return .center
+        case .right: return .right
+        }
+    }
+
+    var placeholderSymbol: String {
+        switch self {
+        case .left: return "text.alignleft"
+        case .center: return "text.aligncenter"
+        case .right: return "text.alignright"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .left: return "Linksbündig"
+        case .center: return "Zentriert"
+        case .right: return "Rechtsbündig"
+        }
+    }
+
+    /// V89 Blattwerk icon name: green when selected, black (Light Mode) or
+    /// white (Dark Mode) when unselected.
+    func assetName(selected: Bool, traits: UITraitCollection) -> String {
+        let base: String
+        switch self {
+        case .left:   base = "B02TextLeft"
+        case .center: base = "B02TextCenter"
+        case .right:  base = "B02TextRight"
+        }
+        if selected { return base + "Green" }
+        return base + (traits.userInterfaceStyle == .dark ? "White" : "Black")
+    }
+
+    func iconImage(selected: Bool, traits: UITraitCollection) -> UIImage? {
+        UIImage(named: assetName(selected: selected, traits: traits),
+                in: .module, compatibleWith: traits)?.withRenderingMode(.alwaysOriginal)
+    }
+}
+
+/// Visual box style applied behind a canvas text box (V88 #15).
+/// Slot 0 (`isNone == true`) is the fixed "Kein Stil" preset that can neither
+/// be deleted nor moved.
+struct TextBoxStyle: Codable, Equatable, Identifiable {
+    var id: UUID = UUID()
+    var isNone: Bool = false
+    var backgroundColorHex: String? = nil
+    var borderColorHex: String? = nil
+    /// 0...20 pt (corresponding linearly to 0%...100% corner roundness).
+    var cornerRadiusPt: CGFloat = 0
+    var hasShadow: Bool = false
+    /// 0...20 pt border stroke width.
+    var borderWidthPt: CGFloat = 0
+    /// 0...20 pt inner text inset (Rahmenabstand).
+    var paddingPt: CGFloat = 6
+
+    static let noneID = UUID(uuidString: "00000000-0000-4000-8000-000000000088")!
+
+    static let none = TextBoxStyle(
+        id: noneID,
+        isNone: true,
+        backgroundColorHex: nil,
+        borderColorHex: nil,
+        cornerRadiusPt: 0,
+        hasShadow: false,
+        borderWidthPt: 0,
+        paddingPt: 6
+    )
+
+    /// Clean default presets (slot 0 = fixed "Kein Stil", plus 6 balanced presets
+    /// leaving room up to the 10-preset cap so the user can add custom styles).
+    static func defaultPresets() -> [TextBoxStyle] {
+        [
+            .none,
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000101")!,
+                isNone: false,
+                backgroundColorHex: "FFFFFF",
+                borderColorHex: "C7C7CC",
+                cornerRadiusPt: 10,
+                hasShadow: true,
+                borderWidthPt: 1,
+                paddingPt: 10
+            ),
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000102")!,
+                isNone: false,
+                backgroundColorHex: "FFF6B8",
+                borderColorHex: "E5C85C",
+                cornerRadiusPt: 10,
+                hasShadow: true,
+                borderWidthPt: 2,
+                paddingPt: 10
+            ),
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000103")!,
+                isNone: false,
+                backgroundColorHex: "DCF5E4",
+                borderColorHex: "4AA96C",
+                cornerRadiusPt: 10,
+                hasShadow: false,
+                borderWidthPt: 2,
+                paddingPt: 10
+            ),
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000104")!,
+                isNone: false,
+                backgroundColorHex: "DCEEFF",
+                borderColorHex: "3D8CE8",
+                cornerRadiusPt: 10,
+                hasShadow: false,
+                borderWidthPt: 2,
+                paddingPt: 10
+            ),
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000105")!,
+                isNone: false,
+                backgroundColorHex: "FFE3E3",
+                borderColorHex: "E05A5A",
+                cornerRadiusPt: 16,
+                hasShadow: true,
+                borderWidthPt: 2,
+                paddingPt: 10
+            ),
+            TextBoxStyle(
+                id: UUID(uuidString: "00000000-0000-4000-8000-000000000106")!,
+                isNone: false,
+                backgroundColorHex: "26282B",
+                borderColorHex: "4B4F55",
+                cornerRadiusPt: 10,
+                hasShadow: true,
+                borderWidthPt: 1,
+                paddingPt: 10
+            )
+        ]
+    }
+
+    /// Compares visual styling independent of preset UUID.
+    func matchesVisually(_ other: TextBoxStyle) -> Bool {
+        isNone == other.isNone &&
+        backgroundColorHex == other.backgroundColorHex &&
+        borderColorHex == other.borderColorHex &&
+        abs(cornerRadiusPt - other.cornerRadiusPt) < 0.01 &&
+        hasShadow == other.hasShadow &&
+        abs(borderWidthPt - other.borderWidthPt) < 0.01 &&
+        abs(paddingPt - other.paddingPt) < 0.01
+    }
+
+    var cornerRadiusPercent: Int {
+        Int(((max(0, min(20, cornerRadiusPt)) / 20.0) * 100.0).rounded())
+    }
+}
+
+/// Complete persisted formatting state for Text Tool & individual text boxes.
+struct TextFormatting: Codable, Equatable {
+    var colorHex: String = "1D1B1C"
+    var fontSize: Int = 25
+    var fontFamily: String = "Helvetica"
+    var isBold: Bool = false
+    var isItalic: Bool = false
+    var isUnderline: Bool = false
+    var isStrikethrough: Bool = false
+    var alignment: TextAlignmentMode = .left
+    /// 0...100 integer scale (default 20 ≈ 1.25x line height).
+    var lineSpacing: Int = 20
+    var boxStyle: TextBoxStyle = .none
+
+    enum CodingKeys: String, CodingKey {
+        case colorHex, fontSize, fontFamily, isBold, isItalic,
+             isUnderline, isStrikethrough, alignment, lineSpacing, boxStyle
+    }
+
+    init(colorHex: String = "1D1B1C",
+         fontSize: Int = 25,
+         fontFamily: String = "Helvetica",
+         isBold: Bool = false,
+         isItalic: Bool = false,
+         isUnderline: Bool = false,
+         isStrikethrough: Bool = false,
+         alignment: TextAlignmentMode = .left,
+         lineSpacing: Int = 20,
+         boxStyle: TextBoxStyle = .none) {
+        self.colorHex = colorHex
+        self.fontSize = fontSize
+        self.fontFamily = fontFamily
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.isUnderline = isUnderline
+        self.isStrikethrough = isStrikethrough
+        self.alignment = alignment
+        self.lineSpacing = lineSpacing
+        self.boxStyle = boxStyle
+    }
+
+    /// V89: Backwards-compatible decoding for V88 saved notebooks & preferences
+    /// that did not yet persist `lineSpacing`.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "1D1B1C"
+        fontSize = try c.decodeIfPresent(Int.self, forKey: .fontSize) ?? 25
+        fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? "Helvetica"
+        isBold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? false
+        isItalic = try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? false
+        isUnderline = try c.decodeIfPresent(Bool.self, forKey: .isUnderline) ?? false
+        isStrikethrough = try c.decodeIfPresent(Bool.self, forKey: .isStrikethrough) ?? false
+        alignment = try c.decodeIfPresent(TextAlignmentMode.self, forKey: .alignment) ?? .left
+        lineSpacing = try c.decodeIfPresent(Int.self, forKey: .lineSpacing) ?? 20
+        boxStyle = try c.decodeIfPresent(TextBoxStyle.self, forKey: .boxStyle) ?? .none
+    }
+
+    var hasAnyFormatToggle: Bool {
+        isBold || isItalic || isUnderline || isStrikethrough
+    }
+}
+
+/// Per-character style override range (UTF-16 offsets matching `NSRange`) for
+/// inline Format (Bold/Italic/Underline/Strikethrough) and Color selections in
+/// `.textEdit` mode (V89).
+struct TextStyleRun: Codable, Equatable {
+    var location: Int
+    var length: Int
+    var colorHex: String?
+    var isBold: Bool?
+    var isItalic: Bool?
+    var isUnderline: Bool?
+    var isStrikethrough: Bool?
+
+    var hasAnyOverride: Bool {
+        colorHex != nil || isBold != nil || isItalic != nil ||
+        isUnderline != nil || isStrikethrough != nil
+    }
+}
+
+/// Model payload stored on an `InkStroke` when `isText == true`.
+struct TextBoxData: Codable, Equatable {
+    var text: String
+    var formatting: TextFormatting
+    var styleRuns: [TextStyleRun] = []
+
+    enum CodingKeys: String, CodingKey {
+        case text, formatting, styleRuns
+    }
+
+    init(text: String, formatting: TextFormatting, styleRuns: [TextStyleRun] = []) {
+        self.text = text
+        self.formatting = formatting
+        self.styleRuns = styleRuns
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decode(String.self, forKey: .text)
+        formatting = try c.decode(TextFormatting.self, forKey: .formatting)
+        styleRuns = try c.decodeIfPresent([TextStyleRun].self, forKey: .styleRuns) ?? []
+    }
+
+    /// Builds the full attributed string applying base `formatting` plus any
+    /// per-range inline `styleRuns` (Color / B / I / U / S).
+    func attributedString(scale: CGFloat, textOverride: String? = nil) -> NSAttributedString {
+        let source = textOverride ?? text
+        let result = NSMutableAttributedString(
+            string: source,
+            attributes: TextToolPreferences.attributes(for: formatting, scale: scale)
+        )
+        let totalLen = (source as NSString).length
+        guard totalLen > 0, !styleRuns.isEmpty else { return result }
+        let scaledFontSize = CGFloat(formatting.fontSize) * scale
+        for run in styleRuns {
+            let start = max(0, min(totalLen, run.location))
+            let end = max(start, min(totalLen, run.location + run.length))
+            let len = end - start
+            guard len > 0 else { continue }
+            let range = NSRange(location: start, length: len)
+            if let hex = run.colorHex {
+                result.addAttribute(.foregroundColor, value: PenPalette.color(hex), range: range)
+            }
+            if run.isBold != nil || run.isItalic != nil {
+                let effBold = run.isBold ?? formatting.isBold
+                let effItalic = run.isItalic ?? formatting.isItalic
+                let font = TextToolPreferences.resolveFont(
+                    family: formatting.fontFamily,
+                    size: scaledFontSize,
+                    bold: effBold,
+                    italic: effItalic
+                )
+                result.addAttribute(.font, value: font, range: range)
+            }
+            if let u = run.isUnderline {
+                if u {
+                    result.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+                } else {
+                    result.removeAttribute(.underlineStyle, range: range)
+                }
+            }
+            if let s = run.isStrikethrough {
+                if s {
+                    result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+                } else {
+                    result.removeAttribute(.strikethroughStyle, range: range)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Returns per-character effective style flags across `range`:
+    /// `true` if ALL characters have it ON, `false` if ALL have it OFF,
+    /// `nil` if the selection is MIXED (displayed unselected in Format popover).
+    func effectiveFlags(in range: NSRange) -> (bold: Bool?, italic: Bool?, underline: Bool?, strikethrough: Bool?) {
+        let totalLen = (text as NSString).length
+        guard totalLen > 0, range.length > 0 else {
+            return (formatting.isBold, formatting.isItalic, formatting.isUnderline, formatting.isStrikethrough)
+        }
+        let start = max(0, min(totalLen, range.location))
+        let end = max(start, min(totalLen, range.location + range.length))
+        guard end > start else {
+            return (formatting.isBold, formatting.isItalic, formatting.isUnderline, formatting.isStrikethrough)
+        }
+        var boldState: Bool? = nil, boldMixed = false
+        var italicState: Bool? = nil, italicMixed = false
+        var underState: Bool? = nil, underMixed = false
+        var strikeState: Bool? = nil, strikeMixed = false
+
+        var pos = start
+        while pos < end {
+            let run = styleRuns.first { $0.location <= pos && pos < $0.location + $0.length }
+            let nextBoundary = min(end, run.map { $0.location + $0.length } ??
+                (styleRuns.filter { $0.location > pos }.map(\.location).min() ?? end))
+            let b = run?.isBold ?? formatting.isBold
+            let i = run?.isItalic ?? formatting.isItalic
+            let u = run?.isUnderline ?? formatting.isUnderline
+            let s = run?.isStrikethrough ?? formatting.isStrikethrough
+            if let cur = boldState { if cur != b { boldMixed = true } } else { boldState = b }
+            if let cur = italicState { if cur != i { italicMixed = true } } else { italicState = i }
+            if let cur = underState { if cur != u { underMixed = true } } else { underState = u }
+            if let cur = strikeState { if cur != s { strikeMixed = true } } else { strikeState = s }
+            pos = max(pos + 1, nextBoundary)
+        }
+        return (boldMixed ? nil : boldState,
+                italicMixed ? nil : italicState,
+                underMixed ? nil : underState,
+                strikeMixed ? nil : strikeState)
+    }
+
+    /// Returns unique color hexes present across `range` (or whole text box if `range == nil`).
+    func colorHexes(in range: NSRange? = nil) -> [String] {
+        let totalLen = (text as NSString).length
+        guard totalLen > 0 else { return [formatting.colorHex] }
+        let r = range ?? NSRange(location: 0, length: totalLen)
+        let start = max(0, min(totalLen, r.location))
+        let end = max(start, min(totalLen, r.location + r.length))
+        guard end > start else { return [formatting.colorHex] }
+        var colors: Set<String> = []
+        var pos = start
+        while pos < end {
+            let run = styleRuns.first { $0.location <= pos && pos < $0.location + $0.length }
+            let nextBoundary = min(end, run.map { $0.location + $0.length } ??
+                (styleRuns.filter { $0.location > pos }.map(\.location).min() ?? end))
+            colors.insert(run?.colorHex ?? formatting.colorHex)
+            pos = max(pos + 1, nextBoundary)
+        }
+        return Array(colors).sorted()
+    }
+
+    /// Applies an inline Format or Color override to `range` (splitting/coalescing `styleRuns`).
+    mutating func applyInlineOverride(to range: NSRange,
+                                      colorHex: String? = nil,
+                                      bold: Bool? = nil,
+                                      italic: Bool? = nil,
+                                      underline: Bool? = nil,
+                                      strikethrough: Bool? = nil) {
+        let totalLen = (text as NSString).length
+        let start = max(0, min(totalLen, range.location))
+        let end = max(start, min(totalLen, range.location + range.length))
+        guard end > start else { return }
+
+        // Collect all split boundaries in [0...totalLen]
+        var cuts: Set<Int> = [0, totalLen, start, end]
+        for run in styleRuns {
+            cuts.insert(max(0, min(totalLen, run.location)))
+            cuts.insert(max(0, min(totalLen, run.location + run.length)))
+        }
+        let sorted = cuts.sorted()
+        var rebuilt: [TextStyleRun] = []
+        for idx in 0..<(sorted.count - 1) {
+            let a = sorted[idx], b = sorted[idx + 1]
+            guard b > a else { continue }
+            var run = styleRuns.first { $0.location <= a && b <= $0.location + $0.length }
+                ?? TextStyleRun(location: a, length: b - a)
+            run.location = a
+            run.length = b - a
+            if a >= start && b <= end {
+                if let c = colorHex { run.colorHex = (c == formatting.colorHex) ? nil : c }
+                if let val = bold { run.isBold = (val == formatting.isBold) ? nil : val }
+                if let val = italic { run.isItalic = (val == formatting.isItalic) ? nil : val }
+                if let val = underline { run.isUnderline = (val == formatting.isUnderline) ? nil : val }
+                if let val = strikethrough { run.isStrikethrough = (val == formatting.isStrikethrough) ? nil : val }
+            }
+            if run.hasAnyOverride {
+                if var prev = rebuilt.last,
+                   prev.location + prev.length == run.location,
+                   prev.colorHex == run.colorHex,
+                   prev.isBold == run.isBold,
+                   prev.isItalic == run.isItalic,
+                   prev.isUnderline == run.isUnderline,
+                   prev.isStrikethrough == run.isStrikethrough {
+                    prev.length += run.length
+                    rebuilt[rebuilt.count - 1] = prev
+                } else {
+                    rebuilt.append(run)
+                }
+            }
+        }
+        styleRuns = rebuilt
+    }
+
+    /// Clears a specific inline override field across all runs when the user applies
+    /// a whole-box Format or Color change.
+    mutating func clearInlineOverrides(color: Bool = false, bold: Bool = false,
+                                       italic: Bool = false, underline: Bool = false,
+                                       strikethrough: Bool = false) {
+        styleRuns = styleRuns.compactMap { run in
+            var copy = run
+            if color { copy.colorHex = nil }
+            if bold { copy.isBold = nil }
+            if italic { copy.isItalic = nil }
+            if underline { copy.isUnderline = nil }
+            if strikethrough { copy.isStrikethrough = nil }
+            return copy.hasAnyOverride ? copy : nil
+        }
+    }
+
+    /// Synchronizes `text` and `styleRuns` from a live `UITextView`'s `attributedText`
+    /// so user typing, pasting, and deleting preserve inline Format & Color runs accurately.
+    mutating func syncFromAttributedText(_ attributed: NSAttributedString) {
+        text = attributed.string
+        let totalLen = attributed.length
+        guard totalLen > 0 else {
+            styleRuns.removeAll()
+            return
+        }
+        var extracted: [TextStyleRun] = []
+        attributed.enumerateAttributes(in: NSRange(location: 0, length: totalLen), options: []) { attrs, range, _ in
+            guard range.length > 0 else { return }
+            var run = TextStyleRun(location: range.location, length: range.length)
+            if let font = attrs[.font] as? UIFont {
+                let traits = font.fontDescriptor.symbolicTraits
+                let isB = traits.contains(.traitBold)
+                let isI = traits.contains(.traitItalic) || abs(font.fontDescriptor.matrix.c) > 0.05
+                if isB != formatting.isBold { run.isBold = isB }
+                if isI != formatting.isItalic { run.isItalic = isI }
+            }
+            let hasU = ((attrs[.underlineStyle] as? Int) ?? 0) != 0
+            if hasU != formatting.isUnderline { run.isUnderline = hasU }
+            let hasS = ((attrs[.strikethroughStyle] as? Int) ?? 0) != 0
+            if hasS != formatting.isStrikethrough { run.isStrikethrough = hasS }
+            if let col = attrs[.foregroundColor] as? UIColor {
+                let hex = PenPalette.hex(col)
+                if hex.caseInsensitiveCompare(formatting.colorHex) != .orderedSame {
+                    run.colorHex = hex
+                }
+            }
+            if run.hasAnyOverride {
+                if var prev = extracted.last,
+                   prev.location + prev.length == run.location,
+                   prev.colorHex == run.colorHex,
+                   prev.isBold == run.isBold,
+                   prev.isItalic == run.isItalic,
+                   prev.isUnderline == run.isUnderline,
+                   prev.isStrikethrough == run.isStrikethrough {
+                    prev.length += run.length
+                    extracted[extracted.count - 1] = prev
+                } else {
+                    extracted.append(run)
+                }
+            }
+        }
+        styleRuns = extracted
+    }
+}
+
+/// Persistent preferences store for V88 Text Tool.
+/// Everything persists across launches EXCEPT `isPinned` (Stecknadel).
+final class TextToolPreferences {
+    static let shared = TextToolPreferences()
+    static let defaultColorHex = "1D1B1C"
+    static let defaultFontSize = 25
+    static let minFontSize = 1
+    static let maxFontSize = 100
+    static let defaultLineSpacing = 20
+    static let minLineSpacing = 0
+    static let maxLineSpacing = 100
+    static let defaultFonts = ["Helvetica", "Georgia", "Chalkboard SE"]
+    static let minFonts = 3
+    static let maxFonts = 5
+    static let maxBoxStylePresets = 10
+
+    private static let keyFormatting = "goodnotes.textTool.formatting.v1"
+    private static let keyDefaultFormatting = "goodnotes.textTool.defaultFormatting.v1"
+    private static let keyFavorites = "goodnotes.textTool.favorites.v1"
+    private static let keyFonts = "goodnotes.textTool.fonts.v1"
+    private static let keyPresets = "goodnotes.textTool.boxPresets.v1"
+
+    var formatting: TextFormatting {
+        didSet { saveFormatting() }
+    }
+    var defaultFormatting: TextFormatting {
+        didSet { saveDefaultFormatting() }
+    }
+    var favorites: [TextFormatting] {
+        didSet { saveFavorites() }
+    }
+    var fontList: [String] {
+        didSet { saveFonts() }
+    }
+    var boxStylePresets: [TextBoxStyle] {
+        didSet { savePresets() }
+    }
+    /// Intentionally NOT persisted (V88 #15): resets to `false` on relaunch.
+    var isPinned: Bool = false
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.keyDefaultFormatting),
+           let decoded = try? JSONDecoder().decode(TextFormatting.self, from: data) {
+            var d = decoded
+            d.fontSize = max(Self.minFontSize, min(Self.maxFontSize, d.fontSize))
+            d.lineSpacing = max(Self.minLineSpacing, min(Self.maxLineSpacing, d.lineSpacing))
+            defaultFormatting = d
+        } else {
+            defaultFormatting = TextFormatting()
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Self.keyFormatting),
+           let decoded = try? JSONDecoder().decode(TextFormatting.self, from: data) {
+            var f = decoded
+            f.fontSize = max(Self.minFontSize, min(Self.maxFontSize, f.fontSize))
+            f.lineSpacing = max(Self.minLineSpacing, min(Self.maxLineSpacing, f.lineSpacing))
+            formatting = f
+        } else {
+            formatting = defaultFormatting
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Self.keyFavorites),
+           let decoded = try? JSONDecoder().decode([TextFormatting].self, from: data) {
+            favorites = Array(decoded.prefix(16))
+        } else {
+            favorites = []
+        }
+
+        if let saved = UserDefaults.standard.stringArray(forKey: Self.keyFonts),
+           saved.count >= Self.minFonts, saved.count <= Self.maxFonts {
+            fontList = saved
+        } else {
+            fontList = Self.defaultFonts
+        }
+        if !fontList.contains(formatting.fontFamily), let first = fontList.first {
+            formatting.fontFamily = first
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Self.keyPresets),
+           var decoded = try? JSONDecoder().decode([TextBoxStyle].self, from: data),
+           !decoded.isEmpty {
+            decoded[0] = .none
+            if decoded.count > Self.maxBoxStylePresets {
+                decoded = Array(decoded.prefix(Self.maxBoxStylePresets))
+            }
+            boxStylePresets = decoded
+        } else {
+            boxStylePresets = TextBoxStyle.defaultPresets()
+        }
+    }
+
+    var isFontListDefault: Bool {
+        fontList == Self.defaultFonts
+    }
+
+    func resetColorOnly() {
+        formatting.colorHex = Self.defaultColorHex
+    }
+
+    func resetFontSize() {
+        formatting.fontSize = Self.defaultFontSize
+    }
+
+    func resetFonts() {
+        fontList = Self.defaultFonts
+        formatting.fontFamily = Self.defaultFonts[0]
+    }
+
+    func resetBoxStyles() {
+        boxStylePresets = TextBoxStyle.defaultPresets()
+        formatting.boxStyle = .none
+    }
+
+    @discardableResult
+    func addCurrentStyleToPresets() -> Bool {
+        guard boxStylePresets.count < Self.maxBoxStylePresets else { return false }
+        var style = formatting.boxStyle
+        style.id = UUID()
+        style.isNone = false
+        boxStylePresets.append(style)
+        formatting.boxStyle = style
+        return true
+    }
+
+    func removePreset(at index: Int) {
+        guard index > 0, boxStylePresets.indices.contains(index) else { return }
+        let removed = boxStylePresets.remove(at: index)
+        if formatting.boxStyle.id == removed.id {
+            formatting.boxStyle = .none
+        }
+    }
+
+    func movePreset(from source: Int, to destination: Int) {
+        guard source > 0, destination > 0,
+              boxStylePresets.indices.contains(source),
+              boxStylePresets.indices.contains(destination),
+              source != destination else { return }
+        let item = boxStylePresets.remove(at: source)
+        boxStylePresets.insert(item, at: destination)
+    }
+
+    private func saveFormatting() {
+        if let data = try? JSONEncoder().encode(formatting) {
+            UserDefaults.standard.set(data, forKey: Self.keyFormatting)
+        }
+    }
+
+    private func saveDefaultFormatting() {
+        if let data = try? JSONEncoder().encode(defaultFormatting) {
+            UserDefaults.standard.set(data, forKey: Self.keyDefaultFormatting)
+        }
+    }
+
+    private func saveFavorites() {
+        if let data = try? JSONEncoder().encode(favorites) {
+            UserDefaults.standard.set(data, forKey: Self.keyFavorites)
+        }
+    }
+
+    private func saveFonts() {
+        UserDefaults.standard.set(fontList, forKey: Self.keyFonts)
+    }
+
+    private func savePresets() {
+        if let data = try? JSONEncoder().encode(boxStylePresets) {
+            UserDefaults.standard.set(data, forKey: Self.keyPresets)
+        }
+    }
+
+    /// Resolves a UIFont for the requested family + bold/italic combination,
+    /// falling back gracefully if a family lacks a dedicated italic face.
+    static func resolveFont(_ formatting: TextFormatting, size: CGFloat) -> UIFont {
+        resolveFont(family: formatting.fontFamily, size: size,
+                    bold: formatting.isBold, italic: formatting.isItalic)
+    }
+
+    static func resolveFont(family: String, size: CGFloat,
+                            bold: Bool, italic: Bool) -> UIFont {
+        let clampedSize = max(1, size)
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if bold { traits.insert(.traitBold) }
+        if italic { traits.insert(.traitItalic) }
+
+        if family == "System" {
+            let sysBase = UIFont.systemFont(ofSize: clampedSize, weight: bold ? .bold : .regular)
+            if italic {
+                if let desc = sysBase.fontDescriptor.withSymbolicTraits(traits) {
+                    return UIFont(descriptor: desc, size: clampedSize)
+                }
+                let slanted = sysBase.fontDescriptor.withMatrix(
+                    CGAffineTransform(a: 1, b: 0, c: 0.24, d: 1, tx: 0, ty: 0))
+                return UIFont(descriptor: slanted, size: clampedSize)
+            }
+            return sysBase
+        }
+
+        let base = UIFont(name: family, size: clampedSize)
+            ?? UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family]), size: clampedSize)
+        if traits.isEmpty { return base }
+
+        if let desc = base.fontDescriptor.withSymbolicTraits(traits) {
+            let candidate = UIFont(descriptor: desc, size: clampedSize)
+            if candidate.familyName.caseInsensitiveCompare(base.familyName) == .orderedSame {
+                return candidate
+            }
+        }
+        // Fallback: try family font names matching bold/italic, or synthetic oblique matrix.
+        let familyNames = UIFont.fontNames(forFamilyName: base.familyName)
+        var chosen = base
+        if bold {
+            if let boldName = familyNames.first(where: {
+                let low = $0.lowercased()
+                return low.contains("bold") && (!italic || low.contains("italic") || low.contains("oblique"))
+            }) ?? familyNames.first(where: { $0.lowercased().contains("bold") }),
+               let f = UIFont(name: boldName, size: clampedSize) {
+                chosen = f
+            } else if let desc = base.fontDescriptor.withSymbolicTraits(.traitBold) {
+                chosen = UIFont(descriptor: desc, size: clampedSize)
+            }
+        }
+        if italic && !chosen.fontDescriptor.symbolicTraits.contains(.traitItalic) {
+            if let italicName = familyNames.first(where: {
+                let low = $0.lowercased()
+                let hasItal = low.contains("italic") || low.contains("oblique")
+                return hasItal && (bold ? low.contains("bold") : !low.contains("bold"))
+            }), let f = UIFont(name: italicName, size: clampedSize) {
+                chosen = f
+            } else {
+                // Synthetic 14° italic slant via CoreText descriptor matrix.
+                let matrix = CGAffineTransform(a: 1, b: 0, c: 0.24, d: 1, tx: 0, ty: 0)
+                let slanted = chosen.fontDescriptor.withMatrix(matrix)
+                chosen = UIFont(descriptor: slanted, size: clampedSize)
+            }
+        }
+        return chosen
+    }
+
+    static func lineHeightMultiple(for lineSpacing: Int) -> CGFloat {
+        let clamped = max(minLineSpacing, min(maxLineSpacing, lineSpacing))
+        // 0 -> 0.85x (tight), 20 (default) -> 1.21x, 100 -> 2.65x (generous)
+        return 0.85 + CGFloat(clamped) * 0.018
+    }
+
+    static func attributes(for formatting: TextFormatting, scale: CGFloat) -> [NSAttributedString.Key: Any] {
+        let font = resolveFont(family: formatting.fontFamily,
+                               size: CGFloat(formatting.fontSize) * scale,
+                               bold: formatting.isBold,
+                               italic: formatting.isItalic)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = formatting.alignment.nsAlignment
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineHeightMultiple = lineHeightMultiple(for: formatting.lineSpacing)
+
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: PenPalette.color(formatting.colorHex),
+            .paragraphStyle: paragraph
+        ]
+        if formatting.isUnderline {
+            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if formatting.isStrikethrough {
+            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        return attrs
+    }
+
+    static func attributedString(for text: String, formatting: TextFormatting,
+                                 scale: CGFloat) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: attributes(for: formatting, scale: scale))
+    }
+}
+
+/// Geometry, layout measurement, and Core Graphics rendering for canvas text boxes.
+enum TextBoxGeometry {
+    static let referenceWidth: CGFloat = PencilKitProjectionView.referenceSize.width // 720 pt
+    static let defaultInitialWidthRef: CGFloat = 240
+    static let minimumWidthRef: CGFloat = 54
+    static let minimumHeightRef: CGFloat = 28
+    static let minWidthRatio: CGFloat = minimumWidthRef / referenceWidth
+
+    /// Uniform inset applied identically to ALL 4 sides (top, bottom, left, right)
+    /// in 720-pt reference coordinates so text spacing is symmetric on every edge.
+    static func uniformInsetRef(for formatting: TextFormatting) -> CGFloat {
+        let pad = formatting.boxStyle.isNone ? 8.0 : max(4.0, min(20.0, formatting.boxStyle.paddingPt))
+        let border = formatting.boxStyle.isNone ? 0.0 : max(0.0, min(20.0, formatting.boxStyle.borderWidthPt))
+        return pad + border
+    }
+
+    /// Exact height (in 720-pt reference coordinates) of a single-line text box
+    /// with uniform 4-side padding for `formatting`.
+    static func singleLineBoxHeightRef(for formatting: TextFormatting) -> CGFloat {
+        let inset = uniformInsetRef(for: formatting)
+        let attr = TextToolPreferences.attributedString(for: "Ag", formatting: formatting, scale: 1.0)
+        let bounds = attr.boundingRect(
+            with: CGSize(width: 10_000, height: 10_000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        return max(minimumHeightRef, ceil(bounds.height) + inset * 2)
+    }
+
+    /// V89: Minimum text box width equals 3× the height of a single-line text box.
+    static func minimumWidthRef(for formatting: TextFormatting) -> CGFloat {
+        let threeX = singleLineBoxHeightRef(for: formatting) * 3.0
+        return max(minimumWidthRef, min(referenceWidth * 0.94, threeX))
+    }
+
+    static func minWidthRatio(for formatting: TextFormatting) -> CGFloat {
+        minimumWidthRef(for: formatting) / referenceWidth
+    }
+
+    /// Measures the unwrapped single-line width needed for the longest paragraph
+    /// in `data` (used ONLY during initial creation typing to auto-grow width).
+    static func unwrappedWidthRef(for data: TextBoxData) -> CGFloat {
+        let inset = uniformInsetRef(for: data.formatting)
+        let lines = data.text.components(separatedBy: "\n")
+        var maxLineW: CGFloat = 0
+        for line in lines {
+            let sample = line.isEmpty ? " " : line
+            let attr = TextToolPreferences.attributedString(for: sample, formatting: data.formatting, scale: 1.0)
+            let b = attr.boundingRect(
+                with: CGSize(width: 10_000, height: 10_000),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            )
+            maxLineW = max(maxLineW, ceil(b.width))
+        }
+        return max(minimumWidthRef(for: data.formatting), maxLineW + inset * 2 + 8)
+    }
+
+    /// Returns the axis-aligned normalized bounding rect of a text box stroke.
+    static func rect(of stroke: InkStroke) -> CGRect {
+        let c = corners(of: stroke)
+        guard let first = c.first else {
+            return CGRect(x: 0.30, y: 0.30, width: 0.33, height: 0.08)
+        }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in c.dropFirst() {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        let minW = stroke.textData.map { minWidthRatio(for: $0.formatting) } ?? minWidthRatio
+        return CGRect(x: minX, y: minY, width: max(minW, maxX - minX),
+                      height: max(0.02, maxY - minY))
+    }
+
+    /// Computes a clamped normalized rect sized cleanly to fit `data` at `widthRatio`.
+    static func fittingNormalizedRect(origin: CGPoint, widthRatio: CGFloat,
+                                      data: TextBoxData) -> CGRect {
+        let aspect = InkGeometry.pageAspect
+        let minW = minWidthRatio(for: data.formatting)
+        let clampedW = max(minW, min(0.96, widthRatio))
+        let widthRef = clampedW * referenceWidth
+        let heightRef = measureHeightRef(data: data, widthRef: widthRef)
+        let normH = min(0.96, heightRef / (referenceWidth * aspect))
+        let x = max(0.015, min(0.985 - clampedW, origin.x))
+        let y = max(0.015, min(0.985 - normH, origin.y))
+        return CGRect(x: x, y: y, width: clampedW, height: normH)
+    }
+
+    /// V89: Computes the initial creation text box rect anchored by alignment:
+    /// - Left-aligned: left edge at tap X
+    /// - Center-aligned: horizontal center at tap X
+    /// - Right-aligned: right edge at tap X
+    /// - Vertically centered at tap Y, starting at `minimumWidthRef` (`3 × H`).
+    static func initialCreationRect(anchorNormalized: CGPoint,
+                                    formatting: TextFormatting) -> (rect: CGRect, clampedAnchorX: CGFloat) {
+        let aspect = InkGeometry.pageAspect
+        let wRef = minimumWidthRef(for: formatting)
+        let hRef = singleLineBoxHeightRef(for: formatting)
+        let normW = min(0.94, wRef / referenceWidth)
+        let normH = min(0.94, hRef / (referenceWidth * aspect))
+        let marginX: CGFloat = 0.02
+        let marginY: CGFloat = 0.015
+
+        let rawMinX: CGFloat
+        switch formatting.alignment {
+        case .left:   rawMinX = anchorNormalized.x
+        case .center: rawMinX = anchorNormalized.x - normW * 0.5
+        case .right:  rawMinX = anchorNormalized.x - normW
+        }
+        let minX = max(marginX, min(1 - marginX - normW, rawMinX))
+        let minY = max(marginY, min(1 - marginY - normH, anchorNormalized.y - normH * 0.5))
+        let clampedAnchorX: CGFloat
+        switch formatting.alignment {
+        case .left:   clampedAnchorX = minX
+        case .center: clampedAnchorX = minX + normW * 0.5
+        case .right:  clampedAnchorX = minX + normW
+        }
+        return (CGRect(x: minX, y: minY, width: normW, height: normH), clampedAnchorX)
+    }
+
+    /// V89: Auto-grows width ONLY during initial creation typing, anchored by
+    /// alignment until reaching the page edge, where text wraps to subsequent lines.
+    static func autoGrowingRect(anchorX: CGFloat, topY: CGFloat, data: TextBoxData) -> CGRect {
+        let aspect = InkGeometry.pageAspect
+        let marginX: CGFloat = 0.02
+        let marginY: CGFloat = 0.015
+        let minWRef = minimumWidthRef(for: data.formatting)
+        let desiredWRef = unwrappedWidthRef(for: data)
+
+        let maxWRef: CGFloat
+        switch data.formatting.alignment {
+        case .left:
+            maxWRef = max(minWRef, (1 - marginX - anchorX) * referenceWidth)
+        case .right:
+            maxWRef = max(minWRef, (anchorX - marginX) * referenceWidth)
+        case .center:
+            let symmetric = min(anchorX - marginX, 1 - marginX - anchorX) * 2 * referenceWidth
+            maxWRef = max(minWRef, min((1 - marginX * 2) * referenceWidth, max(symmetric, minWRef)))
+        }
+        let wRef = max(minWRef, min(maxWRef, desiredWRef))
+        let normW = min(1 - marginX * 2, wRef / referenceWidth)
+        let rawMinX: CGFloat
+        switch data.formatting.alignment {
+        case .left:   rawMinX = anchorX
+        case .center: rawMinX = anchorX - normW * 0.5
+        case .right:  rawMinX = anchorX - normW
+        }
+        let minX = max(marginX, min(1 - marginX - normW, rawMinX))
+        let hRef = measureHeightRef(data: data, widthRef: normW * referenceWidth)
+        let normH = min(1 - marginY * 2, hRef / (referenceWidth * aspect))
+        let minY = max(marginY, min(1 - marginY - normH, topY))
+        return CGRect(x: minX, y: minY, width: normW, height: normH)
+    }
+
+    /// Creates an upright text box stroke for an explicit normalized `rect`.
+    static func make(rect: CGRect, data: TextBoxData, noteParent: UUID? = nil) -> InkStroke {
+        let tl = CGPoint(x: rect.minX, y: rect.minY)
+        let tr = CGPoint(x: rect.maxX, y: rect.minY)
+        let br = CGPoint(x: rect.maxX, y: rect.maxY)
+        let bl = CGPoint(x: rect.minX, y: rect.maxY)
+        let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
+        var stroke = InkStroke(
+            tool: .drawShape,
+            samples: [],
+            shape: shape,
+            appearance: InkAppearance(color: data.formatting.colorHex, widthMM: 0.4, kind: "text"),
+            noteParent: noteParent,
+            isText: true,
+            textData: data
+        )
+        stroke.setShape(shape)
+        return stroke
+    }
+
+    /// Replaces the text box stroke's rectangle corners with `rect`.
+    static func updatingRect(_ rect: CGRect, on stroke: InkStroke) -> InkStroke {
+        let tl = CGPoint(x: rect.minX, y: rect.minY)
+        let tr = CGPoint(x: rect.maxX, y: rect.minY)
+        let br = CGPoint(x: rect.maxX, y: rect.maxY)
+        let bl = CGPoint(x: rect.minX, y: rect.maxY)
+        let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
+        var updated = stroke
+        updated.setShape(shape)
+        return updated
+    }
+
+    /// Replaces the text box's 4 rotated corners cleanly from center, ref size, and angle.
+    static func updatingOrientedBox(centerNormalized: CGPoint, widthRef: CGFloat,
+                                    heightRef: CGFloat, angle: CGFloat,
+                                    on stroke: InkStroke) -> InkStroke {
+        let aspect = InkGeometry.pageAspect
+        let refH = referenceWidth * aspect
+        let cx = centerNormalized.x * referenceWidth
+        let cy = centerNormalized.y * refH
+        let ux = cos(angle), uy = sin(angle)
+        let vx = -sin(angle), vy = cos(angle)
+        let hw = widthRef * 0.5, hh = heightRef * 0.5
+        func pt(_ lx: CGFloat, _ ly: CGFloat) -> CGPoint {
+            CGPoint(x: (cx + ux * lx + vx * ly) / referenceWidth,
+                    y: (cy + uy * lx + vy * ly) / refH)
+        }
+        let tl = pt(-hw, -hh), tr = pt(hw, -hh), br = pt(hw, hh), bl = pt(-hw, hh)
+        let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
+        var updated = stroke
+        updated.setShape(shape)
+        return updated
+    }
+
+    /// Returns the text box's 4 ordered normalized page corners [TL, TR, BR, BL].
+    static func corners(of stroke: InkStroke) -> [CGPoint] {
+        if let shape = stroke.shape {
+            let c = shape.normalizedCorners()
+            if c.count == 4 { return c }
+        }
+        let rect = SelectionGeometry.bounds(of: [stroke]) ??
+            CGRect(x: 0.30, y: 0.30, width: 0.33, height: 0.08)
+        return [
+            CGPoint(x: rect.minX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.maxY),
+            CGPoint(x: rect.minX, y: rect.maxY)
+        ]
+    }
+
+    /// Physical box width, height, center, and rotation in `frame` coordinates.
+    static func boxTransform(of stroke: InkStroke, in frame: CGRect)
+        -> (center: CGPoint, width: CGFloat, height: CGFloat, angle: CGFloat) {
+        let c = corners(of: stroke)
+        let p0 = CGPoint(x: frame.minX + c[0].x * frame.width,
+                         y: frame.minY + c[0].y * frame.height)
+        let p1 = CGPoint(x: frame.minX + c[1].x * frame.width,
+                         y: frame.minY + c[1].y * frame.height)
+        let p2 = CGPoint(x: frame.minX + c[2].x * frame.width,
+                         y: frame.minY + c[2].y * frame.height)
+        let p3 = CGPoint(x: frame.minX + c[3].x * frame.width,
+                         y: frame.minY + c[3].y * frame.height)
+        let width = max(1, hypot(p1.x - p0.x, p1.y - p0.y))
+        let height = max(1, hypot(p3.x - p0.x, p3.y - p0.y))
+        let angle = atan2(p1.y - p0.y, p1.x - p0.x)
+        let center = CGPoint(x: (p0.x + p1.x + p2.x + p3.x) * 0.25,
+                             y: (p0.y + p1.y + p2.y + p3.y) * 0.25)
+        return (center, width, height, angle)
+    }
+
+    /// Reference-space (720-pt wide) width, height, center, and rotation angle.
+    static func referenceBox(of stroke: InkStroke)
+        -> (centerRef: CGPoint, widthRef: CGFloat, heightRef: CGFloat, angle: CGFloat) {
+        let refFrame = CGRect(x: 0, y: 0, width: referenceWidth,
+                              height: referenceWidth * InkGeometry.pageAspect)
+        let t = boxTransform(of: stroke, in: refFrame)
+        return (t.center, t.width, t.height, t.angle)
+    }
+
+    /// Measures required box height in 720-pt reference coordinates with uniform 4-side padding.
+    static func measureHeightRef(data: TextBoxData, widthRef: CGFloat) -> CGFloat {
+        let inset = uniformInsetRef(for: data.formatting)
+        let innerW = max(16, widthRef - inset * 2)
+        let sampleText = data.text.isEmpty ? "Ag" : (data.text.hasSuffix("\n") ? data.text + " " : data.text)
+        let attr = data.attributedString(scale: 1.0, textOverride: sampleText)
+        let bounds = attr.boundingRect(
+            with: CGSize(width: innerW, height: 10_000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        return max(singleLineBoxHeightRef(for: data.formatting), ceil(bounds.height) + inset * 2)
+    }
+
+    static func measureHeightRef(text: String, formatting: TextFormatting,
+                                 widthRef: CGFloat) -> CGFloat {
+        measureHeightRef(data: TextBoxData(text: text, formatting: formatting), widthRef: widthRef)
+    }
+
+    /// Creates a new upright text box stroke anchored by alignment at `anchorNormalized`.
+    static func make(text: String, formatting: TextFormatting,
+                     anchorNormalized: CGPoint,
+                     widthRef: CGFloat = defaultInitialWidthRef,
+                     noteParent: UUID? = nil) -> InkStroke {
+        let (rect, _) = initialCreationRect(anchorNormalized: anchorNormalized, formatting: formatting)
+        return make(rect: rect, data: TextBoxData(text: text, formatting: formatting), noteParent: noteParent)
+    }
+
+    /// Rebuilds the bottom corners (BR, BL) of a text box to match its measured text height
+    /// while preserving its exact top-left origin, width, and rotation angle.
+    static func updatingHeight(of stroke: InkStroke) -> InkStroke {
+        guard stroke.isText, let data = stroke.textData else { return stroke }
+        let c = corners(of: stroke)
+        let aspect = InkGeometry.pageAspect
+        let ux = (c[1].x - c[0].x) * referenceWidth
+        let uy = (c[1].y - c[0].y) * referenceWidth * aspect
+        let widthRef = max(minimumWidthRef(for: data.formatting), hypot(ux, uy))
+        let heightRef = measureHeightRef(data: data, widthRef: widthRef)
+        let angle = atan2(uy, ux)
+        let vx = -sin(angle)
+        let vy = cos(angle)
+        let tl = c[0]
+        let tr = CGPoint(x: tl.x + (cos(angle) * widthRef) / referenceWidth,
+                         y: tl.y + (sin(angle) * widthRef) / (referenceWidth * aspect))
+        let dxH = (vx * heightRef) / referenceWidth
+        let dyH = (vy * heightRef) / (referenceWidth * aspect)
+        let bl = CGPoint(x: tl.x + dxH, y: tl.y + dyH)
+        let br = CGPoint(x: tr.x + dxH, y: tr.y + dyH)
+        let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
+        var updated = stroke
+        updated.setShape(shape)
+        return updated
+    }
+
+    /// Draws the visual box preview swatch (used in Bar 3 button and Voreinstellungen 5x2 grid).
+    static func drawStyleSwatch(_ style: TextBoxStyle, in ctx: CGContext, rect: CGRect,
+                                scaleFactor: CGFloat = 1.0) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        if style.isNone {
+            let inset = rect.insetBy(dx: 2.5, dy: 2.5)
+            let radius = min(8, inset.width * 0.24)
+            let path = UIBezierPath(roundedRect: inset, cornerRadius: radius)
+            ctx.addPath(path.cgPath)
+            ctx.setStrokeColor(UIColor.systemGray2.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.strokePath()
+            // 45° black diagonal slash across the unfilled rounded square (V88 #15).
+            let slashInset: CGFloat = 4.5
+            ctx.setStrokeColor(AppTheme.ink.cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: inset.minX + slashInset, y: inset.maxY - slashInset))
+            ctx.addLine(to: CGPoint(x: inset.maxX - slashInset, y: inset.minY + slashInset))
+            ctx.strokePath()
+            return
+        }
+        let inset = rect.insetBy(dx: 3.5, dy: 3.5)
+        let maxR = min(inset.width, inset.height) * 0.48
+        let r = min(maxR, (max(0, min(20, style.cornerRadiusPt)) / 20.0) * maxR)
+        let path = UIBezierPath(roundedRect: inset, cornerRadius: r)
+        if style.hasShadow {
+            ctx.setShadow(offset: CGSize(width: 0, height: 1.5 * scaleFactor),
+                          blur: 3.0 * scaleFactor,
+                          color: UIColor.black.withAlphaComponent(0.24).cgColor)
+        }
+        if let bgHex = style.backgroundColorHex {
+            ctx.addPath(path.cgPath)
+            ctx.setFillColor(PenPalette.color(bgHex).cgColor)
+            ctx.fillPath()
+        } else {
+            // Subtle fill indicator when transparent background has border/shadow.
+            ctx.addPath(path.cgPath)
+            ctx.setFillColor(UIColor.clear.cgColor)
+            ctx.fillPath()
+        }
+        ctx.setShadow(offset: .zero, blur: 0)
+        if let borderHex = style.borderColorHex, style.borderWidthPt > 0 {
+            let bw = max(0.9, min(4.2, style.borderWidthPt * 0.25 * scaleFactor))
+            let bPath = UIBezierPath(roundedRect: inset.insetBy(dx: bw * 0.5, dy: bw * 0.5),
+                                     cornerRadius: max(0, r - bw * 0.5))
+            ctx.addPath(bPath.cgPath)
+            ctx.setStrokeColor(PenPalette.color(borderHex).cgColor)
+            ctx.setLineWidth(bw)
+            ctx.strokePath()
+        } else if style.backgroundColorHex == nil {
+            // Light dashed hint so a completely clear non-none style stays visible.
+            ctx.addPath(path.cgPath)
+            ctx.setStrokeColor(UIColor.systemGray3.cgColor)
+            ctx.setLineWidth(1)
+            ctx.setLineDash(phase: 0, lengths: [3, 2])
+            ctx.strokePath()
+        }
+    }
+
+    /// Renders a committed canvas text box into `ctx` (page coordinates inside `frame`).
+    static func draw(_ stroke: InkStroke, in ctx: CGContext, frame: CGRect) {
+        guard stroke.isText, let data = stroke.textData,
+              frame.width > 0, frame.height > 0 else { return }
+        let (center, width, height, angle) = boxTransform(of: stroke, in: frame)
+        let scale = max(0.05, frame.width / referenceWidth)
+        let style = data.formatting.boxStyle
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.rotate(by: angle)
+        let localRect = CGRect(x: -width * 0.5, y: -height * 0.5, width: width, height: height)
+
+        if !style.isNone {
+            let maxRadius = min(width, height) * 0.5
+            let cornerRatio = max(0, min(20, style.cornerRadiusPt)) / 20.0
+            let radius = min(maxRadius, min(20 * scale, cornerRatio * maxRadius))
+            let boxPath = UIBezierPath(roundedRect: localRect, cornerRadius: radius)
+
+            if style.hasShadow {
+                ctx.setShadow(offset: CGSize(width: 0, height: 3 * scale),
+                              blur: 8 * scale,
+                              color: UIColor.black.withAlphaComponent(0.20).cgColor)
+            }
+            if let bgHex = style.backgroundColorHex {
+                ctx.addPath(boxPath.cgPath)
+                ctx.setFillColor(PenPalette.color(bgHex).cgColor)
+                ctx.fillPath()
+            }
+            ctx.setShadow(offset: .zero, blur: 0)
+
+            if let borderHex = style.borderColorHex, style.borderWidthPt > 0 {
+                let bw = max(0.5, style.borderWidthPt * scale)
+                let strokeRect = localRect.insetBy(dx: bw * 0.5, dy: bw * 0.5)
+                if strokeRect.width > 0 && strokeRect.height > 0 {
+                    let bPath = UIBezierPath(roundedRect: strokeRect,
+                                             cornerRadius: max(0, radius - bw * 0.5))
+                    ctx.addPath(bPath.cgPath)
+                    ctx.setStrokeColor(PenPalette.color(borderHex).cgColor)
+                    ctx.setLineWidth(bw)
+                    ctx.strokePath()
+                }
+            }
+        }
+
+        let inset = uniformInsetRef(for: data.formatting) * scale
+        let textRect = localRect.insetBy(dx: inset, dy: inset)
+        guard textRect.width > 1, textRect.height > 1, !data.text.isEmpty else { return }
+
+        let attr = data.attributedString(scale: scale)
+        UIGraphicsPushContext(ctx)
+        attr.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        UIGraphicsPopContext()
+    }
+}
