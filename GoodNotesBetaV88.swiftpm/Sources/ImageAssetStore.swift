@@ -19,10 +19,17 @@ final class ImageAssetStore: @unchecked Sendable {
         let h: Int
     }
 
+    private struct ScaledKey: Hashable {
+        let crop: CropKey
+        let bucket: Int
+    }
+
     private let lock = NSLock()
     private var originals: [UUID: UIImage] = [:]
     private var croppedCache: [CropKey: UIImage] = [:]
+    private var scaledCache: [ScaledKey: CGImage] = [:]
     private let maxCroppedCacheEntries = 64
+    private let maxScaledCacheEntries = 96
 
     private init() {}
 
@@ -92,6 +99,60 @@ final class ImageAssetStore: @unchecked Sendable {
         croppedCache[key] = result
         lock.unlock()
         return result
+    }
+
+    /// Returns a pre-downsampled `CGImage` sized cleanly to the target render
+    /// pixel edge (`256 / 512 / 1024 / 2048` buckets) so pages with dozens of
+    /// inserted photos render smoothly without repeated multi-megapixel CPU scaling (V88 #7).
+    func scaledDisplayCGImage(for id: UUID, cropRect: CGRect?,
+                              targetPixelEdge: CGFloat) -> CGImage? {
+        guard let base = displayImage(for: id, cropRect: cropRect),
+              let cg = base.cgImage else { return nil }
+        let longest = max(cg.width, cg.height)
+        let bucket: Int
+        if targetPixelEdge <= 256 { bucket = 256 }
+        else if targetPixelEdge <= 512 { bucket = 512 }
+        else if targetPixelEdge <= 1024 { bucket = 1024 }
+        else { return cg }
+        guard longest > bucket + 32 else { return cg }
+
+        let clamped = Self.clampedCropRect(cropRect ?? CGRect(x: 0, y: 0, width: 1, height: 1))
+        let cKey = CropKey(
+            id: id,
+            x: Int((clamped.minX * 10_000).rounded()),
+            y: Int((clamped.minY * 10_000).rounded()),
+            w: Int((clamped.width * 10_000).rounded()),
+            h: Int((clamped.height * 10_000).rounded())
+        )
+        let key = ScaledKey(crop: cKey, bucket: bucket)
+        lock.lock()
+        if let cached = scaledCache[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let ratio = CGFloat(bucket) / CGFloat(longest)
+        let w = max(1, Int((CGFloat(cg.width) * ratio).rounded()))
+        let h = max(1, Int((CGFloat(cg.height) * ratio).rounded()))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue |
+            CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(data: nil, width: w, height: h,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: colorSpace, bitmapInfo: bitmapInfo) else {
+            return cg
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let scaled = ctx.makeImage() else { return cg }
+        lock.lock()
+        if scaledCache.count >= maxScaledCacheEntries {
+            scaledCache.removeAll(keepingCapacity: true)
+        }
+        scaledCache[key] = scaled
+        lock.unlock()
+        return scaled
     }
 
     static func clampedCropRect(_ rect: CGRect) -> CGRect {
@@ -192,9 +253,55 @@ enum ImageGeometry {
         let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
         var stroke = InkStroke(tool: .drawShape, samples: [], shape: shape,
                                appearance: InkAppearance(color: "1D1B1C", widthMM: 0.4, kind: "shape"),
-                               isImage: true, imageAssetID: assetID, imageCropRect: nil)
+                               isImage: true, imageAssetID: assetID,
+                               originalImageAssetID: assetID, imageCropRect: nil)
         stroke.setShape(shape)
         return stroke
+    }
+
+    /// Returns true if the image has been cropped (Standard) or processed
+    /// (3D / Freihand / Chroma Key) away from its stored untouched original (V88 #4).
+    static func isModifiedFromOriginal(_ stroke: InkStroke) -> Bool {
+        guard stroke.isImage else { return false }
+        if let crop = stroke.imageCropRect {
+            let clamped = ImageAssetStore.clampedCropRect(crop)
+            if clamped.minX > 0.001 || clamped.minY > 0.001 ||
+               clamped.maxX < 0.999 || clamped.maxY < 0.999 {
+                return true
+            }
+        }
+        if let orig = stroke.originalImageAssetID, let current = stroke.imageAssetID,
+           orig != current {
+            return true
+        }
+        return false
+    }
+
+    /// Restores the untouched original image asset and full uncropped bounds,
+    /// preserving the stroke's on-page center and rotation (V88 #4).
+    static func restoringOriginal(for stroke: InkStroke) -> InkStroke {
+        guard stroke.isImage,
+              let origID = stroke.originalImageAssetID ?? stroke.imageAssetID,
+              let origImage = ImageAssetStore.shared.fullImage(for: origID) else {
+            return stroke
+        }
+        if origID == stroke.imageAssetID {
+            var restored = applyingCrop(CGRect(x: 0, y: 0, width: 1, height: 1), to: stroke)
+            restored.imageCropRect = nil
+            restored.originalImageAssetID = origID
+            return restored
+        }
+        let pixelSize: CGSize
+        if let cg = origImage.cgImage {
+            pixelSize = CGSize(width: cg.width, height: cg.height)
+        } else {
+            pixelSize = CGSize(width: max(1, origImage.size.width * origImage.scale),
+                               height: max(1, origImage.size.height * origImage.scale))
+        }
+        var updated = replacingAsset(origID, pixelSize: pixelSize, on: stroke)
+        updated.originalImageAssetID = origID
+        updated.imageCropRect = nil
+        return updated
     }
 
     /// Updates an image stroke's crop rect while preserving the exact on-page
@@ -233,10 +340,17 @@ enum ImageGeometry {
 
     /// V87 (#16): Replaces the image stroke's bitmap with a processed result
     /// (3D perspective-corrected scan, Freihand cutout, or Chroma Key output),
-    /// preserving the stroke's on-page center and rotation while matching the
-    /// new aspect ratio cleanly.
+    /// preserving the stroke's on-page center, rotation, AND untouched `originalImageAssetID`!
     static func applyingProcessedImage(_ image: UIImage, to stroke: InkStroke) -> InkStroke {
         let registered = ImageAssetStore.shared.register(image)
+        var updated = replacingAsset(registered.id, pixelSize: registered.pixelSize, on: stroke)
+        updated.originalImageAssetID = stroke.originalImageAssetID ?? stroke.imageAssetID
+        updated.imageCropRect = nil
+        return updated
+    }
+
+    private static func replacingAsset(_ assetID: UUID, pixelSize: CGSize,
+                                       on stroke: InkStroke) -> InkStroke {
         let c = corners(of: stroke)
         let aspect = InkGeometry.pageAspect
         let center = CGPoint(
@@ -251,7 +365,7 @@ enum ImageGeometry {
         let oldH = max(0.02, hypot(vX, vY))
         let ux = uX / oldW, uy = uY / oldW
         let vx = vX / oldH, vy = vY / oldH
-        let newRatio = max(0.1, min(10.0, registered.pixelSize.width / max(1, registered.pixelSize.height)))
+        let newRatio = max(0.1, min(10.0, pixelSize.width / max(1, pixelSize.height)))
         let area = oldW * oldH
         var newW = sqrt(area * newRatio)
         var newH = newW / newRatio
@@ -273,18 +387,17 @@ enum ImageGeometry {
         let shape = InkShape(kind: .rectangle, start: nTL, end: nBR,
                              corners: [nTL, nTR, nBR, nBL])
         var updated = stroke
-        updated.imageAssetID = registered.id
+        updated.imageAssetID = assetID
         updated.imageCropRect = nil
         updated.setShape(shape)
         return updated
     }
 
     /// Draws an image stroke into `ctx` inside `frame` supporting arbitrary
-    /// rotation and non-uniform width/height stretching cleanly.
+    /// rotation and non-uniform width/height stretching cleanly, using a
+    /// pre-downsampled display bitmap sized to the rendered context scale (V88 #7).
     static func draw(_ stroke: InkStroke, in ctx: CGContext, frame: CGRect) {
-        guard stroke.isImage, let assetID = stroke.imageAssetID,
-              let image = ImageAssetStore.shared.displayImage(for: assetID, cropRect: stroke.imageCropRect),
-              let cgImage = image.cgImage else { return }
+        guard stroke.isImage, let assetID = stroke.imageAssetID else { return }
         let c = corners(of: stroke).map {
             CGPoint(x: frame.minX + $0.x * frame.width,
                     y: frame.minY + $0.y * frame.height)
@@ -293,7 +406,19 @@ enum ImageGeometry {
         let tl = c[0], tr = c[1], bl = c[3]
         let u = CGPoint(x: tr.x - tl.x, y: tr.y - tl.y)
         let v = CGPoint(x: bl.x - tl.x, y: bl.y - tl.y)
-        guard hypot(u.x, u.y) > 0.5, hypot(v.x, v.y) > 0.5 else { return }
+        let drawW = hypot(u.x, u.y)
+        let drawH = hypot(v.x, v.y)
+        guard drawW > 0.5, drawH > 0.5 else { return }
+
+        // Estimate rendered pixel edge from the current CTM scale so we fetch an
+        // appropriately crisp mipmap bucket without resampling 2048px images on tiny draws.
+        let ctm = ctx.ctm
+        let ctmScale = max(1.0, max(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d)))
+        let targetPixelEdge = max(drawW, drawH) * ctmScale * 1.15
+        guard let cgImage = ImageAssetStore.shared.scaledDisplayCGImage(
+            for: assetID, cropRect: stroke.imageCropRect, targetPixelEdge: targetPixelEdge
+        ) else { return }
+
         // Affine transform mapping unit square [0,1]x[0,1] -> parallelogram (TL, TR, BR, BL)
         // with flipped Y for CGContext.draw(_:in:) so the image draws upright!
         let transform = CGAffineTransform(

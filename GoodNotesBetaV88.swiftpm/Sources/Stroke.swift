@@ -337,16 +337,21 @@ struct InkStroke: Codable, Identifiable, Equatable {
     /// V85: Inserted image object backed by ImageAssetStore (lossless crop in 0...1).
     var isImage = false
     var imageAssetID: UUID? = nil
+    /// V88 (#4): Untouched original image asset stored alongside every inserted image.
+    var originalImageAssetID: UUID? = nil
     var imageCropRect: CGRect? = nil
     /// V87 (#18): Locked image pinned permanently to the very back layer until
     /// explicitly unlocked from Image Tool Settings.
     var isLocked = false
+    /// V88 (#15): Editable canvas text box object.
+    var isText = false
+    var textData: TextBoxData? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, tool, samples, shape, wasPrecisionClipped, wasShapeFragment,
              isClosedFragment, appearance, isNote, noteParent, noteCollapsed,
-             noteOpenShape, tapeRevealed, isImage, imageAssetID, imageCropRect,
-             isLocked
+             noteOpenShape, tapeRevealed, isImage, imageAssetID,
+             originalImageAssetID, imageCropRect, isLocked, isText, textData
     }
 
     init(id: UUID = UUID(), tool: DrawingTool = .fineliner,
@@ -355,8 +360,9 @@ struct InkStroke: Codable, Identifiable, Equatable {
          isClosedFragment: Bool = false, appearance: InkAppearance = InkAppearance(),
          isNote: Bool = false, noteParent: UUID? = nil, noteCollapsed: Bool = false,
          noteOpenShape: InkShape? = nil, tapeRevealed: Bool = false,
-         isImage: Bool = false, imageAssetID: UUID? = nil, imageCropRect: CGRect? = nil,
-         isLocked: Bool = false) {
+         isImage: Bool = false, imageAssetID: UUID? = nil,
+         originalImageAssetID: UUID? = nil, imageCropRect: CGRect? = nil,
+         isLocked: Bool = false, isText: Bool = false, textData: TextBoxData? = nil) {
         self.id = id
         self.tool = tool
         self.samples = samples
@@ -372,8 +378,11 @@ struct InkStroke: Codable, Identifiable, Equatable {
         self.tapeRevealed = tapeRevealed
         self.isImage = isImage
         self.imageAssetID = imageAssetID
+        self.originalImageAssetID = originalImageAssetID ?? imageAssetID
         self.imageCropRect = imageCropRect
         self.isLocked = isLocked
+        self.isText = isText
+        self.textData = textData
     }
 
     init(from decoder: Decoder) throws {
@@ -393,8 +402,11 @@ struct InkStroke: Codable, Identifiable, Equatable {
         tapeRevealed = (try? c.decode(Bool.self, forKey: .tapeRevealed)) ?? false
         isImage = (try? c.decode(Bool.self, forKey: .isImage)) ?? false
         imageAssetID = try? c.decode(UUID.self, forKey: .imageAssetID)
+        originalImageAssetID = (try? c.decode(UUID.self, forKey: .originalImageAssetID)) ?? imageAssetID
         imageCropRect = try? c.decode(CGRect.self, forKey: .imageCropRect)
         isLocked = (try? c.decode(Bool.self, forKey: .isLocked)) ?? false
+        isText = (try? c.decode(Bool.self, forKey: .isText)) ?? false
+        textData = try? c.decode(TextBoxData.self, forKey: .textData)
     }
 
     mutating func setShape(_ newShape: InkShape) {

@@ -32,8 +32,10 @@ final class ImageCropOverlayView: UIView {
 
     static let handleYellow = UIColor(red: 1.0, green: 0.80, blue: 0.0, alpha: 1.0)
 
-    private let sourceImage: UIImage
-    private let previewSourceImage: UIImage
+    private var sourceImage: UIImage
+    private var previewSourceImage: UIImage
+    private let originalImage: UIImage
+    private var wasPreviouslyModifiedFromOriginal: Bool
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var cropRect: CGRect // normalized 0...1 (Standard mode)
     private var quadCorners: [CGPoint] // [TL, TR, BR, BL] normalized 0...1 (3D mode)
@@ -45,6 +47,7 @@ final class ImageCropOverlayView: UIView {
     private var activeMode: CropMode = .standard
 
     var onFinish: ((CropResult) -> Void)?
+    var onRestoreOriginal: (() -> Void)?
     var onCancel: (() -> Void)?
 
     private let backdropView = UIView()
@@ -54,6 +57,7 @@ final class ImageCropOverlayView: UIView {
     private let closeButton = GlassCloseButton(frame: .zero)
     private let modeBarContainer = UIView()
     private var modeButtons: [UIButton] = []
+    private let restoreOriginalButton = UIButton(type: .system)
     private let resetButton = UIButton(type: .system)
     private let doneButton = UIButton(type: .system)
     private let stageView = UIView()
@@ -78,8 +82,11 @@ final class ImageCropOverlayView: UIView {
     private var dragStartCrop: CGRect = .zero
     private let minCropSize: CGFloat = 0.06
 
-    init(image: UIImage, initialCropRect: CGRect?) {
+    init(image: UIImage, originalImage: UIImage? = nil,
+         initialCropRect: CGRect?, hasBeenModified: Bool = false) {
         self.sourceImage = image
+        self.originalImage = originalImage ?? image
+        self.wasPreviouslyModifiedFromOriginal = hasBeenModified
         self.previewSourceImage = Self.makePreviewImage(image, maxDimension: 720)
         let initial = ImageAssetStore.clampedCropRect(
             initialCropRect ?? CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -146,6 +153,10 @@ final class ImageCropOverlayView: UIView {
 
         closeButton.addTarget(self, action: #selector(cancelPressed), for: .touchUpInside)
         cardBlur.contentView.addSubview(closeButton)
+
+        configureButton(restoreOriginalButton, title: "Original wiederherstellen", primary: false)
+        restoreOriginalButton.addTarget(self, action: #selector(restoreOriginalPressed), for: .touchUpInside)
+        cardBlur.contentView.addSubview(restoreOriginalButton)
 
         configureButton(resetButton, title: "Zurücksetzen", primary: false)
         resetButton.addTarget(self, action: #selector(resetPressed), for: .touchUpInside)
@@ -311,18 +322,20 @@ final class ImageCropOverlayView: UIView {
     }
 
     private func updateActionButtonsState() {
+        let isCropFull = cropRect.minX <= 0.001 && cropRect.minY <= 0.001 &&
+            cropRect.maxX >= 0.999 && cropRect.maxY >= 0.999
+        let fullQuad = Self.defaultQuad(from: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let isQuadDefault = zip(quadCorners, fullQuad).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 0.002 }
+        let hasAnyLocalEdit = !isCropFull || !isQuadDefault || !freehandPoints.isEmpty || chromaSampleRGB != nil
+
         let canReset: Bool
         let canFinish: Bool
         switch activeMode {
         case .standard:
-            let isFull = cropRect.minX <= 0.001 && cropRect.minY <= 0.001 &&
-                cropRect.maxX >= 0.999 && cropRect.maxY >= 0.999
-            canReset = !isFull
+            canReset = !isCropFull
             canFinish = true
         case .perspective3D:
-            let full = Self.defaultQuad(from: CGRect(x: 0, y: 0, width: 1, height: 1))
-            let isDefault = zip(quadCorners, full).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 0.002 }
-            canReset = !isDefault
+            canReset = !isQuadDefault
             canFinish = true
         case .freehand:
             canReset = !freehandPoints.isEmpty
@@ -331,6 +344,10 @@ final class ImageCropOverlayView: UIView {
             canReset = chromaSampleRGB != nil
             canFinish = chromaSampleRGB != nil
         }
+        // V88 (#4): Grayed out until the image has been cropped or modified in any way.
+        let canRestoreOriginal = wasPreviouslyModifiedFromOriginal || hasAnyLocalEdit
+        restoreOriginalButton.isEnabled = canRestoreOriginal
+        restoreOriginalButton.alpha = canRestoreOriginal ? 1 : 0.42
         resetButton.isEnabled = canReset
         resetButton.alpha = canReset ? 1 : 0.42
         doneButton.isEnabled = canFinish
@@ -365,11 +382,16 @@ final class ImageCropOverlayView: UIView {
                                   height: modeBarContainer.bounds.height - innerPad * 2)
         }
 
-        let btnW: CGFloat = min(170, (cardW - 56) / 2)
-        let totalW = btnW * 2 + 14
+        let gap: CGFloat = 10
+        let maxFooterW = cardW - 36
+        let restoreW = min(226, max(168, maxFooterW * 0.42))
+        let resetW = min(156, max(112, maxFooterW * 0.28))
+        let doneW = min(140, max(96, maxFooterW - restoreW - resetW - gap * 2))
+        let totalW = restoreW + resetW + doneW + gap * 2
         let startX = (cardW - totalW) / 2
-        resetButton.frame = CGRect(x: startX, y: cardH - 58, width: btnW, height: 42)
-        doneButton.frame = CGRect(x: startX + btnW + 14, y: cardH - 58, width: btnW, height: 42)
+        restoreOriginalButton.frame = CGRect(x: startX, y: cardH - 58, width: restoreW, height: 42)
+        resetButton.frame = CGRect(x: startX + restoreW + gap, y: cardH - 58, width: resetW, height: 42)
+        doneButton.frame = CGRect(x: startX + restoreW + resetW + gap * 2, y: cardH - 58, width: doneW, height: 42)
 
         let helperHeight: CGFloat = activeMode == .standard ? 0 : 38
         helperBar.frame = CGRect(x: 24, y: cardH - 64 - helperHeight,
@@ -786,6 +808,26 @@ final class ImageCropOverlayView: UIView {
     // MARK: Actions
     @objc private func backdropTapped() { onCancel?() }
     @objc private func cancelPressed() { onCancel?() }
+
+    @objc private func restoreOriginalPressed() {
+        sourceImage = originalImage
+        previewSourceImage = Self.makePreviewImage(originalImage, maxDimension: 720)
+        wasPreviouslyModifiedFromOriginal = false
+        cropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        quadCorners = Self.defaultQuad(from: cropRect)
+        freehandPoints.removeAll()
+        freehandClosed = false
+        chromaSampleRGB = nil
+        chromaSamplePoint = nil
+        chromaTolerance = 0.22
+        chromaSlider.value = Float(chromaTolerance)
+        onRestoreOriginal?()
+        updateModeControlsVisibility()
+        updateDisplayedImage()
+        updateCropChrome()
+        updateActionButtonsState()
+        setNeedsLayout()
+    }
 
     @objc private func resetPressed() {
         switch activeMode {

@@ -619,19 +619,24 @@ final class EmptyRadialBar: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
-        isUserInteractionEnabled = false
+        // V88 (#11): Interactive strictly along the visible arc so tapping/swiping
+        // on the squeeze bar keeps it open and never leaks strokes underneath.
+        isUserInteractionEnabled = true
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    /// Exact arc path used identically for rendering and hit-testing (V88 #2 & #11).
+    /// Underlying circle radius increased from 114 pt -> 142 pt while keeping:
+    /// - exact thickness: 48.6 pt (half = 24.3 pt)
+    /// - exact corner radius: 11 pt
+    /// - exact distance from hover center to inner edge: 61.2 pt (117.7 - 56.5)
+    private func arcPath() -> UIBezierPath {
         let hoverCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-        // V87 (#5): Restore original pre-V85 larger circle radius (114 pt) and
-        // gentle arc curvature while keeping the exact V85/V86 closer gap
-        // (61.2 pt from hover position to inner edge) by shifting the circle's
-        // center 28.5 pt behind the hover position along -midAngle.
-        let radius = min(bounds.width, bounds.height) / 2 - 45.0
-        let centerOffset: CGFloat = 28.5
+        let radius: CGFloat = 142.0
+        let halfThickness: CGFloat = 24.3
+        let inner = radius - halfThickness // 117.7 pt
+        let outer = radius + halfThickness // 166.3 pt
+        let centerOffset: CGFloat = inner - 61.2 // 56.5 pt -> exact 61.2 pt inner gap!
         let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
         let midAngle = CGFloat((sector + 2) & 3) * .pi / 2 + .pi / 4 - 5 * .pi / 180
@@ -640,7 +645,6 @@ final class EmptyRadialBar: UIView {
         let span = min(CGFloat.pi * 0.72, (.pi / 2) * (126.0 / max(1, radius)))
         let start = midAngle - span / 2
         let end = midAngle + span / 2
-        let inner = radius - 24.3, outer = radius + 24.3
         let corner: CGFloat = 11
         func point(_ r: CGFloat, _ t: CGFloat) -> CGPoint {
             CGPoint(x: center.x + r * cos(t), y: center.y + r * sin(t))
@@ -666,6 +670,32 @@ final class EmptyRadialBar: UIView {
                 end - corner / inner - progress * (span - 2 * corner / inner)))
         }
         path.close()
+        return path
+    }
+
+    func containsArcPoint(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
+        let path = arcPath()
+        if path.contains(point) { return true }
+        guard tolerance > 0 else { return false }
+        let stroked = path.cgPath.copy(strokingWithWidth: tolerance * 2,
+                                       lineCap: .round, lineJoin: .round, miterLimit: 2)
+        return stroked.contains(point)
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard !isHidden, alpha > 0.01 else { return false }
+        return containsArcPoint(point)
+    }
+
+    // Absorb touches & swipes on the squeeze bar so it stays open and never draws below.
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let path = arcPath()
         ctx.addPath(path.cgPath)
         ctx.setFillColor(AppTheme.surface.cgColor)
         ctx.fillPath()

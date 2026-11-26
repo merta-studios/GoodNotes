@@ -60,25 +60,38 @@ enum ShapeChains {
 
     static func snappingEndpoints(_ shape: InkShape, to anchors: [CGPoint],
                                   pageWidth: CGFloat) -> InkShape {
-        guard pageWidth > 0, shape.kind == .polyline else { return shape }
-        var result = shape
+        guard pageWidth > 0 else { return shape }
         let reach = 15 / pageWidth
         func snap(_ point: CGPoint) -> CGPoint {
             anchors.min(by: { distance($0, point) < distance($1, point) }).flatMap {
                 distance($0, point) < reach ? $0 : nil
             } ?? point
         }
-        let start = snap(shape.start), end = snap(shape.end)
-        guard result.vertices.count >= 2 else { return shape }
-        result.vertices[0] = start
-        result.vertices[result.vertices.count - 1] = end
-        if result.vertices.count >= 4 && distance(start, end) < reach &&
-           hasArea(result.vertices, pageWidth: pageWidth) {
-            result.vertices[result.vertices.count - 1] = start
+        switch shape.kind {
+        case .line, .curve:
+            var result = shape
+            if !anchors.isEmpty {
+                result.start = snap(shape.start)
+                result.end = snap(shape.end)
+            }
+            return result
+        case .polyline:
+            var result = shape
+            guard result.vertices.count >= 2 else { return shape }
+            let start = anchors.isEmpty ? shape.start : snap(shape.start)
+            let end = anchors.isEmpty ? shape.end : snap(shape.end)
+            result.vertices[0] = start
+            result.vertices[result.vertices.count - 1] = end
+            if result.vertices.count >= 4 && distance(start, end) < reach &&
+               hasArea(result.vertices, pageWidth: pageWidth) {
+                result.vertices[result.vertices.count - 1] = start
+            }
+            result.start = result.vertices[0]
+            result.end = result.vertices[result.vertices.count - 1]
+            return result
+        case .rectangle, .circle, .ellipse:
+            return shape
         }
-        result.start = result.vertices[0]
-        result.end = result.vertices[result.vertices.count - 1]
-        return result
     }
 
     private static func openVertices(_ shape: InkShape) -> [CGPoint]? {

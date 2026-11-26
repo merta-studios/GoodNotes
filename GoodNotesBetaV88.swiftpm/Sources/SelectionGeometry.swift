@@ -45,7 +45,7 @@ enum SelectionGeometry {
     static func sampleVisualHalfExtents(for stroke: InkStroke,
                                         sample: StrokeSample) -> (dx: CGFloat, dy: CGFloat) {
         let aspect = InkGeometry.pageAspect
-        if stroke.isNote || stroke.isImage { return (0, 0) }
+        if stroke.isNote || stroke.isImage || stroke.isText { return (0, 0) }
         let halfW = paintedHalfWidth(for: stroke)
         if stroke.tool == .highlighter && stroke.appearance.kind == "rounded" {
             // MarkerNib draws a tall upright capsule (halfLength = halfW along
@@ -82,8 +82,8 @@ enum SelectionGeometry {
                 includeRect(StickyNoteGeometry.rect(stroke))
                 continue
             }
-            if stroke.isImage {
-                let corners = ImageGeometry.corners(of: stroke)
+            if stroke.isImage || stroke.isText {
+                let corners = stroke.isText ? TextBoxGeometry.corners(of: stroke) : ImageGeometry.corners(of: stroke)
                 if let first = corners.first {
                     var rMinX = first.x, rMaxX = first.x, rMinY = first.y, rMaxY = first.y
                     for p in corners.dropFirst() {
@@ -132,7 +132,7 @@ enum SelectionGeometry {
     }
 
     static func paintedHalfWidth(for stroke: InkStroke) -> CGFloat {
-        if stroke.isNote || stroke.isImage { return 0 }
+        if stroke.isNote || stroke.isImage || stroke.isText { return 0 }
         let base = CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * 0.5
         if stroke.tool == .tape { return max(base, 4.0 / 720.0) }
         if stroke.tool == .pencil { return max(base * 1.15, 1.4 / 720.0) }
@@ -147,6 +147,7 @@ enum SelectionGeometry {
         let target = CGPoint(x: point.x, y: point.y * aspect)
         if stroke.isNote { return StickyNoteGeometry.contains(point, note: stroke) }
         if stroke.isImage { return contains(point, polygon: ImageGeometry.corners(of: stroke)) }
+        if stroke.isText { return contains(point, polygon: TextBoxGeometry.corners(of: stroke)) }
         let isRoundedHighlighter = stroke.tool == .highlighter && stroke.appearance.kind == "rounded"
         let halfW = paintedHalfWidth(for: stroke)
         if isRoundedHighlighter {
@@ -318,8 +319,8 @@ enum SelectionGeometry {
                 let box = StickyNoteGeometry.rect(stroke)
                 if containsCenter(CGPoint(x: box.midX, y: box.midY)) { return stroke.id }
             }
-            if stroke.isImage {
-                let corners = ImageGeometry.corners(of: stroke)
+            if stroke.isImage || stroke.isText {
+                let corners = stroke.isText ? TextBoxGeometry.corners(of: stroke) : ImageGeometry.corners(of: stroke)
                 let center = CGPoint(
                     x: corners.reduce(0) { $0 + $1.x } / CGFloat(max(1, corners.count)),
                     y: corners.reduce(0) { $0 + $1.y } / CGFloat(max(1, corners.count))
@@ -423,7 +424,7 @@ enum SelectionGeometry {
     // circles, ovals, and rectangles are never selected inside their empty interior).
     static func hitEditableShape(_ point: CGPoint, strokes: [InkStroke], radius: CGFloat) -> UUID? {
         for stroke in strokes.reversed() {
-            guard !stroke.isLocked, !stroke.isNote, !stroke.isImage, stroke.tool != .tape,
+            guard !stroke.isLocked, !stroke.isNote, !stroke.isImage, !stroke.isText, stroke.tool != .tape,
                   stroke.shape != nil || stroke.wasShapeFragment else { continue }
             if stroke.appearance.fillOpacity >= 0.1 &&
                isClosedShape(stroke) && containsShapeInterior(point, stroke: stroke) {
@@ -449,6 +450,9 @@ enum SelectionGeometry {
                 return stroke.id
             }
             if stroke.isImage && contains(point, polygon: ImageGeometry.corners(of: stroke)) {
+                return stroke.id
+            }
+            if stroke.isText && contains(point, polygon: TextBoxGeometry.corners(of: stroke)) {
                 return stroke.id
             }
             if stroke.appearance.fillOpacity >= 0.1 && containsShapeInterior(point, stroke: stroke) {
@@ -530,7 +534,7 @@ enum SelectionGeometry {
                 let uLen = hypot(u.x, u.y), vLen = hypot(v.x, v.y)
                 let cosOrtho = (uLen > 1e-5 && vLen > 1e-5)
                     ? abs((u.x * v.x + u.y * v.y) / (uLen * vLen)) : 0
-                if stroke.isImage || stroke.isNote || cosOrtho < 0.04 {
+                if stroke.isImage || stroke.isNote || stroke.isText || cosOrtho < 0.04 {
                     shape.corners = mappedCorners
                     shape.start = mappedCorners[0]
                     shape.end = mappedCorners[2]

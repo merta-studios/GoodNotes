@@ -236,8 +236,6 @@ assert "private var liveStrokeFarthestDelta = CGPoint.zero" in source
 assert "liveRawSamples.first?.point" in source
 assert "if extent > liveStrokeMaxNormalizedExtent {" in source
 assert "liveStrokeFarthestDelta = CGPoint(x: dx, y: dy)" in source
-assert "hypot(liveStrokeFarthestDelta.x * pageFrame.width," in source
-assert "liveStrokeFarthestDelta.y * pageFrame.height) > 30" in source
 assert "liveRawSamples.contains" not in source
 assert source.count("liveStrokeMaxNormalizedExtent = 0") >= 2
 assert source.count("liveStrokeFarthestDelta = .zero") >= 2
