@@ -15,7 +15,6 @@ final class TextDockView: UIView {
     }
 
     var onSelectControl: ((Control, UIView, Bool) -> Void)?
-    var onTogglePinDirect: ((UIView, Bool) -> Void)?
 
     private var vertical = false
     private var formatting = TextFormatting()
@@ -24,7 +23,11 @@ final class TextDockView: UIView {
     private var activeControl: Control?
 
     private let fontFamilyButton = AccessoryButton()
+    private let fontFamilyLabel = UILabel()
+    private let fontFamilyChevron = UIImageView()
     private let fontSizeButton = AccessoryButton()
+    private let fontSizeLabel = UILabel()
+    private let fontSizeChevron = UIImageView()
     private let colorButton = AccessoryButton()
     private let colorDot = UIView()
     private let alignmentButton = AccessoryButton()
@@ -65,6 +68,23 @@ final class TextDockView: UIView {
                 self.onSelectControl?(control, button, button.wasPressedByPencil)
             }, for: .touchUpInside)
             addSubview(button)
+        }
+
+        let chevronImg = UIImage(systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
+        for (lbl, chev, parent) in [
+            (fontFamilyLabel, fontFamilyChevron, fontFamilyButton),
+            (fontSizeLabel, fontSizeChevron, fontSizeButton)
+        ] {
+            lbl.textColor = AppTheme.ink
+            lbl.lineBreakMode = .byTruncatingTail
+            lbl.isUserInteractionEnabled = false
+            parent.addSubview(lbl)
+            chev.image = chevronImg
+            chev.tintColor = AppTheme.muted
+            chev.contentMode = .scaleAspectFit
+            chev.isUserInteractionEnabled = false
+            parent.addSubview(chev)
         }
 
         // Color swatch dot inside colorButton
@@ -114,42 +134,39 @@ final class TextDockView: UIView {
     }
 
     private func refreshVisuals() {
-        let chevronCfg = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         let iconCfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
 
         // Font family button
         if vertical {
-            fontFamilyButton.setTitle("Aa", for: .normal)
-            fontFamilyButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-            fontFamilyButton.setImage(nil, for: .normal)
+            fontFamilyLabel.text = "Aa"
+            fontFamilyLabel.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+            fontFamilyLabel.textAlignment = .center
+            fontFamilyChevron.isHidden = true
         } else {
-            let shortName = Self.shortFontName(formatting.fontFamily)
-            fontFamilyButton.setTitle(shortName, for: .normal)
-            fontFamilyButton.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-            fontFamilyButton.titleLabel?.lineBreakMode = .byTruncatingTail
-            fontFamilyButton.setImage(UIImage(systemName: "chevron.down", withConfiguration: chevronCfg),
-                                      for: .normal)
-            fontFamilyButton.semanticContentAttribute = .forceRightToLeft
-            fontFamilyButton.imageEdgeInsets = UIEdgeInsets(top: 1, left: 5, bottom: 0, right: -3)
+            fontFamilyLabel.text = Self.shortFontName(formatting.fontFamily)
+            fontFamilyLabel.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+            fontFamilyLabel.textAlignment = .left
+            fontFamilyChevron.isHidden = false
         }
+        fontFamilyLabel.textColor = (activeControl == .fontFamily) ? AppTheme.selected : AppTheme.ink
 
         // Font size button
-        let ptText = "\(Int(formatting.fontSize.rounded()))"
+        let ptText = "\(formatting.fontSize)"
         if vertical {
-            fontSizeButton.setTitle(ptText, for: .normal)
-            fontSizeButton.titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
-            fontSizeButton.setImage(nil, for: .normal)
+            fontSizeLabel.text = ptText
+            fontSizeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+            fontSizeLabel.textAlignment = .center
+            fontSizeChevron.isHidden = true
         } else {
-            fontSizeButton.setTitle("\(ptText) pt", for: .normal)
-            fontSizeButton.titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-            fontSizeButton.setImage(UIImage(systemName: "chevron.down", withConfiguration: chevronCfg),
-                                    for: .normal)
-            fontSizeButton.semanticContentAttribute = .forceRightToLeft
-            fontSizeButton.imageEdgeInsets = UIEdgeInsets(top: 1, left: 4, bottom: 0, right: -2)
+            fontSizeLabel.text = "\(ptText) pt"
+            fontSizeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+            fontSizeLabel.textAlignment = .left
+            fontSizeChevron.isHidden = false
         }
+        fontSizeLabel.textColor = (activeControl == .fontSize) ? AppTheme.selected : AppTheme.ink
 
         // Color swatch
-        colorDot.backgroundColor = PenPalette.color(formatting.textColorHex)
+        colorDot.backgroundColor = PenPalette.color(formatting.colorHex)
 
         // Alignment icon
         let alignSymbol: String
@@ -169,7 +186,7 @@ final class TextDockView: UIView {
             ? AppTheme.selected : AppTheme.ink
 
         // Text Box Style
-        let hasBoxStyle = formatting.boxStyle != .transparent
+        let hasBoxStyle = !formatting.boxStyle.isNone
         boxStyleButton.setImage(
             UIImage(systemName: hasBoxStyle ? "square.fill.text.grid.1x2" : "square.dashed",
                     withConfiguration: iconCfg),
@@ -234,8 +251,18 @@ final class TextDockView: UIView {
         super.layoutSubviews()
         if vertical {
             layoutVertical()
+            fontFamilyLabel.frame = fontFamilyButton.bounds
+            fontSizeLabel.frame = fontSizeButton.bounds
         } else {
             layoutHorizontal()
+            let fw = fontFamilyButton.bounds.width
+            let fh = fontFamilyButton.bounds.height
+            fontFamilyLabel.frame = CGRect(x: 9, y: 0, width: max(1, fw - 26), height: fh)
+            fontFamilyChevron.frame = CGRect(x: fw - 17, y: (fh - 11) * 0.5, width: 11, height: 11)
+            let sw = fontSizeButton.bounds.width
+            let sh = fontSizeButton.bounds.height
+            fontSizeLabel.frame = CGRect(x: 8, y: 0, width: max(1, sw - 24), height: sh)
+            fontSizeChevron.frame = CGRect(x: sw - 16, y: (sh - 11) * 0.5, width: 11, height: 11)
         }
         colorDot.frame = CGRect(
             x: (colorButton.bounds.width - 22) * 0.5,

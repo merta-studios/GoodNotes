@@ -64,6 +64,16 @@ enum SelectionGeometry {
         return (halfW, halfW / aspect)
     }
 
+    static func bounds(of stroke: InkStroke, in frame: CGRect) -> CGRect {
+        guard let norm = bounds(of: [stroke]) else { return .null }
+        return CGRect(
+            x: frame.minX + norm.minX * frame.width,
+            y: frame.minY + norm.minY * frame.height,
+            width: norm.width * frame.width,
+            height: norm.height * frame.height
+        )
+    }
+
     static func bounds(of strokes: [InkStroke]) -> CGRect? {
         var foundPoint = false
         var minX: CGFloat = 0, maxX: CGFloat = 0

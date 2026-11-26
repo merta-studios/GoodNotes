@@ -22,6 +22,7 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
     private let resetButton = RoundedActionButton()
 
     static let availableFonts: [String] = [
+        "Helvetica",
         "Helvetica Neue",
         "Avenir Next",
         "Futura",
@@ -36,7 +37,7 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
         "System"
     ]
 
-    init(selectedFamily: String, defaultFamily: String = TextFormatting.defaultFontFamily) {
+    init(selectedFamily: String, defaultFamily: String = TextToolPreferences.defaultFonts[0]) {
         self.selectedFamily = selectedFamily
         self.defaultFamily = defaultFamily
         super.init(nibName: nil, bundle: nil)
@@ -126,8 +127,8 @@ final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedP
 
             let lbl = UILabel(frame: CGRect(x: 12, y: 0, width: w - 46, height: rowH - 2))
             lbl.text = family == "System" ? "System (SF Pro)" : family
-            lbl.font = TextBoxGeometry.resolveFont(
-                TextFormatting(fontFamily: family, fontSize: 16), size: 16)
+            lbl.font = TextToolPreferences.resolveFont(
+                family: family, size: 16, bold: false, italic: false)
             lbl.textColor = isSelected ? AppTheme.selected : AppTheme.ink
             lbl.isUserInteractionEnabled = false
             row.addSubview(lbl)
@@ -192,11 +193,11 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
-    var onChangeSize: ((CGFloat) -> Void)?
+    var onChangeSize: ((Int) -> Void)?
     var onResetSize: (() -> Void)?
 
-    private var fontSize: CGFloat
-    private let defaultSize: CGFloat
+    private var fontSize: Int
+    private let defaultSize: Int
     private var showingSettings = false
 
     private let titleLabel = UILabel()
@@ -213,9 +214,9 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
     private var presetButtons: [AccessoryButton] = []
     private let resetButton = RoundedActionButton()
 
-    private let presets: [CGFloat] = [12, 16, 18, 24, 32, 48, 64]
+    private let presets: [Int] = [12, 16, 18, 25, 32, 48, 64]
 
-    init(fontSize: CGFloat, defaultSize: CGFloat = TextFormatting.defaultFontSize) {
+    init(fontSize: Int, defaultSize: Int = TextToolPreferences.defaultFontSize) {
         self.fontSize = fontSize
         self.defaultSize = defaultSize
         super.init(nibName: nil, bundle: nil)
@@ -273,17 +274,17 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
         valueLabel.textAlignment = .center
         mainContainer.addSubview(valueLabel)
 
-        slider.minimumValue = Float(TextFormatting.minFontSize)
-        slider.maximumValue = Float(TextFormatting.maxFontSize)
+        slider.minimumValue = Float(TextToolPreferences.minFontSize)
+        slider.maximumValue = Float(TextToolPreferences.maxFontSize)
         slider.tintColor = AppTheme.selected
         slider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
         mainContainer.addSubview(slider)
 
         for pt in presets {
             let btn = AccessoryButton()
-            btn.tag = Int(pt)
+            btn.tag = pt
             btn.layer.cornerRadius = 9
-            btn.setTitle("\(Int(pt))", for: .normal)
+            btn.setTitle("\(pt)", for: .normal)
             btn.titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
             btn.addAction(UIAction { [weak self, weak btn] _ in
                 guard let self, let btn else { return }
@@ -329,8 +330,8 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
         resetButton.frame = CGRect(x: 0, y: 8, width: mw, height: 48)
     }
 
-    private func applySize(_ value: CGFloat) {
-        let clamped = max(TextFormatting.minFontSize, min(TextFormatting.maxFontSize, value.rounded()))
+    private func applySize(_ value: Int) {
+        let clamped = max(TextToolPreferences.minFontSize, min(TextToolPreferences.maxFontSize, value))
         fontSize = clamped
         onChangeSize?(clamped)
         refresh()
@@ -343,14 +344,14 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
         mainContainer.isHidden = showingSettings
         settingsContainer.isHidden = !showingSettings
 
-        valueLabel.text = "\(Int(fontSize.rounded())) pt"
+        valueLabel.text = "\(fontSize) pt"
         slider.value = Float(fontSize)
         for btn in presetButtons {
-            let active = abs(CGFloat(btn.tag) - fontSize) < 0.5
+            let active = (btn.tag == fontSize)
             btn.restingColor = active ? AppTheme.selected : AppTheme.modeRest
             btn.setTitleColor(active ? .white : AppTheme.ink, for: .normal)
         }
-        let canReset = abs(fontSize - defaultSize) > 0.5
+        let canReset = (fontSize != defaultSize)
         resetButton.isEnabled = canReset
         resetButton.alpha = canReset ? 1 : 0.42
 
@@ -367,7 +368,7 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
         applySize(fontSize + 2)
     }
     @objc private func sliderChanged() {
-        applySize(CGFloat(slider.value))
+        applySize(Int(slider.value.rounded()))
     }
     @objc private func settingsTapped() {
         onInteraction?(settingsButton, settingsButton.wasPressedByPencil)
@@ -689,15 +690,15 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         mainView.addSubview(previewCard)
 
         let stylePresets: [(String, TextBoxStyle)] = [
-            ("Ohne", .transparent),
-            ("Karte", TextBoxStyle(backgroundColorHex: "#FFFFFF", borderColorHex: "#CBD5E1",
-                                   borderWidth: 1.5, cornerRadius: 10, padding: 10, hasShadow: true)),
-            ("Gelb", TextBoxStyle(backgroundColorHex: "#FFF4B2", borderColorHex: "#E5C158",
-                                  borderWidth: 1.0, cornerRadius: 8, padding: 10, hasShadow: true)),
-            ("Blau", TextBoxStyle(backgroundColorHex: "#E8F1FF", borderColorHex: "#2F66F5",
-                                  borderWidth: 1.5, cornerRadius: 10, padding: 10, hasShadow: false)),
-            ("Rahmen", TextBoxStyle(backgroundColorHex: nil, borderColorHex: "#1E293B",
-                                    borderWidth: 2.0, cornerRadius: 6, padding: 10, hasShadow: false))
+            ("Ohne", .none),
+            ("Karte", TextBoxStyle(isNone: false, backgroundColorHex: "FFFFFF", borderColorHex: "CBD5E1",
+                                   cornerRadiusPt: 10, hasShadow: true, borderWidthPt: 1.5, paddingPt: 10)),
+            ("Gelb", TextBoxStyle(isNone: false, backgroundColorHex: "FFF4B2", borderColorHex: "E5C158",
+                                  cornerRadiusPt: 8, hasShadow: true, borderWidthPt: 1.0, paddingPt: 10)),
+            ("Blau", TextBoxStyle(isNone: false, backgroundColorHex: "E8F1FF", borderColorHex: "2F66F5",
+                                  cornerRadiusPt: 10, hasShadow: false, borderWidthPt: 1.5, paddingPt: 10)),
+            ("Rahmen", TextBoxStyle(isNone: false, backgroundColorHex: nil, borderColorHex: "1E293B",
+                                    cornerRadiusPt: 6, hasShadow: false, borderWidthPt: 2.0, paddingPt: 10))
         ]
         for (label, style) in stylePresets {
             let btn = AccessoryButton()
@@ -761,17 +762,17 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         }
         shadowLabel.text = "Schatten"
 
-        borderWidthSlider.minimumValue = 0; borderWidthSlider.maximumValue = 8
+        borderWidthSlider.minimumValue = 0; borderWidthSlider.maximumValue = 20
         borderWidthSlider.tintColor = AppTheme.selected
         borderWidthSlider.addTarget(self, action: #selector(advancedChanged), for: .valueChanged)
         advancedView.addSubview(borderWidthSlider)
 
-        radiusSlider.minimumValue = 0; radiusSlider.maximumValue = 24
+        radiusSlider.minimumValue = 0; radiusSlider.maximumValue = 20
         radiusSlider.tintColor = AppTheme.selected
         radiusSlider.addTarget(self, action: #selector(advancedChanged), for: .valueChanged)
         advancedView.addSubview(radiusSlider)
 
-        paddingSlider.minimumValue = 0; paddingSlider.maximumValue = 24
+        paddingSlider.minimumValue = 0; paddingSlider.maximumValue = 20
         paddingSlider.tintColor = AppTheme.selected
         paddingSlider.addTarget(self, action: #selector(advancedChanged), for: .valueChanged)
         advancedView.addSubview(paddingSlider)
@@ -834,7 +835,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         // Main layout
         let mw = mainView.bounds.width
         previewCard.frame = CGRect(x: 24, y: 10, width: mw - 48, height: 74)
-        let pad = min(18, formatting.boxStyle.padding)
+        let pad = min(18, formatting.boxStyle.isNone ? 6.0 : formatting.boxStyle.paddingPt)
         previewLabel.frame = previewCard.bounds.insetBy(dx: pad, dy: 4)
 
         let gap: CGFloat = 6
@@ -896,40 +897,40 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
 
         // Update preview card
         let st = formatting.boxStyle
-        previewCard.backgroundColor = st.backgroundColorHex.map { PenPalette.color($0) }
+        previewCard.backgroundColor = (!st.isNone ? st.backgroundColorHex : nil).map { PenPalette.color($0) }
             ?? UIColor.black.withAlphaComponent(0.03)
-        previewCard.layer.cornerRadius = st.cornerRadius
-        previewCard.layer.borderWidth = st.borderWidth > 0 ? st.borderWidth : 0.8
-        previewCard.layer.borderColor = (st.borderWidth > 0 && st.borderColorHex != nil)
+        previewCard.layer.cornerRadius = st.isNone ? 8 : st.cornerRadiusPt
+        previewCard.layer.borderWidth = (!st.isNone && st.borderWidthPt > 0) ? min(6, st.borderWidthPt) : 0.8
+        previewCard.layer.borderColor = (!st.isNone && st.borderWidthPt > 0 && st.borderColorHex != nil)
             ? PenPalette.color(st.borderColorHex!).cgColor
             : UIColor.black.withAlphaComponent(0.10).cgColor
         previewCard.layer.shadowColor = UIColor.black.cgColor
-        previewCard.layer.shadowOpacity = st.hasShadow ? 0.16 : 0
-        previewCard.layer.shadowRadius = st.hasShadow ? 6 : 0
+        previewCard.layer.shadowOpacity = (!st.isNone && st.hasShadow) ? 0.16 : 0
+        previewCard.layer.shadowRadius = (!st.isNone && st.hasShadow) ? 6 : 0
         previewCard.layer.shadowOffset = CGSize(width: 0, height: 2)
-        previewLabel.font = TextBoxGeometry.resolveFont(formatting, size: 17)
-        previewLabel.textColor = PenPalette.color(formatting.textColorHex)
+        previewLabel.font = TextToolPreferences.resolveFont(formatting, size: 17)
+        previewLabel.textColor = PenPalette.color(formatting.colorHex)
 
         for (_, preset, btn) in presetChips {
-            let active = (preset == st)
+            let active = preset.matchesVisually(st)
             btn.restingColor = active ? AppTheme.selected : AppTheme.modeRest
             btn.setTitleColor(active ? .white : AppTheme.ink, for: .normal)
         }
 
-        let canReset = (st != .transparent)
+        let canReset = !st.isNone
         resetButton.isEnabled = canReset
         resetButton.alpha = canReset ? 1 : 0.42
 
         // Update advanced controls
-        bgSwatch.backgroundColor = st.backgroundColorHex.map { PenPalette.color($0) } ?? .clear
-        borderSwatch.backgroundColor = st.borderColorHex.map { PenPalette.color($0) } ?? .clear
-        borderWidthLabel.text = "Rahmenbreite: \(String(format: "%.1f", st.borderWidth)) pt"
-        borderWidthSlider.value = Float(st.borderWidth)
-        radiusLabel.text = "Eckenradius: \(Int(st.cornerRadius.rounded())) pt"
-        radiusSlider.value = Float(st.cornerRadius)
-        paddingLabel.text = "Innenabstand: \(Int(st.padding.rounded())) pt"
-        paddingSlider.value = Float(st.padding)
-        shadowSwitch.isOn = st.hasShadow
+        bgSwatch.backgroundColor = (!st.isNone ? st.backgroundColorHex : nil).map { PenPalette.color($0) } ?? .clear
+        borderSwatch.backgroundColor = (!st.isNone ? st.borderColorHex : nil).map { PenPalette.color($0) } ?? .clear
+        borderWidthLabel.text = "Rahmenbreite: \(String(format: "%.1f", st.borderWidthPt)) pt"
+        borderWidthSlider.value = Float(st.borderWidthPt)
+        radiusLabel.text = "Eckenradius: \(Int(st.cornerRadiusPt.rounded())) pt"
+        radiusSlider.value = Float(st.cornerRadiusPt)
+        paddingLabel.text = "Innenabstand: \(Int(st.paddingPt.rounded())) pt"
+        paddingSlider.value = Float(st.paddingPt)
+        shadowSwitch.isOn = !st.isNone && st.hasShadow
 
         switch page {
         case .main:     preferredContentSize = CGSize(width: 316, height: 274)
@@ -966,7 +967,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         let initialHex = forBackground ? formatting.boxStyle.backgroundColorHex : formatting.boxStyle.borderColorHex
         let palette = PenPaletteViewController(family: .main, store: penStore,
                                                addingFromDock: false,
-                                               initialColorHex: initialHex ?? "#FFFFFF")
+                                               initialColorHex: initialHex ?? "FFFFFF")
         palette.customTitle = forBackground ? "Hintergrundfarbe" : "Rahmenfarbe"
         palette.allowsClearColor = true
         palette.onInteraction = { [weak self] v, p in self?.onInteraction?(v, p) }
@@ -977,12 +978,13 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         }
         palette.onSelectionColor = { [weak self] hex in
             guard let self else { return }
+            self.formatting.boxStyle.isNone = false
             if forBackground {
                 self.formatting.boxStyle.backgroundColorHex = hex
             } else {
                 self.formatting.boxStyle.borderColorHex = hex
-                if self.formatting.boxStyle.borderWidth < 0.5 {
-                    self.formatting.boxStyle.borderWidth = 1.5
+                if self.formatting.boxStyle.borderWidthPt < 0.5 {
+                    self.formatting.boxStyle.borderWidthPt = 1.5
                 }
             }
             self.onChangeBoxStyle?(self.formatting.boxStyle)
@@ -993,7 +995,12 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
                 self.formatting.boxStyle.backgroundColorHex = nil
             } else {
                 self.formatting.boxStyle.borderColorHex = nil
-                self.formatting.boxStyle.borderWidth = 0
+                self.formatting.boxStyle.borderWidthPt = 0
+            }
+            if self.formatting.boxStyle.backgroundColorHex == nil &&
+               self.formatting.boxStyle.borderColorHex == nil &&
+               !self.formatting.boxStyle.hasShadow {
+                self.formatting.boxStyle.isNone = true
             }
             self.onChangeBoxStyle?(self.formatting.boxStyle)
             self.returnFromEmbeddedColorPicker()
@@ -1045,12 +1052,13 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     }
 
     @objc private func advancedChanged() {
-        formatting.boxStyle.borderWidth = CGFloat((borderWidthSlider.value * 2).rounded() / 2)
-        if formatting.boxStyle.borderWidth > 0 && formatting.boxStyle.borderColorHex == nil {
-            formatting.boxStyle.borderColorHex = "#1E293B"
+        formatting.boxStyle.isNone = false
+        formatting.boxStyle.borderWidthPt = CGFloat((borderWidthSlider.value * 2).rounded() / 2)
+        if formatting.boxStyle.borderWidthPt > 0 && formatting.boxStyle.borderColorHex == nil {
+            formatting.boxStyle.borderColorHex = "1E293B"
         }
-        formatting.boxStyle.cornerRadius = CGFloat(radiusSlider.value.rounded())
-        formatting.boxStyle.padding = CGFloat(paddingSlider.value.rounded())
+        formatting.boxStyle.cornerRadiusPt = CGFloat(radiusSlider.value.rounded())
+        formatting.boxStyle.paddingPt = CGFloat(paddingSlider.value.rounded())
         formatting.boxStyle.hasShadow = shadowSwitch.isOn
         onChangeBoxStyle?(formatting.boxStyle)
         refresh()
@@ -1063,7 +1071,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
             guard let self else { return }
-            self.formatting.boxStyle = .transparent
+            self.formatting.boxStyle = .none
             self.onResetBoxStyle?()
             self.slideTransition(forward: false) { self.page = .main }
         })
@@ -1264,21 +1272,21 @@ final class TextFavoritesPopoverViewController: UIViewController, BubbleHostedPa
             let badge = UILabel(frame: CGRect(x: 8, y: 8, width: 34, height: 32))
             badge.text = "Aa"
             badge.textAlignment = .center
-            badge.font = TextBoxGeometry.resolveFont(fav, size: 15)
-            badge.textColor = PenPalette.color(fav.textColorHex)
-            badge.backgroundColor = fav.boxStyle.backgroundColorHex.map { PenPalette.color($0) }
+            badge.font = TextToolPreferences.resolveFont(fav, size: 15)
+            badge.textColor = PenPalette.color(fav.colorHex)
+            badge.backgroundColor = (!fav.boxStyle.isNone ? fav.boxStyle.backgroundColorHex : nil).map { PenPalette.color($0) }
                 ?? UIColor.white.withAlphaComponent(0.7)
-            badge.layer.cornerRadius = min(7, max(4, fav.boxStyle.cornerRadius * 0.5))
+            badge.layer.cornerRadius = min(7, max(4, (fav.boxStyle.isNone ? 6 : fav.boxStyle.cornerRadiusPt) * 0.5))
             badge.layer.masksToBounds = true
-            badge.layer.borderWidth = fav.boxStyle.borderWidth > 0 ? min(2, fav.boxStyle.borderWidth) : 0.6
-            badge.layer.borderColor = (fav.boxStyle.borderWidth > 0 && fav.boxStyle.borderColorHex != nil)
+            badge.layer.borderWidth = (!fav.boxStyle.isNone && fav.boxStyle.borderWidthPt > 0) ? min(2, fav.boxStyle.borderWidthPt) : 0.6
+            badge.layer.borderColor = (!fav.boxStyle.isNone && fav.boxStyle.borderWidthPt > 0 && fav.boxStyle.borderColorHex != nil)
                 ? PenPalette.color(fav.boxStyle.borderColorHex!).cgColor
                 : UIColor.black.withAlphaComponent(0.12).cgColor
             badge.isUserInteractionEnabled = false
             row.addSubview(badge)
 
             let info = UILabel(frame: CGRect(x: 50, y: 6, width: max(1, w - 96), height: 36))
-            info.text = "\(fav.fontFamily) · \(Int(fav.fontSize.rounded())) pt"
+            info.text = "\(fav.fontFamily) · \(fav.fontSize) pt"
             info.font = UIFont.systemFont(ofSize: 13.5, weight: active ? .semibold : .medium)
             info.textColor = active ? AppTheme.selected : AppTheme.ink
             info.lineBreakMode = .byTruncatingTail

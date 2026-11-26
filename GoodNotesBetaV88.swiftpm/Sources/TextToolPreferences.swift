@@ -172,6 +172,7 @@ struct TextBoxData: Codable, Equatable {
 /// Persistent preferences store for V88 Text Tool.
 /// Everything persists across launches EXCEPT `isPinned` (Stecknadel).
 final class TextToolPreferences {
+    static let shared = TextToolPreferences()
     static let defaultColorHex = "1D1B1C"
     static let defaultFontSize = 25
     static let minFontSize = 1
@@ -185,11 +186,19 @@ final class TextToolPreferences {
     static let maxBoxStylePresets = 10
 
     private static let keyFormatting = "goodnotes.textTool.formatting.v1"
+    private static let keyDefaultFormatting = "goodnotes.textTool.defaultFormatting.v1"
+    private static let keyFavorites = "goodnotes.textTool.favorites.v1"
     private static let keyFonts = "goodnotes.textTool.fonts.v1"
     private static let keyPresets = "goodnotes.textTool.boxPresets.v1"
 
     var formatting: TextFormatting {
         didSet { saveFormatting() }
+    }
+    var defaultFormatting: TextFormatting {
+        didSet { saveDefaultFormatting() }
+    }
+    var favorites: [TextFormatting] {
+        didSet { saveFavorites() }
     }
     var fontList: [String] {
         didSet { saveFonts() }
@@ -201,6 +210,16 @@ final class TextToolPreferences {
     var isPinned: Bool = false
 
     init() {
+        if let data = UserDefaults.standard.data(forKey: Self.keyDefaultFormatting),
+           let decoded = try? JSONDecoder().decode(TextFormatting.self, from: data) {
+            var d = decoded
+            d.fontSize = max(Self.minFontSize, min(Self.maxFontSize, d.fontSize))
+            d.lineSpacing = max(Self.minLineSpacing, min(Self.maxLineSpacing, d.lineSpacing))
+            defaultFormatting = d
+        } else {
+            defaultFormatting = TextFormatting()
+        }
+
         if let data = UserDefaults.standard.data(forKey: Self.keyFormatting),
            let decoded = try? JSONDecoder().decode(TextFormatting.self, from: data) {
             var f = decoded
@@ -208,7 +227,14 @@ final class TextToolPreferences {
             f.lineSpacing = max(Self.minLineSpacing, min(Self.maxLineSpacing, f.lineSpacing))
             formatting = f
         } else {
-            formatting = TextFormatting()
+            formatting = defaultFormatting
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Self.keyFavorites),
+           let decoded = try? JSONDecoder().decode([TextFormatting].self, from: data) {
+            favorites = Array(decoded.prefix(16))
+        } else {
+            favorites = []
         }
 
         if let saved = UserDefaults.standard.stringArray(forKey: Self.keyFonts),
@@ -290,6 +316,18 @@ final class TextToolPreferences {
         }
     }
 
+    private func saveDefaultFormatting() {
+        if let data = try? JSONEncoder().encode(defaultFormatting) {
+            UserDefaults.standard.set(data, forKey: Self.keyDefaultFormatting)
+        }
+    }
+
+    private func saveFavorites() {
+        if let data = try? JSONEncoder().encode(favorites) {
+            UserDefaults.standard.set(data, forKey: Self.keyFavorites)
+        }
+    }
+
     private func saveFonts() {
         UserDefaults.standard.set(fontList, forKey: Self.keyFonts)
     }
@@ -302,12 +340,30 @@ final class TextToolPreferences {
 
     /// Resolves a UIFont for the requested family + bold/italic combination,
     /// falling back gracefully if a family lacks a dedicated italic face.
+    static func resolveFont(_ formatting: TextFormatting, size: CGFloat) -> UIFont {
+        resolveFont(family: formatting.fontFamily, size: size,
+                    bold: formatting.isBold, italic: formatting.isItalic)
+    }
+
     static func resolveFont(family: String, size: CGFloat,
                             bold: Bool, italic: Bool) -> UIFont {
         let clampedSize = max(1, size)
         var traits: UIFontDescriptor.SymbolicTraits = []
         if bold { traits.insert(.traitBold) }
         if italic { traits.insert(.traitItalic) }
+
+        if family == "System" {
+            let sysBase = UIFont.systemFont(ofSize: clampedSize, weight: bold ? .bold : .regular)
+            if italic {
+                if let desc = sysBase.fontDescriptor.withSymbolicTraits(traits) {
+                    return UIFont(descriptor: desc, size: clampedSize)
+                }
+                let slanted = sysBase.fontDescriptor.withMatrix(
+                    CGAffineTransform(a: 1, b: 0, c: 0.24, d: 1, tx: 0, ty: 0))
+                return UIFont(descriptor: slanted, size: clampedSize)
+            }
+            return sysBase
+        }
 
         let base = UIFont(name: family, size: clampedSize)
             ?? UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family]), size: clampedSize)
@@ -392,6 +448,67 @@ enum TextBoxGeometry {
     static let defaultInitialWidthRef: CGFloat = 240
     static let minimumWidthRef: CGFloat = 54
     static let minimumHeightRef: CGFloat = 28
+    static let minWidthRatio: CGFloat = minimumWidthRef / referenceWidth
+
+    /// Returns the axis-aligned normalized bounding rect of a text box stroke.
+    static func rect(of stroke: InkStroke) -> CGRect {
+        let c = corners(of: stroke)
+        guard let first = c.first else {
+            return CGRect(x: 0.30, y: 0.30, width: 0.33, height: 0.08)
+        }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in c.dropFirst() {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        return CGRect(x: minX, y: minY, width: max(minWidthRatio, maxX - minX),
+                      height: max(0.02, maxY - minY))
+    }
+
+    /// Computes a clamped normalized rect sized cleanly to fit `data` at `widthRatio`.
+    static func fittingNormalizedRect(origin: CGPoint, widthRatio: CGFloat,
+                                      data: TextBoxData) -> CGRect {
+        let aspect = InkGeometry.pageAspect
+        let clampedW = max(minWidthRatio, min(0.96, widthRatio))
+        let widthRef = clampedW * referenceWidth
+        let heightRef = measureHeightRef(text: data.text, formatting: data.formatting, widthRef: widthRef)
+        let normH = min(0.95, heightRef / (referenceWidth * aspect))
+        let x = max(0.01, min(0.99 - clampedW, origin.x))
+        let y = max(0.01, min(0.99 - normH, origin.y))
+        return CGRect(x: x, y: y, width: clampedW, height: normH)
+    }
+
+    /// Creates an upright text box stroke for an explicit normalized `rect`.
+    static func make(rect: CGRect, data: TextBoxData, noteParent: UUID? = nil) -> InkStroke {
+        let tl = CGPoint(x: rect.minX, y: rect.minY)
+        let tr = CGPoint(x: rect.maxX, y: rect.minY)
+        let br = CGPoint(x: rect.maxX, y: rect.maxY)
+        let bl = CGPoint(x: rect.minX, y: rect.maxY)
+        let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
+        var stroke = InkStroke(
+            tool: .drawShape,
+            samples: [],
+            shape: shape,
+            appearance: InkAppearance(color: data.formatting.colorHex, widthMM: 0.4, kind: "text"),
+            noteParent: noteParent,
+            isText: true,
+            textData: data
+        )
+        stroke.setShape(shape)
+        return stroke
+    }
+
+    /// Replaces the text box stroke's rectangle corners with `rect`.
+    static func updatingRect(_ rect: CGRect, on stroke: InkStroke) -> InkStroke {
+        let tl = CGPoint(x: rect.minX, y: rect.minY)
+        let tr = CGPoint(x: rect.maxX, y: rect.minY)
+        let br = CGPoint(x: rect.maxX, y: rect.maxY)
+        let bl = CGPoint(x: rect.minX, y: rect.maxY)
+        let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
+        var updated = stroke
+        updated.setShape(shape)
+        return updated
+    }
 
     /// Returns the text box's 4 ordered normalized page corners [TL, TR, BR, BL].
     static func corners(of stroke: InkStroke) -> [CGPoint] {

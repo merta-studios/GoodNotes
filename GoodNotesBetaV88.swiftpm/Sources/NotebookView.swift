@@ -787,7 +787,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let penDock = PenDockView()
     private let noteDock = NoteColorDock()
     private let textDock = TextDockView()
-    private var activeTextFormatting: TextFormatting = TextToolPreferences.shared.activeFormatting
+    private var activeTextFormatting: TextFormatting = TextToolPreferences.shared.formatting
     private var activeTextPopoverControl: TextDockView.Control?
     /// V88 (#15): Ephemeral in-memory pin flag — resets to `false` on every app restart.
     private var isTextToolPinned = false
@@ -5842,9 +5842,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let wasModified = ImageGeometry.isModifiedFromOriginal(stroke)
         let overlay = ImageCropOverlayView(
             image: fullImage,
-            initialCropRect: stroke.imageCropRect,
             originalImage: origImage,
-            wasPreviouslyModifiedFromOriginal: wasModified)
+            initialCropRect: stroke.imageCropRect,
+            hasBeenModified: wasModified)
         overlay.frame = bounds
         overlay.alpha = 0
         let targetID = stroke.id
@@ -6780,7 +6780,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if page.strokes[index].isNote { continue }
             page.strokes[index].appearance.color = hex
             if page.strokes[index].isText {
-                page.strokes[index].textData?.formatting.textColorHex = hex
+                page.strokes[index].textData?.formatting.colorHex = hex
             }
         }
         commitSelectionMutation(before)
@@ -11257,6 +11257,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     panVelocity = .zero
                 }
                 let location = touch.location(in: self)
+                if !squeezeRing.isHidden &&
+                   squeezeRing.containsArcPoint(squeezeRing.convert(location, from: self)) {
+                    continue
+                }
                 if barContainer.frame.contains(location) ||
                    (!floatingBar.isHidden && floatingBar.frame.contains(location)) ||
                    historyBar.frame.contains(location) ||
@@ -13015,7 +13019,7 @@ extension NotebookView: UITextViewDelegate {
     private func hitTextStroke(at point: CGPoint, among candidates: [InkStroke]) -> UUID? {
         for stroke in candidates.reversed() where stroke.isText {
             let corners = TextBoxGeometry.corners(of: stroke)
-            if SelectionGeometry.pointInPolygon(point, corners) {
+            if SelectionGeometry.contains(point, polygon: corners) {
                 return stroke.id
             }
         }
@@ -13024,11 +13028,11 @@ extension NotebookView: UITextViewDelegate {
 
     private func applyTextFormattingChange(_ mutate: (inout TextFormatting) -> Void) {
         mutate(&activeTextFormatting)
-        TextToolPreferences.shared.activeFormatting = activeTextFormatting
+        TextToolPreferences.shared.formatting = activeTextFormatting
         if let editID = editingTextStrokeID, let idx = indexOfStroke(withID: editID),
            page.strokes[idx].isText {
             page.strokes[idx].textData?.formatting = activeTextFormatting
-            page.strokes[idx].appearance.color = activeTextFormatting.textColorHex
+            page.strokes[idx].appearance.color = activeTextFormatting.colorHex
             syncLiveTextEditorStyle(from: page.strokes[idx])
             recomputeEditingTextBoxHeight()
             layoutActiveTextEditor()
@@ -13036,9 +13040,9 @@ extension NotebookView: UITextViewDelegate {
             let before = page.strokes
             for i in page.strokes.indices where selectedIDs.contains(page.strokes[i].id) && page.strokes[i].isText {
                 page.strokes[i].textData?.formatting = activeTextFormatting
-                page.strokes[i].appearance.color = activeTextFormatting.textColorHex
+                page.strokes[i].appearance.color = activeTextFormatting.colorHex
                 if let data = page.strokes[i].textData {
-                    let curRect = TextBoxGeometry.rect(page.strokes[i])
+                    let curRect = TextBoxGeometry.rect(of: page.strokes[i])
                     let fitted = TextBoxGeometry.fittingNormalizedRect(
                         origin: curRect.origin, widthRatio: curRect.width, data: data)
                     page.strokes[i] = TextBoxGeometry.updatingRect(fitted, on: page.strokes[i])
@@ -13094,21 +13098,21 @@ extension NotebookView: UITextViewDelegate {
             let pal = PenPaletteViewController(
                 family: .main, store: penSettings,
                 addingFromDock: false,
-                initialColorHex: activeTextFormatting.textColorHex)
+                initialColorHex: activeTextFormatting.colorHex)
             pal.customTitle = "Farbe"
             pal.singleResetTitle = "Farbe zurücksetzen"
             pal.isSingleResetEnabled = { [weak self] in
                 guard let self else { return false }
-                return self.activeTextFormatting.textColorHex !=
-                    TextToolPreferences.shared.defaultFormatting.textColorHex
+                return self.activeTextFormatting.colorHex !=
+                    TextToolPreferences.shared.defaultFormatting.colorHex
             }
             pal.onSingleReset = { [weak self] in
-                let def = TextToolPreferences.shared.defaultFormatting.textColorHex
-                self?.applyTextFormattingChange { $0.textColorHex = def }
+                let def = TextToolPreferences.shared.defaultFormatting.colorHex
+                self?.applyTextFormattingChange { $0.colorHex = def }
             }
             pal.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
             pal.onSelectionColor = { [weak self] hex in
-                self?.applyTextFormattingChange { $0.textColorHex = hex }
+                self?.applyTextFormattingChange { $0.colorHex = hex }
             }
             showPenPanel(pal, from: source)
 
@@ -13199,7 +13203,7 @@ extension NotebookView: UITextViewDelegate {
         let defaultWidth: CGFloat = 0.38
         let clampedX = min(max(0.03, tapNorm.x - 0.02), max(0.03, 0.97 - defaultWidth))
         let clampedY = min(max(0.02, tapNorm.y - 0.015), 0.90)
-        let data = TextBoxData(text: "", formatting: activeTextFormatting, widthRatio: defaultWidth)
+        let data = TextBoxData(text: "", formatting: activeTextFormatting)
         let rect = TextBoxGeometry.fittingNormalizedRect(
             origin: CGPoint(x: clampedX, y: clampedY),
             widthRatio: defaultWidth,
@@ -13225,7 +13229,7 @@ extension NotebookView: UITextViewDelegate {
         editingTextStrokeID = id
         editingTextWasNewlyCreated = newlyCreated
         activeTextFormatting = data.formatting
-        TextToolPreferences.shared.activeFormatting = data.formatting
+        TextToolPreferences.shared.formatting = data.formatting
 
         // Ensure Text Tool Bar 3 is visible while editing!
         if preparedTool != .text,
@@ -13253,26 +13257,35 @@ extension NotebookView: UITextViewDelegate {
     private func syncLiveTextEditorStyle(from stroke: InkStroke) {
         guard let data = stroke.textData else { return }
         let fmt = data.formatting
-        let scale = max(0.25, pageFrame.width / TextBoxGeometry.referencePageWidth)
+        let scale = max(0.25, pageFrame.width / TextBoxGeometry.referenceWidth)
         let st = fmt.boxStyle
 
-        textEditorContainer.backgroundColor = st.backgroundColorHex.map { PenPalette.color($0) }
-            ?? UIColor.white.withAlphaComponent(0.01)
-        textEditorContainer.layer.cornerRadius = st.cornerRadius * scale
-        textEditorContainer.layer.borderWidth = max(1.2, st.borderWidth * scale)
-        textEditorContainer.layer.borderColor = (st.borderWidth > 0 && st.borderColorHex != nil)
-            ? PenPalette.color(st.borderColorHex!).cgColor
-            : AppTheme.selected.withAlphaComponent(0.65).cgColor
-        textEditorContainer.layer.shadowColor = UIColor.black.cgColor
-        textEditorContainer.layer.shadowOpacity = st.hasShadow ? 0.16 : 0
-        textEditorContainer.layer.shadowRadius = st.hasShadow ? 8 * scale : 0
-        textEditorContainer.layer.shadowOffset = CGSize(width: 0, height: 3 * scale)
+        if st.isNone {
+            textEditorContainer.backgroundColor = UIColor.white.withAlphaComponent(0.01)
+            textEditorContainer.layer.cornerRadius = 6 * scale
+            textEditorContainer.layer.borderWidth = 1.2
+            textEditorContainer.layer.borderColor = AppTheme.selected.withAlphaComponent(0.65).cgColor
+            textEditorContainer.layer.shadowOpacity = 0
+            textEditorContainer.layer.shadowRadius = 0
+        } else {
+            textEditorContainer.backgroundColor = st.backgroundColorHex.map { PenPalette.color($0) }
+                ?? UIColor.white.withAlphaComponent(0.01)
+            textEditorContainer.layer.cornerRadius = st.cornerRadiusPt * scale
+            textEditorContainer.layer.borderWidth = max(1.2, st.borderWidthPt * scale)
+            textEditorContainer.layer.borderColor = (st.borderWidthPt > 0 && st.borderColorHex != nil)
+                ? PenPalette.color(st.borderColorHex!).cgColor
+                : AppTheme.selected.withAlphaComponent(0.65).cgColor
+            textEditorContainer.layer.shadowColor = UIColor.black.cgColor
+            textEditorContainer.layer.shadowOpacity = st.hasShadow ? 0.16 : 0
+            textEditorContainer.layer.shadowRadius = st.hasShadow ? 8 * scale : 0
+            textEditorContainer.layer.shadowOffset = CGSize(width: 0, height: 3 * scale)
+        }
 
         let selectedRange = textEditorView.selectedRange
-        let attr = TextBoxGeometry.attributedString(for: data, scale: scale)
+        let attr = TextToolPreferences.attributedString(for: data.text, formatting: fmt, scale: scale)
         textEditorView.attributedText = attr
-        textEditorView.typingAttributes = TextBoxGeometry.typingAttributes(for: fmt, scale: scale)
-        textEditorView.textAlignment = fmt.alignment.nsTextAlignment
+        textEditorView.typingAttributes = TextToolPreferences.attributes(for: fmt, scale: scale)
+        textEditorView.textAlignment = fmt.alignment.nsAlignment
         let safeLoc = min(selectedRange.location, (textEditorView.text as NSString).length)
         textEditorView.selectedRange = NSRange(location: safeLoc, length: 0)
     }
@@ -13283,7 +13296,7 @@ extension NotebookView: UITextViewDelegate {
         data.text = textEditorView.text ?? ""
         data.formatting = activeTextFormatting
         page.strokes[idx].textData = data
-        let curRect = TextBoxGeometry.rect(page.strokes[idx])
+        let curRect = TextBoxGeometry.rect(of: page.strokes[idx])
         let fitted = TextBoxGeometry.fittingNormalizedRect(
             origin: curRect.origin, widthRatio: curRect.width, data: data)
         page.strokes[idx] = TextBoxGeometry.updatingRect(fitted, on: page.strokes[idx])
@@ -13292,9 +13305,9 @@ extension NotebookView: UITextViewDelegate {
     private func layoutActiveTextEditor() {
         guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
               let data = page.strokes[idx].textData else { return }
-        let normRect = TextBoxGeometry.rect(page.strokes[idx])
+        let normRect = TextBoxGeometry.rect(of: page.strokes[idx])
         let pf = pageFrame
-        let scale = max(0.25, pf.width / TextBoxGeometry.referencePageWidth)
+        let scale = max(0.25, pf.width / TextBoxGeometry.referenceWidth)
         let boxFrame = CGRect(
             x: pf.minX + normRect.minX * pf.width,
             y: pf.minY + normRect.minY * pf.height,
@@ -13302,14 +13315,15 @@ extension NotebookView: UITextViewDelegate {
             height: max(36, normRect.height * pf.height))
         textEditorContainer.frame = boxFrame
 
-        let pad = data.formatting.boxStyle.padding * scale
+        let st = data.formatting.boxStyle
+        let pad = (st.isNone ? 6.0 : (st.paddingPt + st.borderWidthPt)) * scale
         textEditorView.frame = CGRect(
             x: pad, y: pad,
             width: max(20, boxFrame.width - pad * 2),
             height: max(20, boxFrame.height - pad * 2))
 
         // Refresh font scale smoothly during pinch-zoom.
-        textEditorView.typingAttributes = TextBoxGeometry.typingAttributes(
+        textEditorView.typingAttributes = TextToolPreferences.attributes(
             for: data.formatting, scale: scale)
 
         let pillW: CGFloat = min(38, max(20, boxFrame.width * 0.25))
@@ -13353,8 +13367,8 @@ extension NotebookView: UITextViewDelegate {
                 data.text = finalText
                 data.formatting = activeTextFormatting
                 page.strokes[idx].textData = data
-                page.strokes[idx].appearance.color = activeTextFormatting.textColorHex
-                let curRect = TextBoxGeometry.rect(page.strokes[idx])
+                page.strokes[idx].appearance.color = activeTextFormatting.colorHex
+                let curRect = TextBoxGeometry.rect(of: page.strokes[idx])
                 let fitted = TextBoxGeometry.fittingNormalizedRect(
                     origin: curRect.origin, widthRatio: curRect.width, data: data)
                 page.strokes[idx] = TextBoxGeometry.updatingRect(fitted, on: page.strokes[idx])
@@ -13392,7 +13406,7 @@ extension NotebookView: UITextViewDelegate {
         switch pan.state {
         case .began:
             textEditorMoveStartNormalized = normalized(pan.location(in: self))
-            textEditorMoveStartRect = TextBoxGeometry.rect(page.strokes[idx])
+            textEditorMoveStartRect = TextBoxGeometry.rect(of: page.strokes[idx])
         case .changed:
             let cur = normalized(pan.location(in: self))
             let dx = cur.x - textEditorMoveStartNormalized.x
@@ -13408,18 +13422,16 @@ extension NotebookView: UITextViewDelegate {
 
     @objc private func handleTextEditorWidthPan(_ pan: UIPanGestureRecognizer) {
         guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
-              var data = page.strokes[idx].textData else { return }
+              let data = page.strokes[idx].textData else { return }
         switch pan.state {
         case .began:
             textEditorWidthStartScreenX = pan.location(in: self).x
-            textEditorWidthStartRatio = TextBoxGeometry.rect(page.strokes[idx]).width
+            textEditorWidthStartRatio = TextBoxGeometry.rect(of: page.strokes[idx]).width
         case .changed:
             let dxNorm = (pan.location(in: self).x - textEditorWidthStartScreenX) / max(1, pageFrame.width)
-            let curRect = TextBoxGeometry.rect(page.strokes[idx])
+            let curRect = TextBoxGeometry.rect(of: page.strokes[idx])
             let maxAllowed = max(TextBoxGeometry.minWidthRatio, 0.98 - curRect.minX)
             let nextWidth = min(maxAllowed, max(TextBoxGeometry.minWidthRatio, textEditorWidthStartRatio + dxNorm))
-            data.widthRatio = nextWidth
-            page.strokes[idx].textData = data
             let fitted = TextBoxGeometry.fittingNormalizedRect(
                 origin: curRect.origin, widthRatio: nextWidth, data: data)
             page.strokes[idx] = TextBoxGeometry.updatingRect(fitted, on: page.strokes[idx])
