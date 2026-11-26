@@ -208,7 +208,9 @@ enum PencilGrain {
                                    pressureEnabled: pressureEnabled, tiltEnabled: tiltEnabled)
         let toothMask = seamlessToothMasks[min(metrics.densityLevel, seamlessToothMasks.count - 1)]
         let jitter = (CGFloat((seed >> 8) & 0xFF) / 255.0 - 0.5) * (1.0 - metrics.tilt * 0.85) * 0.45
-        let angle = azimuth + .pi / 2 + jitter
+        // V91 (#1): Align tilted contact ellipse along the Apple Pencil's azimuth
+        // shaft directly (previously rotated 90° off by `+ .pi / 2`).
+        let angle = azimuth + jitter
         let dabAlpha = min(0.96, max(0.03, metrics.alpha * opacity *
                                      (previewQuality ? 1.0 : 0.88) *
                                      min(1.0, max(0.55, densityScale))))

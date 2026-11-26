@@ -503,7 +503,7 @@ final class TextToolPreferences {
     static let maxLineSpacing = 100
     static let defaultFonts = ["Helvetica", "Georgia", "Chalkboard SE"]
     static let minFonts = 3
-    static let maxFonts = 5
+    static let maxFonts = 6
     static let maxBoxStylePresets = 10
 
     private static let keyFormatting = "goodnotes.textTool.formatting.v1"
@@ -596,6 +596,31 @@ final class TextToolPreferences {
     func resetFonts() {
         fontList = Self.defaultFonts
         formatting.fontFamily = Self.defaultFonts[0]
+    }
+
+    @discardableResult
+    func addFont(_ family: String) -> Bool {
+        guard fontList.count < Self.maxFonts, !fontList.contains(family) else { return false }
+        fontList.append(family)
+        return true
+    }
+
+    @discardableResult
+    func removeFont(at index: Int) -> Bool {
+        guard fontList.count > Self.minFonts, fontList.indices.contains(index) else { return false }
+        let removed = fontList.remove(at: index)
+        if formatting.fontFamily == removed, let first = fontList.first {
+            formatting.fontFamily = first
+        }
+        return true
+    }
+
+    func moveFont(from source: Int, to destination: Int) {
+        guard fontList.indices.contains(source),
+              fontList.indices.contains(destination),
+              source != destination else { return }
+        let item = fontList.remove(at: source)
+        fontList.insert(item, at: destination)
     }
 
     func resetBoxStyles() {
@@ -792,14 +817,111 @@ enum TextBoxGeometry {
         return max(minimumHeightRef, ceil(bounds.height) + inset * 2)
     }
 
-    /// V89: Minimum text box width equals 3× the height of a single-line text box.
+    /// V89: Initial creation minimum text box width equals 3× the height of a single-line text box.
     static func minimumWidthRef(for formatting: TextFormatting) -> CGFloat {
         let threeX = singleLineBoxHeightRef(for: formatting) * 3.0
         return max(minimumWidthRef, min(referenceWidth * 0.94, threeX))
     }
 
+    /// V91 (#30): After initial creation (in Text Box Edit mode), the minimum
+    /// width may be narrower than 3×H as long as the resulting box remains at
+    /// least square with its own height (`width >= height`).
+    static func minimumSquareWidthRef(for data: TextBoxData) -> CGFloat {
+        let singleH = max(minimumHeightRef, singleLineBoxHeightRef(for: data.formatting))
+        let maxW = referenceWidth * 0.94
+        if singleH >= maxW { return maxW }
+        if measureHeightRef(data: data, widthRef: singleH) <= singleH + 0.5 {
+            return singleH
+        }
+        var lo = singleH
+        var hi = maxW
+        for _ in 0..<12 {
+            let mid = (lo + hi) * 0.5
+            let h = measureHeightRef(data: data, widthRef: mid)
+            if mid >= h { hi = mid } else { lo = mid }
+        }
+        return min(maxW, ceil(hi))
+    }
+
     static func minWidthRatio(for formatting: TextFormatting) -> CGFloat {
         minimumWidthRef(for: formatting) / referenceWidth
+    }
+
+    /// V91 (#37): Visual ink bounds in normalized page coordinates for General
+    /// Resize mode. Styled boxes use their full box outline; unstyled (`isNone`)
+    /// text boxes measure how far the text actually extends visually.
+    static func visualBoundsNormalized(of stroke: InkStroke) -> CGRect {
+        let boxCorners = corners(of: stroke)
+        guard stroke.isText, let data = stroke.textData else {
+            return boundingRect(of: boxCorners)
+        }
+        if !data.formatting.boxStyle.isNone || data.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return boundingRect(of: boxCorners)
+        }
+        let refBox = referenceBox(of: stroke)
+        let inset = uniformInsetRef(for: data.formatting)
+        let innerW = max(16, refBox.widthRef - inset * 2)
+        let sampleText = data.text.hasSuffix("\n") ? data.text + " " : data.text
+        let attr = data.attributedString(scale: 1.0, textOverride: sampleText)
+
+        let storage = NSTextStorage(attributedString: attr)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: innerW, height: 10_000))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+
+        var usedMinX = innerW
+        var usedMaxX: CGFloat = 0
+        var usedMinY: CGFloat = 10_000
+        var usedMaxY: CGFloat = 0
+        var foundLine = false
+        let glyphRange = manager.glyphRange(for: container)
+        manager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
+            guard usedRect.width > 0.1 || usedRect.height > 0.1 else { return }
+            foundLine = true
+            usedMinX = min(usedMinX, usedRect.minX)
+            usedMaxX = max(usedMaxX, usedRect.maxX)
+            usedMinY = min(usedMinY, usedRect.minY)
+            usedMaxY = max(usedMaxY, usedRect.maxY)
+        }
+        guard foundLine, usedMaxX > usedMinX, usedMaxY > usedMinY else {
+            return boundingRect(of: boxCorners)
+        }
+
+        let pad: CGFloat = 3.0
+        let lx0 = -refBox.widthRef * 0.5 + inset + max(0, usedMinX - pad)
+        let lx1 = -refBox.widthRef * 0.5 + inset + min(innerW, usedMaxX + pad)
+        let ly0 = -refBox.heightRef * 0.5 + inset + max(0, usedMinY - pad)
+        let ly1 = -refBox.heightRef * 0.5 + inset + min(max(16, refBox.heightRef - inset * 2), usedMaxY + pad)
+
+        let aspect = InkGeometry.pageAspect
+        let refH = referenceWidth * aspect
+        let ux = cos(refBox.angle), uy = sin(refBox.angle)
+        let vx = -sin(refBox.angle), vy = cos(refBox.angle)
+        func normPt(_ lx: CGFloat, _ ly: CGFloat) -> CGPoint {
+            CGPoint(
+                x: (refBox.centerRef.x + ux * lx + vx * ly) / referenceWidth,
+                y: (refBox.centerRef.y + uy * lx + vy * ly) / refH
+            )
+        }
+        return boundingRect(of: [
+            normPt(lx0, ly0), normPt(lx1, ly0),
+            normPt(lx1, ly1), normPt(lx0, ly1)
+        ])
+    }
+
+    private static func boundingRect(of pts: [CGPoint]) -> CGRect {
+        guard let first = pts.first else {
+            return CGRect(x: 0.30, y: 0.30, width: 0.33, height: 0.08)
+        }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in pts.dropFirst() {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        return CGRect(x: minX, y: minY, width: max(0.01, maxX - minX), height: max(0.01, maxY - minY))
     }
 
     /// Measures the unwrapped single-line width needed for the longest paragraph
@@ -832,7 +954,7 @@ enum TextBoxGeometry {
             minX = min(minX, p.x); maxX = max(maxX, p.x)
             minY = min(minY, p.y); maxY = max(maxY, p.y)
         }
-        let minW = stroke.textData.map { minWidthRatio(for: $0.formatting) } ?? minWidthRatio
+        let minW = stroke.textData.map { singleLineBoxHeightRef(for: $0.formatting) / referenceWidth } ?? minWidthRatio
         return CGRect(x: minX, y: minY, width: max(minW, maxX - minX),
                       height: max(0.02, maxY - minY))
     }
@@ -1044,26 +1166,42 @@ enum TextBoxGeometry {
         return make(rect: rect, data: TextBoxData(text: text, formatting: formatting), noteParent: noteParent)
     }
 
-    /// Rebuilds the bottom corners (BR, BL) of a text box to match its measured text height
-    /// while preserving its exact top-left origin, width, and rotation angle.
-    static func updatingHeight(of stroke: InkStroke) -> InkStroke {
+    /// Rebuilds the top or bottom corners of a text box to match its measured text height
+    /// while preserving its width and rotation angle.
+    /// - `anchorBottom == false`: keeps top edge [TL, TR] stationary (grows/shrinks downward).
+    /// - `anchorBottom == true` (V91 #33): keeps bottom edge [BL, BR] stationary (grows/shrinks upward)
+    ///   so a Selection Bar sitting below the text box never jumps.
+    static func updatingHeight(of stroke: InkStroke, anchorBottom: Bool = false) -> InkStroke {
         guard stroke.isText, let data = stroke.textData else { return stroke }
         let c = corners(of: stroke)
         let aspect = InkGeometry.pageAspect
         let ux = (c[1].x - c[0].x) * referenceWidth
         let uy = (c[1].y - c[0].y) * referenceWidth * aspect
-        let widthRef = max(minimumWidthRef(for: data.formatting), hypot(ux, uy))
+        let minAllowedW = singleLineBoxHeightRef(for: data.formatting)
+        let widthRef = max(minAllowedW, hypot(ux, uy))
         let heightRef = measureHeightRef(data: data, widthRef: widthRef)
         let angle = atan2(uy, ux)
         let vx = -sin(angle)
         let vy = cos(angle)
-        let tl = c[0]
-        let tr = CGPoint(x: tl.x + (cos(angle) * widthRef) / referenceWidth,
-                         y: tl.y + (sin(angle) * widthRef) / (referenceWidth * aspect))
         let dxH = (vx * heightRef) / referenceWidth
         let dyH = (vy * heightRef) / (referenceWidth * aspect)
-        let bl = CGPoint(x: tl.x + dxH, y: tl.y + dyH)
-        let br = CGPoint(x: tr.x + dxH, y: tr.y + dyH)
+        let tl: CGPoint
+        let tr: CGPoint
+        let br: CGPoint
+        let bl: CGPoint
+        if anchorBottom {
+            bl = c[3]
+            br = CGPoint(x: bl.x + (cos(angle) * widthRef) / referenceWidth,
+                         y: bl.y + (sin(angle) * widthRef) / (referenceWidth * aspect))
+            tl = CGPoint(x: bl.x - dxH, y: bl.y - dyH)
+            tr = CGPoint(x: br.x - dxH, y: br.y - dyH)
+        } else {
+            tl = c[0]
+            tr = CGPoint(x: tl.x + (cos(angle) * widthRef) / referenceWidth,
+                         y: tl.y + (sin(angle) * widthRef) / (referenceWidth * aspect))
+            bl = CGPoint(x: tl.x + dxH, y: tl.y + dyH)
+            br = CGPoint(x: tr.x + dxH, y: tr.y + dyH)
+        }
         let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
         var updated = stroke
         updated.setShape(shape)

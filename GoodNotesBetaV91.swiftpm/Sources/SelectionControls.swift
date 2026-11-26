@@ -176,8 +176,8 @@ final class SelectionActionBar: UIView {
                 button.setImage(small.withRenderingMode(.alwaysOriginal), for: .normal)
             } else if action == .textFontFamily || action == .textLineSpacing || action == .textFormat,
                       let glyph {
-                let fitted = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
-                    glyph.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
+                let fitted = UIGraphicsImageRenderer(size: CGSize(width: 27, height: 27)).image { _ in
+                    glyph.draw(in: CGRect(x: 0, y: 0, width: 27, height: 27))
                 }
                 button.setImage(fitted.withRenderingMode(.alwaysOriginal), for: .normal)
             } else { button.setImage(glyph, for: .normal) }
@@ -250,19 +250,19 @@ final class SelectionActionBar: UIView {
         }
 
         if let alignBtn = buttons.first(where: { $0.0 == .textAlignment })?.1 {
-            if let raw = formatting.alignment.iconImage(selected: activeAction == .textAlignment,
+            if let raw = formatting.alignment.iconImage(selected: false,
                                                         traits: traitCollection) {
-                let fitted = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
-                    raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
+                let fitted = UIGraphicsImageRenderer(size: CGSize(width: 27, height: 27)).image { _ in
+                    raw.draw(in: CGRect(x: 0, y: 0, width: 27, height: 27))
                 }.withRenderingMode(.alwaysOriginal)
                 alignBtn.setImage(fitted, for: .normal)
             }
         }
 
         for (action, button) in buttons where Self.textActionSet.contains(action) {
-            button.restingColor = (activeAction == action)
-                ? AppTheme.selected.withAlphaComponent(0.16)
-                : .clear
+            button.selectedSurfaceColor = .systemGray4
+            button.isSelectedMode = (activeAction == action)
+            button.restingColor = .clear
         }
     }
 

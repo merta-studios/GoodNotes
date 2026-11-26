@@ -74,7 +74,7 @@ enum SelectionGeometry {
         )
     }
 
-    static func bounds(of strokes: [InkStroke]) -> CGRect? {
+    static func bounds(of strokes: [InkStroke], visualTextBounds: Bool = false) -> CGRect? {
         var foundPoint = false
         var minX: CGFloat = 0, maxX: CGFloat = 0
         var minY: CGFloat = 0, maxY: CGFloat = 0
@@ -90,6 +90,10 @@ enum SelectionGeometry {
         for stroke in strokes {
             if stroke.isNote {
                 includeRect(StickyNoteGeometry.rect(stroke))
+                continue
+            }
+            if stroke.isText && visualTextBounds {
+                includeRect(TextBoxGeometry.visualBoundsNormalized(of: stroke))
                 continue
             }
             if stroke.isImage || stroke.isText {
