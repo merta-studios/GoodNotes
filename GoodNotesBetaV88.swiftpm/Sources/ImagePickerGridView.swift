@@ -30,6 +30,8 @@ final class ImagePickerGridView: UIView, UICollectionViewDataSource,
     private let manualPickerButton = UIButton(type: .system)
     private let imageManager = PHCachingImageManager()
     private var assets: [PHAsset] = []
+    private var currentAssetIDs: [String] = []
+    private var thumbnailCache: [String: UIImage] = [:]
     private var isFetchingImage = false
     private var pendingScrollToTop = false
 
@@ -186,6 +188,7 @@ final class ImagePickerGridView: UIView, UICollectionViewDataSource,
                         self.fetchAssetsAsync()
                     } else {
                         self.assets = []
+                        self.currentAssetIDs = []
                         self.showDeniedMessage(true)
                         self.collectionView.reloadData()
                     }
@@ -193,6 +196,7 @@ final class ImagePickerGridView: UIView, UICollectionViewDataSource,
             }
         default:
             assets = []
+            currentAssetIDs = []
             showDeniedMessage(true)
             collectionView.reloadData()
         }
@@ -225,17 +229,28 @@ final class ImagePickerGridView: UIView, UICollectionViewDataSource,
             let ids = filteredIDs
             DispatchQueue.main.async {
                 guard let self else { return }
-                if ids.isEmpty {
-                    self.assets = []
-                } else {
-                    let result = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-                    var byID: [String: PHAsset] = [:]
-                    result.enumerateObjects { asset, _, _ in
-                        byID[asset.localIdentifier] = asset
+                // V88 (#12): Skip `reloadData()` when the photo list is unchanged
+                // so opening the Images window NEVER flashes/flickers thumbnails!
+                let unchanged = (ids == self.currentAssetIDs)
+                if !unchanged {
+                    self.currentAssetIDs = ids
+                    if ids.isEmpty {
+                        self.assets = []
+                    } else {
+                        let result = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+                        var byID: [String: PHAsset] = [:]
+                        result.enumerateObjects { asset, _, _ in
+                            byID[asset.localIdentifier] = asset
+                        }
+                        self.assets = ids.compactMap { byID[$0] }
                     }
-                    self.assets = ids.compactMap { byID[$0] }
+                    let activeSet = Set(ids)
+                    self.thumbnailCache = self.thumbnailCache.filter { activeSet.contains($0.key) }
+                    UIView.performWithoutAnimation {
+                        self.collectionView.reloadData()
+                        self.collectionView.layoutIfNeeded()
+                    }
                 }
-                self.collectionView.reloadData()
                 self.updateScrollEnabled()
                 if self.pendingScrollToTop {
                     self.pendingScrollToTop = false
@@ -270,7 +285,12 @@ final class ImagePickerGridView: UIView, UICollectionViewDataSource,
         let cell = collectionView.dequeueReusableCell(
             withReuseIdentifier: PhotoThumbnailCell.reuseID, for: indexPath) as! PhotoThumbnailCell
         let asset = assets[indexPath.item]
-        cell.representedAssetIdentifier = asset.localIdentifier
+        let targetAssetID = asset.localIdentifier
+        cell.representedAssetIdentifier = targetAssetID
+        if let cached = thumbnailCache[targetAssetID] {
+            cell.imageView.image = cached
+            return cell
+        }
         cell.imageView.image = nil
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let side = cellSideLength() * scale
@@ -278,15 +298,20 @@ final class ImagePickerGridView: UIView, UICollectionViewDataSource,
         reqOpts.deliveryMode = .opportunistic
         reqOpts.resizeMode = .fast
         reqOpts.isNetworkAccessAllowed = true
-        let targetAssetID = asset.localIdentifier
         cell.requestID = imageManager.requestImage(
             for: asset,
             targetSize: CGSize(width: side, height: side),
             contentMode: .aspectFill,
             options: reqOpts
-        ) { [weak cell] image, _ in
+        ) { [weak self, weak cell] image, info in
             guard let image else { return }
+            let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
             DispatchQueue.main.async {
+                if !isDegraded {
+                    self?.thumbnailCache[targetAssetID] = image
+                } else if self?.thumbnailCache[targetAssetID] == nil {
+                    self?.thumbnailCache[targetAssetID] = image
+                }
                 guard let cell, cell.representedAssetIdentifier == targetAssetID else { return }
                 cell.imageView.image = image
             }

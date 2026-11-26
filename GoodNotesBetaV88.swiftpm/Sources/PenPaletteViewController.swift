@@ -11,6 +11,16 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     var onChange: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
     var onSelectionColor: ((String) -> Void)?
+    /// V88 (#15): Optional custom header title (e.g. "Farbe", "Hintergrundfarbe", "Rahmenfarbe").
+    var customTitle: String?
+    /// V88 (#15): Single red reset button mode for Text Tool's color settings.
+    var singleResetTitle: String?
+    var isSingleResetEnabled: (() -> Bool)?
+    var onSingleReset: (() -> Void)?
+    /// V88 (#15): Embedded slide-in mode inside Textfeld-Stil ("Erweitert").
+    var embeddedBackHandler: (() -> Void)?
+    var allowsClearColor: Bool = false
+    var onClearColor: (() -> Void)?
     var selectionFill: Int? { didSet {
         if let selectionFill, isViewLoaded {
             fillLabel.text = "Ausfüllen: \(selectionFill * 10)%"
@@ -67,14 +77,19 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     private var dragGhost: UIView?
     private var gridLayoutWidth: CGFloat = -1
 
-    init(family: PenFamily, store: PenSettingsStore, addingFromDock: Bool = false) {
+    init(family: PenFamily, store: PenSettingsStore, addingFromDock: Bool = false,
+         initialColorHex: String? = nil) {
         self.family = family
         self.store = store
         self.addingFromDock = addingFromDock
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = CGSize(width: 345, height: 350)
-        let state = store.options(family)
-        customColor = PenPalette.color(state.colors[state.activeColor])
+        if let initialColorHex {
+            customColor = PenPalette.color(initialColorHex)
+        } else {
+            let state = store.options(family)
+            customColor = PenPalette.color(state.colors[state.activeColor])
+        }
     }
     required init?(coder: NSCoder) { fatalError("Use init(family:store:)") }
 
@@ -188,10 +203,12 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     }
     private func refresh() {
         guard isViewLoaded else { return }
-        titleLabel.text = settingPage ? "Einstellungen" : addingFromDock ? "Farbe hinzufügen" :
-            onSelectionColor != nil ? "Farbe ändern" : "Farbe"
-        optionsButton.isHidden = settingPage || addingFromDock
-        back.isHidden = !settingPage
+        let isEmbedded = embeddedBackHandler != nil
+        titleLabel.text = settingPage ? "Einstellungen" :
+            (customTitle ?? (addingFromDock ? "Farbe hinzufügen" :
+            onSelectionColor != nil ? "Farbe ändern" : "Farbe"))
+        optionsButton.isHidden = settingPage || addingFromDock || isEmbedded
+        back.isHidden = !settingPage && !isEmbedded
         tabs.isHidden = settingPage || addingFromDock
         grid.isHidden = settingPage || (!addingFromDock && tabs.selectedSegmentIndex != 0)
         custom.isHidden = settingPage || addingFromDock || tabs.selectedSegmentIndex == 0
@@ -202,11 +219,13 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         fillSlider.isHidden = fillLabel.isHidden
         if let selectionFill { fillLabel.text = "Ausfüllen: \(selectionFill * 10)%" }
         fillSlider.setValue(Float(selectionFill ?? 0), animated: false)
+        let extraClearRow: CGFloat = (!settingPage && allowsClearColor && !grid.isHidden) ? 46 : 0
         let rows = (store.options(family).presets.count + (addingFromDock ? 0 : 1) + 7) / 8
         // Header and actual 48pt grid rows with no phantom bottom rows.
         // The custom picker ends at 395pt inside its page window.
-        let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48
-        preferredContentSize = CGSize(width: 345, height: settingPage ? 322 :
+        let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48 + extraClearRow
+        let settingsHeight: CGFloat = singleResetTitle != nil ? 142 : 322
+        preferredContentSize = CGSize(width: 345, height: settingPage ? settingsHeight :
             (custom.isHidden ? presetHeight : 515) + (selectionFill == nil ? 0 : 55))
         onBubbleSizeChange?()
         layoutGrid()
@@ -224,6 +243,18 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         grid.subviews.forEach { $0.removeFromSuperview() }
         let state = store.options(family)
         if settingPage {
+            if let singleTitle = singleResetTitle {
+                let enabled = isSingleResetEnabled?() ?? true
+                makeAction(singleTitle, row: 0, enabled: enabled) { [weak self] in
+                    guard let self else { return }
+                    self.confirm(singleTitle) {
+                        self.onSingleReset?()
+                        self.refresh()
+                    }
+                }
+                grid.contentSize = CGSize(width: grid.bounds.width, height: 56)
+                return
+            }
             let defaults = PenFamilyOptions.defaults(family)
             let selectedIndex = state.activeColor
             let selectedIsOriginal = state.colors.indices.contains(selectedIndex) &&
@@ -353,14 +384,35 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             button.addTarget(self, action: #selector(openPresetCreator), for: .touchUpInside)
             grid.addSubview(button)
         }
-        grid.contentSize = CGSize(width: width, height: CGFloat((state.presets.count + 7) / 8) * 48 + 10)
+        var contentHeight = CGFloat((state.presets.count + (addingFromDock ? 0 : 1) + 7) / 8) * 48 + 10
+        if allowsClearColor {
+            let clearBtn = RoundedActionButton(frame: CGRect(x: 2, y: contentHeight,
+                                                             width: width - 4, height: 40))
+            clearBtn.layer.cornerRadius = 11
+            clearBtn.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                            .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            clearBtn.setLabel("Keine Farbe", destructive: false)
+            clearBtn.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.onInteraction?(clearBtn, clearBtn.wasPressedByPencil)
+                self.onClearColor?()
+            }, for: .touchUpInside)
+            grid.addSubview(clearBtn)
+            contentHeight += 46
+        }
+        grid.contentSize = CGSize(width: width, height: contentHeight)
     }
     private func makeAction(_ text: String, row: Int, enabled: Bool, action: @escaping () -> Void) {
         let button = RoundedActionButton(frame: CGRect(x: 2, y: CGFloat(row) * 50 + 4,
             width: grid.bounds.width - 4, height: 50))
-        button.layer.maskedCorners = row == 0 ?
-            [.layerMinXMinYCorner, .layerMaxXMinYCorner] : row == 3 ?
-            [.layerMinXMaxYCorner, .layerMaxXMaxYCorner] : []
+        if singleResetTitle != nil {
+            button.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                          .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        } else {
+            button.layer.maskedCorners = row == 0 ?
+                [.layerMinXMinYCorner, .layerMaxXMinYCorner] : row == 3 ?
+                [.layerMinXMaxYCorner, .layerMaxXMaxYCorner] : []
+        }
         if row > 0 {
             let separator = UIView(frame: CGRect(x: 2, y: CGFloat(row) * 50 + 4,
                                                  width: grid.bounds.width - 4, height: 1))
@@ -398,7 +450,11 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             store.edit(family) { o in o.colors[o.activeColor] = color }
         }
         onChange?()
-        PopoverChrome.dismiss(self)
+        if let back = embeddedBackHandler {
+            back()
+        } else {
+            PopoverChrome.dismiss(self)
+        }
     }
     @objc private func holdPreset(_ recognizer: UILongPressGestureRecognizer) {
         guard let button = recognizer.view as? AccessoryButton else { return }
@@ -677,7 +733,11 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     }
     @objc private func backPage() {
         onInteraction?(back, back.wasPressedByPencil)
-        transitionContent(forward: false) { settingPage = false }
+        if settingPage {
+            transitionContent(forward: false) { settingPage = false }
+        } else if let handler = embeddedBackHandler {
+            handler()
+        }
     }
     @objc private func closePanel() {
         onInteraction?(close, close.wasPressedByPencil)

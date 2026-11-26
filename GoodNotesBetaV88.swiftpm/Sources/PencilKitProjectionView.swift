@@ -14,6 +14,31 @@ final class PencilKitProjectionView: UIView {
     private static let zoomTileMemoryBudget = 96 * 1024 * 1024
     private static let zoomTileSupersampling: CGFloat = 1.0
 
+    enum ObjectLayerScope {
+        case foreground
+        case underlay
+        case both
+    }
+
+    private struct ObjectRenderKey: Equatable {
+        let revision: UInt64
+        let x: Int
+        let y: Int
+        let w: Int
+        let h: Int
+        let scaleBucket: Int
+    }
+
+    private struct PencilTileEntry: @unchecked Sendable {
+        let stroke: InkStroke
+        let bounds: CGRect
+    }
+
+    private enum Layer1BakeSegment: @unchecked Sendable {
+        case pkDrawing(PKDrawing)
+        case pencil([PencilTileEntry])
+    }
+
     private struct ZoomTileKey: Hashable {
         let x: Int
         let y: Int
@@ -115,19 +140,30 @@ final class PencilKitProjectionView: UIView {
     private let crispObjectView = UIImageView(frame: .zero)
     var hasAnyObjects: (() -> Bool)?
     var hasAnyUnderlayObjects: (() -> Bool)?
+    /// Returns true ONLY when a newly committed paper ink stroke actually
+    /// transitioned an existing foreground image into the underlay layer (V88 #7).
+    var didPaperInkChangeUnderlayMembership: (() -> Bool)?
     var drawUnderlayObjects: ((CGContext, CGRect) -> Void)? {
         didSet {
             underlayObjectOverlay.drawObjects = drawUnderlayObjects
             underlayObjectOverlay.setNeedsDisplay()
-            refreshCrispObjects()
+            refreshCrispObjects(scope: .underlay, contentChanged: true)
         }
     }
     private var committedRevision: UInt64?
+    private var hasCommittedPaperInkProjection = false
     private var committedSourceCount = 0
     private var committedSourceStrokes: [InkStroke] = []
     private var hiddenStrokeIDs: Set<UUID> = []
     private var committedProjectedStrokes = Array(repeating: [PKStroke](), count: PencilKitProjectionView.layerCount)
     private var committedLayerDrawings = Array(repeating: PKDrawing(), count: PencilKitProjectionView.layerCount)
+    private var committedLayer1Segments: [Layer1BakeSegment] = []
+    private var committedHasPencilStrokes = false
+    private var foregroundObjectRevision: UInt64 = 1
+    private var underlayObjectRevision: UInt64 = 1
+    private var cachedForegroundObjectKey: ObjectRenderKey?
+    private var cachedUnderlayObjectKey: ObjectRenderKey?
+    private var objectViewportRefreshWork: DispatchWorkItem?
     /// Screen-space host (`NotebookView`) when this projection lives inside
     /// `UIScrollView`'s zoomed paper view so live-ink overlays keep full-screen bounds.
     weak var coordinateHostView: UIView?
@@ -359,8 +395,13 @@ final class PencilKitProjectionView: UIView {
             if !geometryUnchanged || (!hasQueuedRefresh && !hasCurrentHighResolutionTilesForViewport()) {
                 scheduleHighResolutionRefresh(after: geometryUnchanged ? 0 : 0.05)
             }
+            if !geometryUnchanged {
+                scheduleObjectViewportRefresh(after: 0.07)
+            }
         } else {
             cancelHighResolutionRefresh()
+            objectViewportRefreshWork?.cancel()
+            objectViewportRefreshWork = nil
         }
         if let host = coordinateHostView ?? superview {
             updateLiveInkOverlayGeometry(screenBounds: host.bounds)
@@ -422,8 +463,22 @@ final class PencilKitProjectionView: UIView {
         }
     }
 
+    private func scheduleObjectViewportRefresh(after delay: TimeInterval) {
+        objectViewportRefreshWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.objectViewportRefreshWork = nil
+            self.refreshCrispObjects(scope: .both, contentChanged: false)
+        }
+        objectViewportRefreshWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func refreshObjectLayer(
         hasContent: Bool,
+        contentChanged: Bool,
+        revision: UInt64,
+        cachedKey: inout ObjectRenderKey?,
         draw: ((CGContext, CGRect) -> Void)?,
         baseView: ProjectionOverlayView,
         baseMask: CAShapeLayer,
@@ -434,15 +489,14 @@ final class PencilKitProjectionView: UIView {
             baseView.layer.mask = nil
             crispView.image = nil
             crispView.isHidden = true
+            cachedKey = nil
             return
         }
-        // V85 (#18): Always render the full-page base object layer so Sticky Notes
-        // and Images off-screen at high zoom stay visible immediately while panning,
-        // never popping in or clipping along the zoom viewport boundary.
         let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
         baseView.frame = pageBounds
-        baseView.isHidden = false
-        baseView.setNeedsDisplay()
+        if contentChanged {
+            baseView.setNeedsDisplay()
+        }
 
         var targetRect = pageBounds
         if pageScreenFrame.width > 1, pageScreenFrame.height > 1,
@@ -466,6 +520,20 @@ final class PencilKitProjectionView: UIView {
         let desiredScale = screenScale * max(1, pageScale)
         let maxDim = max(1, max(targetRect.width, targetRect.height))
         let safeScale = max(1, min(desiredScale, min(12, 2048 / maxDim)))
+        let key = ObjectRenderKey(
+            revision: revision,
+            x: Int((targetRect.minX * 0.5).rounded()),
+            y: Int((targetRect.minY * 0.5).rounded()),
+            w: Int((targetRect.width * 0.5).rounded()),
+            h: Int((targetRect.height * 0.5).rounded()),
+            scaleBucket: Int((safeScale * 10).rounded())
+        )
+        // V88 (#3, #6, #7): Never re-render an unchanged object bitmap!
+        if !contentChanged && cachedKey == key && !crispView.isHidden && crispView.image != nil {
+            return
+        }
+        cachedKey = key
+
         let format = UIGraphicsImageRendererFormat()
         format.opaque = false
         format.scale = safeScale
@@ -484,6 +552,7 @@ final class PencilKitProjectionView: UIView {
             baseView.layer.mask = nil
             baseView.isHidden = true
         } else {
+            baseView.isHidden = false
             let maskPath = CGMutablePath()
             maskPath.addRect(pageBounds)
             maskPath.addRect(targetRect)
@@ -493,16 +562,30 @@ final class PencilKitProjectionView: UIView {
         }
     }
 
-    func refreshCrispObjects() {
-        let hasObjects = hasAnyObjects?() ??
-            committedSourceStrokes.contains { $0.isNote || $0.noteParent != nil || $0.isImage }
-        refreshObjectLayer(hasContent: hasObjects, draw: drawObjects,
-                           baseView: objectOverlay, baseMask: objectBaseMask,
-                           crispView: crispObjectView)
-        let hasUnderlay = hasAnyUnderlayObjects?() ?? false
-        refreshObjectLayer(hasContent: hasUnderlay, draw: drawUnderlayObjects,
-                           baseView: underlayObjectOverlay, baseMask: underlayBaseMask,
-                           crispView: crispUnderlayObjectView)
+    func refreshCrispObjects(scope: ObjectLayerScope = .both, contentChanged: Bool = true) {
+        if scope == .foreground || scope == .both {
+            if contentChanged { foregroundObjectRevision &+= 1 }
+            let hasObjects = hasAnyObjects?() ??
+                committedSourceStrokes.contains { $0.isNote || $0.noteParent != nil || $0.isImage || $0.isText }
+            refreshObjectLayer(hasContent: hasObjects,
+                               contentChanged: contentChanged,
+                               revision: foregroundObjectRevision,
+                               cachedKey: &cachedForegroundObjectKey,
+                               draw: drawObjects,
+                               baseView: objectOverlay, baseMask: objectBaseMask,
+                               crispView: crispObjectView)
+        }
+        if scope == .underlay || scope == .both {
+            if contentChanged { underlayObjectRevision &+= 1 }
+            let hasUnderlay = hasAnyUnderlayObjects?() ?? false
+            refreshObjectLayer(hasContent: hasUnderlay,
+                               contentChanged: contentChanged,
+                               revision: underlayObjectRevision,
+                               cachedKey: &cachedUnderlayObjectKey,
+                               draw: drawUnderlayObjects,
+                               baseView: underlayObjectOverlay, baseMask: underlayBaseMask,
+                               crispView: crispUnderlayObjectView)
+        }
     }
 
     func updateLiveTipRect(_ screenRect: CGRect?, forLayer layer: Int? = nil) {
@@ -551,7 +634,7 @@ final class PencilKitProjectionView: UIView {
               highResolutionRefreshWork == nil,
               inFlightBakeGeneration == nil else { return false }
         guard !isHidden, window != nil, pageScale > 0,
-              committedProjectedStrokes.contains(where: { !$0.isEmpty }) else { return true }
+              committedProjectedStrokes.contains(where: { !$0.isEmpty }) || committedHasPencilStrokes else { return true }
         let descriptors = visibleZoomTileDescriptors()
         guard !descriptors.isEmpty else { return true }
         let revision = tileRevisionCounter
@@ -702,7 +785,7 @@ final class PencilKitProjectionView: UIView {
 
     private func refreshHighResolutionTiles(dirtyRects: [CGRect]?) {
         guard !isHidden, pageScale > 0,
-              committedProjectedStrokes.contains(where: { !$0.isEmpty }) else {
+              committedProjectedStrokes.contains(where: { !$0.isEmpty }) || committedHasPencilStrokes else {
             for tile in zoomTiles.values { tile.views.forEach { $0.removeFromSuperview() } }
             zoomTiles.removeAll(keepingCapacity: true)
             zoomTileMemoryBytes = 0
@@ -793,8 +876,14 @@ final class PencilKitProjectionView: UIView {
         inFlightFullRefresh = !hasDirtySubset
         inFlightDirtyRects = dirtyRects ?? []
         let drawingsSnapshot = committedLayerDrawings
-        let layerHasInk = committedProjectedStrokes.map { !$0.isEmpty }
+        let layer1SegmentsSnapshot = committedLayer1Segments
+        let useHybridPencilBake = committedHasPencilStrokes
+        let layerHasInk = [
+            !committedProjectedStrokes[0].isEmpty,
+            !committedProjectedStrokes[1].isEmpty || useHybridPencilBake
+        ]
         let layerCount = Self.layerCount
+        let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
         let gate = bakeGate
 
         tileBakeQueue.async { [weak self] in
@@ -810,15 +899,50 @@ final class PencilKitProjectionView: UIView {
                 for layerIndex in 0..<layerCount where layerHasInk[layerIndex] {
                     if gate.current() != generation { return }
                     var image: UIImage?
-                    // `PKDrawing.image` resolves adaptive ink colours against
-                    // the current trait collection. Pin it to light because
-                    // the paper underneath is always light.
-                    UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                        image = drawingsSnapshot[layerIndex].image(
-                            from: descriptor.renderRect, scale: scale)
-                    }
-                    if sharpenInk && layerIndex == 1, let raster = image {
-                        image = TileImageSharpener.sharpen(raster)
+                    if layerIndex == 1 && useHybridPencilBake {
+                        // V88 (#1): Composite PencilKit runs and crisp page-locked
+                        // PencilGrain strokes in EXACT z-order so committed Buntstift
+                        // is 100% pixel-identical to live drawing at every width.
+                        let fmt = UIGraphicsImageRendererFormat()
+                        fmt.opaque = false
+                        fmt.scale = scale
+                        let renderRect = descriptor.renderRect
+                        image = UIGraphicsImageRenderer(size: renderRect.size, format: fmt).image { renderer in
+                            let ctx = renderer.cgContext
+                            for segment in layer1SegmentsSnapshot {
+                                if gate.current() != generation { return }
+                                switch segment {
+                                case .pkDrawing(let pkDrawing):
+                                    var pkImg: UIImage?
+                                    UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                                        pkImg = pkDrawing.image(from: renderRect, scale: scale)
+                                    }
+                                    if sharpenInk, let raster = pkImg {
+                                        pkImg = TileImageSharpener.sharpen(raster)
+                                    }
+                                    pkImg?.draw(in: CGRect(origin: .zero, size: renderRect.size))
+                                case .pencil(let entries):
+                                    ctx.saveGState()
+                                    ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
+                                    for entry in entries where entry.bounds.intersects(renderRect) {
+                                        PencilGrain.drawStroke(entry.stroke, in: ctx,
+                                                               pageFrame: pageBounds)
+                                    }
+                                    ctx.restoreGState()
+                                }
+                            }
+                        }
+                    } else {
+                        // `PKDrawing.image` resolves adaptive ink colours against
+                        // the current trait collection. Pin it to light because
+                        // the paper underneath is always light.
+                        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                            image = drawingsSnapshot[layerIndex].image(
+                                from: descriptor.renderRect, scale: scale)
+                        }
+                        if sharpenInk && layerIndex == 1, let raster = image {
+                            image = TileImageSharpener.sharpen(raster)
+                        }
                     }
                     images[layerIndex] = image
                     imageBytes += (image?.cgImage).map { $0.bytesPerRow * $0.height } ??
@@ -903,7 +1027,8 @@ final class PencilKitProjectionView: UIView {
                     container.isHidden = coveredRects.isEmpty
                 }
                 self.syncCommittedCanvasVisibility()
-                self.refreshCrispObjects()
+                // V88 (#3, #6, #7): Do NOT call refreshCrispObjects() after every
+                // normal pen tile bake — objects have their own revision/viewport cycle.
                 CATransaction.commit()
                 // Remove the live vector in the same run-loop turn in which the
                 // committed tiles became visible: no frame can show both.
@@ -952,6 +1077,60 @@ final class PencilKitProjectionView: UIView {
         syncCommittedCanvasVisibility()
     }
 
+    private static func referenceBounds(for stroke: InkStroke) -> CGRect {
+        let points = stroke.shape?.points() ?? stroke.samples.map(\.point)
+        guard let first = points.first else { return .null }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in points.dropFirst() {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        let width = max(2, CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * referenceSize.width)
+        let pad = width * 2.8 + 8
+        return CGRect(
+            x: minX * referenceSize.width - pad,
+            y: minY * referenceSize.height - pad,
+            width: (maxX - minX) * referenceSize.width + pad * 2,
+            height: (maxY - minY) * referenceSize.height + pad * 2
+        )
+    }
+
+    private func buildLayer1BakeSegments(from visible: [InkStroke]) {
+        var segments: [Layer1BakeSegment] = []
+        var pendingPK: [PKStroke] = []
+        var pendingPencil: [PencilTileEntry] = []
+        var hasPencil = false
+
+        func flushPK() {
+            if !pendingPK.isEmpty {
+                segments.append(.pkDrawing(PKDrawing(strokes: pendingPK)))
+                pendingPK.removeAll(keepingCapacity: true)
+            }
+        }
+        func flushPencil() {
+            if !pendingPencil.isEmpty {
+                segments.append(.pencil(pendingPencil))
+                pendingPencil.removeAll(keepingCapacity: true)
+            }
+        }
+
+        for stroke in visible where Self.isPaperInkStroke(stroke) && Self.layer(for: stroke) == 1 {
+            if stroke.tool == .pencil && !stroke.isClosedFragment {
+                hasPencil = true
+                flushPK()
+                pendingPencil.append(PencilTileEntry(stroke: stroke,
+                                                     bounds: Self.referenceBounds(for: stroke)))
+            } else {
+                flushPencil()
+                pendingPK.append(contentsOf: Self.cachedProjectedStrokes(for: stroke))
+            }
+        }
+        flushPK()
+        flushPencil()
+        committedLayer1Segments = segments
+        committedHasPencilStrokes = hasPencil
+    }
+
     private func rebuildProjectedDrawingsFromSource() {
         let visible = hiddenStrokeIDs.isEmpty
             ? committedSourceStrokes
@@ -961,10 +1140,12 @@ final class PencilKitProjectionView: UIView {
         for layer in 0..<Self.layerCount {
             committedCanvases[layer].drawing = committedLayerDrawings[layer]
         }
+        buildLayer1BakeSegments(from: visible)
+        hasCommittedPaperInkProjection = true
     }
 
     private static func isPaperInkStroke(_ stroke: InkStroke) -> Bool {
-        !stroke.isNote && !stroke.isImage && stroke.noteParent == nil &&
+        !stroke.isNote && !stroke.isImage && !stroke.isText && stroke.noteParent == nil &&
             !stroke.samples.isEmpty &&
             stroke.tool != .eraser && stroke.tool != .lasso
     }
@@ -978,14 +1159,19 @@ final class PencilKitProjectionView: UIView {
                       preserveUnaffectedTiles: Bool = false,
                       allowsHighResolutionRefresh: Bool = true) {
         guard force || committedRevision != revision else { return }
-        // V85 (#13): Writing inside, moving, resizing, or folding Sticky Notes
-        // (or manipulating Images) does not modify paper PencilKit strokes.
-        // Keep all high-resolution ink tiles completely untouched!
-        if !force && Self.paperInkSubset(committedSourceStrokes) == Self.paperInkSubset(strokes) {
+        // V88 (#3): Even when `force == true` (e.g. Sticky Note stroke commit or
+        // Image/Text mutation), NEVER invalidate high-resolution paper tiles when
+        // the paper PencilKit ink subset is identical!
+        if hasCommittedPaperInkProjection &&
+           Self.paperInkSubset(committedSourceStrokes) == Self.paperInkSubset(strokes) {
+            let oldUnderlay = committedSourceStrokes.filter { $0.isImage }
+            let newUnderlay = strokes.filter { $0.isImage }
+            let scope: ObjectLayerScope = (oldUnderlay != newUnderlay) ? .both : .foreground
             committedRevision = revision
             committedSourceStrokes = strokes
             committedSourceCount = strokes.count
-            refreshCrispObjects()
+            fillOverlay.setNeedsDisplay()
+            refreshCrispObjects(scope: scope, contentChanged: true)
             return
         }
         let canPreserveTiles = preserveUnaffectedTiles &&
@@ -1005,7 +1191,7 @@ final class PencilKitProjectionView: UIView {
         committedSourceCount = strokes.count
         rebuildProjectedDrawingsFromSource()
         fillOverlay.setNeedsDisplay()
-        refreshCrispObjects()
+        refreshCrispObjects(scope: .both, contentChanged: true)
         if allowsHighResolutionRefresh {
             requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
         }
@@ -1019,13 +1205,26 @@ final class PencilKitProjectionView: UIView {
         guard ids != hiddenStrokeIDs else { return }
         let changedIDs = ids.symmetricDifference(hiddenStrokeIDs)
         hiddenStrokeIDs = ids
-        // V85 (#13): Hiding/showing Sticky Notes, note children, or Images never
-        // alters PencilKit ink layers — skip tile invalidation completely!
+        // V85 (#13) + V88 (#3): Hiding/showing Sticky Notes, note children, Images,
+        // or Text Boxes never alters PencilKit paper ink layers!
         let affectsPaperInk = committedSourceStrokes.contains { stroke in
             changedIDs.contains(stroke.id) && Self.isPaperInkStroke(stroke)
         }
+        let affectsUnderlay = committedSourceStrokes.contains { stroke in
+            changedIDs.contains(stroke.id) && stroke.isImage
+        }
+        let affectsForeground = committedSourceStrokes.contains { stroke in
+            changedIDs.contains(stroke.id) &&
+            (stroke.isNote || stroke.noteParent != nil || stroke.isImage || stroke.isText)
+        }
         guard affectsPaperInk else {
-            refreshCrispObjects()
+            if affectsUnderlay && affectsForeground {
+                refreshCrispObjects(scope: .both, contentChanged: true)
+            } else if affectsUnderlay {
+                refreshCrispObjects(scope: .underlay, contentChanged: true)
+            } else if affectsForeground {
+                refreshCrispObjects(scope: .foreground, contentChanged: true)
+            }
             return
         }
         let canPreserveTiles = (dirtyRects.map { !$0.isEmpty } ?? false) && !zoomTiles.isEmpty
@@ -1039,20 +1238,33 @@ final class PencilKitProjectionView: UIView {
         tileRevisionCounter &+= 1
         rebuildProjectedDrawingsFromSource()
         fillOverlay.setNeedsDisplay()
-        refreshCrispObjects()
+        if affectsUnderlay || affectsForeground {
+            let scope: ObjectLayerScope = (affectsUnderlay && affectsForeground)
+                ? .both : (affectsUnderlay ? .underlay : .foreground)
+            refreshCrispObjects(scope: scope, contentChanged: true)
+        }
         if allowsHighResolutionRefresh {
             requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
         }
     }
 
-    /// Reuse immutable PencilKit strokes for a simple page append. Structural
-    /// edits and note-owned marks take the full-sync path instead.
+    /// Reuse immutable PencilKit strokes for a simple page append, AND fast-path
+    /// Sticky Note / Note-child / Image / Text Box appends without ever touching
+    /// high-resolution paper ink tiles (V88 #3, #6, #7).
     func appendCommitted(_ stroke: InkStroke, previousSourceCount: Int,
                          revision: UInt64, dirtyRect: CGRect? = nil,
                          allowsHighResolutionRefresh: Bool = true) -> Bool {
-        guard previousSourceCount == committedSourceCount,
-              !stroke.isNote, !stroke.isImage, stroke.noteParent == nil,
-              !stroke.samples.isEmpty else { return false }
+        guard previousSourceCount == committedSourceCount else { return false }
+        if stroke.isNote || stroke.noteParent != nil || stroke.isImage || stroke.isText {
+            committedSourceStrokes.append(stroke)
+            committedSourceCount += 1
+            committedRevision = revision
+            if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
+            let scope: ObjectLayerScope = (stroke.isImage && stroke.isLocked) ? .underlay : .foreground
+            refreshCrispObjects(scope: scope, contentChanged: true)
+            return true
+        }
+        guard !stroke.samples.isEmpty else { return false }
         let appended = Self.project([stroke])
         guard appended.contains(where: { !$0.isEmpty }) else { return false }
         if !zoomTiles.isEmpty, dirtyRect != nil, baselineValidTileRevision == nil {
@@ -1066,13 +1278,34 @@ final class PencilKitProjectionView: UIView {
                 committedLayerDrawings[layer] = PKDrawing(strokes: committedProjectedStrokes[layer])
                 committedCanvases[layer].drawing = committedLayerDrawings[layer]
             }
+            if Self.layer(for: stroke) == 1 {
+                if stroke.tool == .pencil && !stroke.isClosedFragment {
+                    committedHasPencilStrokes = true
+                    let entry = PencilTileEntry(stroke: stroke,
+                                                bounds: Self.referenceBounds(for: stroke))
+                    if case .pencil(var existing)? = committedLayer1Segments.last {
+                        existing.append(entry)
+                        committedLayer1Segments[committedLayer1Segments.count - 1] = .pencil(existing)
+                    } else {
+                        committedLayer1Segments.append(.pencil([entry]))
+                    }
+                } else if committedHasPencilStrokes {
+                    // Preserve exact z-order for strokes drawn on top of Buntstift.
+                    let visible = hiddenStrokeIDs.isEmpty
+                        ? committedSourceStrokes
+                        : committedSourceStrokes.filter { !hiddenStrokeIDs.contains($0.id) }
+                    buildLayer1BakeSegments(from: visible)
+                }
+            }
         }
+        hasCommittedPaperInkProjection = true
         committedSourceCount += 1
         committedRevision = revision
         if stroke.appearance.fillOpacity > 0 { fillOverlay.setNeedsDisplay() }
-        if stroke.isNote || stroke.noteParent != nil || stroke.isImage ||
-           (hasAnyUnderlayObjects?() ?? false) {
-            refreshCrispObjects()
+        // V88 (#6, #7): NEVER re-render Sticky Notes or Images on ordinary pen
+        // lifts unless an image actually crossed from foreground to underlay!
+        if didPaperInkChangeUnderlayMembership?() == true {
+            refreshCrispObjects(scope: .both, contentChanged: true)
         }
         syncCommittedCanvasVisibility()
         if allowsHighResolutionRefresh {
@@ -1084,7 +1317,6 @@ final class PencilKitProjectionView: UIView {
 
     func invalidateDecorations() {
         fillOverlay.setNeedsDisplay()
-        refreshCrispObjects()
     }
 
     private static func cachedProjectedStrokes(for stroke: InkStroke) -> [PKStroke] {
@@ -1797,10 +2029,10 @@ final class PencilKitProjectionView: UIView {
             let tilt = PencilGrain.tiltAmount(
                 altitude: altitude, tiltEnabled: appearance.pencilTilt)
 
-            let widthMultiplier = (0.86 + 0.30 * sqrt(strength)) * (1 + tilt * 1.45)
+            let widthMultiplier = (0.82 + 0.34 * sqrt(strength)) * (1 + tilt * 1.45)
             let pointDiameter = nominalPointDiameter * widthMultiplier
-            let opacity = min(0.96, max(0.18, (0.20 + 0.76 * strength) * (1 - tilt * 0.25)))
-            let pkForce = appearance.pencilPressure ? max(0.12, min(1.0, 0.12 + 0.88 * strength)) : 0.65
+            let opacity = min(0.96, max(0.04, (0.045 + 0.905 * pow(strength, 0.78)) * (1 - tilt * 0.25)))
+            let pkForce = appearance.pencilPressure ? max(0.04, min(1.0, 0.04 + 0.96 * strength)) : 0.65
             let pkAzimuth = appearance.pencilTilt ? CGFloat(sample.azimuth) : 0
             let timeOffset = max(0, sample.time - firstSample.time)
 
@@ -1923,13 +2155,36 @@ private final class LiveInkContainerView: UIView {
             tipView.frame = bounds
             return
         }
-        let clamped = bounds.isEmpty ? rect.integral : rect.integral.intersection(bounds)
-        if clamped.isNull || clamped.isEmpty {
+        // V88 (#9): Snap tip backing rect outwards to 128 pt grid buckets and
+        // grow monotonically while active so Core Animation does NOT destroy &
+        // re-allocate the tip IOSurface on every single 120Hz Pencil sample!
+        let bucket: CGFloat = 128
+        let qMinX = floor(rect.minX / bucket) * bucket
+        let qMinY = floor(rect.minY / bucket) * bucket
+        let qMaxX = ceil(rect.maxX / bucket) * bucket
+        let qMaxY = ceil(rect.maxY / bucket) * bucket
+        let quantized = CGRect(x: qMinX, y: qMinY,
+                               width: max(bucket, qMaxX - qMinX),
+                               height: max(bucket, qMaxY - qMinY))
+        var target = bounds.isEmpty ? quantized : quantized.intersection(bounds)
+        if let existing = customTipFrame, !existing.isNull, !existing.isEmpty,
+           existing.contains(rect) {
+            return
+        }
+        if let existing = customTipFrame, !existing.isNull, !existing.isEmpty,
+           !target.isNull, !target.isEmpty {
+            let unioned = existing.union(target)
+            // Keep monotonic union while reasonably sized to avoid mid-stroke reallocations.
+            if unioned.width * unioned.height <= max(1, bounds.width * bounds.height * 0.45) {
+                target = unioned
+            }
+        }
+        if target.isNull || target.isEmpty {
             customTipFrame = .zero
             tipView.frame = .zero
-        } else {
-            customTipFrame = clamped
-            tipView.frame = clamped
+        } else if customTipFrame != target {
+            customTipFrame = target
+            tipView.frame = target
         }
     }
 

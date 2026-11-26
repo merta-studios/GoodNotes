@@ -1,0 +1,327 @@
+import CoreGraphics
+import Foundation
+import UIKit
+
+// V88 Colored Pencil (Buntstift) grain engine.
+// Shared identically by live Core Graphics rendering, frozen live prefixes,
+// committed background high-resolution tiles, hover previews, and export so
+// there is ZERO visual replacement on lift.
+// - Crisp 256x256 high-frequency periodic paper-tooth image masks (0 = full
+//   pigment peak, 255 = pure transparent paper valley) with steep crisp edges.
+// - Paper tooth is locked to the physical page origin & width (`pageFrame`) so
+//   particle size stays 100% IDENTICAL across all widths (0.1 mm -> 10+ mm):
+//   wider pencils simply uncover MORE sharp fine particles, never blurry blobs.
+// - High-dynamic-range pressure curve: whisper-light/zero pressure produces
+//   airy sparse pinpoint grain; pressing firmer delivers rich saturated pigment.
+enum PencilGrain {
+    static let densityLevelCount = 12
+    private static let radialMaskResolution = 64
+    private static let toothTileResolution = 256
+
+    /// High-dynamic-range colored-pencil pressure curve:
+    /// - Very light / zero force (0.00–0.08): extremely airy, delicate specks
+    /// - Normal writing force (0.15–0.38): classic textured colored-pencil line
+    /// - Firm press (0.65–1.00): bold, rich, saturated wax pigment
+    static func pressureStrength(force: CGFloat, pressureEnabled: Bool = true) -> CGFloat {
+        guard pressureEnabled else { return 0.56 }
+        let clamped = max(0, min(1, force))
+        let normalized = max(0, min(1, (clamped - 0.015) / 0.78))
+        return CGFloat(pow(Double(normalized), 1.85))
+    }
+
+    /// Smooth tilt ramp (0 upright above ~64°, 1 flat around ~16°) for broad
+    /// side-of-lead shading (Schraffieren).
+    static func tiltAmount(altitude: CGFloat, tiltEnabled: Bool = true) -> CGFloat {
+        guard tiltEnabled else { return 0 }
+        let linear = max(0, min(1, (1.12 - altitude) / 0.84))
+        return linear * linear * (3 - 2 * linear)
+    }
+
+    struct StampMetrics {
+        let majorRadius: CGFloat
+        let minorRadius: CGFloat
+        let alpha: CGFloat
+        let densityLevel: Int
+        let tilt: CGFloat
+        let strength: CGFloat
+    }
+
+    /// Shared physical colored-pencil response used identically by live
+    /// rendering, committed tiles, hover/settings previews, and fallback projection.
+    static func stampMetrics(diameter: CGFloat, altitude: CGFloat, force: CGFloat,
+                             pressureEnabled: Bool = true,
+                             tiltEnabled: Bool = true) -> StampMetrics {
+        let strength = pressureStrength(force: force, pressureEnabled: pressureEnabled)
+        let tilt = tiltAmount(altitude: altitude, tiltEnabled: tiltEnabled)
+        let baseRadius = max(0.55, diameter * 0.50)
+        // Subtle width breath with pressure; wide leads stay crisp without halo bloat.
+        let uprightScale = 0.82 + 0.34 * sqrt(strength)
+        let minorRadius = max(0.55, baseRadius * uprightScale * (1.0 + 0.38 * tilt))
+        let majorRadius = max(minorRadius, baseRadius * uprightScale * (1.0 + 3.8 * tilt * tilt))
+        // Wide perceptual alpha range: light touch ~0.045 -> full press ~0.95.
+        let uprightAlpha = 0.045 + 0.905 * pow(strength, 0.78)
+        let alpha = min(0.96, max(0.035, uprightAlpha * (1.0 - 0.34 * tilt)))
+        let toothFill = max(0, min(1, strength * (1.0 - 0.20 * tilt)))
+        let level = min(densityLevelCount - 1,
+                        max(0, Int((toothFill * CGFloat(densityLevelCount - 1)).rounded())))
+        return StampMetrics(majorRadius: majorRadius, minorRadius: minorRadius,
+                            alpha: alpha, densityLevel: level, tilt: tilt, strength: strength)
+    }
+
+    static func seed(x: CGFloat, y: CGFloat, sequence: Int) -> UInt64 {
+        let clampedX = x.isFinite ? max(-1_000_000, min(1_000_000, x)) : 0
+        let clampedY = y.isFinite ? max(-1_000_000, min(1_000_000, y)) : 0
+        let qx = UInt64(bitPattern: Int64((clampedX * 10000).rounded()))
+        let qy = UInt64(bitPattern: Int64((clampedY * 10000).rounded()))
+        return qx &* 0x9E3779B97F4A7C15 ^ qy &* 0xBF58476D1CE4E5B9 ^
+            UInt64(bitPattern: Int64(sequence)) &* 0x94D049BB133111EB
+    }
+
+    private static func makeImageMask(width: Int, height: Int, bytes: [UInt8],
+                                      interpolate: Bool = true) -> CGImage? {
+        guard bytes.count == width * height,
+              let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(maskWidth: width, height: height,
+                       bitsPerComponent: 8, bitsPerPixel: 8,
+                       bytesPerRow: width, provider: provider,
+                       decode: nil, shouldInterpolate: interpolate)
+    }
+
+    // Crisp-edged elliptical lead silhouette (0 = full core, 255 = transparent).
+    // Holds a solid plateau out to r = 0.76 with a tight taper to 1.0 so thick
+    // pencils look like real sharp-grained wax leads instead of blurry airbrushes.
+    private static let crispRadialMask: CGImage? = {
+        let size = radialMaskResolution
+        var bytes = [UInt8](repeating: 255, count: size * size)
+        let center = Double(size - 1) * 0.5
+        for py in 0..<size {
+            let ny = (Double(py) - center) / center
+            for px in 0..<size {
+                let nx = (Double(px) - center) / center
+                let radial = hypot(nx, ny)
+                if radial >= 1.0 { continue }
+                let coverage: Double
+                if radial <= 0.76 {
+                    coverage = 1.0
+                } else {
+                    let t = (radial - 0.76) / 0.24
+                    let smooth = 1.0 - t * t * (3.0 - 2.0 * t)
+                    coverage = max(0.0, min(1.0, smooth))
+                }
+                bytes[py * size + px] = UInt8(255 - Int((coverage * 255.0).rounded()))
+            }
+        }
+        return makeImageMask(width: size, height: size, bytes: bytes, interpolate: true)
+    }()
+
+    // Seamless periodic 256x256 razor-crisp cold-pressed paper-tooth masks
+    // (0 = sharp pigment peak, 255 = pure white paper valley). High-frequency
+    // micro-peaks dominate with steep thresholding (`softness = 0.055`) so every
+    // particle stays crisp at both tiny and large diameters.
+    private static let seamlessToothMasks: [CGImage] = {
+        let size = toothTileResolution
+        var masks: [CGImage] = []
+        masks.reserveCapacity(densityLevelCount)
+
+        @inline(__always)
+        func hashPeriodic(_ ix: Int, _ iy: Int, _ period: Int, _ s: UInt32) -> Double {
+            let wx = ((ix % period) + period) % period
+            let wy = ((iy % period) + period) % period
+            let hx = UInt32(truncatingIfNeeded: wx) &* 374761393
+            let hy = UInt32(truncatingIfNeeded: wy) &* 668265263
+            var n = (hx &+ hy) ^ s
+            n = (n ^ (n >> 13)) &* 1274126177
+            n = n ^ (n >> 16)
+            return Double(n & 0xFFFF) / 65535.0
+        }
+
+        func periodicNoise(_ px: Int, _ py: Int, period: Int, seed: UInt32) -> Double {
+            let x = Double(px) * Double(period) / Double(size)
+            let y = Double(py) * Double(period) / Double(size)
+            let ix = Int(floor(x)), iy = Int(floor(y))
+            let fx = x - Double(ix), fy = y - Double(iy)
+            let ux = fx * fx * (3 - 2 * fx)
+            let uy = fy * fy * (3 - 2 * fy)
+            let a = hashPeriodic(ix, iy, period, seed)
+            let b = hashPeriodic(ix + 1, iy, period, seed)
+            let c = hashPeriodic(ix, iy + 1, period, seed)
+            let d = hashPeriodic(ix + 1, iy + 1, period, seed)
+            return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy
+        }
+
+        // Precompute deterministic high-frequency tooth heightfield once.
+        var field = [Double](repeating: 0, count: size * size)
+        for py in 0..<size {
+            for px in 0..<size {
+                let weave = periodicNoise(px, py, period: 32, seed: 0xA511E9B3)
+                let grain = periodicNoise(px, py, period: 64, seed: 0x63D83595)
+                let fine = periodicNoise(px, py, period: 128, seed: 0x1B873593)
+                let micro = hashPeriodic(px, py, size, 0x9E3779B9)
+                // Fine & micro particles dominate (88%) so large widths never look blobby.
+                field[py * size + px] = weave * 0.12 + grain * 0.24 + fine * 0.34 + micro * 0.30
+            }
+        }
+
+        for level in 0..<densityLevelCount {
+            let t = Double(level) / Double(max(1, densityLevelCount - 1))
+            // Level 0 (whisper-light): only the sharpest top ~12% peaks catch pigment.
+            // Level 11 (firm press): fills ~88% of the tooth while keeping crisp micro-pores.
+            let threshold = 0.74 - 0.56 * pow(t, 0.80)
+            let softness = 0.055 + 0.035 * t
+            var bytes = [UInt8](repeating: 255, count: size * size)
+            for idx in 0..<(size * size) {
+                let tooth = field[idx]
+                let peak = max(0.0, min(1.0, (tooth - threshold) / softness))
+                // Steep contrast preserves razor-sharp particle specks against bright valleys.
+                let crisp = peak * peak * (3.0 - 2.0 * peak)
+                let coverage = max(0.0, min(1.0, crisp * (0.72 + 0.28 * t)))
+                bytes[idx] = UInt8(255 - Int((coverage * 255.0).rounded()))
+            }
+            if let image = makeImageMask(width: size, height: size, bytes: bytes, interpolate: true) {
+                masks.append(image)
+            }
+        }
+        return masks
+    }()
+
+    /// Draws one colored-pencil dab with fixed-size crisp paper tooth tiled in
+    /// page-locked coordinates inside a crisp elliptical contact patch.
+    @discardableResult
+    static func draw(in ctx: CGContext, at center: CGPoint, diameter: CGFloat,
+                     altitude: CGFloat, azimuth: CGFloat, force: CGFloat,
+                     seed: UInt64, opacity: CGFloat = 1, previewQuality: Bool = false,
+                     particleScale: CGFloat = 1, densityScale: CGFloat = 1,
+                     pressureEnabled: Bool = true, tiltEnabled: Bool = true,
+                     pageFrame: CGRect? = nil) -> Int {
+        guard center.x.isFinite, center.y.isFinite, diameter.isFinite,
+              opacity > 0.002,
+              let radialMask = crispRadialMask,
+              !seamlessToothMasks.isEmpty else { return 0 }
+        let metrics = stampMetrics(diameter: diameter, altitude: altitude, force: force,
+                                   pressureEnabled: pressureEnabled, tiltEnabled: tiltEnabled)
+        let toothMask = seamlessToothMasks[min(metrics.densityLevel, seamlessToothMasks.count - 1)]
+        let jitter = (CGFloat((seed >> 8) & 0xFF) / 255.0 - 0.5) * (1.0 - metrics.tilt * 0.85) * 0.45
+        let angle = azimuth + .pi / 2 + jitter
+        let dabAlpha = min(0.96, max(0.03, metrics.alpha * opacity *
+                                     (previewQuality ? 1.0 : 0.88) *
+                                     min(1.0, max(0.55, densityScale))))
+        let dabRect = CGRect(x: -metrics.majorRadius, y: -metrics.minorRadius,
+                             width: metrics.majorRadius * 2, height: metrics.minorRadius * 2)
+
+        // Lock physical paper tooth to the sheet's origin & width (`pageFrame`)
+        // so live drawing, frozen prefix, committed high-res tiles, and wide vs
+        // narrow strokes all share the EXACT same fine particle size & phase.
+        let originX = pageFrame?.minX ?? 0
+        let originY = pageFrame?.minY ?? 0
+        let tileSize: CGFloat
+        if let pf = pageFrame, pf.width > 1 {
+            tileSize = max(6.0, pf.width * 0.028)
+        } else {
+            tileSize = max(8.0, 20.0 * max(0.35, particleScale))
+        }
+
+        let halfExtent = max(metrics.majorRadius, metrics.minorRadius)
+        let minTX = Int(floor((center.x - halfExtent - originX) / tileSize))
+        let maxTX = min(minTX + 8, Int(floor((center.x + halfExtent - originX) / tileSize)))
+        let minTY = Int(floor((center.y - halfExtent - originY) / tileSize))
+        let maxTY = min(minTY + 8, Int(floor((center.y + halfExtent - originY) / tileSize)))
+
+        ctx.saveGState()
+        ctx.setAlpha(dabAlpha)
+        // 1. Clip to rotated crisp elliptical contact patch.
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.rotate(by: angle)
+        ctx.clip(to: dabRect, mask: radialMask)
+        // 2. Return to page-locked coordinates so grain stays fixed on the paper.
+        ctx.rotate(by: -angle)
+        ctx.translateBy(x: -center.x, y: -center.y)
+        var drawnTiles = 0
+        for ty in minTY...maxTY {
+            for tx in minTX...maxTX {
+                let tileRect = CGRect(x: originX + CGFloat(tx) * tileSize,
+                                      y: originY + CGFloat(ty) * tileSize,
+                                      width: tileSize, height: tileSize)
+                ctx.draw(toothMask, in: tileRect)
+                drawnTiles += 1
+            }
+        }
+        ctx.restoreGState()
+        return max(1, drawnTiles)
+    }
+
+    /// Optimal spacing between consecutive pencil stamps: scales cleanly with
+    /// minorRadius so small and large widths get the EXACT same overlap density
+    /// (preventing large widths from over-accumulating into blurry smudges).
+    static func stampStep(diameter: CGFloat, altitude: CGFloat,
+                          tiltEnabled: Bool = true) -> CGFloat {
+        let metrics = stampMetrics(diameter: diameter, altitude: altitude, force: 0.5,
+                                   pressureEnabled: false, tiltEnabled: tiltEnabled)
+        return max(1.1, metrics.minorRadius * 0.52)
+    }
+
+    /// Thread-safe full-stroke colored-pencil renderer shared by live canvas,
+    /// committed background high-resolution tiles (`PencilKitProjectionView`),
+    /// Sticky Notes, Lasso snapshots, and export.
+    static func drawStroke(_ stroke: InkStroke, in ctx: CGContext,
+                           pageFrame frame: CGRect,
+                           opacity: CGFloat = 1,
+                           previewQuality: Bool = false,
+                           densityScale: CGFloat = 1,
+                           pointDetailScale: Double = 1) {
+        let samples = stroke.samples
+        guard !samples.isEmpty, frame.width > 0, frame.height > 0 else { return }
+        let appearance = stroke.appearance
+        let color = PenPalette.color(appearance.color)
+        let mm = max(0.1, appearance.widthMM)
+        let width = max(0.05, CGFloat(mm / 148) * frame.width)
+
+        let baseStep = max(1, samples.count / 240)
+        let stepStride = max(1, Int(ceil(Double(baseStep) / max(0.25, pointDetailScale))))
+        var sourceIndices = Array(stride(from: 0, to: samples.count, by: stepStride))
+        if let last = samples.indices.last, sourceIndices.last != last { sourceIndices.append(last) }
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setFillColor(color.cgColor)
+        ctx.setStrokeColor(color.cgColor)
+
+        var softenedForce = CGFloat(samples[sourceIndices[0]].force)
+        for index in sourceIndices.indices {
+            let end = samples[sourceIndices[index]]
+            let start = samples[sourceIndices[max(0, index - 1)]]
+            let previous = CGPoint(x: frame.minX + CGFloat(start.x) * frame.width,
+                                   y: frame.minY + CGFloat(start.y) * frame.height)
+            let current = CGPoint(x: frame.minX + CGFloat(end.x) * frame.width,
+                                  y: frame.minY + CGFloat(end.y) * frame.height)
+            let dist = index == 0 ? CGFloat(0) : hypot(current.x - previous.x, current.y - previous.y)
+            let endAlt = appearance.pencilTilt ? CGFloat(end.altitude) : (.pi / 2)
+            let step = stampStep(diameter: width, altitude: endAlt,
+                                 tiltEnabled: appearance.pencilTilt)
+            let subdivisions = index == 0 ? 0 : min(12, max(1, Int(ceil(dist / step))))
+            for part in (index == 0 ? 0 : 1)...subdivisions {
+                let fraction = index == 0 ? CGFloat(0) : CGFloat(part) / CGFloat(subdivisions)
+                let center = CGPoint(x: previous.x + (current.x - previous.x) * fraction,
+                                     y: previous.y + (current.y - previous.y) * fraction)
+                let nx = CGFloat(start.x) + (CGFloat(end.x) - CGFloat(start.x)) * fraction
+                let ny = CGFloat(start.y) + (CGFloat(end.y) - CGFloat(start.y)) * fraction
+                let rawForce = CGFloat(start.force) + (CGFloat(end.force) - CGFloat(start.force)) * fraction
+                softenedForce += (rawForce - softenedForce) * 0.35
+                let altitude = CGFloat(start.altitude) +
+                    (CGFloat(end.altitude) - CGFloat(start.altitude)) * fraction
+                let angleDelta = CGFloat(end.azimuth - start.azimuth)
+                let shortestTurn = atan2(sin(angleDelta), cos(angleDelta))
+                let azimuth = CGFloat(start.azimuth) + shortestTurn * fraction
+                _ = draw(in: ctx, at: center, diameter: width,
+                         altitude: appearance.pencilTilt ? altitude : .pi / 2,
+                         azimuth: azimuth,
+                         force: appearance.pencilPressure ? softenedForce : 0.65,
+                         seed: seed(x: nx, y: ny, sequence: index * 11 + part),
+                         opacity: opacity, previewQuality: previewQuality,
+                         densityScale: densityScale,
+                         pressureEnabled: appearance.pencilPressure,
+                         tiltEnabled: appearance.pencilTilt,
+                         pageFrame: frame)
+            }
+        }
+    }
+}

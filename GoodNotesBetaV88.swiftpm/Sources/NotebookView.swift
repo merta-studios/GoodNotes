@@ -66,6 +66,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let noteLassoIcon = UIImageView()
     private let noteLassoSwitch = PencilSwitch()
     private let noteLassoRow = UIView()
+    private let imageLassoLabel = UILabel()
+    private let imageLassoIcon = UIImageView()
+    private let imageLassoSwitch = PencilSwitch()
+    private let imageLassoRow = UIView()
     private let extraLassoLabels = (0..<3).map { _ in UILabel() }
     private let extraLassoIcons = (0..<3).map { _ in UIImageView() }
     private let extraLassoSwitches = (0..<3).map { _ in PencilSwitch() }
@@ -148,7 +152,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for icon in extraLassoIcons { items.append(icon) }
         for toggle in extraLassoSwitches { items.append(toggle) }
         for row in extraLassoRows { items.append(row) }
-        items += [noteLassoLabel, noteLassoIcon, noteLassoSwitch, noteLassoRow]
+        items += [noteLassoLabel, noteLassoIcon, noteLassoSwitch, noteLassoRow,
+                  imageLassoLabel, imageLassoIcon, imageLassoSwitch, imageLassoRow]
         return items
     }
     private var lassoAdvancedItems: [UIView] {
@@ -339,6 +344,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let lassoTransformClipContainer = UIView(frame: .zero)
     private let lassoTransformPreviewView = UIImageView(frame: .zero)
     private var lassoTransformSnapshotActive = false
+    private var lastKnownHasUnderlayImages = false
+    private var lastKnownUnderlayImageCount = 0
     private var lassoTransformAwaitingSwap = false
     private var lassoTransformSwapFallbackWork: DispatchWorkItem?
     private var lassoTransformStartRefRect: CGRect = .null
@@ -628,6 +635,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }()
     private var lassoIncludeNotes = UserDefaults.standard.object(
         forKey: "goodnotes.lassoFilter.Notizzettel") as? Bool ?? true
+    private var lassoIncludeImages = UserDefaults.standard.object(
+        forKey: "goodnotes.lassoFilter.Bilder") as? Bool ?? true
     private var eraserNoteID: UUID?
     private var extraLassoFilters = ["Textmarker", "Buntstift", "Tape"].map {
         UserDefaults.standard.object(forKey: "goodnotes.lassoFilter.\($0)") as? Bool ?? true
@@ -777,6 +786,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let penSettings = PenSettingsStore()
     private let penDock = PenDockView()
     private let noteDock = NoteColorDock()
+    private let textDock = TextDockView()
+    private var activeTextFormatting: TextFormatting = TextToolPreferences.shared.formatting
+    private var activeTextPopoverControl: TextDockView.Control?
+    /// V88 (#15): Ephemeral in-memory pin flag — resets to `false` on every app restart.
+    private var isTextToolPinned = false
+    private var toolBeforeTextTool: DrawingTool = .fineliner
+    private var preparedBeforeTextTool: PreparedTool?
+    private var editingTextStrokeID: UUID?
+    private var editingTextBeforeStrokes: [InkStroke]?
+    private var editingTextWasNewlyCreated = false
+    private let textEditorContainer = TextEditorHostView()
+    private let textEditorView = UITextView()
+    private let textEditorMovePill = UIView()
+    private let textEditorWidthHandle = UIView()
+    private var textEditorMoveStartNormalized: CGPoint = .zero
+    private var textEditorMoveStartRect: CGRect = .zero
+    private var textEditorWidthStartRatio: CGFloat = 0.36
+    private var textEditorWidthStartScreenX: CGFloat = 0
     private var activePenFamily: PenFamily {
         PenFamily.allCases.first(where: { $0.drawingTool == tool }) ?? .main
     }
@@ -791,6 +818,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func dockSize(for edge: DockEdge) -> CGSize {
         let side: Bool = edge == .left || edge == .right
         if let preparedTool, preparedTool.hasEmptyDock {
+            if preparedTool == .text {
+                let target: CGFloat = side ? 394 : 506
+                let limit: CGFloat = side ? max(220, bounds.height - 160) : max(240, bounds.width - 20)
+                return CGSize(width: min(limit, target), height: barHeight)
+            }
             return CGSize(width: min(bounds.width - 20, preparedTool == .note ? 430 : 320),
                           height: barHeight)
         }
@@ -873,10 +905,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBar.addSubview(floatingIcon)
         floatingBar.addSubview(penDock)
         floatingBar.addSubview(noteDock)
+        floatingBar.addSubview(textDock)
         noteDock.onSelect = { [weak self] _, pencil in
             guard let self else { return }
             self.interactionFeedback(self.noteDock, pencil: pencil)
         }
+        textDock.onSelectControl = { [weak self] control, source, fromPencil in
+            self?.handleTextDockControl(control, from: source, fromPencil: fromPencil)
+        }
+        configureTextEditorOverlay()
         configurePenDock()
         // The custom recognizer does not cancel a button tap on minor Pencil
         // slip: it only begins after a real 32-point drag.
@@ -915,10 +952,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         addSubview(penBubble)
         let dismiss = OutsidePopoverTouch(target: nil, action: nil)
         dismiss.cancelsTouchesInView = false
+        dismiss.delaysTouchesBegan = false
         dismiss.outsideTouch = { [weak self] touch, point in
             guard let self else { return }
             if !self.squeezeRing.isHidden {
-                self.hideSqueezeRing() // Any other touch dismisses, without consuming it.
+                // V88 (#2, #11): Tapping directly on the Squeeze radial arc
+                // absorbs the touch and keeps the bar open; tapping elsewhere dismisses it.
+                let ringPt = self.squeezeRing.convert(point, from: self)
+                if self.squeezeRing.containsArcPoint(ringPt) {
+                    return
+                }
+                self.hideSqueezeRing()
             }
             let onToolbar = [self.barContainer, self.floatingBar, self.historyBar,
                              self.selectionBar].contains { surface in
@@ -1102,6 +1146,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self else { return false }
             return self.hasUnderlayPaperImages()
         }
+        pencilKitProjection.didPaperInkChangeUnderlayMembership = { [weak self] in
+            guard let self else { return false }
+            let nowHasUnderlay = self.hasUnderlayPaperImages()
+            let nowCount = self.underlayPaperImageCount()
+            let changed = (nowHasUnderlay != self.lastKnownHasUnderlayImages) ||
+                (nowCount != self.lastKnownUnderlayImageCount)
+            self.lastKnownHasUnderlayImages = nowHasUnderlay
+            self.lastKnownUnderlayImageCount = nowCount
+            return changed
+        }
         pencilKitProjection.drawObjects = { [weak self] context, dirty in
             guard let self else { return }
             self.drawPencilKitObjects(in: context, dirty: dirty)
@@ -1109,7 +1163,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitProjection.hasAnyObjects = { [weak self] in
             guard let self else { return false }
             if !self.noteIndices.isEmpty { return true }
-            return self.page.strokes.contains { $0.isNote || $0.noteParent != nil || $0.isImage }
+            return self.page.strokes.contains {
+                $0.isNote || $0.noteParent != nil || $0.isImage || $0.isText
+            }
         }
         pencilKitProjection.isHidden = true
         pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
@@ -1269,6 +1325,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pencilInteraction.delegate = self
             addInteraction(pencilInteraction)
         }
+        // V88 (#13): Accept drag-and-drop images from other iPadOS apps in Multitasking.
+        addInteraction(UIDropInteraction(delegate: self))
         legacyFeedback.prepare()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (view: Self, _: UITraitCollection) in
@@ -1374,6 +1432,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         closePreparedPanel(restoreTool: false)
+        if preparedTool == .text && kind != .text {
+            commitActiveTextEditing(returnIfUnpinned: false)
+        }
+        if kind == .text && preparedTool != .text {
+            if let prevPrepared = preparedTool, prevPrepared != .images, prevPrepared != .stickers {
+                preparedBeforeTextTool = prevPrepared
+            } else {
+                preparedBeforeTextTool = nil
+            }
+            toolBeforeTextTool = preparedTool == nil ? tool : lastNonEraserTool
+        }
         if kind == .images || kind == .stickers {
             preparedBeforePreparedPanel = preparedTool == .images || preparedTool == .stickers ?
                 nil : preparedTool
@@ -1686,19 +1755,41 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         closePreparedPanel(restoreTool: true)
     }
 
-    @objc private func openImageToolSettingsButton(_ sender: GlassIconButton) {
-        guard preparedPanelKind == .images else { return }
-        showingImageSettings = true
-        preparedPanelTitle.text = "Einstellungen"
-        refreshLockedImagesSettingsList()
+    private func animateImagePanelTransition(toSettings: Bool) {
+        let outgoing: UIView = toSettings ? imagePickerGrid : imageSettingsView
+        let incoming: UIView = toSettings ? imageSettingsView : imagePickerGrid
+        let shift: CGFloat = max(240, preparedPanel.contentView.bounds.width) * (toSettings ? 1 : -1)
+        let snap = outgoing.snapshotView(afterScreenUpdates: false)
+        snap?.frame = outgoing.frame
+        if let snap { preparedPanel.contentView.addSubview(snap) }
+
+        showingImageSettings = toSettings
+        preparedPanelTitle.text = toSettings ? "Einstellungen" : "Bilder"
+        if toSettings { refreshLockedImagesSettingsList() }
         layoutPreparedPanel()
+        incoming.transform = CGAffineTransform(translationX: shift, y: 0)
+        incoming.alpha = 0.25
+
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       usingSpringWithDamping: 0.88, initialSpringVelocity: 0.2,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            incoming.transform = .identity
+            incoming.alpha = 1
+            snap?.transform = CGAffineTransform(translationX: -shift, y: 0)
+            snap?.alpha = 0
+        } completion: { _ in
+            snap?.removeFromSuperview()
+        }
+    }
+
+    @objc private func openImageToolSettingsButton(_ sender: GlassIconButton) {
+        guard preparedPanelKind == .images, !showingImageSettings else { return }
+        animateImagePanelTransition(toSettings: true)
     }
 
     @objc private func backFromImageToolSettingsButton(_ sender: GlassBackButton) {
-        guard preparedPanelKind == .images else { return }
-        showingImageSettings = false
-        preparedPanelTitle.text = "Bilder"
-        layoutPreparedPanel()
+        guard preparedPanelKind == .images, showingImageSettings else { return }
+        animateImagePanelTransition(toSettings: false)
     }
 
     private func refreshLockedImagesSettingsList() {
@@ -1759,6 +1850,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func select(_ newTool: DrawingTool, from button: ToolButton? = nil,
                         pencilGesture: Bool = false) {
         guard scrubOriginal == nil else { return }
+        if editingTextStrokeID != nil {
+            commitActiveTextEditing(returnIfUnpinned: false)
+        }
         closePreparedPanel(restoreTool: false)
         let fromPencil = pencilGesture || button?.wasPressedByPencil == true
         let comingFromLaser = preparedTool == .laser && newTool == .lasso
@@ -2135,6 +2229,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for view in [noteLassoLabel, noteLassoIcon, noteLassoSwitch] {
             popover.contentView.addSubview(view)
         }
+        // V88 (#8): Lasso "Bilder" filter toggle.
+        imageLassoLabel.text = "Bilder"
+        imageLassoLabel.font = AppTheme.futuraDemi(15)
+        imageLassoLabel.textColor = AppTheme.ink
+        imageLassoIcon.image = UIImage(named: "BWImagesColor", in: .module, compatibleWith: nil)
+            ?? UIImage(systemName: "photo")
+        imageLassoIcon.tintColor = AppTheme.selected
+        imageLassoIcon.contentMode = .scaleAspectFit
+        imageLassoIcon.isUserInteractionEnabled = false
+        imageLassoSwitch.isOn = lassoIncludeImages
+        imageLassoSwitch.onTintColor = .systemGreen
+        imageLassoSwitch.accessibilityLabel = "Bilder in Auswahl inbegriffen"
+        imageLassoSwitch.addTarget(self, action: #selector(changeImageLassoFilter(_:)),
+                                   for: .valueChanged)
+        imageLassoRow.backgroundColor = AppTheme.hover
+        imageLassoRow.layer.cornerRadius = 10
+        imageLassoRow.alpha = 0
+        imageLassoRow.isUserInteractionEnabled = false
+        popover.contentView.insertSubview(imageLassoRow, at: 0)
+        for view in [imageLassoLabel, imageLassoIcon, imageLassoSwitch] {
+            popover.contentView.addSubview(view)
+        }
         for (index, title) in ["Textmarker", "Buntstift", "Tape"].enumerated() {
             for (label, toggle, row, lasso) in [
                 (extraLassoLabels[index], extraLassoSwitches[index], extraLassoRows[index], true),
@@ -2168,6 +2284,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoIncludeNotes = sender.isOn
         UserDefaults.standard.set(sender.isOn, forKey: "goodnotes.lassoFilter.Notizzettel")
     }
+    @objc private func changeImageLassoFilter(_ sender: PencilSwitch) {
+        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
+        lassoIncludeImages = sender.isOn
+        UserDefaults.standard.set(sender.isOn, forKey: "goodnotes.lassoFilter.Bilder")
+    }
     @objc private func changeExtraLassoFilter(_ sender: PencilSwitch) {
         guard extraLassoFilters.indices.contains(sender.tag) else { return }
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
@@ -2184,7 +2305,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
     private func filtered(_ stroke: InkStroke, lasso: Bool) -> Bool {
         if stroke.isNote { return lasso && lassoIncludeNotes }
-        if stroke.isImage { return lasso }
+        if stroke.isImage { return lasso && lassoIncludeImages }
+        if stroke.isText { return lasso }
         switch stroke.tool {
         case .fineliner, .drawShape: return lasso ? lassoIncludePen : includeFineliner
         case .highlighter: return lasso ? extraLassoFilters[0] : extraEraserFilters[0]
@@ -2272,16 +2394,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func updateToolArtwork() {
         // Bar 2 remains light green even in Dark Mode, so idle icons stay
         // black; Bar 3 and the popovers choose their monochrome by surface.
+        // V88 (#5): Only highlight Bar 2 main tools when NO prepared tool is active.
         let lightBar = UITraitCollection(userInterfaceStyle: .light)
         let lasso = lassoMode == .freehand ? "BWLasso" : "BWBoxLasso"
         lassoButton.setArtwork(BlattwerkArtwork.image(lasso,
-            selected: tool == .lasso, traits: lightBar))
+            selected: preparedTool == nil && tool == .lasso, traits: lightBar))
         penButton.accessibilityLabel = preparedTool == nil && tool == .fineliner ?
             "Haupt Stift – Leiste ein- oder ausfahren" : "Haupt Stift auswählen"
         penButton.setArtwork(BlattwerkArtwork.image("BWPen",
-            selected: tool != .lasso && tool != .eraser, traits: lightBar))
+            selected: preparedTool == nil && tool != .lasso && tool != .eraser, traits: lightBar))
         eraserButton.setArtwork(BlattwerkArtwork.image("BWEraser",
-            selected: tool == .eraser, traits: lightBar))
+            selected: preparedTool == nil && tool == .eraser, traits: lightBar))
     }
 
     private func setLassoIconInsets(selected: Bool) {
@@ -2344,6 +2467,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.lassoIncludeNotes = true
             self.noteLassoSwitch.isOn = true
             UserDefaults.standard.removeObject(forKey: "goodnotes.lassoFilter.Notizzettel")
+            self.lassoIncludeImages = true
+            self.imageLassoSwitch.isOn = true
+            UserDefaults.standard.removeObject(forKey: "goodnotes.lassoFilter.Bilder")
             self.extraLassoFilters = [true, true, true]
             for (index, toggle) in self.extraLassoSwitches.enumerated() {
                 toggle.isOn = true
@@ -2516,7 +2642,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let anchor = source.convert(source.bounds, to: self)
         let width: CGFloat = kind == .laser ? 290 : kind == .modes ? 410 : kind == .controls ? 358 : 390
         let desiredHeight: CGFloat = kind == .laser ? 210 : kind == .modes ? 258 : kind == .controls ? 490 :
-            kind == .lasso ? 514 : (lassoMode == .freehand ? 440 : 375)
+            kind == .lasso ? 556 : (lassoMode == .freehand ? 440 : 375)
         let height = keepSize ? popover.bounds.height :
             min(desiredHeight, max(kind == .laser ? 210 : 190,
                                    bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - 30))
@@ -2631,7 +2757,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 width: 180, height: 29)
             noteLassoSwitch.frame = CGRect(x: width - 76 - contentRight,
                 y: contentTop + 376, width: 58, height: 34)
-            lassoAdvancedButton.frame = CGRect(x: left, y: contentTop + 433,
+            imageLassoRow.frame = CGRect(x: left, y: contentTop + 415,
+                width: width - 2 * left - contentRight, height: 39)
+            imageLassoIcon.frame = CGRect(x: left + 4, y: contentTop + 419,
+                width: 23, height: 25)
+            imageLassoLabel.frame = CGRect(x: left + 33, y: contentTop + 418,
+                width: 180, height: 29)
+            imageLassoSwitch.frame = CGRect(x: width - 76 - contentRight,
+                y: contentTop + 418, width: 58, height: 34)
+            lassoAdvancedButton.frame = CGRect(x: left, y: contentTop + 475,
                 width: width - 2 * left - contentRight, height: 44)
         } else {
             lassoRotationLabel.frame = CGRect(x: contentLeft + 22, y: contentTop + 86,
@@ -2966,16 +3100,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else { nearStart = false }
             if let polygon, recognized == nil || recognized?.kind == .polyline ||
                 recognized?.kind == .line || recognized?.kind == .curve {
+                // V88 (#14): Snap silently ONLY on lift — no haptics in Draw Shape.
                 page.strokes[index].setShape(ShapeChains.snappingEndpoints(polygon,
                     to: existingAnchors, pageWidth: pageFrame.width))
-                reportSnap(page.strokes[index].shape?.end)
             } else if nearStart, recognized == nil ||
                 recognized?.kind == .line || recognized?.kind == .curve {
                 // A narrow closed contour need not resemble a preset shape.
-                // Keep its genuine points and an implicit closing edge.
+                // Keep its genuine points and an implicit closing edge (no haptic).
                 page.strokes[index].isClosedFragment = true
                 page.strokes[index].wasPrecisionClipped = true
-                reportSnap(first)
             } else if var recognized {
                 if recognized.kind == .polyline {
                     let corners = ShapeChains.strongCorners(recognized.vertices,
@@ -2986,30 +3119,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         recognized.end = corners[corners.count - 1]
                     }
                 }
-                // Snap lines in ONE pass via snappingRecognizedLine below so a
-                // line never double-snaps (first to 90° and then again to 45°).
                 if recognized.kind != .line {
                     recognized = ShapeRecognition.snapRightAngles(recognized, thresholdDegrees: 9)
-                }
-                if alignEnabled && recognized.kind == .curve, !existingAnchors.isEmpty {
-                    let reach = 15 / max(1, pageFrame.width)
-                    func snapCurveEnd(_ pt: CGPoint) -> CGPoint {
-                        existingAnchors.min(by: {
-                            hypot($0.x - pt.x, ($0.y - pt.y) * InkGeometry.pageAspect) <
-                            hypot($1.x - pt.x, ($1.y - pt.y) * InkGeometry.pageAspect)
-                        }).flatMap {
-                            hypot($0.x - pt.x, ($0.y - pt.y) * InkGeometry.pageAspect) < reach ? $0 : nil
-                        } ?? pt
-                    }
-                    recognized.start = snapCurveEnd(recognized.start)
-                    recognized.end = snapCurveEnd(recognized.end)
                 }
                 page.strokes[index].setShape(ShapeChains.snappingEndpoints(recognized,
                     to: existingAnchors, pageWidth: pageFrame.width))
             }
             if let line = page.strokes[index].shape, line.kind == .line {
-                // Single unified snap pass for recognized straight lines.
-                page.strokes[index].setShape(snappingRecognizedLine(line, touch: activePencil))
+                // Single unified silent snap pass for recognized straight lines on lift.
+                page.strokes[index].setShape(
+                    snappingRecognizedLine(line, touch: activePencil, emitHaptics: false))
             }
             if alignEnabled {
                 // A newly completed line/polyline segment may join an existing
@@ -4036,7 +4155,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                                               radius: radius) {
             return insideHit
         }
-        if let insideImg = hitImageStroke(at: point, among: insideAll) {
+        if lassoIncludeImages, let insideImg = hitImageStroke(at: point, among: insideAll) {
             return insideImg
         }
         return note.id
@@ -4093,8 +4212,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 selectSingleStroke(hit)
                 return
             }
-            if let imgHit = hitImageStroke(at: end, among: outsideCandidates) {
+            if lassoIncludeImages, let imgHit = hitImageStroke(at: end, among: outsideCandidates) {
                 selectSingleStroke(imgHit)
+                performSelectionAction(.resize, feedback: false)
+                return
+            }
+            if let textHit = hitTextStroke(at: end, among: outsideCandidates) {
+                selectSingleStroke(textHit)
                 performSelectionAction(.resize, feedback: false)
             }
             return
@@ -4271,8 +4395,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let isDirectHandle = !selectionResize && transformHandle != nil &&
                 selectionDirectShape != nil
             let allOrdinaryInk = !previewStrokes.isEmpty && previewStrokes.allSatisfy {
-                !$0.isNote && $0.noteParent == nil
+                !$0.isNote && $0.noteParent == nil && !$0.isImage && !$0.isText
             }
+            // V88 (#3, #6, #7, #15): Use GPU Core Animation snapshot transforms
+            // for Sticky Notes, Images, Text Boxes, AND ordinary ink so dragging
+            // / scaling / rotating runs at locked 120fps without CPU re-baking!
+            let canUseGPUSnapshot = !isDirectHandle && !previewStrokes.isEmpty &&
+                dragSourceNoteID == nil && dropTargetNoteID == nil
             if isDirectHandle, allOrdinaryInk, let directID = selectionDirectShape,
                previewStrokes.contains(where: { $0.id == directID }) {
                 lassoDirectLiveStrokeID = directID
@@ -4282,7 +4411,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 syncActiveLiveOverlayLayers()
                 updateLiveOverlayTipRectForCurrentState()
                 pencilKitProjection.invalidateLiveInk()
-            } else if !isDirectHandle, allOrdinaryInk,
+            } else if canUseGPUSnapshot,
                       pageSize.width > 0, pageSize.height > 0,
                       !startRefRect.isNull, !startRefRect.isEmpty {
                 let refSize = PencilKitProjectionView.referenceSize
@@ -4306,7 +4435,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let image = renderer.image { rendererContext in
                         let ctx = rendererContext.cgContext
                         ctx.translateBy(x: -paperRect.minX, y: -paperRect.minY)
-                        for layer in 0...1 {
+                        for layer in 0...3 {
                             for index in transformPreviewIndicesByLayer[layer]
                                 where transformBefore.indices.contains(index) {
                                 renderInk(transformBefore[index], in: ctx, frame: paperFrame,
@@ -5708,7 +5837,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               let fullImage = ImageAssetStore.shared.fullImage(for: assetID) else { return }
         dismissBar3Windows()
         imageCropOverlay?.removeFromSuperview()
-        let overlay = ImageCropOverlayView(image: fullImage, initialCropRect: stroke.imageCropRect)
+        let origID = stroke.originalImageAssetID ?? assetID
+        let origImage = ImageAssetStore.shared.fullImage(for: origID) ?? fullImage
+        let wasModified = ImageGeometry.isModifiedFromOriginal(stroke)
+        let overlay = ImageCropOverlayView(
+            image: fullImage,
+            originalImage: origImage,
+            initialCropRect: stroke.imageCropRect,
+            hasBeenModified: wasModified)
         overlay.frame = bounds
         overlay.alpha = 0
         let targetID = stroke.id
@@ -5719,6 +5855,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }, completion: { _ in
                 overlay.removeFromSuperview()
                 if self?.imageCropOverlay === overlay { self?.imageCropOverlay = nil }
+            })
+        }
+        overlay.onRestoreOriginal = { [weak self, weak overlay] in
+            guard let self else { return }
+            if let idx = self.strokeIndex[targetID], self.page.strokes.indices.contains(idx) {
+                let before = self.page.strokes
+                let restored = ImageGeometry.restoringOriginal(for: self.page.strokes[idx])
+                self.page.strokes[idx] = restored
+                self.selectedIDs = [restored.id]
+                self.selectionPath = ImageGeometry.corners(of: restored)
+                self.selectionResize = true
+                self.commitSelectionMutation(before)
+                self.updateSelectionOverlay()
+            }
+            guard let overlay else { return }
+            UIView.animate(withDuration: 0.16, animations: {
+                overlay.alpha = 0
+            }, completion: { _ in
+                overlay.removeFromSuperview()
+                if self.imageCropOverlay === overlay { self.imageCropOverlay = nil }
             })
         }
         overlay.onFinish = { [weak self, weak overlay] result in
@@ -5903,7 +6059,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func eligibleForStrokeSettings(_ stroke: InkStroke) -> Bool {
-        if stroke.isNote || stroke.isImage { return false }
+        if stroke.isNote || stroke.isImage || stroke.isText { return false }
         return stroke.tool == .drawShape || stroke.tool == .pencil ||
             (stroke.tool == .fineliner && stroke.appearance.kind == "ballpoint")
     }
@@ -5944,6 +6100,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             var specific: [UIMenuElement] = []
+            if selectedStrokes.count == 1, let textStroke = selectedStrokes.first, textStroke.isText {
+                specific.append(UIAction(title: "Text bearbeiten",
+                                         image: UIImage(systemName: "pencil.line")) { [weak self] _ in
+                    self?.beginEditingTextStroke(withID: textStroke.id, newlyCreated: false)
+                })
+            }
             if selectedStrokes.contains(where: \.isImage) {
                 specific.append(item(.lockImages, "Sperren", "lock.fill"))
             }
@@ -6181,6 +6343,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penDock.frame = floatingBar.bounds
         noteDock.isHidden = preparedTool != .note || square
         noteDock.frame = floatingBar.bounds
+        let showTextDock = preparedTool == .text && !square
+        textDock.isHidden = !showTextDock
+        if showTextDock {
+            let side = edge == .left || edge == .right
+            let angle = dockAngle(edge)
+            textDock.transform = .identity
+            textDock.bounds = CGRect(origin: .zero,
+                                     size: side
+                                     ? CGSize(width: floatingBar.bounds.height,
+                                              height: floatingBar.bounds.width)
+                                     : floatingBar.bounds.size)
+            textDock.center = CGPoint(x: floatingBar.bounds.midX, y: floatingBar.bounds.midY)
+            textDock.transform = CGAffineTransform(rotationAngle: -angle)
+            refreshTextDock(vertical: side)
+        }
         floatingIcon.isHidden = !square
         modeButton.isHidden = !showEraserControls
         controlsButton.isHidden = !showEraserControls
@@ -6452,6 +6629,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         (panel as? SelectionStrokeSettingsViewController)?.finishChanges()
         penPanel = nil
         penSource = nil
+        if activeTextPopoverControl != nil {
+            activeTextPopoverControl = nil
+            refreshTextDock()
+        }
         penBubble.isUserInteractionEnabled = false // Closing shell cannot steal the next tap.
         panel.onBubbleDismiss = nil
         panel.onBubbleSizeChange = nil
@@ -6598,6 +6779,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for index in page.strokes.indices where selectedIDs.contains(page.strokes[index].id) {
             if page.strokes[index].isNote { continue }
             page.strokes[index].appearance.color = hex
+            if page.strokes[index].isText {
+                page.strokes[index].textData?.formatting.colorHex = hex
+            }
         }
         commitSelectionMutation(before)
     }
@@ -6999,7 +7183,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             toggleNote(found.id)
             return
         }
-        // 2. Notes tool on empty paper: place square Sticky Note and switch to Lasso Resize.
+        // 2. Text tool / active inline text editing (V88 #15).
+        if editingTextStrokeID != nil {
+            if !textEditorContainer.isHidden && textEditorContainer.frame.contains(location) {
+                return
+            }
+            let wasPinned = isTextToolPinned
+            commitActiveTextEditing(returnIfUnpinned: true)
+            if wasPinned && preparedTool == .text && onPage {
+                if let existingID = hitTextStroke(at: point, among: page.strokes) {
+                    beginEditingTextStroke(withID: existingID, newlyCreated: false)
+                } else {
+                    createAndEditTextBox(at: location)
+                }
+            }
+            return
+        }
+        if preparedTool == .text {
+            guard onPage else { return }
+            if let existingID = hitTextStroke(at: point, among: page.strokes) {
+                beginEditingTextStroke(withID: existingID, newlyCreated: false)
+            } else {
+                createAndEditTextBox(at: location)
+            }
+            return
+        }
+        // 3. Notes tool on empty paper: place square Sticky Note and switch to Lasso Resize.
         if preparedTool == .note {
             guard onPage else { return }
             if let existing = note(at: point) {
@@ -7298,6 +7507,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             allowsHighResolutionRefresh: canBakeInkTilesWhileIdle)
         // The live overlay stays screen-resolved while its parent tracks the page.
         if legacyLiveStroke != nil { pencilKitProjection.invalidateLiveInk() }
+        if editingTextStrokeID != nil { layoutActiveTextEditor() }
     }
 
     private var inkWidth: CGFloat {
@@ -7382,12 +7592,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func resetLiveStrokeBacking() {
+    private func resetLiveStrokeBacking(releaseBuffer: Bool = false) {
         liveFrozenStrokeID = nil
         liveFrozenSampleCount = 0
-        liveFrozenContext = nil
-        liveFrozenScreenRect = .null
-        liveFrozenScale = 1
+        if releaseBuffer {
+            liveFrozenContext = nil
+            liveFrozenScreenRect = .null
+            liveFrozenScale = 1
+        }
         liveFrozenPencilSoftenedForce = 0
         pencilKitProjection.clearAllFrozenLiveImages()
     }
@@ -7461,9 +7673,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             clearLegacyLiveInk(includeHandoff: false)
             return
         }
-        let oldNeedsDecoration = legacyLiveStroke.map {
-            $0.isNote || $0.noteParent != nil || $0.appearance.fillOpacity > 0
-        } ?? false
+        let oldNeedsFill = legacyLiveStroke.map { $0.appearance.fillOpacity > 0 } ?? false
         let newStroke = legacyLiveStroke?.id != live.id
         liveInkHandoffWork?.cancel()
         liveInkHandoffWork = nil
@@ -7477,16 +7687,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if newStroke {
             syncActiveLiveOverlayLayers()
         }
-        if oldNeedsDecoration || live.isNote || live.noteParent != nil ||
-            live.appearance.fillOpacity > 0 {
+        // V88 (#3, #6): Only invalidate shape fills when fillOpacity > 0 —
+        // NEVER re-render Sticky Notes or Images on every 120Hz Pencil sample!
+        if oldNeedsFill || live.appearance.fillOpacity > 0 {
             pencilKitProjection.invalidateDecorations()
         }
     }
 
     private func canIncrementallyFreeze(_ stroke: InkStroke) -> Bool {
+        // V88 (#3, #6): Also allow incremental freezing for strokes written
+        // inside Sticky Notes so long handwriting on notes stays O(1) per sample!
         guard activePencil != nil,
               stroke.shape == nil, heldShape == nil, previewShape == nil,
-              !stroke.isNote, stroke.noteParent == nil,
+              !stroke.isNote, !stroke.isImage, !stroke.isText,
               !stroke.isClosedFragment, !stroke.wasPrecisionClipped,
               stroke.appearance.pattern == .solid,
               stroke.appearance.fillOpacity == 0 else { return false }
@@ -7514,14 +7727,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let visiblePaper = frame.intersection(canvasRect).integral
         guard !visiblePaper.isNull, visiblePaper.width >= 2, visiblePaper.height >= 2 else { return }
         let screenScale = window?.screen.scale ?? UIScreen.main.scale
-        if liveFrozenStrokeID != stroke.id || liveFrozenScreenRect != visiblePaper ||
-            abs(liveFrozenScale - screenScale) > 0.01 {
-            if liveFrozenSampleCount > 0 { resetLiveStrokeBacking() }
+        let geometryChanged = (liveFrozenScreenRect != visiblePaper ||
+                               abs(liveFrozenScale - screenScale) > 0.01)
+        if geometryChanged {
+            resetLiveStrokeBacking(releaseBuffer: true)
+        } else if liveFrozenStrokeID != stroke.id && liveFrozenSampleCount > 0 {
+            resetLiveStrokeBacking(releaseBuffer: false)
         }
         let adjusted = effectiveStabilization(for: stroke)
         let radius = adjusted > 0 ? stabilizationRadius(for: adjusted) : 0
         let lockTail = adjusted > 0 ? (2 * radius + 10) : 12
-        let minimumChunk = 8
+        // V88 (#9): Keep short/medium strokes purely inside the 128pt quantized
+        // tipView (avoiding full-screen bitmap snapshot latency on every letter);
+        // start incremental freezing once a stroke grows beyond 72 samples.
+        let minimumChunk = liveFrozenSampleCount == 0 ? 72 : 16
         guard stroke.samples.count >= liveFrozenSampleCount + lockTail + minimumChunk else { return }
 
         if liveFrozenContext == nil {
@@ -7542,16 +7761,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(true)
             liveFrozenContext = ctx
-            liveFrozenStrokeID = stroke.id
             liveFrozenScreenRect = visiblePaper
             liveFrozenScale = screenScale
+        }
+
+        guard let ctx = liveFrozenContext else { return }
+        if liveFrozenStrokeID != stroke.id {
+            ctx.clear(visiblePaper)
+            liveFrozenStrokeID = stroke.id
             liveFrozenSampleCount = 0
             if let firstSample = stroke.samples.first {
                 liveFrozenPencilSoftenedForce = CGFloat(firstSample.force)
             }
         }
-
-        guard let ctx = liveFrozenContext else { return }
         let newFrozenEnd = stroke.samples.count - lockTail
         guard newFrozenEnd > liveFrozenSampleCount else { return }
         renderIncrementalStrokeRange(stroke, in: ctx, frame: frame,
@@ -7624,7 +7846,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         particleScale: pixelScale,
                         densityScale: densityScale,
                         pressureEnabled: appearance.pencilPressure,
-                        tiltEnabled: appearance.pencilTilt)
+                        tiltEnabled: appearance.pencilTilt,
+                        pageFrame: frame)
                 }
             }
             return
@@ -7926,13 +8149,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         // 4. Active stroke under the Apple Pencil (incremental frozen tail + seamless full-opacity prediction).
         if let stroke = legacyLiveStroke, layer == nil || inkLayer(for: stroke) == layer {
-            if activePencil != nil, stroke.tool == .drawShape, let shape = previewShape {
+            if activePencil != nil, stroke.tool == .drawShape {
+                // V88 (#14): Draw Shape shows raw live ink + prediction at 25%
+                // opacity, and recognized preview shape at 50% opacity.
                 renderInk(stroke, in: context, frame: frame, preview: false,
-                          stage: .liveCanvas)
-                var preview = stroke
-                preview.setShape(shape)
-                renderInk(preview, in: context, frame: frame, preview: true,
-                          stage: .liveCanvas)
+                          opacity: 0.25, stage: .liveCanvas)
+                if let ghost = predictedGhostInk {
+                    renderInk(ghost, in: context, frame: frame, preview: false,
+                              opacity: 0.25, stage: .predictedGhost)
+                }
+                if let shape = previewShape {
+                    var preview = stroke
+                    preview.setShape(shape)
+                    renderInk(preview, in: context, frame: frame, preview: false,
+                              opacity: 0.50, stage: .liveCanvas)
+                }
             } else if activePencil != nil,
                       stroke.tool == .highlighter,
                       stroke.shape == nil,
@@ -8107,7 +8338,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func lastPaperInkStrokeIndex() -> Int? {
         for index in page.strokes.indices.reversed() {
             let s = page.strokes[index]
-            if !s.isNote && !s.isImage && s.noteParent == nil &&
+            if !s.isNote && !s.isImage && !s.isText && s.noteParent == nil &&
                !s.samples.isEmpty && s.tool != .eraser && s.tool != .lasso {
                 return index
             }
@@ -8115,14 +8346,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return nil
     }
 
-    private func hasUnderlayPaperImages() -> Bool {
-        if page.strokes.contains(where: { $0.isImage && $0.isLocked }) { return true }
-        guard let lastInk = lastPaperInkStrokeIndex() else { return false }
+    private func underlayPaperImageCount() -> Int {
+        let lockedCount = page.strokes.reduce(0) { $0 + (($1.isImage && $1.isLocked) ? 1 : 0) }
+        guard let lastInk = lastPaperInkStrokeIndex() else { return lockedCount }
+        var count = lockedCount
         for index in 0..<lastInk {
             let s = page.strokes[index]
-            if s.isImage && s.noteParent == nil { return true }
+            if !s.isLocked && s.isImage && s.noteParent == nil { count += 1 }
         }
-        return false
+        return count
+    }
+
+    private func hasUnderlayPaperImages() -> Bool {
+        underlayPaperImageCount() > 0
     }
 
     private func drawPencilKitUnderlayObjects(in context: CGContext, dirty: CGRect) {
@@ -8133,12 +8369,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let hiddenTransformIDs: Set<UUID> = (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
             ? transformPreviewIDs : []
         let source = pencilKitOverlayStrokes()
-        // 1. V87 (#18): Locked background images ALWAYS render first on the very back layer.
+        // 1. V87 (#18) + V88 (#7): Locked background images render first with viewport culling.
         for stroke in source where stroke.isImage && stroke.isLocked {
+            let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
+            guard b.intersects(dirty) else { continue }
             renderInk(stroke, in: context, frame: referenceFrame, preview: false,
                       stage: .liveCanvas)
         }
-        // 2. Unlocked paper images layered beneath normal ink.
+        // 2. Unlocked paper images layered beneath normal ink (viewport-culled).
         if let lastInk = lastPaperInkStrokeIndex() {
             let limit = min(lastInk, source.count)
             for idx in 0..<limit {
@@ -8147,6 +8385,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       !hiddenTransformIDs.contains(stroke.id),
                       !lassoLiveEditedStrokeIDs.contains(stroke.id),
                       !precisionEraserHiddenIDs.contains(stroke.id) else { continue }
+                let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
+                guard b.intersects(dirty) else { continue }
                 renderInk(stroke, in: context, frame: referenceFrame, preview: false,
                           stage: .liveCanvas)
             }
@@ -8160,29 +8400,47 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         context.saveGState()
         context.clip(to: dirty)
         let liveID = legacyLiveStroke?.id
+        let editingID = editingTextStrokeID
         let hiddenTransformIDs: Set<UUID> = (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil)
             ? transformPreviewIDs : []
         let source = pencilKitOverlayStrokes()
         let lastInk = lastPaperInkStrokeIndex() ?? -1
-        // 1. Foreground paper-level unlocked images (sitting above all normal paper ink).
+        // 1. Foreground paper-level unlocked images (viewport-culled).
         for (idx, stroke) in source.enumerated() where idx > lastInk {
             guard !stroke.isLocked && stroke.isImage && stroke.noteParent == nil,
                   stroke.id != liveID,
                   !hiddenTransformIDs.contains(stroke.id),
                   !lassoLiveEditedStrokeIDs.contains(stroke.id),
                   !precisionEraserHiddenIDs.contains(stroke.id) else { continue }
+            let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
+            guard b.intersects(dirty) else { continue }
             renderInk(stroke, in: context, frame: referenceFrame, preview: false,
                       stage: .liveCanvas)
         }
-        // 2. Sticky Notes and all note-owned children (including note-attached images).
+        // 2. Text Boxes (V88 #15) — above paper ink/images, viewport-culled, hidden while inline UITextView is editing it.
+        for stroke in source where stroke.isText && stroke.noteParent == nil {
+            guard stroke.id != liveID,
+                  stroke.id != editingID,
+                  !hiddenTransformIDs.contains(stroke.id),
+                  !lassoLiveEditedStrokeIDs.contains(stroke.id),
+                  !precisionEraserHiddenIDs.contains(stroke.id) else { continue }
+            let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -24, dy: -24)
+            guard b.intersects(dirty) else { continue }
+            renderInk(stroke, in: context, frame: referenceFrame, preview: false,
+                      stage: .liveCanvas)
+        }
+        // 3. Sticky Notes and all note-owned children (viewport-culled per note/stroke!).
         let objects = source.filter {
             ($0.isNote || $0.noteParent != nil) &&
             $0.id != liveID &&
+            $0.id != editingID &&
             !hiddenTransformIDs.contains($0.id) &&
             !lassoLiveEditedStrokeIDs.contains($0.id) &&
             !precisionEraserHiddenIDs.contains($0.id)
         }
         for stroke in orderedLayerStrokes(objects, layer: 3) {
+            let b = SelectionGeometry.bounds(of: stroke, in: referenceFrame).insetBy(dx: -28, dy: -28)
+            guard b.intersects(dirty) else { continue }
             renderInk(stroke, in: context, frame: referenceFrame, preview: false,
                       stage: .liveCanvas)
         }
@@ -8624,13 +8882,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let current = page.strokes[index]
                     guard inkLayer(for: current) == layerIndex else { continue }
                     if writing, index == page.strokes.count - 1,
-                       tool == .drawShape, let shape = previewShape {
-                        var preview = current
-                        preview.setShape(shape)
+                       tool == .drawShape {
                         renderInk(current, in: ctx, frame: frame, preview: false,
-                                  stage: .liveCanvas)
-                        renderInk(preview, in: ctx, frame: frame, preview: true,
-                                  stage: .liveCanvas)
+                                  opacity: 0.25, stage: .liveCanvas)
+                        if let shape = previewShape {
+                            var preview = current
+                            preview.setShape(shape)
+                            renderInk(preview, in: ctx, frame: frame, preview: false,
+                                      opacity: 0.50, stage: .liveCanvas)
+                        }
                     } else {
                         renderInk(current, in: ctx, frame: frame, preview: false,
                                   stage: .liveCanvas)
@@ -9009,7 +9269,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func inkLayer(for stroke: InkStroke) -> Int {
-        if stroke.isNote || stroke.noteParent != nil { return 3 }
+        if stroke.isNote || stroke.noteParent != nil || stroke.isText { return 3 }
         if stroke.tool == .highlighter { return 0 }
         return 1
     }
@@ -9353,6 +9613,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ImageGeometry.draw(stroke, in: ctx, frame: frame)
             return
         }
+        if stroke.isText {
+            TextBoxGeometry.draw(stroke, in: ctx, frame: frame)
+            return
+        }
         if stroke.isNote {
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
             color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
@@ -9554,7 +9818,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         particleScale: pixelScale,
                         densityScale: CGFloat(effectiveQuality.pencilGrainScale),
                         pressureEnabled: appearance.pencilPressure,
-                        tiltEnabled: appearance.pencilTilt)
+                        tiltEnabled: appearance.pencilTilt,
+                        pageFrame: frame)
                     diagnosticGrainClouds += 1
                     diagnosticGrainParticles += emittedGrains
                 }
@@ -9887,7 +10152,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func sample(_ touch: UITouch) -> StrokeSample {
-        let p = normalized(touch.location(in: self))
+        // V88 (#9): Use sub-pixel preciseLocation for lower jitter and tighter tip tracking.
+        let p = normalized(touch.preciseLocation(in: self))
         let roll: Double
         if #available(iOS 17.5, *) { roll = Double(touch.rollAngle) }
         else { roll = 0 }
@@ -10025,7 +10291,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func snappedLineEnd(from start: CGPoint, toward target: CGPoint,
                                 touch: UITouch? = nil,
-                                step: CGFloat = .pi / 4) -> CGPoint {
+                                step: CGFloat = .pi / 4,
+                                emitHaptics: Bool = true) -> CGPoint {
         let dx = target.x - start.x
         let dy = (target.y - start.y) * InkGeometry.pageAspect
         let length = hypot(dx, dy)
@@ -10045,29 +10312,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if angleSnapDirection != direction {
             angleSnapDirection = direction
-            let location = touch?.location(in: self) ?? CGPoint(
-                x: pageFrame.minX + target.x * pageFrame.width,
-                y: pageFrame.minY + target.y * pageFrame.height)
-            emitCanvasSnapFeedback(at: location, pathCompleted: false,
-                                   isPencil: touch?.type != .direct)
+            if emitHaptics {
+                let location = touch?.location(in: self) ?? CGPoint(
+                    x: pageFrame.minX + target.x * pageFrame.width,
+                    y: pageFrame.minY + target.y * pageFrame.height)
+                emitCanvasSnapFeedback(at: location, pathCompleted: false,
+                                       isPencil: touch?.type != .direct)
+            }
         }
         return CGPoint(x: start.x + length * cos(snappedAngle),
                        y: start.y + length * sin(snappedAngle) / InkGeometry.pageAspect)
     }
 
-    private func snappingRecognizedLine(_ shape: InkShape, touch: UITouch?) -> InkShape {
+    private func snappingRecognizedLine(_ shape: InkShape, touch: UITouch?,
+                                        emitHaptics: Bool = true) -> InkShape {
         guard shape.kind == .line else { return shape }
         if penSettings.options(.shape).alignShapes,
            let endpointAnchor = nearestShapeAnchor(to: shape.end, excludingCurrent: true,
                                                    family: .shape) {
             angleSnapDirection = nil
-            reportSnap(endpointAnchor, tip: shape.end)
+            if emitHaptics { reportSnap(endpointAnchor, tip: shape.end) }
             var anchoredLine = shape
             anchoredLine.end = endpointAnchor
             return anchoredLine
         }
         var line = shape
-        line.end = snappedLineEnd(from: shape.start, toward: shape.end, touch: touch)
+        line.end = snappedLineEnd(from: shape.start, toward: shape.end,
+                                  touch: touch, emitHaptics: emitHaptics)
         return line
     }
 
@@ -10477,14 +10748,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     next.y = Double(anchor.y)
                     strokeStartSnap = nil
                 }
-                if tool == .drawShape && penSettings.options(.shape).alignShapes &&
-                    page.strokes[page.strokes.count - 1].samples.count > 8 {
-                    let anchor = nearestShapeAnchor(to: next.point, excludingCurrent: true)
-                    if let anchor {
-                        next.x = Double(anchor.x); next.y = Double(anchor.y)
-                        reportSnap(anchor)
-                    }
-                }
+                // V88 (#14): Draw Shape never snaps or closes mid-stroke — snapping
+                // occurs silently on lift only!
                 if let last = page.strokes[page.strokes.count - 1].samples.last,
                    hypot((next.x - last.x) * Double(pageSize.width),
                          (next.y - last.y) * Double(pageSize.height)) < 0.08 { continue }
@@ -10504,24 +10769,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 let adjusted = effectiveStabilization(for: page.strokes[page.strokes.count - 1])
                 if adjusted > 0 { stabilizeCurrentStroke(amount: adjusted) }
-                if tool == .drawShape && liveRawSamples.count > 8,
-                   let first = page.strokes.last?.samples.first?.point {
-                    // The farthest normalized sample is updated on append;
-                    // rescale that delta here so zoom during contact retains
-                    // the prior screen-space 30pt test without rescanning ink.
-                    let travelled = hypot(liveStrokeFarthestDelta.x * pageFrame.width,
-                                          liveStrokeFarthestDelta.y * pageFrame.height) > 30
-                    if travelled {
-                        let close = hypot((point.x - first.x) * pageFrame.width,
-                                          (point.y - first.y) * pageFrame.height) < 15
-                        reportSnap(close ? first : nil, tip: point)
-                    }
-                }
                 if tool == .drawShape, update.timestamp - lastShapePreviewTime >= 0.09 {
                     lastShapePreviewTime = update.timestamp
                     let recognized = ShapeRecognition.recognize(
                         page.strokes[page.strokes.count - 1].samples, pageWidth: pageFrame.width)
-                    previewShape = recognized.map { snappingRecognizedLine($0, touch: touch) }
+                    // V88 (#14): Live Draw Shape preview without mid-stroke snapping or haptics.
+                    previewShape = recognized
                 } else if tool != .drawShape && penSettings.options(activePenFamily).drawAndHold && tool != .tape {
                     scheduleShapeHold(at: update.location(in: self))
                 }
@@ -10556,7 +10809,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             predictedGhostRect.isNull ? previousPrediction :
             previousPrediction.union(predictedGhostRect)
         invalidateInk(predictionDirty)
-        if tool != .eraser { prepareLiveInkFrame() }
+        if tool != .eraser {
+            // V88 (#9): Sync legacyLiveStroke BEFORE prepareLiveInkFrame so the
+            // very first touch-down sample paints immediately on frame 0!
+            syncLegacyLiveInk()
+            prepareLiveInkFrame()
+        }
         pencilKitProjection.invalidateLiveInk(predictionDirty)
         invalidateInkTail()
         updateHoverCursor() // The topmost Pencil shadow follows contact, too.
@@ -10805,6 +11063,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     continue
                 }
                 guard activePencil == nil, scrubOriginal == nil else { continue }
+                if !squeezeRing.isHidden &&
+                   squeezeRing.containsArcPoint(squeezeRing.convert(location, from: self)) {
+                    // V88 (#2, #11): Absorb touches landing on the Squeeze radial arc.
+                    continue
+                }
+                if editingTextStrokeID != nil {
+                    if !textEditorContainer.isHidden && textEditorContainer.frame.contains(location) {
+                        continue
+                    }
+                    let onControls = barContainer.frame.contains(location) ||
+                        (!floatingBar.isHidden && floatingBar.frame.contains(location)) ||
+                        historyBar.frame.contains(location) ||
+                        (penPanel != nil && penBubble.frame.contains(location))
+                    if !onControls {
+                        let wasPinned = isTextToolPinned
+                        commitActiveTextEditing(returnIfUnpinned: true)
+                        if wasPinned && preparedTool == .text && containsPage(location) {
+                            let pt = normalized(location)
+                            if let existingID = hitTextStroke(at: pt, among: page.strokes) {
+                                beginEditingTextStroke(withID: existingID, newlyCreated: false)
+                            } else {
+                                createAndEditTextBox(at: location)
+                            }
+                        }
+                        continue
+                    }
+                }
                 if barContainer.frame.contains(location) ||
                    (!floatingBar.isHidden && floatingBar.frame.contains(location)) ||
                    historyBar.frame.contains(location) ||
@@ -10830,6 +11115,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     preparedTool == nil && canvasRect.contains(location)
                 if !containsPage(location) && preparedTool != .laser && !allowOffPageLasso {
                     outsidePencilDown[touch] = location
+                    continue
+                }
+                if preparedTool == .text {
+                    let pt = normalized(location)
+                    if let existingID = hitTextStroke(at: pt, among: page.strokes) {
+                        beginEditingTextStroke(withID: existingID, newlyCreated: false)
+                    } else {
+                        createAndEditTextBox(at: location)
+                    }
                     continue
                 }
                 if preparedTool == .note {
@@ -10903,8 +11197,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 lastShapePreviewTime = 0
                 lastSnapAnchor = nil
                 lastFeedbackSnapAnchor = nil
-                let startSnapAllowed = (tool == .drawShape && penSettings.options(.shape).alignShapes) ||
-                    (tool == .fineliner && penSettings.options(.main).alignShapes)
+                // V88 (#14): Draw Shape never snaps on touch-down — lift-only snapping.
+                let startSnapAllowed = (tool == .fineliner && penSettings.options(.main).alignShapes)
                 strokeStartSnap = startSnapAllowed
                     ? nearestShapeAnchor(to: normalized(touch.location(in: self)),
                                          excludingCurrent: false) : nil
@@ -10943,12 +11237,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         }).map { page.strokes[$0].id }
                     }
                     page.strokes.append(ink)
-                    if #available(iOS 17.5, *) { canvasFeedback.prepare() }
-                    else { shapeFeedback.prepare() }
                 }
+                // V88 (#9): Paint the very first ink sample BEFORE updating hover
+                // cursor and skip synchronous Taptic prepare() on touch-down!
                 previewOverlay.location = touch.location(in: self)
-                updateHoverCursor()
                 drawPencil(touch, event: event)
+                updateHoverCursor()
             } else if touch.type == .direct {
                 guard activePencil == nil, scrubOriginal == nil else { continue }
                 // A second finger cancels a direct shape drag and takes over
@@ -10963,6 +11257,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     panVelocity = .zero
                 }
                 let location = touch.location(in: self)
+                if !squeezeRing.isHidden &&
+                   squeezeRing.containsArcPoint(squeezeRing.convert(location, from: self)) {
+                    continue
+                }
                 if barContainer.frame.contains(location) ||
                    (!floatingBar.isHidden && floatingBar.frame.contains(location)) ||
                    historyBar.frame.contains(location) ||
@@ -11804,7 +12102,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             (lassoRotationHoverRow, .lassoAdvanced),
                             (lassoCloseLoopHoverRow, .lassoAdvanced),
                             (lassoColorHoverRow, .lassoAdvanced),
-                            (noteLassoRow, .lasso)] + extraRows {
+                            (noteLassoRow, .lasso),
+                            (imageLassoRow, .lasso)] + extraRows {
             let point = row.convert(position, from: self)
             let hovered = openPopover == kind && hoverActive && !shadowContact &&
                 row.bounds.contains(point)
@@ -11864,7 +12163,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
 extension NotebookView: UIPencilInteractionDelegate {
     private func positionSqueezeRing(at point: CGPoint) {
-        let radius: CGFloat = 159
+        // V88 (#11): Accommodate 142 pt radius + 24 pt half-band + 12 pt shadow margin.
+        let radius: CGFloat = 178
         let x = min(max(radius + 8, point.x), max(radius + 8, bounds.width - radius - 8))
         let y = min(max(radius + 8, point.y), max(radius + 8, bounds.height - radius - 8))
         squeezeRing.frame = CGRect(x: x - radius, y: y - radius,
@@ -12610,6 +12910,546 @@ extension NotebookView: PHPickerViewControllerDelegate,
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         pendingImageAnchorScreen = nil
         restoreToolIfSystemImportCanceled()
+    }
+}
+
+// MARK: - V88 (#13): iPadOS Multitasking Drag & Drop Images from Other Apps
+
+extension NotebookView: UIDropInteractionDelegate {
+    func dropInteraction(_ interaction: UIDropInteraction,
+                         canHandle session: UIDropSession) -> Bool {
+        session.canLoadObjects(ofClass: UIImage.self) ||
+            session.hasItemsConforming(toTypeIdentifiers: [UTType.image.identifier])
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction,
+                         sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        let loc = session.location(in: self)
+        guard containsPage(loc) else {
+            return UIDropProposal(operation: .cancel)
+        }
+        return UIDropProposal(operation: .copy)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction,
+                         performDrop session: UIDropSession) {
+        let dropPoint = session.location(in: self)
+        guard containsPage(dropPoint) else { return }
+        if session.canLoadObjects(ofClass: UIImage.self) {
+            session.loadObjects(ofClass: UIImage.self) { [weak self] items in
+                guard let self else { return }
+                let images = items.compactMap { $0 as? UIImage }
+                DispatchQueue.main.async {
+                    for (idx, image) in images.enumerated() {
+                        let offset = CGFloat(idx) * 20
+                        let pt = CGPoint(x: dropPoint.x + offset, y: dropPoint.y + offset)
+                        self.insertCanvasImage(image, atScreenPoint: pt)
+                    }
+                }
+            }
+            return
+        }
+        for (idx, item) in session.items.enumerated() {
+            let provider = item.itemProvider
+            guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { continue }
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, _ in
+                guard let self, let data, let image = UIImage(data: data) else { return }
+                DispatchQueue.main.async {
+                    let offset = CGFloat(idx) * 20
+                    let pt = CGPoint(x: dropPoint.x + offset, y: dropPoint.y + offset)
+                    self.insertCanvasImage(image, atScreenPoint: pt)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - V88 (#15): Text Tool Lifecycle, Inline Editor & Bar 3 Popovers
+
+extension NotebookView: UITextViewDelegate {
+    private func configureTextEditorOverlay() {
+        textEditorContainer.isHidden = true
+        textEditorContainer.backgroundColor = .clear
+        textEditorContainer.layer.cornerCurve = .continuous
+        textEditorContainer.clipsToBounds = false
+
+        textEditorView.backgroundColor = .clear
+        textEditorView.isScrollEnabled = false
+        textEditorView.delegate = self
+        textEditorView.textContainer.lineFragmentPadding = 0
+        textEditorView.textContainerInset = .zero
+        textEditorView.autocorrectionType = .default
+        textEditorView.spellCheckingType = .default
+        textEditorView.tintColor = AppTheme.selected
+        textEditorContainer.addSubview(textEditorView)
+
+        // Subtle top drag pill to reposition the active text box while editing.
+        textEditorMovePill.backgroundColor = AppTheme.selected.withAlphaComponent(0.85)
+        textEditorMovePill.layer.cornerRadius = 3
+        let movePan = UIPanGestureRecognizer(target: self, action: #selector(handleTextEditorMovePan(_:)))
+        textEditorMovePill.addGestureRecognizer(movePan)
+        textEditorContainer.addSubview(textEditorMovePill)
+
+        // Right-edge resize handle pill to widen/narrow the text box while typing.
+        textEditorWidthHandle.backgroundColor = .white
+        textEditorWidthHandle.layer.cornerRadius = 7
+        textEditorWidthHandle.layer.borderWidth = 2
+        textEditorWidthHandle.layer.borderColor = AppTheme.selected.cgColor
+        textEditorWidthHandle.layer.shadowColor = UIColor.black.cgColor
+        textEditorWidthHandle.layer.shadowOpacity = 0.18
+        textEditorWidthHandle.layer.shadowRadius = 3
+        textEditorWidthHandle.layer.shadowOffset = CGSize(width: 0, height: 1)
+        let widthPan = UIPanGestureRecognizer(target: self, action: #selector(handleTextEditorWidthPan(_:)))
+        textEditorWidthHandle.addGestureRecognizer(widthPan)
+        textEditorContainer.addSubview(textEditorWidthHandle)
+
+        insertSubview(textEditorContainer, belowSubview: floatingBar)
+    }
+
+    private func refreshTextDock(vertical: Bool? = nil) {
+        let isVert = vertical ?? (floatingDock == .left || floatingDock == .right)
+        let isFav = TextToolPreferences.shared.favorites.contains(activeTextFormatting)
+        textDock.update(formatting: activeTextFormatting,
+                        isPinned: isTextToolPinned,
+                        isFavoriteMatch: isFav,
+                        activeControl: activeTextPopoverControl,
+                        vertical: isVert)
+    }
+
+    private func hitTextStroke(at point: CGPoint, among candidates: [InkStroke]) -> UUID? {
+        for stroke in candidates.reversed() where stroke.isText {
+            let corners = TextBoxGeometry.corners(of: stroke)
+            if SelectionGeometry.contains(point, polygon: corners) {
+                return stroke.id
+            }
+        }
+        return nil
+    }
+
+    private func applyTextFormattingChange(_ mutate: (inout TextFormatting) -> Void) {
+        mutate(&activeTextFormatting)
+        TextToolPreferences.shared.formatting = activeTextFormatting
+        if let editID = editingTextStrokeID, let idx = indexOfStroke(withID: editID),
+           page.strokes[idx].isText {
+            page.strokes[idx].textData?.formatting = activeTextFormatting
+            page.strokes[idx].appearance.color = activeTextFormatting.colorHex
+            syncLiveTextEditorStyle(from: page.strokes[idx])
+            recomputeEditingTextBoxHeight()
+            layoutActiveTextEditor()
+        } else if !selectedIDs.isEmpty && selectedStrokes.allSatisfy(\.isText) {
+            let before = page.strokes
+            for i in page.strokes.indices where selectedIDs.contains(page.strokes[i].id) && page.strokes[i].isText {
+                page.strokes[i].textData?.formatting = activeTextFormatting
+                page.strokes[i].appearance.color = activeTextFormatting.colorHex
+                if let data = page.strokes[i].textData {
+                    let curRect = TextBoxGeometry.rect(of: page.strokes[i])
+                    let fitted = TextBoxGeometry.fittingNormalizedRect(
+                        origin: curRect.origin, widthRatio: curRect.width, data: data)
+                    page.strokes[i] = TextBoxGeometry.updatingRect(fitted, on: page.strokes[i])
+                }
+            }
+            commitSelectionMutation(before)
+        }
+        refreshTextDock()
+    }
+
+    private func handleTextDockControl(_ control: TextDockView.Control,
+                                       from source: UIView, fromPencil: Bool) {
+        guard activePencil == nil else { return }
+        interactionFeedback(source, pencil: fromPencil)
+        if activeTextPopoverControl == control && penPanel != nil {
+            closePenPanel(animated: true)
+            return
+        }
+        if penPanel != nil { closePenPanel(animated: false) }
+        activeTextPopoverControl = control
+        refreshTextDock()
+
+        switch control {
+        case .fontFamily:
+            let vc = TextFontFamilyPopoverViewController(
+                selectedFamily: activeTextFormatting.fontFamily,
+                defaultFamily: TextToolPreferences.shared.defaultFormatting.fontFamily)
+            vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+            vc.onSelectFont = { [weak self] fam in
+                self?.applyTextFormattingChange { $0.fontFamily = fam }
+            }
+            vc.onResetFont = { [weak self] in
+                let def = TextToolPreferences.shared.defaultFormatting.fontFamily
+                self?.applyTextFormattingChange { $0.fontFamily = def }
+            }
+            showPenPanel(vc, from: source)
+
+        case .fontSize:
+            let vc = TextFontSizePopoverViewController(
+                fontSize: activeTextFormatting.fontSize,
+                defaultSize: TextToolPreferences.shared.defaultFormatting.fontSize)
+            vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+            vc.onChangeSize = { [weak self] sz in
+                self?.applyTextFormattingChange { $0.fontSize = sz }
+            }
+            vc.onResetSize = { [weak self] in
+                let def = TextToolPreferences.shared.defaultFormatting.fontSize
+                self?.applyTextFormattingChange { $0.fontSize = def }
+            }
+            showPenPanel(vc, from: source)
+
+        case .color:
+            let pal = PenPaletteViewController(
+                family: .main, store: penSettings,
+                addingFromDock: false,
+                initialColorHex: activeTextFormatting.colorHex)
+            pal.customTitle = "Farbe"
+            pal.singleResetTitle = "Farbe zurücksetzen"
+            pal.isSingleResetEnabled = { [weak self] in
+                guard let self else { return false }
+                return self.activeTextFormatting.colorHex !=
+                    TextToolPreferences.shared.defaultFormatting.colorHex
+            }
+            pal.onSingleReset = { [weak self] in
+                let def = TextToolPreferences.shared.defaultFormatting.colorHex
+                self?.applyTextFormattingChange { $0.colorHex = def }
+            }
+            pal.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+            pal.onSelectionColor = { [weak self] hex in
+                self?.applyTextFormattingChange { $0.colorHex = hex }
+            }
+            showPenPanel(pal, from: source)
+
+        case .alignment:
+            let vc = TextAlignmentPopoverViewController(alignment: activeTextFormatting.alignment)
+            vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+            vc.onSelectAlignment = { [weak self] mode in
+                self?.applyTextFormattingChange { $0.alignment = mode }
+            }
+            showPenPanel(vc, from: source)
+
+        case .formatting:
+            let vc = TextFormattingPopoverViewController(formatting: activeTextFormatting)
+            vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+            vc.onChangeFormatting = { [weak self] updated in
+                self?.applyTextFormattingChange {
+                    $0.isBold = updated.isBold
+                    $0.isItalic = updated.isItalic
+                    $0.isUnderline = updated.isUnderline
+                    $0.isStrikethrough = updated.isStrikethrough
+                }
+            }
+            showPenPanel(vc, from: source)
+
+        case .boxStyle:
+            let vc = TextBoxStylePopoverViewController(formatting: activeTextFormatting,
+                                                       penStore: penSettings)
+            vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+            vc.onChangeBoxStyle = { [weak self] style in
+                self?.applyTextFormattingChange { $0.boxStyle = style }
+            }
+            vc.onResetBoxStyle = { [weak self] in
+                let def = TextToolPreferences.shared.defaultFormatting.boxStyle
+                self?.applyTextFormattingChange { $0.boxStyle = def }
+            }
+            showPenPanel(vc, from: source)
+
+        case .pin:
+            let vc = TextPinPopoverViewController(isPinned: isTextToolPinned)
+            vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+            vc.onTogglePin = { [weak self] pinned in
+                self?.isTextToolPinned = pinned
+                self?.refreshTextDock()
+            }
+            showPenPanel(vc, from: source)
+
+        case .favorites:
+            let vc = TextFavoritesPopoverViewController(
+                currentFormatting: activeTextFormatting,
+                favorites: TextToolPreferences.shared.favorites)
+            vc.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+            vc.onSaveCurrentFavorite = { [weak self, weak vc] in
+                guard let self else { return }
+                var list = TextToolPreferences.shared.favorites
+                if !list.contains(self.activeTextFormatting) {
+                    list.append(self.activeTextFormatting)
+                    TextToolPreferences.shared.favorites = list
+                }
+                vc?.reload(currentFormatting: self.activeTextFormatting, favorites: list)
+                self.refreshTextDock()
+            }
+            vc.onSaveAsDefault = { [weak self] in
+                guard let self else { return }
+                TextToolPreferences.shared.defaultFormatting = self.activeTextFormatting
+                self.showNotice("✓  Standard gespeichert")
+            }
+            vc.onApplyFavorite = { [weak self] fav in
+                self?.applyTextFormattingChange { $0 = fav }
+            }
+            vc.onDeleteFavorite = { [weak self, weak vc] index in
+                guard let self else { return }
+                var list = TextToolPreferences.shared.favorites
+                guard list.indices.contains(index) else { return }
+                list.remove(at: index)
+                TextToolPreferences.shared.favorites = list
+                vc?.reload(currentFormatting: self.activeTextFormatting, favorites: list)
+                self.refreshTextDock()
+            }
+            showPenPanel(vc, from: source)
+        }
+    }
+
+    private func createAndEditTextBox(at screenPoint: CGPoint) {
+        commitActiveTextEditing(returnIfUnpinned: false)
+        clearSelection()
+        let before = page.strokes
+        let tapNorm = normalized(screenPoint)
+        let defaultWidth: CGFloat = 0.38
+        let clampedX = min(max(0.03, tapNorm.x - 0.02), max(0.03, 0.97 - defaultWidth))
+        let clampedY = min(max(0.02, tapNorm.y - 0.015), 0.90)
+        let data = TextBoxData(text: "", formatting: activeTextFormatting)
+        let rect = TextBoxGeometry.fittingNormalizedRect(
+            origin: CGPoint(x: clampedX, y: clampedY),
+            widthRatio: defaultWidth,
+            data: data)
+        let stroke = TextBoxGeometry.make(rect: rect, data: data)
+        page.strokes.append(stroke)
+        rebuildStrokeIndex()
+        editingTextBeforeStrokes = before
+        beginEditingTextStroke(withID: stroke.id, newlyCreated: true)
+    }
+
+    private func beginEditingTextStroke(withID id: UUID, newlyCreated: Bool) {
+        if editingTextStrokeID == id { return }
+        if editingTextStrokeID != nil {
+            commitActiveTextEditing(returnIfUnpinned: false)
+        }
+        guard let idx = indexOfStroke(withID: id), page.strokes[idx].isText,
+              let data = page.strokes[idx].textData else { return }
+        clearSelection()
+        if !newlyCreated {
+            editingTextBeforeStrokes = page.strokes
+        }
+        editingTextStrokeID = id
+        editingTextWasNewlyCreated = newlyCreated
+        activeTextFormatting = data.formatting
+        TextToolPreferences.shared.formatting = data.formatting
+
+        // Ensure Text Tool Bar 3 is visible while editing!
+        if preparedTool != .text,
+           let btn = preparedButtons.first(where: { $0.0 == .text })?.1 {
+            selectPrepared(.text, from: btn, userInitiated: false)
+        } else {
+            refreshTextDock()
+        }
+
+        // Hide the committed text box in object overlay while UITextView edits it.
+        pencilKitProjection.refreshCrispObjects(scope: .foreground, contentChanged: true)
+
+        textEditorView.text = data.text
+        syncLiveTextEditorStyle(from: page.strokes[idx])
+        textEditorContainer.isHidden = false
+        bringSubviewToFront(textEditorContainer)
+        if !floatingBar.isHidden { bringSubviewToFront(floatingBar) }
+        if penPanel != nil { bringSubviewToFront(penBubble) }
+        bringSubviewToFront(barContainer)
+        bringSubviewToFront(hoverOverlay)
+        layoutActiveTextEditor()
+        textEditorView.becomeFirstResponder()
+    }
+
+    private func syncLiveTextEditorStyle(from stroke: InkStroke) {
+        guard let data = stroke.textData else { return }
+        let fmt = data.formatting
+        let scale = max(0.25, pageFrame.width / TextBoxGeometry.referenceWidth)
+        let st = fmt.boxStyle
+
+        if st.isNone {
+            textEditorContainer.backgroundColor = UIColor.white.withAlphaComponent(0.01)
+            textEditorContainer.layer.cornerRadius = 6 * scale
+            textEditorContainer.layer.borderWidth = 1.2
+            textEditorContainer.layer.borderColor = AppTheme.selected.withAlphaComponent(0.65).cgColor
+            textEditorContainer.layer.shadowOpacity = 0
+            textEditorContainer.layer.shadowRadius = 0
+        } else {
+            textEditorContainer.backgroundColor = st.backgroundColorHex.map { PenPalette.color($0) }
+                ?? UIColor.white.withAlphaComponent(0.01)
+            textEditorContainer.layer.cornerRadius = st.cornerRadiusPt * scale
+            textEditorContainer.layer.borderWidth = max(1.2, st.borderWidthPt * scale)
+            textEditorContainer.layer.borderColor = (st.borderWidthPt > 0 && st.borderColorHex != nil)
+                ? PenPalette.color(st.borderColorHex!).cgColor
+                : AppTheme.selected.withAlphaComponent(0.65).cgColor
+            textEditorContainer.layer.shadowColor = UIColor.black.cgColor
+            textEditorContainer.layer.shadowOpacity = st.hasShadow ? 0.16 : 0
+            textEditorContainer.layer.shadowRadius = st.hasShadow ? 8 * scale : 0
+            textEditorContainer.layer.shadowOffset = CGSize(width: 0, height: 3 * scale)
+        }
+
+        let selectedRange = textEditorView.selectedRange
+        let attr = TextToolPreferences.attributedString(for: data.text, formatting: fmt, scale: scale)
+        textEditorView.attributedText = attr
+        textEditorView.typingAttributes = TextToolPreferences.attributes(for: fmt, scale: scale)
+        textEditorView.textAlignment = fmt.alignment.nsAlignment
+        let safeLoc = min(selectedRange.location, (textEditorView.text as NSString).length)
+        textEditorView.selectedRange = NSRange(location: safeLoc, length: 0)
+    }
+
+    private func recomputeEditingTextBoxHeight() {
+        guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
+              var data = page.strokes[idx].textData else { return }
+        data.text = textEditorView.text ?? ""
+        data.formatting = activeTextFormatting
+        page.strokes[idx].textData = data
+        let curRect = TextBoxGeometry.rect(of: page.strokes[idx])
+        let fitted = TextBoxGeometry.fittingNormalizedRect(
+            origin: curRect.origin, widthRatio: curRect.width, data: data)
+        page.strokes[idx] = TextBoxGeometry.updatingRect(fitted, on: page.strokes[idx])
+    }
+
+    private func layoutActiveTextEditor() {
+        guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
+              let data = page.strokes[idx].textData else { return }
+        let normRect = TextBoxGeometry.rect(of: page.strokes[idx])
+        let pf = pageFrame
+        let scale = max(0.25, pf.width / TextBoxGeometry.referenceWidth)
+        let boxFrame = CGRect(
+            x: pf.minX + normRect.minX * pf.width,
+            y: pf.minY + normRect.minY * pf.height,
+            width: max(60, normRect.width * pf.width),
+            height: max(36, normRect.height * pf.height))
+        textEditorContainer.frame = boxFrame
+
+        let st = data.formatting.boxStyle
+        let pad = (st.isNone ? 6.0 : (st.paddingPt + st.borderWidthPt)) * scale
+        textEditorView.frame = CGRect(
+            x: pad, y: pad,
+            width: max(20, boxFrame.width - pad * 2),
+            height: max(20, boxFrame.height - pad * 2))
+
+        // Refresh font scale smoothly during pinch-zoom.
+        textEditorView.typingAttributes = TextToolPreferences.attributes(
+            for: data.formatting, scale: scale)
+
+        let pillW: CGFloat = min(38, max(20, boxFrame.width * 0.25))
+        textEditorMovePill.frame = CGRect(
+            x: (boxFrame.width - pillW) * 0.5, y: -10, width: pillW, height: 6)
+        textEditorWidthHandle.frame = CGRect(
+            x: boxFrame.width - 7, y: (boxFrame.height - 22) * 0.5, width: 14, height: 22)
+    }
+
+    private func commitActiveTextEditing(returnIfUnpinned: Bool) {
+        guard let id = editingTextStrokeID else { return }
+        let before = editingTextBeforeStrokes
+        let wasNew = editingTextWasNewlyCreated
+        let finalText = textEditorView.text ?? ""
+
+        editingTextStrokeID = nil
+        editingTextBeforeStrokes = nil
+        editingTextWasNewlyCreated = false
+        textEditorView.resignFirstResponder()
+        textEditorContainer.isHidden = true
+
+        let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let idx = indexOfStroke(withID: id) {
+            if trimmed.isEmpty {
+                page.strokes.remove(at: idx)
+                rebuildStrokeIndex()
+                if !wasNew, let before {
+                    commitSelectionMutation(before)
+                } else {
+                    pencilKitModelRevision &+= 1
+                    pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
+                                                     revision: pencilKitModelRevision,
+                                                     force: false,
+                                                     allowsHighResolutionRefresh: true)
+                    pencilKitProjectionRevision = pencilKitModelRevision
+                    inkLayerCount = page.strokes.count
+                }
+            } else {
+                var data = page.strokes[idx].textData ??
+                    TextBoxData(text: finalText, formatting: activeTextFormatting)
+                data.text = finalText
+                data.formatting = activeTextFormatting
+                page.strokes[idx].textData = data
+                page.strokes[idx].appearance.color = activeTextFormatting.colorHex
+                let curRect = TextBoxGeometry.rect(of: page.strokes[idx])
+                let fitted = TextBoxGeometry.fittingNormalizedRect(
+                    origin: curRect.origin, widthRatio: curRect.width, data: data)
+                page.strokes[idx] = TextBoxGeometry.updatingRect(fitted, on: page.strokes[idx])
+                if let before {
+                    commitSelectionMutation(before)
+                } else {
+                    pencilKitModelRevision &+= 1
+                    pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
+                                                     revision: pencilKitModelRevision,
+                                                     force: false,
+                                                     allowsHighResolutionRefresh: true)
+                    pencilKitProjectionRevision = pencilKitModelRevision
+                    inkLayerCount = page.strokes.count
+                }
+            }
+        }
+
+        if returnIfUnpinned && !isTextToolPinned && preparedTool == .text {
+            restoreToolAfterTextTool()
+        }
+    }
+
+    private func restoreToolAfterTextTool() {
+        if let prevPrepared = preparedBeforeTextTool, prevPrepared != .text,
+           prevPrepared != .images, prevPrepared != .stickers,
+           let button = preparedButtons.first(where: { $0.0 == prevPrepared })?.1 {
+            selectPrepared(prevPrepared, from: button, userInitiated: false)
+        } else {
+            select(toolBeforeTextTool)
+        }
+    }
+
+    @objc private func handleTextEditorMovePan(_ pan: UIPanGestureRecognizer) {
+        guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id) else { return }
+        switch pan.state {
+        case .began:
+            textEditorMoveStartNormalized = normalized(pan.location(in: self))
+            textEditorMoveStartRect = TextBoxGeometry.rect(of: page.strokes[idx])
+        case .changed:
+            let cur = normalized(pan.location(in: self))
+            let dx = cur.x - textEditorMoveStartNormalized.x
+            let dy = cur.y - textEditorMoveStartNormalized.y
+            var nextRect = textEditorMoveStartRect.offsetBy(dx: dx, dy: dy)
+            nextRect.origin.x = min(max(0.01, nextRect.origin.x), max(0.01, 0.99 - nextRect.width))
+            nextRect.origin.y = min(max(0.01, nextRect.origin.y), max(0.01, 0.99 - nextRect.height))
+            page.strokes[idx] = TextBoxGeometry.updatingRect(nextRect, on: page.strokes[idx])
+            layoutActiveTextEditor()
+        default: break
+        }
+    }
+
+    @objc private func handleTextEditorWidthPan(_ pan: UIPanGestureRecognizer) {
+        guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
+              let data = page.strokes[idx].textData else { return }
+        switch pan.state {
+        case .began:
+            textEditorWidthStartScreenX = pan.location(in: self).x
+            textEditorWidthStartRatio = TextBoxGeometry.rect(of: page.strokes[idx]).width
+        case .changed:
+            let dxNorm = (pan.location(in: self).x - textEditorWidthStartScreenX) / max(1, pageFrame.width)
+            let curRect = TextBoxGeometry.rect(of: page.strokes[idx])
+            let maxAllowed = max(TextBoxGeometry.minWidthRatio, 0.98 - curRect.minX)
+            let nextWidth = min(maxAllowed, max(TextBoxGeometry.minWidthRatio, textEditorWidthStartRatio + dxNorm))
+            let fitted = TextBoxGeometry.fittingNormalizedRect(
+                origin: curRect.origin, widthRatio: nextWidth, data: data)
+            page.strokes[idx] = TextBoxGeometry.updatingRect(fitted, on: page.strokes[idx])
+            layoutActiveTextEditor()
+        default: break
+        }
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        guard textView === textEditorView else { return }
+        recomputeEditingTextBoxHeight()
+        layoutActiveTextEditor()
+    }
+}
+
+private final class TextEditorHostView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -16, dy: -18).contains(point)
     }
 }
 
