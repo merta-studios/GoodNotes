@@ -212,6 +212,16 @@ enum ImageGeometry {
         ]
     }
 
+    /// Physical rotation angle (radians) of the image's top edge (`TL -> TR`) in `frame`.
+    static func rotationAngle(of stroke: InkStroke, in frame: CGRect) -> CGFloat {
+        let c = corners(of: stroke)
+        let p0 = CGPoint(x: frame.minX + c[0].x * frame.width,
+                         y: frame.minY + c[0].y * frame.height)
+        let p1 = CGPoint(x: frame.minX + c[1].x * frame.width,
+                         y: frame.minY + c[1].y * frame.height)
+        return atan2(p1.y - p0.y, p1.x - p0.x)
+    }
+
     /// Creates a new image stroke centered near `center` (normalized page space),
     /// shifting minimally inward if it would extend past the page margin.
     static func make(assetID: UUID, pixelSize: CGSize, anchorNormalized: CGPoint,

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct GoodNotesBetaV89App: App {
+struct GoodNotesBetaV90App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
@@ -14,11 +14,12 @@ struct GoodNotesBetaV89App: App {
 
 /// Hosts `NotebookView` inside a UIViewController that defers all system screen-edge
 /// gestures so iPadOS delivers Apple Pencil contact immediately without edge-gesture
-/// buffering delay (V88 #9).
+/// buffering delay (V88 #9), and acts as the authoritative parent VC for Bar 3 panels (V90).
 private final class NotebookHostViewController: UIViewController {
     private let notebookView = NotebookView(frame: .zero)
 
     override func loadView() {
+        notebookView.hostViewController = self
         view = notebookView
     }
 
