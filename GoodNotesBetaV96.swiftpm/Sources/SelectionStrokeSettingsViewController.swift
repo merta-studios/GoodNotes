@@ -5,6 +5,9 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onEdit: ((Double, PenLinePattern) -> Void)?
+    /// V96 (#10): Fires live (0.0...1.0) when Lasso selection includes at least one
+    /// `.rectangle` or `.polyline` and the user adjusts the bottom "Abrundung" slider.
+    var onCornerRoundingEdit: ((Double) -> Void)?
     var onFinish: (() -> Void)?
     private let heading = UILabel()
     private let close = GlassCloseButton(frame: .zero)
@@ -12,19 +15,31 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     private let slider = PenThicknessSlider(frame: .zero)
     private let patternRow = UIStackView()
     private var patternCards: [AccessoryButton] = []
+    private let roundingDivider = UIView()
+    private let roundingLabel = UILabel()
+    private let roundingSlider = UISlider()
+    private let roundingFeedback = UISelectionFeedbackGenerator()
     private let showPatterns: Bool
+    private let showRounding: Bool
     private var finished = false
     private var average: Double
     private var pattern: PenLinePattern
+    private var cornerRounding: Double
+    private var lastRoundingPercent: Int = -1
 
-    init(average: Double, pattern: PenLinePattern, showPatterns: Bool) {
+    init(average: Double, pattern: PenLinePattern, showPatterns: Bool,
+         initialCornerRounding: Double? = nil) {
         self.average = average
         self.pattern = pattern
         self.showPatterns = showPatterns
+        self.showRounding = initialCornerRounding != nil
+        self.cornerRounding = max(0, min(1, initialCornerRounding ?? 0))
+        self.lastRoundingPercent = Int((self.cornerRounding * 100).rounded())
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 352, height: showPatterns ? 318 : 218)
+        let baseHeight: CGFloat = showPatterns ? 318 : 218
+        preferredContentSize = CGSize(width: 352, height: baseHeight + (showRounding ? 74 : 0))
     }
-    required init?(coder: NSCoder) { fatalError("Use init(average:pattern:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(average:pattern:showPatterns:)") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -85,6 +100,22 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         slider.accessibilityLabel = "Stiftdicke"
         slider.addTarget(self, action: #selector(changed), for: .valueChanged)
         view.addSubview(slider)
+
+        if showRounding {
+            roundingDivider.backgroundColor = AppTheme.border
+            view.addSubview(roundingDivider)
+            roundingLabel.font = AppTheme.futuraDemi(14)
+            roundingLabel.textColor = AppTheme.ink
+            view.addSubview(roundingLabel)
+            roundingSlider.minimumValue = 0
+            roundingSlider.maximumValue = 100
+            roundingSlider.isContinuous = true
+            roundingSlider.value = Float((cornerRounding * 100).rounded())
+            roundingSlider.accessibilityLabel = "Abrundung in Prozent"
+            roundingSlider.addTarget(self, action: #selector(roundingChanged), for: .valueChanged)
+            view.addSubview(roundingSlider)
+            updateRoundingLabel()
+        }
         updateValue()
     }
     override func viewDidLayoutSubviews() {
@@ -96,14 +127,37 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         let top: CGFloat = showPatterns ? 161 : 72
         value.frame = CGRect(x: 20, y: top, width: w - 40, height: 25)
         slider.frame = CGRect(x: 18, y: top + 30, width: w - 36, height: 102)
+        if showRounding {
+            let roundTop = top + 140
+            roundingDivider.frame = CGRect(x: 16, y: roundTop, width: w - 32, height: 1)
+            roundingLabel.frame = CGRect(x: 20, y: roundTop + 10, width: w - 40, height: 24)
+            roundingSlider.frame = CGRect(x: 18, y: roundTop + 35, width: w - 36, height: 30)
+        }
     }
     private func updateValue() {
         value.text = String(format: "Stärke des Stiftes: %.2f mm", average)
+    }
+    private func updateRoundingLabel() {
+        let pct = Int((cornerRounding * 100).rounded())
+        roundingLabel.text = "Abrundung: \(pct)%"
     }
     @objc private func changed() {
         average = Double(slider.value)
         updateValue()
         onEdit?(average, pattern)
+    }
+    @objc private func roundingChanged() {
+        let pct = max(0, min(100, Int(roundingSlider.value.rounded())))
+        if pct != lastRoundingPercent {
+            if pct == 0 || pct == 100 || pct % 10 == 0 {
+                roundingFeedback.selectionChanged()
+                roundingFeedback.prepare()
+            }
+            lastRoundingPercent = pct
+        }
+        cornerRounding = Double(pct) / 100.0
+        updateRoundingLabel()
+        onCornerRoundingEdit?(cornerRounding)
     }
     private func patternImage(_ option: PenLinePattern, selected: Bool) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 60, height: 28)).image { image in

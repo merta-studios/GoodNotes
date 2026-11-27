@@ -577,7 +577,8 @@ enum SelectionGeometry {
                     // (only 4 grips, never hundreds of polyline points!).
                     let poly = InkShape(kind: .polyline, start: mappedCorners[0],
                                         end: mappedCorners[0],
-                                        vertices: mappedCorners + [mappedCorners[0]])
+                                        vertices: mappedCorners + [mappedCorners[0]],
+                                        cornerRounding: shape.cornerRounding)
                     copy.setShape(poly)
                 }
                 return copy

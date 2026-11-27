@@ -1883,19 +1883,6 @@ final class PencilKitProjectionView: UIView {
 
         let isFountain = stroke.tool == .fineliner && appearance.kind == "fountain"
         let isBrush = stroke.tool == .fineliner && appearance.kind == "brush"
-        let fountainSharpness = CGFloat(max(0, min(100, appearance.sharpness))) / 100
-        let fountainRounding = CGFloat(max(0, min(3, appearance.rounding))) / 3
-        let fountainCapLength = max(2, baseWidth *
-            (0.8 + fountainSharpness * 4.8 + fountainRounding * 1.2))
-        var totalTravel: CGFloat = 0
-        if isFountain && samples.count > 1 {
-            var previous = location(for: samples[0])
-            for sample in samples.dropFirst() {
-                let point = location(for: sample)
-                totalTravel += hypot(point.x - previous.x, point.y - previous.y)
-                previous = point
-            }
-        }
 
         let samplePoints = samples.map { location(for: $0) }
         // Brush uses the exact same pressure curve and easing as NotebookView's
@@ -1906,18 +1893,24 @@ final class PencilKitProjectionView: UIView {
             pageWidth: referenceSize.width, sensitivity: appearance.pressure,
             initialForce: samples.count > 1 ? Self.hoverForce : nil) : []
 
+        // V96 (#9): Fountain uses the single canonical force resolver shared with live
+        // drawing (page-normalized windowed speed, no initial hover spike, no double smoothing).
+        let fountainResolvedForces: [CGFloat] = isFountain
+            ? FountainNib.resolvedForces(samples: samples, speedPressure: appearance.speedPressure)
+            : []
+
         // Points stay in page-reference units until every sample has been
         // shaped. Pattern dashes and interpolated nibs are therefore measured
         // with the same millimetre geometry the live renderer uses.
         var referencePoints: [PKStrokePoint] = []
         referencePoints.reserveCapacity(samples.count + 1)
-        var easedForce: CGFloat = (isFountain || isBrush) ? Self.hoverForce :
-            CGFloat(first.force).clamped(to: 0...1)
+        var easedForce: CGFloat = isBrush ? Self.hoverForce :
+            (fountainResolvedForces.first ?? CGFloat(first.force).clamped(to: 0...1))
         var previousTime = first.time
         var previousLocation = samplePoints[0]
-        var distanceAlong: CGFloat = 0
         var fountainMaskForces: [CGFloat] = []
         var fountainMaskRolls: [CGFloat] = []
+        var fountainPeakDiameter: CGFloat = 0
         fountainMaskForces.reserveCapacity(samples.count)
         fountainMaskRolls.reserveCapacity(samples.count)
         for (index, sample) in samples.enumerated() {
@@ -1927,44 +1920,30 @@ final class PencilKitProjectionView: UIView {
             let interval = max(0.004, sample.time - previousTime)
             let distance = index == 0 ? 0 : hypot(point.x - previousLocation.x,
                                                   point.y - previousLocation.y)
-            distanceAlong += distance
-            let force: CGFloat
-            if index == 0 && (isFountain || isBrush) {
-                force = Self.hoverForce
-            } else if isFountain && appearance.speedPressure {
-                force = FountainNib.speedForce(distance: distance, interval: interval)
-            } else {
-                force = rawForce
-            }
-            let smoothing: CGFloat = isFountain ? 0.50 :
-                stroke.tool == .pencil ? 0.72 : 0.38
-            easedForce += (force - easedForce) * smoothing
-
             let untrimmedWidth: CGFloat
-            if isBrush && brushMaskWidths.indices.contains(index) {
-                untrimmedWidth = brushMaskWidths[index]
-            } else {
-                untrimmedWidth = width(for: stroke, base: baseWidth, force: easedForce,
-                                       distance: distance, interval: interval)
-            }
             if isFountain {
-                fountainMaskForces.append(easedForce)
+                let resolved = fountainResolvedForces[index]
+                fountainMaskForces.append(resolved)
                 fountainMaskRolls.append(appearance.fountainRotation ?
                     -CGFloat(sample.roll) : 0)
-            }
-            let nibWidth: CGFloat
-            if isFountain && samples.count > 1 {
-                let edgeDistance = min(distanceAlong, max(0, totalTravel - distanceAlong))
-                let capProgress = min(1, edgeDistance / fountainCapLength)
-                let taper = 1 - fountainSharpness * (1 - capProgress) *
-                    (0.998 - fountainRounding * 0.85)
-                nibWidth = max(0.16, untrimmedWidth * taper)
+                untrimmedWidth = width(for: stroke, base: baseWidth, force: resolved,
+                                       distance: distance, interval: interval)
+                fountainPeakDiameter = max(fountainPeakDiameter, untrimmedWidth)
             } else {
-                nibWidth = untrimmedWidth
+                let force: CGFloat = (index == 0 && isBrush) ? Self.hoverForce : rawForce
+                let smoothing: CGFloat = stroke.tool == .pencil ? 0.72 : 0.38
+                easedForce += (force - easedForce) * smoothing
+                if isBrush && brushMaskWidths.indices.contains(index) {
+                    untrimmedWidth = brushMaskWidths[index]
+                } else {
+                    untrimmedWidth = width(for: stroke, base: baseWidth, force: easedForce,
+                                           distance: distance, interval: interval)
+                }
             }
+            let nibWidth: CGFloat = max(0.35, untrimmedWidth)
             let minorFactor: CGFloat
             if isFountain {
-                minorFactor = 1 - 0.68 * fountainRounding
+                minorFactor = 1.0 // Uniform square flood; primaryMaskPath carries the exact nib silhouette.
             } else if stroke.tool == .highlighter && appearance.kind == "rounded" {
                 minorFactor = 0.18 // Match MarkerNib's flat rounded capsule.
             } else {
@@ -2103,6 +2082,13 @@ final class PencilKitProjectionView: UIView {
         if isBrush, let peakBrush = brushMaskWidths.max() {
             referenceWidth = max(referenceWidth, peakBrush)
             referenceHeight = max(referenceHeight, peakBrush)
+        }
+        if isFountain && fountainPeakDiameter > 0 {
+            // V96 (#9): Keep uniform scaleX == scaleY so PencilKit's flood cross-section
+            // covers the entire swept FountainNib mask without vertical distortion.
+            let uniformRef = max(referenceWidth, max(referenceHeight, fountainPeakDiameter * 1.15))
+            referenceWidth = uniformRef
+            referenceHeight = uniformRef
         }
         let scaleX = min(256, max(0.001, referenceWidth / calibration.renderedWidth))
         let scaleY = min(256, max(0.001, referenceHeight / calibration.renderedHeight))

@@ -86,6 +86,20 @@ private class RadialCircleButton: UIControl {
             applyVisualState(animated: true)
         }
     }
+    /// V96 (#8): Optional horizontal mirror (used when dragging Undo button right into Redo scrub).
+    var isMirroredIcon = false {
+        didSet {
+            guard isMirroredIcon != oldValue else { return }
+            iconView.transform = isMirroredIcon ? CGAffineTransform(scaleX: -1, y: 1) : .identity
+        }
+    }
+    /// V96 (#8): Highlight active scrub knob brightly even if Undo alone had 0 steps (Redo active).
+    var isScrubbingActive = false {
+        didSet {
+            guard isScrubbingActive != oldValue else { return }
+            applyVisualState(animated: true)
+        }
+    }
     /// Used by Undo to dim cleanly when there is nothing to undo.
     var isActionAvailable = true {
         didSet {
@@ -175,10 +189,13 @@ private class RadialCircleButton: UIControl {
         hovered = false
         isActionActive = false
         isGraySelected = false
+        isMirroredIcon = false
+        isScrubbingActive = false
         isHighlighted = false
         scaleContainer.layer.removeAllAnimations()
         bgCircle.layer.removeAllAnimations()
         scaleContainer.transform = .identity
+        iconView.transform = .identity
         refreshArtwork()
         applyVisualState(animated: false)
     }
@@ -260,6 +277,10 @@ private class RadialCircleButton: UIControl {
 
     private func targetBackgroundColor() -> UIColor {
         let dark = traitCollection.userInterfaceStyle == .dark
+        if isScrubbingActive {
+            return dark ? UIColor.white.withAlphaComponent(0.24)
+                        : AppTheme.penSelection.withAlphaComponent(0.22)
+        }
         if isToolSelected {
             if isHighlighted {
                 return UIColor(red: 0.28, green: 0.50, blue: 0.32, alpha: 1)
@@ -286,6 +307,7 @@ private class RadialCircleButton: UIControl {
 
     private func targetScale() -> CGFloat {
         // V95: Buttons must NOT grow on hover; keep ONLY the press-shrink animation.
+        if isScrubbingActive { return 0.94 }
         guard isActionAvailable else { return 1.0 }
         if isHighlighted { return 0.85 }
         return 1.0
@@ -295,7 +317,7 @@ private class RadialCircleButton: UIControl {
         let targetBg = targetBackgroundColor()
         let scale = targetScale()
         let targetTransform = CGAffineTransform(scaleX: scale, y: scale)
-        let targetContentAlpha: CGFloat = isActionAvailable ? 1.0 : 0.32
+        let targetContentAlpha: CGFloat = (isActionAvailable || isScrubbingActive) ? 1.0 : 0.32
 
         if animated && window != nil {
             let duration: TimeInterval = isHighlighted ? 0.10 : 0.16
@@ -417,6 +439,261 @@ private final class RadialMoveCircleButton: RadialCircleButton {
         if wasDragging {
             onDragCancelled?()
         }
+    }
+}
+
+/// V96 (#8): Reliable direct-touch Undo button in the Squeeze Bar:
+/// - Single tap -> normal 1-step Undo (if available).
+/// - Press-and-hold without dragging -> does nothing initially.
+/// - Press-and-drag left or right (>= 7 pt) -> delegates circular Undo/Redo timeline scrub.
+private final class RadialUndoScrubButton: RadialCircleButton {
+    var onTap: ((Bool) -> Void)?
+    var onScrubMove: ((CGPoint, CGPoint, Bool) -> Void)? // (startInSuperview, currentInSuperview, wasPencil)
+    var onScrubEnd: ((Bool) -> Void)?                    // cancelled
+
+    private var activeTouch: UITouch?
+    private var startInSuperview: CGPoint = .zero
+    private var hasDragged = false
+
+    func cancelInteraction() {
+        activeTouch = nil
+        hasDragged = false
+        isHighlighted = false
+        isScrubbingActive = false
+        isMirroredIcon = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        guard activeTouch == nil, let touch = touches.first, let host = superview else { return }
+        activeTouch = touch
+        startInSuperview = touch.location(in: host)
+        hasDragged = false
+        isHighlighted = true
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch), let host = superview else { return }
+        let current = touch.location(in: host)
+        if !hasDragged {
+            guard hypot(current.x - startInSuperview.x, current.y - startInSuperview.y) >= 7.0 else {
+                return
+            }
+            hasDragged = true
+        }
+        onScrubMove?(startInSuperview, current, wasPressedByPencil)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch) else {
+            super.touchesEnded(touches, with: event)
+            return
+        }
+        let dragged = hasDragged
+        let pencil = wasPressedByPencil
+        activeTouch = nil
+        hasDragged = false
+        isHighlighted = false
+        super.touchesCancelled(touches, with: event)
+        if dragged {
+            onScrubEnd?(false)
+        } else {
+            onTap?(pencil)
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch) else {
+            super.touchesCancelled(touches, with: event)
+            return
+        }
+        let dragged = hasDragged
+        activeTouch = nil
+        hasDragged = false
+        isHighlighted = false
+        super.touchesCancelled(touches, with: event)
+        if dragged {
+            onScrubEnd?(true)
+        }
+    }
+}
+
+/// Renders the normal inner Squeeze Bar base arc fill + Undo/Blitz divider so it can fade
+/// atomically with `normalChromeContainer` during circular Undo/Redo scrubbing.
+private final class RadialInnerSurfaceView: UIView {
+    struct Spec {
+        let barPath: UIBezierPath
+        let center: CGPoint
+        let inner: CGFloat
+        let outer: CGFloat
+        let dividerAngle: CGFloat
+    }
+
+    var spec: Spec? { didSet { setNeedsDisplay() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in
+            view.setNeedsDisplay()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), let spec else { return }
+        ctx.addPath(spec.barPath.cgPath)
+        ctx.setFillColor(AppTheme.surface.cgColor)
+        ctx.fillPath()
+
+        let divInner = spec.inner + 10
+        let divOuter = spec.outer - 10
+        let dCos = cos(spec.dividerAngle), dSin = sin(spec.dividerAngle)
+        ctx.saveGState()
+        ctx.setStrokeColor(AppTheme.border.cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: spec.center.x + divInner * dCos,
+                             y: spec.center.y + divInner * dSin))
+        ctx.addLine(to: CGPoint(x: spec.center.x + divOuter * dCos,
+                                y: spec.center.y + divOuter * dSin))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+}
+
+/// V96 (#8): Circular Undo/Redo timeline scrub rail with inward-pointing divider ticks.
+/// Supports full 360° ring (and multi-revolution progress) as well as partial arcs when fewer
+/// steps exist or when limited by the screen edge.
+private final class RadialHistoryScrubView: UIView {
+    struct Spec {
+        let center: CGPoint
+        let radius: CGFloat
+        let inner: CGFloat
+        let outer: CGFloat
+        let startAngle: CGFloat
+        let arcSign: CGFloat
+        let anglePerStep: CGFloat
+        let isFullCircle: Bool
+        let displayedSteps: Int
+        let currentStep: Int
+        let progressAngle: CGFloat
+        let partialPath: UIBezierPath?
+    }
+
+    var spec: Spec? { didSet { setNeedsDisplay() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in
+            view.setNeedsDisplay()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), let spec else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let borderTint: UIColor = dark
+            ? UIColor.white.withAlphaComponent(0.28)
+            : UIColor(white: 0.75, alpha: 0.90)
+
+        // 1. Base circular ring or partial rounded arc surface
+        ctx.saveGState()
+        if spec.isFullCircle {
+            let ring = UIBezierPath(
+                arcCenter: spec.center, radius: spec.outer,
+                startAngle: 0, endAngle: .pi * 2, clockwise: true)
+            ring.append(UIBezierPath(
+                arcCenter: spec.center, radius: spec.inner,
+                startAngle: 0, endAngle: .pi * 2, clockwise: false))
+            ring.usesEvenOddFillRule = true
+            ctx.addPath(ring.cgPath)
+            ctx.setFillColor(AppTheme.surface.cgColor)
+            ctx.fillPath(using: .evenOdd)
+
+            // Clip subsequent sweep inside the ring
+            ctx.addPath(ring.cgPath)
+            ctx.clip(using: .evenOdd)
+        } else if let path = spec.partialPath {
+            ctx.addPath(path.cgPath)
+            ctx.setFillColor(AppTheme.surface.cgColor)
+            ctx.fillPath()
+
+            ctx.addPath(path.cgPath)
+            ctx.clip()
+        }
+
+        // 2. Subtle progress fill wedge from startAngle to dragged knob
+        let clampedSweep = min(.pi * 2, max(0, spec.progressAngle))
+        if clampedSweep > 0.005 {
+            let clockwise = spec.arcSign > 0
+            let sweepEnd = spec.startAngle + spec.arcSign * clampedSweep
+            let wedge = UIBezierPath()
+            wedge.addArc(withCenter: spec.center, radius: spec.outer + 2,
+                         startAngle: spec.startAngle, endAngle: sweepEnd,
+                         clockwise: clockwise)
+            wedge.addArc(withCenter: spec.center, radius: spec.inner - 2,
+                         startAngle: sweepEnd, endAngle: spec.startAngle,
+                         clockwise: !clockwise)
+            wedge.close()
+            ctx.addPath(wedge.cgPath)
+            ctx.setFillColor(AppTheme.penSelection.withAlphaComponent(dark ? 0.24 : 0.16).cgColor)
+            ctx.fillPath()
+        }
+
+        // 3. Inward-pointing radial step ticks anchored at the outer border
+        let tickCount = spec.isFullCircle ? spec.displayedSteps : (spec.displayedSteps + 1)
+        let activeModulo = spec.isFullCircle
+            ? (spec.currentStep > 0 && spec.currentStep % max(1, spec.displayedSteps) == 0
+                ? spec.displayedSteps
+                : spec.currentStep % max(1, spec.displayedSteps))
+            : spec.currentStep
+        let wrappedLaps = spec.isFullCircle && spec.currentStep > spec.displayedSteps
+        ctx.setLineCap(.round)
+        for k in 0..<tickCount {
+            let theta = spec.startAngle + spec.arcSign * CGFloat(k) * spec.anglePerStep
+            let cosT = cos(theta), sinT = sin(theta)
+            let isOrigin = (k == 0)
+            let isActive = wrappedLaps || (k <= activeModulo && spec.currentStep > 0)
+            let tickLen: CGFloat = isOrigin ? 15.0 : 12.0
+            let outerR = spec.outer - 1.5
+            let innerR = outerR - tickLen
+            ctx.setStrokeColor((isActive
+                ? AppTheme.penSelection
+                : AppTheme.muted.withAlphaComponent(dark ? 0.60 : 0.48)).cgColor)
+            ctx.setLineWidth(isOrigin ? 2.2 : 1.5)
+            ctx.move(to: CGPoint(x: spec.center.x + outerR * cosT,
+                                 y: spec.center.y + outerR * sinT))
+            ctx.addLine(to: CGPoint(x: spec.center.x + innerR * cosT,
+                                    y: spec.center.y + innerR * sinT))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+
+        // 4. Crisp outer & inner ring borders
+        ctx.saveGState()
+        ctx.setStrokeColor(borderTint.cgColor)
+        ctx.setLineWidth(0.65)
+        if spec.isFullCircle {
+            ctx.addArc(center: spec.center, radius: spec.outer,
+                       startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.strokePath()
+            ctx.addArc(center: spec.center, radius: spec.inner,
+                       startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.strokePath()
+        } else if let path = spec.partialPath {
+            ctx.addPath(path.cgPath)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
     }
 }
 
@@ -626,6 +903,14 @@ private final class RadialClipContainerView: UIView {
     }
 }
 
+/// Transparent wrapper whose empty areas pass hit-testing through to siblings behind it (e.g. outerWrapperView).
+private final class RadialPassThroughContainerView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
 @MainActor
 private final class RadialDisplayLinkProxy: NSObject {
     weak var owner: EmptyRadialBar?
@@ -691,9 +976,13 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     // Callbacks
     var onUndo: ((Bool) -> Void)?
+    var onHistoryScrubBegan: ((Bool) -> Void)?            // isRedo
+    var onHistoryScrubChanged: ((Int, Bool) -> Void)?     // (stepCount, isRedo)
+    var onHistoryScrubEnded: ((Bool) -> Void)?            // cancelled
     var onSelectTool: ((SqueezeTool, Bool) -> Void)?
     var onSelectLassoMode: ((LassoMode, Bool) -> Void)?
     var onSelectLaserPointMode: ((Bool, Bool) -> Void)?
+    var onSelectEraserSize: ((Int, Bool) -> Void)?
     var onSelectPenSize: ((Int, Bool) -> Void)?
     var onSelectPenColor: ((Int, Bool) -> Void)?
     var onSelectNoteColor: ((Int, Bool) -> Void)?
@@ -733,7 +1022,19 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     }
     var canUndo: Bool = false {
         didSet {
-            actionButtons[0].isActionAvailable = canUndo
+            undoScrubButton.isActionAvailable = canUndo
+        }
+    }
+    var undoCount: Int = 0 {
+        didSet {
+            canUndo = undoCount > 0
+        }
+    }
+    var redoCount: Int = 0
+    var activeEraserSizeIndex: Int = 1 {
+        didSet {
+            guard activeEraserSizeIndex != oldValue else { return }
+            syncRightExtensionVisuals()
         }
     }
     var activePenFamily: PenFamily = .main
@@ -743,14 +1044,17 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     func updateToolContext(penFamily: PenFamily, penOptions: PenFamilyOptions,
                            noteColorIndex: Int, laserPointMode: Bool,
-                           lassoBoxMode: Bool, mainPenKind: String, canUndo: Bool) {
+                           lassoBoxMode: Bool, mainPenKind: String,
+                           eraserSizeIndex: Int, undoCount: Int, redoCount: Int) {
         self.activePenFamily = penFamily
         self.activePenOptions = penOptions
         self.activeNoteColorIndex = max(0, min(max(0, noteColors.count - 1), noteColorIndex))
         self.laserIsPointMode = laserPointMode
         self.lassoIsBoxMode = lassoBoxMode
         self.mainPenKind = mainPenKind
-        self.canUndo = canUndo
+        self.activeEraserSizeIndex = max(0, min(2, eraserSizeIndex))
+        self.undoCount = max(0, undoCount)
+        self.redoCount = max(0, redoCount)
         syncToolButtons()
         syncRightExtensionVisuals()
         if activeOuterBar == .penThickness || activeOuterBar == .penColor || activeOuterBar == .noteColor {
@@ -774,8 +1078,15 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     ]
     private var outerColorButtons: [RadialCircleButton] = []
 
-    private let actionButtons = [RadialCircleButton(frame: .zero),
-                                 RadialCircleButton(frame: .zero)]
+    /// V96 (#8): Wraps all normal inner Squeeze Bar visuals so circular Undo/Redo scrubbing
+    /// fades them out atomically while the Undo knob glides over the circular scrub ring.
+    private let normalChromeContainer = RadialPassThroughContainerView(frame: .zero)
+    private let innerSurfaceView = RadialInnerSurfaceView(frame: .zero)
+    private let undoScrubButton = RadialUndoScrubButton(frame: .zero)
+    private let blitzButton = RadialCircleButton(frame: .zero)
+    private var actionButtons: [RadialCircleButton] { [undoScrubButton, blitzButton] }
+    private let historyScrubOverlay = RadialHistoryScrubView(frame: .zero)
+
     private let toolScrollClipView = RadialClipContainerView(frame: .zero)
     private let toolScrollMaskLayer = CAShapeLayer()
     private let toolButtons: [(SqueezeTool, RadialCircleButton)] = SqueezeTool.allCases.map {
@@ -786,10 +1097,32 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     private let rightExtMaskLayer = CAShapeLayer()
     private let rightExtButtons = [RadialCircleButton(frame: .zero),
                                    RadialCircleButton(frame: .zero)]
+    /// V96 (#2): Bar 3-identical Eraser sizes (28/50/80) clipped inside the right extension.
+    private let rightEraserButtons: [EraserSizeButton] = [
+        EraserSizeButton(index: 0, diameter: 28),
+        EraserSizeButton(index: 1, diameter: 50),
+        EraserSizeButton(index: 2, diameter: 80)
+    ]
 
     private let shadowOverlay = RadialShadowOverlayView(frame: .zero)
     private var toolScrollPan: UIPanGestureRecognizer?
     private var outerColorScrollPan: UIPanGestureRecognizer?
+
+    // V96 (#8): Circular Undo/Redo history scrub state
+    private static let scrubStepsPerFullCircle: Int = 30
+    private static let scrubAnglePerStep: CGFloat = (.pi * 2) / CGFloat(scrubStepsPerFullCircle)
+    private(set) var isHistoryScrubbing = false
+    private var scrubDidIgnoreZeroDrag = false
+    private var scrubIsRedo = false
+    private var scrubArcSign: CGFloat = 1
+    private var scrubStartAngle: CGFloat = 0
+    private var scrubIsFullCircle = false
+    private var scrubDisplayedSteps: Int = 0
+    private var scrubMaxReachableSteps: Int = 0
+    private var scrubCurrentStep: Int = 0
+    private var scrubCumulativeAngle: CGFloat = 0
+    private var scrubLastTouchAngle: CGFloat = 0
+    private var scrubPartialArcPath: UIBezierPath?
 
     private(set) var activeOuterBar: OuterBarKind = .none
     var isOuterBarVisible: Bool { activeOuterBar != .none }
@@ -875,11 +1208,18 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
         outerWrapperView.addSubview(outerOutlineOverlay)
 
+        // Normal inner chrome container (fades out during circular Undo/Redo scrub)
+        normalChromeContainer.backgroundColor = .clear
+        normalChromeContainer.isOpaque = false
+        addSubview(normalChromeContainer)
+
+        normalChromeContainer.addSubview(innerSurfaceView)
+
         // Inner scrollable tool window
         toolScrollClipView.backgroundColor = .clear
         toolScrollClipView.isOpaque = false
         toolScrollClipView.layer.mask = toolScrollMaskLayer
-        addSubview(toolScrollClipView)
+        normalChromeContainer.addSubview(toolScrollClipView)
 
         for (index, (tool, button)) in toolButtons.enumerated() {
             button.tag = index
@@ -893,7 +1233,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         rightExtClipView.backgroundColor = .clear
         rightExtClipView.isOpaque = false
         rightExtClipView.layer.mask = rightExtMaskLayer
-        addSubview(rightExtClipView)
+        normalChromeContainer.addSubview(rightExtClipView)
 
         for (index, btn) in rightExtButtons.enumerated() {
             btn.tag = index
@@ -903,22 +1243,45 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             rightExtClipView.addSubview(btn)
         }
 
-        // Action button 0: Undo
-        actionButtons[0].artworkStyle = .undo
-        actionButtons[0].iconSize = 22
-        actionButtons[0].accessibilityLabel = "Rückgängig"
-        actionButtons[0].isActionAvailable = false
-        actionButtons[0].addTarget(self, action: #selector(undoButtonTapped(_:)), for: .touchUpInside)
-        addSubview(actionButtons[0])
+        let eraserLabels = ["Kleiner Radierer", "Mittlerer Radierer", "Großer Radierer"]
+        for (index, btn) in rightEraserButtons.enumerated() {
+            btn.tag = index
+            btn.accessibilityLabel = eraserLabels[index]
+            btn.addTarget(self, action: #selector(rightEraserSizeTapped(_:)), for: .touchUpInside)
+            btn.isHidden = true
+            rightExtClipView.addSubview(btn)
+        }
 
         // Action button 1: Blitz (V95: strictly hover-only, clicking does NOT open/pin outer bar)
-        actionButtons[1].artworkStyle = .blitz
-        actionButtons[1].iconSize = 24
-        actionButtons[1].accessibilityLabel = "Schnellaktionen"
-        addSubview(actionButtons[1])
+        blitzButton.artworkStyle = .blitz
+        blitzButton.iconSize = 24
+        blitzButton.accessibilityLabel = "Schnellaktionen"
+        normalChromeContainer.addSubview(blitzButton)
 
         // Shadows & crisp arc outline render ABOVE both scroll zone and right extension
-        addSubview(shadowOverlay)
+        normalChromeContainer.addSubview(shadowOverlay)
+
+        // Circular Undo/Redo scrub overlay (sits above normal chrome, below Undo knob)
+        historyScrubOverlay.isHidden = true
+        historyScrubOverlay.alpha = 0
+        addSubview(historyScrubOverlay)
+
+        // Action button 0: Undo (direct-touch tap + left/right circular history scrub)
+        undoScrubButton.artworkStyle = .undo
+        undoScrubButton.iconSize = 22
+        undoScrubButton.accessibilityLabel = "Rückgängig"
+        undoScrubButton.isActionAvailable = false
+        undoScrubButton.onTap = { [weak self] wasPencil in
+            guard let self, self.canUndo else { return }
+            self.onUndo?(wasPencil)
+        }
+        undoScrubButton.onScrubMove = { [weak self] startPt, currentPt, _ in
+            self?.handleUndoScrubMove(start: startPt, current: currentPt)
+        }
+        undoScrubButton.onScrubEnd = { [weak self] cancelled in
+            self?.handleUndoScrubEnd(cancelled: cancelled)
+        }
+        addSubview(undoScrubButton)
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleToolScrollPan(_:)))
         pan.delegate = self
@@ -963,6 +1326,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         if newWindow == nil {
             stopDisplayLinkIfIdle(force: true)
             moveButton.cancelInteraction()
+            undoScrubButton.cancelInteraction()
         }
     }
 
@@ -977,11 +1341,13 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     private func rightExtensionSlotCount(for tool: SqueezeTool) -> Int {
         switch tool {
+        case .eraser:
+            return 3
         case .lasso, .mainPen, .highlighter, .pencil, .tape, .drawShape, .laser:
             return 2
         case .note:
             return 1
-        case .eraser, .text, .stickers, .images, .forms:
+        case .text, .stickers, .images, .forms:
             return 0
         }
     }
@@ -990,6 +1356,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         let count = rightExtensionSlotCount(for: tool)
         guard count > 0 else { return 0 }
         let edgeMargin: CGFloat = 24.3 - Self.buttonDiameter * 0.5 // 5.3 pt
+        if tool == .eraser {
+            // V96 (#2): Exact Bar 3 eraser sizes (28, 50, 80) with 4 pt gaps, clipped identically.
+            return edgeMargin + 28.0 + 4.0 + 50.0 + 4.0 + 80.0 + edgeMargin
+        }
         return edgeMargin * 2.0 + CGFloat(count) * Self.buttonDiameter +
             CGFloat(max(0, count - 1)) * Self.rightButtonGap
     }
@@ -1062,14 +1432,20 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     private func syncRightExtensionVisuals() {
         let tool = mountedRightExtensionTool
+        let isEraser = (tool == .eraser)
         let count = rightExtensionSlotCount(for: tool)
         let btn0 = rightExtButtons[0]
         let btn1 = rightExtButtons[1]
 
-        btn0.isHidden = count < 1
-        btn1.isHidden = count < 2
+        btn0.isHidden = isEraser || count < 1
+        btn1.isHidden = isEraser || count < 2
+        for (idx, eraserBtn) in rightEraserButtons.enumerated() {
+            eraserBtn.isHidden = !isEraser
+            eraserBtn.isSelectedSize = (idx == activeEraserSizeIndex)
+            eraserBtn.setNeedsDisplay()
+        }
 
-        if count == 0 {
+        if count == 0 || isEraser {
             btn0.isActionActive = false
             btn0.isToolSelected = false
             btn1.isActionActive = false
@@ -1134,13 +1510,15 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     }
 
     func refreshAppearance() {
-        setNeedsDisplay()
+        innerSurfaceView.setNeedsDisplay()
+        historyScrubOverlay.setNeedsDisplay()
         shadowOverlay.setNeedsDisplay()
         outerArcView.setNeedsDisplay()
         outerOutlineOverlay.setNeedsDisplay()
         actionButtons.forEach { $0.refreshArtwork() }
         toolButtons.forEach { $0.1.refreshArtwork() }
         rightExtButtons.forEach { $0.refreshArtwork() }
+        rightEraserButtons.forEach { $0.setNeedsDisplay() }
         moveButton.refreshArtwork()
         if activeOuterBar == .penThickness || displayedOuterBar == .penThickness {
             refreshOuterThicknessGlyphs()
@@ -1150,9 +1528,11 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - Button Actions
 
-    @objc private func undoButtonTapped(_ sender: RadialCircleButton) {
-        guard canUndo else { return }
-        onUndo?(sender.wasPressedByPencil)
+    @objc private func rightEraserSizeTapped(_ sender: EraserSizeButton) {
+        let idx = sender.tag
+        guard (0..<3).contains(idx) else { return }
+        activeEraserSizeIndex = idx
+        onSelectEraserSize?(idx, sender.wasPressedByPencil)
     }
 
     @objc private func toolButtonTapped(_ sender: RadialCircleButton) {
@@ -1214,6 +1594,16 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     func resetButtonStates() {
         stopDisplayLinkIfIdle(force: true)
         moveButton.cancelInteraction()
+        undoScrubButton.cancelInteraction()
+        isHistoryScrubbing = false
+        scrubDidIgnoreZeroDrag = false
+        scrubCurrentStep = 0
+        scrubCumulativeAngle = 0
+        scrubPartialArcPath = nil
+        historyScrubOverlay.isHidden = true
+        historyScrubOverlay.alpha = 0
+        normalChromeContainer.layer.removeAllAnimations()
+        normalChromeContainer.alpha = 1
         isDraggingToolScroll = false
         isDraggingOuterColorScroll = false
         isAnimatingRightExtension = false
@@ -1226,12 +1616,13 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         displayedRightExtensionLength = targetRightExtensionArcLength(for: selectedTool)
 
         actionButtons.forEach { $0.resetVisualState() }
-        actionButtons[0].isActionAvailable = canUndo
+        undoScrubButton.isActionAvailable = canUndo
         for (tool, button) in toolButtons {
             button.resetVisualState()
             button.isToolSelected = (tool == selectedTool)
         }
         rightExtButtons.forEach { $0.resetVisualState() }
+        rightEraserButtons.forEach { $0.isPencilHovered = false }
         moveButton.resetVisualState()
         outerThicknessButtons.forEach { $0.resetVisualState() }
         outerColorButtons.forEach { $0.resetVisualState() }
@@ -1309,17 +1700,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                     showsCheckmark: idx == selectedIdx)
             }
             if resetScroll {
+                // V96 (#3): Always open the Squeeze Bar color outer bar scrolled at the beginning (0).
                 outerColorScrollVelocity = 0
                 isDraggingOuterColorScroll = false
-                let geo = arcGeometry()
-                let maxOff = outerColorMaxOffset(for: geo)
-                if selectedIdx >= 3 && maxOff > 0 {
-                    let target = Self.outerColorEdgeLead + CGFloat(selectedIdx) * Self.outerColorPitch -
-                        geo.outerArcLength * 0.55
-                    outerColorScrollOffset = max(0, min(maxOff, target))
-                } else {
-                    outerColorScrollOffset = 0
-                }
+                outerColorScrollOffset = 0
             }
         } else {
             outerColorButtons.forEach { $0.isHidden = true }
@@ -1382,7 +1766,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     // MARK: - Pencil Hover Routing
 
     func updateHover(at point: CGPoint, active: Bool) {
-        let canHover = active && !isHidden && alpha > 0.01
+        let canHover = active && !isHidden && alpha > 0.01 && !isHistoryScrubbing
         let geo = arcGeometry()
 
         // 1. Left static buttons (Undo, Blitz)
@@ -1412,7 +1796,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             button.setPencilHovered(index == hoveredToolIndex)
         }
 
-        // 3. Dynamic right-extension buttons
+        // 3. Dynamic right-extension buttons (including V96 Eraser 3-size circles)
         var rightHits = [false, false]
         let insideRightExt = geo.rightExtensionPath.map { containsPath($0, point: point, tolerance: 2) } ?? false
         for (index, button) in rightExtButtons.enumerated() {
@@ -1421,6 +1805,21 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                 hypot(point.x - button.center.x, point.y - button.center.y) <= button.bounds.width * 0.54
             rightHits[index] = hit
             button.setPencilHovered(hit)
+        }
+        var hoveredEraserIdx: Int? = nil
+        if canHover && insideRightExt && mountedRightExtensionTool == .eraser &&
+            !isDraggingToolScroll && !isDraggingOuterColorScroll {
+            var bestScore = CGFloat.greatestFiniteMagnitude
+            for (index, button) in rightEraserButtons.enumerated() where !button.isHidden {
+                let d = hypot(point.x - button.center.x, point.y - button.center.y)
+                if d <= button.diameter * 0.5 && d < bestScore {
+                    bestScore = d
+                    hoveredEraserIdx = index
+                }
+            }
+        }
+        for (index, button) in rightEraserButtons.enumerated() {
+            button.isPencilHovered = (index == hoveredEraserIdx)
         }
 
         // 4. Active outer-bar buttons
@@ -1990,6 +2389,21 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             btn.bounds = CGRect(x: 0, y: 0, width: d, height: d)
             btn.center = CGPoint(x: cx, y: cy)
         }
+        // V96 (#2): Position the 3 EraserSizeButtons (28, 50, 80) along the right extension arc
+        // with 4 pt gaps, clipped identically to Bar 3 by rightExtClipView + shadowOverlay border.
+        let edgeMargin: CGFloat = 24.3 - Self.buttonDiameter * 0.5 // 5.3 pt
+        let eraserArcCenters: [CGFloat] = [
+            edgeMargin + 14.0,                    // Small (28)
+            edgeMargin + 28.0 + 4.0 + 25.0,       // Medium (50)
+            edgeMargin + 28.0 + 4.0 + 50.0 + 4.0 + 40.0 // Large (80)
+        ]
+        for (index, btn) in rightEraserButtons.enumerated() {
+            let theta = geo.rightShadowAngle + geo.stepSign * (eraserArcCenters[index] / geo.radius)
+            let cx = geo.center.x + geo.radius * cos(theta)
+            let cy = geo.center.y + geo.radius * sin(theta)
+            btn.bounds = CGRect(x: 0, y: 0, width: btn.diameter, height: btn.diameter)
+            btn.center = CGPoint(x: cx, y: cy)
+        }
     }
 
     private func layoutOuterBarContent(using geo: ArcGeometry) {
@@ -2059,6 +2473,17 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
         layoutOuterBarContent(using: geo)
 
+        normalChromeContainer.frame = bounds
+        innerSurfaceView.frame = bounds
+        innerSurfaceView.spec = RadialInnerSurfaceView.Spec(
+            barPath: geo.path,
+            center: geo.center,
+            inner: geo.inner,
+            outer: geo.outer,
+            dividerAngle: geo.dividerAngle)
+
+        historyScrubOverlay.frame = bounds
+
         toolScrollClipView.frame = bounds
         toolScrollClipView.hitPath = geo.scrollWindowPath
         toolScrollMaskLayer.frame = toolScrollClipView.bounds
@@ -2080,17 +2505,250 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             stepSign: geo.stepSign)
 
         let d = Self.buttonDiameter
-        for (index, button) in actionButtons.enumerated() {
-            let theta = geo.buttonAngles[index]
-            let cx = geo.center.x + geo.radius * cos(theta)
-            let cy = geo.center.y + geo.radius * sin(theta)
-            button.bounds = CGRect(x: 0, y: 0, width: d, height: d)
-            button.center = CGPoint(x: cx, y: cy)
+        if !isHistoryScrubbing {
+            let theta0 = geo.buttonAngles[0]
+            undoScrubButton.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+            undoScrubButton.center = CGPoint(
+                x: geo.center.x + geo.radius * cos(theta0),
+                y: geo.center.y + geo.radius * sin(theta0))
         }
+        let theta1 = geo.buttonAngles[1]
+        blitzButton.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+        blitzButton.center = CGPoint(
+            x: geo.center.x + geo.radius * cos(theta1),
+            y: geo.center.y + geo.radius * sin(theta1))
 
         layoutToolButtons(using: geo)
         layoutRightExtensionButtons(using: geo)
-        setNeedsDisplay()
+        innerSurfaceView.setNeedsDisplay()
+    }
+
+    // MARK: - V96 (#8): Circular Undo/Redo History Scrubbing
+
+    private func handleUndoScrubMove(start: CGPoint, current: CGPoint) {
+        let geo = arcGeometry()
+        if !isHistoryScrubbing {
+            if scrubDidIgnoreZeroDrag { return }
+            let dx = current.x - start.x
+            let dy = current.y - start.y
+            let theta0 = geo.buttonAngles[0]
+            let tangPlusX = -sin(theta0) * geo.stepSign
+            let tangPlusY = cos(theta0) * geo.stepSign
+
+            // Reliably interpret left = Undo, right = Redo across all 4 hover sectors.
+            let isRedo: Bool
+            let arcSign: CGFloat
+            if abs(tangPlusX) >= 0.45 {
+                // Horizontal bar orientation (Sectors 2 & 3): screen-left = Undo, screen-right = Redo
+                isRedo = dx > 0
+                let dxdTheta = -sin(theta0)
+                if isRedo {
+                    arcSign = dxdTheta >= 0 ? 1 : -1
+                } else {
+                    arcSign = dxdTheta < 0 ? 1 : -1
+                }
+            } else {
+                // Vertical bar orientation (Sectors 0 & 1)
+                if abs(dx) > abs(dy) * 0.65 {
+                    isRedo = dx > 0
+                } else {
+                    let proj = dx * tangPlusX + dy * tangPlusY
+                    isRedo = proj >= 0
+                }
+                let startAng = atan2(start.y - geo.center.y, start.x - geo.center.x)
+                let curAng = atan2(current.y - geo.center.y, current.x - geo.center.x)
+                let dAng = atan2(sin(curAng - startAng), cos(curAng - startAng))
+                arcSign = abs(dAng) > 0.005 ? (dAng >= 0 ? 1 : -1) : (isRedo ? geo.stepSign : -geo.stepSign)
+            }
+
+            let available = isRedo ? redoCount : undoCount
+            guard available > 0 else {
+                // 0 steps in the dragged direction -> do nothing at all.
+                scrubDidIgnoreZeroDrag = true
+                undoScrubButton.isHighlighted = false
+                return
+            }
+
+            // Determine how many steps fit before hitting the screen edge (or full circle).
+            let maxRingSteps = Self.scrubStepsPerFullCircle
+            let anglePerStep = Self.scrubAnglePerStep
+            let capPaddingAngle: CGFloat = 24.3 / geo.radius
+            var visibleFitSteps = min(available, maxRingSteps)
+            if let host = superview {
+                let allowed = host.bounds.insetBy(dx: 4, dy: 4)
+                var fit = 0
+                let limit = min(available, maxRingSteps)
+                for k in 1...limit {
+                    let testAngle = theta0 + arcSign * (CGFloat(k) * anglePerStep +
+                        (limit < maxRingSteps ? capPaddingAngle * 0.7 : 0))
+                    let outerPt = CGPoint(
+                        x: geo.center.x + geo.outer * cos(testAngle),
+                        y: geo.center.y + geo.outer * sin(testAngle))
+                    let inHost = convert(outerPt, to: host)
+                    if allowed.contains(inHost) {
+                        fit = k
+                    } else {
+                        break
+                    }
+                }
+                // Also verify remaining circle rim if attempting a full 360° circle
+                if fit == maxRingSteps && available >= maxRingSteps {
+                    var fullCircleFits = true
+                    for s in 0..<24 {
+                        let a = CGFloat(s) * (.pi * 2 / 24)
+                        let pt = CGPoint(x: geo.center.x + geo.outer * cos(a),
+                                         y: geo.center.y + geo.outer * sin(a))
+                        if !allowed.contains(convert(pt, to: host)) {
+                            fullCircleFits = false
+                            break
+                        }
+                    }
+                    if !fullCircleFits {
+                        // Re-walk cleanly stopping strictly at the first screen edge hit
+                        var edgeFit = 0
+                        for k in 1..<maxRingSteps {
+                            let testAngle = theta0 + arcSign * (CGFloat(k) * anglePerStep + capPaddingAngle * 0.7)
+                            let outerPt = CGPoint(
+                                x: geo.center.x + geo.outer * cos(testAngle),
+                                y: geo.center.y + geo.outer * sin(testAngle))
+                            if allowed.contains(convert(outerPt, to: host)) {
+                                edgeFit = k
+                            } else {
+                                break
+                            }
+                        }
+                        fit = edgeFit
+                    }
+                }
+                visibleFitSteps = fit
+            }
+
+            guard visibleFitSteps >= 1 else {
+                // Directly against screen edge with 0 room to expand in that direction -> stop cleanly.
+                scrubDidIgnoreZeroDrag = true
+                undoScrubButton.isHighlighted = false
+                return
+            }
+
+            isHistoryScrubbing = true
+            scrubIsRedo = isRedo
+            scrubArcSign = arcSign
+            scrubStartAngle = theta0
+            scrubIsFullCircle = (visibleFitSteps == maxRingSteps && available >= maxRingSteps)
+            scrubDisplayedSteps = visibleFitSteps
+            scrubMaxReachableSteps = scrubIsFullCircle ? available : visibleFitSteps
+            scrubCurrentStep = 0
+
+            // Build partial rounded arc path when not a full 360° circle
+            if !scrubIsFullCircle {
+                let rawStart = theta0 - arcSign * capPaddingAngle
+                let rawEnd = theta0 + arcSign * (CGFloat(visibleFitSteps) * anglePerStep + capPaddingAngle)
+                scrubPartialArcPath = buildRoundedArcPath(
+                    center: geo.center, inner: geo.inner, outer: geo.outer,
+                    start: min(rawStart, rawEnd), end: max(rawStart, rawEnd), corner: 11)
+            } else {
+                scrubPartialArcPath = nil
+            }
+
+            let curAng = atan2(current.y - geo.center.y, current.x - geo.center.x)
+            let initialDelta = atan2(sin(curAng - theta0), cos(curAng - theta0)) * arcSign
+            let maxAllowedAngle = CGFloat(scrubMaxReachableSteps) * anglePerStep
+            scrubCumulativeAngle = max(0, min(maxAllowedAngle, initialDelta))
+            scrubLastTouchAngle = curAng
+
+            setActiveOuterBar(.none, animated: true)
+            undoScrubButton.isScrubbingActive = true
+            undoScrubButton.isMirroredIcon = isRedo
+
+            historyScrubOverlay.isHidden = false
+            historyScrubOverlay.alpha = 0
+            updateHistoryScrubVisuals(using: geo)
+
+            UIView.animate(withDuration: 0.14, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                self.normalChromeContainer.alpha = 0
+                self.historyScrubOverlay.alpha = 1
+            }
+
+            onHistoryScrubBegan?(isRedo)
+            let initialStep = max(0, min(scrubMaxReachableSteps,
+                Int((scrubCumulativeAngle / anglePerStep).rounded())))
+            if initialStep != scrubCurrentStep {
+                scrubCurrentStep = initialStep
+                updateHistoryScrubVisuals(using: geo)
+                onHistoryScrubChanged?(initialStep, scrubIsRedo)
+            }
+            return
+        }
+
+        // Active circular scrubbing: track continuous unwrapped angle for multi-revolution steps
+        let distFromCenter = hypot(current.x - geo.center.x, current.y - geo.center.y)
+        guard distFromCenter > 16 else { return }
+        let curAng = atan2(current.y - geo.center.y, current.x - geo.center.x)
+        let dAng = atan2(sin(curAng - scrubLastTouchAngle), cos(curAng - scrubLastTouchAngle))
+        scrubLastTouchAngle = curAng
+
+        let maxAllowedAngle = CGFloat(scrubMaxReachableSteps) * Self.scrubAnglePerStep
+        scrubCumulativeAngle = max(0, min(maxAllowedAngle, scrubCumulativeAngle + dAng * scrubArcSign))
+
+        let targetStep = max(0, min(scrubMaxReachableSteps,
+            Int((scrubCumulativeAngle / Self.scrubAnglePerStep).rounded())))
+        if targetStep != scrubCurrentStep {
+            scrubCurrentStep = targetStep
+            onHistoryScrubChanged?(targetStep, scrubIsRedo)
+        }
+        updateHistoryScrubVisuals(using: geo)
+    }
+
+    private func updateHistoryScrubVisuals(using geo: ArcGeometry) {
+        let knobAngle = scrubStartAngle + scrubArcSign * scrubCumulativeAngle
+        undoScrubButton.center = CGPoint(
+            x: geo.center.x + geo.radius * cos(knobAngle),
+            y: geo.center.y + geo.radius * sin(knobAngle))
+
+        historyScrubOverlay.spec = RadialHistoryScrubView.Spec(
+            center: geo.center,
+            radius: geo.radius,
+            inner: geo.inner,
+            outer: geo.outer,
+            startAngle: scrubStartAngle,
+            arcSign: scrubArcSign,
+            anglePerStep: Self.scrubAnglePerStep,
+            isFullCircle: scrubIsFullCircle,
+            displayedSteps: scrubDisplayedSteps,
+            currentStep: scrubCurrentStep,
+            progressAngle: scrubCumulativeAngle,
+            partialPath: scrubPartialArcPath)
+    }
+
+    private func handleUndoScrubEnd(cancelled: Bool) {
+        let wasScrubbing = isHistoryScrubbing
+        scrubDidIgnoreZeroDrag = false
+        guard wasScrubbing else { return }
+
+        isHistoryScrubbing = false
+        scrubCurrentStep = 0
+        scrubCumulativeAngle = 0
+        onHistoryScrubEnded?(cancelled)
+
+        let geo = arcGeometry()
+        let theta0 = geo.buttonAngles[0]
+        let restCenter = CGPoint(
+            x: geo.center.x + geo.radius * cos(theta0),
+            y: geo.center.y + geo.radius * sin(theta0))
+        undoScrubButton.isScrubbingActive = false
+        undoScrubButton.isMirroredIcon = false
+
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+            self.undoScrubButton.center = restCenter
+            self.normalChromeContainer.alpha = 1
+            self.historyScrubOverlay.alpha = 0
+        } completion: { [weak self] _ in
+            guard let self, !self.isHistoryScrubbing else { return }
+            self.historyScrubOverlay.isHidden = true
+            self.scrubPartialArcPath = nil
+        }
     }
 
     override func layoutSubviews() {
@@ -2108,6 +2766,19 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     func containsArcPoint(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
         let geo = arcGeometry()
+        if isHistoryScrubbing {
+            if scrubIsFullCircle {
+                let d = hypot(point.x - geo.center.x, point.y - geo.center.y)
+                if d >= geo.inner - tolerance && d <= geo.outer + tolerance { return true }
+            } else if let partial = scrubPartialArcPath,
+                      containsPath(partial, point: point, tolerance: tolerance) {
+                return true
+            }
+            if hypot(point.x - undoScrubButton.center.x,
+                     point.y - undoScrubButton.center.y) <= Self.buttonDiameter * 0.65 {
+                return true
+            }
+        }
         if containsPath(geo.path, point: point, tolerance: tolerance) { return true }
         if activeOuterBar != .none && containsPath(geo.outerPath, point: point, tolerance: tolerance) {
             return true
@@ -2125,30 +2796,4 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
-
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let geo = arcGeometry()
-
-        // Base bar surface fill (inward shadows and outer outline are drawn above
-        // the scrollable tools and right extension by `shadowOverlay`).
-        ctx.addPath(geo.path.cgPath)
-        ctx.setFillColor(AppTheme.surface.cgColor)
-        ctx.fillPath()
-
-        // Radial divider line between Undo and Blitz, perfectly aligned with the circle.
-        let divInner = geo.inner + 10
-        let divOuter = geo.outer - 10
-        let dCos = cos(geo.dividerAngle), dSin = sin(geo.dividerAngle)
-        ctx.saveGState()
-        ctx.setStrokeColor(AppTheme.border.cgColor)
-        ctx.setLineWidth(1.0)
-        ctx.setLineCap(.round)
-        ctx.move(to: CGPoint(x: geo.center.x + divInner * dCos,
-                             y: geo.center.y + divInner * dSin))
-        ctx.addLine(to: CGPoint(x: geo.center.x + divOuter * dCos,
-                                y: geo.center.y + divOuter * dSin))
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
 }
