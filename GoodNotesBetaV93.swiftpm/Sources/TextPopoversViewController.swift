@@ -663,7 +663,7 @@ final class FontManagerViewController: UIViewController, UITableViewDataSource, 
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
 
-        headerTitle.text = "Schriftarten verwalten"
+        headerTitle.text = "Meine Schriftarten verwalten"
         headerTitle.font = AppTheme.futuraDemi(20)
         headerTitle.textColor = AppTheme.ink
         view.addSubview(headerTitle)
@@ -714,7 +714,7 @@ final class FontManagerViewController: UIViewController, UITableViewDataSource, 
 
     private func refreshHeader() {
         let count = activeFonts.count
-        subtitleLabel.text = "\(count) von \(TextToolPreferences.maxFonts) Schriftarten (mind. \(TextToolPreferences.minFonts))"
+        subtitleLabel.text = "\(count) von \(TextToolPreferences.maxFonts) Schriftarten"
         let isDefault = TextToolPreferences.shared.isFontListDefault
         resetAllButton.isEnabled = !isDefault
         resetAllButton.alpha = isDefault ? 0.4 : 1
@@ -745,7 +745,7 @@ final class FontManagerViewController: UIViewController, UITableViewDataSource, 
     func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "Aktive Schriftarten (Ziehen zum Sortieren)" : "System-Schriftarten hinzufügen"
+        section == 0 ? "Meine hinzugefügten Schriftarten:" : "Neue Schriftarten hinzufügen"
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -792,35 +792,102 @@ final class FontManagerViewController: UIViewController, UITableViewDataSource, 
         onDidChange?()
     }
 
+    private func animateAddFont(at sourceIndexPath: IndexPath) {
+        let candidates = availableToAdd
+        guard sourceIndexPath.section == 1,
+              activeFonts.count < TextToolPreferences.maxFonts,
+              candidates.indices.contains(sourceIndexPath.row) else { return }
+        let family = candidates[sourceIndexPath.row]
+        let prevCount = activeFonts.count
+        let destIndexPath = IndexPath(row: prevCount, section: 0)
+        guard TextToolPreferences.shared.addFont(family) else { return }
+        refreshHeader()
+
+        tableView.performBatchUpdates({
+            tableView.moveRow(at: sourceIndexPath, to: destIndexPath)
+        }, completion: { [weak self] _ in
+            guard let self else { return }
+            // Refresh editing/cap visuals cleanly without jumping scroll position.
+            let wasAtMin = (prevCount == TextToolPreferences.minFonts)
+            let nowAtCap = (self.activeFonts.count >= TextToolPreferences.maxFonts)
+            if wasAtMin || nowAtCap {
+                UIView.performWithoutAnimation {
+                    self.tableView.beginUpdates()
+                    if wasAtMin {
+                        let s0Paths = (0..<self.activeFonts.count).map { IndexPath(row: $0, section: 0) }
+                        self.tableView.reloadRows(at: s0Paths, with: .none)
+                    }
+                    if nowAtCap, let visible = self.tableView.indexPathsForVisibleRows {
+                        let s1Visible = visible.filter { $0.section == 1 }
+                        if !s1Visible.isEmpty {
+                            self.tableView.reloadRows(at: s1Visible, with: .none)
+                        }
+                    }
+                    self.tableView.endUpdates()
+                }
+            }
+        })
+
+        // Smoothly scroll upward along with the font sliding into "Meine hinzugefügten Schriftarten:".
+        UIView.animate(withDuration: 0.42, delay: 0.02,
+                       usingSpringWithDamping: 0.90, initialSpringVelocity: 0.1,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.tableView.scrollToRow(at: destIndexPath, at: .top, animated: false)
+        }
+        onDidChange?()
+    }
+
+    private func animateRemoveFont(at sourceIndexPath: IndexPath) {
+        guard sourceIndexPath.section == 0,
+              activeFonts.indices.contains(sourceIndexPath.row) else { return }
+        let family = activeFonts[sourceIndexPath.row]
+        let prevAtCap = (activeFonts.count >= TextToolPreferences.maxFonts)
+        guard TextToolPreferences.shared.removeFont(at: sourceIndexPath.row) else { return }
+        refreshHeader()
+
+        let updatedAvailable = availableToAdd
+        tableView.performBatchUpdates({
+            if let destRow = updatedAvailable.firstIndex(of: family) {
+                tableView.moveRow(at: sourceIndexPath, to: IndexPath(row: destRow, section: 1))
+            } else {
+                tableView.deleteRows(at: [sourceIndexPath], with: .automatic)
+            }
+        }, completion: { [weak self] _ in
+            guard let self else { return }
+            let nowAtMin = (self.activeFonts.count <= TextToolPreferences.minFonts)
+            if prevAtCap || nowAtMin {
+                UIView.performWithoutAnimation {
+                    self.tableView.beginUpdates()
+                    if nowAtMin {
+                        let s0Paths = (0..<self.activeFonts.count).map { IndexPath(row: $0, section: 0) }
+                        self.tableView.reloadRows(at: s0Paths, with: .none)
+                    }
+                    if prevAtCap, let visible = self.tableView.indexPathsForVisibleRows {
+                        let s1Visible = visible.filter { $0.section == 1 }
+                        if !s1Visible.isEmpty {
+                            self.tableView.reloadRows(at: s1Visible, with: .none)
+                        }
+                    }
+                    self.tableView.endUpdates()
+                }
+            }
+        })
+        onDidChange?()
+    }
+
     func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
                    forRowAt indexPath: IndexPath) {
         if editingStyle == .delete, indexPath.section == 0 {
-            if TextToolPreferences.shared.removeFont(at: indexPath.row) {
-                refreshHeader()
-                tableView.reloadData()
-                onDidChange?()
-            }
+            animateRemoveFont(at: indexPath)
         } else if editingStyle == .insert, indexPath.section == 1 {
-            let candidates = availableToAdd
-            guard candidates.indices.contains(indexPath.row) else { return }
-            if TextToolPreferences.shared.addFont(candidates[indexPath.row]) {
-                refreshHeader()
-                tableView.reloadData()
-                onDidChange?()
-            }
+            animateAddFont(at: indexPath)
         }
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 1, activeFonts.count < TextToolPreferences.maxFonts else { return }
-        let candidates = availableToAdd
-        guard candidates.indices.contains(indexPath.row) else { return }
-        if TextToolPreferences.shared.addFont(candidates[indexPath.row]) {
-            refreshHeader()
-            tableView.reloadData()
-            onDidChange?()
-        }
+        guard indexPath.section == 1 else { return }
+        animateAddFont(at: indexPath)
     }
 }
 
@@ -867,7 +934,7 @@ final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPan
     required init?(coder: NSCoder) { fatalError("Use init(fontSize:)") }
 
     private func desiredSize(forSettings: Bool) -> CGSize {
-        forSettings ? CGSize(width: 320, height: 132) : CGSize(width: 368, height: 122)
+        forSettings ? CGSize(width: 368, height: 132) : CGSize(width: 368, height: 122)
     }
 
     override func viewDidLoad() {
@@ -1171,7 +1238,7 @@ final class TextLineSpacingPopoverViewController: UIViewController, BubbleHosted
     required init?(coder: NSCoder) { fatalError("Use init(lineSpacing:)") }
 
     private func desiredSize(forSettings: Bool) -> CGSize {
-        forSettings ? CGSize(width: 320, height: 132) : CGSize(width: 368, height: 122)
+        forSettings ? CGSize(width: 368, height: 132) : CGSize(width: 368, height: 122)
     }
 
     override func viewDidLoad() {
@@ -1467,7 +1534,7 @@ final class TextFormattingPopoverViewController: UIViewController, BubbleHostedP
     }
 }
 
-// MARK: - 6. Textfeld-Stil Popover (V92 — IMG_0689 Segmented Control + Standalone 5x2 Tiles + Drag Reorder)
+// MARK: - 6. Textfeld-Stil Popover (V93 — Fixed Width, Transparency Steppers, Shadow Switch, Min 5 / Max 10 + Delete & Pencil Pro Haptics)
 
 final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPanel {
     private enum Page {
@@ -1502,24 +1569,43 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     private let presetsGridContainer = UIView()
     private var presetButtons: [AccessoryButton] = []
     private var presetSelectionRings: [CAShapeLayer] = []
-    private let reorderFeedback = UISelectionFeedbackGenerator()
+    private var reorderCanvasStorage: UIFeedbackGenerator?
+    @available(iOS 17.5, *)
+    private var reorderCanvas: UICanvasFeedbackGenerator {
+        if let cached = reorderCanvasStorage as? UICanvasFeedbackGenerator { return cached }
+        let generator = UICanvasFeedbackGenerator(view: presetsGridContainer)
+        reorderCanvasStorage = generator
+        return generator
+    }
+    private lazy var reorderFeedback: UISelectionFeedbackGenerator = {
+        UISelectionFeedbackGenerator(view: presetsGridContainer)
+    }()
     private var draggingPresetIndex: Int?
     private weak var draggingPresetButton: AccessoryButton?
     private var dragTouchOffset: CGPoint = .zero
+    private var dragHoldStart: CGPoint = .zero
+    private var didMoveDuringDrag = false
+    private var holdDeleteTimer: Timer?
 
     // Settings page
     private let settingsView = UIView()
     private let resetButton = RoundedActionButton(frame: .zero)
 
-    // Advanced tab ("Erweitert"): 6 stacked gray-bordered rows in exact order + Save Preset
+    // Advanced tab ("Erweitert"): 8 stacked rows + Save Preset
     private let advancedView = UIView()
     private let advGroupCard = UIView()
     private let bgColorRow = AccessoryButton(frame: .zero)
     private let bgSwatch = UIView()
     private let bgSlash = CAShapeLayer()
+    private let bgAlphaRowView = UIView()
+    private let bgAlphaValueLabel = UILabel()
+    private let bgAlphaStepper = ConnectedPillStepper(frame: .zero)
     private let borderColorRow = AccessoryButton(frame: .zero)
     private let borderSwatch = UIView()
     private let borderSlash = CAShapeLayer()
+    private let borderAlphaRowView = UIView()
+    private let borderAlphaValueLabel = UILabel()
+    private let borderAlphaStepper = ConnectedPillStepper(frame: .zero)
     private let radiusRowView = UIView()
     private let radiusValueLabel = UILabel()
     private let radiusStepper = ConnectedPillStepper(frame: .zero)
@@ -1535,6 +1621,8 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     private var advDividers: [UIView] = []
     private var advRowTitles: [UILabel] = []
 
+    private static let fixedWidth: CGFloat = 356
+
     init(formatting: TextFormatting, penStore: PenSettingsStore) {
         self.formatting = formatting
         self.penStore = penStore
@@ -1543,22 +1631,25 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     }
     required init?(coder: NSCoder) { fatalError("Use init(formatting:penStore:)") }
 
+    deinit {
+        holdDeleteTimer?.invalidate()
+    }
+
     private func presetRowCount() -> Int {
-        max(2, (TextToolPreferences.shared.boxStylePresets.count + 4) / 5)
+        max(1, (TextToolPreferences.shared.boxStylePresets.count + 4) / 5)
     }
 
     private func desiredSize(for p: Page, segment: Int) -> CGSize {
         if p == .settings {
-            return CGSize(width: 318, height: 138)
+            return CGSize(width: Self.fixedWidth, height: 138)
         }
         if segment == 0 {
-            let rows = presetRowCount()
-            // Header (64) + SegmentedControl (34 + 14) + standalone tiles (50pt each + 12pt gap) + bottom pad
+            let rows = max(2, presetRowCount())
             let gridH = CGFloat(rows) * 52 + CGFloat(max(0, rows - 1)) * 12 + 12
-            return CGSize(width: 326, height: 112 + gridH + 10)
+            return CGSize(width: Self.fixedWidth, height: 112 + gridH + 10)
         }
         let hasSaveButton = TextToolPreferences.shared.boxStylePresets.count < TextToolPreferences.maxBoxStylePresets
-        return CGSize(width: 334, height: 112 + 6 * 49 + (hasSaveButton ? 62 : 16))
+        return CGSize(width: Self.fixedWidth, height: 112 + 8 * 46 + (hasSaveButton ? 60 : 14))
     }
 
     override func viewDidLoad() {
@@ -1615,7 +1706,6 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         for (index, style) in presets.enumerated() {
             let btn = AccessoryButton(frame: .zero)
             btn.tag = index
-            // Standalone styled tile (no outer gray card chrome, matching IMG_0689)
             btn.restingColor = .clear
             btn.highlightsSurface = false
             btn.layer.cornerRadius = style.isNone || style.cornerRadiusPt > 0 ? 10 : 0
@@ -1676,7 +1766,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             row.addTarget(self, action: action, for: .touchUpInside)
             let lbl = UILabel()
             lbl.text = title
-            lbl.font = AppTheme.futuraDemi(14.5)
+            lbl.font = AppTheme.futuraDemi(14)
             lbl.textColor = AppTheme.ink
             lbl.tag = 700
             lbl.isUserInteractionEnabled = false
@@ -1710,13 +1800,13 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             container.backgroundColor = .clear
             let lbl = UILabel()
             lbl.text = title
-            lbl.font = AppTheme.futuraDemi(14.5)
+            lbl.font = AppTheme.futuraDemi(14)
             lbl.textColor = AppTheme.ink
             lbl.tag = 700
             container.addSubview(lbl)
             advRowTitles.append(lbl)
 
-            valueLabel.font = AppTheme.futuraDemi(13.5)
+            valueLabel.font = AppTheme.futuraDemi(13)
             valueLabel.textColor = AppTheme.muted
             valueLabel.textAlignment = .right
             container.addSubview(valueLabel)
@@ -1733,12 +1823,23 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             advGroupCard.addSubview(container)
         }
 
-        // Exact order: 1. Hintergrundfarbe, 2. Rahmenfarbe, 3. Abgerundete Ecken,
-        //              4. Schatten, 5. Rahmen, 6. Rahmenabstand
+        // Exact 8-row order:
+        // 1. Hintergrundfarbe, 2. Hintergrund Transparenz,
+        // 3. Rahmenfarbe, 4. Rahmen Transparenz,
+        // 5. Abgerundete Ecken, 6. Schatten, 7. Rahmen, 8. Rahmenabstand
         configureColorRow(bgColorRow, title: "Hintergrundfarbe", swatch: bgSwatch,
                           slash: bgSlash, action: #selector(pickBackgroundColorTapped))
+        configureStepperRow(bgAlphaRowView, title: "Hintergrund Transparenz",
+                            valueLabel: bgAlphaValueLabel, stepper: bgAlphaStepper,
+                            onDec: { [weak self] in self?.stepBackgroundTransparency(-10) },
+                            onInc: { [weak self] in self?.stepBackgroundTransparency(10) })
+
         configureColorRow(borderColorRow, title: "Rahmenfarbe", swatch: borderSwatch,
                           slash: borderSlash, action: #selector(pickBorderColorTapped))
+        configureStepperRow(borderAlphaRowView, title: "Rahmen Transparenz",
+                            valueLabel: borderAlphaValueLabel, stepper: borderAlphaStepper,
+                            onDec: { [weak self] in self?.stepBorderTransparency(-10) },
+                            onInc: { [weak self] in self?.stepBorderTransparency(10) })
 
         configureStepperRow(radiusRowView, title: "Abgerundete Ecken",
                             valueLabel: radiusValueLabel, stepper: radiusStepper,
@@ -1748,7 +1849,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         shadowRowView.backgroundColor = .clear
         let shadowTitle = UILabel()
         shadowTitle.text = "Schatten"
-        shadowTitle.font = AppTheme.futuraDemi(14.5)
+        shadowTitle.font = AppTheme.futuraDemi(14)
         shadowTitle.textColor = AppTheme.ink
         shadowTitle.tag = 700
         shadowRowView.addSubview(shadowTitle)
@@ -1768,7 +1869,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
                             onDec: { [weak self] in self?.stepPadding(-1) },
                             onInc: { [weak self] in self?.stepPadding(1) })
 
-        for _ in 0..<5 {
+        for _ in 0..<7 {
             let d = UIView()
             d.backgroundColor = AppTheme.border
             d.isUserInteractionEnabled = false
@@ -1810,12 +1911,12 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             if presetSelectionRings.indices.contains(i), presets.indices.contains(i) {
                 let style = presets[i]
                 let inset = btn.bounds.insetBy(dx: 3.0, dy: 3.0)
-                let maxR = min(inset.width, inset.height) * 0.48
+                let t = max(0, min(1, style.cornerRadiusPt / 20.0))
+                let smoothT = t * t * 0.45 + t * 0.55
+                let maxR = min(inset.width, inset.height) * 0.38
                 let baseR: CGFloat = style.isNone
                     ? min(10, inset.width * 0.24)
-                    : (style.cornerRadiusPt <= 0.1
-                        ? 0
-                        : min(maxR, max(2, (min(24, style.cornerRadiusPt) / 20.0) * (min(inset.width, inset.height) * 0.42))))
+                    : (style.cornerRadiusPt <= 0.05 ? 0 : smoothT * maxR)
                 let ringRect = inset.insetBy(dx: -3.2, dy: -3.2)
                 let ringR = baseR > 0 ? baseR + 3.2 : 2.5
                 presetSelectionRings[i].path = UIBezierPath(roundedRect: ringRect, cornerRadius: ringR).cgPath
@@ -1829,14 +1930,16 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
 
     private func layoutAdvancedContent(for size: CGSize) {
         advancedView.frame = CGRect(origin: .zero, size: size)
-        let rowH: CGFloat = 49
-        let totalH = rowH * 6
+        let rowH: CGFloat = 46
+        let totalH = rowH * 8
         advGroupCard.frame = CGRect(x: 0, y: 2, width: size.width, height: totalH)
         let gw = advGroupCard.bounds.width
 
         let orderedRows: [UIView] = [
-            bgColorRow, borderColorRow, radiusRowView,
-            shadowRowView, borderWidthRowView, paddingRowView
+            bgColorRow, bgAlphaRowView,
+            borderColorRow, borderAlphaRowView,
+            radiusRowView, shadowRowView,
+            borderWidthRowView, paddingRowView
         ]
         for (i, row) in orderedRows.enumerated() {
             let y = CGFloat(i) * rowH
@@ -1860,24 +1963,27 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         }
 
         for (container, valueLbl, stepper) in [
+            (bgAlphaRowView, bgAlphaValueLabel, bgAlphaStepper),
+            (borderAlphaRowView, borderAlphaValueLabel, borderAlphaStepper),
             (radiusRowView, radiusValueLabel, radiusStepper),
             (borderWidthRowView, borderWidthValueLabel, borderWidthStepper),
             (paddingRowView, paddingValueLabel, paddingStepper)
         ] {
-            let stepperW: CGFloat = 78
-            let stepperH: CGFloat = 32
+            let stepperW: CGFloat = 76
+            let stepperH: CGFloat = 30
             stepper.frame = CGRect(x: gw - stepperW - 12, y: (rowH - stepperH) * 0.5,
                                    width: stepperW, height: stepperH)
-            let valW: CGFloat = 42
-            valueLbl.frame = CGRect(x: stepper.frame.minX - valW - 8, y: 0, width: valW, height: rowH)
+            let valW: CGFloat = 44
+            valueLbl.frame = CGRect(x: stepper.frame.minX - valW - 6, y: 0, width: valW, height: rowH)
             container.viewWithTag(700)?.frame = CGRect(x: 14, y: 0,
-                                                       width: max(1, valueLbl.frame.minX - 18),
+                                                       width: max(1, valueLbl.frame.minX - 16),
                                                        height: rowH)
         }
 
+        // V93: Explicit 58x34 size for PencilSwitch (sizeThatFits(.zero) returns .zero).
         shadowRowView.viewWithTag(700)?.frame = CGRect(x: 14, y: 0, width: max(1, gw - 84), height: rowH)
-        let swSize = shadowSwitch.sizeThatFits(.zero)
-        shadowSwitch.frame = CGRect(x: gw - swSize.width - 14, y: (rowH - swSize.height) * 0.5,
+        let swSize = CGSize(width: 58, height: 34)
+        shadowSwitch.frame = CGRect(x: gw - swSize.width - 12, y: (rowH - swSize.height) * 0.5,
                                     width: swSize.width, height: swSize.height)
 
         let canSave = TextToolPreferences.shared.boxStylePresets.count < TextToolPreferences.maxBoxStylePresets
@@ -1937,21 +2043,41 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             btn.accessibilityTraits = match ? [.button, .selected] : .button
         }
 
-        // Sync Advanced controls (exact integer 1-pt steps)
-        if !style.isNone, let bg = style.backgroundColorHex {
-            bgSwatch.backgroundColor = PenPalette.color(bg)
+        // Background color & transparency interdependence
+        let hasBgColor = !style.isNone && style.backgroundColorHex != nil
+        if hasBgColor, let bg = style.backgroundColorHex {
+            bgSwatch.backgroundColor = PenPalette.color(bg).withAlphaComponent(style.effectiveBackgroundAlpha)
             bgSlash.isHidden = true
         } else {
             bgSwatch.backgroundColor = AppTheme.surface
             bgSlash.isHidden = false
         }
-        if !style.isNone, let bc = style.borderColorHex {
-            borderSwatch.backgroundColor = PenPalette.color(bc)
+        let bgAlphaPct = hasBgColor ? style.backgroundTransparencyPct : 100
+        bgAlphaValueLabel.text = "\(bgAlphaPct)%"
+        bgAlphaRowView.alpha = hasBgColor ? 1.0 : 0.38
+        bgAlphaRowView.isUserInteractionEnabled = hasBgColor
+        bgAlphaStepper.minusButton.isEnabled = hasBgColor && bgAlphaPct > 0
+        bgAlphaStepper.minusButton.alpha = (hasBgColor && bgAlphaPct > 0) ? 1 : 0.35
+        bgAlphaStepper.plusButton.isEnabled = hasBgColor && bgAlphaPct < 100
+        bgAlphaStepper.plusButton.alpha = (hasBgColor && bgAlphaPct < 100) ? 1 : 0.35
+
+        // Border color & (transparency / thickness / padding) interdependence
+        let hasBorderColor = !style.isNone && style.borderColorHex != nil
+        if hasBorderColor, let bc = style.borderColorHex {
+            borderSwatch.backgroundColor = PenPalette.color(bc).withAlphaComponent(style.effectiveBorderAlpha)
             borderSlash.isHidden = true
         } else {
             borderSwatch.backgroundColor = AppTheme.surface
             borderSlash.isHidden = false
         }
+        let borderAlphaPct = hasBorderColor ? style.borderTransparencyPct : 100
+        borderAlphaValueLabel.text = "\(borderAlphaPct)%"
+        borderAlphaRowView.alpha = hasBorderColor ? 1.0 : 0.38
+        borderAlphaRowView.isUserInteractionEnabled = hasBorderColor
+        borderAlphaStepper.minusButton.isEnabled = hasBorderColor && borderAlphaPct > 0
+        borderAlphaStepper.minusButton.alpha = (hasBorderColor && borderAlphaPct > 0) ? 1 : 0.35
+        borderAlphaStepper.plusButton.isEnabled = hasBorderColor && borderAlphaPct < 100
+        borderAlphaStepper.plusButton.alpha = (hasBorderColor && borderAlphaPct < 100) ? 1 : 0.35
 
         let radInt = Int((style.isNone ? 0 : style.cornerRadiusPt).rounded())
         radiusValueLabel.text = "\(radInt) pt"
@@ -1962,19 +2088,23 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
 
         shadowSwitch.isOn = !style.isNone && style.hasShadow
 
-        let bwInt = Int((style.isNone ? 0 : style.borderWidthPt).rounded())
+        let bwInt = Int((hasBorderColor ? style.borderWidthPt : 0).rounded())
         borderWidthValueLabel.text = "\(bwInt) pt"
-        borderWidthStepper.minusButton.isEnabled = bwInt > 0
-        borderWidthStepper.minusButton.alpha = bwInt > 0 ? 1 : 0.35
-        borderWidthStepper.plusButton.isEnabled = bwInt < 20
-        borderWidthStepper.plusButton.alpha = bwInt < 20 ? 1 : 0.35
+        borderWidthRowView.alpha = hasBorderColor ? 1.0 : 0.38
+        borderWidthRowView.isUserInteractionEnabled = hasBorderColor
+        borderWidthStepper.minusButton.isEnabled = hasBorderColor && bwInt > 0
+        borderWidthStepper.minusButton.alpha = (hasBorderColor && bwInt > 0) ? 1 : 0.35
+        borderWidthStepper.plusButton.isEnabled = hasBorderColor && bwInt < 20
+        borderWidthStepper.plusButton.alpha = (hasBorderColor && bwInt < 20) ? 1 : 0.35
 
         let padInt = Int(style.paddingPt.rounded())
         paddingValueLabel.text = "\(padInt) pt"
-        paddingStepper.minusButton.isEnabled = padInt > 0
-        paddingStepper.minusButton.alpha = padInt > 0 ? 1 : 0.35
-        paddingStepper.plusButton.isEnabled = padInt < 20
-        paddingStepper.plusButton.alpha = padInt < 20 ? 1 : 0.35
+        paddingRowView.alpha = hasBorderColor ? 1.0 : 0.38
+        paddingRowView.isUserInteractionEnabled = hasBorderColor
+        paddingStepper.minusButton.isEnabled = hasBorderColor && padInt > 0
+        paddingStepper.minusButton.alpha = (hasBorderColor && padInt > 0) ? 1 : 0.35
+        paddingStepper.plusButton.isEnabled = hasBorderColor && padInt < 20
+        paddingStepper.plusButton.alpha = (hasBorderColor && padInt < 20) ? 1 : 0.35
 
         let canReset = !TextToolPreferences.shared.areBoxStylesDefault || !style.isNone
         resetButton.isEnabled = canReset
@@ -2035,6 +2165,28 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         syncAll()
     }
 
+    private func stepBackgroundTransparency(_ delta: Int) {
+        guard !formatting.boxStyle.isNone, formatting.boxStyle.backgroundColorHex != nil else { return }
+        let next = max(0, min(100, formatting.boxStyle.backgroundTransparencyPct + delta))
+        mutateStyle {
+            $0.backgroundTransparencyPct = next
+            if next >= 100 {
+                $0.backgroundColorHex = nil
+            }
+        }
+    }
+
+    private func stepBorderTransparency(_ delta: Int) {
+        guard !formatting.boxStyle.isNone, formatting.boxStyle.borderColorHex != nil else { return }
+        let next = max(0, min(100, formatting.boxStyle.borderTransparencyPct + delta))
+        mutateStyle {
+            $0.borderTransparencyPct = next
+            if next >= 100 {
+                $0.borderColorHex = nil
+            }
+        }
+    }
+
     private func stepRadius(_ delta: Int) {
         let cur = Int((formatting.boxStyle.isNone ? 0 : formatting.boxStyle.cornerRadiusPt).rounded())
         let next = max(0, min(20, cur + delta))
@@ -2042,15 +2194,19 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     }
 
     private func stepBorderWidth(_ delta: Int) {
-        let cur = Int((formatting.boxStyle.isNone ? 0 : formatting.boxStyle.borderWidthPt).rounded())
+        guard !formatting.boxStyle.isNone, formatting.boxStyle.borderColorHex != nil else { return }
+        let cur = Int(formatting.boxStyle.borderWidthPt.rounded())
         let next = max(0, min(20, cur + delta))
         mutateStyle {
             $0.borderWidthPt = CGFloat(next)
-            if next > 0 && $0.borderColorHex == nil { $0.borderColorHex = "1D1B1C" }
+            if next <= 0 {
+                $0.borderColorHex = nil
+            }
         }
     }
 
     private func stepPadding(_ delta: Int) {
+        guard !formatting.boxStyle.isNone, formatting.boxStyle.borderColorHex != nil else { return }
         let cur = Int(formatting.boxStyle.paddingPt.rounded())
         let next = max(0, min(20, cur + delta))
         mutateStyle { $0.paddingPt = CGFloat(next) }
@@ -2085,7 +2241,30 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         }
     }
 
-    /// Smooth drag-to-reorder presets across slots 1...N (Slot 0 "Kein Stil" stays fixed).
+    private func confirmDeletePreset(at index: Int, anchor: UIView) {
+        guard index > 0,
+              TextToolPreferences.shared.boxStylePresets.count > TextToolPreferences.minBoxStylePresets,
+              TextToolPreferences.shared.boxStylePresets.indices.contains(index) else { return }
+        let menu = UIAlertController(title: "Voreinstellung", message: nil, preferredStyle: .actionSheet)
+        menu.addAction(UIAlertAction(title: "Voreinstellung löschen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            if TextToolPreferences.shared.removePreset(at: index) {
+                self.formatting.boxStyle = TextToolPreferences.shared.formatting.boxStyle
+                self.onChangeBoxStyle?(self.formatting.boxStyle)
+                self.rebuildPresetGrid()
+                self.syncAll()
+                self.onBubbleSizeChange?()
+                self.view.setNeedsLayout()
+            }
+        })
+        menu.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        menu.popoverPresentationController?.sourceView = anchor
+        menu.popoverPresentationController?.sourceRect = anchor.bounds
+        present(menu, animated: true)
+    }
+
+    /// Smooth drag-to-reorder presets across slots 1...N (Slot 0 fixed) with Apple Pencil Pro
+    /// `UICanvasFeedbackGenerator` haptics matching Color Palette AND long-press delete (min 5).
     @objc private func handlePresetDrag(_ gesture: UILongPressGestureRecognizer) {
         guard let btn = gesture.view as? AccessoryButton else { return }
         let loc = gesture.location(in: presetsGridContainer)
@@ -2094,10 +2273,32 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             guard let idx = presetButtons.firstIndex(where: { $0 === btn }), idx > 0 else { return }
             draggingPresetIndex = idx
             draggingPresetButton = btn
+            didMoveDuringDrag = false
+            dragHoldStart = loc
             dragTouchOffset = CGPoint(x: btn.center.x - loc.x, y: btn.center.y - loc.y)
             presetsGridContainer.bringSubviewToFront(btn)
-            reorderFeedback.selectionChanged()
-            reorderFeedback.prepare()
+            if btn.wasPressedByPencil, #available(iOS 17.5, *) {
+                reorderCanvas.prepare()
+            } else {
+                reorderFeedback.prepare()
+            }
+            holdDeleteTimer?.invalidate()
+            if TextToolPreferences.shared.boxStylePresets.count > TextToolPreferences.minBoxStylePresets {
+                holdDeleteTimer = Timer.scheduledTimer(withTimeInterval: 0.72, repeats: false) { [weak self, weak btn] _ in
+                    guard let self, let btn, let currentIdx = self.draggingPresetIndex,
+                          !self.didMoveDuringDrag else { return }
+                    let targetSlot = self.presetSlotFrame(index: currentIdx,
+                                                          containerWidth: self.presetsGridContainer.bounds.width)
+                    self.draggingPresetIndex = nil
+                    self.draggingPresetButton = nil
+                    UIView.animate(withDuration: 0.16) {
+                        btn.transform = .identity
+                        btn.alpha = 1
+                        btn.center = CGPoint(x: targetSlot.midX, y: targetSlot.midY)
+                    }
+                    self.confirmDeletePreset(at: currentIdx, anchor: btn)
+                }
+            }
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.curveEaseOut, .beginFromCurrentState]) {
                 btn.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
@@ -2105,8 +2306,12 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             }
         case .changed:
             guard let fromIdx = draggingPresetIndex, draggingPresetButton === btn else { return }
+            if hypot(loc.x - dragHoldStart.x, loc.y - dragHoldStart.y) > 8 {
+                didMoveDuringDrag = true
+                holdDeleteTimer?.invalidate()
+                holdDeleteTimer = nil
+            }
             btn.center = CGPoint(x: loc.x + dragTouchOffset.x, y: loc.y + dragTouchOffset.y)
-            // Find nearest slot > 0
             let count = presetButtons.count
             var bestIdx = fromIdx
             var bestDist = CGFloat.greatestFiniteMagnitude
@@ -2119,6 +2324,9 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
                 }
             }
             if bestIdx != fromIdx && bestIdx > 0 {
+                didMoveDuringDrag = true
+                holdDeleteTimer?.invalidate()
+                holdDeleteTimer = nil
                 TextToolPreferences.shared.movePreset(from: fromIdx, to: bestIdx)
                 let movedBtn = presetButtons.remove(at: fromIdx)
                 presetButtons.insert(movedBtn, at: bestIdx)
@@ -2126,8 +2334,14 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
                 presetSelectionRings.insert(movedRing, at: bestIdx)
                 for (i, b) in presetButtons.enumerated() { b.tag = i }
                 draggingPresetIndex = bestIdx
-                reorderFeedback.selectionChanged()
-                reorderFeedback.prepare()
+                let slot = presetSlotFrame(index: bestIdx, containerWidth: presetsGridContainer.bounds.width)
+                if btn.wasPressedByPencil, #available(iOS 17.5, *) {
+                    reorderCanvas.alignmentOccurred(at: CGPoint(x: slot.midX, y: slot.midY))
+                    reorderCanvas.prepare()
+                } else {
+                    reorderFeedback.selectionChanged()
+                    reorderFeedback.prepare()
+                }
                 UIView.animate(withDuration: 0.22, delay: 0,
                                usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
                                options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -2135,6 +2349,8 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
                 }
             }
         case .ended, .cancelled, .failed:
+            holdDeleteTimer?.invalidate()
+            holdDeleteTimer = nil
             guard let idx = draggingPresetIndex, draggingPresetButton === btn else { return }
             let targetSlot = presetSlotFrame(index: idx, containerWidth: presetsGridContainer.bounds.width)
             draggingPresetIndex = nil
@@ -2163,8 +2379,8 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         navigate(to: .tabs, forward: false)
     }
 
-    /// V91 (#25): Opens our centered custom color picker (`LassoColorPickerViewController`)
-    /// directly in the center of the screen — NEVER pushing an internal popover page!
+    /// V93: Centered custom color picker for Hintergrundfarbe; selecting a color resets
+    /// `backgroundTransparencyPct` from 100% back to 0%; clearing sets `backgroundColorHex = nil`.
     @objc private func pickBackgroundColorTapped() {
         onInteraction?(bgColorRow, bgColorRow.wasPressedByPencil)
         let current = formatting.boxStyle.backgroundColorHex.map { PenPalette.color($0) } ?? .white
@@ -2173,10 +2389,17 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         picker.allowsClearColor = true
         picker.onChange = { [weak self] color in
             let hex = PenPalette.hex(color)
-            self?.mutateStyle { $0.backgroundColorHex = hex }
+            self?.mutateStyle {
+                $0.backgroundColorHex = hex
+                if $0.backgroundTransparencyPct >= 100 {
+                    $0.backgroundTransparencyPct = 0
+                }
+            }
         }
         picker.onClearColor = { [weak self] in
-            self?.mutateStyle { $0.backgroundColorHex = nil }
+            self?.mutateStyle {
+                $0.backgroundColorHex = nil
+            }
         }
         let presenter = view.window?.rootViewController ?? self
         if let existing = presenter.presentedViewController {
@@ -2186,6 +2409,8 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         }
     }
 
+    /// V93: Centered custom color picker for Rahmenfarbe; selecting a color resets
+    /// `borderTransparencyPct` from 100% -> 0% and `borderWidthPt` from 0 pt -> 10 pt!
     @objc private func pickBorderColorTapped() {
         onInteraction?(borderColorRow, borderColorRow.wasPressedByPencil)
         let current = formatting.boxStyle.borderColorHex.map { PenPalette.color($0) } ?? .black
@@ -2196,13 +2421,17 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             let hex = PenPalette.hex(color)
             self?.mutateStyle {
                 $0.borderColorHex = hex
-                if $0.borderWidthPt < 1 { $0.borderWidthPt = 1 }
+                if $0.borderTransparencyPct >= 100 {
+                    $0.borderTransparencyPct = 0
+                }
+                if $0.borderWidthPt <= 0 {
+                    $0.borderWidthPt = 10
+                }
             }
         }
         picker.onClearColor = { [weak self] in
             self?.mutateStyle {
                 $0.borderColorHex = nil
-                $0.borderWidthPt = 0
             }
         }
         let presenter = view.window?.rootViewController ?? self
@@ -2237,6 +2466,51 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
             self.navigate(to: .tabs, forward: false)
         })
         present(alert, animated: true)
+    }
+
+    @objc private func closeTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - 7. Bar 2 Rightmost "..." ("Mehr") Popover (V93)
+
+final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+
+    init(height: CGFloat) {
+        super.init(nibName: nil, bundle: nil)
+        // Slightly narrower than the Lasso popover (390 pt) and extending to the bottom screen edge.
+        preferredContentSize = CGSize(width: 344, height: max(240, height))
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(height:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.text = "Mehr"
+        titleLabel.font = AppTheme.futuraDemi(20)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        guard w > 1 else { return }
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
     }
 
     @objc private func closeTapped() {
