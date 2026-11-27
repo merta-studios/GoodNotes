@@ -608,8 +608,8 @@ enum TableGeometry {
                 switch rel {
                 case .insideCell(_, let c) where c >= colThresh:
                     moveX = dx
-                case .rightOfTable, .belowRightOfTable where autoShiftBehind:
-                    moveX = dx
+                case .rightOfTable, .belowRightOfTable:
+                    if autoShiftBehind { moveX = dx }
                 default:
                     break
                 }
@@ -618,8 +618,8 @@ enum TableGeometry {
                 switch rel {
                 case .insideCell(let r, _) where r >= rowThresh:
                     moveY = dy
-                case .belowTable, .belowRightOfTable where autoShiftBehind:
-                    moveY = dy
+                case .belowTable, .belowRightOfTable:
+                    if autoShiftBehind { moveY = dy }
                 default:
                     break
                 }
@@ -665,8 +665,8 @@ enum TableGeometry {
             switch rel {
             case .insideCell(_, let c) where c >= lineIndex:
                 shouldShift = true
-            case .rightOfTable, .belowRightOfTable where autoShiftBehind:
-                shouldShift = true
+            case .rightOfTable, .belowRightOfTable:
+                shouldShift = autoShiftBehind
             default:
                 break
             }
@@ -716,8 +716,12 @@ enum TableGeometry {
                 continue
             case .insideCell(_, let c) where c > colIndex:
                 out.append(SelectionGeometry.translated(stroke, dx: -removedW, dy: 0))
-            case .rightOfTable, .belowRightOfTable where autoShiftBehind:
-                out.append(SelectionGeometry.translated(stroke, dx: -removedW, dy: 0))
+            case .rightOfTable, .belowRightOfTable:
+                if autoShiftBehind {
+                    out.append(SelectionGeometry.translated(stroke, dx: -removedW, dy: 0))
+                } else {
+                    out.append(stroke)
+                }
             default:
                 out.append(stroke)
             }
@@ -755,8 +759,8 @@ enum TableGeometry {
             switch rel {
             case .insideCell(let r, _) where r >= lineIndex:
                 shouldShift = true
-            case .belowTable, .belowRightOfTable where autoShiftBehind:
-                shouldShift = true
+            case .belowTable, .belowRightOfTable:
+                shouldShift = autoShiftBehind
             default:
                 break
             }
@@ -805,8 +809,12 @@ enum TableGeometry {
                 continue
             case .insideCell(let r, _) where r > rowIndex:
                 out.append(SelectionGeometry.translated(stroke, dx: 0, dy: -removedH))
-            case .belowTable, .belowRightOfTable where autoShiftBehind:
-                out.append(SelectionGeometry.translated(stroke, dx: 0, dy: -removedH))
+            case .belowTable, .belowRightOfTable:
+                if autoShiftBehind {
+                    out.append(SelectionGeometry.translated(stroke, dx: 0, dy: -removedH))
+                } else {
+                    out.append(stroke)
+                }
             default:
                 out.append(stroke)
             }

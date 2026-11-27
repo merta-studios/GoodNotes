@@ -422,8 +422,10 @@ final class TableSettingsView: UIView, UIColorPickerViewControllerDelegate {
         host.present(picker, animated: true)
     }
 
-    func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
-        let hex = PenPalette.hex(viewController.selectedColor)
+    func colorPickerViewController(_ viewController: UIColorPickerViewController,
+                                   didSelect color: UIColor,
+                                   continuously: Bool) {
+        let hex = PenPalette.hex(color)
         TablePreferences.shared.defaultColorHex = hex
         colorSwatch.backgroundColor = PenPalette.color(hex)
     }

@@ -1132,7 +1132,7 @@ enum InkGeometry {
         sweepMinY -= radius; sweepMaxY += radius
         let radiusSq = radius * radius
         return strokes.filter { stroke in
-            if stroke.isLocked { return true }
+            if stroke.isLocked || stroke.isTable { return true }
             if stroke.isClosedFragment, let first = stroke.samples.first?.point,
                let last = stroke.samples.last?.point {
                 let a = CGPoint(x: last.x, y: last.y * pageAspect)
@@ -1209,6 +1209,7 @@ enum InkGeometry {
         var result: [InkStroke] = []
         result.reserveCapacity(strokes.count)
         for stroke in strokes where stroke.shape == nil && !stroke.wasPrecisionClipped {
+            if stroke.isTable { result.append(stroke); continue }
             var fragment: [StrokeSample] = []
             fragment.reserveCapacity(stroke.samples.count)
             var fragments: [[StrokeSample]] = []
