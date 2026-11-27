@@ -425,7 +425,8 @@ final class ObjectsBrowserView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let sepH = 1 / max(1, window?.screen.scale ?? 2)
-        headerDivider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: sepH)
+        // V99 (#8): Inset divider under "Objekte" title so it doesn't touch outer edges.
+        headerDivider.frame = CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: sepH)
 
         let barH: CGFloat = 64
         bottomBar.frame = CGRect(x: 0, y: max(0, bounds.height - barH), width: bounds.width, height: barH)
@@ -739,8 +740,10 @@ private final class CategoryTileButton: UIControl {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func configureRecent(selected: Bool) {
-        let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)
-        imageView.image = UIImage(systemName: "clock", withConfiguration: cfg)
+        // V99 (#8): Use the Stopwatch/Timer icon from Bar 2 (`G12TimerBlack`) for "Zuletzt".
+        let timerIcon = UIImage(named: "G12TimerBlack", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysTemplate)
+        imageView.image = timerIcon
         imageView.tintColor = selected ? AppTheme.penSelection : UIColor(white: 0.25, alpha: 1)
         setSelected(selected)
     }
@@ -758,19 +761,35 @@ private final class CategoryTileButton: UIControl {
 
     func setSelected(_ selected: Bool) {
         isSelectedTile = selected
-        card.layer.borderWidth = selected ? 2.0 : 0.75
-        card.layer.borderColor = selected
-            ? AppTheme.penSelection.cgColor
-            : UIColor.black.withAlphaComponent(0.10).cgColor
-        if imageView.image?.isSymbolImage == true {
+        updateCardAppearance()
+        if imageView.image?.renderingMode == .alwaysTemplate || imageView.image?.isSymbolImage == true {
             imageView.tintColor = selected ? AppTheme.penSelection : UIColor(white: 0.25, alpha: 1)
         }
     }
 
+    private func updateCardAppearance() {
+        if isSelectedTile {
+            card.layer.borderWidth = 2.0
+            card.layer.borderColor = AppTheme.penSelection.cgColor
+        } else if isHovered {
+            card.layer.borderWidth = 1.5
+            card.layer.borderColor = AppTheme.penSelection.withAlphaComponent(0.65).cgColor
+        } else {
+            card.layer.borderWidth = 0.75
+            card.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
+        }
+        card.layer.shadowOpacity = isHovered ? 0.20 : 0.08
+        card.layer.shadowRadius = isHovered ? 8.5 : 4.0
+        card.layer.shadowOffset = isHovered ? CGSize(width: 0, height: 4) : CGSize(width: 0, height: 1)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        let prevTransform = card.transform
+        card.transform = .identity
         card.frame = bounds
         imageView.frame = card.bounds.insetBy(dx: 7, dy: 7)
+        card.transform = prevTransform
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -788,11 +807,20 @@ private final class CategoryTileButton: UIControl {
     }
 
     private func updateMotion() {
-        let scale: CGFloat = isHighlighted ? 0.91 : (isHovered ? 1.07 : 1.0)
-        UIView.animate(withDuration: 0.15, delay: 0,
-                       usingSpringWithDamping: 0.78, initialSpringVelocity: 0.2,
+        // V99 (#8): Smooth spring lift + soft glow shadow + gentle scale on bottom category tiles.
+        let transform: CGAffineTransform
+        if isHighlighted {
+            transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+        } else if isHovered {
+            transform = CGAffineTransform(translationX: 0, y: -3.0).scaledBy(x: 1.11, y: 1.11)
+        } else {
+            transform = .identity
+        }
+        UIView.animate(withDuration: 0.20, delay: 0,
+                       usingSpringWithDamping: 0.72, initialSpringVelocity: 0.35,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.card.transform = CGAffineTransform(scaleX: scale, y: scale)
+            self.card.transform = transform
+            self.updateCardAppearance()
         }
     }
 }
@@ -810,8 +838,9 @@ final class ObjectsSettingsView: UIView {
     private let emptyLabel = UILabel()
 
     private let footerDivider = UIView()
-    private let resetRecentButton = UIButton(type: .system)
-    private let resetAllButton = UIButton(type: .system)
+    private let resetRecentButton = RoundedActionButton(frame: .zero)
+    private let resetActionsDivider = UIView()
+    private let resetAllButton = RoundedActionButton(frame: .zero)
 
     private var dragSnapshot: UIView?
     private var draggingIndex: Int?
@@ -825,8 +854,9 @@ final class ObjectsSettingsView: UIView {
         headerDivider.backgroundColor = AppTheme.border
         addSubview(headerDivider)
 
-        sectionHintLabel.text = "Kategorien verwalten (ziehen zum Sortieren)"
-        sectionHintLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+        // V99 (#8): Clean description without "(ziehen zum Sortieren)".
+        sectionHintLabel.text = "Kategorien verwalten"
+        sectionHintLabel.font = AppTheme.futuraDemi(12.5)
         sectionHintLabel.textColor = AppTheme.muted
         addSubview(sectionHintLabel)
 
@@ -836,7 +866,7 @@ final class ObjectsSettingsView: UIView {
         addSubview(listScroll)
 
         emptyLabel.text = "Keine Kategorien vorhanden."
-        emptyLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+        emptyLabel.font = AppTheme.futuraDemi(13.5)
         emptyLabel.textColor = AppTheme.muted
         emptyLabel.textAlignment = .center
         emptyLabel.isHidden = true
@@ -845,15 +875,18 @@ final class ObjectsSettingsView: UIView {
         footerDivider.backgroundColor = AppTheme.border
         addSubview(footerDivider)
 
-        configureFooterButton(resetRecentButton,
-                              title: "Kategorie Zuletzt zurücksetzen",
-                              tint: AppTheme.ink,
-                              action: #selector(tappedResetRecent))
-        configureFooterButton(resetAllButton,
-                              title: "Alle Kategorien zurücksetzen",
-                              tint: .systemRed,
-                              action: #selector(tappedResetAll))
+        // V99 (#8): Standard grouped settings action rows identical to Color Palette Settings.
+        resetRecentButton.setLabel("Kategorie Zuletzt zurücksetzen", destructive: false)
+        resetRecentButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        resetRecentButton.addTarget(self, action: #selector(tappedResetRecent), for: .touchUpInside)
         addSubview(resetRecentButton)
+
+        resetActionsDivider.backgroundColor = AppTheme.border
+        addSubview(resetActionsDivider)
+
+        resetAllButton.setLabel("Alle Kategorien zurücksetzen", destructive: true)
+        resetAllButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        resetAllButton.addTarget(self, action: #selector(tappedResetAll), for: .touchUpInside)
         addSubview(resetAllButton)
 
         NotificationCenter.default.addObserver(
@@ -865,6 +898,7 @@ final class ObjectsSettingsView: UIView {
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.headerDivider.backgroundColor = AppTheme.border
             self.footerDivider.backgroundColor = AppTheme.border
+            self.resetActionsDivider.backgroundColor = AppTheme.border
             self.reload()
         }
 
@@ -875,23 +909,6 @@ final class ObjectsSettingsView: UIView {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-    }
-
-    private func configureFooterButton(_ button: UIButton,
-                                       title: String,
-                                       tint: UIColor,
-                                       action: Selector) {
-        button.setTitle(title, for: .normal)
-        button.setTitleColor(tint, for: .normal)
-        button.titleLabel?.font = AppTheme.futuraDemi(13.5)
-        button.backgroundColor = UIColor { trait in
-            trait.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.08)
-                : UIColor.black.withAlphaComponent(0.05)
-        }
-        button.layer.cornerRadius = 11
-        button.layer.cornerCurve = .continuous
-        button.addTarget(self, action: action, for: .touchUpInside)
     }
 
     @objc private func handleStoreChanged() {
@@ -1059,15 +1076,17 @@ final class ObjectsSettingsView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let sepH = 1 / max(1, window?.screen.scale ?? 2)
-        headerDivider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: sepH)
+        headerDivider.frame = CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: sepH)
         sectionHintLabel.frame = CGRect(x: 16, y: 10, width: max(40, bounds.width - 32), height: 18)
 
-        let footerH: CGFloat = 104
+        let footerH: CGFloat = 122
         let footerTop = max(44, bounds.height - footerH)
-        footerDivider.frame = CGRect(x: 0, y: footerTop, width: bounds.width, height: sepH)
+        footerDivider.frame = CGRect(x: 16, y: footerTop, width: max(0, bounds.width - 32), height: sepH)
         let btnW = max(80, bounds.width - 28)
-        resetRecentButton.frame = CGRect(x: 14, y: footerTop + 10, width: btnW, height: 38)
-        resetAllButton.frame = CGRect(x: 14, y: footerTop + 56, width: btnW, height: 38)
+        let rowH: CGFloat = 48
+        resetRecentButton.frame = CGRect(x: 14, y: footerTop + 12, width: btnW, height: rowH)
+        resetActionsDivider.frame = CGRect(x: 26, y: resetRecentButton.frame.maxY, width: max(0, btnW - 24), height: 1)
+        resetAllButton.frame = CGRect(x: 14, y: resetRecentButton.frame.maxY + 1, width: btnW, height: rowH)
 
         listScroll.frame = CGRect(x: 0, y: 34, width: bounds.width,
                                   height: max(1, footerTop - 36))
@@ -1141,19 +1160,35 @@ private final class CategorySettingsRowView: UIView {
         countLabel.textColor = AppTheme.muted
         addSubview(countLabel)
 
-        renameButton.setImage(UIImage(systemName: "pencil",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
-        renameButton.tintColor = AppTheme.penSelection
+        // V99 (#8): Rename uses the Bar 2 Pen icon (`BWPenBlack`/`BWPenWhite`);
+        // Delete uses the Lasso `…` delete icon (`B01Delete`).
+        renameButton.imageView?.contentMode = .scaleAspectFit
+        renameButton.imageEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
         renameButton.accessibilityLabel = "Umbenennen"
         renameButton.addTarget(self, action: #selector(didTapRename), for: .touchUpInside)
         addSubview(renameButton)
 
-        deleteButton.setImage(UIImage(systemName: "trash",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
+        let deleteIcon = UIImage(named: "B01Delete", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysTemplate)
+        deleteButton.setImage(deleteIcon, for: .normal)
+        deleteButton.imageView?.contentMode = .scaleAspectFit
+        deleteButton.imageEdgeInsets = UIEdgeInsets(top: 7, left: 7, bottom: 7, right: 7)
         deleteButton.tintColor = .systemRed
         deleteButton.accessibilityLabel = "Löschen"
         deleteButton.addTarget(self, action: #selector(didTapDelete), for: .touchUpInside)
         addSubview(deleteButton)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.updateRenameIcon()
+        }
+        updateRenameIcon()
+    }
+
+    private func updateRenameIcon() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let penArt = UIImage(named: dark ? "BWPenWhite" : "BWPenBlack", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
+        renameButton.setImage(penArt, for: .normal)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }

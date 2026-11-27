@@ -88,6 +88,10 @@ enum SelectionGeometry {
             }
         }
         for stroke in strokes {
+            if stroke.isTable, let tb = stroke.tableData?.bounds, !tb.isEmpty {
+                includeRect(tb)
+                continue
+            }
             if stroke.isNote {
                 includeRect(StickyNoteGeometry.rect(stroke))
                 continue
@@ -329,7 +333,8 @@ enum SelectionGeometry {
             SelectionCoverage.Polygon(points: polygon, aspect: aspect)
         return Set(strokes.compactMap { stroke -> UUID? in
             // V87 (#18): Locked images are permanently unselectable until unlocked in Settings.
-            if stroke.isLocked { return nil }
+            // V99 (#10): Tables are ignored by normal Lasso circling; they are selected by tapping a table line.
+            if stroke.isLocked || stroke.isTable { return nil }
             guard includePen || stroke.tool != .fineliner else { return nil }
             let halfWidth = paintedHalfWidth(for: stroke)
             let expandedMinX = minX - halfWidth, expandedMaxX = maxX + halfWidth
@@ -478,7 +483,7 @@ enum SelectionGeometry {
 
     static func hit(_ point: CGPoint, strokes: [InkStroke],
                     radius: CGFloat, includePen: Bool) -> UUID? {
-        for stroke in strokes.reversed() where !stroke.isLocked && (includePen || stroke.tool != .fineliner) {
+        for stroke in strokes.reversed() where !stroke.isLocked && !stroke.isTable && (includePen || stroke.tool != .fineliner) {
             if stroke.isNote && StickyNoteGeometry.contains(point, note: stroke) {
                 return stroke.id
             }
@@ -545,6 +550,14 @@ enum SelectionGeometry {
     static func transformed(_ stroke: InkStroke, by f: (CGPoint) -> CGPoint,
                             keepShape: Bool = false) -> InkStroke {
         var copy = stroke
+        if stroke.isTable, let td = stroke.tableData {
+            let refY = td.rowPositions.first ?? 0
+            let refX = td.columnPositions.first ?? 0
+            let cols = td.columnPositions.map { f(CGPoint(x: $0, y: refY)).x }.sorted()
+            let rows = td.rowPositions.map { f(CGPoint(x: refX, y: $0)).y }.sorted()
+            copy.tableData = TableData(columnPositions: cols, rowPositions: rows)
+            return copy
+        }
         if let open = stroke.noteOpenShape {
             var shifted = open
             shifted.start = f(open.start); shifted.end = f(open.end)
@@ -606,7 +619,12 @@ enum SelectionGeometry {
     }
 
     static func translated(_ stroke: InkStroke, dx: CGFloat, dy: CGFloat) -> InkStroke {
-        transformed(stroke, by: { CGPoint(x: $0.x + dx, y: $0.y + dy) }, keepShape: true)
+        if stroke.isTable, let td = stroke.tableData {
+            var copy = stroke
+            copy.tableData = td.translated(dx: dx, dy: dy)
+            return copy
+        }
+        return transformed(stroke, by: { CGPoint(x: $0.x + dx, y: $0.y + dy) }, keepShape: true)
     }
 
     static func rotated(_ stroke: InkStroke, around c: CGPoint, angle: CGFloat) -> InkStroke {

@@ -81,7 +81,7 @@ final class ObjectsLibraryStore {
     /// Haupt Stift (Fineliner/Kugelschreiber/Füller), Textmarker, Bleistift, Tape,
     /// Shapes, Formen (incl. Dynamic Curves/Elbows), Bilder, and Text. Nothing else (e.g. Sticky Notes).
     static func isObjectCompatible(_ stroke: InkStroke) -> Bool {
-        if stroke.isNote { return false }
+        if stroke.isNote || stroke.isTable { return false }
         if stroke.isImage { return true }
         if stroke.isText { return true }
         if stroke.shape != nil { return true }

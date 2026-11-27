@@ -1,9 +1,11 @@
 import UIKit
 
-/// V98 (#13): Centered modal window for "Objekt erstellen" (launched from the Lasso `…` menu).
-/// Shows an edge-to-edge tight transparency-checkerboard preview of compatible selected elements,
-/// a "Zu einem Bild umwandeln" switch (default OFF), and clean flows for
-/// "Kategorie auswählen" or "Kategorie mit Objekt erstellen".
+/// V98 (#13) & V99 (#7, #8): Centered native-styled modal window for "Objekt erstellen"
+/// (launched from the Lasso `…` menu). Matches `AccessoryBubble` / app settings aesthetics:
+/// crisp floating shadow container + surface card, inset title hairline, top-right 50×50
+/// GlassCloseButton, square checkerboard preview, native `AppTheme.modeRest` switch row,
+/// green-highlighted `AccessoryButton` mode cards, hoverable category rows, and full
+/// background touch/hover absorption.
 final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
     enum SaveDestination {
         case existingCategory(UUID)
@@ -14,9 +16,11 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
     var onConfirm: ((Bool, SaveDestination) -> Void)?
 
     private let backdrop = UIControl()
+    private let cardShadow = UIView()
     private let card = UIView()
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
+    private let headerDivider = UIView()
 
     private let previewChecker = TransparencyCheckerboardView(frame: .zero)
     private let previewImageView = UIImageView()
@@ -27,10 +31,9 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
     private let convertLabel = UILabel()
     private let convertSwitch = UISwitch()
 
-    private let modeControl = UISegmentedControl(items: [
-        "Kategorie auswählen",
-        "Kategorie mit Objekt erstellen"
-    ])
+    private let existingModeCard = AccessoryButton(frame: .zero)
+    private let createModeCard = AccessoryButton(frame: .zero)
+    private var isCreateNewMode = false
 
     // Mode 0: Select existing category
     private let categoryListScroll = UIScrollView()
@@ -43,7 +46,7 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
     private let nameField = UITextField()
     private let limitHintLabel = UILabel()
 
-    private let confirmButton = UIButton(type: .system)
+    private let confirmButton = AccessoryButton(frame: .zero)
     private var keyboardHeight: CGFloat = 0
     private let skippedIncompatibleCount: Int
 
@@ -52,21 +55,25 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         super.init(frame: .zero)
         backgroundColor = .clear
 
-        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.36)
+        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.38)
         backdrop.addTarget(self, action: #selector(tappedBackdrop), for: .touchUpInside)
         addSubview(backdrop)
+
+        // Outer shadow container so the crisp floating shadow is never clipped by `card`.
+        cardShadow.backgroundColor = .clear
+        cardShadow.layer.shadowColor = UIColor.black.cgColor
+        cardShadow.layer.shadowOpacity = 0.24
+        cardShadow.layer.shadowRadius = 26
+        cardShadow.layer.shadowOffset = CGSize(width: 0, height: 12)
+        addSubview(cardShadow)
 
         card.backgroundColor = AppTheme.surface
         card.layer.cornerRadius = 22
         card.layer.cornerCurve = .continuous
         card.layer.borderWidth = 1
         card.layer.borderColor = AppTheme.border.cgColor
-        card.layer.shadowColor = UIColor.black.cgColor
-        card.layer.shadowOpacity = 0.22
-        card.layer.shadowRadius = 24
-        card.layer.shadowOffset = CGSize(width: 0, height: 10)
         card.clipsToBounds = true
-        addSubview(card)
+        cardShadow.addSubview(card)
 
         titleLabel.text = "Objekt erstellen"
         titleLabel.font = AppTheme.futuraDemi(20)
@@ -77,7 +84,10 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         closeButton.addTarget(self, action: #selector(tappedClose), for: .touchUpInside)
         card.addSubview(closeButton)
 
-        // Square transparency checkerboard preview (NO inner shadow)
+        headerDivider.backgroundColor = AppTheme.border
+        card.addSubview(headerDivider)
+
+        // Square transparency checkerboard preview (zero inner shadow)
         previewChecker.tileSize = 10
         previewChecker.layer.cornerRadius = 16
         previewChecker.layer.cornerCurve = .continuous
@@ -99,19 +109,15 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         skippedHintLabel.text = skippedIncompatibleCount == 1
             ? "1 nicht kompatibles Element wurde entfernt."
             : "\(skippedIncompatibleCount) nicht kompatible Elemente wurden entfernt."
-        skippedHintLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+        skippedHintLabel.font = AppTheme.futuraDemi(11.5)
         skippedHintLabel.textColor = AppTheme.muted
         skippedHintLabel.textAlignment = .center
         skippedHintLabel.isHidden = skippedIncompatibleCount <= 0
         card.addSubview(skippedHintLabel)
 
-        // "Zu einem Bild umwandeln" switch row (default OFF)
-        convertRow.backgroundColor = UIColor { trait in
-            trait.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.07)
-                : UIColor.black.withAlphaComponent(0.04)
-        }
-        convertRow.layer.cornerRadius = 12
+        // "Zu einem Bild umwandeln" switch row matching app settings rows (`AppTheme.modeRest`)
+        convertRow.backgroundColor = AppTheme.modeRest
+        convertRow.layer.cornerRadius = 14
         convertRow.layer.cornerCurve = .continuous
         card.addSubview(convertRow)
 
@@ -124,20 +130,14 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         convertSwitch.onTintColor = AppTheme.penSelection
         convertRow.addSubview(convertSwitch)
 
-        // Mode selector
-        let hasExisting = !ObjectsLibraryStore.shared.categories.isEmpty
-        modeControl.selectedSegmentIndex = hasExisting ? 0 : 1
-        modeControl.selectedSegmentTintColor = AppTheme.penSelection
-        modeControl.setTitleTextAttributes([
-            .font: AppTheme.futuraDemi(12.5),
-            .foregroundColor: AppTheme.ink
-        ], for: .normal)
-        modeControl.setTitleTextAttributes([
-            .font: AppTheme.futuraDemi(12.5),
-            .foregroundColor: UIColor.white
-        ], for: .selected)
-        modeControl.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
-        card.addSubview(modeControl)
+        // Native two-card mode selector matching PenSettings / SelectionStrokeSettings cards
+        isCreateNewMode = ObjectsLibraryStore.shared.categories.isEmpty
+        configureModeCard(existingModeCard, title: "Kategorie auswählen",
+                          action: #selector(selectExistingMode))
+        configureModeCard(createModeCard, title: "Neue Kategorie",
+                          action: #selector(selectCreateMode))
+        card.addSubview(existingModeCard)
+        card.addSubview(createModeCard)
 
         // Mode 0: Existing category picker
         categoryListScroll.backgroundColor = .clear
@@ -146,7 +146,7 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         card.addSubview(categoryListScroll)
 
         emptyCategoriesLabel.text = "Noch keine Kategorien vorhanden.\nErstelle eine neue Kategorie mit diesem Objekt."
-        emptyCategoriesLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
+        emptyCategoriesLabel.font = AppTheme.futuraDemi(13)
         emptyCategoriesLabel.textColor = AppTheme.muted
         emptyCategoriesLabel.textAlignment = .center
         emptyCategoriesLabel.numberOfLines = 0
@@ -157,18 +157,14 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         card.addSubview(newCategoryContainer)
 
         nameField.placeholder = "Kategoriename eingeben"
-        nameField.font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        nameField.font = AppTheme.futuraDemi(15)
         nameField.textColor = AppTheme.ink
-        nameField.backgroundColor = UIColor { trait in
-            trait.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.09)
-                : UIColor.black.withAlphaComponent(0.05)
-        }
-        nameField.layer.cornerRadius = 12
+        nameField.backgroundColor = AppTheme.modeRest
+        nameField.layer.cornerRadius = 14
         nameField.layer.cornerCurve = .continuous
         nameField.layer.borderWidth = 1
         nameField.layer.borderColor = AppTheme.border.cgColor
-        nameField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+        nameField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
         nameField.leftViewMode = .always
         nameField.clearButtonMode = .whileEditing
         nameField.returnKeyType = .done
@@ -177,18 +173,20 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         nameField.addTarget(self, action: #selector(nameFieldChanged), for: .editingChanged)
         newCategoryContainer.addSubview(nameField)
 
-        limitHintLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+        limitHintLabel.font = AppTheme.futuraDemi(12)
         limitHintLabel.textColor = AppTheme.muted
         limitHintLabel.textAlignment = .left
         limitHintLabel.numberOfLines = 0
         newCategoryContainer.addSubview(limitHintLabel)
 
-        // Confirm button
+        // Confirm primary action button matching app's green pill button language
+        confirmButton.restingColor = AppTheme.penSelection
+        confirmButton.hoverSurfaceColor = AppTheme.penSelection.withAlphaComponent(0.88)
+        confirmButton.pressedSurfaceColor = UIColor(red: 0.25, green: 0.50, blue: 0.30, alpha: 1)
+        confirmButton.layer.cornerRadius = 15
+        confirmButton.layer.cornerCurve = .continuous
         confirmButton.titleLabel?.font = AppTheme.futuraDemi(15.5)
         confirmButton.setTitleColor(.white, for: .normal)
-        confirmButton.backgroundColor = AppTheme.penSelection
-        confirmButton.layer.cornerRadius = 13
-        confirmButton.layer.cornerCurve = .continuous
         confirmButton.addTarget(self, action: #selector(tappedConfirm), for: .touchUpInside)
         card.addSubview(confirmButton)
 
@@ -200,8 +198,10 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.card.layer.borderColor = AppTheme.border.cgColor
+            self.headerDivider.backgroundColor = AppTheme.border
             self.previewBorder.layer.borderColor = AppTheme.border.cgColor
             self.nameField.layer.borderColor = AppTheme.border.cgColor
+            self.syncModeVisibility()
         }
 
         rebuildCategoryRows()
@@ -212,6 +212,20 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    private func configureModeCard(_ button: AccessoryButton, title: String, action: Selector) {
+        button.restingColor = AppTheme.modeRest
+        button.selectedSurfaceColor = AppTheme.penSelection
+        button.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
+        button.pressedSurfaceColor = AppTheme.pressed
+        button.layer.cornerRadius = 13
+        button.layer.cornerCurve = .continuous
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.font = AppTheme.futuraDemi(13.5)
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.85
+        button.addTarget(self, action: action, for: .touchUpInside)
     }
 
     private func rebuildCategoryRows() {
@@ -257,18 +271,28 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         }
     }
 
-    @objc private func modeChanged() {
-        if modeControl.selectedSegmentIndex == 0 {
-            nameField.resignFirstResponder()
-        }
+    @objc private func selectExistingMode() {
+        guard isCreateNewMode else { return }
+        isCreateNewMode = false
+        nameField.resignFirstResponder()
+        syncModeVisibility()
+    }
+
+    @objc private func selectCreateMode() {
+        guard !isCreateNewMode else { return }
+        isCreateNewMode = true
         syncModeVisibility()
     }
 
     private func syncModeVisibility() {
-        let isCreateNew = modeControl.selectedSegmentIndex == 1
-        categoryListScroll.isHidden = isCreateNew
-        emptyCategoriesLabel.isHidden = isCreateNew || !ObjectsLibraryStore.shared.categories.isEmpty
-        newCategoryContainer.isHidden = !isCreateNew
+        existingModeCard.isSelectedMode = !isCreateNewMode
+        createModeCard.isSelectedMode = isCreateNewMode
+        existingModeCard.setTitleColor(!isCreateNewMode ? .white : AppTheme.ink, for: .normal)
+        createModeCard.setTitleColor(isCreateNewMode ? .white : AppTheme.ink, for: .normal)
+
+        categoryListScroll.isHidden = isCreateNewMode
+        emptyCategoriesLabel.isHidden = isCreateNewMode || !ObjectsLibraryStore.shared.categories.isEmpty
+        newCategoryContainer.isHidden = !isCreateNewMode
 
         let store = ObjectsLibraryStore.shared
         if store.canCreateCategory {
@@ -282,7 +306,7 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
             nameField.isEnabled = false
             nameField.alpha = 0.5
         }
-        confirmButton.setTitle(isCreateNew ? "Kategorie erstellen & sichern" : "In Kategorie sichern", for: .normal)
+        confirmButton.setTitle(isCreateNewMode ? "Kategorie mit Objekt erstellen" : "In Kategorie sichern", for: .normal)
         updateConfirmState()
         setNeedsLayout()
     }
@@ -292,9 +316,8 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
     }
 
     private func updateConfirmState() {
-        let isCreateNew = modeControl.selectedSegmentIndex == 1
         let enabled: Bool
-        if isCreateNew {
+        if isCreateNewMode {
             let trimmed = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             enabled = !trimmed.isEmpty && ObjectsLibraryStore.shared.canCreateCategory
         } else {
@@ -340,7 +363,7 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
 
     @objc private func tappedConfirm() {
         let convertToImg = convertSwitch.isOn
-        if modeControl.selectedSegmentIndex == 1 {
+        if isCreateNewMode {
             let trimmed = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, ObjectsLibraryStore.shared.canCreateCategory else { return }
             nameField.resignFirstResponder()
@@ -352,6 +375,12 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         }
     }
 
+    // V99 (#7): Fully absorb all touches so nothing in the background can react while open.
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+
     override func layoutSubviews() {
         super.layoutSubviews()
         backdrop.frame = bounds
@@ -361,27 +390,28 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
     private func layoutCard() {
         let safeTop = max(safeAreaInsets.top, 20) + 12
         let safeBottom = max(safeAreaInsets.bottom + 12, keyboardHeight + 12)
-        let maxH = max(360, bounds.height - safeTop - safeBottom)
-        let cardW = min(430, bounds.width - 32)
-        let desiredH: CGFloat = skippedIncompatibleCount > 0 ? 576 : 556
+        let maxH = max(380, bounds.height - safeTop - safeBottom)
+        let cardW = min(426, bounds.width - 32)
+        let desiredH: CGFloat = skippedIncompatibleCount > 0 ? 596 : 574
         let cardH = min(maxH, desiredH)
         let cardY = safeTop + max(0, (maxH - cardH) * 0.5)
-        card.frame = CGRect(x: (bounds.width - cardW) * 0.5, y: cardY, width: cardW, height: cardH)
+        cardShadow.frame = CGRect(x: (bounds.width - cardW) * 0.5, y: cardY, width: cardW, height: cardH)
+        card.frame = cardShadow.bounds
 
         let pad: CGFloat = 18
-        let closeSide: CGFloat = 40
-        closeButton.frame = CGRect(x: cardW - pad - closeSide, y: 14, width: closeSide, height: closeSide)
-        titleLabel.frame = CGRect(x: pad + closeSide, y: 18,
-                                  width: max(80, cardW - (pad + closeSide) * 2), height: 32)
+        closeButton.frame = CGRect(x: cardW - 62, y: 8, width: 50, height: 50)
+        titleLabel.frame = CGRect(x: 62, y: 16, width: max(80, cardW - 124), height: 34)
+        let sepH = 1 / max(1, window?.screen.scale ?? 2)
+        headerDivider.frame = CGRect(x: 16, y: 60, width: max(0, cardW - 32), height: sepH)
 
-        let previewSide: CGFloat = min(176, max(112, cardH - 372))
-        let previewY: CGFloat = 62
+        let previewSide: CGFloat = min(172, max(110, cardH - 392))
+        let previewY: CGFloat = 74
         previewChecker.frame = CGRect(x: (cardW - previewSide) * 0.5, y: previewY,
                                       width: previewSide, height: previewSide)
         previewImageView.frame = previewChecker.bounds
         previewBorder.frame = previewChecker.frame
 
-        var cursorY = previewChecker.frame.maxY + 8
+        var cursorY = previewChecker.frame.maxY + 10
         if skippedIncompatibleCount > 0 {
             skippedHintLabel.frame = CGRect(x: pad, y: cursorY, width: cardW - pad * 2, height: 18)
             cursorY += 22
@@ -396,10 +426,13 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         convertLabel.frame = CGRect(x: 14, y: 0, width: max(40, convertSwitch.frame.minX - 22), height: 48)
         cursorY = convertRow.frame.maxY + 12
 
-        modeControl.frame = CGRect(x: pad, y: cursorY, width: innerW, height: 34)
-        cursorY = modeControl.frame.maxY + 12
+        let tabGap: CGFloat = 8
+        let tabW = (innerW - tabGap) * 0.5
+        existingModeCard.frame = CGRect(x: pad, y: cursorY, width: tabW, height: 40)
+        createModeCard.frame = CGRect(x: pad + tabW + tabGap, y: cursorY, width: tabW, height: 40)
+        cursorY = existingModeCard.frame.maxY + 12
 
-        let confirmH: CGFloat = 46
+        let confirmH: CGFloat = 48
         confirmButton.frame = CGRect(x: pad, y: cardH - pad - confirmH, width: innerW, height: confirmH)
 
         let bodyH = max(72, confirmButton.frame.minY - cursorY - 12)
@@ -407,7 +440,7 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
 
         categoryListScroll.frame = bodyRect
         emptyCategoriesLabel.frame = bodyRect.insetBy(dx: 12, dy: 8)
-        let rowH: CGFloat = 48
+        let rowH: CGFloat = 50
         let gap: CGFloat = 6
         for (idx, row) in categoryOptionViews.enumerated() {
             row.frame = CGRect(x: 0, y: CGFloat(idx) * (rowH + gap), width: innerW, height: rowH)
@@ -416,8 +449,8 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         categoryListScroll.contentSize = CGSize(width: innerW, height: listH)
 
         newCategoryContainer.frame = bodyRect
-        nameField.frame = CGRect(x: 0, y: 4, width: innerW, height: 46)
-        limitHintLabel.frame = CGRect(x: 4, y: 58, width: innerW - 8, height: 36)
+        nameField.frame = CGRect(x: 0, y: 4, width: innerW, height: 48)
+        limitHintLabel.frame = CGRect(x: 4, y: 60, width: innerW - 8, height: 36)
     }
 }
 
@@ -427,14 +460,16 @@ private final class CreateCategoryRowButton: UIControl {
     private let nameLabel = UILabel()
     private let countLabel = UILabel()
     private let checkView = UIImageView()
+    private var isSelectedRow = false
+    private var isHovered = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        layer.cornerRadius = 11
+        layer.cornerRadius = 13
         layer.cornerCurve = .continuous
 
         thumbCard.backgroundColor = .white
-        thumbCard.layer.cornerRadius = 7
+        thumbCard.layer.cornerRadius = 8
         thumbCard.layer.borderWidth = 0.5
         thumbCard.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         thumbCard.isUserInteractionEnabled = false
@@ -450,7 +485,7 @@ private final class CreateCategoryRowButton: UIControl {
         nameLabel.isUserInteractionEnabled = false
         addSubview(nameLabel)
 
-        countLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+        countLabel.font = AppTheme.futuraDemi(11.5)
         countLabel.textColor = AppTheme.muted
         countLabel.textAlignment = .right
         countLabel.isUserInteractionEnabled = false
@@ -461,6 +496,9 @@ private final class CreateCategoryRowButton: UIControl {
         checkView.tintColor = AppTheme.penSelection
         checkView.isUserInteractionEnabled = false
         addSubview(checkView)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -481,22 +519,46 @@ private final class CreateCategoryRowButton: UIControl {
     }
 
     func setSelected(_ selected: Bool) {
-        backgroundColor = selected
-            ? AppTheme.penSelection.withAlphaComponent(0.14)
-            : UIColor { trait in
-                trait.userInterfaceStyle == .dark
-                    ? UIColor.white.withAlphaComponent(0.06)
-                    : UIColor.black.withAlphaComponent(0.035)
-            }
-        layer.borderWidth = selected ? 1.5 : 0
-        layer.borderColor = selected ? AppTheme.penSelection.cgColor : UIColor.clear.cgColor
-        checkView.isHidden = !selected
+        isSelectedRow = selected
+        updateSurface()
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let active = (gesture.state == .began || gesture.state == .changed)
+        guard active != isHovered else { return }
+        isHovered = active
+        updateSurface()
+    }
+
+    override var isHighlighted: Bool {
+        didSet { updateSurface() }
+    }
+
+    private func updateSurface() {
+        if isSelectedRow {
+            backgroundColor = AppTheme.penSelection.withAlphaComponent(0.15)
+            layer.borderWidth = 1.5
+            layer.borderColor = AppTheme.penSelection.cgColor
+        } else if isHighlighted {
+            backgroundColor = AppTheme.pressed
+            layer.borderWidth = 0
+            layer.borderColor = UIColor.clear.cgColor
+        } else if isHovered {
+            backgroundColor = AppTheme.pressed.withAlphaComponent(0.65)
+            layer.borderWidth = 1
+            layer.borderColor = AppTheme.border.cgColor
+        } else {
+            backgroundColor = AppTheme.modeRest
+            layer.borderWidth = 0
+            layer.borderColor = UIColor.clear.cgColor
+        }
+        checkView.isHidden = !isSelectedRow
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let h = bounds.height
-        let side: CGFloat = 32
+        let side: CGFloat = 34
         thumbCard.frame = CGRect(x: 10, y: (h - side) * 0.5, width: side, height: side)
         thumbView.frame = thumbCard.bounds.insetBy(dx: 4, dy: 4)
         checkView.frame = CGRect(x: bounds.width - 32, y: (h - 20) * 0.5, width: 20, height: 20)

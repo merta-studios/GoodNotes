@@ -2,6 +2,55 @@ import CoreImage
 import PencilKit
 import UIKit
 
+/// V99 (#10): Crisp Core Animation vector layer host for canvas tables.
+/// Lives strictly between Highlighter (Layer 0) and Shape Fills / Layer 1 so tables
+/// stay razor-sharp at any zoom level with zero bitmap memory and sub-millisecond drag updates.
+private final class TableVectorOverlayView: UIView {
+    private var shapeLayers: [CAShapeLayer] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func update(tables: [InkStroke], showOuterBorder: Bool, pageBounds: CGRect) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        while shapeLayers.count < tables.count {
+            let sl = CAShapeLayer()
+            sl.fillColor = nil
+            sl.lineCap = .square
+            sl.lineJoin = .miter
+            sl.lineDashPattern = nil
+            layer.addSublayer(sl)
+            shapeLayers.append(sl)
+        }
+        while shapeLayers.count > tables.count {
+            shapeLayers.removeLast().removeFromSuperlayer()
+        }
+
+        let scale = max(1, window?.screen.scale ?? UIScreen.main.scale)
+        for (idx, stroke) in tables.enumerated() {
+            let sl = shapeLayers[idx]
+            sl.frame = pageBounds
+            sl.contentsScale = scale
+            guard let td = stroke.tableData else {
+                sl.path = nil
+                continue
+            }
+            sl.path = TableGeometry.gridPath(for: td, showOuterBorder: showOuterBorder, in: pageBounds)
+            sl.strokeColor = PenPalette.color(stroke.appearance.color).cgColor
+            sl.lineWidth = max(0.5, pageBounds.width * CGFloat(max(TablePreferences.minWidthMM, stroke.appearance.widthMM)) / 148.0)
+        }
+    }
+}
+
 /// A non-interactive PencilKit display surface for committed strokes.
 /// NotebookView owns Pencil input; its legacy renderer paints active strokes
 /// in screen-resolved overlays between the matching semantic ink layers.
@@ -196,6 +245,7 @@ final class PencilKitProjectionView: UIView {
     private var lastConfiguredPageFrame = CGRect.zero
     private var lastConfiguredViewport = CGRect.null
     private var pageScale: CGFloat = 1
+    private let tableOverlay = TableVectorOverlayView(frame: .zero)
     private let fillOverlay = ProjectionOverlayView(frame: .zero)
     private let underlayObjectOverlay = ProjectionOverlayView(frame: .zero)
     private let crispUnderlayObjectView = UIImageView(frame: .zero)
@@ -330,6 +380,10 @@ final class PencilKitProjectionView: UIView {
             addSubview(liveOverlay)
 
             if layer == 0 {
+                // V99 (#10): Dedicated Table layer strictly ABOVE Highlighter (layer 0)
+                // and strictly BELOW Shape Fills & all non-highlighter content (layer 1+).
+                addSubview(tableOverlay)
+
                 fillOverlay.backgroundColor = .clear
                 fillOverlay.isOpaque = false
                 fillOverlay.isUserInteractionEnabled = false
@@ -417,6 +471,7 @@ final class PencilKitProjectionView: UIView {
             canvas.contentSize = Self.referenceSize
             canvas.contentOffset = .zero
         }
+        tableOverlay.frame = pageBounds
         fillOverlay.frame = pageBounds
         for container in highResolutionTileContainers { container.frame = pageBounds }
         underlayObjectOverlay.frame = pageBounds
@@ -1371,6 +1426,7 @@ final class PencilKitProjectionView: UIView {
         // Only Locked Background Images (underlay) & Paper Highlighters (Layer 0) are outside Layer 1!
         for stroke in visible {
             if stroke.isImage && stroke.isLocked { continue }
+            if stroke.isTable { continue } // Drawn exclusively in dedicated `tableOverlay` above Highlighter.
             if stroke.noteParent != nil { continue } // Drawn atomically inside its parent Sticky Note!
             if stroke.tool == .eraser || stroke.tool == .lasso { continue }
 
@@ -1401,14 +1457,17 @@ final class PencilKitProjectionView: UIView {
                     flushPK(); flushPencil()
                     segments.append(.shapeFill(fill))
                 }
-                if stroke.tool == .pencil && !stroke.isClosedFragment {
-                    hasHybrid = true
-                    flushPK()
-                    pendingPencil.append(PencilTileEntry(stroke: stroke,
-                                                         bounds: Self.referenceBounds(for: stroke)))
-                } else {
-                    flushPencil()
-                    pendingPK.append(contentsOf: Self.cachedProjectedStrokes(for: stroke))
+                let hideOutline = stroke.appearance.hideOutline && stroke.isClosedGeometricShape
+                if !hideOutline {
+                    if stroke.tool == .pencil && !stroke.isClosedFragment {
+                        hasHybrid = true
+                        flushPK()
+                        pendingPencil.append(PencilTileEntry(stroke: stroke,
+                                                             bounds: Self.referenceBounds(for: stroke)))
+                    } else {
+                        flushPencil()
+                        pendingPK.append(contentsOf: Self.cachedProjectedStrokes(for: stroke))
+                    }
                 }
                 if let arrows = Self.arrowheadEntry(for: stroke) {
                     hasHybrid = true
@@ -1564,6 +1623,7 @@ final class PencilKitProjectionView: UIView {
         committedSourceStrokes = strokes
         committedSourceCount = strokes.count
         rebuildProjectedDrawingsFromSource()
+        refreshTableOverlay()
         fillOverlay.setNeedsDisplay()
         refreshCrispObjects(scope: .both, contentChanged: true)
         if allowsHighResolutionRefresh {
@@ -1583,10 +1643,17 @@ final class PencilKitProjectionView: UIView {
         let affectsTiledLayers = committedSourceStrokes.contains { stroke in
             changedIDs.contains(stroke.id) &&
             !(stroke.isImage && stroke.isLocked) &&
+            !stroke.isTable &&
             stroke.tool != .eraser && stroke.tool != .lasso
+        }
+        let affectsTables = committedSourceStrokes.contains { stroke in
+            changedIDs.contains(stroke.id) && stroke.isTable
         }
         let affectsUnderlay = committedSourceStrokes.contains { stroke in
             changedIDs.contains(stroke.id) && stroke.isImage && stroke.isLocked
+        }
+        if affectsTables {
+            refreshTableOverlay()
         }
         guard affectsTiledLayers else {
             if affectsUnderlay {
@@ -1621,6 +1688,14 @@ final class PencilKitProjectionView: UIView {
                          revision: UInt64, dirtyRect: CGRect? = nil,
                          allowsHighResolutionRefresh: Bool = true) -> Bool {
         guard previousSourceCount == committedSourceCount else { return false }
+        if stroke.isTable {
+            committedSourceStrokes.append(stroke)
+            committedSourceCount += 1
+            committedRevision = revision
+            refreshTableOverlay()
+            onCommittedTilesSwapped?()
+            return true
+        }
         if stroke.isImage && stroke.isLocked {
             committedSourceStrokes.append(stroke)
             committedSourceCount += 1
@@ -1723,7 +1798,18 @@ final class PencilKitProjectionView: UIView {
     }
 
     func invalidateDecorations() {
+        refreshTableOverlay()
         fillOverlay.setNeedsDisplay()
+    }
+
+    func refreshTableOverlay() {
+        let visibleTables = committedSourceStrokes.filter {
+            $0.isTable && !hiddenStrokeIDs.contains($0.id)
+        }
+        let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
+        tableOverlay.update(tables: visibleTables,
+                            showOuterBorder: TablePreferences.shared.showOuterBorder,
+                            pageBounds: pageBounds)
     }
 
     private static func cachedProjectedStrokes(for stroke: InkStroke) -> [PKStroke] {
@@ -1905,6 +1991,8 @@ final class PencilKitProjectionView: UIView {
     }
 
     private static func makeStrokes(_ stroke: InkStroke) -> [PKStroke] {
+        guard !stroke.isTable else { return [] }
+        if stroke.appearance.hideOutline && stroke.isClosedGeometricShape { return [] }
         guard let first = stroke.samples.first else { return [] }
         let appearance = stroke.appearance
         let requestedReferenceWidth = CGFloat(max(0.1, appearance.widthMM) / 148) *

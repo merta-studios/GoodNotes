@@ -14,6 +14,7 @@ enum SqueezeTool: String, CaseIterable, Equatable {
     case forms
     case note
     case laser
+    case table
 
     var accessibilityTitle: String {
         switch self {
@@ -30,6 +31,7 @@ enum SqueezeTool: String, CaseIterable, Equatable {
         case .forms: return "Formen"
         case .note: return "Notizzettel"
         case .laser: return "Laser Pointer"
+        case .table: return "Tabelle"
         }
     }
 }
@@ -585,6 +587,9 @@ private final class RadialHistoryScrubView: UIView {
         let fullCircleSlots: Int
         let undoDisplayedSteps: Int
         let redoDisplayedSteps: Int
+        let maxUndoReachable: Int
+        let maxRedoReachable: Int
+        let currentStepFloat: CGFloat
         let partialPath: UIBezierPath?
     }
 
@@ -631,16 +636,53 @@ private final class RadialHistoryScrubView: UIView {
         // 2. Centered radial step divider lines identical to the Undo–Blitz divider.
         // Dividers sit at half-step midpoints (k + 0.5) * anglePerStep so the Undo button
         // fits cleanly in the space between each pair of dividers.
+        // V99 (#2): When approaching an Undo or Redo limit on the full circular track,
+        // the FIRST divider behind the limit becomes completely transparent (alpha = 0)
+        // and dividers further behind gradually fade back to full visibility.
         let divInner = spec.inner + 10
         let divOuter = spec.outer - 10
-        ctx.setStrokeColor(AppTheme.border.cgColor)
+        let baseBorderColor = AppTheme.border.resolvedColor(with: traitCollection)
+        var baseR: CGFloat = 0.5, baseG: CGFloat = 0.5, baseB: CGFloat = 0.5, baseA: CGFloat = 1
+        baseBorderColor.getRed(&baseR, green: &baseG, blue: &baseB, alpha: &baseA)
         ctx.setLineWidth(1.0)
         ctx.setLineCap(.round)
         if spec.isFullCircle {
             let count = max(1, spec.fullCircleSlots)
+            let undoLimit = -CGFloat(spec.maxUndoReachable)
+            let redoLimit = CGFloat(spec.maxRedoReachable)
+            let fadeRange: CGFloat = 3.5
+            let distUndo = max(0, spec.currentStepFloat - undoLimit)
+            let distRedo = max(0, redoLimit - spec.currentStepFloat)
+            let proxUndo = max(0, min(1, 1.0 - distUndo / fadeRange))
+            let proxRedo = max(0, min(1, 1.0 - distRedo / fadeRange))
+
+            // Modular index of the FIRST divider directly behind each limit:
+            // Divider k lies at (k + 0.5); first behind undoLimit is (undoLimit - 0.5) => k = -maxUndo - 1.
+            // First behind redoLimit is (redoLimit + 0.5) => k = maxRedo.
+            let firstBehindUndo = ((-spec.maxUndoReachable - 1) % count + count) % count
+            let firstBehindRedo = ((spec.maxRedoReachable) % count + count) % count
+
+            func behindAlpha(_ behind: Int) -> CGFloat {
+                switch behind {
+                case 0: return 0.0   // First divider directly behind limit: completely transparent
+                case 1: return 0.28  // 2nd behind limit: faintly visible again
+                case 2: return 0.58  // 3rd behind limit: clearly returning
+                case 3: return 0.84  // 4th behind limit: nearly full opacity
+                default: return 1.0
+                }
+            }
+
             for k in 0..<count {
+                let behindUndo = ((firstBehindUndo - k) % count + count) % count
+                let behindRedo = ((k - firstBehindRedo) % count + count) % count
+                let alphaUndo = 1.0 - proxUndo * (1.0 - behindAlpha(behindUndo))
+                let alphaRedo = 1.0 - proxRedo * (1.0 - behindAlpha(behindRedo))
+                let factor = min(alphaUndo, alphaRedo)
+                guard factor > 0.01 else { continue }
                 let theta = spec.startAngle + spec.redoSign * (CGFloat(k) + 0.5) * spec.anglePerStep
                 let c = cos(theta), s = sin(theta)
+                ctx.setStrokeColor(UIColor(red: baseR, green: baseG, blue: baseB,
+                                           alpha: baseA * factor).cgColor)
                 ctx.move(to: CGPoint(x: spec.center.x + divInner * c,
                                      y: spec.center.y + divInner * s))
                 ctx.addLine(to: CGPoint(x: spec.center.x + divOuter * c,
@@ -650,6 +692,7 @@ private final class RadialHistoryScrubView: UIView {
         } else {
             let minSlot = -spec.undoDisplayedSteps
             let maxSlot = spec.redoDisplayedSteps
+            ctx.setStrokeColor(baseBorderColor.cgColor)
             if minSlot < maxSlot {
                 for k in minSlot..<maxSlot {
                     let theta = spec.startAngle + spec.redoSign * (CGFloat(k) + 0.5) * spec.anglePerStep
@@ -739,13 +782,14 @@ private final class SecondaryRadialOutlineOverlayView: UIView {
         let dark = traitCollection.userInterfaceStyle == .dark
 
         if let shadow = edgeShadowSpec, (shadow.showLeading || shadow.showTrailing) {
+            // V99 (#1): In iPad Dark Mode, scroll bar edge shadows render white so they read cleanly on dark surfaces.
             let edgeColor = dark
-                ? UIColor(white: 0.0, alpha: 0.44).cgColor
+                ? UIColor(white: 1.0, alpha: 0.30).cgColor
                 : UIColor(white: 0.45, alpha: 0.30).cgColor
             let midColor = dark
-                ? UIColor(white: 0.0, alpha: 0.14).cgColor
+                ? UIColor(white: 1.0, alpha: 0.10).cgColor
                 : UIColor(white: 0.45, alpha: 0.10).cgColor
-            let clearColor = (dark ? UIColor.black : UIColor(white: 0.45, alpha: 1))
+            let clearColor = (dark ? UIColor.white : UIColor(white: 0.45, alpha: 1))
                 .withAlphaComponent(0).cgColor
             if let gradient = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
@@ -824,13 +868,14 @@ private final class RadialShadowOverlayView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(), let spec else { return }
         let dark = traitCollection.userInterfaceStyle == .dark
 
+        // V99 (#1): In iPad Dark Mode, tool scroll bar shadows are white.
         let edgeColor = dark
-            ? UIColor(white: 0.0, alpha: 0.50).cgColor
+            ? UIColor(white: 1.0, alpha: 0.36).cgColor
             : UIColor(white: 0.45, alpha: 0.36).cgColor
         let midColor = dark
-            ? UIColor(white: 0.0, alpha: 0.16).cgColor
+            ? UIColor(white: 1.0, alpha: 0.12).cgColor
             : UIColor(white: 0.45, alpha: 0.12).cgColor
-        let clearColor = (dark ? UIColor.black : UIColor(white: 0.45, alpha: 1))
+        let clearColor = (dark ? UIColor.white : UIColor(white: 0.45, alpha: 1))
             .withAlphaComponent(0).cgColor
 
         ctx.saveGState()
@@ -1110,6 +1155,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     private var scrubMaxUndoReachable: Int = 0
     private var scrubMaxRedoReachable: Int = 0
     private var scrubSignedStep: Int = 0
+    private var scrubRawSignedAngle: CGFloat = 0
     private var scrubSignedAngle: CGFloat = 0
     private var scrubLastTouchAngle: CGFloat = 0
     private var scrubPartialArcPath: UIBezierPath?
@@ -1373,6 +1419,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         case .forms: return "BWFormsTool"
         case .note: return "BWNote"
         case .laser: return "BWLaser"
+        case .table: return "B01Table"
         }
     }
 
@@ -1588,6 +1635,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         isHistoryScrubbing = false
         scrubDidIgnoreZeroDrag = false
         scrubSignedStep = 0
+        scrubRawSignedAngle = 0
         scrubSignedAngle = 0
         scrubPartialArcPath = nil
         historyScrubOverlay.isHidden = true
@@ -2633,7 +2681,11 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
             let minAngle = -CGFloat(scrubMaxUndoReachable) * anglePerStep
             let maxAngle = CGFloat(scrubMaxRedoReachable) * anglePerStep
-            scrubSignedAngle = max(minAngle, min(maxAngle, initialSignedDelta))
+            // V99 (#2): Track the TRUE unwrapped polar angle unclamped so overshooting a limit
+            // and moving back keeps the knob pinned at the limit until the Pencil/finger actually
+            // crosses back into [minAngle, maxAngle].
+            scrubRawSignedAngle = initialSignedDelta
+            scrubSignedAngle = max(minAngle, min(maxAngle, scrubRawSignedAngle))
             scrubLastTouchAngle = curAng
 
             setActiveOuterBar(.none, animated: true)
@@ -2643,7 +2695,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
             historyScrubOverlay.isHidden = false
             historyScrubOverlay.alpha = 0
-            updateHistoryScrubVisuals(using: geo, snapSpring: false)
+            updateHistoryScrubVisuals(using: geo)
 
             UIView.animate(withDuration: 0.14, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
@@ -2656,13 +2708,15 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                 min(scrubMaxRedoReachable, Int((scrubSignedAngle / anglePerStep).rounded())))
             if initialSignedStep != scrubSignedStep {
                 scrubSignedStep = initialSignedStep
-                updateHistoryScrubVisuals(using: geo, snapSpring: true)
+                updateHistoryScrubVisuals(using: geo)
                 onHistoryScrubChanged?(abs(initialSignedStep), initialSignedStep > 0)
             }
             return
         }
 
-        // V98 (#8): Pure polar angle around the circle's TRUE center — radius from center never matters!
+        // V99 (#2): Pure unwrapped polar angle around the circle's TRUE center — NEVER clamped
+        // before deriving the displayed clamped angle, so the knob follows the Pencil/finger 1:1
+        // and never prematurely slides back from a limit while the input is still past the limit!
         let dxCenter = current.x - geo.center.x
         let dyCenter = current.y - geo.center.y
         guard (dxCenter * dxCenter + dyCenter * dyCenter) > 4 else { return }
@@ -2672,7 +2726,8 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
         let minAngle = -CGFloat(scrubMaxUndoReachable) * Self.scrubAnglePerStep
         let maxAngle = CGFloat(scrubMaxRedoReachable) * Self.scrubAnglePerStep
-        scrubSignedAngle = max(minAngle, min(maxAngle, scrubSignedAngle + dAng * scrubRedoSign))
+        scrubRawSignedAngle += dAng * scrubRedoSign
+        scrubSignedAngle = max(minAngle, min(maxAngle, scrubRawSignedAngle))
 
         let targetSignedStep = max(-scrubMaxUndoReachable,
             min(scrubMaxRedoReachable, Int((scrubSignedAngle / Self.scrubAnglePerStep).rounded())))
@@ -2682,37 +2737,19 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             scrubSignedStep = targetSignedStep
             onHistoryScrubChanged?(abs(targetSignedStep), targetSignedStep > 0)
         }
-        updateHistoryScrubVisuals(using: geo, snapSpring: didStepChange)
+        updateHistoryScrubVisuals(using: geo)
     }
 
-    private func updateHistoryScrubVisuals(using geo: ArcGeometry, snapSpring: Bool = false) {
-        // V98 (#8): Elastic detent snapping between the radial dividers!
-        // Slot centers sit at integer multiples of `scrubAnglePerStep`; dividers sit at half-steps.
-        // The knob hugs its current slot with elastic pull toward the divider and pops cleanly
-        // into the next slot the instant the polar ray crosses the divider.
+    private func updateHistoryScrubVisuals(using geo: ArcGeometry) {
+        // V99 (#2): Exact 1:1 angular lock directly on the Pencil/finger polar ray (clamped to limits).
         let stepFloat = scrubSignedAngle / Self.scrubAnglePerStep
-        let nearestStep = CGFloat(max(-scrubMaxUndoReachable,
-            min(scrubMaxRedoReachable, Int(stepFloat.rounded()))))
-        let frac = max(-0.5, min(0.5, stepFloat - nearestStep))
-        let norm = min(1.0, abs(frac) * 2.0)
-        let elasticOffset = (frac >= 0 ? 1.0 : -1.0) * pow(norm, 2.4) * 0.24
-        let detentedSignedAngle = (nearestStep + elasticOffset) * Self.scrubAnglePerStep
-
-        let knobAngle = scrubStartAngle + scrubRedoSign * detentedSignedAngle
+        let knobAngle = scrubStartAngle + scrubRedoSign * scrubSignedAngle
         let targetCenter = CGPoint(
             x: geo.center.x + geo.radius * cos(knobAngle),
             y: geo.center.y + geo.radius * sin(knobAngle))
 
-        if snapSpring {
-            UIView.animate(withDuration: 0.14, delay: 0, usingSpringWithDamping: 0.72,
-                           initialSpringVelocity: 0.4,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.undoScrubButton.center = targetCenter
-            }
-        } else {
-            undoScrubButton.layer.removeAnimation(forKey: "position")
-            undoScrubButton.center = targetCenter
-        }
+        undoScrubButton.layer.removeAnimation(forKey: "position")
+        undoScrubButton.center = targetCenter
 
         historyScrubOverlay.spec = RadialHistoryScrubView.Spec(
             center: geo.center,
@@ -2726,6 +2763,9 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             fullCircleSlots: Self.scrubStepsPerFullCircle,
             undoDisplayedSteps: scrubUndoDisplayedSteps,
             redoDisplayedSteps: scrubRedoDisplayedSteps,
+            maxUndoReachable: scrubMaxUndoReachable,
+            maxRedoReachable: scrubMaxRedoReachable,
+            currentStepFloat: stepFloat,
             partialPath: scrubPartialArcPath)
     }
 
@@ -2736,6 +2776,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
         isHistoryScrubbing = false
         scrubSignedStep = 0
+        scrubRawSignedAngle = 0
         scrubSignedAngle = 0
         onHistoryScrubEnded?(cancelled)
 

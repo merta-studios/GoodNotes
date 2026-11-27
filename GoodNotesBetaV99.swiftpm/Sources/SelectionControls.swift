@@ -379,7 +379,8 @@ final class ArrowheadBarPopoverView: UIView {
             let btn = AccessoryButton(frame: .zero)
             btn.restingColor = .clear
             btn.selectedSurfaceColor = AppTheme.penSelection
-            btn.layer.cornerRadius = 15
+            // V99 (#4): Maximally round circular buttons inside the 40 pt stadium pill bar.
+            btn.layer.cornerRadius = 18
             btn.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
             styleButtons.append((style, btn))
             addSubview(btn)
@@ -412,9 +413,11 @@ final class ArrowheadBarPopoverView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // Identical 36×36 square buttons and 7 pt margins/gaps as SelectionActionBar.
+        layer.cornerRadius = bounds.height * 0.5
+        // Identical 36×36 circular buttons and 7 pt margins/gaps as SelectionActionBar.
         for (idx, (_, btn)) in styleButtons.enumerated() {
             btn.frame = CGRect(x: 7 + CGFloat(idx) * 43, y: 2, width: 36, height: 36)
+            btn.layer.cornerRadius = btn.bounds.height * 0.5
         }
     }
 
