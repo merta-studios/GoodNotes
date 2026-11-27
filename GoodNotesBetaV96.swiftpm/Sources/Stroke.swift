@@ -78,15 +78,17 @@ struct InkShape: Codable, Equatable {
     var draggedCorner: Int = 0
     var vertices: [CGPoint] = []
     var rotation: CGFloat = 0
+    /// V96 (#10, #12): Corner rounding fraction in 0...1 for `.rectangle` and `.polyline`.
+    var cornerRounding: CGFloat = 0
 
     enum CodingKeys: String, CodingKey {
-        case kind, start, end, middle, corners, draggedCorner, vertices, rotation
+        case kind, start, end, middle, corners, draggedCorner, vertices, rotation, cornerRounding
     }
 
     init(kind: InkShapeKind, start: CGPoint, end: CGPoint,
          middle: CGPoint = .zero, corners: [CGPoint] = [],
          draggedCorner: Int = 0, vertices: [CGPoint] = [],
-         rotation: CGFloat = 0) {
+         rotation: CGFloat = 0, cornerRounding: CGFloat = 0) {
         self.kind = kind
         self.start = start
         self.end = end
@@ -95,6 +97,7 @@ struct InkShape: Codable, Equatable {
         self.draggedCorner = draggedCorner
         self.vertices = vertices
         self.rotation = rotation
+        self.cornerRounding = max(0, min(1, cornerRounding))
     }
 
     init(from decoder: Decoder) throws {
@@ -107,6 +110,14 @@ struct InkShape: Codable, Equatable {
         draggedCorner = try container.decodeIfPresent(Int.self, forKey: .draggedCorner) ?? 0
         vertices = try container.decodeIfPresent([CGPoint].self, forKey: .vertices) ?? []
         rotation = try container.decodeIfPresent(CGFloat.self, forKey: .rotation) ?? 0
+        cornerRounding = max(0, min(1, try container.decodeIfPresent(CGFloat.self, forKey: .cornerRounding) ?? 0))
+    }
+
+    var supportsCornerRounding: Bool {
+        switch kind {
+        case .rectangle, .polyline: return true
+        default: return false
+        }
     }
 
     var isClosed: Bool {
@@ -268,6 +279,10 @@ struct InkShape: Codable, Equatable {
             return outline
         case .rectangle:
             let vertices = normalizedCorners()
+            if cornerRounding > 0.001 {
+                return Self.roundedPolygonPoints(vertices: vertices, closed: true,
+                                                 rounding: cornerRounding)
+            }
             var outline: [CGPoint] = []
             for side in 0..<4 {
                 let a: CGPoint = vertices[side]
@@ -283,6 +298,17 @@ struct InkShape: Codable, Equatable {
             return outline
         case .polyline:
             guard vertices.count > 1 else { return vertices }
+            if cornerRounding > 0.001 && vertices.count >= 3 {
+                if isClosed && vertices.count >= 4 {
+                    return Self.roundedPolygonPoints(vertices: Array(vertices.dropLast()),
+                                                     closed: true,
+                                                     rounding: cornerRounding)
+                } else {
+                    return Self.roundedPolygonPoints(vertices: vertices,
+                                                     closed: false,
+                                                     rounding: cornerRounding)
+                }
+            }
             var outline: [CGPoint] = []
             for side in 0..<(vertices.count - 1) {
                 let a = vertices[side], b = vertices[side + 1]
@@ -314,6 +340,130 @@ struct InkShape: Codable, Equatable {
             }
             return outline
         }
+    }
+
+    /// V96 (#10, #12): Generates dense normalized contour points with exact circular-fillet
+    /// corner rounding in physical page-aspect space for `.rectangle` and `.polyline`.
+    static func roundedPolygonPoints(vertices: [CGPoint], closed: Bool, rounding: CGFloat) -> [CGPoint] {
+        let n = vertices.count
+        guard n >= 2 else { return vertices }
+        let aspect = InkGeometry.pageAspect
+        let frac = max(0, min(1, rounding))
+        let phys = vertices.map { CGPoint(x: $0.x, y: $0.y * aspect) }
+
+        struct CornerFillet {
+            let entry: CGPoint
+            let exit: CGPoint
+            let arcPoints: [CGPoint]
+        }
+
+        var fillets: [CornerFillet] = []
+        fillets.reserveCapacity(n)
+
+        for i in 0..<n {
+            let curr = phys[i]
+            if !closed && (i == 0 || i == n - 1) {
+                fillets.append(CornerFillet(entry: curr, exit: curr, arcPoints: [curr]))
+                continue
+            }
+            let prev = phys[(i - 1 + n) % n]
+            let next = phys[(i + 1) % n]
+            let inX = prev.x - curr.x, inY = prev.y - curr.y
+            let outX = next.x - curr.x, outY = next.y - curr.y
+            let len1 = hypot(inX, inY)
+            let len2 = hypot(outX, outY)
+            guard len1 > 1e-6, len2 > 1e-6 else {
+                fillets.append(CornerFillet(entry: curr, exit: curr, arcPoints: [curr]))
+                continue
+            }
+            let u1 = CGPoint(x: inX / len1, y: inY / len1)
+            let u2 = CGPoint(x: outX / len2, y: outY / len2)
+            let dotVal = max(-1, min(1, u1.x * u2.x + u1.y * u2.y))
+            let trim = min(len1, len2) * 0.5 * frac
+            guard trim > 1e-6 else {
+                fillets.append(CornerFillet(entry: curr, exit: curr, arcPoints: [curr]))
+                continue
+            }
+            let entry = CGPoint(x: curr.x + u1.x * trim, y: curr.y + u1.y * trim)
+            let exit = CGPoint(x: curr.x + u2.x * trim, y: curr.y + u2.y * trim)
+            let halfAngle = acos(dotVal) * 0.5
+            let bx = u1.x + u2.x, by = u1.y + u2.y
+            let bLen = hypot(bx, by)
+            var arcPts: [CGPoint] = []
+            if abs(dotVal) < 0.9995 && halfAngle > 0.01 && halfAngle < (.pi * 0.5 - 0.01) && bLen > 1e-6 {
+                let radius = trim * tan(halfAngle)
+                let distToCenter = trim / cos(halfAngle)
+                let center = CGPoint(x: curr.x + (bx / bLen) * distToCenter,
+                                     y: curr.y + (by / bLen) * distToCenter)
+                let a1 = atan2(entry.y - center.y, entry.x - center.x)
+                let a2 = atan2(exit.y - center.y, exit.x - center.x)
+                let delta = atan2(sin(a2 - a1), cos(a2 - a1))
+                let arcSteps = 12
+                arcPts.reserveCapacity(arcSteps + 1)
+                for step in 0...arcSteps {
+                    let a = a1 + delta * (CGFloat(step) / CGFloat(arcSteps))
+                    arcPts.append(CGPoint(x: center.x + radius * cos(a),
+                                          y: center.y + radius * sin(a)))
+                }
+            } else {
+                let steps = 8
+                arcPts.reserveCapacity(steps + 1)
+                for step in 0...steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    let u = 1 - t
+                    arcPts.append(CGPoint(
+                        x: u * u * entry.x + 2 * u * t * curr.x + t * t * exit.x,
+                        y: u * u * entry.y + 2 * u * t * curr.y + t * t * exit.y))
+                }
+            }
+            fillets.append(CornerFillet(entry: entry, exit: exit, arcPoints: arcPts))
+        }
+
+        var physOutline: [CGPoint] = []
+        let segmentCount = closed ? n : (n - 1)
+        for i in 0..<n {
+            for pt in fillets[i].arcPoints {
+                if let last = physOutline.last,
+                   hypot(pt.x - last.x, pt.y - last.y) < 1e-6 { continue }
+                physOutline.append(pt)
+            }
+            if i < segmentCount {
+                let a = fillets[i].exit
+                let b = fillets[(i + 1) % n].entry
+                let segLen = hypot(b.x - a.x, b.y - a.y)
+                if segLen > 1e-5 {
+                    let subSteps = 12
+                    for s in 1..<subSteps {
+                        let t = CGFloat(s) / CGFloat(subSteps)
+                        physOutline.append(CGPoint(x: a.x + (b.x - a.x) * t,
+                                                   y: a.y + (b.y - a.y) * t))
+                    }
+                }
+            }
+        }
+        if closed, let first = physOutline.first {
+            if let last = physOutline.last, hypot(first.x - last.x, first.y - last.y) > 1e-6 {
+                physOutline.append(first)
+            }
+        }
+        return physOutline.map { CGPoint(x: $0.x, y: $0.y / aspect) }
+    }
+
+    /// Closed interior fill path mapped into `frame`, honoring `cornerRounding` when set.
+    func fillCGPath(in frame: CGRect) -> CGPath? {
+        guard isClosed else { return nil }
+        let outline = points()
+        guard outline.count >= 3 else { return nil }
+        let path = CGMutablePath()
+        let first = CGPoint(x: frame.minX + outline[0].x * frame.width,
+                            y: frame.minY + outline[0].y * frame.height)
+        path.move(to: first)
+        for pt in outline.dropFirst() {
+            path.addLine(to: CGPoint(x: frame.minX + pt.x * frame.width,
+                                     y: frame.minY + pt.y * frame.height))
+        }
+        path.closeSubpath()
+        return path
     }
 }
 

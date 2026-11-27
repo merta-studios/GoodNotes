@@ -15,6 +15,8 @@ class AccessoryButton: UIButton {
         didSet { if restingTransform != oldValue { refreshSurface() } }
     }
     var wasPressedByPencil = false
+    var animatePressScale = false
+    var onPressedChange: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -36,7 +38,10 @@ class AccessoryButton: UIButton {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     override var isHighlighted: Bool { didSet {
-        if isHighlighted != oldValue { refreshSurface(animated: true) }
+        if isHighlighted != oldValue {
+            refreshSurface(animated: true)
+            onPressedChange?()
+        }
     } }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -53,8 +58,8 @@ class AccessoryButton: UIButton {
             x: isHighlighted ? 0.94 : 1, y: isHighlighted ? 0.94 : 1)
         // Rebuilding swatches and rotating the dock must not enqueue dozens of
         // overlapping animations. Only a real hover/press gets a short fade.
-        if animated && window != nil && !isHighlighted {
-            UIView.animate(withDuration: 0.13, delay: 0,
+        if animated && window != nil && (!isHighlighted || animatePressScale) {
+            UIView.animate(withDuration: animatePressScale ? 0.16 : 0.13, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.backgroundColor = color
                 self.transform = transform
@@ -246,6 +251,11 @@ final class EraserSizeButton: UIButton {
 
     override var isHighlighted: Bool { didSet { setNeedsDisplay() } }
 
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let r = max(14, min(diameter, min(bounds.width, bounds.height)) * 0.5)
+        return hypot(point.x - bounds.midX, point.y - bounds.midY) <= r + 2
+    }
+
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let diameter = min(self.diameter, min(bounds.width, bounds.height) - 2)
@@ -298,6 +308,9 @@ final class AccessoryBubble: UIView {
     /// (excluding the 12pt pointer triangle so scrolled rows never spill over
     /// the bottom edge when pointing upward).
     var clipsContentToBody = false { didSet { setNeedsLayout() } }
+    /// V96 (#5): Keep the pointer tip directly aligned under edge buttons (e.g. Bar 2 `…`)
+    /// by reducing corner rounding instead of shifting the arrow inward.
+    var prefersExactPointerPosition = false { didSet { setNeedsLayout() } }
     private let shape = CAShapeLayer()
     let contentView = BubbleScrollView()
 
@@ -331,8 +344,9 @@ final class AccessoryBubble: UIView {
     }
     func pinAnimationToPointer() {
         guard bounds.width > 1, bounds.height > 1 else { return }
-        let insetX = min(CGFloat(35), bounds.width * 0.5)
-        let insetY = min(CGFloat(35), bounds.height * 0.5)
+        let limit: CGFloat = prefersExactPointerPosition ? 18 : 35
+        let insetX = min(limit, bounds.width * 0.5)
+        let insetY = min(limit, bounds.height * 0.5)
         let anchor: CGPoint
         switch pointerEdge {
         case .top: anchor = CGPoint(x: min(max(insetX, pointerX), bounds.width - insetX) / bounds.width, y: 0)
@@ -357,13 +371,34 @@ final class AccessoryBubble: UIView {
         case .left: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 0))
         case .right: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 12))
         }
-        let r: CGFloat = 22, w: CGFloat = 13
-        // Keep the full pointer triangle base [tip - w, tip + w] strictly
-        // inside the flat segment between the two corner arcs of radius r.
-        let insetX = min(r + w, max(0, body.width * 0.5))
-        let insetY = min(r + w, max(0, body.height * 0.5))
-        let tipX = min(max(body.minX + insetX, pointerX), body.maxX - insetX)
-        let tipY = min(max(body.minY + insetY, pointerY), body.maxY - insetY)
+        let w: CGFloat = 13
+        let r: CGFloat
+        let tipX: CGFloat
+        let tipY: CGFloat
+        if prefersExactPointerPosition {
+            let edgeMin: CGFloat = w + 5
+            if pointerEdge == .top || pointerEdge == .bottom {
+                tipX = min(max(body.minX + edgeMin, pointerX), body.maxX - edgeMin)
+                let avail = min(tipX - w - body.minX, body.maxX - (tipX + w))
+                r = min(22, max(6, floor(avail)))
+                let insetY = min(r + w, max(0, body.height * 0.5))
+                tipY = min(max(body.minY + insetY, pointerY), body.maxY - insetY)
+            } else {
+                tipY = min(max(body.minY + edgeMin, pointerY), body.maxY - edgeMin)
+                let avail = min(tipY - w - body.minY, body.maxY - (tipY + w))
+                r = min(22, max(6, floor(avail)))
+                let insetX = min(r + w, max(0, body.width * 0.5))
+                tipX = min(max(body.minX + insetX, pointerX), body.maxX - insetX)
+            }
+        } else {
+            r = 22
+            // Keep the full pointer triangle base [tip - w, tip + w] strictly
+            // inside the flat segment between the two corner arcs of radius r.
+            let insetX = min(r + w, max(0, body.width * 0.5))
+            let insetY = min(r + w, max(0, body.height * 0.5))
+            tipX = min(max(body.minX + insetX, pointerX), body.maxX - insetX)
+            tipY = min(max(body.minY + insetY, pointerY), body.maxY - insetY)
+        }
         let path = UIBezierPath()
         path.move(to: CGPoint(x: body.minX + r, y: body.minY))
         if pointerEdge == .top {
@@ -527,15 +562,15 @@ final class PencilSwitch: UIControl {
     private func updateAppearance(animated: Bool) {
         accessibilityValue = isOn ? "Ein" : "Aus"
         let changes = {
-            self.track.backgroundColor = !self.isEnabled
-                ? UIColor.systemGray3
-                : (self.isOn ? self.onTintColor : AppTheme.modeRest)
+            // V96 (#7): Keep the active green track color when disabled (e.g. last active
+            // Lasso/Eraser filter) and communicate locked state via uniform half-transparency.
+            self.track.backgroundColor = self.isOn ? self.onTintColor : AppTheme.modeRest
             self.track.layer.borderColor = AppTheme.border.cgColor
             self.thumb.backgroundColor = .white
             self.thumb.center.x = self.isOn ? self.bounds.width - self.bounds.height / 2 : self.bounds.height / 2
             self.track.transform = (self.hovered && self.isEnabled) ? CGAffineTransform(scaleX: 1.035, y: 1.07) : .identity
             self.thumb.transform = (self.hovered && self.isEnabled) ? CGAffineTransform(scaleX: 1.12, y: 1.12) : .identity
-            self.alpha = self.isEnabled ? 1 : 0.55
+            self.alpha = self.isEnabled ? 1 : 0.48
         }
         if animated { UIView.animate(withDuration: 0.11,
             delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],

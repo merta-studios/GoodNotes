@@ -32,7 +32,14 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         }
     } }
     var onSelectionFill: ((Int) -> Void)?
+    /// V96 (#12): Optional Forms-tool Fill toggle + opacity slider at the bottom of the color popover.
+    var formsFillEnabled: Bool? { didSet { if isViewLoaded { syncFormsFillControls() } } }
+    var formsFillOpacityStep: Int = 0 { didSet { if isViewLoaded { syncFormsFillControls() } } }
+    var onFormsFillChange: ((Bool, Int) -> Void)?
     var onRemoveSelectedColor: ((Int, @escaping () -> Void) -> Void)?
+    private let fillDivider = UIView()
+    private let formsFillTitleLabel = UILabel()
+    private let formsFillSwitch = PencilSwitch(frame: CGRect(x: 0, y: 0, width: 58, height: 34))
     private let fillLabel = UILabel()
     private let fillSlider = UISlider()
     private var fillTicks: [UIView] = []
@@ -104,6 +111,18 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         view.clipsToBounds = false // Let native Glass edges and the popover shadow breathe.
         pageWindow.clipsToBounds = true
         view.addSubview(pageWindow)
+        fillDivider.backgroundColor = AppTheme.border
+        fillDivider.isHidden = true
+        view.addSubview(fillDivider)
+        formsFillTitleLabel.font = AppTheme.futuraDemi(15)
+        formsFillTitleLabel.textColor = AppTheme.ink
+        formsFillTitleLabel.text = "Füllung"
+        formsFillTitleLabel.isHidden = true
+        view.addSubview(formsFillTitleLabel)
+        formsFillSwitch.accessibilityLabel = "Füllung"
+        formsFillSwitch.isHidden = true
+        formsFillSwitch.addTarget(self, action: #selector(toggleFormsFill(_:)), for: .valueChanged)
+        view.addSubview(formsFillSwitch)
         fillLabel.font = AppTheme.futuraDemi(14)
         fillLabel.textColor = AppTheme.ink
         view.addSubview(fillLabel)
@@ -171,21 +190,35 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         back.frame = CGRect(x: 14, y: 9, width: 50, height: 50)
         optionsButton.frame = back.frame
         tabs.frame = CGRect(x: 8, y: 63, width: w - 16, height: 34)
-        let fillHeight: CGFloat = selectionFill == nil || settingPage ? 0 : 55
+        let hasFormsFill = formsFillEnabled != nil && !settingPage
+        let hasSelectionFill = selectionFill != nil && !settingPage && !hasFormsFill
+        let fillHeight: CGFloat = hasFormsFill ? 108 : (hasSelectionFill ? 55 : 0)
         pageWindow.frame = CGRect(x: 8, y: addingFromDock ? 60 : 102,
                                   width: w - 16,
                                   height: max(0, view.bounds.height - (addingFromDock ? 68 : 110) - fillHeight))
-        fillLabel.frame = CGRect(x: 12, y: view.bounds.height - 66,
-                                 width: w - 24, height: 26)
-        fillSlider.frame = CGRect(x: 12, y: view.bounds.height - 39,
-                                  width: w - 24, height: 30)
+        if hasFormsFill {
+            let blockTop = view.bounds.height - 108
+            fillDivider.frame = CGRect(x: 12, y: blockTop + 2, width: w - 24, height: 1)
+            formsFillTitleLabel.frame = CGRect(x: 12, y: blockTop + 10, width: w - 90, height: 34)
+            formsFillSwitch.frame = CGRect(x: w - 70, y: blockTop + 10, width: 58, height: 34)
+            fillLabel.frame = CGRect(x: 12, y: blockTop + 47, width: w - 24, height: 24)
+            fillSlider.frame = CGRect(x: 12, y: blockTop + 71, width: w - 24, height: 30)
+        } else {
+            fillLabel.frame = CGRect(x: 12, y: view.bounds.height - 66,
+                                     width: w - 24, height: 26)
+            fillSlider.frame = CGRect(x: 12, y: view.bounds.height - 39,
+                                      width: w - 24, height: 30)
+        }
         fillTicks.forEach { $0.removeFromSuperview() }
         fillTicks.removeAll()
-        if selectionFill != nil && !settingPage {
+        if hasSelectionFill || hasFormsFill {
+            let tickY = hasFormsFill ? (view.bounds.height - 8) : (view.bounds.height - 11)
+            let tickAlpha: CGFloat = (hasFormsFill && formsFillEnabled == false) ? 0.38 : 1.0
             for step in 1...9 {
                 let tick = UIView(frame: CGRect(x: 39 + CGFloat(step) * (w - 78) / 10,
-                                              y: view.bounds.height - 11, width: 1.5, height: 5))
+                                              y: tickY, width: 1.5, height: 5))
                 tick.backgroundColor = .systemGray3
+                tick.alpha = tickAlpha
                 view.addSubview(tick)
                 fillTicks.append(tick)
             }
@@ -221,11 +254,23 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         addPreset.isHidden = settingPage || addingFromDock || tabs.selectedSegmentIndex == 0
         addPreset.isEnabled = store.options(family).presets.count < 24
         addPreset.alpha = addPreset.isEnabled ? 1 : 0.45
-        fillLabel.isHidden = selectionFill == nil || settingPage
+        let hasFormsFill = formsFillEnabled != nil && !settingPage
+        let hasSelectionFill = selectionFill != nil && !settingPage && !hasFormsFill
+        fillDivider.isHidden = !hasFormsFill
+        formsFillTitleLabel.isHidden = !hasFormsFill
+        formsFillSwitch.isHidden = !hasFormsFill
+        fillLabel.isHidden = !(hasSelectionFill || hasFormsFill)
         fillSlider.isHidden = fillLabel.isHidden
-        if let selectionFill { fillLabel.text = "Ausfüllen: \(selectionFill * 10)%" }
-        if !fillSlider.isTracking {
-            fillSlider.setValue(Float(selectionFill ?? 0), animated: false)
+        if hasFormsFill {
+            syncFormsFillControls()
+        } else {
+            fillLabel.alpha = 1
+            fillSlider.isEnabled = true
+            fillSlider.alpha = 1
+            if let selectionFill { fillLabel.text = "Ausfüllen: \(selectionFill * 10)%" }
+            if !fillSlider.isTracking {
+                fillSlider.setValue(Float(selectionFill ?? 0), animated: false)
+            }
         }
         let extraClearRow: CGFloat = (!settingPage && allowsClearColor && !grid.isHidden) ? 46 : 0
         let rows = (store.options(family).presets.count + (addingFromDock ? 0 : 1) + 7) / 8
@@ -233,13 +278,51 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         // The custom picker ends at 395pt inside its page window.
         let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48 + extraClearRow
         let settingsHeight: CGFloat = singleResetTitle != nil ? 142 : 322
+        let extraFillHeight: CGFloat = hasFormsFill ? 108 : (hasSelectionFill ? 55 : 0)
         preferredContentSize = CGSize(width: 345, height: settingPage ? settingsHeight :
-            (custom.isHidden ? presetHeight : 515) + (selectionFill == nil ? 0 : 55))
+            (custom.isHidden ? presetHeight : 515) + extraFillHeight)
         onBubbleSizeChange?()
         layoutGrid()
     }
+    private func syncFormsFillControls() {
+        guard let enabled = formsFillEnabled else { return }
+        let clampedStep = enabled ? max(0, min(10, formsFillOpacityStep)) : 0
+        formsFillSwitch.isOn = enabled
+        fillLabel.text = "Deckkraft: \(clampedStep * 10)%"
+        fillLabel.alpha = enabled ? 1.0 : 0.42
+        fillSlider.isEnabled = enabled
+        fillSlider.alpha = enabled ? 1.0 : 0.42
+        if !fillSlider.isTracking {
+            fillSlider.setValue(Float(clampedStep), animated: false)
+        }
+        let tickAlpha: CGFloat = enabled ? 1.0 : 0.38
+        fillTicks.forEach { $0.alpha = tickAlpha }
+    }
+    @objc private func toggleFormsFill(_ sender: PencilSwitch) {
+        let on = sender.isOn
+        formsFillEnabled = on
+        if on {
+            if formsFillOpacityStep == 0 { formsFillOpacityStep = 1 }
+        } else {
+            formsFillOpacityStep = 0
+        }
+        syncFormsFillControls()
+        onInteraction?(sender, sender.wasPressedByPencil)
+        onFormsFillChange?(on, formsFillOpacityStep)
+    }
     @objc private func updateFill(_ slider: UISlider) {
         let step = max(0, min(10, Int(slider.value.rounded())))
+        if formsFillEnabled != nil {
+            let nextEnabled = step > 0
+            if step != formsFillOpacityStep || nextEnabled != (formsFillEnabled ?? false) {
+                fillFeedback.selectionChanged()
+                formsFillOpacityStep = step
+                formsFillEnabled = nextEnabled
+                syncFormsFillControls()
+                onFormsFillChange?(nextEnabled, step)
+            }
+            return
+        }
         if step != selectionFill {
             fillFeedback.selectionChanged()
             selectionFill = step
@@ -248,6 +331,19 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     }
     @objc private func settleFillSlider(_ slider: UISlider) {
         let step = max(0, min(10, Int(slider.value.rounded())))
+        if formsFillEnabled != nil {
+            let nextEnabled = step > 0
+            if step != formsFillOpacityStep || nextEnabled != (formsFillEnabled ?? false) {
+                formsFillOpacityStep = step
+                formsFillEnabled = nextEnabled
+                syncFormsFillControls()
+                onFormsFillChange?(nextEnabled, step)
+            }
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                slider.setValue(Float(step), animated: false)
+            }
+            return
+        }
         if step != selectionFill {
             selectionFill = step
             onSelectionFill?(step)

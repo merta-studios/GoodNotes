@@ -184,6 +184,7 @@ enum ShapeChains {
             }
         }
         return InkShape(kind: .polyline, start: vertices[0],
-                        end: vertices[vertices.count - 1], vertices: vertices)
+                        end: vertices[vertices.count - 1], vertices: vertices,
+                        cornerRounding: max(old.cornerRounding, new.cornerRounding))
     }
 }
