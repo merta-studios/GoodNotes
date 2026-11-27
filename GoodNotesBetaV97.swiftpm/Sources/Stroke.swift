@@ -750,7 +750,6 @@ enum InkGeometry {
         }
         sweepMinX -= radius; sweepMaxX += radius
         sweepMinY -= radius; sweepMaxY += radius
-        let radiusSq = radius * radius
         var result: [InkStroke] = []
         result.reserveCapacity(strokes.count)
         for stroke in strokes {
