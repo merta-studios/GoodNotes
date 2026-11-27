@@ -29,7 +29,7 @@ final class TableGridPickerView: UIView {
         gridContainer.isUserInteractionEnabled = false
         addSubview(gridContainer)
 
-        for r in 0..<Self.gridDimension {
+        for _ in 0..<Self.gridDimension {
             var rowViews: [UIView] = []
             rowViews.reserveCapacity(Self.gridDimension)
             for _ in 0..<Self.gridDimension {

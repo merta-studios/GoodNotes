@@ -7413,7 +7413,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             initialHideOutline: initialHideOutline)
         let before = page.strokes
         let ids = Set(eligible.map(\.id))
-        let hasTables = eligible.contains(\.isTable)
+        let hasTables = eligible.contains(where: \.isTable)
         let startRefRect = referenceDirtyRect(for: eligible)
         panel.onEdit = { [weak self] mm, pattern in
             guard let self else { return }

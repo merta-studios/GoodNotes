@@ -1383,7 +1383,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             return 2
         case .note:
             return 1
-        case .text, .stickers, .images, .forms:
+        case .text, .stickers, .images, .forms, .table:
             return 0
         }
     }

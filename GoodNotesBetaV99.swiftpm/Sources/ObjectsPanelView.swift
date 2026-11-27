@@ -1119,7 +1119,9 @@ private final class CategorySettingsRowView: UIView {
     private let titleLabel = UILabel()
     private let countLabel = UILabel()
     private let renameButton = UIButton(type: .system)
+    private let renameIconView = UIImageView()
     private let deleteButton = UIButton(type: .system)
+    private let deleteIconView = UIImageView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1162,20 +1164,22 @@ private final class CategorySettingsRowView: UIView {
 
         // V99 (#8): Rename uses the Bar 2 Pen icon (`BWPenBlack`/`BWPenWhite`);
         // Delete uses the Lasso `…` delete icon (`B01Delete`).
-        renameButton.imageView?.contentMode = .scaleAspectFit
-        renameButton.imageEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
         renameButton.accessibilityLabel = "Umbenennen"
         renameButton.addTarget(self, action: #selector(didTapRename), for: .touchUpInside)
+        renameIconView.contentMode = .scaleAspectFit
+        renameIconView.isUserInteractionEnabled = false
+        renameButton.addSubview(renameIconView)
         addSubview(renameButton)
 
         let deleteIcon = UIImage(named: "B01Delete", in: .module, compatibleWith: nil)?
             .withRenderingMode(.alwaysTemplate)
-        deleteButton.setImage(deleteIcon, for: .normal)
-        deleteButton.imageView?.contentMode = .scaleAspectFit
-        deleteButton.imageEdgeInsets = UIEdgeInsets(top: 7, left: 7, bottom: 7, right: 7)
-        deleteButton.tintColor = .systemRed
         deleteButton.accessibilityLabel = "Löschen"
         deleteButton.addTarget(self, action: #selector(didTapDelete), for: .touchUpInside)
+        deleteIconView.image = deleteIcon
+        deleteIconView.contentMode = .scaleAspectFit
+        deleteIconView.tintColor = .systemRed
+        deleteIconView.isUserInteractionEnabled = false
+        deleteButton.addSubview(deleteIconView)
         addSubview(deleteButton)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
@@ -1188,7 +1192,7 @@ private final class CategorySettingsRowView: UIView {
         let dark = traitCollection.userInterfaceStyle == .dark
         let penArt = UIImage(named: dark ? "BWPenWhite" : "BWPenBlack", in: .module, compatibleWith: nil)?
             .withRenderingMode(.alwaysOriginal)
-        renameButton.setImage(penArt, for: .normal)
+        renameIconView.image = penArt
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -1219,8 +1223,10 @@ private final class CategorySettingsRowView: UIView {
         let btnSide: CGFloat = 34
         deleteButton.frame = CGRect(x: bounds.width - 8 - btnSide, y: (h - btnSide) * 0.5,
                                     width: btnSide, height: btnSide)
+        deleteIconView.frame = deleteButton.bounds.insetBy(dx: 7, dy: 7)
         renameButton.frame = CGRect(x: deleteButton.frame.minX - 2 - btnSide, y: (h - btnSide) * 0.5,
                                     width: btnSide, height: btnSide)
+        renameIconView.frame = renameButton.bounds.insetBy(dx: 6, dy: 6)
 
         let textX = thumbCard.frame.maxX + 10
         let textW = max(40, renameButton.frame.minX - textX - 6)
