@@ -362,4 +362,69 @@ struct InkAppearance: Codable, Equatable {
     var pencilPressure = true
     var pencilTilt = true
     var reactToRotation = true
+    /// V99 (#11): Hides the outline stroke of a closed geometric shape ("Kein Strich").
+    var hideOutline = false
+
+    enum CodingKeys: String, CodingKey {
+        case color, widthMM, pattern, kind, fillOpacity, sharpness, pressure, rounding
+        case speedPressure, fountainRotation, markerOpacity, straightTape, straightMarker
+        case pencilPressure, pencilTilt, reactToRotation, hideOutline
+    }
+
+    init(color: String = "1D1B1C",
+         widthMM: Double = 0.30,
+         pattern: PenLinePattern = .solid,
+         kind: String = "ballpoint",
+         fillOpacity: Double = 0.0,
+         sharpness: Int = 50,
+         pressure: Int = 2,
+         rounding: Int = 0,
+         speedPressure: Bool = false,
+         fountainRotation: Bool = true,
+         markerOpacity: Double = 1.0,
+         straightTape: Bool = false,
+         straightMarker: Bool = false,
+         pencilPressure: Bool = true,
+         pencilTilt: Bool = true,
+         reactToRotation: Bool = true,
+         hideOutline: Bool = false) {
+        self.color = color
+        self.widthMM = widthMM
+        self.pattern = pattern
+        self.kind = kind
+        self.fillOpacity = fillOpacity
+        self.sharpness = sharpness
+        self.pressure = pressure
+        self.rounding = rounding
+        self.speedPressure = speedPressure
+        self.fountainRotation = fountainRotation
+        self.markerOpacity = markerOpacity
+        self.straightTape = straightTape
+        self.straightMarker = straightMarker
+        self.pencilPressure = pencilPressure
+        self.pencilTilt = pencilTilt
+        self.reactToRotation = reactToRotation
+        self.hideOutline = hideOutline
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        color = try c.decodeIfPresent(String.self, forKey: .color) ?? "1D1B1C"
+        widthMM = try c.decodeIfPresent(Double.self, forKey: .widthMM) ?? 0.30
+        pattern = try c.decodeIfPresent(PenLinePattern.self, forKey: .pattern) ?? .solid
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "ballpoint"
+        fillOpacity = try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.0
+        sharpness = try c.decodeIfPresent(Int.self, forKey: .sharpness) ?? 50
+        pressure = try c.decodeIfPresent(Int.self, forKey: .pressure) ?? 2
+        rounding = try c.decodeIfPresent(Int.self, forKey: .rounding) ?? 0
+        speedPressure = try c.decodeIfPresent(Bool.self, forKey: .speedPressure) ?? false
+        fountainRotation = try c.decodeIfPresent(Bool.self, forKey: .fountainRotation) ?? true
+        markerOpacity = try c.decodeIfPresent(Double.self, forKey: .markerOpacity) ?? 1.0
+        straightTape = try c.decodeIfPresent(Bool.self, forKey: .straightTape) ?? false
+        straightMarker = try c.decodeIfPresent(Bool.self, forKey: .straightMarker) ?? false
+        pencilPressure = try c.decodeIfPresent(Bool.self, forKey: .pencilPressure) ?? true
+        pencilTilt = try c.decodeIfPresent(Bool.self, forKey: .pencilTilt) ?? true
+        reactToRotation = try c.decodeIfPresent(Bool.self, forKey: .reactToRotation) ?? true
+        hideOutline = try c.decodeIfPresent(Bool.self, forKey: .hideOutline) ?? false
+    }
 }

@@ -41,6 +41,22 @@ final class SelectionOverlay: UIView {
     var hoveredRotationHandle = false {
         didSet { if oldValue != hoveredRotationHandle { setNeedsDisplay() } }
     }
+    /// V99 (#4): Red filled semi-transparent circle on the endpoint currently being
+    /// configured while the Arrowhead selector bar is open.
+    var highlightedArrowEndpoint: CGPoint? {
+        didSet { if oldValue != highlightedArrowEndpoint { setNeedsDisplay() } }
+    }
+    /// V99 (#10): Custom table Resize mode visuals — cell-edge pill grips only, no standard box.
+    var tableMode = false { didSet { setNeedsDisplay() } }
+    var tableGrips: [TableGrip] = [] { didSet { setNeedsDisplay() } }
+    var hoveredTableGripIndex: Int? {
+        didSet { if oldValue != hoveredTableGripIndex { setNeedsDisplay() } }
+    }
+    var activeTableGripIndex: Int? {
+        didSet { if oldValue != activeTableGripIndex { setNeedsDisplay() } }
+    }
+    /// Subtle dashed outer-border guide drawn while a table is selected and outer border is hidden.
+    var tableHiddenOuterRect: CGRect? { didSet { setNeedsDisplay() } }
     var inkColor: UIColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1) {
         didSet { setNeedsDisplay() }
     }
@@ -123,6 +139,27 @@ final class SelectionOverlay: UIView {
             ctx.addPath(StickyNoteGeometry.unfoldedPath(in: target, frameWidth: paper.width).cgPath)
             ctx.strokePath()
         }
+        if tableMode {
+            if let outer = tableHiddenOuterRect {
+                let outerScreen = screen(outer)
+                ctx.setStrokeColor(inkColor.withAlphaComponent(0.32).cgColor)
+                ctx.setLineWidth(1.2)
+                ctx.setLineDash(phase: 0, lengths: [5, 4])
+                ctx.stroke(outerScreen)
+                ctx.setLineDash(phase: 0, lengths: [])
+            }
+            for (idx, grip) in tableGrips.enumerated() where !manipulating || activeTableGripIndex == idx {
+                let p = screen(grip.normPoint)
+                let enlarged = (hoveredTableGripIndex == idx) || (activeTableGripIndex == idx)
+                drawHandle(at: p,
+                           middle: true,
+                           angle: grip.isVertical ? (.pi * 0.5) : 0,
+                           enlarged: enlarged,
+                           in: ctx)
+            }
+            ctx.restoreGState()
+            return
+        }
         let route = lasso.isEmpty ? selectedPath : lasso
         let showsSolidBox = (resizeMode || textBoxEditMode || textEditMode) && selectedPath.count == 4
         if !showsSolidBox && !directShape && route.count >= 2 {
@@ -199,6 +236,18 @@ final class SelectionOverlay: UIView {
                 UIImage.SymbolConfiguration(pointSize: hoveredRotationHandle ? 16 : 14, weight: .semibold))?
                 .withTintColor(.white, renderingMode: .alwaysOriginal)
                 .draw(in: circle.insetBy(dx: 5, dy: 5))
+        }
+        if let normEndpoint = highlightedArrowEndpoint {
+            let ep = screen(normEndpoint)
+            let r: CGFloat = 15
+            let circle = CGRect(x: ep.x - r, y: ep.y - r, width: r * 2, height: r * 2)
+            ctx.saveGState()
+            ctx.setFillColor(UIColor.systemRed.withAlphaComponent(0.45).cgColor)
+            ctx.fillEllipse(in: circle)
+            ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.85).cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.strokeEllipse(in: circle)
+            ctx.restoreGState()
         }
         ctx.restoreGState()
     }

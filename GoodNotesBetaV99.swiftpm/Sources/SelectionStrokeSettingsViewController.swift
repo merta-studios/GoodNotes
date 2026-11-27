@@ -8,6 +8,9 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     /// V96 (#10): Fires live (0.0...1.0) when Lasso selection includes at least one
     /// `.rectangle` or `.polyline` and the user adjusts the bottom "Abrundung" slider.
     var onCornerRoundingEdit: ((Double) -> Void)?
+    /// V99 (#11): Fires when user taps "Kein Strich" (`true`) or "Strich aktivieren" (`false`)
+    /// for closed geometric shapes in Lasso Stroke Settings.
+    var onToggleHideOutline: ((Bool) -> Void)?
     var onFinish: (() -> Void)?
     private let heading = UILabel()
     private let close = GlassCloseButton(frame: .zero)
@@ -15,6 +18,8 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     private let slider = PenThicknessSlider(frame: .zero)
     private let patternRow = UIStackView()
     private var patternCards: [AccessoryButton] = []
+    private let noOutlineDivider = UIView()
+    private let noOutlineButton = RoundedActionButton(frame: .zero)
     private let roundingDivider = UIView()
     private let roundingLabel = UILabel()
     private let roundingSlider = UISlider()
@@ -22,6 +27,8 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     private let roundingFeedback = UISelectionFeedbackGenerator()
     private let showPatterns: Bool
     private let showRounding: Bool
+    private let canToggleNoOutline: Bool
+    private var hideOutline: Bool
     private var finished = false
     private var average: Double
     private var pattern: PenLinePattern
@@ -29,19 +36,32 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     private var lastRoundingStep: Int = -1
 
     init(average: Double, pattern: PenLinePattern, showPatterns: Bool,
-         initialCornerRounding: Double? = nil) {
+         initialCornerRounding: Double? = nil,
+         canToggleNoOutline: Bool = false,
+         initialHideOutline: Bool = false) {
         self.average = average
         self.pattern = pattern
         self.showPatterns = showPatterns
         self.showRounding = initialCornerRounding != nil
+        self.canToggleNoOutline = canToggleNoOutline
+        self.hideOutline = canToggleNoOutline && initialHideOutline
         let initialStep = max(0, min(10, Int(((initialCornerRounding ?? 0) * 10).rounded())))
         self.cornerRounding = Double(initialStep) / 10.0
         self.lastRoundingStep = initialStep
         super.init(nibName: nil, bundle: nil)
-        let baseHeight: CGFloat = showPatterns ? 318 : 218
-        preferredContentSize = CGSize(width: 352, height: baseHeight + (showRounding ? 86 : 0))
+        preferredContentSize = computePreferredSize()
     }
     required init?(coder: NSCoder) { fatalError("Use init(average:pattern:showPatterns:)") }
+
+    private func computePreferredSize() -> CGSize {
+        if canToggleNoOutline && hideOutline {
+            return CGSize(width: 352, height: 132)
+        }
+        let baseHeight: CGFloat = showPatterns ? 318 : 218
+        let noOutlineExtra: CGFloat = canToggleNoOutline ? 64 : 0
+        let roundingExtra: CGFloat = showRounding ? 86 : 0
+        return CGSize(width: 352, height: baseHeight + noOutlineExtra + roundingExtra)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -103,6 +123,13 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         slider.addTarget(self, action: #selector(changed), for: .valueChanged)
         view.addSubview(slider)
 
+        if canToggleNoOutline {
+            noOutlineDivider.backgroundColor = AppTheme.border
+            view.addSubview(noOutlineDivider)
+            noOutlineButton.addTarget(self, action: #selector(toggleNoOutlineTapped), for: .touchUpInside)
+            view.addSubview(noOutlineButton)
+        }
+
         if showRounding {
             roundingDivider.backgroundColor = AppTheme.border
             view.addSubview(roundingDivider)
@@ -121,20 +148,61 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
             updateRoundingLabel()
         }
         updateValue()
+        applyOutlineVisibilityState()
     }
+
+    private func applyOutlineVisibilityState() {
+        let outlineHidden = canToggleNoOutline && hideOutline
+        patternRow.isHidden = !showPatterns || outlineHidden
+        value.isHidden = outlineHidden
+        slider.isHidden = outlineHidden
+        roundingDivider.isHidden = !showRounding || outlineHidden
+        roundingLabel.isHidden = !showRounding || outlineHidden
+        roundingSlider.isHidden = !showRounding || outlineHidden
+        for tick in roundingTicks { tick.isHidden = outlineHidden }
+        noOutlineDivider.isHidden = !canToggleNoOutline || outlineHidden
+        noOutlineButton.isHidden = !canToggleNoOutline
+        if canToggleNoOutline {
+            noOutlineButton.setLabel(outlineHidden ? "Strich aktivieren" : "Kein Strich",
+                                     destructive: false)
+        }
+    }
+
+    @objc private func toggleNoOutlineTapped() {
+        guard canToggleNoOutline else { return }
+        hideOutline.toggle()
+        preferredContentSize = computePreferredSize()
+        applyOutlineVisibilityState()
+        view.setNeedsLayout()
+        onToggleHideOutline?(hideOutline)
+        onBubbleSizeChange?()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
         heading.frame = CGRect(x: 14, y: 16, width: w - 80, height: 33)
         close.frame = CGRect(x: w - 62, y: 8, width: 50, height: 50)
+        roundingTicks.forEach { $0.removeFromSuperview() }
+        roundingTicks.removeAll()
+
+        if canToggleNoOutline && hideOutline {
+            noOutlineButton.frame = CGRect(x: 16, y: 68, width: w - 32, height: 48)
+            return
+        }
+
         patternRow.frame = CGRect(x: 10, y: 69, width: w - 20, height: 84)
         let top: CGFloat = showPatterns ? 161 : 72
         value.frame = CGRect(x: 20, y: top, width: w - 40, height: 25)
         slider.frame = CGRect(x: 18, y: top + 30, width: w - 36, height: 102)
-        roundingTicks.forEach { $0.removeFromSuperview() }
-        roundingTicks.removeAll()
+        var nextTop = top + 140
+        if canToggleNoOutline {
+            noOutlineDivider.frame = CGRect(x: 16, y: nextTop, width: w - 32, height: 1)
+            noOutlineButton.frame = CGRect(x: 16, y: nextTop + 10, width: w - 32, height: 46)
+            nextTop += 64
+        }
         if showRounding {
-            let roundTop = top + 140
+            let roundTop = nextTop
             roundingDivider.frame = CGRect(x: 16, y: roundTop, width: w - 32, height: 1)
             roundingLabel.frame = CGRect(x: 20, y: roundTop + 10, width: w - 40, height: 24)
             roundingSlider.frame = CGRect(x: 18, y: roundTop + 35, width: w - 36, height: 30)

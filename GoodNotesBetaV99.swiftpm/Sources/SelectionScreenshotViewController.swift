@@ -202,6 +202,12 @@ final class ScreenshotOverlayView: UIView, UIScrollViewDelegate {
     @objc private func backdropTapped() { onClose?() }
     @objc private func closePressed() { onClose?() }
 
+    // V99 (#7): Fully absorb all touches so nothing behind the screenshot window can receive input.
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+
     @objc private func savePressed() {
         guard !isSaving else { return }
         isSaving = true

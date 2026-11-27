@@ -98,7 +98,8 @@ enum ShapeRecognition {
     private static func rectangle(_ points: [CGPoint], candidates: [CGPoint],
                                   size: CGFloat, pageWidth: CGFloat, end: CGPoint) -> (shape: InkShape, error: CGFloat)? {
         let uniform = resampleUniform(points, count: min(96, max(48, points.count)))
-        var bestError = CGFloat.greatestFiniteMagnitude
+        var bestScore = CGFloat.greatestFiniteMagnitude
+        var bestRawError = CGFloat.greatestFiniteMagnitude
         var fitted: [CGPoint] = []
         var bestAngle: CGFloat = 0
 
@@ -114,8 +115,8 @@ enum ShapeRecognition {
                 loV = min(loV, v); hiV = max(hiV, v)
             }
             let spanU = hiU - loU, spanV = hiV - loV
-            if min(spanU, spanV) < size * 0.12 { return }
-            let edgeTolerance = max(7.5 / pageWidth, size * 0.085)
+            if min(spanU, spanV) < size * 0.09 { return }
+            let edgeTolerance = max(7.5 / pageWidth, size * 0.088)
             var counts = [Int](repeating: 0, count: 4)
             var error: CGFloat = 0
             for p in uniform {
@@ -162,8 +163,9 @@ enum ShapeRecognition {
             error /= CGFloat(uniform.count)
             // Almost axis-aligned quadrilaterals should prefer exact axes.
             let snapBias: CGFloat = min(angle, abs(.pi / 2 - angle)) < 5 * .pi / 180 ? 0.002 : 0
-            if error - snapBias < bestError {
-                bestError = error - snapBias
+            if error - snapBias < bestScore {
+                bestScore = error - snapBias
+                bestRawError = error
                 bestAngle = angle
                 let cornersUV = [CGPoint(x: loU, y: loV), CGPoint(x: hiU, y: loV),
                                  CGPoint(x: hiU, y: hiV), CGPoint(x: loU, y: hiV)]
@@ -187,7 +189,7 @@ enum ShapeRecognition {
             }
         }
         guard fitted.count == 4,
-              bestError < max(7.5 / pageWidth, size * 0.068) else { return nil }
+              bestRawError < max(8.5 / pageWidth, size * 0.075) else { return nil }
         // Almost axis-aligned quadrilaterals snap cleanly to exact 90° axes.
         let straight = bestAngle < 8 * .pi / 180 ||
             abs(bestAngle - .pi / 2) < 8 * .pi / 180
@@ -206,7 +208,7 @@ enum ShapeRecognition {
         }
         let shape = InkShape(kind: .rectangle, start: corners[(handle + 2) % 4],
                              end: corners[handle], corners: corners, draggedCorner: handle)
-        return (shape, bestError / max(0.0001, size))
+        return (shape, bestRawError / max(0.0001, size))
     }
 
     /// Fits an arbitrarily oriented ellipse or circle in physical page space
@@ -468,13 +470,11 @@ enum ShapeRecognition {
                                 vertices: [corners[0], corners[1], corners[2], corners[0]])
             }
             // Compare rectangle vs oriented oval directly:
-            // - Crisp 4-cornered shapes (including rotated rectangles) have a
-            //   very low edge error (< 0.045) while their oval radial error is
-            //   high (~0.10–0.18).
-            // - Smooth hand-drawn circles & ovals have low oval radial error
-            //   (< 0.21) and should NEVER degrade into a polyline.
+            // V99 (#3): Do NOT reject rectangles via `corners.count <= 6` — natural hand-drawn
+            // rectangles with slightly rounded corners produce 7–10 `strongCorners` bends while
+            // `rectangle(...)` has already verified 4 contiguous cyclic sides and tight edge fit.
             if let rectFit, let ovalFit {
-                if rectFit.error * 2.1 < ovalFit.error && corners.count <= 6 {
+                if rectFit.error * 2.0 < ovalFit.error {
                     return rectFit.shape
                 }
                 if ovalFit.error < 0.21 {

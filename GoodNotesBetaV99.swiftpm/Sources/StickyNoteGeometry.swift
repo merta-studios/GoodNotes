@@ -86,9 +86,9 @@ enum StickyNoteGeometry {
                 CGPoint(x: rect.maxX - fold, y: rect.maxY)]
     }
 
-    /// Any non-note, unlocked object (pen, highlighter, pencil, shape, tape, image, text box) can attach (V91).
+    /// Any non-note, non-table, unlocked object (pen, highlighter, pencil, shape, tape, image, text box) can attach (V91, V99 #10).
     static func canAttach(_ stroke: InkStroke) -> Bool {
-        !stroke.isNote && !stroke.isLocked
+        !stroke.isNote && !stroke.isLocked && !stroke.isTable
     }
 
     /// V87 (#6) + V91: Returns true if any painted part of `stroke` (including visual

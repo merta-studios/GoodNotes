@@ -543,13 +543,22 @@ struct InkStroke: Codable, Identifiable, Equatable {
     /// V88 (#15): Editable canvas text box object.
     var isText = false
     var textData: TextBoxData? = nil
+    /// V99 (#10): Dedicated editable canvas table (always layered above Highlighter, below all other ink/objects).
+    var isTable = false
+    var tableData: TableData? = nil
+    /// V99 (#11): True when this stroke is a closed geometric shape eligible for "Kein Strich".
+    var isClosedGeometricShape: Bool {
+        guard !isTable, !isNote, !isImage, !isText else { return false }
+        return shape?.isClosed == true
+    }
     var supportsArrowheads: Bool { shape?.kind.supportsArrowheads == true }
 
     private enum CodingKeys: String, CodingKey {
         case id, tool, samples, shape, wasPrecisionClipped, wasShapeFragment,
              isClosedFragment, appearance, isNote, noteParent, noteCollapsed,
              noteOpenShape, tapeRevealed, isImage, imageAssetID,
-             originalImageAssetID, imageCropRect, isLocked, isText, textData
+             originalImageAssetID, imageCropRect, isLocked, isText, textData,
+             isTable, tableData
     }
 
     init(id: UUID = UUID(), tool: DrawingTool = .fineliner,
@@ -560,7 +569,8 @@ struct InkStroke: Codable, Identifiable, Equatable {
          noteOpenShape: InkShape? = nil, tapeRevealed: Bool = false,
          isImage: Bool = false, imageAssetID: UUID? = nil,
          originalImageAssetID: UUID? = nil, imageCropRect: CGRect? = nil,
-         isLocked: Bool = false, isText: Bool = false, textData: TextBoxData? = nil) {
+         isLocked: Bool = false, isText: Bool = false, textData: TextBoxData? = nil,
+         isTable: Bool = false, tableData: TableData? = nil) {
         self.id = id
         self.tool = tool
         self.samples = samples
@@ -581,6 +591,8 @@ struct InkStroke: Codable, Identifiable, Equatable {
         self.isLocked = isLocked
         self.isText = isText
         self.textData = textData
+        self.isTable = isTable
+        self.tableData = tableData
     }
 
     init(from decoder: Decoder) throws {
@@ -605,12 +617,18 @@ struct InkStroke: Codable, Identifiable, Equatable {
         isLocked = (try? c.decode(Bool.self, forKey: .isLocked)) ?? false
         isText = (try? c.decode(Bool.self, forKey: .isText)) ?? false
         textData = try? c.decode(TextBoxData.self, forKey: .textData)
+        isTable = (try? c.decode(Bool.self, forKey: .isTable)) ?? false
+        tableData = try? c.decode(TableData.self, forKey: .tableData)
     }
 
     mutating func setShape(_ newShape: InkShape) {
         let template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,
                                                        altitude: 0, azimuth: 0)
         shape = newShape
+        // V99 (#11): If a closed geometric shape becomes an open shape, re-enable its outline immediately.
+        if !newShape.isClosed && appearance.hideOutline {
+            appearance.hideOutline = false
+        }
         samples = newShape.points().enumerated().map { index, point in
             var sample = template
             sample.x = Double(point.x)
@@ -753,7 +771,7 @@ enum InkGeometry {
         var result: [InkStroke] = []
         result.reserveCapacity(strokes.count)
         for stroke in strokes {
-            if stroke.isLocked { result.append(stroke); continue }
+            if stroke.isLocked || stroke.isTable { result.append(stroke); continue }
             let template = stroke.samples.first ?? StrokeSample(x: 0, y: 0, time: 0,
                 force: 0, altitude: 0, azimuth: 0)
             func makeSamples(from pts: [CGPoint]) -> [StrokeSample] {
@@ -923,6 +941,7 @@ enum InkGeometry {
                         piece.wasPrecisionClipped = true
                         piece.wasShapeFragment = false
                         piece.appearance.fillOpacity = 0 // Open fragments cannot be filled.
+                        piece.appearance.hideOutline = false // V99 (#11): Open shape must show outline again.
                         result.append(piece)
                     }
                 } else if stroke.wasShapeFragment {
@@ -936,6 +955,7 @@ enum InkGeometry {
                     piece.wasPrecisionClipped = true
                     piece.wasShapeFragment = false
                     piece.appearance.fillOpacity = 0
+                    piece.appearance.hideOutline = false
                     result.append(piece)
                 } else {
                     guard segment.count >= 2 else { continue }
@@ -944,6 +964,7 @@ enum InkGeometry {
                     piece.wasPrecisionClipped = true
                     piece.wasShapeFragment = false
                     piece.appearance.fillOpacity = 0
+                    piece.appearance.hideOutline = false
                     result.append(piece)
                 }
             }
