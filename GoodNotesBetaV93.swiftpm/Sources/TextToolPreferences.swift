@@ -57,13 +57,72 @@ struct TextBoxStyle: Codable, Equatable, Identifiable {
     var isNone: Bool = false
     var backgroundColorHex: String? = nil
     var borderColorHex: String? = nil
-    /// 0...20 pt (corresponding linearly to 0%...100% corner roundness).
+    /// 0...100% transparency (0 = opaque, 100 = fully transparent).
+    var backgroundTransparencyPct: Int = 0
+    /// 0...100% transparency (0 = opaque, 100 = fully transparent).
+    var borderTransparencyPct: Int = 0
+    /// 0...20 pt (gradual ease-in corner roundness).
     var cornerRadiusPt: CGFloat = 0
     var hasShadow: Bool = false
     /// 0...20 pt border stroke width.
     var borderWidthPt: CGFloat = 0
-    /// 0...20 pt inner text inset (Rahmenabstand).
+    /// 0...20 pt border distance around text (Rahmenabstand).
     var paddingPt: CGFloat = 6
+
+    enum CodingKeys: String, CodingKey {
+        case id, isNone, backgroundColorHex, borderColorHex,
+             backgroundTransparencyPct, borderTransparencyPct,
+             cornerRadiusPt, hasShadow, borderWidthPt, paddingPt
+    }
+
+    init(id: UUID = UUID(),
+         isNone: Bool = false,
+         backgroundColorHex: String? = nil,
+         borderColorHex: String? = nil,
+         backgroundTransparencyPct: Int = 0,
+         borderTransparencyPct: Int = 0,
+         cornerRadiusPt: CGFloat = 0,
+         hasShadow: Bool = false,
+         borderWidthPt: CGFloat = 0,
+         paddingPt: CGFloat = 6) {
+        self.id = id
+        self.isNone = isNone
+        self.backgroundColorHex = backgroundColorHex
+        self.borderColorHex = borderColorHex
+        self.backgroundTransparencyPct = max(0, min(100, backgroundTransparencyPct))
+        self.borderTransparencyPct = max(0, min(100, borderTransparencyPct))
+        self.cornerRadiusPt = cornerRadiusPt
+        self.hasShadow = hasShadow
+        self.borderWidthPt = borderWidthPt
+        self.paddingPt = paddingPt
+    }
+
+    /// Backwards-compatible decoding for V88–V92 saved notebooks/preferences.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        isNone = try c.decodeIfPresent(Bool.self, forKey: .isNone) ?? false
+        backgroundColorHex = try c.decodeIfPresent(String.self, forKey: .backgroundColorHex)
+        borderColorHex = try c.decodeIfPresent(String.self, forKey: .borderColorHex)
+        backgroundTransparencyPct = max(0, min(100,
+            try c.decodeIfPresent(Int.self, forKey: .backgroundTransparencyPct) ?? 0))
+        borderTransparencyPct = max(0, min(100,
+            try c.decodeIfPresent(Int.self, forKey: .borderTransparencyPct) ?? 0))
+        cornerRadiusPt = try c.decodeIfPresent(CGFloat.self, forKey: .cornerRadiusPt) ?? 0
+        hasShadow = try c.decodeIfPresent(Bool.self, forKey: .hasShadow) ?? false
+        borderWidthPt = try c.decodeIfPresent(CGFloat.self, forKey: .borderWidthPt) ?? 0
+        paddingPt = try c.decodeIfPresent(CGFloat.self, forKey: .paddingPt) ?? 6
+    }
+
+    var effectiveBackgroundAlpha: CGFloat {
+        guard !isNone, backgroundColorHex != nil else { return 0 }
+        return CGFloat(max(0, min(100, 100 - backgroundTransparencyPct))) / 100.0
+    }
+
+    var effectiveBorderAlpha: CGFloat {
+        guard !isNone, borderColorHex != nil, borderWidthPt > 0 else { return 0 }
+        return CGFloat(max(0, min(100, 100 - borderTransparencyPct))) / 100.0
+    }
 
     static let noneID = UUID(uuidString: "00000000-0000-4000-8000-000000000088")!
 
@@ -190,6 +249,8 @@ struct TextBoxStyle: Codable, Equatable, Identifiable {
         isNone == other.isNone &&
         backgroundColorHex == other.backgroundColorHex &&
         borderColorHex == other.borderColorHex &&
+        backgroundTransparencyPct == other.backgroundTransparencyPct &&
+        borderTransparencyPct == other.borderTransparencyPct &&
         abs(cornerRadiusPt - other.cornerRadiusPt) < 0.01 &&
         hasShadow == other.hasShadow &&
         abs(borderWidthPt - other.borderWidthPt) < 0.01 &&
@@ -211,8 +272,8 @@ struct TextFormatting: Codable, Equatable {
     var isUnderline: Bool = false
     var isStrikethrough: Bool = false
     var alignment: TextAlignmentMode = .left
-    /// 0...100 integer scale (default 20 ≈ 1.25x line height).
-    var lineSpacing: Int = 20
+    /// 0...100 integer scale (V93 default 50 = 1.00x standard line height).
+    var lineSpacing: Int = 50
     var boxStyle: TextBoxStyle = .none
 
     enum CodingKeys: String, CodingKey {
@@ -228,7 +289,7 @@ struct TextFormatting: Codable, Equatable {
          isUnderline: Bool = false,
          isStrikethrough: Bool = false,
          alignment: TextAlignmentMode = .left,
-         lineSpacing: Int = 20,
+         lineSpacing: Int = 50,
          boxStyle: TextBoxStyle = .none) {
         self.colorHex = colorHex
         self.fontSize = fontSize
@@ -242,8 +303,7 @@ struct TextFormatting: Codable, Equatable {
         self.boxStyle = boxStyle
     }
 
-    /// V89: Backwards-compatible decoding for V88 saved notebooks & preferences
-    /// that did not yet persist `lineSpacing`.
+    /// Backwards-compatible decoding for earlier saved notebooks & preferences.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "1D1B1C"
@@ -254,7 +314,7 @@ struct TextFormatting: Codable, Equatable {
         isUnderline = try c.decodeIfPresent(Bool.self, forKey: .isUnderline) ?? false
         isStrikethrough = try c.decodeIfPresent(Bool.self, forKey: .isStrikethrough) ?? false
         alignment = try c.decodeIfPresent(TextAlignmentMode.self, forKey: .alignment) ?? .left
-        lineSpacing = try c.decodeIfPresent(Int.self, forKey: .lineSpacing) ?? 20
+        lineSpacing = try c.decodeIfPresent(Int.self, forKey: .lineSpacing) ?? 50
         boxStyle = try c.decodeIfPresent(TextBoxStyle.self, forKey: .boxStyle) ?? .none
     }
 
@@ -537,16 +597,18 @@ final class TextToolPreferences {
     static let defaultFontSize = 25
     static let minFontSize = 1
     static let maxFontSize = 100
-    static let defaultLineSpacing = 20
+    static let defaultLineSpacing = 50
     static let minLineSpacing = 0
     static let maxLineSpacing = 100
     static let defaultFonts = ["Helvetica", "Georgia", "Chalkboard SE"]
     static let minFonts = 3
     static let maxFonts = 6
-    static let maxBoxStylePresets = 15
+    static let minBoxStylePresets = 5
+    static let maxBoxStylePresets = 10
 
     private static let keyFormatting = "goodnotes.textTool.formatting.v1"
     private static let keyDefaultFormatting = "goodnotes.textTool.defaultFormatting.v1"
+    private static let keyLineSpacingV93Migrated = "goodnotes.textTool.lineSpacingV93Migrated"
     private static let keyFavorites = "goodnotes.textTool.favorites.v1"
     private static let keyFonts = "goodnotes.textTool.fonts.v1"
     private static let keyPresets = "goodnotes.textTool.boxPresets.v2"
@@ -570,10 +632,14 @@ final class TextToolPreferences {
     var isPinned: Bool = false
 
     init() {
+        let needsLineSpacingV93Migration = !UserDefaults.standard.bool(forKey: Self.keyLineSpacingV93Migrated)
         if let data = UserDefaults.standard.data(forKey: Self.keyDefaultFormatting),
            let decoded = try? JSONDecoder().decode(TextFormatting.self, from: data) {
             var d = decoded
             d.fontSize = max(Self.minFontSize, min(Self.maxFontSize, d.fontSize))
+            if needsLineSpacingV93Migration && d.lineSpacing == 20 {
+                d.lineSpacing = Self.defaultLineSpacing
+            }
             d.lineSpacing = max(Self.minLineSpacing, min(Self.maxLineSpacing, d.lineSpacing))
             defaultFormatting = d
         } else {
@@ -584,10 +650,18 @@ final class TextToolPreferences {
            let decoded = try? JSONDecoder().decode(TextFormatting.self, from: data) {
             var f = decoded
             f.fontSize = max(Self.minFontSize, min(Self.maxFontSize, f.fontSize))
+            if needsLineSpacingV93Migration && f.lineSpacing == 20 {
+                f.lineSpacing = Self.defaultLineSpacing
+            }
             f.lineSpacing = max(Self.minLineSpacing, min(Self.maxLineSpacing, f.lineSpacing))
             formatting = f
         } else {
             formatting = defaultFormatting
+        }
+        if needsLineSpacingV93Migration {
+            UserDefaults.standard.set(true, forKey: Self.keyLineSpacingV93Migrated)
+            saveDefaultFormatting()
+            saveFormatting()
         }
 
         if let data = UserDefaults.standard.data(forKey: Self.keyFavorites),
@@ -613,6 +687,14 @@ final class TextToolPreferences {
             decoded[0] = .none
             if decoded.count > Self.maxBoxStylePresets {
                 decoded = Array(decoded.prefix(Self.maxBoxStylePresets))
+            }
+            if decoded.count < Self.minBoxStylePresets {
+                let defaults = TextBoxStyle.defaultPresets()
+                for candidate in defaults where decoded.count < Self.minBoxStylePresets {
+                    if !decoded.contains(where: { $0.id == candidate.id }) {
+                        decoded.append(candidate)
+                    }
+                }
             }
             boxStylePresets = decoded
         } else {
@@ -685,12 +767,16 @@ final class TextToolPreferences {
         return true
     }
 
-    func removePreset(at index: Int) {
-        guard index > 0, boxStylePresets.indices.contains(index) else { return }
+    @discardableResult
+    func removePreset(at index: Int) -> Bool {
+        guard index > 0,
+              boxStylePresets.count > Self.minBoxStylePresets,
+              boxStylePresets.indices.contains(index) else { return false }
         let removed = boxStylePresets.remove(at: index)
         if formatting.boxStyle.id == removed.id {
             formatting.boxStyle = .none
         }
+        return true
     }
 
     func movePreset(from source: Int, to destination: Int) {
@@ -800,8 +886,12 @@ final class TextToolPreferences {
 
     static func lineHeightMultiple(for lineSpacing: Int) -> CGFloat {
         let clamped = max(minLineSpacing, min(maxLineSpacing, lineSpacing))
-        // 0 -> 0.85x (tight), 20 (default) -> 1.21x, 100 -> 2.65x (generous)
-        return 0.85 + CGFloat(clamped) * 0.018
+        // V93: Shifted downward by 50 with default 50 = 1.00x standard line height.
+        // Values < 50 tighten spacing smoothly (down to 0.60x); > 50 widen smoothly (up to 1.75x).
+        if clamped <= 50 {
+            return 0.60 + (CGFloat(clamped) / 50.0) * 0.40
+        }
+        return 1.00 + (CGFloat(clamped - 50) / 50.0) * 0.75
     }
 
     static func attributes(for formatting: TextFormatting, scale: CGFloat) -> [NSAttributedString.Key: Any] {
@@ -844,10 +934,27 @@ enum TextBoxGeometry {
 
     /// Uniform inset applied identically to ALL 4 sides (top, bottom, left, right)
     /// in 720-pt reference coordinates so text spacing is symmetric on every edge.
+    /// V93: When a border color is active, `paddingPt` (0...20 pt) controls the true
+    /// distance between the text and the border (`Rahmenabstand`), down to tight 1 pt!
     static func uniformInsetRef(for formatting: TextFormatting) -> CGFloat {
-        let pad = formatting.boxStyle.isNone ? 8.0 : max(4.0, min(20.0, formatting.boxStyle.paddingPt))
-        let border = formatting.boxStyle.isNone ? 0.0 : max(0.0, min(20.0, formatting.boxStyle.borderWidthPt))
+        let style = formatting.boxStyle
+        if style.isNone { return 8.0 }
+        let hasBorder = style.borderColorHex != nil && style.borderWidthPt > 0 && style.borderTransparencyPct < 100
+        let pad: CGFloat = hasBorder
+            ? max(1.0, min(20.0, style.paddingPt))
+            : 8.0
+        let border: CGFloat = hasBorder ? max(0.0, min(20.0, style.borderWidthPt)) : 0.0
         return pad + border
+    }
+
+    /// V93: Gradual ease-in corner radius curve so corner rounding increases smoothly
+    /// from sharp -> gently rounded -> rounded without jumping suddenly to circular.
+    static func resolvedCornerRadius(for style: TextBoxStyle, boxSize: CGSize, scale: CGFloat) -> CGFloat {
+        guard !style.isNone, style.cornerRadiusPt > 0.01 else { return 0 }
+        let t = max(0, min(1, style.cornerRadiusPt / 20.0))
+        let smoothT = t * t * 0.45 + t * 0.55
+        let maxRadius = min(boxSize.width, boxSize.height) * 0.5
+        return min(maxRadius, smoothT * 20.0 * scale)
     }
 
     /// Exact height (in 720-pt reference coordinates) of a single-line text box
@@ -1281,20 +1388,26 @@ enum TextBoxGeometry {
             ctx.strokePath()
             return
         }
-        let inset = rect.insetBy(dx: 3.0, dy: 3.0)
-        let maxR = min(inset.width, inset.height) * 0.48
-        let r = style.cornerRadiusPt <= 0.1
-            ? 0
-            : min(maxR, max(2, (min(24, style.cornerRadiusPt) / 20.0) * (min(inset.width, inset.height) * 0.42)))
+        let hasBorder = style.borderColorHex != nil && style.borderWidthPt > 0 && style.effectiveBorderAlpha > 0.001
+        let hasBg = style.backgroundColorHex != nil && style.effectiveBackgroundAlpha > 0.001
+        // Subtle margin shift reflects Rahmenabstand on border styles (0 pt = tighter, 20 pt = fuller).
+        let baseMargin: CGFloat = hasBorder
+            ? (4.2 - (max(0, min(20, style.paddingPt)) / 20.0) * 2.0)
+            : 3.0
+        let inset = rect.insetBy(dx: baseMargin, dy: baseMargin)
+        let t = max(0, min(1, style.cornerRadiusPt / 20.0))
+        let smoothT = t * t * 0.45 + t * 0.55
+        let maxR = min(inset.width, inset.height) * 0.38
+        let r = style.cornerRadiusPt <= 0.05 ? 0 : (smoothT * maxR)
         let path = UIBezierPath(roundedRect: inset, cornerRadius: r)
         if style.hasShadow {
             ctx.setShadow(offset: CGSize(width: 0, height: 2.0 * scaleFactor),
                           blur: 4.5 * scaleFactor,
                           color: UIColor.black.withAlphaComponent(0.24).cgColor)
         }
-        if let bgHex = style.backgroundColorHex {
+        if hasBg, let bgHex = style.backgroundColorHex {
             ctx.addPath(path.cgPath)
-            ctx.setFillColor(PenPalette.color(bgHex).cgColor)
+            ctx.setFillColor(PenPalette.color(bgHex).withAlphaComponent(style.effectiveBackgroundAlpha).cgColor)
             ctx.fillPath()
         } else {
             ctx.addPath(path.cgPath)
@@ -1302,15 +1415,15 @@ enum TextBoxGeometry {
             ctx.fillPath()
         }
         ctx.setShadow(offset: .zero, blur: 0)
-        if let borderHex = style.borderColorHex, style.borderWidthPt > 0 {
+        if hasBorder, let borderHex = style.borderColorHex {
             let bw = max(1.0, min(4.2, style.borderWidthPt * 0.45 * scaleFactor))
             let bPath = UIBezierPath(roundedRect: inset.insetBy(dx: bw * 0.5, dy: bw * 0.5),
                                      cornerRadius: max(0, r - bw * 0.5))
             ctx.addPath(bPath.cgPath)
-            ctx.setStrokeColor(PenPalette.color(borderHex).cgColor)
+            ctx.setStrokeColor(PenPalette.color(borderHex).withAlphaComponent(style.effectiveBorderAlpha).cgColor)
             ctx.setLineWidth(bw)
             ctx.strokePath()
-        } else if style.backgroundColorHex == nil {
+        } else if !hasBg {
             // Light dashed outline so a completely transparent non-none style stays legible.
             ctx.addPath(path.cgPath)
             ctx.setStrokeColor(UIColor.systemGray3.cgColor)
@@ -1335,9 +1448,7 @@ enum TextBoxGeometry {
         let localRect = CGRect(x: -width * 0.5, y: -height * 0.5, width: width, height: height)
 
         if !style.isNone {
-            let maxRadius = min(width, height) * 0.5
-            let cornerRatio = max(0, min(20, style.cornerRadiusPt)) / 20.0
-            let radius = min(maxRadius, min(20 * scale, cornerRatio * maxRadius))
+            let radius = resolvedCornerRadius(for: style, boxSize: localRect.size, scale: scale)
             let boxPath = UIBezierPath(roundedRect: localRect, cornerRadius: radius)
 
             if style.hasShadow {
@@ -1345,21 +1456,21 @@ enum TextBoxGeometry {
                               blur: 8 * scale,
                               color: UIColor.black.withAlphaComponent(0.20).cgColor)
             }
-            if let bgHex = style.backgroundColorHex {
+            if let bgHex = style.backgroundColorHex, style.effectiveBackgroundAlpha > 0.001 {
                 ctx.addPath(boxPath.cgPath)
-                ctx.setFillColor(PenPalette.color(bgHex).cgColor)
+                ctx.setFillColor(PenPalette.color(bgHex).withAlphaComponent(style.effectiveBackgroundAlpha).cgColor)
                 ctx.fillPath()
             }
             ctx.setShadow(offset: .zero, blur: 0)
 
-            if let borderHex = style.borderColorHex, style.borderWidthPt > 0 {
+            if let borderHex = style.borderColorHex, style.borderWidthPt > 0, style.effectiveBorderAlpha > 0.001 {
                 let bw = max(0.5, style.borderWidthPt * scale)
                 let strokeRect = localRect.insetBy(dx: bw * 0.5, dy: bw * 0.5)
                 if strokeRect.width > 0 && strokeRect.height > 0 {
                     let bPath = UIBezierPath(roundedRect: strokeRect,
                                              cornerRadius: max(0, radius - bw * 0.5))
                     ctx.addPath(bPath.cgPath)
-                    ctx.setStrokeColor(PenPalette.color(borderHex).cgColor)
+                    ctx.setStrokeColor(PenPalette.color(borderHex).withAlphaComponent(style.effectiveBorderAlpha).cgColor)
                     ctx.setLineWidth(bw)
                     ctx.strokePath()
                 }
