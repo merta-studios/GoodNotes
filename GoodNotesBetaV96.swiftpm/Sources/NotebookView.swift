@@ -15654,10 +15654,12 @@ extension NotebookView: UITextViewDelegate {
                 p.fillEnabled != FormsToolPreferences.defaultFillEnabled ||
                 p.fillOpacityStep != FormsToolPreferences.defaultFillOpacityStep
         }
-        pal.onSingleReset = { [weak self] in
+        pal.onSingleReset = { [weak self, weak pal] in
             FormsToolPreferences.shared.colorHex = FormsToolPreferences.defaultColorHex
             FormsToolPreferences.shared.fillEnabled = FormsToolPreferences.defaultFillEnabled
             FormsToolPreferences.shared.fillOpacityStep = FormsToolPreferences.defaultFillOpacityStep
+            pal?.formsFillEnabled = FormsToolPreferences.defaultFillEnabled
+            pal?.formsFillOpacityStep = FormsToolPreferences.defaultFillOpacityStep
             self?.formsDock.display(subTool: FormsToolPreferences.shared.selectedSubTool,
                                     colorHex: FormsToolPreferences.shared.colorHex,
                                     animated: false)

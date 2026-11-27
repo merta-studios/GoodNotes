@@ -739,6 +739,8 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         roundedSlider.isContinuous = true
         roundedSlider.accessibilityLabel = "Abgerundete Ecken in Prozent"
         roundedSlider.addTarget(self, action: #selector(roundedSliderChanged), for: .valueChanged)
+        roundedSlider.addTarget(self, action: #selector(roundedSliderFinished),
+                                for: [.touchUpInside, .touchUpOutside, .touchCancel])
         mainContent.addSubview(roundedSlider)
 
         // 4. Category "Pfeilspitzen" (Left column = Start, Right column = End)
@@ -897,7 +899,7 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         roundedSwitch.isOn = cornersOn
         roundedSliderLabel.text = "Abgerundete Ecken: \(pct)%"
         roundedSliderLabel.alpha = cornersOn ? 1.0 : 0.42
-        roundedSlider.isEnabled = cornersOn
+        roundedSlider.isEnabled = cornersOn || roundedSlider.isTracking
         roundedSlider.alpha = cornersOn ? 1.0 : 0.42
         if !roundedSlider.isTracking {
             roundedSlider.setValue(Float(pct), animated: false)
@@ -1054,6 +1056,11 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         }
         syncControls()
         onChange?()
+    }
+
+    @objc private func roundedSliderFinished() {
+        roundedSlider.isEnabled = prefs.roundedCornersEnabled
+        syncControls()
     }
 
     private func selectArrowhead(_ style: FormsArrowheadStyle, isEnd: Bool, source: AccessoryButton) {

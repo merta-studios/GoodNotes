@@ -290,7 +290,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         formsFillSwitch.isOn = enabled
         fillLabel.text = "Deckkraft: \(clampedStep * 10)%"
         fillLabel.alpha = enabled ? 1.0 : 0.42
-        fillSlider.isEnabled = enabled
+        fillSlider.isEnabled = enabled || fillSlider.isTracking
         fillSlider.alpha = enabled ? 1.0 : 0.42
         if !fillSlider.isTracking {
             fillSlider.setValue(Float(clampedStep), animated: false)
@@ -336,9 +336,10 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             if step != formsFillOpacityStep || nextEnabled != (formsFillEnabled ?? false) {
                 formsFillOpacityStep = step
                 formsFillEnabled = nextEnabled
-                syncFormsFillControls()
                 onFormsFillChange?(nextEnabled, step)
             }
+            fillSlider.isEnabled = nextEnabled
+            syncFormsFillControls()
             UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                 slider.setValue(Float(step), animated: false)
             }
