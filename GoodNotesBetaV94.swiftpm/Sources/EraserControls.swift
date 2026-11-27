@@ -1327,8 +1327,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         return raw
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === toolScrollPan else { return true }
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === toolScrollPan else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
         let geo = arcGeometry()
         let location = gestureRecognizer.location(in: self)
         return containsPath(geo.scrollWindowPath, point: location, tolerance: 6)
