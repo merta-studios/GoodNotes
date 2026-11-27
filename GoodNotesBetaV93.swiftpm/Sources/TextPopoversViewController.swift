@@ -1578,7 +1578,8 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         return generator
     }
     private lazy var reorderFeedback: UISelectionFeedbackGenerator = {
-        UISelectionFeedbackGenerator(view: presetsGridContainer)
+        if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: presetsGridContainer) }
+        return UISelectionFeedbackGenerator()
     }()
     private var draggingPresetIndex: Int?
     private weak var draggingPresetButton: AccessoryButton?
