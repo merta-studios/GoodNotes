@@ -658,11 +658,6 @@ final class TextToolPreferences {
         } else {
             formatting = defaultFormatting
         }
-        if needsLineSpacingV93Migration {
-            UserDefaults.standard.set(true, forKey: Self.keyLineSpacingV93Migrated)
-            saveDefaultFormatting()
-            saveFormatting()
-        }
 
         if let data = UserDefaults.standard.data(forKey: Self.keyFavorites),
            let decoded = try? JSONDecoder().decode([TextFormatting].self, from: data) {
@@ -699,6 +694,12 @@ final class TextToolPreferences {
             boxStylePresets = decoded
         } else {
             boxStylePresets = TextBoxStyle.defaultPresets()
+        }
+
+        if needsLineSpacingV93Migration {
+            UserDefaults.standard.set(true, forKey: Self.keyLineSpacingV93Migrated)
+            saveDefaultFormatting()
+            saveFormatting()
         }
     }
 
