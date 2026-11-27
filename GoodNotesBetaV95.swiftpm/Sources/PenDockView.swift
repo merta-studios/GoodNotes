@@ -453,6 +453,11 @@ final class PenDockView: UIView {
     }
 
     private func sizeGlyph(index: Int) -> UIImage {
+        Self.sizeGlyph(family: family, options: state, index: index, traits: traitCollection)
+    }
+
+    static func sizeGlyph(family: PenFamily, options state: PenFamilyOptions,
+                          index: Int, traits traitCollection: UITraitCollection) -> UIImage {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
         return renderer.image { _ in
             let ctx = UIGraphicsGetCurrentContext()!

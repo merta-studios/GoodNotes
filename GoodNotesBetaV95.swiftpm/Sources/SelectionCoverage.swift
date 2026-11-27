@@ -97,6 +97,42 @@ enum SelectionCoverage {
             }
             return inside
         }
+
+        /// Non-zero winding test on the same indexed edges so self-overlapping
+        /// freehand lasso loops (>360° or double-circled) never cancel out
+        /// their enclosed interior.
+        func containsNonZero(_ point: CGPoint) -> Bool {
+            guard isValid else { return false }
+            let y = point.y * aspect
+            guard point.x >= minimumX, point.x <= maximumX,
+                  y >= minimumY, y <= maximumY else { return false }
+            var winding = 0
+            let band = Int(floor(y / Self.bandHeight))
+            if let edges = edgesByBand[band] {
+                for edge in edges where (edge.startY > y) != (edge.endY > y) {
+                    let crossing = edge.startX + (y - edge.startY) *
+                        (edge.endX - edge.startX) / (edge.endY - edge.startY)
+                    if point.x < crossing {
+                        winding += edge.endY > edge.startY ? 1 : -1
+                    }
+                }
+            }
+            for edge in spanningEdges where (edge.startY > y) != (edge.endY > y) {
+                let crossing = edge.startX + (y - edge.startY) *
+                    (edge.endX - edge.startX) / (edge.endY - edge.startY)
+                if point.x < crossing {
+                    winding += edge.endY > edge.startY ? 1 : -1
+                }
+            }
+            return winding != 0
+        }
+
+        /// Union of even-odd and non-zero winding: identical to `contains` on
+        /// every simple or figure-8 polygon while preserving enclosed regions
+        /// on overlapping freehand loops.
+        func containsRegion(_ point: CGPoint) -> Bool {
+            contains(point) || containsNonZero(point)
+        }
     }
 
     static func fraction(points: [CGPoint], aspect: CGFloat,
@@ -136,7 +172,7 @@ enum SelectionCoverage {
             let end = pointAt(index)
             total += hypot(end.x - start.x, (end.y - start.y) * aspect)
         }
-        guard total > 0 else { return false }
+        guard total > 0 else { return contains(pointAt(0)) }
         var inside: CGFloat = 0
         for index in 1..<sampleCount {
             let start = pointAt(index - 1)

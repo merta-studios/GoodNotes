@@ -59,16 +59,39 @@ enum ShapeChains {
     }
 
     static func snappingEndpoints(_ shape: InkShape, to anchors: [CGPoint],
-                                  pageWidth: CGFloat) -> InkShape {
+                                  pageWidth: CGFloat,
+                                  connectedLinePairs: [(CGPoint, CGPoint)] = []) -> InkShape {
         guard pageWidth > 0 else { return shape }
         let reach = 15 / pageWidth
-        func snap(_ point: CGPoint) -> CGPoint {
-            anchors.min(by: { distance($0, point) < distance($1, point) }).flatMap {
+        func snap(_ point: CGPoint, forbidden: [CGPoint] = []) -> CGPoint {
+            let eligible = anchors.filter { candidate in
+                !forbidden.contains { distance(candidate, $0) < reach }
+            }
+            return eligible.min(by: { distance($0, point) < distance($1, point) }).flatMap {
                 distance($0, point) < reach ? $0 : nil
             } ?? point
         }
         switch shape.kind {
-        case .line, .curve:
+        case .line:
+            var result = shape
+            if !anchors.isEmpty {
+                let snappedStart = snap(shape.start)
+                // If two straight lines are already connected at one endpoint,
+                // forbid snapping the free end onto the other endpoint of that same line.
+                var forbiddenForEnd: [CGPoint] = [snappedStart]
+                for (p0, p1) in connectedLinePairs {
+                    if distance(snappedStart, p0) < reach {
+                        forbiddenForEnd.append(p1)
+                    } else if distance(snappedStart, p1) < reach {
+                        forbiddenForEnd.append(p0)
+                    }
+                }
+                let snappedEnd = snap(shape.end, forbidden: forbiddenForEnd)
+                result.start = snappedStart
+                result.end = snappedEnd
+            }
+            return result
+        case .curve:
             var result = shape
             if !anchors.isEmpty {
                 result.start = snap(shape.start)
@@ -79,7 +102,18 @@ enum ShapeChains {
             var result = shape
             guard result.vertices.count >= 2 else { return shape }
             let start = anchors.isEmpty ? shape.start : snap(shape.start)
-            let end = anchors.isEmpty ? shape.end : snap(shape.end)
+            var forbiddenForEnd: [CGPoint] = []
+            if result.vertices.count <= 3 {
+                forbiddenForEnd.append(start)
+                for (p0, p1) in connectedLinePairs {
+                    if distance(start, p0) < reach {
+                        forbiddenForEnd.append(p1)
+                    } else if distance(start, p1) < reach {
+                        forbiddenForEnd.append(p0)
+                    }
+                }
+            }
+            let end = anchors.isEmpty ? shape.end : snap(shape.end, forbidden: forbiddenForEnd)
             result.vertices[0] = start
             result.vertices[result.vertices.count - 1] = end
             if result.vertices.count >= 4 && distance(start, end) < reach &&
@@ -110,6 +144,13 @@ enum ShapeChains {
                         pageWidth: CGFloat) -> InkShape? {
         guard let a = openVertices(old), let b = openVertices(new), pageWidth > 0 else { return nil }
         let reach = 15 / pageWidth
+        // Two straight lines that already share one endpoint must never connect
+        // at their other endpoints too.
+        if a.count == 2 && b.count == 2 {
+            let directBoth = distance(a[0], b[0]) < reach && distance(a[1], b[1]) < reach
+            let crossBoth = distance(a[0], b[1]) < reach && distance(a[1], b[0]) < reach
+            if directBoth || crossBoth { return nil }
+        }
         let combined: [CGPoint]
         if distance(a[a.count - 1], b[0]) < reach {
             combined = a + Array(b.dropFirst())

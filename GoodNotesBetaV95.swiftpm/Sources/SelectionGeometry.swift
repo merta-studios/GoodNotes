@@ -132,6 +132,25 @@ enum SelectionGeometry {
         return inside
     }
 
+    /// Even-odd OR non-zero winding containment so self-overlapping freehand
+    /// lasso regions never cancel out their enclosed interior.
+    static func containsRegion(_ point: CGPoint, polygon: [CGPoint]) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        var inside = false
+        var winding = 0
+        for i in polygon.indices {
+            let a = polygon[i], b = polygon[(i + 1) % polygon.count]
+            if (a.y > point.y) != (b.y > point.y) {
+                let crossing = a.x + (point.y - a.y) * (b.x - a.x) / (b.y - a.y)
+                if point.x < crossing {
+                    inside.toggle()
+                    winding += b.y > a.y ? 1 : -1
+                }
+            }
+        }
+        return inside || winding != 0
+    }
+
     private static func segmentsCross(_ a: CGPoint, _ b: CGPoint,
                                       _ c: CGPoint, _ d: CGPoint) -> Bool {
         func turn(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> CGFloat {
@@ -323,7 +342,7 @@ enum SelectionGeometry {
                     return p.x >= expandedMinX && p.x <= expandedMaxX &&
                            p.y >= expandedMinY && p.y <= expandedMaxY
                 }
-                if indexedPolygon?.contains(p) == true { return true }
+                if indexedPolygon?.containsRegion(p) == true { return true }
                 guard halfWidth > 0.001,
                       p.x >= expandedMinX && p.x <= expandedMaxX &&
                       p.y >= expandedMinY && p.y <= expandedMaxY else { return false }
