@@ -14012,7 +14012,6 @@ extension NotebookView: UIPencilInteractionDelegate {
             laserPointMode: laserPointMode,
             lassoBoxMode: lassoMode == .rectangle,
             mainPenKind: penSettings.options(.main).activeKind,
-            canUndo: !undoStack.isEmpty,
             eraserSizeIndex: eraserSizeIndex,
             undoCount: undoStack.count,
             redoCount: redoStack.count)
@@ -15651,15 +15650,15 @@ extension NotebookView: UITextViewDelegate {
         pal.isSingleResetEnabled = {
             let p = FormsToolPreferences.shared
             return p.colorHex != FormsToolPreferences.defaultColorHex ||
-                p.fillEnabled != FormsToolPreferences.defaultFillEnabled ||
-                p.fillOpacityStep != FormsToolPreferences.defaultFillOpacityStep
+                p.fillEnabled ||
+                p.fillOpacityStep != 0
         }
         pal.onSingleReset = { [weak self, weak pal] in
             FormsToolPreferences.shared.colorHex = FormsToolPreferences.defaultColorHex
-            FormsToolPreferences.shared.fillEnabled = FormsToolPreferences.defaultFillEnabled
-            FormsToolPreferences.shared.fillOpacityStep = FormsToolPreferences.defaultFillOpacityStep
-            pal?.formsFillEnabled = FormsToolPreferences.defaultFillEnabled
-            pal?.formsFillOpacityStep = FormsToolPreferences.defaultFillOpacityStep
+            FormsToolPreferences.shared.fillEnabled = false
+            FormsToolPreferences.shared.fillOpacityStep = 0
+            pal?.formsFillEnabled = false
+            pal?.formsFillOpacityStep = 0
             self?.formsDock.display(subTool: FormsToolPreferences.shared.selectedSubTool,
                                     colorHex: FormsToolPreferences.shared.colorHex,
                                     animated: false)
@@ -15699,9 +15698,9 @@ extension NotebookView: UITextViewDelegate {
         let appearance = InkAppearance(
             color: prefs.colorHex,
             widthMM: prefs.widthMM,
+            pattern: prefs.pattern,
             kind: "ballpoint",
-            fillOpacity: prefs.effectiveFillOpacity,
-            pattern: prefs.pattern)
+            fillOpacity: prefs.effectiveFillOpacity)
 
         let rectNorm: CGRect
         if isTap {
