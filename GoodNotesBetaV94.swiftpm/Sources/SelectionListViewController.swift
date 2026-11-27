@@ -58,14 +58,21 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
             button.tag = index
             button.contentHorizontalAlignment = .left
             button.setTitle(item.title, for: .normal)
-            let image = item.action == .recolor ? UIImage(named: "B01Recolor") :
-                SelectionGlyph.image(for: item.action)
+            let image: UIImage?
+            if item.action == .recolor {
+                image = UIImage(named: "B01Recolor", in: .module, compatibleWith: nil)
+            } else if item.action == .textBoxStyle {
+                image = UIImage(named: "B05TextBoxStyleGreen", in: .module, compatibleWith: nil)
+            } else {
+                image = SelectionGlyph.image(for: item.action)
+            }
             let icon = image.map { source in
                 UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
                     source.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
                 }.withRenderingMode(item.enabled ? .alwaysOriginal : .alwaysTemplate)
             }
-            let fallback = UIImage(named: item.icon) ?? UIImage(systemName: item.icon)
+            let fallback = UIImage(named: item.icon, in: .module, compatibleWith: nil) ??
+                UIImage(systemName: item.icon)
             button.setImage(icon ?? fallback, for: .normal)
             button.setTitleColor(foreground, for: .normal)
             button.tintColor = foreground

@@ -209,6 +209,11 @@ final class PencilKitProjectionView: UIView {
     private var committedSourceCount = 0
     private var committedSourceStrokes: [InkStroke] = []
     private var hiddenStrokeIDs: Set<UUID> = []
+    /// Set when `setHiddenStrokeIDs(..., allowsHighResolutionRefresh: false)` alters
+    /// tiled-layer visibility without scheduling a bake so an immediately following
+    /// `setCommitted` with unchanged strokes (e.g. double-tapping a Sticky Note!)
+    /// never short-circuits and leaves the un-hidden stroke invisible in stale tiles.
+    private var tilesNeedRefreshAfterHiddenChange = false
     private var committedProjectedStrokes = Array(repeating: [PKStroke](), count: PencilKitProjectionView.layerCount)
     private var committedLayerDrawings = Array(repeating: PKDrawing(), count: PencilKitProjectionView.layerCount)
     private var committedLayer1Segments: [Layer1BakeSegment] = []
@@ -1469,7 +1474,10 @@ final class PencilKitProjectionView: UIView {
                       allowsHighResolutionRefresh: Bool = true) {
         guard force || committedRevision != revision else { return }
         // Only locked background images live outside the unified tile layers.
-        if hasCommittedPaperInkProjection &&
+        // Never short-circuit if a recent `setHiddenStrokeIDs(..., allowsHighResolutionRefresh: false)`
+        // left tiles stale (e.g. zero-motion double-tap on a Sticky Note or unedited Text Box).
+        if !tilesNeedRefreshAfterHiddenChange &&
+           hasCommittedPaperInkProjection &&
            Self.tiledLayerSubset(committedSourceStrokes) == Self.tiledLayerSubset(strokes) {
             committedRevision = revision
             committedSourceStrokes = strokes
@@ -1497,6 +1505,7 @@ final class PencilKitProjectionView: UIView {
         fillOverlay.setNeedsDisplay()
         refreshCrispObjects(scope: .both, contentChanged: true)
         if allowsHighResolutionRefresh {
+            tilesNeedRefreshAfterHiddenChange = false
             requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
         }
     }
@@ -1536,7 +1545,10 @@ final class PencilKitProjectionView: UIView {
         fillOverlay.setNeedsDisplay()
         refreshCrispObjects(scope: affectsUnderlay ? .both : .foreground, contentChanged: true)
         if allowsHighResolutionRefresh {
+            tilesNeedRefreshAfterHiddenChange = false
             requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
+        } else {
+            tilesNeedRefreshAfterHiddenChange = true
         }
     }
 
