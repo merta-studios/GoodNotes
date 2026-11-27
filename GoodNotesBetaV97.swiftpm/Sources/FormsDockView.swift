@@ -38,7 +38,7 @@ enum FormsSubTool: String, CaseIterable {
     }
 }
 
-enum FormsArrowheadStyle: String, CaseIterable {
+enum FormsArrowheadStyle: String, CaseIterable, Codable {
     case none
     case open
     case filled
