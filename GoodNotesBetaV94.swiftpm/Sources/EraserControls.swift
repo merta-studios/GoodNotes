@@ -614,110 +614,218 @@ final class UndoTimelineView: UIView {
     }
 }
 
-// Empty contextual bar, deliberately pass-through until actions are defined.
-private final class RadialPlaceholderButton: UIControl {
+enum SqueezeTool: String, CaseIterable, Equatable {
+    case lasso
+    case mainPen
+    case highlighter
+    case pencil
+    case tape
+    case drawShape
+    case eraser
+    case text
+    case stickers
+    case images
+    case forms
+    case note
+    case laser
+
+    var accessibilityTitle: String {
+        switch self {
+        case .lasso: return "Lasso"
+        case .mainPen: return "Hauptstift"
+        case .highlighter: return "Textmarker"
+        case .pencil: return "Buntstift"
+        case .tape: return "Tape"
+        case .drawShape: return "Draw Shape"
+        case .eraser: return "Radierer"
+        case .text: return "Text"
+        case .stickers: return "Objekte"
+        case .images: return "Bilder"
+        case .forms: return "Formen"
+        case .note: return "Notizzettel"
+        case .laser: return "Laser Pointer"
+        }
+    }
+}
+
+private final class RadialCircleButton: UIControl {
+    enum ArtworkStyle {
+        case undo
+        case blitz
+        case tool(String)
+    }
+
+    private let scaleContainer = UIView()
     private let bgCircle = UIView()
     private let iconView = UIImageView()
     private var hovered = false
+    private(set) var wasPressedByPencil = false
+
+    var artworkStyle: ArtworkStyle = .undo {
+        didSet { refreshArtwork() }
+    }
+    var iconSize: CGFloat = 24 {
+        didSet { setNeedsLayout() }
+    }
+    /// Used by Blitz to indicate active/selected state (outer bar open or pinned).
+    var isActionActive = false {
+        didSet {
+            guard isActionActive != oldValue else { return }
+            refreshArtwork()
+            applyVisualState(animated: true)
+        }
+    }
+    /// Used by scrollable tool buttons to display the Blattwerk green selected circle.
+    var isToolSelected = false {
+        didSet {
+            guard isToolSelected != oldValue else { return }
+            refreshArtwork()
+            applyVisualState(animated: true)
+        }
+    }
+    /// Used by Undo to dim cleanly when there is nothing to undo.
+    var isActionAvailable = true {
+        didSet {
+            guard isActionAvailable != oldValue else { return }
+            applyVisualState(animated: true)
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
+        clipsToBounds = false
+
+        scaleContainer.backgroundColor = .clear
+        scaleContainer.isUserInteractionEnabled = false
+        addSubview(scaleContainer)
+
         bgCircle.isUserInteractionEnabled = false
         bgCircle.backgroundColor = .clear
-        addSubview(bgCircle)
+        scaleContainer.addSubview(bgCircle)
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
-        iconView.image = UIImage(systemName: "wand.and.stars", withConfiguration: cfg)
         iconView.contentMode = .scaleAspectFit
-        iconView.tintColor = AppTheme.ink
         iconView.isUserInteractionEnabled = false
-        addSubview(iconView)
-
-        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
-        addGestureRecognizer(hover)
+        scaleContainer.addSubview(iconView)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (btn: Self, _: UITraitCollection) in
-            btn.iconView.tintColor = AppTheme.ink
-            btn.applySurface(animated: false)
+            btn.refreshArtwork()
+            btn.applyVisualState(animated: false)
         }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        bgCircle.frame = bounds
+        scaleContainer.bounds = bounds
+        scaleContainer.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        bgCircle.frame = scaleContainer.bounds
         bgCircle.layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
-        iconView.frame = CGRect(x: (bounds.width - 22) * 0.5,
-                                y: (bounds.height - 22) * 0.5,
-                                width: 22, height: 22)
+        iconView.frame = CGRect(x: (bounds.width - iconSize) * 0.5,
+                                y: (bounds.height - iconSize) * 0.5,
+                                width: iconSize, height: iconSize)
     }
 
-    var isPinnedOpen = false {
-        didSet {
-            guard isPinnedOpen != oldValue else { return }
-            applySurface(animated: true)
-        }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
     }
 
     func setPencilHovered(_ active: Bool) {
-        guard hovered != active else { return }
-        hovered = active
-        if !isHighlighted {
-            applySurface(animated: true)
-        }
+        let effective = active && isActionAvailable
+        guard hovered != effective else { return }
+        hovered = effective
+        refreshArtwork()
+        applyVisualState(animated: true)
     }
 
     func resetVisualState() {
         hovered = false
-        isPinnedOpen = false
+        isActionActive = false
         isHighlighted = false
+        scaleContainer.layer.removeAllAnimations()
         bgCircle.layer.removeAllAnimations()
-        bgCircle.backgroundColor = .clear
+        scaleContainer.transform = .identity
+        refreshArtwork()
+        applyVisualState(animated: false)
+    }
+
+    func refreshArtwork() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        switch artworkStyle {
+        case .undo:
+            iconView.image = BlattwerkArtwork.fixed(
+                dark ? "B06UndoThickWhite" : "B06UndoThickBlack",
+                traits: traitCollection)
+        case .blitz:
+            iconView.image = BlattwerkArtwork.image(
+                "B04Blitz",
+                selected: hovered || isActionActive,
+                traits: traitCollection)
+        case .tool(let base):
+            iconView.image = BlattwerkArtwork.image(
+                base,
+                selected: isToolSelected,
+                traits: traitCollection)
+        }
     }
 
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != oldValue else { return }
-            // Immediate darker gray on press; smooth animation back on release.
-            applySurface(animated: !isHighlighted)
+            applyVisualState(animated: true)
         }
     }
 
     private func targetBackgroundColor() -> UIColor {
         let dark = traitCollection.userInterfaceStyle == .dark
+        if isToolSelected {
+            if isHighlighted {
+                return UIColor(red: 0.28, green: 0.50, blue: 0.32, alpha: 1)
+            }
+            return AppTheme.penSelection
+        }
+        guard isActionAvailable else { return .clear }
         if isHighlighted {
             return dark ? UIColor.white.withAlphaComponent(0.28)
                         : UIColor(white: 0.0, alpha: 0.19)
         }
-        if hovered || isPinnedOpen {
+        if hovered || isActionActive {
             return dark ? UIColor.white.withAlphaComponent(0.15)
                         : UIColor(white: 0.0, alpha: 0.09)
         }
         return .clear
     }
 
-    private func applySurface(animated: Bool) {
-        let target = targetBackgroundColor()
-        bgCircle.layer.removeAllAnimations()
-        if animated {
-            UIView.animate(withDuration: 0.22, delay: 0,
-                           options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
-                self.bgCircle.backgroundColor = target
-            }
-        } else {
-            bgCircle.backgroundColor = target
-        }
+    private func targetScale() -> CGFloat {
+        guard isActionAvailable else { return 1.0 }
+        if isHighlighted { return 0.85 }
+        if hovered { return 1.12 }
+        return 1.0
     }
 
-    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
-        switch gesture.state {
-        case .began, .changed:
-            setPencilHovered(true)
-        default:
-            setPencilHovered(false)
+    private func applyVisualState(animated: Bool) {
+        let targetBg = targetBackgroundColor()
+        let scale = targetScale()
+        let targetTransform = CGAffineTransform(scaleX: scale, y: scale)
+        let targetIconAlpha: CGFloat = isActionAvailable ? 1.0 : 0.32
+
+        if animated && window != nil {
+            let duration: TimeInterval = isHighlighted ? 0.10 : (hovered ? 0.16 : 0.18)
+            UIView.animate(withDuration: duration, delay: 0,
+                           options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
+                self.bgCircle.backgroundColor = targetBg
+                self.scaleContainer.transform = targetTransform
+                self.iconView.alpha = targetIconAlpha
+            }
+        } else {
+            scaleContainer.layer.removeAllAnimations()
+            bgCircle.layer.removeAllAnimations()
+            bgCircle.backgroundColor = targetBg
+            scaleContainer.transform = targetTransform
+            iconView.alpha = targetIconAlpha
         }
     }
 }
@@ -753,10 +861,127 @@ private final class SecondaryRadialArcView: UIView {
     }
 }
 
-final class EmptyRadialBar: UIView {
+/// Top overlay for the inner Squeeze Bar: renders both inward-facing edge shadows
+/// ABOVE the scrollable circular tool icons so scrolling tools disappear cleanly
+/// underneath the shadows, followed by the crisp arc outline border.
+private final class RadialShadowOverlayView: UIView {
+    struct RenderSpec {
+        let barPath: UIBezierPath
+        let scrollWindowPath: UIBezierPath
+        let center: CGPoint
+        let radius: CGFloat
+        let upperAngle: CGFloat
+        let secondShadowAngle: CGFloat
+        let stepSign: CGFloat
+    }
+
+    var spec: RenderSpec? { didSet { setNeedsDisplay() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in
+            view.setNeedsDisplay()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), let spec else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+
+        let edgeColor = dark
+            ? UIColor(white: 0.0, alpha: 0.50).cgColor
+            : UIColor(white: 0.45, alpha: 0.36).cgColor
+        let midColor = dark
+            ? UIColor(white: 0.0, alpha: 0.16).cgColor
+            : UIColor(white: 0.45, alpha: 0.12).cgColor
+        let clearColor = (dark ? UIColor.black : UIColor(white: 0.45, alpha: 1))
+            .withAlphaComponent(0).cgColor
+
+        ctx.saveGState()
+        ctx.addPath(spec.barPath.cgPath)
+        ctx.clip()
+        let endMid = CGPoint(x: spec.center.x + spec.radius * cos(spec.upperAngle),
+                             y: spec.center.y + spec.radius * sin(spec.upperAngle))
+        let inwardFromEnd = CGPoint(x: sin(spec.upperAngle) * spec.stepSign,
+                                    y: -cos(spec.upperAngle) * spec.stepSign)
+        let shadowLength: CGFloat = 28
+        if let gradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [edgeColor, midColor, clearColor] as CFArray,
+            locations: [0.0, 0.45, 1.0]
+        ) {
+            // 1. Upper-end inward edge shadow.
+            let gradStart = CGPoint(x: endMid.x - inwardFromEnd.x * 2,
+                                    y: endMid.y - inwardFromEnd.y * 2)
+            let gradEnd = CGPoint(x: endMid.x + inwardFromEnd.x * shadowLength,
+                                  y: endMid.y + inwardFromEnd.y * shadowLength)
+            ctx.drawLinearGradient(gradient, start: gradStart, end: gradEnd,
+                                   options: [.drawsBeforeStartLocation])
+
+            // 2. Left reversed inward shadow past the Blitz button, clipped to the
+            // rounded-cap window so scrolled tools fade seamlessly beneath it.
+            ctx.saveGState()
+            ctx.addPath(spec.scrollWindowPath.cgPath)
+            ctx.clip()
+            let sMid = CGPoint(x: spec.center.x + spec.radius * cos(spec.secondShadowAngle),
+                               y: spec.center.y + spec.radius * sin(spec.secondShadowAngle))
+            let inwardFromBtn2 = CGPoint(x: -sin(spec.secondShadowAngle) * spec.stepSign,
+                                         y: cos(spec.secondShadowAngle) * spec.stepSign)
+            let revStart = CGPoint(x: sMid.x - inwardFromBtn2.x * 2,
+                                   y: sMid.y - inwardFromBtn2.y * 2)
+            let revEnd = CGPoint(x: sMid.x + inwardFromBtn2.x * shadowLength,
+                                 y: sMid.y + inwardFromBtn2.y * shadowLength)
+            ctx.drawLinearGradient(gradient, start: revStart, end: revEnd,
+                                   options: [.drawsBeforeStartLocation])
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+
+        // Crisp arc border drawn on top of everything inside the inner bar.
+        let borderTint: UIColor = dark
+            ? UIColor.white.withAlphaComponent(0.24)
+            : UIColor(white: 0.78, alpha: 0.85)
+        ctx.addPath(spec.barPath.cgPath)
+        ctx.setStrokeColor(borderTint.cgColor)
+        ctx.setLineWidth(0.65)
+        ctx.strokePath()
+    }
+}
+
+/// Container that clips hit-testing to the visible scrollable arc window so
+/// off-screen tools outside the two shadows never intercept taps.
+private final class RadialClipContainerView: UIView {
+    var hitPath: UIBezierPath?
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard let path = hitPath else { return false }
+        return path.contains(point)
+    }
+}
+
+@MainActor
+private final class RadialDisplayLinkProxy: NSObject {
+    weak var owner: EmptyRadialBar?
+    init(owner: EmptyRadialBar) { self.owner = owner }
+    @objc func tick(_ link: CADisplayLink) {
+        guard let owner else {
+            link.invalidate()
+            return
+        }
+        owner.stepToolScrollMomentum(link)
+    }
+}
+
+final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     private struct ArcGeometry {
         let path: UIBezierPath
         let outerPath: UIBezierPath
+        let scrollWindowPath: UIBezierPath
         let center: CGPoint
         let radius: CGFloat
         let inner: CGFloat
@@ -777,6 +1002,7 @@ final class EmptyRadialBar: UIView {
         let buttonAngles: [CGFloat]
         let dividerAngle: CGFloat
         let secondShadowAngle: CGFloat
+        let scrollWindowArcLength: CGFloat
     }
 
     var direction: CGFloat = 0 {
@@ -786,127 +1012,424 @@ final class EmptyRadialBar: UIView {
         }
     }
 
+    var onUndo: ((Bool) -> Void)?
+    var onSelectTool: ((SqueezeTool, Bool) -> Void)?
+
+    var selectedTool: SqueezeTool = .mainPen {
+        didSet {
+            guard selectedTool != oldValue else { return }
+            syncToolButtons()
+        }
+    }
+    var lassoIsBoxMode: Bool = false {
+        didSet {
+            guard lassoIsBoxMode != oldValue else { return }
+            syncToolButtons()
+        }
+    }
+    var mainPenKind: String = "ballpoint" {
+        didSet {
+            guard mainPenKind != oldValue else { return }
+            syncToolButtons()
+        }
+    }
+    var canUndo: Bool = false {
+        didSet {
+            actionButtons[0].isActionAvailable = canUndo
+        }
+    }
+
     private let outerArcView = SecondaryRadialArcView(frame: .zero)
-    private let placeholderButtons = [RadialPlaceholderButton(frame: .zero),
-                                      RadialPlaceholderButton(frame: .zero)]
+    private let actionButtons = [RadialCircleButton(frame: .zero),
+                                 RadialCircleButton(frame: .zero)]
+    private let toolScrollClipView = RadialClipContainerView(frame: .zero)
+    private let toolScrollMaskLayer = CAShapeLayer()
+    private let toolButtons: [(SqueezeTool, RadialCircleButton)] = SqueezeTool.allCases.map {
+        ($0, RadialCircleButton(frame: .zero))
+    }
+    private let shadowOverlay = RadialShadowOverlayView(frame: .zero)
+    private var toolScrollPan: UIPanGestureRecognizer?
+
     private(set) var isOuterBarVisible = false
     private var outerBarPinnedByClick = false
+
+    // Circular tool-bar scrolling state (arc-length points along `radius = 142`).
+    private static let buttonDiameter: CGFloat = 38.0
+    private static let toolArcPitch: CGFloat = 44.0
+    private static let toolEdgeLead: CGFloat = 24.3 // 5.3 pt edge gap + 19.0 pt button radius
+    private var toolScrollArcOffset: CGFloat = 0
+    private var toolScrollVelocity: CGFloat = 0
+    private var isDraggingToolScroll = false
+    private var lastScrollPanAngle: CGFloat = 0
+    private var lastScrollPanTime: CFTimeInterval = 0
+    private var scrollDisplayLink: CADisplayLink?
+    private var lastDisplayLinkTime: CFTimeInterval = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
-        // V88 (#11): Interactive strictly along the visible arc(s) so tapping/swiping
-        // on the squeeze bar keeps it open and never leaks strokes underneath.
+        // Interactive strictly along the visible arc(s) so tapping/scrolling on
+        // the squeeze bar keeps it open and never leaks strokes underneath.
         isUserInteractionEnabled = true
+
         outerArcView.isHidden = true
         outerArcView.alpha = 0
         addSubview(outerArcView)
-        for (index, button) in placeholderButtons.enumerated() {
-            button.accessibilityLabel = "Platzhalter \(index + 1)"
-            if index == 1 {
-                button.addTarget(self, action: #selector(secondWandTapped), for: .touchUpInside)
-            }
-            addSubview(button)
+
+        toolScrollClipView.backgroundColor = .clear
+        toolScrollClipView.isOpaque = false
+        toolScrollClipView.layer.mask = toolScrollMaskLayer
+        addSubview(toolScrollClipView)
+
+        for (index, (tool, button)) in toolButtons.enumerated() {
+            button.tag = index
+            button.iconSize = 24
+            button.accessibilityLabel = tool.accessibilityTitle
+            button.addTarget(self, action: #selector(toolButtonTapped(_:)), for: .touchUpInside)
+            toolScrollClipView.addSubview(button)
+        }
+
+        // Action button 0: Undo (thick Blattwerk icon, functional).
+        actionButtons[0].artworkStyle = .undo
+        actionButtons[0].iconSize = 22
+        actionButtons[0].accessibilityLabel = "Rückgängig"
+        actionButtons[0].isActionAvailable = false
+        actionButtons[0].addTarget(self, action: #selector(undoButtonTapped(_:)), for: .touchUpInside)
+        addSubview(actionButtons[0])
+
+        // Action button 1: Blitz (colored on hover/active, Light/Dark monochrome otherwise).
+        actionButtons[1].artworkStyle = .blitz
+        actionButtons[1].iconSize = 24
+        actionButtons[1].accessibilityLabel = "Schnellaktionen"
+        actionButtons[1].addTarget(self, action: #selector(blitzButtonTapped(_:)), for: .touchUpInside)
+        addSubview(actionButtons[1])
+
+        // Shadows & crisp arc outline render ABOVE the scrollable tools so icons fade
+        // seamlessly under both inward shadows.
+        addSubview(shadowOverlay)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleToolScrollPan(_:)))
+        pan.delegate = self
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delaysTouchesBegan = false
+        pan.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.pencil.rawValue)
+        ]
+        toolScrollClipView.addGestureRecognizer(pan)
+        toolScrollPan = pan
+
+        syncToolButtons()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (bar: Self, _: UITraitCollection) in
+            bar.setNeedsDisplay()
+            bar.shadowOverlay.setNeedsDisplay()
+            bar.outerArcView.setNeedsDisplay()
         }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    @objc private func secondWandTapped() {
-        outerBarPinnedByClick = true
-        placeholderButtons[1].isPinnedOpen = true
-        setOuterBarVisible(true, animated: true)
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            stopToolScrollMomentum()
+        }
+    }
+
+    private func toolIconBase(for tool: SqueezeTool) -> String {
+        switch tool {
+        case .lasso:
+            return lassoIsBoxMode ? "BWBoxLasso" : "BWLasso"
+        case .mainPen:
+            if mainPenKind == "fountain" { return "BWFountain" }
+            if mainPenKind == "brush" { return "BWBrush" }
+            return "BWBallpoint"
+        case .highlighter: return "BWHighlighter"
+        case .pencil: return "BWPencil"
+        case .tape: return "BWTape"
+        case .drawShape: return "BWDrawShape"
+        case .eraser: return "BWEraser"
+        case .text: return "BWText"
+        case .stickers: return "BWSticker"
+        case .images: return "BWImages"
+        case .forms: return "BWFormsTool"
+        case .note: return "BWNote"
+        case .laser: return "BWLaser"
+        }
+    }
+
+    private func syncToolButtons() {
+        for (tool, button) in toolButtons {
+            button.artworkStyle = .tool(toolIconBase(for: tool))
+            button.isToolSelected = (tool == selectedTool)
+        }
+    }
+
+    func refreshAppearance() {
+        setNeedsDisplay()
+        shadowOverlay.setNeedsDisplay()
+        outerArcView.setNeedsDisplay()
+        actionButtons.forEach { $0.refreshArtwork() }
+        toolButtons.forEach { $0.1.refreshArtwork() }
+    }
+
+    @objc private func undoButtonTapped(_ sender: RadialCircleButton) {
+        guard canUndo else { return }
+        onUndo?(sender.wasPressedByPencil)
+    }
+
+    @objc private func blitzButtonTapped(_ sender: RadialCircleButton) {
+        if outerBarPinnedByClick {
+            outerBarPinnedByClick = false
+            setOuterBarVisible(false, animated: true)
+        } else {
+            outerBarPinnedByClick = true
+            setOuterBarVisible(true, animated: true)
+        }
+    }
+
+    @objc private func toolButtonTapped(_ sender: RadialCircleButton) {
+        guard toolButtons.indices.contains(sender.tag) else { return }
+        let chosen = toolButtons[sender.tag].0
+        selectedTool = chosen
+        onSelectTool?(chosen, sender.wasPressedByPencil)
     }
 
     func resetButtonStates() {
+        stopToolScrollMomentum()
+        isDraggingToolScroll = false
+        toolScrollArcOffset = 0
+        toolScrollVelocity = 0
         outerBarPinnedByClick = false
-        placeholderButtons.forEach { $0.resetVisualState() }
+        actionButtons.forEach { $0.resetVisualState() }
+        actionButtons[0].isActionAvailable = canUndo
+        for (tool, button) in toolButtons {
+            button.resetVisualState()
+            button.isToolSelected = (tool == selectedTool)
+        }
         setOuterBarVisible(false, animated: false)
+        layoutToolButtons(using: arcGeometry())
     }
 
+    /// V94: Opacity-only fade animation for the concentric outer ring (never slides
+    /// out of or back into the inner ring).
     private func setOuterBarVisible(_ visible: Bool, animated: Bool) {
-        guard isOuterBarVisible != visible || (visible && outerArcView.isHidden) else { return }
+        let needsShow = visible && outerArcView.isHidden
+        guard isOuterBarVisible != visible || needsShow else { return }
         isOuterBarVisible = visible
+        actionButtons[1].isActionActive = visible
         let geo = arcGeometry()
         outerArcView.arcPath = geo.outerPath
-        let originShift = CGAffineTransform(translationX: geo.center.x - bounds.midX,
-                                            y: geo.center.y - bounds.midY)
-        let collapsed = originShift
-            .scaledBy(x: 0.88, y: 0.88)
-            .translatedBy(x: -(geo.center.x - bounds.midX), y: -(geo.center.y - bounds.midY))
+        outerArcView.transform = .identity
         outerArcView.layer.removeAllAnimations()
         if visible {
             if outerArcView.isHidden {
-                outerArcView.transform = collapsed
                 outerArcView.alpha = 0
                 outerArcView.isHidden = false
             }
             if animated {
-                UIView.animate(withDuration: 0.16, delay: 0,
-                               usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2,
-                               options: [.beginFromCurrentState, .allowUserInteraction]) {
-                    self.outerArcView.transform = .identity
+                UIView.animate(withDuration: 0.14, delay: 0,
+                               options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
                     self.outerArcView.alpha = 1
                 }
             } else {
-                outerArcView.transform = .identity
                 outerArcView.alpha = 1
             }
         } else {
             if animated && !outerArcView.isHidden {
-                UIView.animate(withDuration: 0.13, delay: 0,
+                UIView.animate(withDuration: 0.12, delay: 0,
                                options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
-                    self.outerArcView.transform = collapsed
                     self.outerArcView.alpha = 0
                 } completion: { _ in
                     if !self.isOuterBarVisible {
                         self.outerArcView.isHidden = true
-                        self.outerArcView.transform = .identity
                     }
                 }
             } else {
                 outerArcView.alpha = 0
                 outerArcView.isHidden = true
-                outerArcView.transform = .identity
             }
         }
     }
 
-    /// Updates Pencil hover highlight on the 2 start placeholder buttons and controls
-    /// the concentric secondary outer arc bar on hover/pin transitions.
+    /// Updates Pencil hover highlight on Undo, Blitz, and the 13 circular tool buttons,
+    /// and controls the concentric secondary outer arc bar on hover/pin transitions.
+    /// V94: A hover-opened outer bar stays open when hovering outside the bar and ONLY
+    /// dismisses when hovering somewhere else inside the inner bar.
     func updateHover(at point: CGPoint, active: Bool) {
         let canHover = active && !isHidden && alpha > 0.01
+        let geo = arcGeometry()
+
         var hits = [false, false]
-        for (index, button) in placeholderButtons.enumerated() {
-            let hit = canHover &&
-                hypot(point.x - button.center.x, point.y - button.center.y) <= button.bounds.width * 0.55
+        for (index, button) in actionButtons.enumerated() {
+            let hit = canHover && !isDraggingToolScroll &&
+                hypot(point.x - button.center.x, point.y - button.center.y) <= button.bounds.width * 0.54
             hits[index] = hit
             button.setPencilHovered(hit)
         }
-        guard canHover else {
-            if !outerBarPinnedByClick { setOuterBarVisible(false, animated: true) }
-            return
+
+        var hoveredToolIndex: Int? = nil
+        if canHover && !isDraggingToolScroll &&
+           containsPath(geo.scrollWindowPath, point: point, tolerance: 2) {
+            var bestDistance = Self.buttonDiameter * 0.54
+            for (index, (_, button)) in toolButtons.enumerated() {
+                guard !button.isHidden else { continue }
+                let d = hypot(point.x - button.center.x, point.y - button.center.y)
+                if d <= bestDistance {
+                    bestDistance = d
+                    hoveredToolIndex = index
+                }
+            }
         }
-        let geo = arcGeometry()
+        for (index, (_, button)) in toolButtons.enumerated() {
+            button.setPencilHovered(index == hoveredToolIndex)
+        }
+
+        guard canHover else { return }
+
         if hits[1] {
             setOuterBarVisible(true, animated: true)
             return
         }
-        if isOuterBarVisible {
-            let inOuter = containsPath(geo.outerPath, point: point, tolerance: 8)
-            // Small radial bridge between wand button 1 and the concentric outer bar
-            // so sliding directly outward from button 1 into the outer bar never drops hover.
-            let dx = point.x - geo.center.x, dy = point.y - geo.center.y
-            let r = hypot(dx, dy)
-            let ang = atan2(dy, dx)
-            let deltaToBtn1 = abs(atan2(sin(ang - geo.buttonAngles[1]), cos(ang - geo.buttonAngles[1])))
-            let inBridge = r >= geo.inner && r <= geo.outerOuter + 6 && deltaToBtn1 <= 0.24
-            if inOuter || inBridge { return }
-            if !outerBarPinnedByClick {
+
+        if isOuterBarVisible && !outerBarPinnedByClick {
+            // Dismiss hover-opened outer bar ONLY when hovering somewhere else inside
+            // the inner bar (never when hovering outside the bar, in the outer bar, or
+            // sliding straight outward across Blitz's own top rim toward the outer bar).
+            let insideInnerBar = containsPath(geo.path, point: point, tolerance: 2)
+            let ang = atan2(point.y - geo.center.y, point.x - geo.center.x)
+            let deltaArcFromBlitz = abs(atan2(sin(ang - geo.buttonAngles[1]),
+                                              cos(ang - geo.buttonAngles[1]))) * geo.radius
+            if insideInnerBar && deltaArcFromBlitz > 23.0 {
                 setOuterBarVisible(false, animated: true)
             }
         }
     }
+
+    // MARK: - Circular Tool-Bar Scrolling
+
+    private func maxToolScrollOffset(for geo: ArcGeometry) -> CGFloat {
+        let count = CGFloat(toolButtons.count)
+        let contentArcLength = Self.toolEdgeLead * 2.0 + max(0, count - 1) * Self.toolArcPitch
+        return max(0, contentArcLength - geo.scrollWindowArcLength)
+    }
+
+    private func rubberBandOffset(_ raw: CGFloat, maxOffset: CGFloat) -> CGFloat {
+        if raw < 0 {
+            return raw * 0.35
+        }
+        if raw > maxOffset {
+            return maxOffset + (raw - maxOffset) * 0.35
+        }
+        return raw
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === toolScrollPan else { return true }
+        let geo = arcGeometry()
+        let location = gestureRecognizer.location(in: self)
+        return containsPath(geo.scrollWindowPath, point: location, tolerance: 6)
+    }
+
+    @objc private func handleToolScrollPan(_ gesture: UIPanGestureRecognizer) {
+        let geo = arcGeometry()
+        let loc = gesture.location(in: self)
+        let maxOffset = maxToolScrollOffset(for: geo)
+        let angle = atan2(loc.y - geo.center.y, loc.x - geo.center.x)
+        let now = CACurrentMediaTime()
+
+        switch gesture.state {
+        case .began:
+            stopToolScrollMomentum()
+            isDraggingToolScroll = true
+            lastScrollPanAngle = angle
+            lastScrollPanTime = now
+            toolScrollVelocity = 0
+            for (_, button) in toolButtons {
+                button.setPencilHovered(false)
+                button.isHighlighted = false
+            }
+        case .changed:
+            let dTheta = atan2(sin(angle - lastScrollPanAngle), cos(angle - lastScrollPanAngle))
+            let deltaArc = dTheta * geo.stepSign * geo.radius
+            let dt = max(0.001, now - lastScrollPanTime)
+            // Dragging toward lowerAngle (negative deltaArc) advances scrollOffset forward.
+            let rawDelta = -deltaArc
+            let damping: CGFloat = (toolScrollArcOffset < 0 && rawDelta < 0) ||
+                (toolScrollArcOffset > maxOffset && rawDelta > 0) ? 0.35 : 1.0
+            toolScrollArcOffset += rawDelta * damping
+            let instantVelocity = rawDelta / CGFloat(dt)
+            toolScrollVelocity = toolScrollVelocity * 0.45 + instantVelocity * 0.55
+            lastScrollPanAngle = angle
+            lastScrollPanTime = now
+            layoutToolButtons(using: geo)
+        case .ended, .cancelled, .failed:
+            isDraggingToolScroll = false
+            let outOfBounds = toolScrollArcOffset < 0 || toolScrollArcOffset > maxOffset
+            if outOfBounds || abs(toolScrollVelocity) > 25 {
+                toolScrollVelocity = max(-2200, min(2200, toolScrollVelocity))
+                startToolScrollMomentum()
+            } else {
+                toolScrollArcOffset = max(0, min(maxOffset, toolScrollArcOffset))
+                layoutToolButtons(using: geo)
+            }
+        default:
+            break
+        }
+    }
+
+    private func startToolScrollMomentum() {
+        stopToolScrollMomentum()
+        lastDisplayLinkTime = CACurrentMediaTime()
+        let proxy = RadialDisplayLinkProxy(owner: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(RadialDisplayLinkProxy.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        scrollDisplayLink = link
+    }
+
+    private func stopToolScrollMomentum() {
+        scrollDisplayLink?.invalidate()
+        scrollDisplayLink = nil
+    }
+
+    fileprivate func stepToolScrollMomentum(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let dt = CGFloat(max(0.001, min(0.04, now - lastDisplayLinkTime)))
+        lastDisplayLinkTime = now
+
+        let geo = arcGeometry()
+        let maxOffset = maxToolScrollOffset(for: geo)
+
+        if toolScrollArcOffset < 0 || toolScrollArcOffset > maxOffset {
+            let target: CGFloat = toolScrollArcOffset < 0 ? 0 : maxOffset
+            let displacement = target - toolScrollArcOffset
+            // Critically damped spring back to the boundary.
+            toolScrollArcOffset += displacement * min(1, dt * 16)
+            toolScrollVelocity *= pow(0.65, dt * 60)
+            if abs(displacement) < 0.35 {
+                toolScrollArcOffset = target
+                toolScrollVelocity = 0
+                stopToolScrollMomentum()
+            }
+        } else {
+            toolScrollArcOffset += toolScrollVelocity * dt
+            toolScrollVelocity *= pow(0.92, dt * 60)
+            if toolScrollArcOffset < 0 || toolScrollArcOffset > maxOffset {
+                // Soft rubber-band brake if momentum enters edge zone.
+                toolScrollArcOffset = rubberBandOffset(toolScrollArcOffset, maxOffset: maxOffset)
+                toolScrollVelocity *= 0.4
+            } else if abs(toolScrollVelocity) < 8 {
+                toolScrollVelocity = 0
+                stopToolScrollMomentum()
+            }
+        }
+        layoutToolButtons(using: geo)
+    }
+
+    // MARK: - Arc Geometry & Layout
 
     private func buildRoundedArcPath(center: CGPoint, inner: CGFloat, outer: CGFloat,
                                      start: CGFloat, end: CGFloat, corner: CGFloat) -> UIBezierPath {
@@ -939,15 +1462,15 @@ final class EmptyRadialBar: UIView {
         return path
     }
 
-    /// Exact arc geometry used identically for rendering, button placement, secondary outer arc,
-    /// and hit-testing (V93).
+    /// Exact arc geometry used identically for rendering, action button placement,
+    /// circular tool scroll window, secondary outer arc, and hit-testing (V94).
     private func arcGeometry() -> ArcGeometry {
         let hoverCenter = CGPoint(x: bounds.midX, y: bounds.midY)
         let radius: CGFloat = 142.0
         let halfThickness: CGFloat = 24.3
         let inner = radius - halfThickness // 117.7 pt
         let outer = radius + halfThickness // 166.3 pt
-        let innerDistance: CGFloat = 61.2 * 0.75 // 45.9 pt (25% closer than V91's 61.2 pt)
+        let innerDistance: CGFloat = 61.2 * 0.75 // 45.9 pt
         let centerOffset: CGFloat = inner - innerDistance // 71.8 pt
         let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
@@ -968,39 +1491,62 @@ final class EmptyRadialBar: UIView {
             start90 = baseStart
             end90 = baseEnd + extraSpan
         }
-        // Keep exact 100° span and arc midpoint.
+
+        // Base V93 100° arc endpoints before extending the left (`lowerAngle`) side.
         let arcMid = (start90 + end90) * 0.5
-        let span: CGFloat = 100.0 * .pi / 180.0
-        let start = arcMid - span * 0.5
-        let end = arcMid + span * 0.5
+        let baseTotalSpan: CGFloat = 100.0 * .pi / 180.0
+        let origStart = arcMid - baseTotalSpan * 0.5
+        let origEnd = arcMid + baseTotalSpan * 0.5
+        func midPoint(_ t: CGFloat) -> CGPoint {
+            CGPoint(x: center.x + radius * cos(t), y: center.y + radius * sin(t))
+        }
+        let origStartPt = midPoint(origStart)
+        let origEndPt = midPoint(origEnd)
+        let origLower = origStartPt.y >= origEndPt.y ? origStart : origEnd
+        let upperAngle = origStartPt.y >= origEndPt.y ? origEnd : origStart
+        let stepSign: CGFloat = upperAngle >= origLower ? 1 : -1
+
+        // V94 symmetric margins: bar thickness is 48.6 pt and button diameter is 38.0 pt,
+        // giving an exact 5.3 pt top/bottom radial margin. Match that exact 5.3 pt margin
+        // to the left edge, on both sides of the 1.0 pt divider, and to the left shadow!
+        let buttonRadius = Self.buttonDiameter * 0.5 // 19.0 pt
+        let edgeMargin = halfThickness - buttonRadius // 5.3 pt
+        let dividerHalfWidth: CGFloat = 0.5
+        let sBtn0 = edgeMargin + buttonRadius // 24.3 pt
+        let sDivider = sBtn0 + buttonRadius + edgeMargin + dividerHalfWidth // 49.1 pt
+        let sBtn1 = sDivider + dividerHalfWidth + edgeMargin + buttonRadius // 73.9 pt
+        let sSecondShadow = sBtn1 + buttonRadius + edgeMargin // 98.2 pt
+
+        // Extend ONLY the left (`lowerAngle`) end outward so the scrollable tool zone
+        // between the two shadows keeps its full generous 159.34 pt length intact!
+        let extraLeftArc: CGFloat = sSecondShadow - 88.5 // +9.7 pt to the left
+        let lowerAngle = origLower - stepSign * (extraLeftArc / radius)
+        let start = min(lowerAngle, upperAngle)
+        let end = max(lowerAngle, upperAngle)
+
         let corner: CGFloat = 11
         let path = buildRoundedArcPath(center: center, inner: inner, outer: outer,
                                        start: start, end: end, corner: corner)
 
-        func midPoint(_ t: CGFloat) -> CGPoint {
-            CGPoint(x: center.x + radius * cos(t), y: center.y + radius * sin(t))
-        }
-        let startPt = midPoint(start)
-        let endPt = midPoint(end)
-        let lowerAngle = startPt.y >= endPt.y ? start : end
-        let upperAngle = startPt.y >= endPt.y ? end : start
-        let stepSign: CGFloat = upperAngle >= lowerAngle ? 1 : -1
+        let theta0 = lowerAngle + stepSign * (sBtn0 / radius)
+        let theta1 = lowerAngle + stepSign * (sBtn1 / radius)
+        let dividerAngle = lowerAngle + stepSign * (sDivider / radius)
+        let secondShadowAngle = lowerAngle + stepSign * (sSecondShadow / radius)
 
-        let firstArcOffset: CGFloat = 25.5
-        let arcPitch: CGFloat = 41.0
-        let theta0 = lowerAngle + stepSign * (firstArcOffset / radius)
-        let theta1 = lowerAngle + stepSign * ((firstArcOffset + arcPitch) / radius)
-        let dividerAngle = (theta0 + theta1) * 0.5
-        // Rounded inward shadow starts right past button 1's outer edge (66.5 + 22.0 = 88.5 pt).
-        let secondShadowAngle = lowerAngle + stepSign * ((firstArcOffset + arcPitch + 22.0) / radius)
+        let sMin = min(secondShadowAngle, upperAngle)
+        let sMax = max(secondShadowAngle, upperAngle)
+        let scrollWindowPath = buildRoundedArcPath(
+            center: center, inner: inner, outer: outer,
+            start: sMin, end: sMax, corner: corner)
+        let scrollWindowArcLength = abs(upperAngle - secondShadowAngle) * radius
 
         // Concentric outer arc bar: same circle center, same 48.6 pt thickness, 8 pt concentric gap,
-        // ~3 wand buttons long (~138 pt arc length), positioned right outside wand button 1.
+        // positioned cleanly outside the Blitz button.
         let concentricGap: CGFloat = 8.0
         let outerInner = outer + concentricGap
         let outerOuter = outerInner + halfThickness * 2.0
         let outerRadius = (outerInner + outerOuter) * 0.5
-        let outerArcLength: CGFloat = 3.0 * arcPitch + 15.0
+        let outerArcLength: CGFloat = 138.0
         let outerSpan = outerArcLength / outerRadius
         let outerCenterAngle = theta1 + stepSign * (22.0 / outerRadius)
         let outerStart = outerCenterAngle - outerSpan * 0.5
@@ -1008,30 +1554,68 @@ final class EmptyRadialBar: UIView {
         let outerPath = buildRoundedArcPath(center: center, inner: outerInner, outer: outerOuter,
                                             start: outerStart, end: outerEnd, corner: corner)
 
-        return ArcGeometry(path: path, outerPath: outerPath, center: center, radius: radius,
+        return ArcGeometry(path: path, outerPath: outerPath, scrollWindowPath: scrollWindowPath,
+                           center: center, radius: radius,
                            inner: inner, outer: outer,
                            outerInner: outerInner, outerOuter: outerOuter, outerRadius: outerRadius,
                            start: start, end: end, outerStart: outerStart, outerEnd: outerEnd,
                            lowerAngle: lowerAngle, upperAngle: upperAngle,
                            stepSign: stepSign, buttonAngles: [theta0, theta1],
-                           dividerAngle: dividerAngle, secondShadowAngle: secondShadowAngle)
+                           dividerAngle: dividerAngle, secondShadowAngle: secondShadowAngle,
+                           scrollWindowArcLength: scrollWindowArcLength)
+    }
+
+    private func layoutToolButtons(using geo: ArcGeometry) {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let d = Self.buttonDiameter
+        let visibleMargin: CGFloat = d * 0.85
+        for (index, (_, button)) in toolButtons.enumerated() {
+            let itemArc = Self.toolEdgeLead + CGFloat(index) * Self.toolArcPitch - toolScrollArcOffset
+            let inRange = itemArc >= -visibleMargin && itemArc <= geo.scrollWindowArcLength + visibleMargin
+            button.isHidden = !inRange
+            guard inRange else { continue }
+            let theta = geo.secondShadowAngle + geo.stepSign * (itemArc / geo.radius)
+            let cx = geo.center.x + geo.radius * cos(theta)
+            let cy = geo.center.y + geo.radius * sin(theta)
+            button.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+            button.center = CGPoint(x: cx, y: cy)
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 1, bounds.height > 1 else { return }
         let geo = arcGeometry()
+
         outerArcView.bounds = bounds
         outerArcView.center = CGPoint(x: bounds.midX, y: bounds.midY)
         outerArcView.arcPath = geo.outerPath
-        let buttonDiameter: CGFloat = 38
-        for (index, button) in placeholderButtons.enumerated() {
+
+        toolScrollClipView.frame = bounds
+        toolScrollClipView.hitPath = geo.scrollWindowPath
+        toolScrollMaskLayer.frame = toolScrollClipView.bounds
+        toolScrollMaskLayer.path = geo.scrollWindowPath.cgPath
+
+        shadowOverlay.frame = bounds
+        shadowOverlay.spec = RadialShadowOverlayView.RenderSpec(
+            barPath: geo.path,
+            scrollWindowPath: geo.scrollWindowPath,
+            center: geo.center,
+            radius: geo.radius,
+            upperAngle: geo.upperAngle,
+            secondShadowAngle: geo.secondShadowAngle,
+            stepSign: geo.stepSign)
+
+        let d = Self.buttonDiameter
+        for (index, button) in actionButtons.enumerated() {
             let theta = geo.buttonAngles[index]
             let cx = geo.center.x + geo.radius * cos(theta)
             let cy = geo.center.y + geo.radius * sin(theta)
-            button.bounds = CGRect(x: 0, y: 0, width: buttonDiameter, height: buttonDiameter)
+            button.bounds = CGRect(x: 0, y: 0, width: d, height: d)
             button.center = CGPoint(x: cx, y: cy)
         }
+
+        layoutToolButtons(using: geo)
     }
 
     private func containsPath(_ path: UIBezierPath, point: CGPoint, tolerance: CGFloat) -> Bool {
@@ -1065,70 +1649,14 @@ final class EmptyRadialBar: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let geo = arcGeometry()
-        let path = geo.path
-        let dark = traitCollection.userInterfaceStyle == .dark
 
-        ctx.addPath(path.cgPath)
+        // Base bar surface fill (inward shadows and outer outline are drawn above
+        // the scrollable tool buttons by `shadowOverlay`).
+        ctx.addPath(geo.path.cgPath)
         ctx.setFillColor(AppTheme.surface.cgColor)
         ctx.fillPath()
 
-        let edgeColor = dark
-            ? UIColor(white: 0.0, alpha: 0.50).cgColor
-            : UIColor(white: 0.45, alpha: 0.36).cgColor
-        let midColor = dark
-            ? UIColor(white: 0.0, alpha: 0.16).cgColor
-            : UIColor(white: 0.45, alpha: 0.12).cgColor
-        let clearColor = (dark ? UIColor.black : UIColor(white: 0.45, alpha: 1))
-            .withAlphaComponent(0).cgColor
-
-        // 1. V92 Upper-end inward-facing medium-gray edge shadow at the END of the bar (upperAngle).
-        ctx.saveGState()
-        ctx.addPath(path.cgPath)
-        ctx.clip()
-        let endMid = CGPoint(x: geo.center.x + geo.radius * cos(geo.upperAngle),
-                             y: geo.center.y + geo.radius * sin(geo.upperAngle))
-        let inwardFromEnd = CGPoint(x: sin(geo.upperAngle) * geo.stepSign,
-                                    y: -cos(geo.upperAngle) * geo.stepSign)
-        let shadowLength: CGFloat = 28
-        if let gradient = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: [edgeColor, midColor, clearColor] as CFArray,
-            locations: [0.0, 0.45, 1.0]
-        ) {
-            let gradStart = CGPoint(x: endMid.x - inwardFromEnd.x * 2,
-                                    y: endMid.y - inwardFromEnd.y * 2)
-            let gradEnd = CGPoint(x: endMid.x + inwardFromEnd.x * shadowLength,
-                                  y: endMid.y + inwardFromEnd.y * shadowLength)
-            ctx.drawLinearGradient(gradient, start: gradStart, end: gradEnd,
-                                   options: [.drawsBeforeStartLocation])
-
-            // 2. V93 Reversed inward shadow right next to the 2nd wand button, pointing toward
-            // the upper shadow with a curved rounded-cap start line matching the bar's rounded end!
-            let sMin = min(geo.secondShadowAngle, geo.upperAngle)
-            let sMax = max(geo.secondShadowAngle, geo.upperAngle)
-            if sMax - sMin > 0.18 {
-                let roundedCapRegion = buildRoundedArcPath(
-                    center: geo.center, inner: geo.inner, outer: geo.outer,
-                    start: sMin, end: sMax, corner: 11)
-                ctx.saveGState()
-                ctx.addPath(roundedCapRegion.cgPath)
-                ctx.clip()
-                let sMid = CGPoint(x: geo.center.x + geo.radius * cos(geo.secondShadowAngle),
-                                   y: geo.center.y + geo.radius * sin(geo.secondShadowAngle))
-                let inwardFromBtn2 = CGPoint(x: -sin(geo.secondShadowAngle) * geo.stepSign,
-                                             y: cos(geo.secondShadowAngle) * geo.stepSign)
-                let revStart = CGPoint(x: sMid.x - inwardFromBtn2.x * 2,
-                                       y: sMid.y - inwardFromBtn2.y * 2)
-                let revEnd = CGPoint(x: sMid.x + inwardFromBtn2.x * shadowLength,
-                                     y: sMid.y + inwardFromBtn2.y * shadowLength)
-                ctx.drawLinearGradient(gradient, start: revStart, end: revEnd,
-                                       options: [.drawsBeforeStartLocation])
-                ctx.restoreGState()
-            }
-        }
-        ctx.restoreGState()
-
-        // 3. V93 Radial divider line between the 2 wand buttons, perfectly aligned with the circle!
+        // Radial divider line between Undo and Blitz, perfectly aligned with the circle.
         let divInner = geo.inner + 10
         let divOuter = geo.outer - 10
         let dCos = cos(geo.dividerAngle), dSin = sin(geo.dividerAngle)
@@ -1142,15 +1670,6 @@ final class EmptyRadialBar: UIView {
                                 y: geo.center.y + divOuter * dSin))
         ctx.strokePath()
         ctx.restoreGState()
-
-        // V91 (#2): Slightly thinner and brighter/lighter border around the radial arc.
-        let borderTint: UIColor = dark
-            ? UIColor.white.withAlphaComponent(0.24)
-            : UIColor(white: 0.78, alpha: 0.85)
-        ctx.addPath(path.cgPath)
-        ctx.setStrokeColor(borderTint.cgColor)
-        ctx.setLineWidth(0.65)
-        ctx.strokePath()
     }
 }
 
@@ -1225,6 +1744,7 @@ final class PreparedBarButton: AccessoryButton {
     var iconSize: CGFloat = 30 { didSet { setNeedsLayout() } }
     var leadingGlyphInset: CGFloat? = nil { didSet { setNeedsLayout() } }
     var suppressHoverHalo: Bool = false { didSet { updateHalo() } }
+    var suppressPressFlash: Bool = false
     func setArtwork(_ image: UIImage?) {
         glyph.image = image?.withRenderingMode(.alwaysOriginal)
     }
@@ -1287,6 +1807,10 @@ final class PreparedBarButton: AccessoryButton {
     @objc private func activate() {
         onActivation?(self, wasPressedByPencil)
         pressFlash.layer.removeAllAnimations()
+        guard !suppressPressFlash else {
+            pressFlash.alpha = 0
+            return
+        }
         pressFlash.alpha = 0.55
         UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction]) {
             self.pressFlash.alpha = 0

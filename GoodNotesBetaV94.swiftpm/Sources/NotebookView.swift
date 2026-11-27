@@ -1075,6 +1075,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 button.pressedSurfaceColor = AppTheme.pressed
                 let isReadOnlyBtn = (button === bar2Left[3])
                 let isMoreBtn = (button === bar2Right[2])
+                if isReadOnlyBtn { button.suppressPressFlash = true }
                 button.accessibilityLabel = (isReadOnlyBtn || isMoreBtn)
                     ? labels[index]
                     : (labels[index] + " (noch ohne Funktion)")
@@ -1097,9 +1098,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 lowerBar.addSubview(button)
             }
         }
-        // V93: "Nur lesen" text label revealed inside bar2Left[3] when Read-Only mode is active.
+        // V94: Compact "Nur lesen" label revealed inside bar2Left[3] when Read-Only mode is active.
         readOnlyLabel.text = "Nur lesen"
-        readOnlyLabel.font = AppTheme.futuraDemi(15)
+        readOnlyLabel.font = AppTheme.futuraDemi(13)
+        readOnlyLabel.adjustsFontSizeToFitWidth = true
+        readOnlyLabel.minimumScaleFactor = 0.85
         readOnlyLabel.textColor = UIColor(red: 0.06, green: 0.34, blue: 0.25, alpha: 1)
         readOnlyLabel.alpha = 0
         readOnlyLabel.isUserInteractionEnabled = false
@@ -1455,7 +1458,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateToolArtwork()
         penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
         sizeButtons.forEach { $0.setNeedsDisplay() }
-        squeezeRing.setNeedsDisplay()
+        squeezeRing.refreshAppearance()
         undoTimeline.setNeedsDisplay()
     }
 
@@ -2206,6 +2209,60 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         preparedPanel.isHidden = true
         addSubview(preparedPanel)
         squeezeRing.isHidden = true
+        squeezeRing.onUndo = { [weak self] wasPencil in
+            guard let self, !self.undoStack.isEmpty else { return }
+            if wasPencil, #available(iOS 17.5, *) {
+                let pt = self.squeezeRing.convert(CGPoint(x: self.squeezeRing.bounds.midX,
+                                                          y: self.squeezeRing.bounds.midY), to: self)
+                self.canvasFeedback.alignmentOccurred(at: pt)
+            } else {
+                self.legacyFeedback.selectionChanged()
+            }
+            self.performUndo(steps: 1)
+            self.syncSqueezeRingState()
+        }
+        squeezeRing.onSelectTool = { [weak self] squeezeTool, wasPencil in
+            guard let self else { return }
+            if wasPencil, #available(iOS 17.5, *) {
+                let pt = self.squeezeRing.convert(CGPoint(x: self.squeezeRing.bounds.midX,
+                                                          y: self.squeezeRing.bounds.midY), to: self)
+                self.canvasFeedback.alignmentOccurred(at: pt)
+            } else {
+                self.legacyFeedback.selectionChanged()
+            }
+            switch squeezeTool {
+            case .lasso:
+                self.select(.lasso, pencilGesture: wasPencil)
+            case .mainPen:
+                self.select(.fineliner, pencilGesture: wasPencil)
+            case .highlighter:
+                self.select(.highlighter, pencilGesture: wasPencil)
+            case .pencil:
+                self.select(.pencil, pencilGesture: wasPencil)
+            case .tape:
+                self.select(.tape, pencilGesture: wasPencil)
+            case .drawShape:
+                self.select(.drawShape, pencilGesture: wasPencil)
+            case .eraser:
+                self.select(.eraser, pencilGesture: wasPencil)
+            case .text:
+                self.activatePreparedFromSqueeze(.text)
+            case .stickers:
+                self.activatePreparedFromSqueeze(.stickers)
+                self.hideSqueezeRing()
+            case .images:
+                self.activatePreparedFromSqueeze(.images)
+                self.hideSqueezeRing()
+            case .forms:
+                self.activatePreparedFromSqueeze(.forms)
+            case .note:
+                self.activatePreparedFromSqueeze(.note)
+            case .laser:
+                self.activatePreparedFromSqueeze(.laser)
+            }
+            self.syncSqueezeRingState()
+        }
+        syncSqueezeRingState()
         addSubview(squeezeRing)
         bringSubviewToFront(hoverOverlay)
     }
@@ -3086,6 +3143,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if idle {
             undoButton.showsUnavailable = undoStack.isEmpty
             redoButton.showsUnavailable = redoStack.isEmpty
+            squeezeRing.canUndo = !undoStack.isEmpty
         }
         undoButton.isEnabled = !undoStack.isEmpty && idle
         redoButton.isEnabled = !redoStack.isEmpty && idle
@@ -5799,13 +5857,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if !endRefRect.isNull && !endRefRect.isEmpty { dirtyRects.append(endRefRect) }
             lassoDirectLiveStrokeID = nil
             lassoLiveSelectionTransform = false
-            let needsVectorHandoff = !cancelled && tappedTextBoxEditID == nil &&
+            let needsVectorHandoff = tappedTextBoxEditID == nil &&
                 (!hadGPUTransformSnapshot || lassoTransformPreviewView.isHidden || hadLiveSelectionTransform)
-            if cancelled || !hadGPUTransformSnapshot || lassoTransformPreviewView.isHidden {
+            if !hadGPUTransformSnapshot || lassoTransformPreviewView.isHidden {
                 clearLassoTransformPreview()
             } else {
-                // Keep the crisp GPU preview at its final resting transform until
-                // the background tile bake swaps the destination tiles in.
+                // Keep the crisp GPU preview at its final resting transform (or restored
+                // `.identity` pose if cancelled!) until the background tile bake swaps
+                // the destination tiles in atomically — zero temporary invisibility on
+                // Sticky Note double-taps or cancelled touches.
+                if cancelled {
+                    lassoTransformPreviewView.transform = .identity
+                }
                 lassoTransformSnapshotActive = false
                 lassoTransformAwaitingSwap = true
                 lassoTransformSwapFallbackWork?.cancel()
@@ -6011,7 +6074,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             entries.append(MenuEntry(action: .textFormat, title: "Formatierung", icon: "bold.italic.underline", enabled: canTextActions))
             entries.append(MenuEntry(action: .textAlignment, title: "Ausrichtung", icon: "text.alignleft", enabled: canTextActions))
             entries.append(MenuEntry(action: .textLineSpacing, title: "Zeilenabstand", icon: "arrow.up.and.down.text.horizontal", enabled: canTextActions))
-            entries.append(MenuEntry(action: .textBoxStyle, title: "Textfeld-Stil", icon: "rectangle.and.pencil.and.ellipsis", enabled: canTextActions))
+            entries.append(MenuEntry(action: .textBoxStyle, title: "Textfeld-Stil", icon: "B05TextBoxStyleGreen", enabled: canTextActions))
             entries.append(MenuEntry(action: .fold, title: "Einklappen", icon: "NoteFold", enabled: canFold))
             entries.append(MenuEntry(action: .unfold, title: "Ausklappen", icon: "NoteUnfold", enabled: canUnfold))
             entries.append(MenuEntry(action: .cropImage, title: "Bild zuschneiden", icon: "B06CropImage", enabled: canCropImage))
@@ -6858,6 +6921,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             button.isSelectedTool = isSelected
             button.accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
+        syncSqueezeRingState()
     }
 
     // The user's sketch: the flat bottom ends at x=r. A genuine circular
@@ -7087,6 +7151,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let addingColor = penSettings.options(activePenFamily).colors.count > penDock.colorCount
         penDock.mainKind = penSettings.options(.main).activeKind
         penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
+        syncSqueezeRingState()
         if !draggingFloating && tool != .eraser && tool != .lasso,
            floatingBar.bounds.size != dockSize(for: floatingDock) {
             configureFloating(square: false, edge: floatingDock)
@@ -7303,7 +7368,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func expandedReadOnlyButtonFrame() -> CGRect {
         let x: CGFloat = 13 + 3 * 43
-        return CGRect(x: x, y: 3, width: 132, height: 40)
+        return CGRect(x: x, y: 3, width: 110, height: 40)
     }
 
     private func toggleReadOnlyMode() {
@@ -7346,8 +7411,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.isUserInteractionEnabled = false
             historyBar.isUserInteractionEnabled = false
 
+            // Clear any active touch-release scale transform on `readOnlyBtn` before
+            // mutating its frame so UIKit never shifts/flings it horizontally.
+            let compactBtnFrame = CGRect(x: 13 + 3 * 43, y: 4, width: 42, height: 38)
+            readOnlyBtn.layer.removeAllAnimations()
+            readOnlyBtn.transform = .identity
+            readOnlyBtn.frame = compactBtnFrame
+
             let oldTile = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
             selectedTile.layer.removeAllAnimations()
+            selectedTile.transform = .identity
             selectedTileEpoch &+= 1
             let epoch = selectedTileEpoch
             animatingReadOnlyMode = true
@@ -7356,12 +7429,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
             let targetPill = expandedReadOnlyButtonFrame()
             readOnlyBtn.suppressHoverHalo = true
-            readOnlyBtn.leadingGlyphInset = 10
-            readOnlyLabel.frame = CGRect(x: 42, y: 0, width: targetPill.width - 50, height: targetPill.height)
+            readOnlyBtn.leadingGlyphInset = 7
+            readOnlyLabel.frame = CGRect(x: 38, y: 0, width: targetPill.width - 46, height: targetPill.height)
 
-            UIView.animate(withDuration: 0.34, delay: 0,
-                           usingSpringWithDamping: 0.84, initialSpringVelocity: 0.15,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+            // Calm, direct ease-in-out glide (zero spring overshoot to the left!).
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
                 self.selectedTile.frame = targetPill
                 readOnlyBtn.frame = targetPill
                 readOnlyBtn.layoutIfNeeded()
@@ -7381,8 +7454,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ]
             updateFingerScrollViewTouchPolicy()
 
+            let pillFrame = expandedReadOnlyButtonFrame()
+            readOnlyBtn.layer.removeAllAnimations()
+            readOnlyBtn.transform = .identity
+            readOnlyBtn.frame = pillFrame
+
             let oldTile = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
             selectedTile.layer.removeAllAnimations()
+            selectedTile.transform = .identity
             selectedTileEpoch &+= 1
             let epoch = selectedTileEpoch
             animatingReadOnlyMode = true
@@ -7402,9 +7481,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.isUserInteractionEnabled = true
             historyBar.isUserInteractionEnabled = true
 
-            UIView.animate(withDuration: 0.34, delay: 0,
-                           usingSpringWithDamping: 0.84, initialSpringVelocity: 0.15,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
                 self.selectedTile.frame = targetToolTile
                 readOnlyBtn.frame = compactBtnFrame
                 readOnlyBtn.layoutIfNeeded()
@@ -7815,7 +7893,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !animatingReadOnlyMode {
                     let pill = expandedReadOnlyButtonFrame()
                     button.frame = pill
-                    readOnlyLabel.frame = CGRect(x: 42, y: 0, width: pill.width - 50, height: pill.height)
+                    readOnlyLabel.frame = CGRect(x: 38, y: 0, width: pill.width - 46, height: pill.height)
                 }
             } else if !(index == 3 && animatingReadOnlyMode) {
                 button.frame = CGRect(x: 13 + CGFloat(index) * 43, y: barButtonY,
@@ -12285,7 +12363,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     precisionEraserActiveLayers.removeAll(keepingCapacity: true)
                     syncProjectionHiddenStrokeIDs(allowsHighResolutionRefresh: false)
                 }
-                if lassoTransformAwaitingSwap { clearLassoTransformPreview() }
                 eraserCachedStrokeCount = tool == .eraser ? inkLayerCount : -1
                 eraserNoteID = tool == .eraser ? note(at: normalized(location))?.id : nil
                 if tool != .eraser {
@@ -13283,8 +13360,46 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 }
 
 extension NotebookView: UIPencilInteractionDelegate {
+    private func currentSqueezeTool() -> SqueezeTool {
+        if let prepared = preparedTool {
+            switch prepared {
+            case .text: return .text
+            case .stickers: return .stickers
+            case .images: return .images
+            case .forms: return .forms
+            case .note: return .note
+            case .laser: return .laser
+            }
+        }
+        switch tool {
+        case .lasso: return .lasso
+        case .fineliner: return .mainPen
+        case .highlighter: return .highlighter
+        case .pencil: return .pencil
+        case .tape: return .tape
+        case .drawShape: return .drawShape
+        case .eraser: return .eraser
+        }
+    }
+
+    private func syncSqueezeRingState() {
+        squeezeRing.lassoIsBoxMode = (lassoMode == .rectangle)
+        squeezeRing.mainPenKind = penSettings.options(.main).activeKind
+        squeezeRing.selectedTool = currentSqueezeTool()
+        squeezeRing.canUndo = !undoStack.isEmpty
+    }
+
+    private func activatePreparedFromSqueeze(_ kind: PreparedTool) {
+        guard let button = preparedButtons.first(where: { $0.0 == kind })?.1 else { return }
+        if preparedTool != kind {
+            selectPrepared(kind, from: button, userInitiated: true)
+        } else if kind == .images || kind == .stickers {
+            showPreparedPanel(kind)
+        }
+    }
+
     private func positionSqueezeRing(at point: CGPoint) {
-        // V93: Accommodate both the inner arc (outer 166.3 pt) AND the concentric secondary
+        // Accommodate both the inner arc (outer 166.3 pt) AND the concentric secondary
         // outer arc bar (outer 222.9 pt from circle center) with zero bounds clipping!
         let radius: CGFloat = 240
         let x = min(max(radius + 8, point.x), max(radius + 8, bounds.width - radius - 8))
@@ -13317,8 +13432,11 @@ extension NotebookView: UIPencilInteractionDelegate {
         let location = squeeze.hoverPose?.location ??
             (hasSeenPencilHover ? hoverOverlay.location : CGPoint(x: bounds.midX, y: bounds.midY))
         positionSqueezeRing(at: location)
-        squeezeRing.resetButtonStates()
+        syncSqueezeRingState()
         squeezeRing.direction = hoverOverlay.azimuth
+        squeezeRing.resetButtonStates()
+        squeezeRing.setNeedsLayout()
+        squeezeRing.layoutIfNeeded()
         squeezeRing.layer.removeAllAnimations()
         squeezeRing.alpha = 0
         squeezeRing.isHidden = false
@@ -15041,7 +15159,7 @@ extension NotebookView: UITextViewDelegate {
                 if !finalRefRect.isNull && !finalRefRect.isEmpty { dirtyRects.append(finalRefRect) }
                 syncProjectionHiddenStrokeIDs(dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
                                               allowsHighResolutionRefresh: false)
-                if let before {
+                if let before, before != page.strokes {
                     commitSelectionMutation(before)
                 } else {
                     pencilKitModelRevision &+= 1
