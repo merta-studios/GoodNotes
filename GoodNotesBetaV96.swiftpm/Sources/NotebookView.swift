@@ -2795,14 +2795,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             choice.addTarget(self, action: #selector(selectLassoMode(_:)), for: .touchUpInside)
             popover.contentView.addSubview(choice)
         }
-        for (label, text, size) in [(lassoFilterHeading, "In Auswahl inbegriffen:", CGFloat(16)),
-                                    (lassoFilterLabel, "Stift", CGFloat(15)),
-                                    (lassoRotationLabel, "Apple Pencil Pro Rotation beim Verschieben", CGFloat(14)),
-                                    (lassoCloseLoopLabel, "Während dem Umkreisen den Kreis schon schließen", CGFloat(13)),
-                                    (lassoColorLabel, "Farbe des Lassos", CGFloat(15)),
-                                    (lassoRotationExplanation,
-                                     "Diese Funktion kannst du nur benutzen, wenn du einen Apple Pencil Pro besitzt. Drehe deinen Stift um die eigene Achse, während du etwas ausgewählt hast, um die Auswahl gleichzeitig beim verschieben zu drehen!",
-                                     CGFloat(12))] {
+        let labelSpecs: [(UILabel, String, CGFloat)] = [
+            (lassoFilterHeading, "In Auswahl inbegriffen:", 16),
+            (lassoFilterLabel, "Stift", 15),
+            (lassoRotationLabel, "Apple Pencil Pro Rotation beim Verschieben", 14),
+            (lassoCloseLoopLabel, "Während dem Umkreisen den Kreis schon schließen", 13),
+            (lassoColorLabel, "Farbe des Lassos", 15),
+            (lassoRotationExplanation,
+             "Diese Funktion kannst du nur benutzen, wenn du einen Apple Pencil Pro besitzt. Drehe deinen Stift um die eigene Achse, während du etwas ausgewählt hast, um die Auswahl gleichzeitig beim verschieben zu drehen!",
+             12)
+        ]
+        for (label, text, size) in labelSpecs {
             label.text = text
             label.font = AppTheme.futuraDemi(size)
             label.textColor = AppTheme.ink
