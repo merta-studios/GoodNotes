@@ -81,11 +81,12 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     private var settingPage = false
     private var addingPreset = false
     private var customColor = UIColor.black
-    private var holdRemoval: Timer?
-    private var holdStart: CGPoint = .zero
     private var dragIndex: Int?
     private var dragged = false
     private var dragGhost: UIView?
+    private var dragGhostTrashIcon: UIImageView?
+    private var dragGhostOriginalColor: UIColor = .clear
+    private var dragOutsidePopover = false
     private var gridLayoutWidth: CGFloat = -1
 
     init(family: PenFamily, store: PenSettingsStore, addingFromDock: Bool = false,
@@ -580,36 +581,34 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         guard let button = recognizer.view as? AccessoryButton else { return }
         switch recognizer.state {
         case .began:
-            dragIndex = button.tag; dragged = false
+            dragIndex = button.tag
+            dragged = false
+            dragOutsidePopover = false
             if button.wasPressedByPencil, #available(iOS 17.5, *) {
                 reorderCanvas.prepare()
             } else { reorderFeedback.prepare() }
-            holdStart = recognizer.location(in: grid)
-            holdRemoval?.invalidate()
-            holdRemoval = Timer.scheduledTimer(withTimeInterval: 0.76, repeats: false) { [weak self, weak button] _ in
-                guard let self, let button, let index = self.dragIndex,
-                      !self.dragged, self.store.options(self.family).presets.indices.contains(index) else { return }
-                self.dragGhost?.removeFromSuperview(); self.dragGhost = nil
-                button.alpha = 1
-                self.dragIndex = nil
-                let menu = UIAlertController(title: "Farbe", message: nil, preferredStyle: .actionSheet)
-                menu.addAction(UIAlertAction(title: "Farbe löschen", style: .destructive) { [weak self] _ in
-                    self?.removePreset(at: index)
-                })
-                menu.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-                menu.popoverPresentationController?.sourceView = button
-                menu.popoverPresentationController?.sourceRect = button.bounds
-                self.present(menu, animated: true)
-            }
             if let host = view.window,
                store.options(family).presets.indices.contains(button.tag) {
+                let swatchColor = PenPalette.color(store.options(family).presets[button.tag])
+                dragGhostOriginalColor = swatchColor
                 let ghost = UIView(frame: CGRect(x: 0, y: 0, width: 27, height: 27))
-                ghost.backgroundColor = PenPalette.color(store.options(family).presets[button.tag])
+                ghost.backgroundColor = swatchColor
                 ghost.layer.cornerRadius = family == .tape ? 6 : 13.5
                 ghost.layer.shadowColor = UIColor.black.cgColor
                 ghost.layer.shadowOpacity = 0.26
                 ghost.layer.shadowRadius = 5
+                ghost.layer.shadowOffset = CGSize(width: 0, height: 2)
                 ghost.center = recognizer.location(in: host)
+
+                let trashIcon = UIImageView(frame: CGRect(x: 5, y: 5, width: 17, height: 17))
+                trashIcon.contentMode = .scaleAspectFit
+                trashIcon.image = UIImage(named: "B01Delete", in: .module, compatibleWith: nil)?
+                    .withRenderingMode(.alwaysOriginal)
+                trashIcon.alpha = 0
+                trashIcon.isUserInteractionEnabled = false
+                ghost.addSubview(trashIcon)
+                dragGhostTrashIcon = trashIcon
+
                 host.addSubview(ghost)
                 dragGhost = ghost
                 button.alpha = 0
@@ -617,10 +616,39 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         case .changed:
             guard let current = dragIndex else { return }
             let p = recognizer.location(in: grid)
-            if hypot(p.x - holdStart.x, p.y - holdStart.y) > 8 {
-                holdRemoval?.invalidate(); holdRemoval = nil
+            var isOutside = false
+            if let host = view.window {
+                let hostPoint = recognizer.location(in: host)
+                dragGhost?.center = hostPoint
+                // Use the enclosing AccessoryBubble (or panel view) frame in window coordinates
+                // so dragging past any outer edge of the popover triggers the delete state.
+                let bubbleHost: UIView = view.superview?.superview ?? view
+                let popoverRect = bubbleHost.convert(bubbleHost.bounds, to: host)
+                isOutside = !popoverRect.contains(hostPoint)
             }
-            if let host = view.window { dragGhost?.center = recognizer.location(in: host) }
+            if isOutside != dragOutsidePopover {
+                dragOutsidePopover = isOutside
+                if let ghost = dragGhost {
+                    let targetColor = isOutside ? UIColor.systemGray3 : dragGhostOriginalColor
+                    let targetTransform = isOutside ? CGAffineTransform(scaleX: 1.55, y: 1.55) : .identity
+                    let targetTrashAlpha: CGFloat = isOutside ? 1 : 0
+                    UIView.animate(withDuration: 0.18, delay: 0,
+                                   usingSpringWithDamping: 0.78, initialSpringVelocity: 0.2,
+                                   options: [.beginFromCurrentState, .allowUserInteraction]) {
+                        ghost.backgroundColor = targetColor
+                        ghost.transform = targetTransform
+                        self.dragGhostTrashIcon?.alpha = targetTrashAlpha
+                    }
+                }
+                if button.wasPressedByPencil, #available(iOS 17.5, *) {
+                    reorderCanvas.alignmentOccurred(at: p)
+                    reorderCanvas.prepare()
+                } else {
+                    reorderFeedback.selectionChanged()
+                    reorderFeedback.prepare()
+                }
+            }
+            guard !isOutside else { return }
             let cell = (grid.bounds.width - 8 * 37) / 7 + 37
             let col = max(0, min(7, Int((p.x / cell).rounded())))
             let target = max(0, min(store.options(family).presets.count - 1,
@@ -629,7 +657,6 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             // feedback, even if the Pencil jumps across multiple cells.
             var index = current
             while index != target {
-                holdRemoval?.invalidate(); holdRemoval = nil
                 let next = index + (target > index ? 1 : -1)
                 store.edit(family) { o in
                     o.presets.swapAt(index, next)
@@ -661,28 +688,52 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
                 }
             }
         case .ended, .cancelled, .failed:
-            holdRemoval?.invalidate(); holdRemoval = nil
+            let shouldDelete = recognizer.state == .ended && dragOutsidePopover
+            let finalIndex = dragIndex
             let wasDragged = dragged
-            if let host = view.window, let ghost = dragGhost {
+            let ghost = dragGhost
+            dragGhost = nil
+            dragGhostTrashIcon = nil
+            dragOutsidePopover = false
+            dragIndex = nil
+            if shouldDelete, let idx = finalIndex,
+               store.options(family).presets.indices.contains(idx) {
+                if button.wasPressedByPencil, #available(iOS 17.5, *) {
+                    reorderCanvas.pathCompleted(at: recognizer.location(in: grid))
+                }
+                if let ghost {
+                    UIView.animate(withDuration: 0.18, delay: 0,
+                                   options: [.curveEaseIn]) {
+                        ghost.transform = CGAffineTransform(scaleX: 0.2, y: 0.2)
+                        ghost.alpha = 0
+                    } completion: { _ in
+                        ghost.removeFromSuperview()
+                    }
+                }
+                removePreset(at: idx)
+            } else if let host = view.window, let ghost {
                 let destination = button.convert(CGPoint(x: button.bounds.midX,
                                                           y: button.bounds.midY), to: host)
                 UIView.animate(withDuration: 0.20, delay: 0,
                                options: [.curveEaseInOut]) {
+                    ghost.transform = .identity
+                    ghost.backgroundColor = self.dragGhostOriginalColor
                     ghost.center = destination
                 } completion: { _ in
                     ghost.removeFromSuperview()
                     button.alpha = 1
                     if wasDragged { self.onChange?(); self.refresh() }
                 }
-                dragGhost = nil
             } else {
+                ghost?.removeFromSuperview()
                 button.alpha = 1
                 if wasDragged { onChange?(); refresh() }
             }
-            dragIndex = nil
         default:
             dragGhost?.removeFromSuperview()
             dragGhost = nil
+            dragGhostTrashIcon = nil
+            dragOutsidePopover = false
             button.alpha = 1
             dragIndex = nil
         }

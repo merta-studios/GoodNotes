@@ -125,9 +125,104 @@ enum TableGeometry {
     static let pageMarginNorm: CGFloat = 0.004
 
     // Screen-space margins for the Table Resize outer bounding box (zoom-independent!).
-    static let boxBaseMarginPt: CGFloat = 14
-    static let boxExtraMarginPt: CGFloat = 40
-    static let plusButtonDiameterPt: CGFloat = 24
+    // V101 (#6e): Generous spacing around the table & grips + larger green `+` buttons.
+    static let boxBaseMarginPt: CGFloat = 22
+    static let boxExtraMarginPt: CGFloat = 52
+    static let plusButtonDiameterPt: CGFloat = 30
+
+    /// V101 (#6h): Returns true when `normPoint` falls inside (or flush against) any existing table.
+    static func isPointInsideExistingTable(_ normPoint: CGPoint, existingTables: [TableData]) -> Bool {
+        for table in existingTables {
+            if table.bounds.insetBy(dx: -obstacleGapNorm, dy: -obstacleGapNorm).contains(normPoint) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// V101 (#6h): Clamps a newly dragged table rectangle starting at `anchor` toward `current`
+    /// so it NEVER grows into or overlaps any existing table (stops flush at `obstacleGapNorm`).
+    /// Returns `nil` if even the minimum 1×1 size cannot fit without colliding with an existing table.
+    static func clampedCreationRect(anchor: CGPoint,
+                                    current: CGPoint,
+                                    existingTables: [TableData]) -> CGRect? {
+        let clampedAnchor = CGPoint(
+            x: max(pageMarginNorm, min(1 - pageMarginNorm, anchor.x)),
+            y: max(pageMarginNorm, min(1 - pageMarginNorm, anchor.y)))
+        let clampedCurrent = CGPoint(
+            x: max(pageMarginNorm, min(1 - pageMarginNorm, current.x)),
+            y: max(pageMarginNorm, min(1 - pageMarginNorm, current.y)))
+        let obstacles = existingTables.map(\.bounds)
+        func rectFor(p1: CGPoint, p2: CGPoint) -> CGRect {
+            CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y),
+                   width: max(0.0001, abs(p2.x - p1.x)),
+                   height: max(0.0001, abs(p2.y - p1.y)))
+        }
+        // Build candidate rect expanding X and Y independently from anchor so dragging diagonally
+        // slides smoothly along the edge of an encountered table instead of freezing both axes!
+        var targetX = clampedCurrent.x
+        var targetY = clampedCurrent.y
+        let fullRect = rectFor(p1: clampedAnchor, p2: CGPoint(x: targetX, y: targetY))
+        if collides(fullRect, with: obstacles) {
+            // 1. Binary search X against Y = anchor (check horizontal growth limit first) or slide Y then X.
+            // Try scaling uniformly along ray first to preserve intent, then extend free axis.
+            var lo: CGFloat = 0
+            var hi: CGFloat = 1
+            for _ in 0..<14 {
+                let mid = (lo + hi) * 0.5
+                let px = clampedAnchor.x + (clampedCurrent.x - clampedAnchor.x) * mid
+                let py = clampedAnchor.y + (clampedCurrent.y - clampedAnchor.y) * mid
+                if collides(rectFor(p1: clampedAnchor, p2: CGPoint(x: px, y: py)), with: obstacles) {
+                    hi = mid
+                } else {
+                    lo = mid
+                }
+            }
+            var bestX = clampedAnchor.x + (clampedCurrent.x - clampedAnchor.x) * lo
+            var bestY = clampedAnchor.y + (clampedCurrent.y - clampedAnchor.y) * lo
+
+            // Try extending X further at `bestY`
+            var xLo: CGFloat = 0, xHi: CGFloat = 1
+            for _ in 0..<12 {
+                let mid = (xLo + xHi) * 0.5
+                let candX = bestX + (clampedCurrent.x - bestX) * mid
+                if collides(rectFor(p1: clampedAnchor, p2: CGPoint(x: candX, y: bestY)), with: obstacles) {
+                    xHi = mid
+                } else {
+                    xLo = mid
+                }
+            }
+            bestX = bestX + (clampedCurrent.x - bestX) * xLo
+
+            // Try extending Y further at `bestX`
+            var yLo: CGFloat = 0, yHi: CGFloat = 1
+            for _ in 0..<12 {
+                let mid = (yLo + yHi) * 0.5
+                let candY = bestY + (clampedCurrent.y - bestY) * mid
+                if collides(rectFor(p1: clampedAnchor, p2: CGPoint(x: bestX, y: candY)), with: obstacles) {
+                    yHi = mid
+                } else {
+                    yLo = mid
+                }
+            }
+            bestY = bestY + (clampedCurrent.y - bestY) * yLo
+
+            targetX = bestX
+            targetY = bestY
+        }
+
+        let finalRect = CGRect(
+            x: min(clampedAnchor.x, targetX),
+            y: min(clampedAnchor.y, targetY),
+            width: abs(targetX - clampedAnchor.x),
+            height: abs(targetY - clampedAnchor.y))
+        let candidateTable = makeSingleCellTable(from: finalRect)
+        // If clamping to minimum cell size would push into an existing table, reject!
+        if collides(candidateTable.bounds, with: obstacles) {
+            return nil
+        }
+        return candidateTable.bounds
+    }
 
     /// Computes automatic border line thickness (`0.10...2.00 mm`) scaled smoothly
     /// to the drawn table's physical size (just like dragging a new Forms table).
@@ -457,26 +552,32 @@ enum TableGeometry {
 
     /// Minimum required width for column `c` so none of its cell contents exceed the right cell edge
     /// when cell contents remain rigidly top-left anchored.
+    /// V101 (#6f): NEVER exceed the drag-start column width (`initColW`) so starting a drag on an
+    /// already over-tight table (e.g. a stroke crossing a table line) NEVER jumps larger!
     private static func minimumWidthForColumn(_ c: Int, session: TableDragSession) -> CGFloat {
         let initColLeft = session.initialTable.columnPositions[c]
+        let initColWidth = max(1e-5, session.initialTable.columnPositions[c + 1] - initColLeft)
         var req = minColumnWidthNorm
         for (_, info) in session.cellContents where info.col == c {
             let rightExtent = (info.bounds.maxX - initColLeft) + contentCellPaddingNorm
             if rightExtent > req { req = rightExtent }
         }
-        return req
+        return min(req, initColWidth)
     }
 
     /// Minimum required height for row `r` so none of its cell contents exceed the bottom cell edge
     /// when cell contents remain rigidly top-left anchored.
+    /// V101 (#6f): NEVER exceed the drag-start row height (`initRowH`) so an already over-tight
+    /// table NEVER jumps larger on drag start!
     private static func minimumHeightForRow(_ r: Int, session: TableDragSession) -> CGFloat {
         let initRowTop = session.initialTable.rowPositions[r]
+        let initRowHeight = max(1e-5, session.initialTable.rowPositions[r + 1] - initRowTop)
         var req = minRowHeightNorm
         for (_, info) in session.cellContents where info.row == r {
             let bottomExtent = (info.bounds.maxY - initRowTop) + contentCellPaddingNorm
             if bottomExtent > req { req = bottomExtent }
         }
-        return req
+        return min(req, initRowHeight)
     }
 
     /// Translates every owned cell stroke rigidly by its cell's top-left delta (ZERO scaling of contents!)

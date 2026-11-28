@@ -362,7 +362,8 @@ final class SelectionOverlay: UIView {
     }
 
     private func drawTableAddButton(at p: CGPoint, enlarged: Bool, in ctx: CGContext) {
-        let r: CGFloat = enlarged ? 13.5 : (TableGeometry.plusButtonDiameterPt * 0.5)
+        let baseR = TableGeometry.plusButtonDiameterPt * 0.5
+        let r: CGFloat = enlarged ? (baseR + 2.5) : baseR
         let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
         ctx.saveGState()
         ctx.setShadow(offset: CGSize(width: 0, height: 1.5), blur: 4,
@@ -371,11 +372,11 @@ final class SelectionOverlay: UIView {
         ctx.fillEllipse(in: rect)
         ctx.setShadow(offset: .zero, blur: 0, color: nil)
         ctx.setStrokeColor(UIColor.white.cgColor)
-        ctx.setLineWidth(1.6)
+        ctx.setLineWidth(1.8)
         ctx.strokeEllipse(in: rect)
-        let arm: CGFloat = enlarged ? 5.2 : 4.4
+        let arm: CGFloat = enlarged ? 6.6 : 5.6
         ctx.setStrokeColor(UIColor.white.cgColor)
-        ctx.setLineWidth(2.0)
+        ctx.setLineWidth(2.4)
         ctx.setLineCap(.round)
         ctx.move(to: CGPoint(x: p.x - arm, y: p.y))
         ctx.addLine(to: CGPoint(x: p.x + arm, y: p.y))

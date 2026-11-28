@@ -333,8 +333,40 @@ enum SelectionGeometry {
             SelectionCoverage.Polygon(points: polygon, aspect: aspect)
         return Set(strokes.compactMap { stroke -> UUID? in
             // V87 (#18): Locked images are permanently unselectable until unlocked in Settings.
-            // V99 (#10): Tables are ignored by normal Lasso circling; they are selected by tapping a table line.
-            if stroke.isLocked || stroke.isTable { return nil }
+            if stroke.isLocked { return nil }
+            // V101 (#6d): Tables CAN be selected by Normal Lasso when the lasso encloses
+            // the table or crosses any of its outer borders (never when circling strictly
+            // inside an empty cell interior). `NotebookView.finishLasso` enforces that a
+            // table is only kept when selected alone.
+            if stroke.isTable, let td = stroke.tableData {
+                let b = td.bounds
+                let corners = [
+                    CGPoint(x: b.minX, y: b.minY),
+                    CGPoint(x: b.maxX, y: b.minY),
+                    CGPoint(x: b.maxX, y: b.maxY),
+                    CGPoint(x: b.minX, y: b.maxY)
+                ]
+                let allPolyInside = polygon.allSatisfy { b.contains($0) }
+                if allPolyInside { return nil }
+                let cornerInside: (CGPoint) -> Bool = { p in
+                    if mode == .rectangle {
+                        return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY
+                    }
+                    return indexedPolygon?.containsRegion(p) == true
+                }
+                if corners.contains(where: cornerInside) {
+                    return stroke.id
+                }
+                for i in 0..<4 {
+                    let ea = corners[i], eb = corners[(i + 1) % 4]
+                    for j in polygon.indices {
+                        if segmentsCross(ea, eb, polygon[j], polygon[(j + 1) % polygon.count]) {
+                            return stroke.id
+                        }
+                    }
+                }
+                return nil
+            }
             guard includePen || stroke.tool != .fineliner else { return nil }
             let halfWidth = paintedHalfWidth(for: stroke)
             let expandedMinX = minX - halfWidth, expandedMaxX = maxX + halfWidth
