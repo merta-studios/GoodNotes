@@ -843,7 +843,7 @@ private final class TextSuggestionCardView: UIView, UITextViewDelegate, UIScribb
         let btnFont = AppTheme.futuraDemi(13)
         let convertTextW = ceil(("In Text umwandeln" as NSString).size(withAttributes: [.font: btnFont]).width)
         let copyTextW = ceil(("Kopieren" as NSString).size(withAttributes: [.font: btnFont]).width)
-        let convertW = min(innerW * 0.64, max(136, convertTextW + 24))
+        let convertW = min(innerW * 0.68, max(164, convertTextW + 46))
         let copyW = min(innerW - convertW - 8, max(82, copyTextW + 22))
         convertButton.setRestingFrame(CGRect(x: w - 12 - convertW, y: btnY, width: convertW, height: btnH))
         copyButton.setRestingFrame(CGRect(x: convertButton.frame.minX - 8 - copyW, y: btnY, width: copyW, height: btnH))
