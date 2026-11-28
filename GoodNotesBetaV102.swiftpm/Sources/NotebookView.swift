@@ -219,6 +219,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let redoButton = HistoryButton(type: .custom)
     private let upperShape = CAShapeLayer()
     private let lowerShape = CAShapeLayer()
+    /// V102 (#12): Visual-only "Betadokument" document tab glued onto Bar 2 beside Home in Bar 1.
+    private let docTabView = UIView()
+    private let docTabShape = CAShapeLayer()
+    private let docTabLabel = UILabel()
+    private let docTabArrow = UIImageView(image: UIImage(systemName: "chevron.down",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)))
+    private let docTabClose = UIImageView(image: UIImage(systemName: "xmark",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)))
+    /// V102 (#14): Unified horizontal scroll view & edge dividers for Bar 2 in narrow multitasking.
+    private let bar2ScrollView = UIScrollView()
+    private let bar2CompactLeftDivider = UIView()
+    private let bar2CompactRightDivider = UIView()
+    private var isBar2CompactScroll = false
+    /// V102 (#15): Unified white sticky top bar hosting Undo/Redo | Bar 3 in narrow multitasking.
+    private let compactStickyBar3 = CompactStickyBarView()
+    private let compactStickyShape = CAShapeLayer()
+    private let compactStickyBorder = CAShapeLayer()
+    private let compactStickyScroll = UIScrollView()
+    private let compactStickyDivider = UIView()
+    private var compactStickyActive = false
+    private var savedDockBeforeCompact: DockEdge?
+    private var dockHoldRecognizer: DockDragRecognizer?
+    private var historyScrubWasCompactSticky = false
+    /// V102 (#16): Bottom-sheet host for `ArrowheadBarPopoverView` when window is very small.
+    private let arrowheadSheetBubble = AccessoryBubble(frame: .zero)
     private let selectedTile = UIView()
     private let penHoverFrame = UIView()
     private let eraserHoverFrame = UIView()
@@ -277,6 +302,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var tablePendingDeleteIndex: Int?
     /// V101 (#6b): Cell content stroke IDs temporarily moved in live vector overlay during 120 FPS table drags.
     private var tableMovedCellIDs: Set<UUID> = []
+    /// V102 (#5): Original Normal-Lasso path & table bounds captured on table drag start so
+    /// moving a lassoed table translates its drawn lasso loop without turning it into a rectangle.
+    private var tableDragInitialSelectionPath: [CGPoint] = []
+    private var tableDragInitialBounds: CGRect = .zero
     private var tableDragStartCellDirtyRect: CGRect = .null
     private let tableOverflowBanner = UILabel()
     private var tableOverflowTimer: Timer?
@@ -1163,8 +1192,36 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                       NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         floatingBar.addGestureRecognizer(dockHold)
         dockHold.delegate = self
+        dockHoldRecognizer = dockHold
         // The green bars cover the dock as it exits/enters the top edge.
         insertSubview(floatingBar, belowSubview: barContainer)
+        // V102 (#15): Unified white sticky top bar matching Bar 2's outward-curved edge
+        // used when narrow multitasking widths would make Bar 3 touch the Undo/Redo bar.
+        compactStickyBar3.isHidden = true
+        compactStickyBar3.backgroundColor = .clear
+        compactStickyShape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
+        compactStickyShape.shadowColor = UIColor.black.cgColor
+        compactStickyShape.shadowOpacity = 0.14
+        compactStickyShape.shadowRadius = 8
+        compactStickyShape.shadowOffset = CGSize(width: 0, height: 3)
+        compactStickyBorder.fillColor = UIColor.clear.cgColor
+        compactStickyBorder.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        compactStickyBorder.lineWidth = 1
+        compactStickyBar3.layer.addSublayer(compactStickyShape)
+        compactStickyBar3.layer.addSublayer(compactStickyBorder)
+        compactStickyScroll.backgroundColor = .clear
+        compactStickyScroll.showsHorizontalScrollIndicator = false
+        compactStickyScroll.showsVerticalScrollIndicator = false
+        compactStickyScroll.alwaysBounceHorizontal = true
+        compactStickyScroll.delaysContentTouches = false
+        compactStickyScroll.canCancelContentTouches = true
+        compactStickyScroll.clipsToBounds = true
+        compactStickyBar3.addSubview(compactStickyScroll)
+        compactStickyBar3.scrollView = compactStickyScroll
+        compactStickyDivider.backgroundColor = AppTheme.border
+        compactStickyDivider.isUserInteractionEnabled = false
+        compactStickyScroll.addSubview(compactStickyDivider)
+        insertSubview(compactStickyBar3, belowSubview: barContainer)
         historyBar.backgroundColor = AppTheme.surface
         historyBar.layer.borderColor = floatingBar.layer.borderColor
         historyBar.layer.borderWidth = 1
@@ -1188,9 +1245,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         undoTimeline.isHidden = true
         historyBar.insertSubview(undoTimeline, at: 0)
         configurePopover()
+        popover.onSheetDismiss = { [weak self] in self?.closePopover(animated: true) }
         penBubble.clipsContentToBody = true
         penBubble.isHidden = true
+        penBubble.onSheetDismiss = { [weak self] in self?.closePenPanel(animated: true) }
         addSubview(penBubble)
+        preparedPanel.onSheetDismiss = { [weak self] in self?.closePreparedPanel(restoreTool: true) }
+        arrowheadSheetBubble.isBottomSheet = true
+        arrowheadSheetBubble.isHidden = true
+        arrowheadSheetBubble.onSheetDismiss = { [weak self] in self?.closeArrowheadBar(animated: true) }
+        addSubview(arrowheadSheetBubble)
         let dismiss = OutsidePopoverTouch(target: nil, action: nil)
         dismiss.cancelsTouchesInView = false
         dismiss.delaysTouchesBegan = false
@@ -1215,9 +1279,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 self.hideSqueezeRing()
             }
-            let onToolbar = [self.barContainer, self.floatingBar, self.historyBar,
-                             self.timerBar, self.selectionBar].contains { surface in
-                !surface.isHidden && (touch.view?.isDescendant(of: surface) == true ||
+            let onToolbar = [self.barContainer, self.compactStickyScroll, self.floatingBar,
+                             self.historyBar, self.timerBar, self.selectionBar].contains { surface in
+                !surface.isHidden && (surface !== self.compactStickyScroll || !self.compactStickyBar3.isHidden) &&
+                    (touch.view?.isDescendant(of: surface) == true ||
                     surface.convert(surface.bounds, to: self).contains(point))
             }
             let onOpenBubble =
@@ -1227,10 +1292,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     self.popover.frame.contains(point))) ||
                 (self.preparedPanelKind != nil && (touch.view?.isDescendant(of: self.preparedPanel) == true ||
                     self.preparedPanel.frame.contains(point)))
-            let onArrowheadBar = self.arrowheadBarPopover.map { bar in
+            let onArrowheadBar = (self.arrowheadBarPopover.map { bar in
                 !bar.isHidden && (touch.view?.isDescendant(of: bar) == true ||
-                    bar.frame.contains(point))
-            } ?? false
+                    bar.convert(bar.bounds, to: self).contains(point))
+            } ?? false) || (!self.arrowheadSheetBubble.isHidden &&
+                (touch.view?.isDescendant(of: self.arrowheadSheetBubble) == true ||
+                 self.arrowheadSheetBubble.frame.contains(point)))
             if onToolbar || onOpenBubble || onArrowheadBar { return } // UIKit button .touchUpInside owns ALL window toggles.
             // Do not dismiss a toolbar window on touch-down. Its opener's
             // touch-up owns the toggle, even if a pointer overlaps the shell.
@@ -1286,22 +1353,42 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // The upper bar's real circular corners reveal the light green bar underneath.
         barContainer.addSubview(lowerBar)
         barContainer.addSubview(upperBar)
+        // V102 (#14): Unified horizontal scroll container hosting all Bar 2 controls so
+        // full-screen iPad stays pixel-identical while compact multitasking scrolls smoothly.
+        bar2ScrollView.backgroundColor = .clear
+        bar2ScrollView.showsHorizontalScrollIndicator = false
+        bar2ScrollView.showsVerticalScrollIndicator = false
+        bar2ScrollView.alwaysBounceHorizontal = true
+        bar2ScrollView.delaysContentTouches = false
+        bar2ScrollView.canCancelContentTouches = true
+        bar2ScrollView.clipsToBounds = true
+        bar2ScrollView.isScrollEnabled = false
+        lowerBar.addSubview(bar2ScrollView)
+        barContainer.bar2ScrollView = bar2ScrollView
+        bar2CompactLeftDivider.backgroundColor = AppTheme.border
+        bar2CompactLeftDivider.isHidden = true
+        bar2CompactLeftDivider.isUserInteractionEnabled = false
+        bar2ScrollView.addSubview(bar2CompactLeftDivider)
+        bar2CompactRightDivider.backgroundColor = AppTheme.border
+        bar2CompactRightDivider.isHidden = true
+        bar2CompactRightDivider.isUserInteractionEnabled = false
+        bar2ScrollView.addSubview(bar2CompactRightDivider)
         // V96 (#11): White pill shown behind the leftmost Sidebar button ONLY while the sidebar is open.
         sidebarSelectedTile.backgroundColor = .white
         sidebarSelectedTile.layer.cornerRadius = 11
         sidebarSelectedTile.alpha = 0
         sidebarSelectedTile.isUserInteractionEnabled = false
-        lowerBar.addSubview(sidebarSelectedTile)
+        bar2ScrollView.addSubview(sidebarSelectedTile)
         timerSelectedTile.backgroundColor = .white
         timerSelectedTile.layer.cornerRadius = 13
         timerSelectedTile.alpha = 0
         timerSelectedTile.isUserInteractionEnabled = false
-        lowerBar.addSubview(timerSelectedTile)
+        bar2ScrollView.addSubview(timerSelectedTile)
         rulerSelectedTile.backgroundColor = .white
         rulerSelectedTile.layer.cornerRadius = 13
         rulerSelectedTile.alpha = 0
         rulerSelectedTile.isUserInteractionEnabled = false
-        lowerBar.addSubview(rulerSelectedTile)
+        bar2ScrollView.addSubview(rulerSelectedTile)
 
         let leftNames = ["BWSidebarGreen", "BWSearchGreen", "BWWorldGreen", "BWReadOnlyGreen"]
         let rightNames = ["BWAddPageGreen", "Share", "BWMoreGreen"]
@@ -1349,7 +1436,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: self)
                     self.canvasFeedback.alignmentOccurred(at: point)
                 }
-                lowerBar.addSubview(button)
+                bar2ScrollView.addSubview(button)
             }
         }
         // V94: Compact "Nur lesen" label revealed inside bar2Left[3] when Read-Only mode is active.
@@ -1379,6 +1466,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.canvasFeedback.alignmentOccurred(at: point)
         }
         upperBar.addSubview(homeButton)
+        // V102 (#12): Visual-only "Betadokument" document tab glued onto Bar 2 beside Home.
+        docTabView.isUserInteractionEnabled = false
+        docTabShape.fillColor = UIColor(red: 0.36, green: 0.57, blue: 0.43, alpha: 1).cgColor
+        docTabView.layer.addSublayer(docTabShape)
+        docTabLabel.text = "Betadokument"
+        docTabLabel.font = AppTheme.futuraDemi(13.5)
+        docTabLabel.textColor = .white
+        docTabLabel.lineBreakMode = .byTruncatingTail
+        docTabLabel.adjustsFontSizeToFitWidth = true
+        docTabLabel.minimumScaleFactor = 0.78
+        docTabView.addSubview(docTabLabel)
+        docTabArrow.tintColor = .white
+        docTabArrow.contentMode = .scaleAspectFit
+        docTabView.addSubview(docTabArrow)
+        docTabClose.tintColor = UIColor.white.withAlphaComponent(0.92)
+        docTabClose.contentMode = .scaleAspectFit
+        docTabView.addSubview(docTabClose)
+        upperBar.addSubview(docTabView)
         barContainer.extraButtons = bar2Left + bar2Right + [homeButton]
         configure(lassoButton, image: "BWLassoBlack", label: "Lasso", action: #selector(selectLasso))
         updateLassoIcon()
@@ -1390,7 +1495,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoChevron.isUserInteractionEnabled = false
         lassoButton.addSubview(lassoChevron)
         lassoDivider.backgroundColor = AppTheme.border
-        lowerBar.addSubview(lassoDivider)
+        bar2ScrollView.addSubview(lassoDivider)
         configure(penButton, image: "BWPenColor", label: "Fineliner", action: #selector(selectPen))
         configure(eraserButton, image: "BWEraserBlack", label: "Radiergummi", action: #selector(selectEraser))
         // Bar 2 keeps its selected tile white in both appearances.
@@ -1402,7 +1507,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             plate.layer.cornerRadius = 13
             plate.alpha = 0
             plate.isUserInteractionEnabled = false
-            lowerBar.addSubview(plate) // Dark translucent frame stays BEHIND the white tile.
+            bar2ScrollView.addSubview(plate) // Dark translucent frame stays BEHIND the white tile.
         }
         lassoButton.hoverFrame = lassoHoverFrame
         penButton.hoverFrame = penHoverFrame
@@ -1410,10 +1515,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
         penButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
         eraserButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
-        lowerBar.addSubview(selectedTile)
-        lowerBar.addSubview(lassoButton)
-        lowerBar.addSubview(penButton)
-        lowerBar.addSubview(eraserButton)
+        bar2ScrollView.addSubview(selectedTile)
+        bar2ScrollView.addSubview(lassoButton)
+        bar2ScrollView.addSubview(penButton)
+        bar2ScrollView.addSubview(eraserButton)
         for (kind, button) in preparedButtons {
             button.setArtwork(BlattwerkArtwork.image(kind.icon, selected: false,
                 traits: UITraitCollection(userInterfaceStyle: .light)))
@@ -1435,15 +1540,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hover.alpha = 0
             hover.isUserInteractionEnabled = false
             preparedHoverFrames.append(hover)
-            lowerBar.addSubview(hover)
+            bar2ScrollView.addSubview(hover)
             button.hoverFrame = hover
             button.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
-            lowerBar.addSubview(button)
+            bar2ScrollView.addSubview(button)
         }
         // V97 (#17) / V98 (#12): Divider right of Laser Pointer + utility buttons with haptics
         // (Zoomansicht, Lineal, Tabelle [via PreparedTool.table], Zeitmesser).
         rightToolsDivider.backgroundColor = AppTheme.border
-        lowerBar.addSubview(rightToolsDivider)
+        bar2ScrollView.addSubview(rightToolsDivider)
         for (kind, button) in bar2UtilityButtons {
             button.setArtwork(UIImage(named: kind.blackIcon, in: .module, compatibleWith: nil))
             button.accessibilityLabel = kind.title
@@ -1472,16 +1577,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hover.alpha = 0
             hover.isUserInteractionEnabled = false
             bar2UtilityHoverFrames.append(hover)
-            lowerBar.addSubview(hover)
+            bar2ScrollView.addSubview(hover)
             button.hoverFrame = hover
-            lowerBar.addSubview(button)
+            bar2ScrollView.addSubview(button)
         }
-        lowerBar.insertSubview(selectedTile, belowSubview: bar2Left[0])
+        bar2ScrollView.insertSubview(selectedTile, belowSubview: bar2Left[0])
         if let timerBtn = bar2UtilityButtons.first(where: { $0.0 == .timer })?.1 {
-            lowerBar.insertSubview(timerSelectedTile, belowSubview: timerBtn)
+            bar2ScrollView.insertSubview(timerSelectedTile, belowSubview: timerBtn)
         }
         if let rulerBtn = bar2UtilityButtons.first(where: { $0.0 == .ruler })?.1 {
-            lowerBar.insertSubview(rulerSelectedTile, belowSubview: rulerBtn)
+            bar2ScrollView.insertSubview(rulerSelectedTile, belowSubview: rulerBtn)
         }
         barContainer.extraButtons += preparedButtons.map { $0.1 } + bar2UtilityButtons.map { $0.1 }
         barContainer.lassoButton = lassoButton
@@ -1688,6 +1793,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         insertSubview(selectionOverlay, aboveSubview: fingerScrollView) // Custom Lasso stays above projected/live ink.
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
+        selectionBar.onScrollBegan = { [weak self] in
+            guard let self else { return }
+            // V102 (#13): Scrolling the Lasso Bar horizontally dismisses attached Lasso popovers.
+            if self.penSelectionOnly, self.penPanel != nil {
+                self.closePenPanel(animated: true)
+            }
+            if self.arrowheadBarPopover != nil {
+                self.closeArrowheadBar(animated: true)
+            }
+        }
         selectionBar.menuProvider = { [weak self] in self?.selectionActionsMenu() ?? UIMenu(children: []) }
         insertSubview(selectionBar, aboveSubview: selectionOverlay) // Below Bar 3/windows.
         copyNotice.text = "✓  Kopiert"
@@ -1826,6 +1941,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollContent.layer.shadowOpacity = dark ? 0.55 : 0.21
         floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
         historyBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        compactStickyShape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
+        compactStickyBorder.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
         undoButton.setArtwork(BlattwerkArtwork.fixed("BWUndo" +
             (traitCollection.userInterfaceStyle == .dark ? "White" : "Black"), traits: traitCollection))
         redoButton.setArtwork(BlattwerkArtwork.fixed("BWRedo" +
@@ -1960,7 +2077,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         departing?.bounds = floatingBar.bounds
         departing?.center = floatingBar.layer.presentation()?.position ?? floatingBar.center
         departing?.transform = floatingBar.transform
-        if let departing {
+        if !compactStickyActive, let departing {
             departing.isUserInteractionEnabled = false
             insertSubview(departing, belowSubview: barContainer)
             UIView.animate(withDuration: 0.26, delay: 0,
@@ -1974,8 +2091,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         UserDefaults.standard.set(kind.rawValue, forKey: PreferenceKey.tool)
         floatingHidden = false
         floatingBar.isHidden = !kind.hasEmptyDock
-        configureFloating(square: false, edge: floatingDock)
-        if kind.hasEmptyDock {
+        configureFloating(square: false, edge: compactStickyActive ? .top : floatingDock)
+        if compactStickyActive {
+            layoutCompactStickyBar3()
+            compactStickyScroll.setContentOffset(.zero, animated: true)
+        } else if kind.hasEmptyDock {
             floatingVisibilityEpoch += 1
             let epoch = floatingVisibilityEpoch
             animatingFloatingVisibility = true
@@ -2031,6 +2151,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.setNeedsLayout()
         }
         updateHoverCursor()
+        scrollBar2ToActiveTool(animated: true)
+        if isTimerBarVisible { layoutTimerBar(animated: true) }
         if kind.isTransientPanel { showPreparedPanel(kind) }
         // Laser type selection lives in the Bar-2 window; no Laser Bar 3.
     }
@@ -2066,33 +2188,57 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func layoutPreparedPanel() {
         guard let kind = preparedPanelKind,
               let opener = preparedButtons.first(where: { $0.0 == kind })?.1 else { return }
+        let isSheet = usesBottomSheetPopovers
+        preparedPanel.isBottomSheet = isSheet
         let anchor = opener.convert(opener.bounds, to: self)
         let width: CGFloat
         let height: CGFloat
-        if kind == .images {
-            width = min(364, bounds.width - 24)
-            let gridH = ImagePickerGridView.preferredGridHeight(forContentWidth: width)
-            let maxH = max(240, bounds.height - safeAreaInsets.bottom - anchor.maxY - 24)
-            height = min(maxH, 68 + gridH + 12)
-        } else if kind == .stickers {
-            // V98 (#13): Slightly taller window for "Objekte" (header + category label + 3-col grid + bottom category bar).
-            width = min(382, bounds.width - 24)
-            let maxH = max(320, bounds.height - safeAreaInsets.bottom - anchor.maxY - 24)
-            height = min(maxH, 504)
+        let contentW: CGFloat
+        let top: CGFloat
+        let below: Bool
+        if isSheet {
+            let prefW: CGFloat = kind == .images ? 364 : kind == .stickers ? 382 : 360
+            let prefH: CGFloat = kind == .images
+                ? (68 + ImagePickerGridView.preferredGridHeight(forContentWidth: min(prefW, max(300, bounds.width))) + 12)
+                : kind == .stickers ? 504 : 320
+            let sheet = bottomSheetFrame(preferredSize: CGSize(width: prefW, height: prefH))
+            preparedPanel.frame = sheet
+            let bodyH = max(1, sheet.height - 18)
+            contentW = max(sheet.width, min(prefW, max(320, sheet.width)))
+            width = contentW
+            // Keep header pinned & let internal photo/object grids scroll smoothly inside the sheet!
+            height = (kind == .images || kind == .stickers) ? bodyH : max(bodyH, prefH)
+            preparedPanel.contentView.contentSize = CGSize(width: contentW, height: height)
+            top = 0
+            below = true
         } else {
-            let side = min(360, bounds.width - 24, bounds.height - 92)
-            width = side
-            height = min(320, side)
+            if kind == .images {
+                width = min(364, bounds.width - 24)
+                let gridH = ImagePickerGridView.preferredGridHeight(forContentWidth: width)
+                let maxH = max(240, bounds.height - safeAreaInsets.bottom - anchor.maxY - 24)
+                height = min(maxH, 68 + gridH + 12)
+            } else if kind == .stickers {
+                // V98 (#13): Slightly taller window for "Objekte" (header + category label + 3-col grid + bottom category bar).
+                width = min(382, bounds.width - 24)
+                let maxH = max(320, bounds.height - safeAreaInsets.bottom - anchor.maxY - 24)
+                height = min(maxH, 504)
+            } else {
+                let side = min(360, bounds.width - 24, bounds.height - 92)
+                width = side
+                height = min(320, side)
+            }
+            contentW = width
+            below = anchor.maxY + height + 12 <= bounds.height - safeAreaInsets.bottom
+            let x = min(max(workspaceLeft + 12, anchor.midX - width / 2), bounds.width - width - 12)
+            let y = below ? anchor.maxY + 8 : max(12, anchor.minY - height - 8)
+            preparedPanel.frame = CGRect(x: x, y: y, width: width, height: height)
+            preparedPanel.pointerEdge = below ? .top : .bottom
+            preparedPanel.pointerX = anchor.midX - x
+            let bodyHeight = max(1, height - 12)
+            preparedPanel.contentView.contentSize = CGSize(width: width, height: bodyHeight)
+            top = below ? 12 : 0
         }
-        let below = anchor.maxY + height + 12 <= bounds.height - safeAreaInsets.bottom
-        let x = min(max(workspaceLeft + 12, anchor.midX - width / 2), bounds.width - width - 12)
-        let y = below ? anchor.maxY + 8 : max(12, anchor.minY - height - 8)
-        preparedPanel.frame = CGRect(x: x, y: y, width: width, height: height)
-        preparedPanel.pointerEdge = below ? .top : .bottom
-        preparedPanel.pointerX = anchor.midX - x
-        let bodyHeight = max(1, height - 12)
-        preparedPanel.contentView.contentSize = CGSize(width: width, height: bodyHeight)
-        let top: CGFloat = below ? 12 : 0
+        _ = contentW
         if kind == .images {
             let inSettings = showingImageSettings
             let btnSide: CGFloat = 42
@@ -2196,18 +2342,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             objectsBrowserView.prepareForPresentation()
             objectsSettingsView.reload()
         }
-        preparedPanel.alpha = 0
         preparedPanel.isHidden = false
         preparedPanel.isUserInteractionEnabled = true
         bringSubviewToFront(preparedPanel)
         bringSubviewToFront(hoverOverlay)
-        preparedPanel.pinAnimationToPointer()
-        preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.preparedPanel.alpha = 1
-            self.preparedPanel.transform = .identity
+        if preparedPanel.isBottomSheet {
+            preparedPanel.alpha = 1
+            preparedPanel.transform = CGAffineTransform(translationX: 0, y: preparedPanel.frame.height + 24)
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.15,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.preparedPanel.transform = .identity
+            }
+        } else {
+            preparedPanel.alpha = 0
+            preparedPanel.pinAnimationToPointer()
+            preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.preparedPanel.alpha = 1
+                self.preparedPanel.transform = .identity
+            }
         }
     }
 
@@ -2252,14 +2408,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         showingObjectsSettings = false
         preparedPanel.layer.removeAllAnimations()
         preparedPanel.isUserInteractionEnabled = false
-        UIView.animate(withDuration: 0.17, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.preparedPanel.alpha = 0
-            self.preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
-        } completion: { _ in
-            guard self.preparedPanelKind == nil else { return }
-            self.preparedPanel.isHidden = true
-            self.preparedPanel.transform = .identity
+        if preparedPanel.isBottomSheet {
+            let slideY = preparedPanel.frame.height + 24
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
+                self.preparedPanel.transform = CGAffineTransform(translationX: 0, y: slideY)
+            } completion: { _ in
+                guard self.preparedPanelKind == nil else { return }
+                self.preparedPanel.isHidden = true
+                self.preparedPanel.transform = .identity
+            }
+        } else {
+            UIView.animate(withDuration: 0.17, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.preparedPanel.alpha = 0
+                self.preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            } completion: { _ in
+                guard self.preparedPanelKind == nil else { return }
+                self.preparedPanel.isHidden = true
+                self.preparedPanel.transform = .identity
+            }
         }
         if restoreTool && preparedTool == kind {
             // Images and objects are transient placeholders, never each
@@ -2517,7 +2685,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         outgoingBar?.layer.removeAllAnimations()
         outgoingBar?.removeFromSuperview()
         outgoingBar = nil
-        if let previous, !draggingFloating {
+        if !compactStickyActive, let previous, !draggingFloating {
             previous.bounds = floatingBar.bounds
             previous.center = visibleCenter
             previous.transform = floatingBar.transform
@@ -2535,7 +2703,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         tool = newTool
         UserDefaults.standard.set(newTool.rawValue, forKey: PreferenceKey.tool)
         floatingBar.isHidden = newTool == .lasso
-        if newTool != .lasso { configureFloating(square: false, edge: floatingDock) }
+        if newTool != .lasso { configureFloating(square: false, edge: compactStickyActive ? .top : floatingDock) }
         let previousTileFrame = selectedTile.layer.presentation()?.frame ?? selectedTile.frame
         selectedTile.layer.removeAllAnimations()
         selectedTileEpoch &+= 1
@@ -2581,13 +2749,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.setNeedsLayout()
         }
         refreshFloatingIcon()
-        if !draggingFloating && newTool != .lasso && !penToPen {
+        if compactStickyActive {
+            layoutCompactStickyBar3()
+            compactStickyScroll.setContentOffset(.zero, animated: true)
+        } else if !draggingFloating && newTool != .lasso && !penToPen {
             floatingBar.center = offscreenCenter(for: floatingDock)
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.curveEaseInOut, .allowUserInteraction]) {
                 self.floatingBar.center = self.dockCenter(self.floatingDock)
             }
         }
+        scrollBar2ToActiveTool(animated: true)
+        if isTimerBarVisible { layoutTimerBar(animated: true) }
         let target = targetButton
         updateHoverCursor()
         let location = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: self)
@@ -3535,61 +3708,95 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateHoverCursor()
             return
         }
-        // Grow from the bubble's pointed corner toward the content.
+        // Grow from the bubble's pointed corner toward the content, or slide up as a bottom sheet.
+        bringSubviewToFront(popover)
+        bringSubviewToFront(hoverOverlay)
         popover.layer.removeAllAnimations()
-        popover.alpha = 0
-        popover.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
-                       options: [.allowUserInteraction]) {
-            self.popover.alpha = 1
-            self.popover.transform = .identity
+        if popover.isBottomSheet {
+            popover.alpha = 1
+            popover.transform = CGAffineTransform(translationX: 0, y: popover.frame.height + 24)
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.15,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.popover.transform = .identity
+            }
+        } else {
+            popover.alpha = 0
+            popover.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction]) {
+                self.popover.alpha = 1
+                self.popover.transform = .identity
+            }
         }
         updateHoverCursor()
     }
 
     private func positionPopover(animated: Bool, keepSize: Bool = false) {
         guard let kind = openPopover else { return }
+        let isSheet = usesBottomSheetPopovers
+        popover.isBottomSheet = isSheet
         let isLasso = kind == .lasso || kind == .lassoAdvanced
         // V99 (#9): Always anchor Laser popover specifically to the `.laser` tool button (not `.last!`).
         let source: UIView = isLasso ? lassoButton : kind == .laser
             ? (preparedButtons.first(where: { $0.0 == .laser })?.1 ?? preparedButtons.last!.1)
             : kind == .modes ? modeButton : controlsButton
         let anchor = source.convert(source.bounds, to: self)
-        let width: CGFloat = kind == .laser ? 290 : kind == .modes ? 410 : kind == .controls ? 358 : 390
+        let naturalWidth: CGFloat = kind == .laser ? 290 : kind == .modes ? 410 : kind == .controls ? 358 : 390
         let desiredHeight: CGFloat = kind == .laser ? 210 : kind == .modes ? 258 : kind == .controls ? 490 :
             kind == .lasso ? 598 : (lassoMode == .freehand ? 440 : 375)
-        let height = keepSize ? popover.bounds.height :
-            min(desiredHeight, max(kind == .laser ? 210 : 190,
-                                   bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - 30))
-        popover.contentView.contentSize = CGSize(width: width, height: desiredHeight)
-        popover.contentView.isScrollEnabled = height < desiredHeight
-        let edge: DockEdge = isLasso || kind == .laser ? .top : floatingDock
-        let x: CGFloat, y: CGFloat
-        let pointer: AccessoryBubble.PointerEdge
-        switch edge {
-        case .left:
-            x = min(bounds.width - width - 12, max(workspaceLeft + 12, anchor.maxX + 8))
-            y = min(max(12, anchor.midY - height / 2), bounds.height - height - 12)
-            pointer = .left
-        case .right:
-            x = max(workspaceLeft + 12, anchor.minX - width - 8)
-            y = min(max(12, anchor.midY - height / 2), bounds.height - height - 12)
-            pointer = .right
-        case .top, .bottom:
-            x = min(max(workspaceLeft + 12, anchor.midX - width / 2), bounds.width - width - 12)
-            let below = edge == .top && anchor.maxY + height + 10 < bounds.maxY - safeAreaInsets.bottom
-            y = min(max(12, below ? anchor.maxY + 8 : anchor.minY - height - 8),
-                    bounds.height - height - 12)
-            pointer = below ? .top : .bottom
+        let target: CGRect
+        let width: CGFloat
+        let contentTop: CGFloat
+        let contentLeft: CGFloat
+        let contentRight: CGFloat
+        if isSheet {
+            let sheet = bottomSheetFrame(preferredSize: CGSize(width: naturalWidth, height: desiredHeight))
+            target = keepSize ? CGRect(x: 0, y: bounds.height - popover.bounds.height,
+                                       width: sheet.width, height: popover.bounds.height) : sheet
+            let contentW = max(sheet.width, naturalWidth)
+            width = contentW
+            let sideInset = max(0, (contentW - naturalWidth) * 0.5)
+            contentTop = 0
+            contentLeft = sideInset
+            contentRight = sideInset
+            popover.contentView.contentSize = CGSize(width: contentW, height: desiredHeight + 16)
+            popover.contentView.isScrollEnabled = true
+        } else {
+            width = naturalWidth
+            let height = keepSize ? popover.bounds.height :
+                min(desiredHeight, max(kind == .laser ? 210 : 190,
+                                       bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - 30))
+            popover.contentView.contentSize = CGSize(width: width, height: desiredHeight)
+            popover.contentView.isScrollEnabled = height < desiredHeight
+            let edge: DockEdge = isLasso || kind == .laser ? .top : floatingDock
+            let x: CGFloat, y: CGFloat
+            let pointer: AccessoryBubble.PointerEdge
+            switch edge {
+            case .left:
+                x = min(bounds.width - width - 12, max(workspaceLeft + 12, anchor.maxX + 8))
+                y = min(max(12, anchor.midY - height / 2), bounds.height - height - 12)
+                pointer = .left
+            case .right:
+                x = max(workspaceLeft + 12, anchor.minX - width - 8)
+                y = min(max(12, anchor.midY - height / 2), bounds.height - height - 12)
+                pointer = .right
+            case .top, .bottom:
+                x = min(max(workspaceLeft + 12, anchor.midX - width / 2), bounds.width - width - 12)
+                let below = edge == .top && anchor.maxY + height + 10 < bounds.maxY - safeAreaInsets.bottom
+                y = min(max(12, below ? anchor.maxY + 8 : anchor.minY - height - 8),
+                        bounds.height - height - 12)
+                pointer = below ? .top : .bottom
+            }
+            target = CGRect(x: x, y: y, width: width, height: height)
+            popover.pointerEdge = pointer
+            popover.pointerX = anchor.midX - target.minX
+            popover.pointerY = anchor.midY - target.minY
+            contentTop = pointer == .top ? 12 : 0
+            contentLeft = pointer == .left ? 12 : 0
+            contentRight = pointer == .right ? 12 : 0
         }
-        let target = CGRect(x: x, y: y, width: width, height: height)
-        popover.pointerEdge = pointer
-        popover.pointerX = anchor.midX - target.minX
-        popover.pointerY = anchor.midY - target.minY
-        let contentTop: CGFloat = pointer == .top ? 12 : 0
-        let contentLeft: CGFloat = pointer == .left ? 12 : 0
-        let contentRight: CGFloat = pointer == .right ? 12 : 0
         popoverTitle.frame = CGRect(x: contentLeft + 35, y: contentTop + 16,
                                      width: width - 70 - contentLeft - contentRight, height: 31)
         popoverClose.frame = CGRect(x: width - 65 - contentRight, y: contentTop + 9,
@@ -3598,7 +3805,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                    width: 52, height: 52)
         if kind == .laser {
             for (index, choice) in laserChoices.enumerated() {
-                choice.frame = CGRect(x: 16 + CGFloat(index) * 132, y: contentTop + 75,
+                choice.frame = CGRect(x: contentLeft + 16 + CGFloat(index) * 132, y: contentTop + 75,
                                       width: 124, height: 96)
             }
         } else if kind == .modes {
@@ -3721,11 +3928,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIView.animate(withDuration: 0.52, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.popover.frame = target
-                self.popover.pinAnimationToPointer()
+                if !self.popover.isBottomSheet { self.popover.pinAnimationToPointer() }
             }
         } else {
             popover.frame = target
-            popover.pinAnimationToPointer()
+            if !popover.isBottomSheet { popover.pinAnimationToPointer() }
         }
     }
 
@@ -3743,6 +3950,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             popover.alpha = 1
             popover.transform = .identity
             popover.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            return
+        }
+        if popover.isBottomSheet {
+            let slideY = popover.frame.height + 24
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
+                self.popover.transform = CGAffineTransform(translationX: 0, y: slideY)
+            } completion: { _ in
+                if self.openPopover == nil {
+                    self.popover.isHidden = true
+                    self.popover.alpha = 1
+                    self.popover.transform = .identity
+                    self.popover.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+                }
+            }
             return
         }
         UIView.animate(withDuration: 0.17, delay: 0,
@@ -4184,6 +4406,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             historyBar.layer.removeAllAnimations()
             undoButton.layer.removeAllAnimations()
             redoButton.layer.removeAllAnimations()
+            historyScrubWasCompactSticky = compactStickyActive && historyBar.superview === compactStickyScroll
+            if historyScrubWasCompactSticky {
+                // V102 (#15): Temporarily lift historyBar out of the clipped compact strip so
+                // the downward-expanding scrub timeline renders cleanly above the canvas!
+                let screenRect = historyBar.convert(historyBar.bounds, to: self)
+                historyBar.removeFromSuperview()
+                insertSubview(historyBar, belowSubview: popover)
+                historyBar.frame = screenRect
+                historyBar.backgroundColor = AppTheme.surface
+                historyBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+                historyBar.layer.borderWidth = 1
+                historyBar.layer.cornerRadius = 12
+                historyBar.layer.shadowOpacity = 0.17
+            }
             let canonical = canonicalHistoryFrames()
             scrubRedoMode = gesture.initialLocationInView.x >= canonical.rail.width / 2
             guard activePencil == nil,
@@ -4259,7 +4495,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             redoButton.isHidden = false
             restoringHistoryBar = true
             let canonical = canonicalHistoryFrames()
-            let targetRail = canonical.rail
+            let targetRail: CGRect
+            if historyScrubWasCompactSticky && compactStickyActive {
+                let topY = upperGreenBaseHeight + secondBarHeight + resolvedStatusInset()
+                targetRail = CGRect(x: 8 - compactStickyScroll.contentOffset.x, y: topY,
+                                    width: canonical.rail.width, height: barHeight)
+            } else {
+                targetRail = canonical.rail
+            }
             let targetUndo = canonical.undo
             let targetRedo = canonical.redo
             UIView.animate(withDuration: 0.27, delay: 0,
@@ -4276,10 +4519,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.undoTimeline.isHidden = true
                 self.undoTimeline.alpha = 1
                 self.restoringHistoryBar = false
-                let rest = self.canonicalHistoryFrames()
-                self.historyBar.frame = rest.rail
-                self.undoButton.frame = rest.undo
-                self.redoButton.frame = rest.redo
+                if self.historyScrubWasCompactSticky && self.compactStickyActive {
+                    self.historyScrubWasCompactSticky = false
+                    self.historyBar.removeFromSuperview()
+                    self.compactStickyScroll.addSubview(self.historyBar)
+                    self.historyBar.backgroundColor = .clear
+                    self.historyBar.layer.borderWidth = 0
+                    self.historyBar.layer.shadowOpacity = 0
+                    self.historyBar.layer.cornerRadius = 0
+                    self.layoutCompactStickyBar3()
+                } else {
+                    self.historyScrubWasCompactSticky = false
+                    let rest = self.canonicalHistoryFrames()
+                    self.historyBar.frame = rest.rail
+                    self.undoButton.frame = rest.undo
+                    self.redoButton.frame = rest.redo
+                }
             }
             if steps > 0 {
                 if scrubRedoMode { performRedo(steps: steps) }
@@ -4891,7 +5146,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Unified screen-edge placement across all modes: compare free vertical
         // space above vs below the selection (also respecting the software keyboard
         // in `.textEdit`) and clamp width so horizontal scrolling takes over cleanly.
-        let safeTop = canvasRect.minY + 8
+        let safeTop = canvasRect.minY + (compactStickyActive ? barHeight : 0) + 8
         let safeBottom = bounds.height - max(safeAreaInsets.bottom, activeKeyboardHeight) - 8
         let safeLeft = workspaceLeft + 8
         let safeRight = bounds.maxX - 8
@@ -5517,13 +5772,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     selectionDirectShape = nil
                     clippedHandleIndices = []
                     selectionResize = false
-                    let b = td.bounds
-                    selectionPath = [
-                        CGPoint(x: b.minX, y: b.minY),
-                        CGPoint(x: b.maxX, y: b.minY),
-                        CGPoint(x: b.maxX, y: b.maxY),
-                        CGPoint(x: b.minX, y: b.maxY)
-                    ]
+                    // V102 (#5): Keep the user's drawn freeform lasso path shape in Normal Lasso mode!
+                    selectionPath = polygon
                     lassoPoints.removeAll()
                     updateSelectionOverlay()
                     return
@@ -5551,7 +5801,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if selectionResize && hitTableResizeControl(at: screenPt, for: td) != nil {
                 return true
             }
-            return td.bounds.contains(point) ||
+            let inLassoLoop = !selectionResize && selectionPath.count >= 3 &&
+                SelectionGeometry.containsRegion(point, polygon: selectionPath)
+            return inLassoLoop || td.bounds.contains(point) ||
                 TableGeometry.hitTestLine(screenPoint: screenPt, table: td,
                                           pageFrame: pageFrame, tolerancePt: 14)
         }
@@ -8655,6 +8907,173 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         syncSqueezeRingState()
     }
 
+    /// V102 (#12): Visual document tab path glued onto Bar 2.
+    private func documentTabPath(width: CGFloat, height: CGFloat,
+                                 topRadius: CGFloat, bottomRadius: CGFloat) -> UIBezierPath {
+        AppTheme.documentTabPath(width: width, height: height,
+                                 topRadius: topRadius, bottomRadius: bottomRadius)
+    }
+
+    /// V102 (#14): Auto-centers the active Bar 2 tool button whenever Bar 2 is in compact
+    /// horizontal scroll mode (including programmatic changes via Squeeze Bar or element taps).
+    private func scrollBar2ToActiveTool(animated: Bool) {
+        guard isBar2CompactScroll, bar2ScrollView.isScrollEnabled,
+              bar2ScrollView.bounds.width > 1 else { return }
+        let targetButton: UIView = isReadOnlyMode
+            ? bar2Left[3]
+            : (preparedTool.flatMap { kind in
+                preparedButtons.first(where: { $0.0 == kind })?.1
+            } ?? (tool == .lasso ? lassoButton : tool == .eraser ? eraserButton : penButton))
+        let maxOffset = max(0, bar2ScrollView.contentSize.width - bar2ScrollView.bounds.width)
+        let desiredX = max(0, min(maxOffset, targetButton.frame.midX - bar2ScrollView.bounds.width * 0.5))
+        if abs(bar2ScrollView.contentOffset.x - desiredX) > 1 {
+            bar2ScrollView.setContentOffset(CGPoint(x: desiredX, y: 0), animated: animated)
+        }
+    }
+
+    /// V102 (#15): True whenever an average-width Bar 3 (~410 pt, regardless of whether Bar 3 is
+    /// currently visible) would touch the floating Undo/Redo bar to its left.
+    private var isCompactStickyBar3: Bool {
+        let historyRight = workspaceLeft + 12 + 2 * barHeight
+        let avgBar3Half: CGFloat = 205
+        return (workspaceMidX - avgBar3Half) <= historyRight + 12
+    }
+
+    private var hasVisibleBar3Content: Bool {
+        if isReadOnlyMode { return false }
+        if tool == .lasso && preparedTool == nil { return false }
+        if let p = preparedTool, !p.hasEmptyDock { return false }
+        return !floatingHidden
+    }
+
+    /// V102 (#16): True whenever the app window is compact enough that ALL popovers/windows
+    /// should transform into bottom slide-in sheets that can be pulled down to dismiss.
+    private var usesBottomSheetPopovers: Bool {
+        bounds.width < 520 || bounds.height < 520
+    }
+
+    private func bottomSheetFrame(preferredSize: CGSize) -> CGRect {
+        let sheetW = bounds.width
+        let topBarClearance = upperGreenBaseHeight + secondBarHeight + resolvedStatusInset()
+            + (compactStickyActive ? barHeight : 0) + 20
+        let bottomAnchor = activeKeyboardHeight > 0 ? (bounds.height - activeKeyboardHeight) : bounds.height
+        let maxSheetH = max(160, bottomAnchor - topBarClearance)
+        let bottomSafe: CGFloat = activeKeyboardHeight > 0 ? 8 : max(safeAreaInsets.bottom, 8)
+        let desiredH = preferredSize.height + 24 + bottomSafe
+        let sheetH = min(maxSheetH, desiredH)
+        return CGRect(x: 0, y: max(topBarClearance, bottomAnchor - sheetH),
+                      width: sheetW, height: sheetH)
+    }
+
+    /// V102 (#15): Transitions Undo/Redo + Bar 3 between floating bars and a unified white sticky
+    /// top bar directly under Bar 2 (temporarily undocking any side/bottom dock until wide again).
+    private func syncCompactStickyBar3(active: Bool) {
+        guard compactStickyActive != active else { return }
+        compactStickyActive = active
+        if active {
+            if savedDockBeforeCompact == nil {
+                savedDockBeforeCompact = floatingDock
+            }
+            floatingDock = .top
+            dockHoldRecognizer?.isEnabled = false
+            compactStickyBar3.isHidden = false
+            compactStickyBar3.alpha = isReadOnlyMode ? 0 : 1
+            compactStickyBar3.isUserInteractionEnabled = !isReadOnlyMode
+
+            // Move historyBar (unless mid-scrub) & floatingBar into the unified white sticky strip.
+            if scrubOriginal == nil && !restoringHistoryBar {
+                historyBar.removeFromSuperview()
+                compactStickyScroll.addSubview(historyBar)
+                historyBar.backgroundColor = .clear
+                historyBar.layer.borderWidth = 0
+                historyBar.layer.shadowOpacity = 0
+                historyBar.layer.cornerRadius = 0
+            }
+            floatingBar.layer.removeAllAnimations()
+            floatingBar.transform = .identity
+            floatingBar.removeFromSuperview()
+            compactStickyScroll.addSubview(floatingBar)
+            floatingBar.backgroundColor = .clear
+            floatingBar.layer.borderWidth = 0
+            floatingBar.layer.shadowOpacity = 0
+            floatingBar.layer.cornerRadius = 0
+            compactStickyScroll.contentOffset = .zero
+        } else {
+            compactStickyBar3.isHidden = true
+            let restoredEdge = savedDockBeforeCompact ?? .top
+            savedDockBeforeCompact = nil
+            floatingDock = restoredEdge
+            dockHoldRecognizer?.isEnabled = true
+
+            if scrubOriginal == nil && !restoringHistoryBar {
+                historyBar.removeFromSuperview()
+                insertSubview(historyBar, belowSubview: popover)
+                historyBar.backgroundColor = AppTheme.surface
+                historyBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+                historyBar.layer.borderWidth = 1
+                historyBar.layer.cornerRadius = 12
+                historyBar.layer.shadowOpacity = 0.17
+            }
+            floatingBar.removeFromSuperview()
+            insertSubview(floatingBar, belowSubview: barContainer)
+            floatingBar.backgroundColor = AppTheme.surface
+            floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+            floatingBar.layer.borderWidth = 1
+            floatingBar.layer.cornerRadius = 12
+            floatingBar.layer.shadowOpacity = 0.20
+            configureFloating(square: false, edge: floatingDock)
+            floatingBar.center = floatingHidden ? offscreenCenter(for: floatingDock) : dockCenter(floatingDock)
+        }
+    }
+
+    private func layoutCompactStickyBar3() {
+        guard compactStickyActive else { return }
+        let radius = barCornerRadius
+        let statusInset = resolvedStatusInset()
+        let topY = upperGreenBaseHeight + secondBarHeight + statusInset
+        compactStickyBar3.frame = CGRect(x: 0, y: topY, width: bounds.width, height: barHeight + radius)
+        let stickyPath = outwardBarPath(width: bounds.width, height: barHeight, radius: radius).cgPath
+        compactStickyShape.frame = compactStickyBar3.bounds
+        compactStickyShape.path = stickyPath
+        compactStickyShape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
+        compactStickyBorder.frame = compactStickyBar3.bounds
+        compactStickyBorder.path = stickyPath
+        compactStickyBorder.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+
+        compactStickyScroll.frame = CGRect(x: 0, y: 0, width: bounds.width, height: barHeight)
+        let historyWidth = 2 * barHeight
+        let canonical = canonicalHistoryFrames()
+        if scrubOriginal == nil && !restoringHistoryBar && historyBar.superview === compactStickyScroll {
+            historyBar.frame = CGRect(x: 8, y: 0, width: historyWidth, height: barHeight)
+            undoButton.frame = canonical.undo
+            redoButton.frame = canonical.redo
+        }
+        let showBar3 = hasVisibleBar3Content
+        compactStickyDivider.isHidden = !showBar3
+        compactStickyDivider.frame = CGRect(x: 8 + historyWidth + 6, y: (barHeight - 28) * 0.5,
+                                            width: 1, height: 28)
+        floatingBar.isHidden = !showBar3
+        if showBar3 {
+            configureFloating(square: false, edge: .top)
+            let bar3Size = dockSize(for: .top)
+            floatingBar.transform = .identity
+            floatingBar.frame = CGRect(x: compactStickyDivider.frame.maxX + 6,
+                                       y: (barHeight - bar3Size.height) * 0.5,
+                                       width: bar3Size.width,
+                                       height: bar3Size.height)
+            floatingBar.backgroundColor = .clear
+            floatingBar.layer.borderWidth = 0
+            floatingBar.layer.shadowOpacity = 0
+            floatingBar.layer.shadowPath = nil
+        }
+        let contentW = showBar3 ? (floatingBar.frame.maxX + 12) : (8 + historyWidth + 12)
+        compactStickyScroll.contentSize = CGSize(width: max(bounds.width, contentW), height: barHeight)
+        compactStickyScroll.isScrollEnabled = contentW > bounds.width + 1
+        if !compactStickyScroll.isScrollEnabled && compactStickyScroll.contentOffset.x != 0 {
+            compactStickyScroll.contentOffset = .zero
+        }
+    }
+
     // The user's sketch: the flat bottom ends at x=r. A genuine circular
     // QUARTER ARC then descends to the screen edge at y=height+r. No arbitrary
     // Bézier control points, S-bends, or radius-dependent pointed tails.
@@ -8688,6 +9107,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard floatingHidden != hidden else { return }
         floatingHidden = hidden
         if hidden { closePopover() } else { floatingBar.isHidden = false }
+        if compactStickyActive {
+            layoutCompactStickyBar3()
+            if isTimerBarVisible { layoutTimerBar(animated: true) }
+            return
+        }
         floatingBar.layer.removeAllAnimations()
         animatingFloatingVisibility = true
         floatingVisibilityEpoch += 1
@@ -8782,6 +9206,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let side = edge == .left || edge == .right
             let angle = dockAngle(edge)
             let slot = h - 10 // 5pt clear above/below the gray mode surface.
+            // V102 (#11): Clear any prior 90°/180° rotation transform BEFORE assigning `.frame`!
+            // Setting `.frame` while rotated -90° swaps width & height in `.bounds`, distorting
+            // Eraser Type into a tall narrow pillar when returning from side dock preview to top.
+            modeButton.restingTransform = .identity
+            modeButton.transform = .identity
+            controlsButton.restingTransform = .identity
+            controlsButton.transform = .identity
+            sizeButtons.forEach { $0.transform = .identity }
             modeButton.compact = side
             let startX: CGFloat = side ?
                 (floatingBar.bounds.width - (2 * slot + 28 + 50 + 80 + 16 + 8)) / 2 : 6
@@ -8976,19 +9408,69 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // and applying the intro scale transform — setting `.frame` while scaled
         // left `bounds.width == 0` -> NaN anchorPoint crash on first Text Bar 3 tap!
         layoutPenPanel(animated: false)
-        penBubble.pinAnimationToPointer()
-        penBubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.penBubble.alpha = 1
-            self.penBubble.transform = .identity
+        if penBubble.isBottomSheet {
+            penBubble.alpha = 1
+            penBubble.transform = CGAffineTransform(translationX: 0, y: penBubble.frame.height + 24)
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.15,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.penBubble.transform = .identity
+            }
+        } else {
+            penBubble.pinAnimationToPointer()
+            penBubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.penBubble.alpha = 1
+                self.penBubble.transform = .identity
+            }
         }
     }
 
     private func layoutPenPanel(animated: Bool) {
         guard let panel = penPanel, let source = penSource,
               bounds.width > 0, bounds.height > 0 else { return }
+        let isSheet = usesBottomSheetPopovers
+        penBubble.isBottomSheet = isSheet
+        if isSheet {
+            let prefSize = panel.preferredContentSize
+            let target = bottomSheetFrame(preferredSize: prefSize)
+            let bodyH = max(1, target.height - 18)
+            let contentW = max(target.width, prefSize.width + 8)
+            let panelW = prefSize.width
+            let panelX = max(4, (contentW - panelW) * 0.5)
+            let panelHeight: CGFloat
+            if panel is SelectionListViewController {
+                panelHeight = min(prefSize.height, max(80, bodyH))
+            } else {
+                panelHeight = prefSize.height
+            }
+            let panelFrame = CGRect(x: panelX, y: 0, width: panelW, height: panelHeight)
+            let targetContentSize = CGSize(width: contentW,
+                                           height: panel is SelectionListViewController ? bodyH : max(bodyH, panelHeight + 16))
+            let allowScroll = (!(panel is SelectionListViewController) && (panelHeight + 16) > bodyH) || contentW > target.width + 1
+            if animated {
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               usingSpringWithDamping: 0.92, initialSpringVelocity: 0.0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.penBubble.frame = target
+                    self.penBubble.contentView.contentSize = targetContentSize
+                    self.penBubble.contentView.isScrollEnabled = allowScroll
+                    panel.view.frame = panelFrame
+                    self.penBubble.layoutIfNeeded()
+                    panel.view.layoutIfNeeded()
+                }
+            } else {
+                penBubble.frame = target
+                penBubble.contentView.contentSize = targetContentSize
+                penBubble.contentView.isScrollEnabled = allowScroll
+                panel.view.frame = panelFrame
+                penBubble.layoutIfNeeded()
+                panel.view.layoutIfNeeded()
+            }
+            return
+        }
         let anchor: CGRect
         if let pt = penAnchorPointInSelf {
             anchor = CGRect(x: pt.x - 10, y: pt.y - 10, width: 20, height: 20)
@@ -9186,6 +9668,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             for v in centerTools { v.isUserInteractionEnabled = false }
             floatingBar.isUserInteractionEnabled = false
             historyBar.isUserInteractionEnabled = false
+            compactStickyBar3.isUserInteractionEnabled = false
 
             // Clear any active touch-release scale transform on `readOnlyBtn` before
             // mutating its frame so UIKit never shifts/flings it horizontally.
@@ -9218,6 +9701,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 for v in centerTools { v.alpha = 0 }
                 self.floatingBar.alpha = 0
                 self.historyBar.alpha = 0
+                if self.compactStickyActive { self.compactStickyBar3.alpha = 0 }
             } completion: { _ in
                 guard self.selectedTileEpoch == epoch else { return }
                 self.animatingReadOnlyMode = false
@@ -9257,6 +9741,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             floatingBar.isUserInteractionEnabled = true
             historyBar.isUserInteractionEnabled = true
+            compactStickyBar3.isUserInteractionEnabled = true
 
             UIView.animate(withDuration: 0.28, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
@@ -9276,6 +9761,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 self.floatingBar.alpha = 1
                 self.historyBar.alpha = 1
+                if self.compactStickyActive { self.compactStickyBar3.alpha = 1 }
             } completion: { _ in
                 guard self.selectedTileEpoch == epoch else { return }
                 self.animatingReadOnlyMode = false
@@ -9329,11 +9815,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         penBubble.layer.removeAllAnimations()
         if animated {
-            UIView.animate(withDuration: 0.17, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.penBubble.alpha = 0
-                self.penBubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
-            } completion: { _ in finish() }
+            if penBubble.isBottomSheet {
+                let slideY = penBubble.frame.height + 24
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
+                    self.penBubble.transform = CGAffineTransform(translationX: 0, y: slideY)
+                } completion: { _ in finish() }
+            } else {
+                UIView.animate(withDuration: 0.17, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.penBubble.alpha = 0
+                    self.penBubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+                } completion: { _ in finish() }
+            }
         } else { finish() }
     }
 
@@ -9679,149 +10173,326 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                          radius: radius).cgPath
         lowerShape.path = outwardBarPath(width: bounds.width, height: secondBarHeight,
                                          radius: radius).cgPath
-        let buttonSize: CGFloat = 42
-        let barButtonY: CGFloat = 4 // Real visual breathing room above and below the gray tile.
-        for (index, button) in bar2Left.enumerated() {
-            if index == 0 {
-                // V97 (#9): Square frame matching Bar 2 tool buttons so sidebarSelectedTile
-                // is an exact square (40×40) identical to selectedTile.
-                let ySquare = (secondBarHeight - buttonSize) * 0.5
-                button.frame = CGRect(x: 13, y: ySquare, width: buttonSize, height: buttonSize)
-            } else if index == 3 && isReadOnlyMode {
-                if !animatingReadOnlyMode {
-                    let pill = expandedReadOnlyButtonFrame()
-                    button.frame = pill
-                    readOnlyLabel.frame = CGRect(x: 38, y: 0, width: pill.width - 46, height: pill.height)
-                }
-            } else if !(index == 3 && animatingReadOnlyMode) {
-                button.frame = CGRect(x: 13 + CGFloat(index) * 43, y: barButtonY,
-                                      width: buttonSize, height: buttonSize - 4)
-            }
-        }
-        sidebarSelectedTile.layer.cornerRadius = 13
-        sidebarSelectedTile.frame = bar2Left[0].frame.insetBy(dx: 1, dy: 1)
-        sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
-        for (index, button) in bar2Right.enumerated() {
-            button.frame = CGRect(x: bounds.width - 13 - CGFloat(bar2Right.count - index) * 43,
-                                  y: barButtonY, width: buttonSize, height: buttonSize - 4)
-        }
         // V97 (#13): Shift Home button cleanly to the right of Apple's top-left iPad window controls
         // whenever running in windowed / Stage Manager / iPadOS 26 window mode.
         let homeX: CGFloat = hasTopLeftWindowControls() ? 84 : 15
         let homeY: CGFloat = max(4, upperHeight - 36)
         homeButton.frame = CGRect(x: homeX, y: homeY, width: 32, height: 32)
-        // All 9 tools + right divider + 4 utility buttons share one centered row with equal gaps.
-        // Scale down gracefully on narrower portrait iPads so nothing overlaps left/right nav buttons.
-        if !animatingToolRow {
-        let maxSideReserve: CGFloat = 192
-        let availableCenter = max(260, bounds.width - maxSideReserve * 2)
-        let gap: CGFloat = bounds.width < 920 ? 2 : (bounds.width < 1020 ? 3 : 5)
-        let rawSide: CGFloat = bounds.width < 1000
-            ? max(28, min(42, floor((availableCenter - 14 - 14 * gap) / 13)))
-            : 42
-        let toolSide: CGFloat = rawSide
-        let activeExtra: CGFloat = toolSide >= 38 ? 14 : 12
-        let lassoWidth: CGFloat = tool == .lasso && preparedTool == nil ? (toolSide + activeExtra) : toolSide
-        let laserWidth: CGFloat = preparedTool == .laser ? (toolSide + activeExtra) : toolSide
-        let utilCount = CGFloat(bar2UtilityButtons.count + 1) // Zoomansicht, Lineal, Tabelle, Zeitmesser
-        let total = lassoWidth + laserWidth + toolSide * (7 + utilCount) + gap * (10 + utilCount)
-        var x = (bounds.width - total) / 2
-        let y = (secondBarHeight - toolSide) / 2
-        if !animatingLassoWidth { lassoButton.frame = CGRect(x: x, y: y, width: lassoWidth, height: toolSide) }
-        x += lassoWidth + 2 * gap
-        penButton.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
-        x += toolSide + gap
-        eraserButton.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
-        x += toolSide + gap
-        for (index, (kind, button)) in preparedButtons.enumerated() where kind != .table {
-            let width = kind == .laser ? laserWidth : toolSide
-            button.iconTrailingSpace = kind == .laser && preparedTool == .laser ? 17 : 0
-            if kind != .laser || !animatingLaserWidth {
-                button.frame = CGRect(x: x, y: y, width: width, height: toolSide)
-                preparedHoverFrames[index].frame = button.frame.insetBy(dx: 1, dy: 1)
-            }
-            if kind == .laser && !animatingLaserWidth {
-                laserChevron.frame = CGRect(x: width - 20, y: (toolSide - 12) / 2,
-                                            width: 12, height: 12)
-            }
-            x += width + gap
+        // V102 (#12): Visual-only "Betadokument" document tab glued onto Bar 2 beside Home.
+        let tabH: CGFloat = min(34, max(26, upperHeight - 4))
+        let tabBottomR: CGFloat = min(11, tabH * 0.36)
+        let tabX = homeButton.frame.maxX + 6
+        let maxAvailTabW = max(0, bounds.width - tabX - 10)
+        if maxAvailTabW >= 110 {
+            docTabView.isHidden = false
+            let tabW = min(232, max(142, maxAvailTabW))
+            docTabView.frame = CGRect(x: tabX, y: upperHeight - tabH, width: tabW, height: tabH)
+            docTabShape.frame = docTabView.bounds
+            docTabShape.path = documentTabPath(width: tabW, height: tabH,
+                                               topRadius: 11, bottomRadius: tabBottomR).cgPath
+            let bodyLeft = tabBottomR + 12
+            let bodyRight = tabW - tabBottomR - 10
+            let closeSide: CGFloat = 12
+            docTabClose.frame = CGRect(x: bodyRight - closeSide,
+                                       y: (tabH - closeSide) * 0.5,
+                                       width: closeSide, height: closeSide)
+            let arrowSide: CGFloat = 11
+            let maxLabelW = max(30, docTabClose.frame.minX - 10 - arrowSide - 5 - bodyLeft)
+            let measuredLabelW = ceil(docTabLabel.sizeThatFits(CGSize(width: maxLabelW, height: tabH)).width)
+            let labelW = min(maxLabelW, measuredLabelW)
+            docTabLabel.frame = CGRect(x: bodyLeft, y: 0, width: labelW, height: tabH)
+            docTabArrow.frame = CGRect(x: docTabLabel.frame.maxX + 5,
+                                       y: (tabH - arrowSide) * 0.5 + 0.5,
+                                       width: arrowSide, height: arrowSide)
+        } else {
+            docTabView.isHidden = true
         }
-        // V97 (#17) / V98 (#12): Divider after Laser Pointer + right utility row:
-        // [Zoomansicht, Lineal, Tabelle (PreparedTool.table), Zeitmesser].
-        rightToolsDivider.isHidden = false
-        rightToolsDivider.frame = CGRect(x: x - 0.5, y: 9, width: 1, height: 28)
-        x += gap
-        let tableEntryIndex = preparedButtons.firstIndex(where: { $0.0 == .table })
-        for (index, (kind, button)) in bar2UtilityButtons.enumerated() {
-            if kind == .timer, let tIdx = tableEntryIndex {
-                let tableBtn = preparedButtons[tIdx].1
-                tableBtn.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
-                preparedHoverFrames[tIdx].frame = tableBtn.frame.insetBy(dx: 1, dy: 1)
+
+        // V102 (#14): Bar 2 layout — switches cleanly from centered 3-zone layout on wide screens
+        // to one unified horizontally scrollable strip with two vertical dividers when narrow!
+        bar2ScrollView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: secondBarHeight)
+        let buttonSize: CGFloat = 42
+        let barButtonY: CGFloat = 4 // Real visual breathing room above and below the gray tile.
+        let leftNavRightEdge: CGFloat = isReadOnlyMode
+            ? expandedReadOnlyButtonFrame().maxX
+            : (13 + CGFloat(bar2Left.count) * 43)
+        let rightNavWidth: CGFloat = 13 + CGFloat(bar2Right.count) * 43
+        let minComfortToolSide: CGFloat = 33
+        let minComfortToolsWidth: CGFloat = 13 * minComfortToolSide + 12 + 14 * 2 + 8
+        let needsCompactBar2 = bounds.width < (leftNavRightEdge + 12 + minComfortToolsWidth + 12 + rightNavWidth)
+        let enteringCompactBar2 = needsCompactBar2 && !isBar2CompactScroll
+        isBar2CompactScroll = needsCompactBar2
+
+        if needsCompactBar2 {
+            bar2ScrollView.isScrollEnabled = true
+            bar2CompactLeftDivider.isHidden = false
+            bar2CompactRightDivider.isHidden = false
+            if !animatingToolRow {
+                let toolSide: CGFloat = 42
+                let gap: CGFloat = 4
+                let y = (secondBarHeight - toolSide) * 0.5
+                var cx: CGFloat = 13
+                for (index, button) in bar2Left.enumerated() {
+                    if index == 0 {
+                        button.frame = CGRect(x: cx, y: y, width: buttonSize, height: buttonSize)
+                        cx += 43
+                    } else if index == 3 && isReadOnlyMode {
+                        if !animatingReadOnlyMode {
+                            let pill = expandedReadOnlyButtonFrame()
+                            button.frame = pill
+                            readOnlyLabel.frame = CGRect(x: 38, y: 0, width: pill.width - 46, height: pill.height)
+                            cx = pill.maxX + 2
+                        } else {
+                            cx += 43
+                        }
+                    } else if !(index == 3 && animatingReadOnlyMode) {
+                        button.frame = CGRect(x: cx, y: barButtonY, width: buttonSize, height: buttonSize - 4)
+                        cx += 43
+                    } else {
+                        cx += 43
+                    }
+                }
+                sidebarSelectedTile.layer.cornerRadius = 13
+                sidebarSelectedTile.frame = bar2Left[0].frame.insetBy(dx: 1, dy: 1)
+                sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
+
+                cx += 5
+                bar2CompactLeftDivider.frame = CGRect(x: cx, y: 9, width: 1, height: 28)
+                cx += 8
+
+                let activeExtra: CGFloat = 14
+                let lassoWidth: CGFloat = tool == .lasso && preparedTool == nil ? (toolSide + activeExtra) : toolSide
+                let laserWidth: CGFloat = preparedTool == .laser ? (toolSide + activeExtra) : toolSide
+                if !animatingLassoWidth { lassoButton.frame = CGRect(x: cx, y: y, width: lassoWidth, height: toolSide) }
+                cx += lassoWidth + 2 * gap
+                penButton.frame = CGRect(x: cx, y: y, width: toolSide, height: toolSide)
+                cx += toolSide + gap
+                eraserButton.frame = CGRect(x: cx, y: y, width: toolSide, height: toolSide)
+                cx += toolSide + gap
+                for (index, (kind, button)) in preparedButtons.enumerated() where kind != .table {
+                    let width = kind == .laser ? laserWidth : toolSide
+                    button.iconTrailingSpace = kind == .laser && preparedTool == .laser ? 17 : 0
+                    if kind != .laser || !animatingLaserWidth {
+                        button.frame = CGRect(x: cx, y: y, width: width, height: toolSide)
+                        preparedHoverFrames[index].frame = button.frame.insetBy(dx: 1, dy: 1)
+                    }
+                    if kind == .laser && !animatingLaserWidth {
+                        laserChevron.frame = CGRect(x: width - 20, y: (toolSide - 12) / 2,
+                                                    width: 12, height: 12)
+                    }
+                    cx += width + gap
+                }
+                rightToolsDivider.isHidden = false
+                rightToolsDivider.frame = CGRect(x: cx - 0.5, y: 9, width: 1, height: 28)
+                cx += gap
+                let tableEntryIndex = preparedButtons.firstIndex(where: { $0.0 == .table })
+                for (index, (kind, button)) in bar2UtilityButtons.enumerated() {
+                    if kind == .timer, let tIdx = tableEntryIndex {
+                        let tableBtn = preparedButtons[tIdx].1
+                        tableBtn.frame = CGRect(x: cx, y: y, width: toolSide, height: toolSide)
+                        preparedHoverFrames[tIdx].frame = tableBtn.frame.insetBy(dx: 1, dy: 1)
+                        cx += toolSide + gap
+                    }
+                    button.frame = CGRect(x: cx, y: y, width: toolSide, height: toolSide)
+                    bar2UtilityHoverFrames[index].frame = button.frame.insetBy(dx: 1, dy: 1)
+                    if kind == .timer {
+                        let tileRect = button.frame.insetBy(dx: 1, dy: 1)
+                        timerSelectedTile.bounds = CGRect(origin: .zero, size: tileRect.size)
+                        timerSelectedTile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
+                        timerSelectedTile.layer.cornerRadius = min(13, tileRect.height * 0.32)
+                    } else if kind == .ruler {
+                        let tileRect = button.frame.insetBy(dx: 1, dy: 1)
+                        rulerSelectedTile.bounds = CGRect(origin: .zero, size: tileRect.size)
+                        rulerSelectedTile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
+                        rulerSelectedTile.layer.cornerRadius = min(13, tileRect.height * 0.32)
+                    }
+                    cx += toolSide + gap
+                }
+                cx += 4
+                bar2CompactRightDivider.frame = CGRect(x: cx, y: 9, width: 1, height: 28)
+                cx += 8
+                for button in bar2Right {
+                    button.frame = CGRect(x: cx, y: barButtonY, width: buttonSize, height: buttonSize - 4)
+                    cx += buttonSize + 2
+                }
+                if !animatingLassoWidth {
+                    lassoChevron.frame = CGRect(x: lassoWidth - 18, y: (toolSide - 12) / 2,
+                                                width: 12, height: 12)
+                }
+                lassoDivider.isHidden = false
+                lassoDivider.frame = CGRect(x: penButton.frame.minX - gap - 0.5,
+                                            y: 9, width: 1, height: 28)
+                if !animatingLassoWidth {
+                    lassoHoverFrame.frame = lassoButton.frame.insetBy(dx: 1, dy: 1)
+                }
+                penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)
+                eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: 1, dy: 1)
+                let selectedButton = preparedTool.flatMap { kind in
+                    preparedButtons.first(where: { $0.0 == kind })?.1
+                } ?? (tool == .lasso ? lassoButton : tool == .eraser ? eraserButton : penButton)
+                if !animatingSelectedTile && !animatingReadOnlyMode {
+                    selectedTile.frame = isReadOnlyMode
+                        ? bar2Left[3].frame
+                        : selectedButton.frame.insetBy(dx: 1, dy: 1)
+                    syncToolChevrons()
+                }
+                selectedTile.isHidden = false
+                bar2ScrollView.contentSize = CGSize(width: max(bounds.width, cx + 10), height: secondBarHeight)
+                if enteringCompactBar2 {
+                    scrollBar2ToActiveTool(animated: false)
+                }
+            }
+        } else {
+            bar2ScrollView.isScrollEnabled = false
+            bar2ScrollView.contentSize = CGSize(width: bounds.width, height: secondBarHeight)
+            if bar2ScrollView.contentOffset.x != 0 {
+                bar2ScrollView.contentOffset = .zero
+            }
+            bar2CompactLeftDivider.isHidden = true
+            bar2CompactRightDivider.isHidden = true
+            for (index, button) in bar2Left.enumerated() {
+                if index == 0 {
+                    // V97 (#9): Square frame matching Bar 2 tool buttons so sidebarSelectedTile
+                    // is an exact square (40×40) identical to selectedTile.
+                    let ySquare = (secondBarHeight - buttonSize) * 0.5
+                    button.frame = CGRect(x: 13, y: ySquare, width: buttonSize, height: buttonSize)
+                } else if index == 3 && isReadOnlyMode {
+                    if !animatingReadOnlyMode {
+                        let pill = expandedReadOnlyButtonFrame()
+                        button.frame = pill
+                        readOnlyLabel.frame = CGRect(x: 38, y: 0, width: pill.width - 46, height: pill.height)
+                    }
+                } else if !(index == 3 && animatingReadOnlyMode) {
+                    button.frame = CGRect(x: 13 + CGFloat(index) * 43, y: barButtonY,
+                                          width: buttonSize, height: buttonSize - 4)
+                }
+            }
+            sidebarSelectedTile.layer.cornerRadius = 13
+            sidebarSelectedTile.frame = bar2Left[0].frame.insetBy(dx: 1, dy: 1)
+            sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
+            for (index, button) in bar2Right.enumerated() {
+                button.frame = CGRect(x: bounds.width - 13 - CGFloat(bar2Right.count - index) * 43,
+                                      y: barButtonY, width: buttonSize, height: buttonSize - 4)
+            }
+            // All 9 tools + right divider + 4 utility buttons share one centered row with equal gaps.
+            // Scale down gracefully on narrower portrait iPads so nothing overlaps left/right nav buttons.
+            if !animatingToolRow {
+            let maxSideReserve: CGFloat = 192
+            let availableCenter = max(260, bounds.width - maxSideReserve * 2)
+            let gap: CGFloat = bounds.width < 920 ? 2 : (bounds.width < 1020 ? 3 : 5)
+            let rawSide: CGFloat = bounds.width < 1000
+                ? max(28, min(42, floor((availableCenter - 14 - 14 * gap) / 13)))
+                : 42
+            let toolSide: CGFloat = rawSide
+            let activeExtra: CGFloat = toolSide >= 38 ? 14 : 12
+            let lassoWidth: CGFloat = tool == .lasso && preparedTool == nil ? (toolSide + activeExtra) : toolSide
+            let laserWidth: CGFloat = preparedTool == .laser ? (toolSide + activeExtra) : toolSide
+            let utilCount = CGFloat(bar2UtilityButtons.count + 1) // Zoomansicht, Lineal, Tabelle, Zeitmesser
+            let total = lassoWidth + laserWidth + toolSide * (7 + utilCount) + gap * (10 + utilCount)
+            var x = (bounds.width - total) / 2
+            let y = (secondBarHeight - toolSide) / 2
+            if !animatingLassoWidth { lassoButton.frame = CGRect(x: x, y: y, width: lassoWidth, height: toolSide) }
+            x += lassoWidth + 2 * gap
+            penButton.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
+            x += toolSide + gap
+            eraserButton.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
+            x += toolSide + gap
+            for (index, (kind, button)) in preparedButtons.enumerated() where kind != .table {
+                let width = kind == .laser ? laserWidth : toolSide
+                button.iconTrailingSpace = kind == .laser && preparedTool == .laser ? 17 : 0
+                if kind != .laser || !animatingLaserWidth {
+                    button.frame = CGRect(x: x, y: y, width: width, height: toolSide)
+                    preparedHoverFrames[index].frame = button.frame.insetBy(dx: 1, dy: 1)
+                }
+                if kind == .laser && !animatingLaserWidth {
+                    laserChevron.frame = CGRect(x: width - 20, y: (toolSide - 12) / 2,
+                                                width: 12, height: 12)
+                }
+                x += width + gap
+            }
+            // V97 (#17) / V98 (#12): Divider after Laser Pointer + right utility row:
+            // [Zoomansicht, Lineal, Tabelle (PreparedTool.table), Zeitmesser].
+            rightToolsDivider.isHidden = false
+            rightToolsDivider.frame = CGRect(x: x - 0.5, y: 9, width: 1, height: 28)
+            x += gap
+            let tableEntryIndex = preparedButtons.firstIndex(where: { $0.0 == .table })
+            for (index, (kind, button)) in bar2UtilityButtons.enumerated() {
+                if kind == .timer, let tIdx = tableEntryIndex {
+                    let tableBtn = preparedButtons[tIdx].1
+                    tableBtn.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
+                    preparedHoverFrames[tIdx].frame = tableBtn.frame.insetBy(dx: 1, dy: 1)
+                    x += toolSide + gap
+                }
+                button.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
+                bar2UtilityHoverFrames[index].frame = button.frame.insetBy(dx: 1, dy: 1)
+                if kind == .timer {
+                    let tileRect = button.frame.insetBy(dx: 1, dy: 1)
+                    timerSelectedTile.bounds = CGRect(origin: .zero, size: tileRect.size)
+                    timerSelectedTile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
+                    timerSelectedTile.layer.cornerRadius = min(13, tileRect.height * 0.32)
+                } else if kind == .ruler {
+                    let tileRect = button.frame.insetBy(dx: 1, dy: 1)
+                    rulerSelectedTile.bounds = CGRect(origin: .zero, size: tileRect.size)
+                    rulerSelectedTile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
+                    rulerSelectedTile.layer.cornerRadius = min(13, tileRect.height * 0.32)
+                }
                 x += toolSide + gap
             }
-            button.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
-            bar2UtilityHoverFrames[index].frame = button.frame.insetBy(dx: 1, dy: 1)
-            if kind == .timer {
-                let tileRect = button.frame.insetBy(dx: 1, dy: 1)
-                timerSelectedTile.bounds = CGRect(origin: .zero, size: tileRect.size)
-                timerSelectedTile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
-                timerSelectedTile.layer.cornerRadius = min(13, tileRect.height * 0.32)
-            } else if kind == .ruler {
-                let tileRect = button.frame.insetBy(dx: 1, dy: 1)
-                rulerSelectedTile.bounds = CGRect(origin: .zero, size: tileRect.size)
-                rulerSelectedTile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
-                rulerSelectedTile.layer.cornerRadius = min(13, tileRect.height * 0.32)
+            if !animatingLassoWidth {
+                lassoChevron.frame = CGRect(x: lassoWidth - 18, y: (toolSide - 12) / 2,
+                                            width: 12, height: 12)
             }
-            x += toolSide + gap
+            lassoDivider.isHidden = false
+            lassoDivider.frame = CGRect(x: penButton.frame.minX - gap - 0.5,
+                                       y: 9, width: 1, height: 28)
+            if !animatingLassoWidth {
+                lassoHoverFrame.frame = lassoButton.frame.insetBy(dx: 1, dy: 1)
+            }
+            penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)
+            eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: 1, dy: 1)
+            let selectedButton = preparedTool.flatMap { kind in
+                preparedButtons.first(where: { $0.0 == kind })?.1
+            } ?? (tool == .lasso ? lassoButton : tool == .eraser ? eraserButton : penButton)
+            if !animatingSelectedTile && !animatingReadOnlyMode {
+                selectedTile.frame = isReadOnlyMode
+                    ? expandedReadOnlyButtonFrame()
+                    : selectedButton.frame.insetBy(dx: 1, dy: 1)
+                syncToolChevrons()
+            }
+            selectedTile.isHidden = false
+            }
         }
-        if !animatingLassoWidth {
-            lassoChevron.frame = CGRect(x: lassoWidth - 18, y: (toolSide - 12) / 2,
-                                        width: 12, height: 12)
-        }
-        lassoDivider.isHidden = false
-        lassoDivider.frame = CGRect(x: penButton.frame.minX - gap - 0.5,
-                                   y: 9, width: 1, height: 28)
-        if !animatingLassoWidth {
-            lassoHoverFrame.frame = lassoButton.frame.insetBy(dx: 1, dy: 1)
-        }
-        penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)
-        eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: 1, dy: 1)
-        let selectedButton = preparedTool.flatMap { kind in
-            preparedButtons.first(where: { $0.0 == kind })?.1
-        } ?? (tool == .lasso ? lassoButton : tool == .eraser ? eraserButton : penButton)
-        if !animatingSelectedTile && !animatingReadOnlyMode {
-            selectedTile.frame = isReadOnlyMode
-                ? expandedReadOnlyButtonFrame()
-                : selectedButton.frame.insetBy(dx: 1, dy: 1)
-            syncToolChevrons()
-        }
-        selectedTile.isHidden = false
-        }
-        // Fixed 2:1 sibling of the movable bar; never receives the dock pan.
-        let historyWidth = 2 * barHeight
-        if scrubOriginal == nil && !restoringHistoryBar {
-            let canonical = canonicalHistoryFrames()
-            historyBar.frame = canonical.rail
-            undoButton.frame = canonical.undo
-            redoButton.frame = canonical.redo
+        // V102 (#15): Switch Undo/Redo + Bar 3 between floating bars and unified white sticky
+        // top bar whenever an average-width Bar 3 would touch the Undo/Redo bar to its left.
+        syncCompactStickyBar3(active: isCompactStickyBar3)
+        if compactStickyActive {
+            layoutCompactStickyBar3()
+        } else {
+            // Fixed 2:1 sibling of the movable bar; never receives the dock pan.
+            if scrubOriginal == nil && !restoringHistoryBar {
+                let canonical = canonicalHistoryFrames()
+                historyBar.frame = canonical.rail
+                undoButton.frame = canonical.undo
+                redoButton.frame = canonical.redo
+            }
+            if !draggingFloating && tool != .lasso {
+                configureFloating(square: false, edge: floatingDock)
+                if !animatingFloatingVisibility && !dockSettleAnimation {
+                    floatingBar.center = floatingHidden ? offscreenCenter(for: floatingDock) : dockCenter(floatingDock)
+                }
+            }
+            historyBar.layer.shadowPath = UIBezierPath(roundedRect: historyBar.bounds,
+                cornerRadius: 12).cgPath
+            if tool == .lasso || (preparedTool != nil && !preparedTool!.hasEmptyDock) {
+                floatingBar.isHidden = true
+            }
         }
         if !animatingTimerBar {
             layoutTimerBar(animated: false)
         }
-        _ = historyWidth
-        if !draggingFloating && tool != .lasso {
-            configureFloating(square: false, edge: floatingDock)
-            if !animatingFloatingVisibility && !dockSettleAnimation {
-                floatingBar.center = floatingHidden ? offscreenCenter(for: floatingDock) : dockCenter(floatingDock)
-            }
-        }
-        historyBar.layer.shadowPath = UIBezierPath(roundedRect: historyBar.bounds,
-            cornerRadius: 12).cgPath
-        if tool == .lasso || (preparedTool != nil && !preparedTool!.hasEmptyDock) {
-            floatingBar.isHidden = true
-        }
         if openPopover != nil { positionPopover(animated: false) }
         if penPanel != nil { layoutPenPanel(animated: false) }
+        if arrowheadBarPopover != nil { positionArrowheadBar() }
         refreshFloatingIcon()
         selectionOverlay.frame = bounds
         syncRulerOverlayGeometry()
@@ -9833,12 +10504,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                   width: noticeW, height: 46)
         layoutTableOverflowBanner()
         let paperTop = upperGreenBaseHeight + secondBarHeight + statusInset
+        let sidebarTop = paperTop + (compactStickyActive ? barHeight : 0)
         let sw = sidebarWidth
         pagesSidebar.frame = CGRect(
             x: isSidebarOpen ? 0 : -sw,
-            y: paperTop,
+            y: sidebarTop,
             width: sw,
-            height: max(0, bounds.height - paperTop))
+            height: max(0, bounds.height - sidebarTop))
         hoverOverlay.frame = bounds
         previewOverlay.frame = bounds
         laserOverlay.frame = bounds
@@ -15588,8 +16260,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
 
-        let toolbarPoint = lowerBar.convert(position, from: self)
-        let allowBarHover = hoverActive && activePencil == nil && !modalOpen
+        let toolbarPoint = bar2ScrollView.convert(position, from: self)
+        let inBar2Viewport = !isBar2CompactScroll || bar2ScrollView.bounds.contains(toolbarPoint)
+        let allowBarHover = hoverActive && activePencil == nil && !modalOpen && inBar2Viewport
         let lassoHovered = allowBarHover && lassoButton.frame.contains(toolbarPoint)
         let penHovered = allowBarHover && penButton.frame.contains(toolbarPoint)
         let eraserHovered = allowBarHover && eraserButton.frame.contains(toolbarPoint)
@@ -15925,14 +16598,34 @@ extension NotebookView: UIPencilInteractionDelegate {
     /// (PenPaletteViewController.showPipetteWarning), placed above or below whichever fits better.
     private func showSqueezeMoveHint(from sourceView: UIView) {
         guard let host = window else { return }
+        let source = sourceView.convert(sourceView.bounds, to: host)
+        showRedWarningBubble(
+            message: "Halte mich gedrückt und ziehe mich, um die Seite zu verschieben",
+            fromRectInHost: source,
+            preferredWidth: 276)
+    }
+
+    /// V102 (#6): Shared red speech-bubble warning (identical to Pipette & Squeeze Bar Move
+    /// warnings) anchored cleanly below or above any source rect in `window` coordinates.
+    private func showRedWarningBubble(message: String,
+                                      fromRectInHost source: CGRect,
+                                      preferredWidth: CGFloat? = nil) {
+        guard let host = window else { return }
         dismissSqueezeMoveHint()
 
-        let source = sourceView.convert(sourceView.bounds, to: host)
-        let bubbleWidth: CGFloat = 276
-        let bodyHeight: CGFloat = 54
+        let margin: CGFloat = 10
+        let maxW = max(140, min(preferredWidth ?? 276, host.bounds.width - margin * 2))
+        let font = AppTheme.futuraDemi(12)
+        let measured = (message as NSString).boundingRect(
+            with: CGSize(width: maxW - 20, height: 140),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font],
+            context: nil)
+        let bubbleWidth = preferredWidth.map { min($0, host.bounds.width - margin * 2) }
+            ?? min(maxW, max(168, ceil(measured.width) + 24))
+        let bodyHeight = max(36, ceil(measured.height) + 16)
         let tailHeight: CGFloat = 9
         let totalHeight = bodyHeight + tailHeight
-        let margin: CGFloat = 10
 
         let safeTop = host.safeAreaInsets.top + margin
         let safeBottom = host.bounds.maxY - host.safeAreaInsets.bottom - margin
@@ -15978,8 +16671,8 @@ extension NotebookView: UIPencilInteractionDelegate {
         container.addSubview(body)
 
         let label = UILabel(frame: body.bounds.insetBy(dx: 10, dy: 4))
-        label.text = "Halte mich gedrückt und ziehe mich, um die Seite zu verschieben"
-        label.font = AppTheme.futuraDemi(12)
+        label.text = message
+        label.font = font
         label.textColor = .white
         label.textAlignment = .center
         label.numberOfLines = 0
@@ -17752,29 +18445,70 @@ extension NotebookView: UITextViewDelegate {
             selectionOverlay.setNeedsDisplay()
         }
         positionArrowheadBar()
-        bar.alpha = 0
-        bar.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        addSubview(bar)
-        bringSubviewToFront(hoverOverlay)
-        UIView.animate(withDuration: 0.16, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            bar.alpha = 1
-            bar.transform = .identity
+        if usesBottomSheetPopovers {
+            arrowheadSheetBubble.layer.removeAllAnimations()
+            arrowheadSheetBubble.isHidden = false
+            arrowheadSheetBubble.alpha = 1
+            arrowheadSheetBubble.transform = CGAffineTransform(translationX: 0, y: arrowheadSheetBubble.frame.height + 24)
+            bringSubviewToFront(arrowheadSheetBubble)
+            bringSubviewToFront(hoverOverlay)
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.15,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.arrowheadSheetBubble.transform = .identity
+            }
+        } else {
+            arrowheadSheetBubble.isHidden = true
+            bar.alpha = 0
+            bar.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            addSubview(bar)
+            bringSubviewToFront(hoverOverlay)
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                bar.alpha = 1
+                bar.transform = .identity
+            }
         }
     }
 
-    /// V98 (#11): Positions the arrowhead picker bar either above OR below `selectionBar`
-    /// depending on which side has more free screen space.
+    /// V98 (#11) / V102 (#16): Positions the arrowhead picker bar either above/below `selectionBar`
+    /// or inside the bottom slide-in sheet when the window is compact.
     private func positionArrowheadBar() {
         guard let bar = arrowheadBarPopover else { return }
+        let size = ArrowheadBarPopoverView.barSize
+        if usesBottomSheetPopovers {
+            let sheet = bottomSheetFrame(preferredSize: CGSize(width: size.width, height: size.height + 32))
+            arrowheadSheetBubble.isBottomSheet = true
+            arrowheadSheetBubble.isHidden = false
+            arrowheadSheetBubble.frame = sheet
+            arrowheadSheetBubble.layoutIfNeeded()
+            if bar.superview !== arrowheadSheetBubble.contentView {
+                bar.removeFromSuperview()
+                arrowheadSheetBubble.contentView.addSubview(bar)
+            }
+            let contentW = max(sheet.width, size.width + 24)
+            let bodyH = max(size.height + 24, arrowheadSheetBubble.contentView.bounds.height)
+            arrowheadSheetBubble.contentView.contentSize = CGSize(width: contentW, height: bodyH)
+            bar.alpha = 1
+            bar.transform = .identity
+            bar.frame = CGRect(x: (contentW - size.width) * 0.5,
+                               y: 12,
+                               width: size.width,
+                               height: size.height)
+            return
+        }
+        if bar.superview !== self {
+            bar.removeFromSuperview()
+            addSubview(bar)
+        }
+        arrowheadSheetBubble.isHidden = true
         let anchorView = arrowheadBarAnchor ?? selectionBar
         let anchorRect = anchorView.convert(anchorView.bounds, to: self)
-        let size = ArrowheadBarPopoverView.barSize
         let safeLeft = workspaceLeft + 10
         let safeRight = bounds.maxX - 10 - size.width
         let x = max(safeLeft, min(safeRight, anchorRect.midX - size.width * 0.5))
         let gap: CGFloat = 8
-        let safeTop = canvasRect.minY + 8
+        let safeTop = canvasRect.minY + (compactStickyActive ? barHeight : 0) + 8
         let safeBottom = bounds.height - max(safeAreaInsets.bottom, activeKeyboardHeight) - 8
         let spaceAbove = selectionBar.frame.minY - safeTop
         let spaceBelow = safeBottom - selectionBar.frame.maxY
@@ -17796,6 +18530,25 @@ extension NotebookView: UITextViewDelegate {
         arrowheadBarPopover = nil
         arrowheadBarAction = nil
         arrowheadBarAnchor = nil
+        if !arrowheadSheetBubble.isHidden {
+            let finishSheet = {
+                bar.removeFromSuperview()
+                if self.arrowheadBarPopover == nil {
+                    self.arrowheadSheetBubble.isHidden = true
+                    self.arrowheadSheetBubble.transform = .identity
+                }
+            }
+            if animated {
+                let slideY = arrowheadSheetBubble.frame.height + 24
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
+                    self.arrowheadSheetBubble.transform = CGAffineTransform(translationX: 0, y: slideY)
+                } completion: { _ in finishSheet() }
+            } else {
+                finishSheet()
+            }
+            return
+        }
         if animated {
             UIView.animate(withDuration: 0.12, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -18096,7 +18849,16 @@ extension NotebookView: UITextViewDelegate {
                     selectionOverlay.setNeedsDisplay()
                     interactionFeedback(selectionOverlay, pencil: isPencil)
                 } else {
-                    showTableBannerMessage("Kein Platz für eine weitere Spalte!")
+                    // V102 (#6): Show exact Pipette/Squeeze red speech-bubble warning anchored to the `+` button!
+                    if let host = window {
+                        let geom = TableGeometry.resizeBoxGeometry(for: td, pageFrame: pageFrame)
+                        let btnRect = CGRect(x: geom.addColumnCenter.x - 14, y: geom.addColumnCenter.y - 14,
+                                             width: 28, height: 28)
+                        showRedWarningBubble(message: "Kein Platz für eine weitere Spalte!",
+                                             fromRectInHost: convert(btnRect, to: host))
+                    } else {
+                        showTableBannerMessage("Kein Platz für eine weitere Spalte!")
+                    }
                 }
                 if touch === activePencil {
                     activePencil = nil
@@ -18119,7 +18881,16 @@ extension NotebookView: UITextViewDelegate {
                     selectionOverlay.setNeedsDisplay()
                     interactionFeedback(selectionOverlay, pencil: isPencil)
                 } else {
-                    showTableBannerMessage("Kein Platz für eine weitere Zeile!")
+                    // V102 (#6): Show exact Pipette/Squeeze red speech-bubble warning anchored to the `+` button!
+                    if let host = window {
+                        let geom = TableGeometry.resizeBoxGeometry(for: td, pageFrame: pageFrame)
+                        let btnRect = CGRect(x: geom.addRowCenter.x - 14, y: geom.addRowCenter.y - 14,
+                                             width: 28, height: 28)
+                        showRedWarningBubble(message: "Kein Platz für eine weitere Zeile!",
+                                             fromRectInHost: convert(btnRect, to: host))
+                    } else {
+                        showTableBannerMessage("Kein Platz für eine weitere Zeile!")
+                    }
                 }
                 if touch === activePencil {
                     activePencil = nil
@@ -18171,9 +18942,12 @@ extension NotebookView: UITextViewDelegate {
             }
         }
 
-        // 2. V101 (#6c): In BOTH Resize Mode and Normal Lasso Mode, grabbing ANY free area
-        // inside the table body (or any table line) drags/moves the table + leapfrogs!
-        let hitsMoveTarget = td.bounds.contains(normalized(screenPoint)) ||
+        // 2. V101 (#6c) / V102 (#5): In BOTH Resize Mode and Normal Lasso Mode, grabbing ANY
+        // free area inside the table body, inside the drawn lasso loop, or on any table line drags/moves the table!
+        let normPt = normalized(screenPoint)
+        let inLassoLoop = !selectionResize && selectionPath.count >= 3 &&
+            SelectionGeometry.containsRegion(normPt, polygon: selectionPath)
+        let hitsMoveTarget = inLassoLoop || td.bounds.contains(normPt) ||
             TableGeometry.hitTestLine(screenPoint: screenPoint,
                                       table: td,
                                       pageFrame: pageFrame,
@@ -18184,10 +18958,12 @@ extension NotebookView: UITextViewDelegate {
             tableTouchMoved = false
             tablePendingDeleteAxis = nil
             tablePendingDeleteIndex = nil
+            tableDragInitialSelectionPath = selectionPath
+            tableDragInitialBounds = td.bounds
             tableDragSession = TableGeometry.beginDragSession(
                 tableID: tableStroke.id,
                 target: .moveLine,
-                startNormPoint: normalized(screenPoint),
+                startNormPoint: normPt,
                 strokes: page.strokes)
             selectionOverlay.activeTableBoxHandleIndex = nil
             selectionOverlay.activeTableDotIndex = nil
@@ -18239,13 +19015,22 @@ extension NotebookView: UITextViewDelegate {
         }
 
         if let td = indexedStroke(withID: session.tableID)?.tableData {
-            let b = td.bounds
-            selectionPath = [
-                CGPoint(x: b.minX, y: b.minY),
-                CGPoint(x: b.maxX, y: b.minY),
-                CGPoint(x: b.maxX, y: b.maxY),
-                CGPoint(x: b.minX, y: b.maxY)
-            ]
+            if selectionResize || tableDragInitialSelectionPath.count < 3 {
+                let b = td.bounds
+                selectionPath = [
+                    CGPoint(x: b.minX, y: b.minY),
+                    CGPoint(x: b.maxX, y: b.minY),
+                    CGPoint(x: b.maxX, y: b.maxY),
+                    CGPoint(x: b.minX, y: b.maxY)
+                ]
+            } else {
+                // V102 (#5): Translate the user's drawn lasso polygon cleanly with the table!
+                let dx = td.bounds.minX - tableDragInitialBounds.minX
+                let dy = td.bounds.minY - tableDragInitialBounds.minY
+                selectionPath = tableDragInitialSelectionPath.map {
+                    CGPoint(x: $0.x + dx, y: $0.y + dy)
+                }
+            }
             selectionOverlay.activeTableData = td
             selectionOverlay.tableDividerDots = TableGeometry.dividerDots(for: td)
             selectionOverlay.selectedPath = selectionPath
@@ -18358,12 +19143,22 @@ extension NotebookView: UITextViewDelegate {
             updateLiveOverlayTipRectForCurrentState()
             pencilKitProjection.invalidateLiveInk()
         }
+        tableDragInitialSelectionPath.removeAll()
         updateSelectionOverlay()
         selectionOverlay.setNeedsDisplay()
     }
 
     private func refreshSelectedTablePath(tableID: UUID) {
         guard let td = indexedStroke(withID: tableID)?.tableData else { return }
+        if !selectionResize && tableDragInitialSelectionPath.count >= 3 {
+            // V102 (#5): Preserve the drawn Normal-Lasso polygon shape when moving a table.
+            let dx = td.bounds.minX - tableDragInitialBounds.minX
+            let dy = td.bounds.minY - tableDragInitialBounds.minY
+            selectionPath = tableDragInitialSelectionPath.map {
+                CGPoint(x: $0.x + dx, y: $0.y + dy)
+            }
+            return
+        }
         let b = td.bounds
         selectionPath = [
             CGPoint(x: b.minX, y: b.minY),
@@ -18592,7 +19387,26 @@ extension NotebookView: UITextViewDelegate {
         let rightEdge = bounds.width - 14
         let maxW = max(180, bounds.width - 28)
         let width = min(maxW, timerBar.preferredWidth())
-        return CGRect(x: max(14, rightEdge - width),
+        let normalX = max(14, rightEdge - width)
+
+        // V102 (#15): Special rule for Timer Bar — if Bar 3 switched to compact sticky mode OR
+        // floating top Bar 3 comes too close to Timer Bar, slide Timer Bar directly underneath Bar 3!
+        let statusInset = resolvedStatusInset()
+        let topToolbarBottom = upperGreenBaseHeight + secondBarHeight + statusInset
+        if compactStickyActive || isCompactStickyBar3 {
+            let underStickyY = topToolbarBottom + barHeight + 6
+            let compactX = max(workspaceLeft + 10, min(bounds.width - 10 - width,
+                                                       bounds.width - 12 - width))
+            return CGRect(x: compactX, y: underStickyY, width: width, height: canonicalHistory.height)
+        }
+        if hasVisibleBar3Content && floatingDock == .top {
+            let bar3Right = dockCenter(.top).x + dockSize(for: .top).width * 0.5
+            if normalX < bar3Right + 12 {
+                let underBar3Y = dockCenter(.top).y + barHeight * 0.5 + 8
+                return CGRect(x: normalX, y: underBar3Y, width: width, height: canonicalHistory.height)
+            }
+        }
+        return CGRect(x: normalX,
                       y: canonicalHistory.minY,
                       width: width,
                       height: canonicalHistory.height)

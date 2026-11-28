@@ -192,9 +192,10 @@ final class FormsDockView: UIView {
     var onColor: ((AccessoryButton, Bool) -> Void)?
 
     private var selectedSubTool: FormsSubTool = FormsToolPreferences.shared.selectedSubTool
-    /// V96 (#4): Tracks which button currently renders its white-on-green selected artwork so
-    /// incoming shape buttons stay visible grey until the green selection pill slides under them.
-    private var visuallySelectedSubTool: FormsSubTool = FormsToolPreferences.shared.selectedSubTool
+    /// V96 (#4) / V102 (#3): Tracks which button currently renders its white-on-green selected
+    /// artwork (`nil` during the 0.11s slide transition so `refreshShapeIcons()` never repaints
+    /// an outgoing preset shape back to white!).
+    private var visuallySelectedSubTool: FormsSubTool? = FormsToolPreferences.shared.selectedSubTool
     private var selectionEpoch: Int = 0
     private var colorHex: String = FormsToolPreferences.shared.colorHex
     private var orientation: CGFloat = 0
@@ -323,10 +324,9 @@ final class FormsDockView: UIView {
         }
 
         if shouldAnimate {
-            // V96 (#4): Immediately restore the outgoing button to its unselected artwork while
-            // keeping the incoming button in unselected grey/resting artwork until the green
-            // selection pill reaches it — eliminating the brief blank-white flash on tap!
-            visuallySelectedSubTool = previousTool
+            // V96 (#4) / V102 (#3): Clear `visuallySelectedSubTool` during the pill slide so
+            // `refreshColorVisuals()` -> `refreshShapeIcons()` never repaints `previousTool` white!
+            visuallySelectedSubTool = nil
             if let outgoing = subToolButtons.first(where: { $0.0 == previousTool })?.1 {
                 UIView.transition(with: outgoing, duration: 0.12,
                                   options: [.transitionCrossDissolve, .allowUserInteraction]) {
@@ -522,9 +522,15 @@ final class FormsDockView: UIView {
         let rawColor = PenPalette.color(prefs.colorHex)
         var rC: CGFloat = 0, gC: CGFloat = 0, bC: CGFloat = 0, aC: CGFloat = 1
         rawColor.getRed(&rC, green: &gC, blue: &bC, alpha: &aC)
-        let luma = 0.299 * rC + 0.587 * gC + 0.114 * bC
+        // V102 (#3): In iPad Dark Mode, invert the unselected 4 preset shape icon colors.
+        let displayColor: UIColor = (dark && !selected)
+            ? UIColor(red: 1 - rC, green: 1 - gC, blue: 1 - bC, alpha: aC)
+            : rawColor
+        var dR: CGFloat = 0, dG: CGFloat = 0, dB: CGFloat = 0, dA: CGFloat = 1
+        displayColor.getRed(&dR, green: &dG, blue: &dB, alpha: &dA)
+        let luma = 0.299 * dR + 0.587 * dG + 0.114 * dB
         let needsContrastRim = !selected && ((dark && luma < 0.16) || (!dark && luma > 0.88))
-        let strokeColor: UIColor = selected ? .white : rawColor
+        let strokeColor: UIColor = selected ? .white : displayColor
         let fillColor: UIColor = fillOpacity > 0.001
             ? strokeColor.withAlphaComponent(min(0.92, fillOpacity * 0.85))
             : .clear

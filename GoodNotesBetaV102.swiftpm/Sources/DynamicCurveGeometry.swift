@@ -943,127 +943,201 @@ enum DynamicCurveGeometry {
                                startArrow: startArrow, endArrow: endArrow)
     }
 
-    /// Evaluates whether an open freehand stroke in `.mixed` mode is an intentional orthogonal
-    /// Dynamic Elbow (L / Z / U / staircase) rather than a smooth Dynamic Curve.
+    /// V102 (#2): Strict physical-space orthogonal elbow detector for `.mixed` ("Beides") mode.
+    /// Smooth arcs, quarter-circles, C-curves, S-curves, Beziers, and diagonal V/polylines stay
+    /// `.dynamicCurve`; ONLY deliberate horizontal/vertical straight-legged connectors with crisp
+    /// localized ~90° corners (L, Z, U, staircase) become `.dynamicElbow`.
     private static func detectStrongMixedDynamicElbow(
         samples: [StrokeSample],
         totalLen: CGFloat,
         startArrow: FormsArrowheadStyle,
         endArrow: FormsArrowheadStyle
     ) -> InkShape? {
+        guard samples.count >= 6 else { return nil }
         let aspect = InkGeometry.pageAspect
-        let pts = samples.map(\.point)
-        let first = pts[0], last = pts[pts.count - 1]
-        let chord = hypot(last.x - first.x, (last.y - first.y) * aspect)
-        let maxChordDev = maxDeviationFromSegment(pts, a: first, b: last)
-        // Must have a genuine bend away from the start-to-end straight chord.
-        guard maxChordDev >= max(0.014, chord * 0.09) else { return nil }
 
-        // Simplify the stroke to extract dominant straight legs.
-        let rdpTol = max(0.012, min(0.028, totalLen * 0.042))
-        let simplified = rdpSimplify(pts, tolerance: rdpTol)
-        guard simplified.count >= 3 else { return nil }
-
-        // Check that all meaningful simplified legs are near horizontal/vertical (within 24°),
-        // and count real ~90° alternating turns (52°...128°).
-        let maxAxisDeviationRad: CGFloat = 24.0 * .pi / 180.0
-        var meaningfulLegs: [(a: CGPoint, b: CGPoint, horiz: Bool, len: CGFloat)] = []
-        for i in 0..<(simplified.count - 1) {
-            let a = simplified[i], b = simplified[i + 1]
-            let dx = abs(b.x - a.x)
-            let dy = abs(b.y - a.y) * aspect
-            let segLen = hypot(dx, dy)
-            guard segLen >= max(0.012, totalLen * 0.07) else { continue }
-            let angle = atan2(dy, dx) // 0 = H, pi/2 = V
-            let nearH = angle <= maxAxisDeviationRad
-            let nearV = abs(angle - .pi / 2) <= maxAxisDeviationRad
-            guard nearH || nearV else { return nil }
-            meaningfulLegs.append((a, b, nearH, segLen))
+        // 1. Convert to physical-aspect space and resample uniformly into 64 points.
+        let rawPhys: [CGPoint] = samples.map { CGPoint(x: $0.x, y: $0.y * aspect) }
+        var cumLen: [CGFloat] = [0]
+        cumLen.reserveCapacity(rawPhys.count)
+        for i in 1..<rawPhys.count {
+            cumLen.append(cumLen[i - 1] + hypot(rawPhys[i].x - rawPhys[i - 1].x,
+                                                rawPhys[i].y - rawPhys[i - 1].y))
         }
-        guard meaningfulLegs.count >= 2 else { return nil }
+        let physTotal = cumLen.last ?? 0
+        guard physTotal >= 0.04 else { return nil }
 
-        var orthogonalTurns = 0
-        for i in 0..<(meaningfulLegs.count - 1) {
-            if meaningfulLegs[i].horiz != meaningfulLegs[i + 1].horiz {
-                orthogonalTurns += 1
+        let resampleCount = 64
+        var physPts: [CGPoint] = []
+        physPts.reserveCapacity(resampleCount)
+        var segIdx = 0
+        for k in 0..<resampleCount {
+            let target = physTotal * CGFloat(k) / CGFloat(resampleCount - 1)
+            while segIdx < cumLen.count - 2 && cumLen[segIdx + 1] < target {
+                segIdx += 1
+            }
+            let span = max(1e-6, cumLen[segIdx + 1] - cumLen[segIdx])
+            let f = (target - cumLen[segIdx]) / span
+            let a = rawPhys[segIdx]
+            let b = rawPhys[segIdx + 1]
+            physPts.append(CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f))
+        }
+
+        // 2. Reject straight / nearly straight strokes (must remain straight Dynamic Curve).
+        guard let first = physPts.first, let last = physPts.last else { return nil }
+        let chord = hypot(last.x - first.x, last.y - first.y)
+        var maxChordDev: CGFloat = 0
+        for p in physPts {
+            maxChordDev = max(maxChordDev, InkGeometry.distance(p, to: first, last))
+        }
+        guard maxChordDev >= max(0.020, chord * 0.12) else { return nil }
+
+        // 3. Simplify in physical space and require 2..7 crisp legs strictly near H or V (<= 17°).
+        let rdpTol = max(0.012, min(0.025, physTotal * 0.04))
+        let simplified = rdpSimplifyPhysical(physPts, tolerance: rdpTol)
+        guard simplified.count >= 3 && simplified.count <= 8 else { return nil }
+
+        let maxAxisDeviationRad: CGFloat = 17.0 * .pi / 180.0
+        var legs: [(a: CGPoint, b: CGPoint, horiz: Bool, len: CGFloat)] = []
+        legs.reserveCapacity(simplified.count - 1)
+        for i in 0..<(simplified.count - 1) {
+            let a = simplified[i]
+            let b = simplified[i + 1]
+            let dx = abs(b.x - a.x)
+            let dy = abs(b.y - a.y)
+            let segLen = hypot(dx, dy)
+            guard segLen >= max(0.020, physTotal * 0.10) else { return nil }
+            let angle = atan2(dy, dx)
+            let nearH = angle <= maxAxisDeviationRad
+            let nearV = abs(angle - .pi * 0.5) <= maxAxisDeviationRad
+            guard nearH || nearV else { return nil }
+            legs.append((a, b, nearH, segLen))
+        }
+        guard legs.count >= 2 else { return nil }
+
+        // 4. Every consecutive pair of legs MUST strictly alternate horizontal <-> vertical.
+        for i in 0..<(legs.count - 1) {
+            guard legs[i].horiz != legs[i + 1].horiz else { return nil }
+        }
+
+        // 5. Build the UNROUNDED sharp orthogonal reference polyline in physical space.
+        var ortho: [CGPoint] = [simplified[0]]
+        ortho.reserveCapacity(legs.count + 1)
+        for i in 0..<legs.count {
+            let leg = legs[i]
+            if i < legs.count - 1 {
+                let nextLeg = legs[i + 1]
+                if leg.horiz {
+                    ortho.append(CGPoint(x: (nextLeg.a.x + nextLeg.b.x) * 0.5,
+                                         y: (leg.a.y + leg.b.y) * 0.5))
+                } else {
+                    ortho.append(CGPoint(x: (leg.a.x + leg.b.x) * 0.5,
+                                         y: (nextLeg.a.y + nextLeg.b.y) * 0.5))
+                }
+            } else {
+                let prev = ortho[ortho.count - 1]
+                if leg.horiz {
+                    ortho.append(CGPoint(x: leg.b.x, y: prev.y))
+                } else {
+                    ortho.append(CGPoint(x: prev.x, y: leg.b.y))
+                }
             }
         }
-        guard orthogonalTurns >= 1 else { return nil }
+        if legs[0].horiz {
+            ortho[0] = CGPoint(x: simplified[0].x, y: ortho[1].y)
+        } else {
+            ortho[0] = CGPoint(x: ortho[1].x, y: simplified[0].y)
+        }
 
-        // Fit the actual Dynamic Elbow and verify the raw stroke hugs the orthogonal legs
-        // tightly (smooth semicircles / C-curves bulge far away from the 90° corner or have
-        // large mean deviation from the elbow segments!).
-        guard let elbow = fitDynamicElbow(samples: samples,
-                                          startArrow: startArrow,
-                                          endArrow: endArrow),
-              elbow.vertices.count >= 3 else { return nil }
-
-        let corners = elbow.vertices
-        let physCorners = corners.map { CGPoint(x: $0.x, y: $0.y * aspect) }
+        // 6. Measure tight fit against the UNROUNDED sharp orthogonal segments (NEVER rounded!).
         var sumDist: CGFloat = 0
         var maxDist: CGFloat = 0
-        for p in pts {
-            let pp = CGPoint(x: p.x, y: p.y * aspect)
+        for p in physPts {
             var best = CGFloat.greatestFiniteMagnitude
-            for j in 0..<(physCorners.count - 1) {
-                let d = InkGeometry.distance(pp, to: physCorners[j], physCorners[j + 1])
-                if d < best { best = d }
+            for j in 0..<(ortho.count - 1) {
+                best = min(best, InkGeometry.distance(p, to: ortho[j], ortho[j + 1]))
             }
             sumDist += best
             if best > maxDist { maxDist = best }
         }
-        let meanDist = sumDist / CGFloat(max(1, pts.count))
+        let meanDist = sumDist / CGFloat(physPts.count)
+        let maxAllowedMean = max(0.009, min(0.015, physTotal * 0.024))
+        let maxAllowedPeak = max(0.022, min(0.040, physTotal * 0.072))
+        guard meanDist <= maxAllowedMean && maxDist <= maxAllowedPeak else { return nil }
 
-        // Compare against how closely raw samples hug a rounded elbow path too (since users
-        // naturally round corners slightly when drawing fast L/Z connectors!).
-        let elbowSampled = elbowPoints(corners: corners)
-        let physElbowSampled = elbowSampled.map { CGPoint(x: $0.x, y: $0.y * aspect) }
-        var sumRoundedDist: CGFloat = 0
-        var maxRoundedDist: CGFloat = 0
-        let strideStep = max(1, physElbowSampled.count / 64)
-        for p in pts {
-            let pp = CGPoint(x: p.x, y: p.y * aspect)
-            var best = CGFloat.greatestFiniteMagnitude
-            var j = 0
-            while j + strideStep < physElbowSampled.count {
-                let d = InkGeometry.distance(pp, to: physElbowSampled[j], physElbowSampled[j + strideStep])
-                if d < best { best = d }
-                j += strideStep
+        // 7. KEY CORNER SHARPNESS CHECK: The actual drawn stroke MUST approach close to
+        //    every sharp unrounded 90° corner vertex (smooth arcs/Beziers miss by ~0.30*R!).
+        var cornerIndices: [Int] = [0]
+        cornerIndices.reserveCapacity(ortho.count)
+        for k in 1..<(ortho.count - 1) {
+            let corner = ortho[k]
+            let prevLen = hypot(corner.x - ortho[k - 1].x, corner.y - ortho[k - 1].y)
+            let nextLen = hypot(ortho[k + 1].x - corner.x, ortho[k + 1].y - corner.y)
+            let shortLeg = min(prevLen, nextLen)
+            var minCornerDist = CGFloat.greatestFiniteMagnitude
+            var bestIdx = 0
+            for (idx, p) in physPts.enumerated() {
+                let d = hypot(p.x - corner.x, p.y - corner.y)
+                if d < minCornerDist {
+                    minCornerDist = d
+                    bestIdx = idx
+                }
             }
-            if j < physElbowSampled.count - 1 {
-                let d = InkGeometry.distance(pp, to: physElbowSampled[j], physElbowSampled[physElbowSampled.count - 1])
-                if d < best { best = d }
-            }
-            sumRoundedDist += best
-            if best > maxRoundedDist { maxRoundedDist = best }
+            let cornerLimit = min(0.024, shortLeg * 0.20)
+            guard minCornerDist <= cornerLimit else { return nil }
+            cornerIndices.append(bestIdx)
         }
-        let meanRoundedDist = sumRoundedDist / CGFloat(max(1, pts.count))
+        cornerIndices.append(physPts.count - 1)
 
-        let effectiveMean = min(meanDist, meanRoundedDist)
-        let effectiveMax = min(maxDist, maxRoundedDist)
-        let maxAllowedMean = max(0.011, min(0.022, totalLen * 0.036))
-        let maxAllowedPeak = max(0.024, min(0.052, totalLen * 0.095))
-        guard effectiveMean <= maxAllowedMean && effectiveMax <= maxAllowedPeak else {
-            return nil
-        }
-
-        // Reject smooth single-arc C/U curves where the stroke never stays straight along
-        // at least 2 orthogonal legs (check fraction of samples lying close to straight legs).
-        let legBand = max(0.010, totalLen * 0.024)
-        var closeCount = 0
-        for p in pts {
-            let pp = CGPoint(x: p.x, y: p.y * aspect)
-            for j in 0..<(physCorners.count - 1) {
-                if InkGeometry.distance(pp, to: physCorners[j], physCorners[j + 1]) <= legBand {
-                    closeCount += 1
-                    break
+        // 8. KEY LEG STRAIGHTNESS CHECK: The middle 60% of every leg must be genuinely straight.
+        for legIdx in 0..<(cornerIndices.count - 1) {
+            let i0 = cornerIndices[legIdx]
+            let i1 = cornerIndices[legIdx + 1]
+            let span = i1 - i0
+            guard span >= 4 else { return nil }
+            let m0 = i0 + max(1, Int(CGFloat(span) * 0.20))
+            let m1 = i1 - max(1, Int(CGFloat(span) * 0.20))
+            if m1 > m0 + 1 {
+                let legStart = physPts[m0]
+                let legEnd = physPts[m1]
+                let midLen = hypot(legEnd.x - legStart.x, legEnd.y - legStart.y)
+                if midLen > 1e-4 {
+                    var midMaxDev: CGFloat = 0
+                    for idx in m0...m1 {
+                        midMaxDev = max(midMaxDev, InkGeometry.distance(physPts[idx], to: legStart, legEnd))
+                    }
+                    guard (midMaxDev / midLen) <= 0.065 else { return nil }
                 }
             }
         }
-        let hugRatio = CGFloat(closeCount) / CGFloat(max(1, pts.count))
-        guard hugRatio >= 0.72 else { return nil }
 
+        // Confirmed intentional orthogonal connector — build the Dynamic Elbow!
+        guard let elbow = fitDynamicElbow(samples: samples,
+                                          startArrow: startArrow,
+                                          endArrow: endArrow),
+              elbow.vertices.count >= 3 else { return nil }
         return elbow
+    }
+
+    private static func rdpSimplifyPhysical(_ pts: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
+        guard pts.count >= 3 else { return pts }
+        let a = pts[0]
+        let b = pts[pts.count - 1]
+        var bestIdx = 0
+        var bestDist: CGFloat = -1
+        for i in 1..<(pts.count - 1) {
+            let d = InkGeometry.distance(pts[i], to: a, b)
+            if d > bestDist {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        if bestDist > tolerance {
+            let left = rdpSimplifyPhysical(Array(pts[0...bestIdx]), tolerance: tolerance)
+            let right = rdpSimplifyPhysical(Array(pts[bestIdx..<pts.count]), tolerance: tolerance)
+            return Array(left.dropLast()) + right
+        }
+        return [a, b]
     }
 
     private static func areSegmentsOrthogonal(_ vertices: [CGPoint], toleranceDegrees: CGFloat) -> Bool {

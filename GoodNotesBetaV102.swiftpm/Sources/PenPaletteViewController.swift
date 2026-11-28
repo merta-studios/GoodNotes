@@ -577,6 +577,28 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             PopoverChrome.dismiss(self)
         }
     }
+    private func presetSlotFrame(for index: Int) -> CGRect {
+        let columns = 8
+        let width = max(1, grid.bounds.width)
+        let gap = max(1, (width - CGFloat(columns) * 37) / CGFloat(columns - 1))
+        return CGRect(x: CGFloat(index % columns) * (37 + gap),
+                      y: CGFloat(index / columns) * 48 + 4,
+                      width: 37, height: 37)
+    }
+
+    /// V102 (#10): Immediately collapses/reopens the dragged swatch's slot while dragging
+    /// outside/back inside the popover so no empty hole lingers in the preset palette.
+    private func animateGridSlotCollapse(collapsedIndex: Int, collapsed: Bool) {
+        let tiles = grid.subviews.compactMap { $0 as? PenSwatchButton }
+        UIView.animate(withDuration: 0.20, delay: 0,
+                       usingSpringWithDamping: 0.84, initialSpringVelocity: 0.15,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            for tile in tiles where tile.tag > collapsedIndex {
+                tile.frame = self.presetSlotFrame(for: collapsed ? (tile.tag - 1) : tile.tag)
+            }
+        }
+    }
+
     @objc private func holdPreset(_ recognizer: UILongPressGestureRecognizer) {
         guard let button = recognizer.view as? AccessoryButton else { return }
         switch recognizer.state {
@@ -628,6 +650,9 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             }
             if isOutside != dragOutsidePopover {
                 dragOutsidePopover = isOutside
+                // V102 (#10): Immediately collapse the empty slot when leaving the popover,
+                // and smoothly reopen it if the user drags the swatch back inside.
+                animateGridSlotCollapse(collapsedIndex: current, collapsed: isOutside)
                 if let ghost = dragGhost {
                     let targetColor = isOutside ? UIColor.systemGray3 : dragGhostOriginalColor
                     let targetTransform = isOutside ? CGAffineTransform(scaleX: 1.55, y: 1.55) : .identity
@@ -689,6 +714,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             }
         case .ended, .cancelled, .failed:
             let shouldDelete = recognizer.state == .ended && dragOutsidePopover
+            let wasOutside = dragOutsidePopover
             let finalIndex = dragIndex
             let wasDragged = dragged
             let ghost = dragGhost
@@ -710,8 +736,22 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
                         ghost.removeFromSuperview()
                     }
                 }
-                removePreset(at: idx)
+                // V102 (#10): Remaining tiles are already collapsed into their final positions;
+                // commit immediately without flashing or sliding the deleted slot back!
+                store.edit(family) { o in
+                    o.presets.remove(at: idx)
+                    o.paletteIsOriginal = false
+                }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                button.isHidden = true
+                UIView.performWithoutAnimation {
+                    self.refresh()
+                }
+                self.onChange?()
             } else if let host = view.window, let ghost {
+                if wasOutside, let idx = finalIndex {
+                    animateGridSlotCollapse(collapsedIndex: idx, collapsed: false)
+                }
                 let destination = button.convert(CGPoint(x: button.bounds.midX,
                                                           y: button.bounds.midY), to: host)
                 UIView.animate(withDuration: 0.20, delay: 0,
@@ -725,11 +765,17 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
                     if wasDragged { self.onChange?(); self.refresh() }
                 }
             } else {
+                if wasOutside, let idx = finalIndex {
+                    animateGridSlotCollapse(collapsedIndex: idx, collapsed: false)
+                }
                 ghost?.removeFromSuperview()
                 button.alpha = 1
                 if wasDragged { onChange?(); refresh() }
             }
         default:
+            if dragOutsidePopover, let idx = dragIndex {
+                animateGridSlotCollapse(collapsedIndex: idx, collapsed: false)
+            }
             dragGhost?.removeFromSuperview()
             dragGhost = nil
             dragGhostTrashIcon = nil
