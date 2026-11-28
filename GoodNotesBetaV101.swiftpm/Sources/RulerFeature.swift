@@ -198,7 +198,7 @@ final class RulerOverlayView: UIView {
         }
         // Near an edge (either slightly on the rim or within snap capture distance outside) -> snap to edge!
         if absPerp <= halfRuler + max(Self.edgeSnapOutsidePt, halfToolRadiusPt + 8.0) {
-            let snapped = screenPoint(along: local.along, perp: side * edgeOffset)
+            let snapped = self.screenPoint(along: local.along, perp: side * edgeOffset)
             let session = RulerGuideSession(side: side,
                                             clampedOffset: edgeOffset,
                                             isSnappedToEdge: true)

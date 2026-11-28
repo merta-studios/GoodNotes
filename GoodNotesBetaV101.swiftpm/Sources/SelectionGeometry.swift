@@ -348,7 +348,13 @@ enum SelectionGeometry {
                 ]
                 let allPolyInside = polygon.allSatisfy { b.contains($0) }
                 if allPolyInside { return nil }
-                if corners.contains(where: containsCenter) {
+                let cornerInside: (CGPoint) -> Bool = { p in
+                    if mode == .rectangle {
+                        return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY
+                    }
+                    return indexedPolygon?.containsRegion(p) == true
+                }
+                if corners.contains(where: cornerInside) {
                     return stroke.id
                 }
                 for i in 0..<4 {

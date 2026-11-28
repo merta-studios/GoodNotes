@@ -5510,7 +5510,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let nonTableIDs = ids.subtracting([singleTableID])
                 let allStrictlyOwnCells = nonTableIDs.allSatisfy { id in
                     guard let s = indexedStroke(withID: id), !s.isTable else { return false }
-                    return TableGeometry.cellIndex(containing: s, in: td) != nil
+                    return TableGeometry.ownedCell(of: s, in: td) != nil
                 }
                 if allStrictlyOwnCells {
                     selectedIDs = [singleTableID]
@@ -17856,7 +17856,8 @@ extension NotebookView: UITextViewDelegate {
     private func beginTableDrawTouch(_ touch: UITouch, at location: CGPoint) {
         guard activeTableDrawTouch == nil else { return }
         // V101 (#6h): Never allow starting a new table inside an existing table!
-        if TableGeometry.isPointInsideExistingTable(normalized(location), in: page.strokes) {
+        let existingTables = activePageTables().compactMap(\.tableData)
+        if TableGeometry.isPointInsideExistingTable(normalized(location), existingTables: existingTables) {
             return
         }
         closePenPanel(animated: true)
@@ -17883,13 +17884,17 @@ extension NotebookView: UITextViewDelegate {
         guard tableDrawHasDragged else { return }
         let startNorm = normalized(tableDrawStartScreen)
         let curNorm = normalized(loc)
+        let existingTables = activePageTables().compactMap(\.tableData)
         // V101 (#6h): Clamp live preview so new tables NEVER overlap existing tables!
-        let rect = TableGeometry.clampedCreationRect(start: startNorm,
-                                                     end: curNorm,
-                                                     existingStrokes: page.strokes)
-        let table = TableGeometry.makeSingleCellTable(from: rect)
-        let widthMM = TableGeometry.autoWidthMM(forNormalizedRect: table.bounds, pageWidth: pageFrame.width)
-        formsPreviewStroke = TableGeometry.makeStroke(table: table, widthMM: widthMM)
+        if let rect = TableGeometry.clampedCreationRect(anchor: startNorm,
+                                                        current: curNorm,
+                                                        existingTables: existingTables) {
+            let table = TableGeometry.makeSingleCellTable(from: rect)
+            let widthMM = TableGeometry.autoWidthMM(forNormalizedRect: table.bounds, pageWidth: pageFrame.width)
+            formsPreviewStroke = TableGeometry.makeStroke(table: table, widthMM: widthMM)
+        } else {
+            formsPreviewStroke = nil
+        }
         syncActiveLiveOverlayLayers()
         updateLiveOverlayTipRectForCurrentState()
         pencilKitProjection.invalidateLiveInk()
@@ -17916,11 +17921,12 @@ extension NotebookView: UITextViewDelegate {
         }
 
         let startNorm = normalized(startScreen)
-        let rect: CGRect
+        let existingTables = activePageTables().compactMap(\.tableData)
+        let maybeRect: CGRect?
         if hadDrag {
-            rect = TableGeometry.clampedCreationRect(start: startNorm,
-                                                     end: normalized(endScreen),
-                                                     existingStrokes: page.strokes)
+            maybeRect = TableGeometry.clampedCreationRect(anchor: startNorm,
+                                                          current: normalized(endScreen),
+                                                          existingTables: existingTables)
         } else {
             // Quick tap without dragging: place a clean default 1×1 table centered on the tap,
             // clamped cleanly outside any neighboring existing tables!
@@ -17928,17 +17934,18 @@ extension NotebookView: UITextViewDelegate {
             let halfH: CGFloat = 0.085
             let rawOrigin = CGPoint(x: startNorm.x - halfW, y: startNorm.y - halfH)
             let rawEnd = CGPoint(x: startNorm.x + halfW, y: startNorm.y + halfH)
-            rect = TableGeometry.clampedCreationRect(start: startNorm,
-                                                     end: rawEnd,
-                                                     existingStrokes: page.strokes)
-                .union(TableGeometry.clampedCreationRect(start: startNorm,
-                                                         end: rawOrigin,
-                                                         existingStrokes: page.strokes))
+            if let r1 = TableGeometry.clampedCreationRect(anchor: startNorm, current: rawEnd, existingTables: existingTables),
+               let r2 = TableGeometry.clampedCreationRect(anchor: startNorm, current: rawOrigin, existingTables: existingTables) {
+                maybeRect = r1.union(r2)
+            } else {
+                maybeRect = TableGeometry.clampedCreationRect(anchor: startNorm, current: rawEnd, existingTables: existingTables)
+                    ?? TableGeometry.clampedCreationRect(anchor: startNorm, current: rawOrigin, existingTables: existingTables)
+            }
         }
         // Final overlap safety check: if no valid non-overlapping area exists, skip creation.
-        let existingTables = page.strokes.compactMap { $0.isTable ? $0.tableData?.bounds : nil }
-        if rect.width < 0.015 || rect.height < 0.015 ||
-           existingTables.contains(where: { $0.intersects(rect) }) {
+        guard let rect = maybeRect,
+              rect.width >= 0.015, rect.height >= 0.015,
+              !existingTables.contains(where: { $0.bounds.intersects(rect) }) else {
             invalidateInk(bounds)
             updateHistoryButtons()
             updateHoverCursor()
@@ -18202,7 +18209,7 @@ extension NotebookView: UITextViewDelegate {
             // V101 (#6b): Hide any cell content strokes ONCE at drag start and draw them on
             // the live vector overlay at 120 FPS — ZERO mid-drag raster tile rebuilds!
             if !session.cellContents.isEmpty {
-                let ids = Set(session.cellContents.map(\.strokeID))
+                let ids = Set(session.cellContents.keys)
                 let cellStrokes = session.initialStrokes.filter { ids.contains($0.id) }
                 tableDragStartCellDirtyRect = referenceDirtyRect(for: cellStrokes)
                 tableMovedCellIDs = ids
