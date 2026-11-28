@@ -1,7 +1,8 @@
 import UIKit
 
-/// V100 (#13): Self-contained Zeitmesser (Timer & Stopwatch) state machine,
-/// lifecycle persistence, History-Bar-matched floating bar, and native popover.
+/// V100 (#13) / V101 (#8): Self-contained Zeitmesser (Timer & Stopwatch) state machine,
+/// lifecycle persistence, History-Bar-matched floating bar with rolling Futura digits &
+/// Blattwerk B01 icons, and native popover with Apple Pencil wheel haptics.
 
 enum ZeitmesserMode: String, Codable, Equatable {
     case timer
@@ -89,7 +90,7 @@ final class TimerEngine {
     }
 
     func setMode(_ newMode: ZeitmesserMode) {
-        guard mode != newMode, state != .running else { return }
+        guard mode != newMode, state == .idle else { return }
         stopTicking()
         mode = newMode
         state = .idle
@@ -108,11 +109,8 @@ final class TimerEngine {
         let s = max(0, min(59, seconds))
         let total = min(Self.maxSeconds, h * 3600 + m * 60 + s)
         configuredSeconds = total
-        if mode == .timer && state != .running {
+        if mode == .timer && state == .idle {
             currentSeconds = total
-            if state == .finished || state == .paused {
-                state = .idle
-            }
         }
         persistCurrentState()
         notifyChanged()
@@ -234,7 +232,7 @@ final class TimerEngine {
     }
 
     private func persistCurrentState() {
-        // V100 (#13): Persist ONLY active (running -> auto-paused) or paused sessions.
+        // Persist ONLY active (running -> auto-paused) or paused sessions.
         // Idle/setup and Finished states are NOT persisted so relaunch starts hidden & fresh.
         if state == .running || state == .paused {
             defaults.set(true, forKey: Key.hasPersisted)
@@ -273,6 +271,134 @@ final class TimerEngine {
     }
 }
 
+// MARK: - Rolling App-Font Time Digits View (Clipped Vertically Inside Time Button)
+
+/// V101 (#8): Renders time readouts in the app's Futura Demi font with per-character fixed
+/// horizontal columns so digits never jitter and changing digits smoothly roll up (increasing)
+/// or down (decreasing), clipped strictly within the label bounds.
+private final class RollingTimeDigitsView: UIView {
+    private let font: UIFont = AppTheme.futuraDemi(15.5)
+    private var displayedText: String = ""
+    private var slotLabels: [UILabel] = []
+    private var digitWidth: CGFloat = 10
+    private var colonWidth: CGFloat = 5
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        measureGlyphWidths()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _: UITraitCollection) in
+            for lbl in view.slotLabels { lbl.textColor = AppTheme.ink }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    private func measureGlyphWidths() {
+        var maxDigit: CGFloat = 9
+        for d in 0...9 {
+            let w = ceil(("\(d)" as NSString).size(withAttributes: [.font: font]).width)
+            if w > maxDigit { maxDigit = w }
+        }
+        digitWidth = maxDigit + 0.5
+        colonWidth = ceil((":" as NSString).size(withAttributes: [.font: font]).width) + 1.0
+    }
+
+    func preferredWidth(for text: String) -> CGFloat {
+        var total: CGFloat = 0
+        for ch in text {
+            total += (ch == ":") ? colonWidth : digitWidth
+        }
+        return ceil(total)
+    }
+
+    func setText(_ newText: String, rollUp: Bool, animated: Bool) {
+        guard newText != displayedText else { return }
+        let oldChars = Array(displayedText)
+        let newChars = Array(newText)
+        displayedText = newText
+
+        if !animated || oldChars.count != newChars.count || bounds.height < 4 || window == nil {
+            rebuildSlots(for: newChars)
+            return
+        }
+
+        // Same character count: animate ONLY slots whose character actually changed!
+        let h = bounds.height
+        let travel: CGFloat = max(14, h * 0.92)
+        // Increasing (rollUp == true): old rolls UP (-travel), new enters from BELOW (+travel).
+        // Decreasing (rollUp == false): old rolls DOWN (+travel), new enters from ABOVE (-travel).
+        let incomingOffset: CGFloat = rollUp ? travel : -travel
+        let outgoingOffset: CGFloat = rollUp ? -travel : travel
+
+        for i in newChars.indices where i < slotLabels.count {
+            let newStr = String(newChars[i])
+            guard oldChars[i] != newChars[i] else { continue }
+            let liveLabel = slotLabels[i]
+            let restFrame = liveLabel.frame
+
+            // Spawn outgoing ghost label that rolls away and removes itself.
+            let ghost = UILabel(frame: restFrame)
+            ghost.font = font
+            ghost.textAlignment = .center
+            ghost.textColor = AppTheme.ink
+            ghost.text = String(oldChars[i])
+            ghost.isUserInteractionEnabled = false
+            addSubview(ghost)
+
+            liveLabel.layer.removeAllAnimations()
+            liveLabel.text = newStr
+            liveLabel.frame = restFrame.offsetBy(dx: 0, dy: incomingOffset)
+            liveLabel.alpha = 0.2
+
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.88, initialSpringVelocity: 0.25,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                ghost.frame = restFrame.offsetBy(dx: 0, dy: outgoingOffset)
+                ghost.alpha = 0
+                liveLabel.frame = restFrame
+                liveLabel.alpha = 1
+            } completion: { _ in
+                ghost.removeFromSuperview()
+            }
+        }
+    }
+
+    private func rebuildSlots(for chars: [Character]) {
+        for sub in subviews { sub.removeFromSuperview() }
+        slotLabels.removeAll(keepingCapacity: true)
+        for ch in chars {
+            let lbl = UILabel()
+            lbl.font = font
+            lbl.textAlignment = .center
+            lbl.textColor = AppTheme.ink
+            lbl.text = String(ch)
+            lbl.isUserInteractionEnabled = false
+            addSubview(lbl)
+            slotLabels.append(lbl)
+        }
+        layoutSlots()
+    }
+
+    private func layoutSlots() {
+        guard !slotLabels.isEmpty, bounds.width > 1, bounds.height > 1 else { return }
+        let total = preferredWidth(for: displayedText)
+        var x = (bounds.width - total) * 0.5
+        let h = bounds.height
+        for lbl in slotLabels {
+            let w = (lbl.text == ":") ? colonWidth : digitWidth
+            lbl.frame = CGRect(x: x, y: 0, width: w, height: h)
+            x += w
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutSlots()
+    }
+}
+
 // MARK: - Whole-Button Animated Bar Controls
 
 /// Reusable floating-bar action button with whole-button hover & press scaling (0.94×).
@@ -280,12 +406,14 @@ private final class TimerBarActionButton: AccessoryButton {
     let iconView = UIImageView()
     let primaryLabel = UILabel()
     let secondaryLabel = UILabel()
+    let rollingDigits = RollingTimeDigitsView(frame: .zero)
+    var customIconSide: CGFloat? { didSet { setNeedsLayout() } }
 
     enum ContentMode {
         case iconOnly
         case singleLabel
         case iconAndLabel
-        case stackedLabels
+        case stackedRollingTime
     }
 
     var contentLayout: ContentMode = .iconOnly {
@@ -310,6 +438,9 @@ private final class TimerBarActionButton: AccessoryButton {
         secondaryLabel.isUserInteractionEnabled = false
         addSubview(secondaryLabel)
 
+        rollingDigits.isHidden = true
+        addSubview(rollingDigits)
+
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         addGestureRecognizer(hover)
     }
@@ -328,17 +459,20 @@ private final class TimerBarActionButton: AccessoryButton {
             iconView.isHidden = false
             primaryLabel.isHidden = true
             secondaryLabel.isHidden = true
-            let side = min(w, h) * 0.50
+            rollingDigits.isHidden = true
+            let side = customIconSide ?? (min(w, h) * 0.56)
             iconView.frame = CGRect(x: (w - side) * 0.5, y: (h - side) * 0.5, width: side, height: side)
         case .singleLabel:
             iconView.isHidden = true
             primaryLabel.isHidden = false
             secondaryLabel.isHidden = true
+            rollingDigits.isHidden = true
             primaryLabel.frame = bounds.insetBy(dx: 6, dy: 0)
         case .iconAndLabel:
             iconView.isHidden = false
             primaryLabel.isHidden = false
             secondaryLabel.isHidden = true
+            rollingDigits.isHidden = true
             let iconSide: CGFloat = 15
             let gap: CGFloat = 5
             let textW = ceil(primaryLabel.sizeThatFits(CGSize(width: w, height: h)).width)
@@ -348,33 +482,37 @@ private final class TimerBarActionButton: AccessoryButton {
             primaryLabel.frame = CGRect(x: startX + iconSide + gap, y: 0,
                                         width: min(w - startX - iconSide - gap - 6, textW + 2),
                                         height: h)
-        case .stackedLabels:
+        case .stackedRollingTime:
             iconView.isHidden = true
-            primaryLabel.isHidden = false
+            primaryLabel.isHidden = true
             secondaryLabel.isHidden = false
-            // Small top caption ("Timer"/"Stoppuhr") + large bottom time ("00:30" / "00:00:00")
-            secondaryLabel.frame = CGRect(x: 6, y: 3, width: w - 12, height: 12)
-            primaryLabel.frame = CGRect(x: 6, y: 14, width: w - 12, height: h - 16)
+            rollingDigits.isHidden = false
+            // Small top caption ("Timer"/"Stoppuhr") + rolling Futura time clipped inside the button
+            secondaryLabel.frame = CGRect(x: 5, y: 2.5, width: w - 10, height: 11.5)
+            rollingDigits.frame = CGRect(x: 4, y: 14, width: w - 8, height: max(18, h - 16))
         }
     }
 }
 
-// MARK: - Floating Zeitmesser Bar (matches HistoryBarView aesthetic & margins)
+// MARK: - Floating Zeitmesser Bar (matches HistoryBarView aesthetic & exact symmetric margins)
 
 final class TimerBarView: UIView {
     var onSizeChanged: (() -> Void)?
     var onTimeButtonTapped: ((UIView, Bool) -> Void)?
     var onCloseTapped: ((Bool) -> Void)?
     var onActionFeedback: ((UIView, Bool) -> Void)?
+    var onPlayStarted: (() -> Void)?
 
     private let playPauseButton = TimerBarActionButton(frame: .zero)
     private let auxButton = TimerBarActionButton(frame: .zero)      // "+1 Min." or "Reset"
-    private let timeButton = TimerBarActionButton(frame: .zero)     // "Timer"/"Stoppuhr" + readout
-    private let closeButton = TimerBarActionButton(frame: .zero)    // "×"
+    private let timeButton = TimerBarActionButton(frame: .zero)     // "Timer"/"Stoppuhr" + rolling readout
+    private let closeButton = TimerBarActionButton(frame: .zero)    // "×" (`B01CloseGreen`)
 
+    // V101 (#8): Exact symmetric 4 pt inset around ALL 4 sides of the 46 pt bar -> 38×38 square outer buttons!
     private let btnH: CGFloat = 38
-    private let padH: CGFloat = 5
-    private let gap: CGFloat = 5
+    private let padEdge: CGFloat = 4
+    private let gap: CGFloat = 4
+    private var lastRenderedSeconds: Int?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -391,36 +529,48 @@ final class TimerBarView: UIView {
         playPauseButton.addTarget(self, action: #selector(playPauseTapped), for: .touchUpInside)
         addSubview(playPauseButton)
 
+        // V101 (#8): Lighter Reset / +1 Min. button appearance.
         auxButton.contentLayout = .singleLabel
-        auxButton.restingColor = AppTheme.modeRest
-        auxButton.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
-        auxButton.pressedSurfaceColor = AppTheme.pressed
+        auxButton.restingColor = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.24, alpha: 1)
+                : UIColor(white: 0.96, alpha: 1)
+        }
+        auxButton.hoverSurfaceColor = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.30, alpha: 1)
+                : UIColor(white: 0.92, alpha: 1)
+        }
+        auxButton.pressedSurfaceColor = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.34, alpha: 1)
+                : UIColor(white: 0.88, alpha: 1)
+        }
         auxButton.primaryLabel.font = AppTheme.futuraDemi(13.5)
-        auxButton.primaryLabel.textColor = .systemBlue
+        auxButton.primaryLabel.textColor = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(red: 0.45, green: 0.72, blue: 1.0, alpha: 1)
+                : UIColor(red: 0.20, green: 0.54, blue: 0.96, alpha: 1)
+        }
         auxButton.addTarget(self, action: #selector(auxTapped), for: .touchUpInside)
         addSubview(auxButton)
 
-        timeButton.contentLayout = .stackedLabels
+        timeButton.contentLayout = .stackedRollingTime
         timeButton.restingColor = AppTheme.modeRest
         timeButton.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
         timeButton.pressedSurfaceColor = AppTheme.pressed
         timeButton.secondaryLabel.font = AppTheme.futuraDemi(9.5)
         timeButton.secondaryLabel.textColor = AppTheme.muted
-        timeButton.primaryLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
-        timeButton.primaryLabel.textColor = AppTheme.ink
-        timeButton.primaryLabel.adjustsFontSizeToFitWidth = true
-        timeButton.primaryLabel.minimumScaleFactor = 0.8
         timeButton.addTarget(self, action: #selector(timeTapped), for: .touchUpInside)
         addSubview(timeButton)
 
         closeButton.contentLayout = .iconOnly
+        closeButton.customIconSide = 19
         closeButton.restingColor = .clear
         closeButton.hoverSurfaceColor = AppTheme.hover
         closeButton.pressedSurfaceColor = AppTheme.pressed
-        closeButton.iconView.image = UIImage(
-            systemName: "xmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
-        closeButton.iconView.tintColor = AppTheme.ink
+        closeButton.iconView.image = UIImage(named: "B01CloseGreen", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
         closeButton.accessibilityLabel = "Zeitmesser schließen"
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         addSubview(closeButton)
@@ -459,7 +609,8 @@ final class TimerBarView: UIView {
     private func computeMetrics() -> LayoutMetrics {
         let engine = TimerEngine.shared
         let isFinished = (engine.state == .finished)
-        let playW: CGFloat = isFinished ? 86 : btnH // Wider green "✓ Fertig" button when finished, square otherwise
+        // V101 (#8): Play/Pause and Close buttons are exact squares (`btnH × btnH`).
+        let playW: CGFloat = isFinished ? 86 : btnH
         let showAux: Bool
         switch engine.state {
         case .idle:
@@ -471,13 +622,11 @@ final class TimerBarView: UIView {
         }
         let auxW: CGFloat = 76 // 2:1 proportion (76 × 38)
         let timeStr = engine.formattedDisplayTime
-        let textW = ceil((timeStr as NSString).size(withAttributes: [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
-        ]).width)
+        let textW = timeButton.rollingDigits.preferredWidth(for: timeStr)
         let timeW: CGFloat = max(76, textW + 20)
-        let closeW: CGFloat = 34
+        let closeW: CGFloat = btnH // Exact square `38 × 38` matching Play/Pause!
 
-        var total = padH * 2 + playW + gap + timeW + gap + closeW
+        var total = padEdge * 2 + playW + gap + timeW + gap + closeW
         if showAux { total += auxW + gap }
         return LayoutMetrics(playW: playW, auxW: auxW, showAux: showAux,
                              timeW: timeW, closeW: closeW, totalWidth: total)
@@ -488,30 +637,43 @@ final class TimerBarView: UIView {
         let green = AppTheme.penSelection
         let greenHover = green.withAlphaComponent(0.88)
         let greenPressed = UIColor(red: 0.25, green: 0.50, blue: 0.30, alpha: 1)
+        let lightSurface = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.24, alpha: 1)
+                : UIColor(white: 0.955, alpha: 1)
+        }
+        let lightHover = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.30, alpha: 1)
+                : UIColor(white: 0.91, alpha: 1)
+        }
+        let lightPressed = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.35, alpha: 1)
+                : UIColor(white: 0.87, alpha: 1)
+        }
 
         switch engine.state {
         case .idle, .paused:
             playPauseButton.contentLayout = .iconOnly
-            playPauseButton.restingColor = green
-            playPauseButton.hoverSurfaceColor = greenHover
-            playPauseButton.pressedSurfaceColor = greenPressed
-            playPauseButton.iconView.image = UIImage(
-                systemName: "play.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold))
-            playPauseButton.iconView.tintColor = .white
+            playPauseButton.customIconSide = 21
+            playPauseButton.restingColor = lightSurface
+            playPauseButton.hoverSurfaceColor = lightHover
+            playPauseButton.pressedSurfaceColor = lightPressed
+            playPauseButton.iconView.image = UIImage(named: "B01PlayGreen", in: .module, compatibleWith: nil)?
+                .withRenderingMode(.alwaysOriginal)
             playPauseButton.isEnabled = engine.canStart
             playPauseButton.alpha = engine.canStart ? 1.0 : 0.45
             playPauseButton.accessibilityLabel = "Starten"
 
         case .running:
             playPauseButton.contentLayout = .iconOnly
-            playPauseButton.restingColor = AppTheme.modeRest
-            playPauseButton.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
-            playPauseButton.pressedSurfaceColor = AppTheme.pressed
-            playPauseButton.iconView.image = UIImage(
-                systemName: "pause.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold))
-            playPauseButton.iconView.tintColor = AppTheme.ink
+            playPauseButton.customIconSide = 21
+            playPauseButton.restingColor = lightSurface
+            playPauseButton.hoverSurfaceColor = lightHover
+            playPauseButton.pressedSurfaceColor = lightPressed
+            playPauseButton.iconView.image = UIImage(named: "B01PauseGreen", in: .module, compatibleWith: nil)?
+                .withRenderingMode(.alwaysOriginal)
             playPauseButton.isEnabled = true
             playPauseButton.alpha = 1.0
             playPauseButton.accessibilityLabel = "Pausieren"
@@ -544,8 +706,21 @@ final class TimerBarView: UIView {
         }
 
         timeButton.secondaryLabel.text = engine.mode.title
-        timeButton.primaryLabel.text = engine.formattedDisplayTime
-        let timeTappable = (engine.state != .running)
+        let newSeconds = engine.currentSeconds
+        let prevSeconds = lastRenderedSeconds
+        lastRenderedSeconds = newSeconds
+        let rollUp: Bool
+        if let prev = prevSeconds, prev != newSeconds {
+            rollUp = newSeconds > prev
+        } else {
+            rollUp = (engine.mode == .stopwatch)
+        }
+        timeButton.rollingDigits.setText(engine.formattedDisplayTime,
+                                         rollUp: rollUp,
+                                         animated: prevSeconds != nil && window != nil)
+
+        // V101 (#8): Popover may ONLY open in initial/idle state (NOT paused, running, or finished!).
+        let timeTappable = (engine.state == .idle)
         timeButton.isUserInteractionEnabled = timeTappable
         timeButton.isPencilHovered = timeTappable ? timeButton.isPencilHovered : false
         timeButton.accessibilityLabel = "\(engine.mode.title) \(engine.formattedDisplayTime)"
@@ -559,7 +734,7 @@ final class TimerBarView: UIView {
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 12).cgPath
         let m = computeMetrics()
         let y = (bounds.height - btnH) * 0.5
-        var x = padH
+        var x = padEdge
 
         playPauseButton.setRestingFrame(CGRect(x: x, y: y, width: m.playW, height: btnH))
         x += m.playW + gap
@@ -577,7 +752,11 @@ final class TimerBarView: UIView {
 
     @objc private func playPauseTapped() {
         onActionFeedback?(playPauseButton, playPauseButton.wasPressedByPencil)
+        let willStart = (TimerEngine.shared.state == .idle || TimerEngine.shared.state == .paused) && TimerEngine.shared.canStart
         TimerEngine.shared.togglePlayPause()
+        if willStart {
+            onPlayStarted?()
+        }
     }
 
     @objc private func auxTapped() {
@@ -590,7 +769,7 @@ final class TimerBarView: UIView {
     }
 
     @objc private func timeTapped() {
-        guard TimerEngine.shared.state != .running else { return }
+        guard TimerEngine.shared.state == .idle else { return }
         onTimeButtonTapped?(timeButton, timeButton.wasPressedByPencil)
     }
 
@@ -600,7 +779,67 @@ final class TimerBarView: UIView {
     }
 }
 
-// MARK: - Zeitmesser Popover ("Timer" | "Stoppuhr" + Live Duration Picker)
+// MARK: - Mode Selector Card With Blattwerk Green Icon
+
+private final class ZeitmesserModeCardButton: AccessoryButton {
+    let iconView = UIImageView()
+    let titleTextLabel = UILabel()
+
+    init(title: String, iconName: String) {
+        super.init(frame: .zero)
+        restingColor = AppTheme.modeRest
+        selectedSurfaceColor = AppTheme.penSelection.withAlphaComponent(0.18)
+        hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
+        pressedSurfaceColor = AppTheme.pressed
+        animatePressScale = true
+        layer.cornerRadius = 13
+        layer.cornerCurve = .continuous
+
+        iconView.image = UIImage(named: iconName, in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        titleTextLabel.text = title
+        titleTextLabel.font = AppTheme.futuraDemi(14.5)
+        titleTextLabel.textColor = AppTheme.ink
+        titleTextLabel.textAlignment = .left
+        titleTextLabel.isUserInteractionEnabled = false
+        addSubview(titleTextLabel)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(title:iconName:)") }
+
+    func setActive(_ active: Bool) {
+        isSelectedMode = active
+        layer.borderWidth = active ? 1.6 : 0
+        layer.borderColor = active ? AppTheme.penSelection.cgColor : UIColor.clear.cgColor
+        titleTextLabel.textColor = active ? AppTheme.penSelection : AppTheme.ink
+    }
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        isPencilHovered = recognizer.state == .began || recognizer.state == .changed
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let iconSide: CGFloat = 20
+        let gap: CGFloat = 7
+        let textW = ceil(titleTextLabel.sizeThatFits(CGSize(width: bounds.width, height: bounds.height)).width)
+        let total = iconSide + gap + textW
+        let startX = max(8, (bounds.width - total) * 0.5)
+        iconView.frame = CGRect(x: startX, y: (bounds.height - iconSide) * 0.5,
+                                width: iconSide, height: iconSide)
+        titleTextLabel.frame = CGRect(x: startX + iconSide + gap, y: 0,
+                                      width: min(bounds.width - startX - iconSide - gap - 6, textW + 2),
+                                      height: bounds.height)
+    }
+}
+
+// MARK: - Zeitmesser Popover ("Timer" | "Stoppuhr" + Live Duration Picker With Pencil Haptics)
 
 final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPanel,
                                                  UIPickerViewDataSource, UIPickerViewDelegate {
@@ -610,10 +849,9 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
 
     private let heading = UILabel()
     private let close = GlassCloseButton(frame: .zero)
-    private let headerDivider = UIView()
 
-    private let timerModeButton = AccessoryButton(frame: .zero)
-    private let stopwatchModeButton = AccessoryButton(frame: .zero)
+    private let timerModeButton = ZeitmesserModeCardButton(title: "Timer", iconName: "B01TimerGreen")
+    private let stopwatchModeButton = ZeitmesserModeCardButton(title: "Stoppuhr", iconName: "B01StopwatchGreen")
 
     private let pickerContainer = UIView()
     private let hoursCaption = UILabel()
@@ -621,15 +859,36 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     private let secondsCaption = UILabel()
     private let picker = UIPickerView()
 
+    // V101 (#8): Apple Pencil haptic feedback when stepping Std. / Min. / Sek. wheels.
+    private var wheelCanvasFeedbackStorage: UIFeedbackGenerator?
+    private let wheelSelectionFeedback = UISelectionFeedbackGenerator()
+    private var wheelPollLink: CADisplayLink?
+    private var lastObservedWheelRows: [Int] = [-1, -1, -1]
+    private var wheelScrollViews: [UIScrollView] = []
+
+    @available(iOS 17.5, *)
+    private var wheelCanvasFeedback: UICanvasFeedbackGenerator {
+        if let cached = wheelCanvasFeedbackStorage as? UICanvasFeedbackGenerator { return cached }
+        let gen = UICanvasFeedbackGenerator(view: picker)
+        wheelCanvasFeedbackStorage = gen
+        return gen
+    }
+
     init() {
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = computePreferredSize()
     }
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
+    deinit {
+        wheelPollLink?.invalidate()
+        wheelPollLink = nil
+    }
+
     private func computePreferredSize() -> CGSize {
         let isTimer = (TimerEngine.shared.mode == .timer)
-        return CGSize(width: 316, height: isTimer ? 310 : 126)
+        // V101 (#8): No divider line -> slightly tighter clean vertical rhythm.
+        return CGSize(width: 316, height: isTimer ? 300 : 118)
     }
 
     override func viewDidLoad() {
@@ -646,11 +905,8 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         close.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(close)
 
-        headerDivider.backgroundColor = AppTheme.border
-        view.addSubview(headerDivider)
-
-        configureModeButton(timerModeButton, title: "Timer", action: #selector(selectTimerMode))
-        configureModeButton(stopwatchModeButton, title: "Stoppuhr", action: #selector(selectStopwatchMode))
+        timerModeButton.addTarget(self, action: #selector(selectTimerMode), for: .touchUpInside)
+        stopwatchModeButton.addTarget(self, action: #selector(selectStopwatchMode), for: .touchUpInside)
         view.addSubview(timerModeButton)
         view.addSubview(stopwatchModeButton)
 
@@ -673,24 +929,82 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         applyModeVisuals()
     }
 
-    private func configureModeButton(_ button: AccessoryButton, title: String, action: Selector) {
-        button.restingColor = AppTheme.modeRest
-        button.selectedSurfaceColor = AppTheme.penSelection
-        button.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
-        button.pressedSurfaceColor = AppTheme.pressed
-        button.animatePressScale = true
-        button.layer.cornerRadius = 13
-        button.layer.cornerCurve = .continuous
-        button.setTitle(title, for: .normal)
-        button.titleLabel?.font = AppTheme.futuraDemi(15)
-        button.addTarget(self, action: action, for: .touchUpInside)
-        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleModeHover(_:)))
-        button.addGestureRecognizer(hover)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        startWheelHapticMonitor()
     }
 
-    @objc private func handleModeHover(_ recognizer: UIHoverGestureRecognizer) {
-        guard let btn = recognizer.view as? AccessoryButton else { return }
-        btn.isPencilHovered = recognizer.state == .began || recognizer.state == .changed
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopWheelHapticMonitor()
+    }
+
+    private func startWheelHapticMonitor() {
+        stopWheelHapticMonitor()
+        wheelScrollViews = collectScrollViews(in: picker)
+        lastObservedWheelRows = [
+            picker.selectedRow(inComponent: 0),
+            picker.selectedRow(inComponent: 1),
+            picker.selectedRow(inComponent: 2)
+        ]
+        if #available(iOS 17.5, *) { wheelCanvasFeedback.prepare() }
+        wheelSelectionFeedback.prepare()
+        let link = CADisplayLink(target: self, selector: #selector(pollPickerWheelsForHaptics))
+        link.add(to: .main, forMode: .common)
+        wheelPollLink = link
+    }
+
+    private func stopWheelHapticMonitor() {
+        wheelPollLink?.invalidate()
+        wheelPollLink = nil
+        wheelScrollViews.removeAll()
+    }
+
+    private func collectScrollViews(in root: UIView) -> [UIScrollView] {
+        var result: [UIScrollView] = []
+        for sub in root.subviews {
+            if let sv = sub as? UIScrollView {
+                result.append(sv)
+            } else {
+                result.append(contentsOf: collectScrollViews(in: sub))
+            }
+        }
+        return result
+    }
+
+    @objc private func pollPickerWheelsForHaptics() {
+        guard !pickerContainer.isHidden, picker.window != nil else { return }
+        if wheelScrollViews.count < 3 {
+            wheelScrollViews = collectScrollViews(in: picker)
+        }
+        // Sort left-to-right into components 0 (Std.), 1 (Min.), 2 (Sek.)
+        let ordered = wheelScrollViews
+            .filter { $0.window != nil && $0.bounds.height > 40 }
+            .sorted { a, b in
+                a.convert(CGPoint(x: a.bounds.midX, y: 0), to: picker).x <
+                    b.convert(CGPoint(x: b.bounds.midX, y: 0), to: picker).x
+            }
+        let rowH: CGFloat = 34
+        for comp in 0..<min(3, ordered.count) {
+            let sv = ordered[comp]
+            guard sv.isTracking || sv.isDragging || sv.isDecelerating else { continue }
+            let approxRow = Int(((sv.contentOffset.y + sv.adjustedContentInset.top) / rowH).rounded())
+            if approxRow != lastObservedWheelRows[comp] {
+                lastObservedWheelRows[comp] = approxRow
+                emitWheelStepHaptic(forComponent: comp)
+            }
+        }
+    }
+
+    private func emitWheelStepHaptic(forComponent component: Int) {
+        let colW = max(1, picker.bounds.width / 3)
+        let center = CGPoint(x: (CGFloat(component) + 0.5) * colW, y: picker.bounds.midY)
+        if #available(iOS 17.5, *) {
+            wheelCanvasFeedback.alignmentOccurred(at: center)
+            wheelCanvasFeedback.prepare()
+        }
+        wheelSelectionFeedback.selectionChanged()
+        wheelSelectionFeedback.prepare()
     }
 
     private func syncWheelsFromEngine(animated: Bool) {
@@ -701,14 +1015,13 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         picker.selectRow(h, inComponent: 0, animated: animated)
         picker.selectRow(m, inComponent: 1, animated: animated)
         picker.selectRow(s, inComponent: 2, animated: animated)
+        lastObservedWheelRows = [h, m, s]
     }
 
     private func applyModeVisuals() {
         let isTimer = (TimerEngine.shared.mode == .timer)
-        timerModeButton.isSelectedMode = isTimer
-        stopwatchModeButton.isSelectedMode = !isTimer
-        timerModeButton.setTitleColor(isTimer ? .white : AppTheme.ink, for: .normal)
-        stopwatchModeButton.setTitleColor(!isTimer ? .white : AppTheme.ink, for: .normal)
+        timerModeButton.setActive(isTimer)
+        stopwatchModeButton.setActive(!isTimer)
         pickerContainer.isHidden = !isTimer
         preferredContentSize = computePreferredSize()
     }
@@ -740,18 +1053,17 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
-        heading.frame = CGRect(x: 60, y: 16, width: max(80, w - 120), height: 32)
-        close.frame = CGRect(x: w - 56, y: 11, width: 42, height: 42)
-        headerDivider.frame = CGRect(x: 16, y: 60, width: w - 32, height: 1)
+        heading.frame = CGRect(x: 60, y: 15, width: max(80, w - 120), height: 32)
+        close.frame = CGRect(x: w - 54, y: 10, width: 42, height: 42)
 
         let pad: CGFloat = 16
         let gap: CGFloat = 8
         let tabW = (w - pad * 2 - gap) * 0.5
-        timerModeButton.setRestingFrame(CGRect(x: pad, y: 70, width: tabW, height: 42))
-        stopwatchModeButton.setRestingFrame(CGRect(x: pad + tabW + gap, y: 70, width: tabW, height: 42))
+        timerModeButton.setRestingFrame(CGRect(x: pad, y: 60, width: tabW, height: 44))
+        stopwatchModeButton.setRestingFrame(CGRect(x: pad + tabW + gap, y: 60, width: tabW, height: 44))
 
         if !pickerContainer.isHidden {
-            let top: CGFloat = 122
+            let top: CGFloat = 114
             let h = max(140, view.bounds.height - top - 8)
             pickerContainer.frame = CGRect(x: pad, y: top, width: w - pad * 2, height: h)
             let colW = pickerContainer.bounds.width / 3
@@ -783,13 +1095,18 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
                     reusing view: UIView?) -> UIView {
         let lbl = (view as? UILabel) ?? UILabel()
         lbl.textAlignment = .center
-        lbl.font = UIFont.monospacedDigitSystemFont(ofSize: 20, weight: .semibold)
+        // V101 (#8): Use app font (`AppTheme.futuraDemi`) for picker digits!
+        lbl.font = AppTheme.futuraDemi(20)
         lbl.textColor = AppTheme.ink
         lbl.text = String(format: "%02d", row)
         return lbl
     }
 
     func pickerView(_ pickerView: UIPickerView, didSelectRow row: Int, inComponent component: Int) {
+        if lastObservedWheelRows.indices.contains(component) && lastObservedWheelRows[component] != row {
+            lastObservedWheelRows[component] = row
+            emitWheelStepHaptic(forComponent: component)
+        }
         let h = pickerView.selectedRow(inComponent: 0)
         let m = pickerView.selectedRow(inComponent: 1)
         let s = pickerView.selectedRow(inComponent: 2)

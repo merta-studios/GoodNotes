@@ -499,6 +499,7 @@ final class FormsDockView: UIView {
         colorDot.backgroundColor = col
         colorArrow.tintColor = Self.isLightColor(col) ? .black : .white
         colorButton.isActiveSwatch = true
+        refreshShapeIcons()
     }
 
     private static func isLightColor(_ color: UIColor) -> Bool {
@@ -507,19 +508,23 @@ final class FormsDockView: UIView {
         return (0.299 * r + 0.587 * g + 0.114 * b) > 0.62
     }
 
-    /// V97 (#8): Live vector glyphs for the 4 preset shape sub-tools reflecting current
-    /// Forms fill opacity and corner rounding in real time (white when selected on green pill).
-    private static func shapeVectorIcon(for kind: FormsSubTool,
-                                        selected: Bool,
-                                        traits: UITraitCollection) -> UIImage {
+    /// V97 (#8) / V101 (#1): Live vector glyphs for the 4 preset shape sub-tools reflecting
+    /// current Forms fill, opacity, color, and corner rounding in real time (white when selected
+    /// on the green selection pill so contrast stays crisp).
+    static func shapeVectorIcon(for kind: FormsSubTool,
+                                selected: Bool,
+                                traits: UITraitCollection) -> UIImage {
         let size = CGSize(width: 28, height: 28)
         let dark = traits.userInterfaceStyle == .dark
         let prefs = FormsToolPreferences.shared
         let fillOpacity = CGFloat(prefs.effectiveFillOpacity)
         let cornerRounding = CGFloat(prefs.effectiveCornerRounding)
-        let strokeColor: UIColor = selected
-            ? .white
-            : (dark ? UIColor(white: 0.80, alpha: 1) : UIColor(white: 0.34, alpha: 1))
+        let rawColor = PenPalette.color(prefs.colorHex)
+        var rC: CGFloat = 0, gC: CGFloat = 0, bC: CGFloat = 0, aC: CGFloat = 1
+        rawColor.getRed(&rC, green: &gC, blue: &bC, alpha: &aC)
+        let luma = 0.299 * rC + 0.587 * gC + 0.114 * bC
+        let needsContrastRim = !selected && ((dark && luma < 0.16) || (!dark && luma > 0.88))
+        let strokeColor: UIColor = selected ? .white : rawColor
         let fillColor: UIColor = fillOpacity > 0.001
             ? strokeColor.withAlphaComponent(min(0.92, fillOpacity * 0.85))
             : .clear
@@ -591,6 +596,13 @@ final class FormsDockView: UIView {
             if fillOpacity > 0.001 {
                 fillColor.setFill()
                 path.fill()
+            }
+            if needsContrastRim {
+                let rimColor = dark ? UIColor.white.withAlphaComponent(0.32) : UIColor.black.withAlphaComponent(0.24)
+                path.lineWidth = 3.2
+                rimColor.setStroke()
+                path.stroke()
+                path.lineWidth = 2.1
             }
             strokeColor.setStroke()
             path.stroke()

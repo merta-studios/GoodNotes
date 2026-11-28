@@ -885,11 +885,10 @@ enum DynamicCurveGeometry {
                         endArrowhead: endArrow)
     }
 
-    /// V97 (#15): Smart `.mixed` ("Beides") Forms classifier:
+    /// V97 (#15) / V101 (#2): Smart `.mixed` ("Beides") Forms classifier:
     /// - Closed geometric shape candidates -> exact Draw Shape logic (with rounding)
-    /// - Straight lines -> Dynamic Elbow (if near 90° axes) or Dynamic Curve (NEVER plain `.line`)
-    /// - Multi-segment open structures -> Dynamic Elbow if all segments near 90°, else Draw Shape `.polyline` or Dynamic Curve
-    /// - Curved strokes -> Dynamic Curve
+    /// - Open orthogonal L/Z/U/staircase strokes with distinct ~90° bends -> `.dynamicElbow`
+    /// - Straight lines & curved open strokes -> `.dynamicCurve` (NEVER composite open `.polyline`)
     static func classifyMixedFormsStroke(
         samples: [StrokeSample],
         pageWidth: CGFloat,
@@ -904,9 +903,6 @@ enum DynamicCurveGeometry {
 
         // 1. Check Draw Shape recognition first for CLOSED geometric shapes ONLY
         // (rectangle, circle, ellipse, triangle, closed custom polygon).
-        // V100 (#2): In "Beides" (.mixed) mode, NEVER emit open composite `.polyline`
-        // strokes — ONLY emit closed geometric shapes when closed; every open stroke
-        // converts cleanly to a Dynamic Curve (`.dynamicCurve`).
         if let recognized = ShapeRecognition.recognize(samples, pageWidth: pageWidth) {
             switch recognized.kind {
             case .rectangle, .circle, .ellipse:
@@ -922,17 +918,152 @@ enum DynamicCurveGeometry {
                                 start: recognized.start, end: recognized.end,
                                 vertices: [recognized.start, recognized.end],
                                 startArrowhead: startArrow, endArrowhead: endArrow)
-            case .curve, .polyline:
-                return fitDynamicCurve(samples: samples,
-                                       startArrow: startArrow, endArrow: endArrow)
             case .dynamicCurve, .dynamicElbow:
                 return recognized
+            case .curve, .polyline:
+                break // Fall through to open-stroke Elbow vs. Dynamic Curve analysis below.
             }
         }
 
-        // Open stroke fallback: always convert to Dynamic Curve (never composite polyline).
+        // 2. V101 (#2): Strong Dynamic Elbow recognition in `.mixed` ("Beides") mode!
+        // Recognize L-shapes, Z-shapes, U-shapes, and multi-bend orthogonal strokes whenever
+        // the stroke clearly has >= 1 sharp ~90° turn between near-orthogonal H/V legs and
+        // hugs the orthogonalized elbow path closely (smooth curves/arcs stay `.dynamicCurve`).
+        if let elbowCandidate = detectStrongMixedDynamicElbow(
+            samples: samples,
+            totalLen: totalLen,
+            startArrow: startArrow,
+            endArrow: endArrow
+        ) {
+            return elbowCandidate
+        }
+
+        // 3. Open stroke fallback: Dynamic Curve (never composite open polyline).
         return fitDynamicCurve(samples: samples,
                                startArrow: startArrow, endArrow: endArrow)
+    }
+
+    /// Evaluates whether an open freehand stroke in `.mixed` mode is an intentional orthogonal
+    /// Dynamic Elbow (L / Z / U / staircase) rather than a smooth Dynamic Curve.
+    private static func detectStrongMixedDynamicElbow(
+        samples: [StrokeSample],
+        totalLen: CGFloat,
+        startArrow: FormsArrowheadStyle,
+        endArrow: FormsArrowheadStyle
+    ) -> InkShape? {
+        let aspect = InkGeometry.pageAspect
+        let pts = samples.map(\.point)
+        let first = pts[0], last = pts[pts.count - 1]
+        let chord = hypot(last.x - first.x, (last.y - first.y) * aspect)
+        let maxChordDev = maxDeviationFromSegment(pts, a: first, b: last)
+        // Must have a genuine bend away from the start-to-end straight chord.
+        guard maxChordDev >= max(0.014, chord * 0.09) else { return nil }
+
+        // Simplify the stroke to extract dominant straight legs.
+        let rdpTol = max(0.012, min(0.028, totalLen * 0.042))
+        let simplified = rdpSimplify(pts, tolerance: rdpTol)
+        guard simplified.count >= 3 else { return nil }
+
+        // Check that all meaningful simplified legs are near horizontal/vertical (within 24°),
+        // and count real ~90° alternating turns (52°...128°).
+        let maxAxisDeviationRad: CGFloat = 24.0 * .pi / 180.0
+        var meaningfulLegs: [(a: CGPoint, b: CGPoint, horiz: Bool, len: CGFloat)] = []
+        for i in 0..<(simplified.count - 1) {
+            let a = simplified[i], b = simplified[i + 1]
+            let dx = abs(b.x - a.x)
+            let dy = abs(b.y - a.y) * aspect
+            let segLen = hypot(dx, dy)
+            guard segLen >= max(0.012, totalLen * 0.07) else { continue }
+            let angle = atan2(dy, dx) // 0 = H, pi/2 = V
+            let nearH = angle <= maxAxisDeviationRad
+            let nearV = abs(angle - .pi / 2) <= maxAxisDeviationRad
+            guard nearH || nearV else { return nil }
+            meaningfulLegs.append((a, b, nearH, segLen))
+        }
+        guard meaningfulLegs.count >= 2 else { return nil }
+
+        var orthogonalTurns = 0
+        for i in 0..<(meaningfulLegs.count - 1) {
+            if meaningfulLegs[i].horiz != meaningfulLegs[i + 1].horiz {
+                orthogonalTurns += 1
+            }
+        }
+        guard orthogonalTurns >= 1 else { return nil }
+
+        // Fit the actual Dynamic Elbow and verify the raw stroke hugs the orthogonal legs
+        // tightly (smooth semicircles / C-curves bulge far away from the 90° corner or have
+        // large mean deviation from the elbow segments!).
+        guard let elbow = fitDynamicElbow(samples: samples,
+                                          startArrow: startArrow,
+                                          endArrow: endArrow),
+              elbow.vertices.count >= 3 else { return nil }
+
+        let corners = elbow.vertices
+        let physCorners = corners.map { CGPoint(x: $0.x, y: $0.y * aspect) }
+        var sumDist: CGFloat = 0
+        var maxDist: CGFloat = 0
+        for p in pts {
+            let pp = CGPoint(x: p.x, y: p.y * aspect)
+            var best = CGFloat.greatestFiniteMagnitude
+            for j in 0..<(physCorners.count - 1) {
+                let d = InkGeometry.distance(pp, to: physCorners[j], physCorners[j + 1])
+                if d < best { best = d }
+            }
+            sumDist += best
+            if best > maxDist { maxDist = best }
+        }
+        let meanDist = sumDist / CGFloat(max(1, pts.count))
+
+        // Compare against how closely raw samples hug a rounded elbow path too (since users
+        // naturally round corners slightly when drawing fast L/Z connectors!).
+        let elbowSampled = elbowPoints(corners: corners)
+        let physElbowSampled = elbowSampled.map { CGPoint(x: $0.x, y: $0.y * aspect) }
+        var sumRoundedDist: CGFloat = 0
+        var maxRoundedDist: CGFloat = 0
+        let strideStep = max(1, physElbowSampled.count / 64)
+        for p in pts {
+            let pp = CGPoint(x: p.x, y: p.y * aspect)
+            var best = CGFloat.greatestFiniteMagnitude
+            var j = 0
+            while j + strideStep < physElbowSampled.count {
+                let d = InkGeometry.distance(pp, to: physElbowSampled[j], physElbowSampled[j + strideStep])
+                if d < best { best = d }
+                j += strideStep
+            }
+            if j < physElbowSampled.count - 1 {
+                let d = InkGeometry.distance(pp, to: physElbowSampled[j], physElbowSampled[physElbowSampled.count - 1])
+                if d < best { best = d }
+            }
+            sumRoundedDist += best
+            if best > maxRoundedDist { maxRoundedDist = best }
+        }
+        let meanRoundedDist = sumRoundedDist / CGFloat(max(1, pts.count))
+
+        let effectiveMean = min(meanDist, meanRoundedDist)
+        let effectiveMax = min(maxDist, maxRoundedDist)
+        let maxAllowedMean = max(0.011, min(0.022, totalLen * 0.036))
+        let maxAllowedPeak = max(0.024, min(0.052, totalLen * 0.095))
+        guard effectiveMean <= maxAllowedMean && effectiveMax <= maxAllowedPeak else {
+            return nil
+        }
+
+        // Reject smooth single-arc C/U curves where the stroke never stays straight along
+        // at least 2 orthogonal legs (check fraction of samples lying close to straight legs).
+        let legBand = max(0.010, totalLen * 0.024)
+        var closeCount = 0
+        for p in pts {
+            let pp = CGPoint(x: p.x, y: p.y * aspect)
+            for j in 0..<(physCorners.count - 1) {
+                if InkGeometry.distance(pp, to: physCorners[j], physCorners[j + 1]) <= legBand {
+                    closeCount += 1
+                    break
+                }
+            }
+        }
+        let hugRatio = CGFloat(closeCount) / CGFloat(max(1, pts.count))
+        guard hugRatio >= 0.72 else { return nil }
+
+        return elbow
     }
 
     private static func areSegmentsOrthogonal(_ vertices: [CGPoint], toleranceDegrees: CGFloat) -> Bool {

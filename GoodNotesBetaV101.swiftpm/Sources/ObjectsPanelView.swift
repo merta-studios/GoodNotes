@@ -38,6 +38,33 @@ final class ObjectsBrowserView: UIView {
     private var dragOriginalAlphaTile: UIView?
     private let hapticSelection = UISelectionFeedbackGenerator()
     private let hapticImpact = UIImpactFeedbackGenerator(style: .medium)
+    private var canvasFeedbackStorage: UIFeedbackGenerator?
+
+    @available(iOS 17.5, *)
+    private var canvasFeedback: UICanvasFeedbackGenerator {
+        if let cached = canvasFeedbackStorage as? UICanvasFeedbackGenerator { return cached }
+        let gen = UICanvasFeedbackGenerator(view: self)
+        canvasFeedbackStorage = gen
+        return gen
+    }
+
+    private func emitReorderHaptic(at point: CGPoint, impact: Bool = false) {
+        if #available(iOS 17.5, *) {
+            if impact {
+                canvasFeedback.pathCompleted(at: point)
+            } else {
+                canvasFeedback.alignmentOccurred(at: point)
+            }
+            canvasFeedback.prepare()
+        }
+        if impact {
+            hapticImpact.impactOccurred()
+            hapticImpact.prepare()
+        } else {
+            hapticSelection.selectionChanged()
+            hapticSelection.prepare()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -284,7 +311,7 @@ final class ObjectsBrowserView: UIView {
         switch gesture.state {
         case .began:
             cancelActiveDrag()
-            hapticImpact.impactOccurred()
+            emitReorderHaptic(at: locInSelf, impact: true)
             dragCategoryID = catID
             dragSourceIndex = sourceIndex
             dragCurrentIndex = sourceIndex
@@ -325,7 +352,7 @@ final class ObjectsBrowserView: UIView {
             let overDelete = dragDeleteZone.frame.insetBy(dx: -12, dy: -10).contains(locInSelf)
             if overDelete != isDragDeleteHighlighted {
                 isDragDeleteHighlighted = overDelete
-                hapticSelection.selectionChanged()
+                emitReorderHaptic(at: locInSelf)
                 UIView.animate(withDuration: 0.15) {
                     self.dragDeleteZone.transform = overDelete
                         ? CGAffineTransform(scaleX: 1.06, y: 1.06) : .identity
@@ -340,7 +367,7 @@ final class ObjectsBrowserView: UIView {
                     ObjectsLibraryStore.shared.moveObject(
                         inCategoryID: catID, from: currentIdx, to: hoveredIdx)
                     dragCurrentIndex = hoveredIdx
-                    hapticSelection.selectionChanged()
+                    emitReorderHaptic(at: locInSelf)
                     if let updatedCat = ObjectsLibraryStore.shared.category(withID: catID) {
                         currentPageView.updateOrderAnimated(
                             objects: updatedCat.objects,
@@ -379,7 +406,7 @@ final class ObjectsBrowserView: UIView {
                let cat = ObjectsLibraryStore.shared.category(withID: cid),
                cat.objects.indices.contains(idx) {
                 let objID = cat.objects[idx].id
-                hapticImpact.impactOccurred()
+                emitReorderHaptic(at: locInSelf, impact: true)
                 UIView.animate(withDuration: 0.18, animations: {
                     snap?.transform = CGAffineTransform(scaleX: 0.25, y: 0.25)
                     snap?.alpha = 0
@@ -856,6 +883,33 @@ final class ObjectsSettingsView: UIView {
     private var draggingIndex: Int?
     private let hapticSelection = UISelectionFeedbackGenerator()
     private let hapticImpact = UIImpactFeedbackGenerator(style: .medium)
+    private var canvasFeedbackStorage: UIFeedbackGenerator?
+
+    @available(iOS 17.5, *)
+    private var canvasFeedback: UICanvasFeedbackGenerator {
+        if let cached = canvasFeedbackStorage as? UICanvasFeedbackGenerator { return cached }
+        let gen = UICanvasFeedbackGenerator(view: self)
+        canvasFeedbackStorage = gen
+        return gen
+    }
+
+    private func emitReorderHaptic(at point: CGPoint, impact: Bool = false) {
+        if #available(iOS 17.5, *) {
+            if impact {
+                canvasFeedback.pathCompleted(at: point)
+            } else {
+                canvasFeedback.alignmentOccurred(at: point)
+            }
+            canvasFeedback.prepare()
+        }
+        if impact {
+            hapticImpact.impactOccurred()
+            hapticImpact.prepare()
+        } else {
+            hapticSelection.selectionChanged()
+            hapticSelection.prepare()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -964,7 +1018,7 @@ final class ObjectsSettingsView: UIView {
         let locInSelf = gesture.location(in: self)
         switch gesture.state {
         case .began:
-            hapticImpact.impactOccurred()
+            emitReorderHaptic(at: locInSelf, impact: true)
             draggingIndex = row.tag
             let snap = row.snapshotView(afterScreenUpdates: false) ?? UIView(frame: row.bounds)
             snap.frame = row.convert(row.bounds, to: self)
@@ -996,7 +1050,7 @@ final class ObjectsSettingsView: UIView {
                 rowViews.insert(moved, at: targetIdx)
                 for (i, rv) in rowViews.enumerated() { rv.tag = i }
                 draggingIndex = targetIdx
-                hapticSelection.selectionChanged()
+                emitReorderHaptic(at: locInSelf)
                 UIView.animate(withDuration: 0.20, delay: 0,
                                usingSpringWithDamping: 0.85, initialSpringVelocity: 0.2,
                                options: [.beginFromCurrentState, .allowUserInteraction]) {

@@ -151,22 +151,59 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         applyOutlineVisibilityState()
     }
 
-    private func applyOutlineVisibilityState() {
+    private func applyOutlineVisibilityState(animated: Bool = false) {
         let outlineHidden = canToggleNoOutline && hideOutline
-        patternRow.isHidden = !showPatterns || outlineHidden
-        value.isHidden = outlineHidden
-        slider.isHidden = outlineHidden
-        // V100 (#11): Keep "Abrundung" visible and editable even when "Kein Strich" is active!
-        roundingDivider.isHidden = !showRounding || outlineHidden
-        roundingLabel.isHidden = !showRounding
-        roundingSlider.isHidden = !showRounding
-        for tick in roundingTicks { tick.isHidden = !showRounding }
-        // V100 (#11): "Kein Strich" / "Strich aktivieren" sits below "Abrundung".
-        noOutlineDivider.isHidden = !canToggleNoOutline || (outlineHidden && !showRounding)
-        noOutlineButton.isHidden = !canToggleNoOutline
         if canToggleNoOutline {
             noOutlineButton.setLabel(outlineHidden ? "Strich aktivieren" : "Kein Strich",
                                      destructive: false)
+        }
+        let showStrokeControls = !outlineHidden
+        let showPatternControls = showPatterns && !outlineHidden
+        let showRoundingDiv = showRounding && !outlineHidden
+        let showNoOutlineDiv = canToggleNoOutline && (!outlineHidden || showRounding)
+
+        if !animated {
+            patternRow.isHidden = !showPatternControls
+            patternRow.alpha = showPatternControls ? 1 : 0
+            value.isHidden = !showStrokeControls
+            value.alpha = showStrokeControls ? 1 : 0
+            slider.isHidden = !showStrokeControls
+            slider.alpha = showStrokeControls ? 1 : 0
+            roundingDivider.isHidden = !showRoundingDiv
+            roundingDivider.alpha = showRoundingDiv ? 1 : 0
+            roundingLabel.isHidden = !showRounding
+            roundingSlider.isHidden = !showRounding
+            for tick in roundingTicks { tick.isHidden = !showRounding }
+            noOutlineDivider.isHidden = !showNoOutlineDiv
+            noOutlineDivider.alpha = showNoOutlineDiv ? 1 : 0
+            noOutlineButton.isHidden = !canToggleNoOutline
+            return
+        }
+
+        // Unhide any controls that are fading IN before animating their alpha smoothly.
+        if showPatternControls { patternRow.isHidden = false }
+        if showStrokeControls { value.isHidden = false; slider.isHidden = false }
+        if showRoundingDiv { roundingDivider.isHidden = false }
+        if showNoOutlineDiv { noOutlineDivider.isHidden = false }
+        roundingLabel.isHidden = !showRounding
+        roundingSlider.isHidden = !showRounding
+        for tick in roundingTicks { tick.isHidden = !showRounding }
+        noOutlineButton.isHidden = !canToggleNoOutline
+
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
+            self.patternRow.alpha = showPatternControls ? 1 : 0
+            self.value.alpha = showStrokeControls ? 1 : 0
+            self.slider.alpha = showStrokeControls ? 1 : 0
+            self.roundingDivider.alpha = showRoundingDiv ? 1 : 0
+            self.noOutlineDivider.alpha = showNoOutlineDiv ? 1 : 0
+        } completion: { _ in
+            let currentHidden = self.canToggleNoOutline && self.hideOutline
+            self.patternRow.isHidden = !self.showPatterns || currentHidden
+            self.value.isHidden = currentHidden
+            self.slider.isHidden = currentHidden
+            self.roundingDivider.isHidden = !self.showRounding || currentHidden
+            self.noOutlineDivider.isHidden = !self.canToggleNoOutline || (currentHidden && !self.showRounding)
         }
     }
 
@@ -174,7 +211,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         guard canToggleNoOutline else { return }
         hideOutline.toggle()
         preferredContentSize = computePreferredSize()
-        applyOutlineVisibilityState()
+        applyOutlineVisibilityState(animated: true)
         view.setNeedsLayout()
         onToggleHideOutline?(hideOutline)
         onBubbleSizeChange?()

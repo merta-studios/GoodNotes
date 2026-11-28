@@ -777,6 +777,16 @@ final class PencilKitProjectionView: UIView {
         }
     }
 
+    /// V101 (#11): True while a tile bake is queued or running off-main-thread.
+    /// Used by Lasso transform start/drop handoffs to wait for the exact atomic tile swap.
+    var hasPendingTileRefresh: Bool {
+        pendingFullRefresh || !pendingDirtyRects.isEmpty ||
+        highResolutionRefreshWork != nil || inFlightBakeGeneration != nil
+    }
+
+    /// V101 (#11): Monotonic revision token matching the latest committed/hidden tile mutation.
+    var tileRevisionToken: UInt64 { tileRevisionCounter }
+
     /// Keep the screen-resolved lift overlay until the viewport's committed
     /// layer tiles have caught up; at ordinary zoom the PencilKit canvases are
     /// already at device resolution, so no tile wait is needed.
@@ -1023,8 +1033,8 @@ final class PencilKitProjectionView: UIView {
             for container in highResolutionTileContainers {
                 container.isHidden = coveredRects.isEmpty
             }
-            CATransaction.commit()
             onCommittedTilesSwapped?()
+            CATransaction.commit()
             return
         }
 
@@ -1238,10 +1248,11 @@ final class PencilKitProjectionView: UIView {
                 self.syncCommittedCanvasVisibility()
                 // V88 (#3, #6, #7): Do NOT call refreshCrispObjects() after every
                 // normal pen tile bake — objects have their own revision/viewport cycle.
-                CATransaction.commit()
-                // Remove the live vector in the same run-loop turn in which the
-                // committed tiles became visible: no frame can show both.
+                // V101 (#11): Fire `onCommittedTilesSwapped` INSIDE the active CATransaction
+                // so newly baked tiles appear and the temporary live/transform overlay hides
+                // in ONE atomic render-server frame — zero double-alpha, zero blank frame!
                 self.onCommittedTilesSwapped?()
+                CATransaction.commit()
             }
         }
     }
@@ -1585,24 +1596,46 @@ final class PencilKitProjectionView: UIView {
 
     /// All strokes rendered by Layer 0 (paper highlighter) or Unified Layer 1
     /// (pen, shapes, pencil, tape, unlocked images, sticky notes + children, text boxes).
+    /// V101 (#6b): Tables live exclusively in vector `tableOverlay` and MUST NOT trigger
+    /// raster tile invalidations or full-page tile bakes when moved, resized, or edited!
     private static func tiledLayerSubset(_ strokes: [InkStroke]) -> [InkStroke] {
-        strokes.filter { !($0.isImage && $0.isLocked) && $0.tool != .eraser && $0.tool != .lasso }
+        strokes.filter {
+            !($0.isImage && $0.isLocked) && !$0.isTable &&
+            $0.tool != .eraser && $0.tool != .lasso
+        }
+    }
+
+    /// V101 (#6b): Ultra-fast vector-only table update during 120 Hz table drag/resize.
+    /// Touches ZERO PencilKit drawings and ZERO raster tiles!
+    func updateTablesOnly(_ strokes: [InkStroke], revision: UInt64) {
+        committedRevision = revision
+        committedSourceStrokes = strokes
+        committedSourceCount = strokes.count
+        refreshTableOverlay()
     }
 
     func setCommitted(_ strokes: [InkStroke], revision: UInt64, force: Bool = false,
                       dirtyRects: [CGRect]? = nil,
                       preserveUnaffectedTiles: Bool = false,
-                      allowsHighResolutionRefresh: Bool = true) {
-        guard force || committedRevision != revision else { return }
-        // Only locked background images live outside the unified tile layers.
+                      allowsHighResolutionRefresh: Bool = true,
+                      clearHiddenStrokeIDs: Bool = false) {
+        let clearedHidden = clearHiddenStrokeIDs && !hiddenStrokeIDs.isEmpty
+        if clearedHidden {
+            hiddenStrokeIDs.removeAll()
+        }
+        guard force || clearedHidden || committedRevision != revision else { return }
+        // Only locked background images & vector tables live outside the unified tile layers.
         // Never short-circuit if a recent `setHiddenStrokeIDs(..., allowsHighResolutionRefresh: false)`
-        // left tiles stale (e.g. zero-motion double-tap on a Sticky Note or unedited Text Box).
-        if !tilesNeedRefreshAfterHiddenChange &&
+        // left tiles stale (e.g. zero-motion double-tap on a Sticky Note or unedited Text Box),
+        // or if we just cleared hiddenStrokeIDs atomically on drop!
+        if !clearedHidden &&
+           !tilesNeedRefreshAfterHiddenChange &&
            hasCommittedPaperInkProjection &&
            Self.tiledLayerSubset(committedSourceStrokes) == Self.tiledLayerSubset(strokes) {
             committedRevision = revision
             committedSourceStrokes = strokes
             committedSourceCount = strokes.count
+            refreshTableOverlay()
             refreshCrispObjects(scope: .underlay, contentChanged: true)
             onCommittedTilesSwapped?()
             return
@@ -1613,6 +1646,11 @@ final class PencilKitProjectionView: UIView {
             if baselineValidTileRevision == nil {
                 baselineValidTileRevision = tileRevisionCounter
             }
+        } else if clearedHidden && !zoomTiles.isEmpty {
+            // V101 (#11): During an atomic drop-commit handoff where zoom tiles already cover
+            // the viewport (and still hide the dropped strokes!), NEVER uncover `committedCanvases[0]`
+            // early! Keep the old masked tiles visible while baking replacements off-main-thread
+            // so `lassoTransformPreviewView` swaps with the new tiles in ONE atomic frame!
         } else {
             // Structural full-page changes (undo, clear, z-reorder) replace
             // the tile set cleanly instead of leaving stale tiles behind.

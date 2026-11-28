@@ -14,6 +14,7 @@ enum SqueezeTool: String, CaseIterable, Equatable {
     case forms
     case note
     case laser
+    case ruler
     case table
     case timer
 
@@ -32,6 +33,7 @@ enum SqueezeTool: String, CaseIterable, Equatable {
         case .forms: return "Formen"
         case .note: return "Notizzettel"
         case .laser: return "Laser Pointer"
+        case .ruler: return "Lineal"
         case .table: return "Tabelle"
         case .timer: return "Zeitmesser"
         }
@@ -46,6 +48,8 @@ private class RadialCircleButton: UIControl {
         case thicknessTrigger
         case tool(String)
         case timer
+        case ruler
+        case formsSubTool(FormsSubTool)
         case laserMode(Bool)
         case thicknessOption(UIImage?)
         case colorSwatch(hex: String, roundedSquare: Bool, showsCheckmark: Bool)
@@ -257,10 +261,39 @@ private class RadialCircleButton: UIControl {
         case .timer:
             iconView.isHidden = false
             swatchView.isHidden = true
-            let useWhite = isToolSelected || dark
-            iconView.image = BlattwerkArtwork.fixed(
-                useWhite ? "G12TimerWhite" : "G12TimerBlack",
-                traits: traitCollection)
+            // V101 (#8): Use colored icon `g12-stoppuhr-farbe.png` when active!
+            if isToolSelected {
+                iconView.image = BlattwerkArtwork.fixed("G12TimerColor", traits: traitCollection)
+            } else {
+                iconView.image = BlattwerkArtwork.fixed(
+                    dark ? "G12TimerWhite" : "G12TimerBlack",
+                    traits: traitCollection)
+            }
+        case .ruler:
+            iconView.isHidden = false
+            swatchView.isHidden = true
+            // V101 (#13): Use colored icon `g12-lineal-farbe.png` when active!
+            if isToolSelected {
+                iconView.image = BlattwerkArtwork.fixed("G12RulerColor", traits: traitCollection)
+            } else {
+                iconView.image = BlattwerkArtwork.fixed(
+                    dark ? "G12RulerWhite" : "G12RulerBlack",
+                    traits: traitCollection)
+            }
+        case .formsSubTool(let subTool):
+            iconView.isHidden = false
+            swatchView.isHidden = true
+            if let base = subTool.blattwerkBase {
+                iconView.image = BlattwerkArtwork.image(
+                    base,
+                    selected: isToolSelected,
+                    traits: traitCollection)
+            } else {
+                iconView.image = FormsDockView.shapeVectorIcon(
+                    for: subTool,
+                    selected: isToolSelected,
+                    traits: traitCollection)
+            }
         case .laserMode(let isPoint):
             iconView.isHidden = false
             swatchView.isHidden = true
@@ -1001,6 +1034,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         case penThickness
         case penColor
         case noteColor
+        case formsSubTool
     }
 
     private struct ArcGeometry {
@@ -1054,6 +1088,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     var onSelectTool: ((SqueezeTool, Bool) -> Void)?
     /// V100 (#13): Independent Zeitmesser bar toggle directly from the Squeeze Bar tool strip.
     var onToggleTimer: ((Bool) -> Void)?
+    /// V101 (#13): Independent Lineal (Ruler) toggle directly from the Squeeze Bar tool strip.
+    var onToggleRuler: ((Bool) -> Void)?
+    /// V101 (#1): Forms sub-tool picker in the Squeeze Bar outer arc bar.
+    var onSelectFormsSubTool: ((FormsSubTool, Bool) -> Void)?
     var onSelectLassoMode: ((LassoMode, Bool) -> Void)?
     var onSelectLaserPointMode: ((Bool, Bool) -> Void)?
     var onSelectEraserSize: ((Int, Bool) -> Void)?
@@ -1080,6 +1118,21 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         didSet {
             guard isTimerActive != oldValue else { return }
             syncToolButtons()
+        }
+    }
+    /// V101 (#13): Independent Lineal toggle highlighted green in the Squeeze Bar.
+    var isRulerActive: Bool = false {
+        didSet {
+            guard isRulerActive != oldValue else { return }
+            syncToolButtons()
+        }
+    }
+    /// V101 (#1): Active Forms sub-tool synced with `FormsToolPreferences` & `FormsDockView`.
+    var activeFormsSubTool: FormsSubTool = FormsToolPreferences.shared.selectedSubTool {
+        didSet {
+            guard activeFormsSubTool != oldValue else { return }
+            syncRightExtensionVisuals()
+            updateOuterFormsSelection()
         }
     }
     var lassoIsBoxMode: Bool = false {
@@ -1158,6 +1211,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         RadialCircleButton(frame: .zero)
     ]
     private var outerColorButtons: [RadialCircleButton] = []
+    private var outerFormsButtons: [RadialCircleButton] = []
 
     /// V96 (#8): Wraps all normal inner Squeeze Bar visuals so circular Undo/Redo scrubbing
     /// fades them out atomically while the Undo knob glides over the circular scrub ring.
@@ -1429,9 +1483,9 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             return 3
         case .lasso, .mainPen, .highlighter, .pencil, .tape, .drawShape, .laser:
             return 2
-        case .note:
+        case .note, .forms:
             return 1
-        case .text, .stickers, .images, .forms, .table, .timer:
+        case .text, .stickers, .images, .ruler, .table, .timer:
             return 0
         }
     }
@@ -1467,6 +1521,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         case .forms: return "BWFormsTool"
         case .note: return "BWNote"
         case .laser: return "BWLaser"
+        case .ruler: return "G12Ruler"
         case .table: return "B01Table"
         case .timer: return "G12Timer"
         }
@@ -1477,6 +1532,9 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             if tool == .timer {
                 button.artworkStyle = .timer
                 button.isToolSelected = isTimerActive
+            } else if tool == .ruler {
+                button.artworkStyle = .ruler
+                button.isToolSelected = isRulerActive
             } else {
                 button.artworkStyle = .tool(toolIconBase(for: tool))
                 button.isToolSelected = (tool == selectedTool)
@@ -1487,7 +1545,8 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     private func handleSelectedToolChanged(animated: Bool) {
         syncToolButtons()
         // Close any tool-specific outer bar when switching tools.
-        if activeOuterBar == .penThickness || activeOuterBar == .penColor || activeOuterBar == .noteColor {
+        if activeOuterBar == .penThickness || activeOuterBar == .penColor ||
+           activeOuterBar == .noteColor || activeOuterBar == .formsSubTool {
             setActiveOuterBar(.none, animated: animated)
         }
 
@@ -1582,6 +1641,15 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             btn0.isActionActive = (activeOuterBar == .noteColor)
             btn0.accessibilityLabel = "Notizzettelfarbe"
 
+        case .forms:
+            // V101 (#1): Forms right extension mirrors Note's 1-slot extension, displaying
+            // the active Forms sub-tool (including live Fill, Opacity, Color, Rounded Corners).
+            btn0.artworkStyle = .formsSubTool(activeFormsSubTool)
+            btn0.iconSize = 25
+            btn0.isToolSelected = false
+            btn0.isActionActive = (activeOuterBar == .formsSubTool)
+            btn0.accessibilityLabel = activeFormsSubTool.title
+
         case .laser:
             btn0.artworkStyle = .laserMode(true)
             btn0.iconSize = 28
@@ -1615,6 +1683,16 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             refreshOuterThicknessGlyphs()
         }
         outerColorButtons.forEach { $0.refreshArtwork() }
+        outerFormsButtons.forEach { $0.refreshArtwork() }
+    }
+
+    /// V101 (#1): Re-renders live vector icons (e.g. Forms sub-tool buttons with live color,
+    /// fill opacity, and corner rounding) on the right extension & outer Forms bar.
+    func refreshAllButtonArtwork() {
+        syncRightExtensionVisuals()
+        if activeOuterBar == .formsSubTool || displayedOuterBar == .formsSubTool {
+            updateOuterFormsSelection()
+        }
     }
 
     // MARK: - Button Actions
@@ -1633,8 +1711,22 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             onToggleTimer?(sender.wasPressedByPencil)
             return
         }
+        if chosen == .ruler {
+            onToggleRuler?(sender.wasPressedByPencil)
+            return
+        }
         selectedTool = chosen
         onSelectTool?(chosen, sender.wasPressedByPencil)
+    }
+
+    @objc private func outerFormsSubToolTapped(_ sender: RadialCircleButton) {
+        let all = FormsSubTool.allCases
+        guard all.indices.contains(sender.tag) else { return }
+        let chosen = all[sender.tag]
+        activeFormsSubTool = chosen
+        syncRightExtensionVisuals()
+        updateOuterFormsSelection()
+        onSelectFormsSubTool?(chosen, sender.wasPressedByPencil)
     }
 
     @objc private func rightExtensionButtonTapped(_ sender: RadialCircleButton) {
@@ -1715,13 +1807,20 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         undoScrubButton.isActionAvailable = canUndo
         for (tool, button) in toolButtons {
             button.resetVisualState()
-            button.isToolSelected = (tool == selectedTool)
+            if tool == .timer {
+                button.isToolSelected = isTimerActive
+            } else if tool == .ruler {
+                button.isToolSelected = isRulerActive
+            } else {
+                button.isToolSelected = (tool == selectedTool)
+            }
         }
         rightExtButtons.forEach { $0.resetVisualState() }
         rightEraserButtons.forEach { $0.isPencilHovered = false }
         moveButton.resetVisualState()
         outerThicknessButtons.forEach { $0.resetVisualState() }
         outerColorButtons.forEach { $0.resetVisualState() }
+        outerFormsButtons.forEach { $0.resetVisualState() }
 
         setActiveOuterBar(.none, animated: false)
         syncRightExtensionVisuals()
@@ -1738,6 +1837,15 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             return (noteColors, activeNoteColorIndex, true)
         default:
             return ([], 0, false)
+        }
+    }
+
+    private func updateOuterFormsSelection() {
+        let all = FormsSubTool.allCases
+        for (idx, btn) in outerFormsButtons.enumerated() where all.indices.contains(idx) {
+            let sub = all[idx]
+            btn.isToolSelected = (sub == activeFormsSubTool)
+            btn.artworkStyle = .formsSubTool(sub)
         }
     }
 
@@ -1795,14 +1903,44 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                     roundedSquare: roundedSquare,
                     showsCheckmark: idx == selectedIdx)
             }
+            outerFormsButtons.forEach { $0.isHidden = true }
             if resetScroll {
                 // V96 (#3): Always open the Squeeze Bar color outer bar scrolled at the beginning (0).
                 outerColorScrollVelocity = 0
                 isDraggingOuterColorScroll = false
                 outerColorScrollOffset = 0
             }
+        } else if kind == .formsSubTool {
+            let all = FormsSubTool.allCases
+            if outerFormsButtons.count != all.count {
+                outerFormsButtons.forEach { $0.removeFromSuperview() }
+                outerFormsButtons.removeAll()
+                for (idx, sub) in all.enumerated() {
+                    let btn = RadialCircleButton(frame: .zero)
+                    btn.tag = idx
+                    btn.iconSize = 25
+                    btn.accessibilityLabel = sub.title
+                    btn.addTarget(self, action: #selector(outerFormsSubToolTapped(_:)), for: .touchUpInside)
+                    outerContentClipView.addSubview(btn)
+                    outerFormsButtons.append(btn)
+                }
+            }
+            for (idx, btn) in outerFormsButtons.enumerated() where all.indices.contains(idx) {
+                let sub = all[idx]
+                btn.isHidden = false
+                btn.isToolSelected = (sub == activeFormsSubTool)
+                btn.artworkStyle = .formsSubTool(sub)
+            }
+            outerColorButtons.forEach { $0.isHidden = true }
+            if resetScroll {
+                // V101 (#1): Always open the Forms outer arc bar scrolled at the beginning (0).
+                outerColorScrollVelocity = 0
+                isDraggingOuterColorScroll = false
+                outerColorScrollOffset = 0
+            }
         } else {
             outerColorButtons.forEach { $0.isHidden = true }
+            outerFormsButtons.forEach { $0.isHidden = true }
         }
     }
 
@@ -1946,6 +2084,22 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             btn.setPencilHovered(idx == hoveredOuterColorIdx)
         }
 
+        var hoveredOuterFormsIdx: Int? = nil
+        if canHover && insideOuter && activeOuterBar == .formsSubTool &&
+            !isDraggingOuterColorScroll {
+            var bestDist = Self.buttonDiameter * 0.54
+            for (idx, btn) in outerFormsButtons.enumerated() where !btn.isHidden {
+                let d = hypot(point.x - btn.center.x, point.y - btn.center.y)
+                if d <= bestDist {
+                    bestDist = d
+                    hoveredOuterFormsIdx = idx
+                }
+            }
+        }
+        for (idx, btn) in outerFormsButtons.enumerated() {
+            btn.setPencilHovered(idx == hoveredOuterFormsIdx)
+        }
+
         guard canHover else { return }
 
         // 5. Outer bar hover-trigger openings (strictly max 1 open globally)
@@ -1965,6 +2119,9 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         } else if mountedRightExtensionTool == .note, rightHits[0] {
             setActiveOuterBar(.noteColor, animated: true)
             return
+        } else if mountedRightExtensionTool == .forms, rightHits[0] {
+            setActiveOuterBar(.formsSubTool, animated: true)
+            return
         }
 
         // 6. Dismiss hover-opened outer bar ONLY when hovering somewhere else inside the inner bar
@@ -1981,7 +2138,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                     triggerAngle = geo.rightButtonAngles.indices.contains(0) ? geo.rightButtonAngles[0] : nil
                 case .penColor:
                     triggerAngle = geo.rightButtonAngles.indices.contains(1) ? geo.rightButtonAngles[1] : nil
-                case .noteColor:
+                case .noteColor, .formsSubTool:
                     triggerAngle = geo.rightButtonAngles.indices.contains(0) ? geo.rightButtonAngles[0] : nil
                 case .none:
                     triggerAngle = nil
@@ -2009,7 +2166,12 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     private func outerColorMaxOffset(for geo: ArcGeometry) -> CGFloat {
         let kind = activeOuterBar == .none ? displayedOuterBar : activeOuterBar
-        let count = CGFloat(activeColorsForOuterBar(kind).0.count)
+        let count: CGFloat
+        if kind == .formsSubTool {
+            count = CGFloat(FormsSubTool.allCases.count)
+        } else {
+            count = CGFloat(activeColorsForOuterBar(kind).0.count)
+        }
         guard count > 3 else { return 0 }
         let contentArcLength = Self.outerColorEdgeLead * 2.0 + max(0, count - 1) * Self.outerColorPitch
         return max(0, contentArcLength - geo.outerArcLength)
@@ -2026,7 +2188,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             return containsPath(geo.scrollWindowPath, point: location, tolerance: 6)
         }
         if gestureRecognizer === outerColorScrollPan {
-            guard activeOuterBar == .penColor || activeOuterBar == .noteColor,
+            guard activeOuterBar == .penColor || activeOuterBar == .noteColor || activeOuterBar == .formsSubTool,
                   outerColorMaxOffset(for: geo) > 0.5 else { return false }
             return containsPath(geo.outerPath, point: location, tolerance: 6)
         }
@@ -2096,6 +2258,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             lastOuterPanAngle = angle
             lastOuterPanTime = now
             for btn in outerColorButtons {
+                btn.setPencilHovered(false)
+                btn.isHighlighted = false
+            }
+            for btn in outerFormsButtons {
                 btn.setPencilHovered(false)
                 btn.isHighlighted = false
             }
@@ -2411,6 +2577,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                 outerArcLength = edgeMargin * 2.0 + n * Self.buttonDiameter + max(0, n - 1) * Self.rightButtonGap
             }
             outerCenterAngle = rTheta0 - stepSign * (12.0 / outerRadius)
+        case .formsSubTool:
+            // Scrollable arc bar for all 7 Forms sub-tools (identical proportion to Note/Pen color bar).
+            outerArcLength = edgeMargin * 2.0 + 3.5 * Self.outerColorPitch - 6.0
+            outerCenterAngle = rTheta0 - stepSign * (12.0 / outerRadius)
         }
 
         let outerSpan = outerArcLength / outerRadius
@@ -2541,12 +2711,15 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                                  y: geo.center.y + geo.outerRadius * sin(theta))
         }
 
-        // Dynamic color swatches (non-scrollable <= 3, scrollable 3.5-long when > 3)
+        // Dynamic color swatches & Forms sub-tools (scrollable 3.5-long when > 3)
         let isColorBar = (kind == .penColor || kind == .noteColor)
-        let maxOff = isColorBar ? outerColorMaxOffset(for: geo) : 0
-        if isColorBar {
+        let isFormsBar = (kind == .formsSubTool)
+        let isScrollableOuter = isColorBar || isFormsBar
+        let maxOff = isScrollableOuter ? outerColorMaxOffset(for: geo) : 0
+        if isScrollableOuter {
             let visibleMargin: CGFloat = d * 0.9
-            for (idx, btn) in outerColorButtons.enumerated() {
+            let buttons = isFormsBar ? outerFormsButtons : outerColorButtons
+            for (idx, btn) in buttons.enumerated() {
                 let itemArc = Self.outerColorEdgeLead + CGFloat(idx) * Self.outerColorPitch - outerColorScrollOffset
                 let inRange = itemArc >= -visibleMargin && itemArc <= geo.outerArcLength + visibleMargin
                 btn.isHidden = !inRange

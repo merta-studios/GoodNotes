@@ -473,6 +473,9 @@ final class AccessoryBubble: UIView {
         path.addQuadCurve(to: CGPoint(x: body.minX + rTL, y: body.minY),
                           controlPoint: CGPoint(x: body.minX, y: body.minY))
         path.close()
+        let boundsAnim = (layer.animation(forKey: "bounds.size") as? CABasicAnimation)
+            ?? (layer.animation(forKey: "bounds") as? CABasicAnimation)
+            ?? (layer.animation(forKey: "position") as? CABasicAnimation)
         if clipsContentToBody {
             contentView.frame = body
             let sameRadius = (rTL == rTR && rTR == rBR && rBR == rBL)
@@ -498,7 +501,17 @@ final class AccessoryBubble: UIView {
                                       controlPoint: CGPoint(x: b.minX, y: b.minY))
                 bodyMask.close()
                 let maskLayer = (contentView.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+                let oldMaskPath = maskLayer.presentation()?.path ?? maskLayer.path
                 maskLayer.frame = b
+                if let anim = boundsAnim, let oldMaskPath {
+                    let pathAnim = CABasicAnimation(keyPath: "path")
+                    pathAnim.fromValue = oldMaskPath
+                    pathAnim.toValue = bodyMask.cgPath
+                    pathAnim.duration = anim.duration
+                    pathAnim.timingFunction = anim.timingFunction
+                    pathAnim.fillMode = .backwards
+                    maskLayer.add(pathAnim, forKey: "path")
+                }
                 maskLayer.path = bodyMask.cgPath
                 contentView.layer.mask = maskLayer
             }
@@ -508,7 +521,17 @@ final class AccessoryBubble: UIView {
             contentView.layer.mask = nil
             contentView.layer.cornerRadius = 0
         }
+        let oldPath = shape.presentation()?.path ?? shape.path
         shape.frame = bounds
+        if let anim = boundsAnim, let oldPath {
+            let pathAnim = CABasicAnimation(keyPath: "path")
+            pathAnim.fromValue = oldPath
+            pathAnim.toValue = path.cgPath
+            pathAnim.duration = anim.duration
+            pathAnim.timingFunction = anim.timingFunction
+            pathAnim.fillMode = .backwards
+            shape.add(pathAnim, forKey: "path")
+        }
         shape.path = path.cgPath
         let needsVerticalScroll = contentView.contentSize.height > contentView.bounds.height + 1
         contentView.isScrollEnabled = needsVerticalScroll
