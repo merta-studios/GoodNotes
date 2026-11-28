@@ -15,6 +15,7 @@ enum SqueezeTool: String, CaseIterable, Equatable {
     case note
     case laser
     case table
+    case timer
 
     var accessibilityTitle: String {
         switch self {
@@ -32,6 +33,7 @@ enum SqueezeTool: String, CaseIterable, Equatable {
         case .note: return "Notizzettel"
         case .laser: return "Laser Pointer"
         case .table: return "Tabelle"
+        case .timer: return "Zeitmesser"
         }
     }
 }
@@ -43,6 +45,7 @@ private class RadialCircleButton: UIControl {
         case move
         case thicknessTrigger
         case tool(String)
+        case timer
         case laserMode(Bool)
         case thicknessOption(UIImage?)
         case colorSwatch(hex: String, roundedSquare: Bool, showsCheckmark: Bool)
@@ -250,6 +253,13 @@ private class RadialCircleButton: UIControl {
             iconView.image = BlattwerkArtwork.image(
                 base,
                 selected: isToolSelected,
+                traits: traitCollection)
+        case .timer:
+            iconView.isHidden = false
+            swatchView.isHidden = true
+            let useWhite = isToolSelected || dark
+            iconView.image = BlattwerkArtwork.fixed(
+                useWhite ? "G12TimerWhite" : "G12TimerBlack",
                 traits: traitCollection)
         case .laserMode(let isPoint):
             iconView.isHidden = false
@@ -650,7 +660,10 @@ private final class RadialHistoryScrubView: UIView {
             let count = max(1, spec.fullCircleSlots)
             let undoLimit = -CGFloat(spec.maxUndoReachable)
             let redoLimit = CGFloat(spec.maxRedoReachable)
-            let fadeRange: CGFloat = 3.5
+            // V100 (#1): Extend the behind-limit divider fade further back so reaching
+            // the max step makes the terminal divider completely transparent and smoothly
+            // fades the subsequent dividers further behind it.
+            let fadeRange: CGFloat = 5.0
             let distUndo = max(0, spec.currentStepFloat - undoLimit)
             let distRedo = max(0, redoLimit - spec.currentStepFloat)
             let proxUndo = max(0, min(1, 1.0 - distUndo / fadeRange))
@@ -664,10 +677,13 @@ private final class RadialHistoryScrubView: UIView {
 
             func behindAlpha(_ behind: Int) -> CGFloat {
                 switch behind {
-                case 0: return 0.0   // First divider directly behind limit: completely transparent
-                case 1: return 0.28  // 2nd behind limit: faintly visible again
-                case 2: return 0.58  // 3rd behind limit: clearly returning
-                case 3: return 0.84  // 4th behind limit: nearly full opacity
+                case 0: return 0.0   // Divider right at/past the limit: completely transparent
+                case 1: return 0.0   // 2nd behind limit: also transparent for clean open stop
+                case 2: return 0.14  // 3rd behind limit: faintly re-emerging
+                case 3: return 0.34  // 4th behind limit
+                case 4: return 0.56  // 5th behind limit
+                case 5: return 0.76  // 6th behind limit
+                case 6: return 0.90  // 7th behind limit
                 default: return 1.0
                 }
             }
@@ -692,11 +708,34 @@ private final class RadialHistoryScrubView: UIView {
         } else {
             let minSlot = -spec.undoDisplayedSteps
             let maxSlot = spec.redoDisplayedSteps
-            ctx.setStrokeColor(baseBorderColor.cgColor)
+            let undoLimit = -CGFloat(spec.maxUndoReachable)
+            let redoLimit = CGFloat(spec.maxRedoReachable)
+            let fadeRange: CGFloat = 4.0
+            let proxUndo = spec.maxUndoReachable > 0
+                ? max(0, min(1, 1.0 - max(0, spec.currentStepFloat - undoLimit) / fadeRange)) : 0
+            let proxRedo = spec.maxRedoReachable > 0
+                ? max(0, min(1, 1.0 - max(0, redoLimit - spec.currentStepFloat) / fadeRange)) : 0
+            func edgeFade(_ distFromEnd: Int) -> CGFloat {
+                switch distFromEnd {
+                case 0: return 0.0
+                case 1: return 0.25
+                case 2: return 0.55
+                case 3: return 0.82
+                default: return 1.0
+                }
+            }
             if minSlot < maxSlot {
                 for k in minSlot..<maxSlot {
+                    let fromUndoEnd = k - minSlot
+                    let fromRedoEnd = (maxSlot - 1) - k
+                    let alphaUndo = 1.0 - proxUndo * (1.0 - edgeFade(fromUndoEnd))
+                    let alphaRedo = 1.0 - proxRedo * (1.0 - edgeFade(fromRedoEnd))
+                    let factor = min(alphaUndo, alphaRedo)
+                    guard factor > 0.01 else { continue }
                     let theta = spec.startAngle + spec.redoSign * (CGFloat(k) + 0.5) * spec.anglePerStep
                     let c = cos(theta), s = sin(theta)
+                    ctx.setStrokeColor(UIColor(red: baseR, green: baseG, blue: baseB,
+                                               alpha: baseA * factor).cgColor)
                     ctx.move(to: CGPoint(x: spec.center.x + divInner * c,
                                          y: spec.center.y + divInner * s))
                     ctx.addLine(to: CGPoint(x: spec.center.x + divOuter * c,
@@ -1013,6 +1052,8 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     var onHistoryScrubChanged: ((Int, Bool) -> Void)?     // (stepCount, isRedo)
     var onHistoryScrubEnded: ((Bool) -> Void)?            // cancelled
     var onSelectTool: ((SqueezeTool, Bool) -> Void)?
+    /// V100 (#13): Independent Zeitmesser bar toggle directly from the Squeeze Bar tool strip.
+    var onToggleTimer: ((Bool) -> Void)?
     var onSelectLassoMode: ((LassoMode, Bool) -> Void)?
     var onSelectLaserPointMode: ((Bool, Bool) -> Void)?
     var onSelectEraserSize: ((Int, Bool) -> Void)?
@@ -1032,6 +1073,13 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             guard selectedTool != oldValue else { return }
             let animate = !isHidden && alpha > 0.01 && window != nil
             handleSelectedToolChanged(animated: animate)
+        }
+    }
+    /// V100 (#13): Independent Zeitmesser toggle highlighted green in the Squeeze Bar.
+    var isTimerActive: Bool = false {
+        didSet {
+            guard isTimerActive != oldValue else { return }
+            syncToolButtons()
         }
     }
     var lassoIsBoxMode: Bool = false {
@@ -1383,7 +1431,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             return 2
         case .note:
             return 1
-        case .text, .stickers, .images, .forms, .table:
+        case .text, .stickers, .images, .forms, .table, .timer:
             return 0
         }
     }
@@ -1420,13 +1468,19 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         case .note: return "BWNote"
         case .laser: return "BWLaser"
         case .table: return "B01Table"
+        case .timer: return "G12Timer"
         }
     }
 
     private func syncToolButtons() {
         for (tool, button) in toolButtons {
-            button.artworkStyle = .tool(toolIconBase(for: tool))
-            button.isToolSelected = (tool == selectedTool)
+            if tool == .timer {
+                button.artworkStyle = .timer
+                button.isToolSelected = isTimerActive
+            } else {
+                button.artworkStyle = .tool(toolIconBase(for: tool))
+                button.isToolSelected = (tool == selectedTool)
+            }
         }
     }
 
@@ -1575,6 +1629,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     @objc private func toolButtonTapped(_ sender: RadialCircleButton) {
         guard toolButtons.indices.contains(sender.tag) else { return }
         let chosen = toolButtons[sender.tag].0
+        if chosen == .timer {
+            onToggleTimer?(sender.wasPressedByPencil)
+            return
+        }
         selectedTool = chosen
         onSelectTool?(chosen, sender.wasPressedByPencil)
     }
@@ -2737,19 +2795,35 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             scrubSignedStep = targetSignedStep
             onHistoryScrubChanged?(abs(targetSignedStep), targetSignedStep > 0)
         }
-        updateHistoryScrubVisuals(using: geo)
+        updateHistoryScrubVisuals(using: geo, elasticSnap: didStepChange)
     }
 
-    private func updateHistoryScrubVisuals(using geo: ArcGeometry) {
-        // V99 (#2): Exact 1:1 angular lock directly on the Pencil/finger polar ray (clamped to limits).
+    private func updateHistoryScrubVisuals(using geo: ArcGeometry, elasticSnap: Bool = false) {
+        // V100 (#1): Crisp elastic detent snapping between dividers — the knob stays
+        // centered within its slot with taut rubber-band play (±0.20 slot) before popping
+        // elastically across each divider into the next slot!
         let stepFloat = scrubSignedAngle / Self.scrubAnglePerStep
-        let knobAngle = scrubStartAngle + scrubRedoSign * scrubSignedAngle
+        let slotCenter = CGFloat(scrubSignedStep)
+        let rawDelta = stepFloat - slotCenter
+        let elasticPlay = max(-0.20, min(0.20, rawDelta * 0.42))
+        let displayStep = slotCenter + elasticPlay
+        let knobAngle = scrubStartAngle + scrubRedoSign * displayStep * Self.scrubAnglePerStep
         let targetCenter = CGPoint(
             x: geo.center.x + geo.radius * cos(knobAngle),
             y: geo.center.y + geo.radius * sin(knobAngle))
 
-        undoScrubButton.layer.removeAnimation(forKey: "position")
-        undoScrubButton.center = targetCenter
+        if elasticSnap {
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.72, initialSpringVelocity: 0.9,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.undoScrubButton.center = targetCenter
+            }
+        } else {
+            UIView.animate(withDuration: 0.07, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                self.undoScrubButton.center = targetCenter
+            }
+        }
 
         historyScrubOverlay.spec = RadialHistoryScrubView.Spec(
             center: geo.center,

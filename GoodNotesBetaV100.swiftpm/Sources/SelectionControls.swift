@@ -125,6 +125,7 @@ final class SelectionActionBar: UIView {
     var allowsPointsMode = false { didSet { setNeedsLayout() } }
     var allowsCropImage = false { didSet { setNeedsLayout() } }
     var allowsResize = true { didSet { setNeedsLayout() } }
+    var allowsDuplicate = true { didSet { setNeedsLayout() } }
     var noteAction: SelectionAction? { didSet { setNeedsLayout() } }
     private var lastTextFormatting = TextFormatting()
     private var lastActiveTextAction: SelectionAction?
@@ -139,6 +140,7 @@ final class SelectionActionBar: UIView {
             if pair.0 == .recolor && !allowsRecolor { return false }
             if Self.textActionSet.contains(pair.0) && !allowsTextActions { return false }
             if pair.0 == .resize && (resizing || !allowsResize) { return false }
+            if pair.0 == .duplicate && !allowsDuplicate { return false }
             if pair.0 == .fold || pair.0 == .unfold {
                 return pair.0 == noteAction
             }

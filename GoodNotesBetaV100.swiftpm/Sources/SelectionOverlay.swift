@@ -46,17 +46,40 @@ final class SelectionOverlay: UIView {
     var highlightedArrowEndpoint: CGPoint? {
         didSet { if oldValue != highlightedArrowEndpoint { setNeedsDisplay() } }
     }
-    /// V99 (#10): Custom table Resize mode visuals — cell-edge pill grips only, no standard box.
+    /// V100 (#12): Overhauled Table Resize Mode visuals — outer bounding box with screen-fixed
+    /// margin (extra right & bottom margin for two round green `+` buttons), 4 corner & 4 edge
+    /// handles, green circular line-divider dots (`c >= 1` top, `r >= 1` left), and red
+    /// drag-to-delete column/row highlight with shadow + red trash badge at the touch point.
     var tableMode = false { didSet { setNeedsDisplay() } }
-    var tableGrips: [TableGrip] = [] { didSet { setNeedsDisplay() } }
-    var hoveredTableGripIndex: Int? {
-        didSet { if oldValue != hoveredTableGripIndex { setNeedsDisplay() } }
+    var activeTableData: TableData? { didSet { setNeedsDisplay() } }
+    var tableDividerDots: [TableDividerDot] = [] { didSet { setNeedsDisplay() } }
+    var hoveredTableBoxHandleIndex: Int? {
+        didSet { if oldValue != hoveredTableBoxHandleIndex { setNeedsDisplay() } }
     }
-    var activeTableGripIndex: Int? {
-        didSet { if oldValue != activeTableGripIndex { setNeedsDisplay() } }
+    var activeTableBoxHandleIndex: Int? {
+        didSet { if oldValue != activeTableBoxHandleIndex { setNeedsDisplay() } }
     }
-    /// Subtle dashed outer-border guide drawn while a table is selected and outer border is hidden.
-    var tableHiddenOuterRect: CGRect? { didSet { setNeedsDisplay() } }
+    var hoveredTableDotIndex: Int? {
+        didSet { if oldValue != hoveredTableDotIndex { setNeedsDisplay() } }
+    }
+    var activeTableDotIndex: Int? {
+        didSet { if oldValue != activeTableDotIndex { setNeedsDisplay() } }
+    }
+    var hoveredTableAddColumn = false {
+        didSet { if oldValue != hoveredTableAddColumn { setNeedsDisplay() } }
+    }
+    var hoveredTableAddRow = false {
+        didSet { if oldValue != hoveredTableAddRow { setNeedsDisplay() } }
+    }
+    /// Non-nil while dragging a green divider dot past the preceding line: highlights the
+    /// doomed column or row in translucent red with soft red shadow.
+    var tableDeleteHighlightRect: CGRect? {
+        didSet { if oldValue != tableDeleteHighlightRect { setNeedsDisplay() } }
+    }
+    /// Screen-space touch location for the red circular trash button during column/row drag-to-delete.
+    var tableDeleteBadgeScreenPoint: CGPoint? {
+        didSet { if oldValue != tableDeleteBadgeScreenPoint { setNeedsDisplay() } }
+    }
     var inkColor: UIColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1) {
         didSet { setNeedsDisplay() }
     }
@@ -139,23 +162,87 @@ final class SelectionOverlay: UIView {
             ctx.addPath(StickyNoteGeometry.unfoldedPath(in: target, frameWidth: paper.width).cgPath)
             ctx.strokePath()
         }
-        if tableMode {
-            if let outer = tableHiddenOuterRect {
-                let outerScreen = screen(outer)
-                ctx.setStrokeColor(inkColor.withAlphaComponent(0.32).cgColor)
-                ctx.setLineWidth(1.2)
-                ctx.setLineDash(phase: 0, lengths: [5, 4])
-                ctx.stroke(outerScreen)
-                ctx.setLineDash(phase: 0, lengths: [])
+        if tableMode, let table = activeTableData {
+            let geom = TableGeometry.resizeBoxGeometry(for: table, pageFrame: paper)
+            let box = geom.boxRect
+            let corners = [
+                CGPoint(x: box.minX, y: box.minY),
+                CGPoint(x: box.maxX, y: box.minY),
+                CGPoint(x: box.maxX, y: box.maxY),
+                CGPoint(x: box.minX, y: box.maxY)
+            ]
+            let boxHandles = corners + [
+                CGPoint(x: box.midX, y: box.minY), // 4: Top
+                CGPoint(x: box.midX, y: box.maxY), // 5: Bottom
+                CGPoint(x: box.minX, y: box.midY), // 6: Left
+                CGPoint(x: box.maxX, y: box.midY)  // 7: Right
+            ]
+
+            // 1. Red drag-to-delete column/row highlight with soft shadow (when active)
+            if let delNorm = tableDeleteHighlightRect {
+                let delScreen = screen(delNorm)
+                ctx.saveGState()
+                ctx.setShadow(offset: CGSize(width: 0, height: 2),
+                              blur: 10,
+                              color: UIColor.systemRed.withAlphaComponent(0.45).cgColor)
+                let delPath = UIBezierPath(roundedRect: delScreen, cornerRadius: 4)
+                ctx.setFillColor(UIColor.systemRed.withAlphaComponent(0.24).cgColor)
+                ctx.addPath(delPath.cgPath)
+                ctx.fillPath()
+                ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.88).cgColor)
+                ctx.setLineWidth(1.8)
+                ctx.addPath(delPath.cgPath)
+                ctx.strokePath()
+                ctx.restoreGState()
             }
-            for (idx, grip) in tableGrips.enumerated() where !manipulating || activeTableGripIndex == idx {
-                let p = screen(grip.normPoint)
-                let enlarged = (hoveredTableGripIndex == idx) || (activeTableGripIndex == idx)
-                drawHandle(at: p,
-                           middle: true,
-                           angle: grip.isVertical ? (.pi * 0.5) : 0,
-                           enlarged: enlarged,
-                           in: ctx)
+
+            // 2. Outer resize bounding box (screen-fixed margin around table + extra right/bottom for `+`)
+            if !manipulating || activeTableBoxHandleIndex != nil {
+                ctx.setStrokeColor(inkColor.withAlphaComponent(0.55).cgColor)
+                ctx.setLineWidth(1.6)
+                ctx.stroke(box)
+            }
+
+            // 3. Two round green `+` buttons (right = add column, bottom = add row)
+            if !manipulating {
+                if table.canAddColumn {
+                    drawTableAddButton(at: geom.addColumnCenter,
+                                       enlarged: hoveredTableAddColumn,
+                                       in: ctx)
+                }
+                if table.canAddRow {
+                    drawTableAddButton(at: geom.addRowCenter,
+                                       enlarged: hoveredTableAddRow,
+                                       in: ctx)
+                }
+            }
+
+            // 4. Outer box 4 corners + 4 edges (hide non-active handles while manipulating)
+            let showTopBottom = box.width > 86
+            let showLeftRight = box.height > 86
+            var visibleBoxIndices = [0, 1, 2, 3]
+            if showTopBottom { visibleBoxIndices += [4, 5] }
+            if showLeftRight { visibleBoxIndices += [6, 7] }
+            for idx in visibleBoxIndices {
+                if manipulating && activeTableBoxHandleIndex != idx { continue }
+                let isEdge = idx >= 4
+                let angle: CGFloat = (idx == 6 || idx == 7) ? (.pi * 0.5) : 0
+                let enlarged = (hoveredTableBoxHandleIndex == idx) || (activeTableBoxHandleIndex == idx)
+                drawHandle(at: boxHandles[idx], middle: isEdge, angle: angle,
+                           enlarged: enlarged, in: ctx)
+            }
+
+            // 5. Green circular divider-dot grips on lines c >= 1 (top) and r >= 1 (left)
+            for (idx, dot) in tableDividerDots.enumerated() {
+                if manipulating && activeTableDotIndex != idx { continue }
+                let p = screen(dot.normPoint)
+                let enlarged = (hoveredTableDotIndex == idx) || (activeTableDotIndex == idx)
+                drawTableDividerDot(at: p, enlarged: enlarged, in: ctx)
+            }
+
+            // 6. Red circular trash badge at the touch point when dragging past previous line
+            if tableDeleteHighlightRect != nil, let badgePt = tableDeleteBadgeScreenPoint {
+                drawTableDeleteBadge(at: badgePt, in: ctx)
             }
             ctx.restoreGState()
             return
@@ -238,16 +325,86 @@ final class SelectionOverlay: UIView {
                 .draw(in: circle.insetBy(dx: 5, dy: 5))
         }
         if let normEndpoint = highlightedArrowEndpoint {
+            // V100 (#3): Slightly larger, screen-sized (zoom-independent) glowing red radial
+            // highlight — stronger red core fading smoothly outward like a soft luminous shadow.
             let ep = screen(normEndpoint)
-            let r: CGFloat = 15
-            let circle = CGRect(x: ep.x - r, y: ep.y - r, width: r * 2, height: r * 2)
+            let outerR: CGFloat = 22
             ctx.saveGState()
-            ctx.setFillColor(UIColor.systemRed.withAlphaComponent(0.45).cgColor)
-            ctx.fillEllipse(in: circle)
-            ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.85).cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.strokeEllipse(in: circle)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let colors = [
+                UIColor.systemRed.withAlphaComponent(0.72).cgColor,
+                UIColor.systemRed.withAlphaComponent(0.36).cgColor,
+                UIColor.systemRed.withAlphaComponent(0.0).cgColor
+            ] as CFArray
+            let locations: [CGFloat] = [0.0, 0.45, 1.0]
+            if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) {
+                ctx.drawRadialGradient(
+                    gradient,
+                    startCenter: ep, startRadius: 0,
+                    endCenter: ep, endRadius: outerR,
+                    options: [.drawsBeforeStartLocation])
+            }
             ctx.restoreGState()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawTableDividerDot(at p: CGPoint, enlarged: Bool, in ctx: CGContext) {
+        let r: CGFloat = enlarged ? 8.2 : 6.4
+        let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+        ctx.saveGState()
+        ctx.setFillColor(AppTheme.penSelection.cgColor)
+        ctx.fillEllipse(in: rect)
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.strokeEllipse(in: rect)
+        ctx.restoreGState()
+    }
+
+    private func drawTableAddButton(at p: CGPoint, enlarged: Bool, in ctx: CGContext) {
+        let r: CGFloat = enlarged ? 13.5 : (TableGeometry.plusButtonDiameterPt * 0.5)
+        let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 1.5), blur: 4,
+                      color: UIColor.black.withAlphaComponent(0.20).cgColor)
+        ctx.setFillColor(AppTheme.penSelection.cgColor)
+        ctx.fillEllipse(in: rect)
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.strokeEllipse(in: rect)
+        let arm: CGFloat = enlarged ? 5.2 : 4.4
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(2.0)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: p.x - arm, y: p.y))
+        ctx.addLine(to: CGPoint(x: p.x + arm, y: p.y))
+        ctx.move(to: CGPoint(x: p.x, y: p.y - arm))
+        ctx.addLine(to: CGPoint(x: p.x, y: p.y + arm))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawTableDeleteBadge(at p: CGPoint, in ctx: CGContext) {
+        let r: CGFloat = 17
+        let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 8,
+                      color: UIColor.systemRed.withAlphaComponent(0.45).cgColor)
+        ctx.setFillColor(UIColor.systemRed.cgColor)
+        ctx.fillEllipse(in: rect)
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(1.8)
+        ctx.strokeEllipse(in: rect)
+        if let trash = UIImage(systemName: "trash.fill", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal) {
+            let iconSize = trash.size
+            let drawRect = CGRect(x: p.x - iconSize.width * 0.5,
+                                  y: p.y - iconSize.height * 0.5,
+                                  width: iconSize.width, height: iconSize.height)
+            trash.draw(in: drawRect)
         }
         ctx.restoreGState()
     }

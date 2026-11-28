@@ -44,12 +44,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if hasActiveModalWindow { return nil }
         if draggingFloating { return self } // No second control receives a drag's input.
-        if let gripMenu = tableGripMenuPopover, !gripMenu.isHidden, gripMenu.alpha > 0.01 {
-            let local = gripMenu.convert(point, from: self)
-            if gripMenu.bounds.contains(local) {
-                return gripMenu.hitTest(local, with: event) ?? gripMenu
-            }
-        }
         var opener: UIView?
         if let kind = preparedPanelKind {
             opener = preparedButtons.first(where: { $0.0 == kind })?.1
@@ -147,18 +141,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let preparedPanelTitle = UILabel()
     private let preparedPanelClose = GlassCloseButton(frame: .zero)
     private let preparedPanelBack = GlassBackButton(frame: .zero)
-    private let preparedPanelAdd = GlassIconButton(systemName: "plus", accessibilityLabel: "Bild hinzufügen", pointSize: 18)
-    // V99 (#8): Match the Settings Liquid Glass button icon used in Pen Thickness / Pen Palette (`slider.horizontal.3`).
-    private let preparedPanelSettings = GlassIconButton(systemName: "slider.horizontal.3", accessibilityLabel: "Bild-Einstellungen", pointSize: 17)
+    private let preparedPanelAdd = GlassIconButton(systemName: "plus", accessibilityLabel: "Bild hinzufügen", pointSize: 14.5)
+    // V100 (#5): Proportionally sized icons inside compact 42×42 Liquid Glass header buttons.
+    private let preparedPanelSettings = GlassIconButton(systemName: "slider.horizontal.3", accessibilityLabel: "Bild-Einstellungen", pointSize: 13.5)
     private let imagePickerGrid = ImagePickerGridView(frame: .zero)
     private let imageSettingsView = ImageToolSettingsView(frame: .zero)
     private let objectsBrowserView = ObjectsBrowserView(frame: .zero)
     private let objectsSettingsView = ObjectsSettingsView(frame: .zero)
-    private let tableGridPickerView = TableGridPickerView(frame: .zero)
-    private let tableSettingsView = TableSettingsView(frame: .zero)
     private var showingImageSettings = false
     private var showingObjectsSettings = false
-    private var showingTableSettings = false
     private var preparedPanelKind: PreparedTool?
     private var pendingImageAnchorScreen: CGPoint?
     private var systemImageImportDelivered = false
@@ -232,6 +223,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let bar2Left = ["Sidebar", "Search", "World", "ReadOnly"].map { _ in PreparedBarButton(frame: .zero) }
     private let bar2Right = ["AddPage", "Share", "More"].map { _ in PreparedBarButton(frame: .zero) }
     private let sidebarSelectedTile = UIView()
+    private let timerSelectedTile = UIView()
+    private let timerBar = TimerBarView(frame: .zero)
+    private var isTimerBarVisible = false
+    private var animatingTimerBar = false
     private let pagesSidebar = PagesSidebarView(frame: .zero)
     private var isSidebarOpen = false
     private var canvasLayoutSidebarWidth: CGFloat = -1
@@ -239,6 +234,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isReadOnlyMode = false
     private var animatingReadOnlyMode = false
     private var penBar2Anchor = false
+    /// V100 (#8): Optional explicit screen anchor point for speech-bubble popovers (e.g. Dynamic Point deletion).
+    private var penAnchorPointInSelf: CGPoint?
 
     // V96 (#12) & V97 (#15): Live Forms shape & dynamic line creation state
     private weak var activeFormsTouch: UITouch?
@@ -257,20 +254,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var arrowheadBarAction: SelectionAction?
     private weak var arrowheadBarAnchor: UIView?
 
-    // V99 (#10): Table grip drag/tap, line drag, grip menu popover, and red edge-overflow banner state
-    private var tableGripMenuPopover: TableGripMenuPopoverView?
-    private var tableGripMenuGrip: TableGrip?
-    private var tableGripMenuTableID: UUID?
+    // V100 (#12): Overhauled Table draw, resize, divider-dot drag-to-delete, and move+leapfrog state
+    private weak var activeTableDrawTouch: UITouch?
+    private var tableDrawStartScreen: CGPoint = .zero
+    private var tableDrawCurrentScreen: CGPoint = .zero
+    private var tableDrawHasDragged = false
     private weak var activeTableTouch: UITouch?
     private var tableTouchDownScreen: CGPoint = .zero
     private var tableTouchMoved = false
-    private var tableGripDragSession: TableGripDragSession?
-    private var tableGripDragIndex: Int?
-    private var tableGripDragDidOverflow = false
-    private var tableLineDragTableID: UUID?
-    private var tableLineDragStartNorm: CGPoint = .zero
-    private var tableLineDragInitialTable: TableData?
-    private var tableLineDragBeforeStrokes: [InkStroke]?
+    private var tableDragSession: TableDragSession?
+    private var tablePendingDeleteAxis: TableDividerDot.Axis?
+    private var tablePendingDeleteIndex: Int?
     private let tableOverflowBanner = UILabel()
     private var tableOverflowTimer: Timer?
 
@@ -357,7 +351,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         var hasEmptyDock: Bool { self == .text || self == .forms || self == .note }
         /// Transient panel tools that open a popover window and automatically restore the previous tool on close.
-        var isTransientPanel: Bool { self == .images || self == .stickers || self == .table }
+        var isTransientPanel: Bool { self == .images || self == .stickers }
     }
     private var preparedTool: PreparedTool? = PreparedTool(rawValue:
         UserDefaults.standard.string(forKey: "goodnotes.preparedTool") ?? "")
@@ -539,6 +533,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var strokeIndicesByID: [UUID: [Int]] = [:]
     private var strokeIndicesByNoteParent: [UUID: [Int]] = [:]
     private var noteIndices: [Int] = []
+    private var tableIndices: [Int] = []
     private var layerBuckets: [[Int]] = [[], [], [], []]
     // Live gesture edits are isolated from the retained page raster. Selection
     // transforms keep only selected slots live; erasing stages local fragments
@@ -619,7 +614,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                               y: frame.minY + b.minY * frame.height,
                               width: b.width * frame.width,
                               height: b.height * frame.height)
-            let pad = max(4, frame.width * CGFloat(max(TablePreferences.minWidthMM, stroke.appearance.widthMM)) / 148.0 + 4)
+            let pad = max(4, frame.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0 + 4)
             return rect.insetBy(dx: -pad, dy: -pad)
         }
         if stroke.isNote {
@@ -1264,6 +1259,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         sidebarSelectedTile.alpha = 0
         sidebarSelectedTile.isUserInteractionEnabled = false
         lowerBar.addSubview(sidebarSelectedTile)
+        timerSelectedTile.backgroundColor = .white
+        timerSelectedTile.layer.cornerRadius = 13
+        timerSelectedTile.alpha = 0
+        timerSelectedTile.isUserInteractionEnabled = false
+        lowerBar.addSubview(timerSelectedTile)
 
         let leftNames = ["BWSidebarGreen", "BWSearchGreen", "BWWorldGreen", "BWReadOnlyGreen"]
         let rightNames = ["BWAddPageGreen", "Share", "BWMoreGreen"]
@@ -1410,12 +1410,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             button.setArtwork(UIImage(named: kind.blackIcon, in: .module, compatibleWith: nil))
             button.accessibilityLabel = kind.title
             button.layer.cornerRadius = 10
+            if kind == .timer {
+                button.onPressedChange = { [weak self] in self?.updateTimerTilePress() }
+            }
             button.addAction(UIAction { [weak self, weak button] _ in
                 guard let self, let button else { return }
                 if button.wasPressedByPencil {
                     self.buttonFeedback(button, wasPencil: true)
                 } else {
                     self.legacyFeedback.selectionChanged()
+                }
+                if kind == .timer {
+                    self.toggleTimerBar(animated: true)
                 }
             }, for: .touchUpInside)
             let hover = UIView()
@@ -1429,11 +1435,46 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lowerBar.addSubview(button)
         }
         lowerBar.insertSubview(selectedTile, belowSubview: bar2Left[0])
+        if let timerBtn = bar2UtilityButtons.first(where: { $0.0 == .timer })?.1 {
+            lowerBar.insertSubview(timerSelectedTile, belowSubview: timerBtn)
+        }
         barContainer.extraButtons += preparedButtons.map { $0.1 } + bar2UtilityButtons.map { $0.1 }
         barContainer.lassoButton = lassoButton
         barContainer.penButton = penButton
         barContainer.eraserButton = eraserButton
         refreshSelection()
+
+        // V100 (#13): Floating Zeitmesser bar sliding right-to-left below Bar 2 on the right,
+        // matching HistoryBarView's design & screen margins.
+        timerBar.isHidden = true
+        timerBar.alpha = 0
+        timerBar.onSizeChanged = { [weak self] in
+            self?.layoutTimerBar(animated: true)
+        }
+        timerBar.onTimeButtonTapped = { [weak self] source, wasPencil in
+            guard let self else { return }
+            self.interactionFeedback(source, pencil: wasPencil)
+            self.showTimerSettingsPopover(from: source)
+        }
+        timerBar.onCloseTapped = { [weak self] _ in
+            self?.setTimerBarVisible(false, animated: true)
+        }
+        timerBar.onActionFeedback = { [weak self] view, wasPencil in
+            self?.interactionFeedback(view, pencil: wasPencil)
+        }
+        addSubview(timerBar)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleTimerFinished),
+            name: TimerEngine.didFinishNotification,
+            object: nil)
+        if TimerEngine.shared.consumeAutoShowOnLaunch() {
+            isTimerBarVisible = true
+            timerBar.isHidden = false
+            timerBar.alpha = 1
+            timerSelectedTile.alpha = 1
+            squeezeRing.isTimerActive = true
+        }
 
         previewOverlay.isUserInteractionEnabled = false
         previewOverlay.backgroundColor = .clear
@@ -1963,13 +2004,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             width = min(382, bounds.width - 24)
             let maxH = max(320, bounds.height - safeAreaInsets.bottom - anchor.maxY - 24)
             height = min(maxH, 504)
-        } else if kind == .table {
-            // V99 (#10): Table picker has a square 10×10 grid area beneath the header;
-            // Table settings expands smoothly to host all 5 settings + thickness slider + reset.
-            width = min(364, bounds.width - 24)
-            let maxH = max(300, bounds.height - safeAreaInsets.bottom - anchor.maxY - 24)
-            let desiredH: CGFloat = showingTableSettings ? 520 : (12 + 62 + width)
-            height = min(maxH, desiredH)
         } else {
             let side = min(360, bounds.width - 24, bounds.height - 92)
             width = side
@@ -2016,8 +2050,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             imageSettingsView.isHidden = !inSettings
             objectsBrowserView.isHidden = true
             objectsSettingsView.isHidden = true
-            tableGridPickerView.isHidden = true
-            tableSettingsView.isHidden = true
         } else if kind == .stickers {
             // V98 (#13): Top-left Liquid Glass Settings (or Back in Settings), centered title, top-right Close.
             let inSettings = showingObjectsSettings
@@ -2045,38 +2077,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             objectsSettingsView.isHidden = !inSettings
             imagePickerGrid.isHidden = true
             imageSettingsView.isHidden = true
-            tableGridPickerView.isHidden = true
-            tableSettingsView.isHidden = true
-        } else if kind == .table {
-            // V99 (#10): Centered "Tabelle" title, Settings Liquid Glass button on left, Close on right,
-            // square free 10×10 grid area below title (or Table Settings subpage).
-            let inSettings = showingTableSettings
-            let btnSide: CGFloat = 42
-            let btnY = top + 12
-            preparedPanelSettings.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
-            preparedPanelBack.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
-            preparedPanelClose.frame = CGRect(x: width - 14 - btnSide, y: btnY,
-                                              width: btnSide, height: btnSide)
-            preparedPanelAdd.isHidden = true
-            preparedPanelSettings.isHidden = inSettings
-            preparedPanelBack.isHidden = !inSettings
-            preparedPanelTitle.textAlignment = .center
-            let titleLeft = preparedPanelSettings.frame.maxX + 8
-            let titleRight = preparedPanelClose.frame.minX - 8
-            preparedPanelTitle.frame = CGRect(x: titleLeft, y: top + 13,
-                                              width: max(60, titleRight - titleLeft), height: 40)
-            let contentTop = top + 62
-            let contentFrame = CGRect(x: 0, y: contentTop,
-                                      width: width,
-                                      height: max(60, height - contentTop - (below ? 0 : 12)))
-            tableGridPickerView.frame = contentFrame
-            tableSettingsView.frame = contentFrame
-            tableGridPickerView.isHidden = inSettings
-            tableSettingsView.isHidden = !inSettings
-            imagePickerGrid.isHidden = true
-            imageSettingsView.isHidden = true
-            objectsBrowserView.isHidden = true
-            objectsSettingsView.isHidden = true
         } else {
             preparedPanelTitle.textAlignment = .left
             preparedPanelTitle.frame = CGRect(x: 24, y: top + 17,
@@ -2090,8 +2090,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             imageSettingsView.isHidden = true
             objectsBrowserView.isHidden = true
             objectsSettingsView.isHidden = true
-            tableGridPickerView.isHidden = true
-            tableSettingsView.isHidden = true
         }
     }
 
@@ -2099,18 +2097,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         preparedPanelKind = kind
         showingImageSettings = false
         showingObjectsSettings = false
-        showingTableSettings = false
         updateHoverCursor()
         preparedPanelTitle.text = kind.title
+        // V100 (#5): Proportionally sized icons inside compact 42×42 Liquid Glass buttons.
+        preparedPanelClose.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
+        preparedPanelBack.setSymbol(name: "chevron.left", pointSize: 14.0, weight: .semibold)
         if kind == .images {
             preparedPanelSettings.accessibilityLabel = "Bild-Einstellungen"
             refreshImageAddMenu()
         } else if kind == .stickers {
             preparedPanelSettings.accessibilityLabel = "Objekte-Einstellungen"
             objectsSettingsView.presenterViewController = hostViewController ?? window?.rootViewController
-        } else if kind == .table {
-            preparedPanelSettings.accessibilityLabel = "Tabellen-Einstellungen"
-            tableSettingsView.presenterViewController = hostViewController ?? window?.rootViewController
         }
         preparedPanel.layer.removeAllAnimations()
         preparedPanel.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
@@ -2123,9 +2120,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V98 (#13): Always open on pinned "Zuletzt" category first.
             objectsBrowserView.prepareForPresentation()
             objectsSettingsView.reload()
-        } else if kind == .table {
-            tableGridPickerView.prepareForPresentation()
-            tableSettingsView.reload()
         }
         preparedPanel.alpha = 0
         preparedPanel.isHidden = false
@@ -2181,7 +2175,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         preparedPanelKind = nil
         showingImageSettings = false
         showingObjectsSettings = false
-        showingTableSettings = false
         preparedPanel.layer.removeAllAnimations()
         preparedPanel.isUserInteractionEnabled = false
         UIView.animate(withDuration: 0.17, delay: 0,
@@ -2269,49 +2262,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func animateTablePanelTransition(toSettings: Bool) {
-        let outgoing: UIView = toSettings ? tableGridPickerView : tableSettingsView
-        let incoming: UIView = toSettings ? tableSettingsView : tableGridPickerView
-        let shift: CGFloat = max(240, preparedPanel.contentView.bounds.width) * (toSettings ? 1 : -1)
-
-        showingTableSettings = toSettings
-        preparedPanelTitle.text = toSettings ? "Einstellungen" : "Tabelle"
-        if toSettings {
-            tableSettingsView.presenterViewController = hostViewController ?? window?.rootViewController
-            tableSettingsView.reload()
-        }
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
-            self.layoutPreparedPanel()
-        }
-
-        outgoing.layer.removeAllAnimations()
-        incoming.layer.removeAllAnimations()
-        outgoing.isHidden = false
-        outgoing.alpha = 1
-        outgoing.transform = .identity
-        incoming.isHidden = false
-        incoming.alpha = 1
-        incoming.transform = CGAffineTransform(translationX: shift, y: 0)
-
-        UIView.animate(withDuration: 0.34, delay: 0,
-                       options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
-            outgoing.transform = CGAffineTransform(translationX: -shift, y: 0)
-            incoming.transform = .identity
-        } completion: { _ in
-            outgoing.isHidden = true
-            outgoing.transform = .identity
-            incoming.transform = .identity
-        }
-    }
-
     @objc private func openImageToolSettingsButton(_ sender: GlassIconButton) {
         if preparedPanelKind == .images && !showingImageSettings {
             animateImagePanelTransition(toSettings: true)
         } else if preparedPanelKind == .stickers && !showingObjectsSettings {
             animateObjectsPanelTransition(toSettings: true)
-        } else if preparedPanelKind == .table && !showingTableSettings {
-            animateTablePanelTransition(toSettings: true)
         }
     }
 
@@ -2320,8 +2275,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             animateImagePanelTransition(toSettings: false)
         } else if preparedPanelKind == .stickers && showingObjectsSettings {
             animateObjectsPanelTransition(toSettings: false)
-        } else if preparedPanelKind == .table && showingTableSettings {
-            animateTablePanelTransition(toSettings: false)
         }
     }
 
@@ -2657,29 +2610,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self?.interactionFeedback(view, pencil: wasPencil)
         }
         preparedPanel.contentView.addSubview(objectsSettingsView)
-        // V99 (#10): Table 10×10 grid picker & settings subpage inside preparedPanel.
-        tableGridPickerView.isHidden = true
-        tableGridPickerView.onInteractionFeedback = { [weak self] view, wasPencil in
-            self?.interactionFeedback(view, pencil: wasPencil)
-        }
-        tableGridPickerView.onSelectSize = { [weak self] rows, cols, _ in
-            self?.insertNewTable(rows: rows, columns: cols)
-        }
-        preparedPanel.contentView.addSubview(tableGridPickerView)
-        tableSettingsView.isHidden = true
-        tableSettingsView.onInteractionFeedback = { [weak self] view, wasPencil in
-            self?.interactionFeedback(view, pencil: wasPencil)
-        }
-        preparedPanel.contentView.addSubview(tableSettingsView)
-        // V99 (#10): Observe Table Preferences changes (e.g. "Tabellenrand darstellen") live.
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleTablePreferencesChanged),
-            name: TablePreferences.didChangeNotification,
-            object: nil)
         preparedPanel.isHidden = true
         addSubview(preparedPanel)
         squeezeRing.isHidden = true
+        squeezeRing.onToggleTimer = { [weak self] wasPencil in
+            guard let self else { return }
+            self.squeezeFeedback(pencil: wasPencil)
+            self.toggleTimerBar(animated: true)
+        }
         squeezeRing.onUndo = { [weak self] wasPencil in
             guard let self, !self.undoStack.isEmpty else { return }
             if wasPencil, #available(iOS 17.5, *) {
@@ -2726,7 +2664,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.hideSqueezeRing()
             case .table:
                 self.activatePreparedFromSqueeze(.table)
-                self.hideSqueezeRing()
+            case .timer:
+                self.toggleTimerBar(animated: true)
             case .forms:
                 self.activatePreparedFromSqueeze(.forms)
             case .note:
@@ -4090,6 +4029,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let steps = availableScrubSteps
         undoTimeline.steps = steps
         undoTimeline.selectedSteps = scrubCount
+        undoTimeline.currentStepFloat = scrubTravel / 46.0
         let height = barHeight + CGFloat(steps) * 46
         let railTarget = CGRect(x: scrubRailFrame.minX + (scrubRedoMode ? 47 : 0),
                                 y: scrubRailFrame.minY, width: 48, height: height)
@@ -4102,18 +4042,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         undoTimeline.frame = CGRect(x: 0, y: 0, width: 48, height: height)
-        // The handle glides slightly within its square slot, never resting on
-        // a separator. Crossing a slot animates smoothly to its new center.
+        // V100 (#1): Crisp elastic detent snapping between dividers matching the Squeeze Bar —
+        // taut rubber-band play inside each square slot before popping elastically across
+        // each divider onto the next step!
         let nearest = CGFloat(scrubCount) * 46
-        let offset = max(-5, min(5, scrubTravel - nearest))
-        let target = CGRect(x: 4, y: 4 + nearest + offset,
+        let rawDelta = scrubTravel - nearest
+        let elasticPlay = max(-8.5, min(8.5, rawDelta * 0.38))
+        let target = CGRect(x: 4, y: 4 + nearest + elasticPlay,
                             width: 40, height: 40)
+        let activeBtn = scrubRedoMode ? redoButton : undoButton
         if animateSnap {
-            UIView.animate(withDuration: 0.16, delay: 0,
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.72, initialSpringVelocity: 0.9,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
-                (self.scrubRedoMode ? self.redoButton : self.undoButton).frame = target
+                activeBtn.frame = target
             }
-        } else { (scrubRedoMode ? redoButton : undoButton).frame = target }
+        } else {
+            UIView.animate(withDuration: 0.06, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                activeBtn.frame = target
+            }
+        }
     }
 
     /// Canonical resting geometry for the top-left Undo/Redo rail and buttons.
@@ -4759,18 +4708,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         selectionOverlay.resizeMode = selectionResize
         selectionOverlay.textEditMode = textSelectionMode == .textEdit
         selectionOverlay.textBoxEditMode = textSelectionMode == .textBoxEdit
-        if let tableStroke = selectedTableStroke, let td = tableStroke.tableData {
+        if let tableStroke = selectedTableStroke, let td = tableStroke.tableData, selectionResize {
             selectionOverlay.tableMode = true
-            selectionOverlay.tableGrips = TableGeometry.allGrips(for: td)
-            selectionOverlay.tableHiddenOuterRect = TablePreferences.shared.showOuterBorder ? nil : td.bounds
+            selectionOverlay.activeTableData = td
+            selectionOverlay.tableDividerDots = TableGeometry.dividerDots(for: td)
             selectionOverlay.allowsRotation = false
         } else {
             selectionOverlay.tableMode = false
-            selectionOverlay.tableGrips = []
-            selectionOverlay.hoveredTableGripIndex = nil
-            selectionOverlay.activeTableGripIndex = nil
-            selectionOverlay.tableHiddenOuterRect = nil
+            selectionOverlay.activeTableData = nil
+            selectionOverlay.tableDividerDots = []
+            selectionOverlay.hoveredTableBoxHandleIndex = nil
+            selectionOverlay.activeTableBoxHandleIndex = nil
+            selectionOverlay.hoveredTableDotIndex = nil
+            selectionOverlay.activeTableDotIndex = nil
+            selectionOverlay.hoveredTableAddColumn = false
+            selectionOverlay.hoveredTableAddRow = false
+            selectionOverlay.tableDeleteHighlightRect = nil
+            selectionOverlay.tableDeleteBadgeScreenPoint = nil
             selectionOverlay.allowsRotation = textSelectionMode != .textEdit &&
+                selectedTableStroke == nil &&
                 !selectedStrokes.contains(where: { $0.isNote })
         }
         let visible = !selectionHiddenForNavigation && (lassoPoints.count >= 2 || !selectedIDs.isEmpty)
@@ -4822,9 +4778,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         selectionBar.allowsArrowheadActions = !selectedStrokes.isEmpty &&
             selectedStrokes.allSatisfy(\.supportsArrowheads)
         let isSingleTableSelection = selectedTableStroke != nil
-        selectionBar.allowsResize = !isSingleTableSelection && !selectedStrokes.allSatisfy { $0.isNote && $0.noteCollapsed }
+        selectionBar.allowsResize = !(isSingleTableSelection && selectionResize) &&
+            !selectedStrokes.allSatisfy { $0.isNote && $0.noteCollapsed }
+        // V100 (#12): Duplicate is disabled for tables (tables cannot overlap other tables).
+        selectionBar.allowsDuplicate = !isSingleTableSelection && !selectedStrokes.contains(where: \.isTable)
         let selectedImages = selectedStrokes.filter(\.isImage)
-        selectionBar.allowsCropImage = selectedStrokes.count == 1 && selectedImages.count == 1
+        // V100 (#4): Enable "Bild zuschneiden" whenever at least 1 and at most 1 image is
+        // selected, regardless of what other objects are also selected!
+        selectionBar.allowsCropImage = selectedImages.count == 1
         let notes = selectedStrokes.filter(\.isNote)
         // V84: "Einklappen" is available whenever min 1 & max 1 unfolded note is selected
         // (and "Aufklappen" when a single folded note is selected in Normal mode).
@@ -4887,8 +4848,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let minY = ys.min() ?? first.y, maxY = ys.max() ?? first.y
             pathBox = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
         } else { pathBox = selected }
-        let box = selectionOverlay.screen(pathBox)
-        let handleClearance: CGFloat = selectionDirectShape != nil ? 12 : 0
+        var box = selectionOverlay.screen(pathBox)
+        if let tableStroke = selectedTableStroke, let td = tableStroke.tableData, selectionResize {
+            box = TableGeometry.resizeBoxGeometry(for: td, pageFrame: pageFrame).boxRect
+        }
+        let handleClearance: CGFloat = selectionDirectShape != nil ? 12 : (selectionResize ? 10 : 0)
         let rawTop = box.minY - handleClearance
         let boxTop = selectionOverlay.rotationHandle().map { min(rawTop, $0.y - 16) } ?? rawTop
         let boxBottom = box.maxY + handleClearance
@@ -4912,7 +4876,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             y = spaceAbove >= spaceBelow ? safeTop : (safeBottom - barHeight)
         }
         let clampedY = max(safeTop, min(safeBottom - barHeight, y))
-        let clampedX = max(safeLeft, min(safeRight - barWidth, box.midX - barWidth / 2))
+        // V100 (#9): Horizontally center the Lasso Bar on the VISIBLE on-screen portion
+        // of the selection (not the off-screen total selection center).
+        let visibleViewport = CGRect(x: safeLeft, y: safeTop,
+                                     width: max(1, safeRight - safeLeft),
+                                     height: max(1, safeBottom - safeTop))
+        let visibleSelection = box.intersection(visibleViewport)
+        let anchorMidX = (!visibleSelection.isNull && visibleSelection.width > 1)
+            ? visibleSelection.midX
+            : box.midX
+        let clampedX = max(safeLeft, min(safeRight - barWidth, anchorMidX - barWidth / 2))
         selectionBar.frame = CGRect(x: clampedX, y: clampedY, width: barWidth, height: barHeight)
         selectionBar.setColors(selectedColorsForSelectionBar())
         setSelectionBarVisible(true)
@@ -4993,12 +4966,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         clippedHandleIndices = []
         selectionResize = false
         textSelectionMode = .none
-        closeTableGripMenu(animated: false)
-        tableGripDragSession = nil
-        tableGripDragIndex = nil
-        tableLineDragTableID = nil
-        tableLineDragInitialTable = nil
-        tableLineDragBeforeStrokes = nil
+        tableDragSession = nil
+        tablePendingDeleteAxis = nil
+        tablePendingDeleteIndex = nil
         activeTableTouch = nil
         pasteMenuInteraction.dismissMenu()
         selectionMenuRequested = false
@@ -5342,8 +5312,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 performSelectionAction(.resize, feedback: false)
                 return
             }
-            // V99 (#10): Tapping a table line with Apple Pencil in Lasso selects the table alone in Resize mode.
-            if let tableID = hitTableLine(at: point, includeHiddenOuter: false) {
+            // V100 (#12): Tapping a table line in Lasso enters Table Resize mode directly.
+            if let tableID = hitTableLine(at: point) {
                 selectTable(tableID)
                 return
             }
@@ -5431,6 +5401,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         if ids.isEmpty { clearSelection(); return }
+        // V100 (#12): Lasso Normal-Mode Table Rule:
+        // - If the table is the ONLY enclosed item -> select it in Normal Lasso mode (movable, no rotation).
+        // - If any other item is also enclosed -> exclude all tables from the selection!
+        let enclosedTables = ids.filter { indexedStroke(withID: $0)?.isTable == true }
+        if !enclosedTables.isEmpty {
+            if ids.count == 1, let singleTableID = enclosedTables.first,
+               let td = indexedStroke(withID: singleTableID)?.tableData {
+                selectedIDs = [singleTableID]
+                selectionDirectShape = nil
+                clippedHandleIndices = []
+                selectionResize = false
+                let b = td.bounds
+                selectionPath = [
+                    CGPoint(x: b.minX, y: b.minY),
+                    CGPoint(x: b.maxX, y: b.minY),
+                    CGPoint(x: b.maxX, y: b.maxY),
+                    CGPoint(x: b.minX, y: b.maxY)
+                ]
+                lassoPoints.removeAll()
+                updateSelectionOverlay()
+                return
+            } else {
+                ids.subtract(enclosedTables)
+                if ids.isEmpty { clearSelection(); return }
+            }
+        }
         selectedIDs = ids
         selectionDirectShape = nil
         clippedHandleIndices = []
@@ -5445,13 +5441,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let tableStroke = selectedTableStroke, let td = tableStroke.tableData {
             let screenPt = CGPoint(x: pageFrame.minX + point.x * pageFrame.width,
                                    y: pageFrame.minY + point.y * pageFrame.height)
-            if hitTableGripIndex(at: screenPt, for: td) != nil { return true }
-            return TableGeometry.hitTestLine(screenPoint: screenPt,
-                                             table: td,
-                                             pageFrame: pageFrame,
-                                             showOuterBorder: TablePreferences.shared.showOuterBorder,
-                                             includeHiddenOuter: true,
-                                             tolerancePt: 14)
+            if selectionResize {
+                if hitTableResizeControl(at: screenPt, for: td) != nil { return true }
+                return TableGeometry.hitTestLine(screenPoint: screenPt,
+                                                 table: td,
+                                                 pageFrame: pageFrame,
+                                                 tolerancePt: 14)
+            }
+            // Normal Lasso mode for a single table: inside table bounds OR on any line!
+            return td.bounds.contains(point) ||
+                TableGeometry.hitTestLine(screenPoint: screenPt, table: td,
+                                          pageFrame: pageFrame, tolerancePt: 14)
         }
         let inside = selectionPath.count >= 3 &&
             SelectionGeometry.containsRegion(point, polygon: selectionPath)
@@ -7104,7 +7104,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             entries.append(MenuEntry(action: .strokeSettings, title: "Stiftdicke anpassen", icon: "lineweight", enabled: canStrokeSettings))
             entries.append(MenuEntry(action: .cut, title: "Ausschneiden", icon: "scissors", enabled: hasSelection))
             entries.append(MenuEntry(action: .copy, title: "Kopieren", icon: "doc.on.doc", enabled: hasSelection))
-            entries.append(MenuEntry(action: .duplicate, title: "Duplizieren", icon: "square.on.square", enabled: hasSelection))
+            let canDuplicate = hasSelection && selectionBar.allowsDuplicate
+            entries.append(MenuEntry(action: .duplicate, title: "Duplizieren", icon: "square.on.square", enabled: canDuplicate))
             entries.append(MenuEntry(action: .paste, title: "Einsetzen", icon: "doc.on.clipboard", enabled: canPaste))
             entries.append(MenuEntry(action: .front, title: "Nach vorne", icon: "square.3.layers.3d.top.filled", enabled: hasSelection))
             entries.append(MenuEntry(action: .back, title: "Nach hinten", icon: "square.3.layers.3d.bottom.filled", enabled: hasSelection))
@@ -7131,24 +7132,68 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .createObject:
             presentCreateObjectOverlay()
         case .copy, .cut:
-            clipboard = selectedStrokes + page.strokes.filter { ink in
-                ink.noteParent.map { selectedIDs.contains($0) } ?? false
+            var copied: [InkStroke] = []
+            if let tableStroke = selectedTableStroke, let td = tableStroke.tableData {
+                // V100 (#12): Copying/cutting a table includes its cell contents cleanly!
+                copied.append(tableStroke)
+                for s in page.strokes where TableGeometry.isTableCompatible(s, excludingTableID: tableStroke.id) {
+                    if TableGeometry.ownedCell(of: s, in: td) != nil {
+                        copied.append(s)
+                    }
+                }
+            } else {
+                copied = selectedStrokes + page.strokes.filter { ink in
+                    ink.noteParent.map { selectedIDs.contains($0) } ?? false
+                }
             }
+            clipboard = copied
             clipboardCenter = SelectionGeometry.bounds(of: clipboard).map {
                 CGPoint(x: $0.midX, y: $0.midY)
             } ?? .zero
             if action == .cut {
-                page.strokes.removeAll { selectedIDs.contains($0.id) ||
-                    ($0.noteParent.map { selectedIDs.contains($0) } ?? false) }
+                let cutIDs = Set(copied.map(\.id))
+                page.strokes.removeAll { cutIDs.contains($0.id) ||
+                    ($0.noteParent.map { cutIDs.contains($0) } ?? false) }
                 clearSelection()
                 commitSelectionMutation(before)
             } else { showCopiedNotice() }
         case .duplicate, .paste:
+            if action == .duplicate && !selectionBar.allowsDuplicate { return }
             let originals = action == .paste ? clipboard :
                 selectedStrokes + page.strokes.filter { ink in
                     ink.noteParent.map { selectedIDs.contains($0) } ?? false
                 }
             guard !originals.isEmpty else { return }
+            // V100 (#12): Smart non-colliding Table Paste with nearest-free-spot search!
+            if action == .paste,
+               let copiedTable = originals.first(where: \.isTable),
+               let td = copiedTable.tableData {
+                let tBounds = td.bounds
+                guard let freeOrigin = TableGeometry.findFreePasteOrigin(
+                    tableSize: tBounds.size,
+                    preferredCenter: pastePoint,
+                    existingStrokes: page.strokes) else {
+                    showTableBannerMessage("Kein freier Platz für die kopierte Tabelle!")
+                    return
+                }
+                let dx = freeOrigin.x - tBounds.minX
+                let dy = freeOrigin.y - tBounds.minY
+                var pastedTableID = UUID()
+                var copies: [InkStroke] = []
+                for stroke in originals {
+                    var copy = SelectionGeometry.translated(stroke, dx: dx, dy: dy)
+                    copy.id = UUID()
+                    if stroke.isTable { pastedTableID = copy.id }
+                    copies.append(copy)
+                }
+                page.strokes += copies
+                rebuildStrokeIndex()
+                if tool != .lasso || preparedTool != nil { select(.lasso) }
+                selectTable(pastedTableID)
+                commitSelectionMutation(before)
+                pencilKitProjection.invalidateDecorations()
+                return
+            }
             let center = action == .paste ? clipboardCenter :
                 CGPoint(x: SelectionGeometry.bounds(of: originals)?.midX ?? 0,
                         y: SelectionGeometry.bounds(of: originals)?.midY ?? 0)
@@ -7327,8 +7372,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             commitSelectionMutation(before)
             if showingImageSettings { refreshLockedImagesSettingsList() }
         case .cropImage:
+            // V100 (#4): Allow cropping whenever exactly 1 image is selected, even with other items.
             let images = selectedStrokes.filter(\.isImage)
-            guard selectedStrokes.count == 1, let target = images.first else { return }
+            guard images.count == 1, let target = images.first else { return }
             openImageCropWindow(for: target)
         case .resize:
             if editingTextStrokeID != nil {
@@ -7432,7 +7478,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard changed else { return }
             if hasTables {
                 for index in self.page.strokes.indices where ids.contains(self.page.strokes[index].id) && self.page.strokes[index].isTable {
-                    self.page.strokes[index].appearance.widthMM = max(TablePreferences.minWidthMM, min(TablePreferences.maxWidthMM, quantized))
+                    self.page.strokes[index].appearance.widthMM = max(TableGeometry.minWidthMM, min(TableGeometry.maxWidthMM, quantized))
                     self.page.strokes[index].appearance.pattern = .solid
                 }
                 self.pencilKitProjection.setCommitted(self.page.strokes, revision: self.pencilKitModelRevision,
@@ -7606,7 +7652,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let points: [CGPoint]
         if selectionPath.isEmpty {
             points = selectedStrokes.flatMap { stroke -> [CGPoint] in
-                stroke.samples.map(\.point)
+                if let td = stroke.tableData {
+                    let b = td.bounds
+                    return [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY)]
+                }
+                return stroke.samples.map(\.point)
             }
         } else {
             points = selectionPath
@@ -7641,7 +7691,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dismissBar3Windows()
         hideSqueezeRing()
         closeArrowheadBar(animated: false)
-        closeTableGripMenu(animated: false)
         screenshotOverlay?.removeFromSuperview()
         let overlay = ScreenshotOverlayView(image: image)
         overlay.frame = bounds
@@ -8757,7 +8806,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // without UIPopoverPresentationController intercepting Bar-2 taps.
     private func showPenPanel(_ panel: UIViewController & BubbleHostedPanel,
                               from source: UIView, forSelection: Bool = false,
-                              forBar2Anchor: Bool = false) {
+                              forBar2Anchor: Bool = false,
+                              anchorPointInSelf: CGPoint? = nil) {
         guard penPanel == nil,
               let owner = nearestViewController() ?? window?.rootViewController else { return }
         closePopover(animated: false)
@@ -8767,6 +8817,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penSource = source
         penSelectionOnly = forSelection
         penBar2Anchor = forBar2Anchor
+        penAnchorPointInSelf = anchorPointInSelf
         panel.onBubbleDismiss = { [weak self] in self?.closePenPanel() }
         owner.addChild(panel)
         panel.loadViewIfNeeded() // Resolve the actual height before showing.
@@ -8803,12 +8854,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func layoutPenPanel(animated: Bool) {
         guard let panel = penPanel, let source = penSource,
               bounds.width > 0, bounds.height > 0 else { return }
-        let anchor = source.convert(source.bounds, to: self)
-        let edge = (penSelectionOnly || penBar2Anchor) ? DockEdge.top : floatingDock
+        let anchor: CGRect
+        if let pt = penAnchorPointInSelf {
+            anchor = CGRect(x: pt.x - 10, y: pt.y - 10, width: 20, height: 20)
+        } else {
+            anchor = source.convert(source.bounds, to: self)
+        }
+        let edge = (penSelectionOnly || penBar2Anchor || penAnchorPointInSelf != nil) ? DockEdge.top : floatingDock
         let side = edge == .left || edge == .right
         let width = min(panel.preferredContentSize.width + (side ? 16 : 8), bounds.width - 24)
         let desiredHeight = panel.preferredContentSize.height + 16
-        let minY = (penSelectionOnly || penBar2Anchor) ? max(canvasRect.minY + 4, safeAreaInsets.top + 5) :
+        let minY = (penSelectionOnly || penBar2Anchor || penAnchorPointInSelf != nil) ? max(canvasRect.minY + 4, safeAreaInsets.top + 5) :
             max(12, safeAreaInsets.top + 5)
         let bottomLimit = bounds.height - max(safeAreaInsets.bottom, activeKeyboardHeight) - 12
         let pointer: AccessoryBubble.PointerEdge
@@ -8829,11 +8885,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .top, .bottom:
             let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
             let spaceAbove = max(0, (anchor.minY - 9) - minY)
-            // V91 (#35): For Selection Bar popovers, prefer opening AWAY from the
-            // selected object so the popover never covers the text box being edited,
-            // falling back to whichever side fits or has more vertical screen space.
+            // V91 (#35) & V100 (#8): Point-anchored speech bubbles (e.g. Dynamic Point deletion)
+            // ALWAYS prefer opening directly ABOVE the tapped point; Selection Bar popovers open
+            // away from the selection; Bar 2 / Timer popovers open downward below their source.
             let preferUpward: Bool
-            if penBar2Anchor {
+            if penAnchorPointInSelf != nil {
+                preferUpward = true
+            } else if penBar2Anchor {
                 preferUpward = false
             } else if penSelectionOnly, let selBounds = SelectionGeometry.bounds(of: selectedStrokes) {
                 let selScreen = selectionOverlay.screen(selBounds)
@@ -8923,8 +8981,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                rightToolsDivider]
         views.append(contentsOf: preparedButtons.map { $0.1 })
         views.append(contentsOf: preparedHoverFrames)
-        views.append(contentsOf: bar2UtilityButtons.map { $0.1 })
-        views.append(contentsOf: bar2UtilityHoverFrames)
+        // V100 (#13): Keep Zeitmesser (`G12Timer`) button & its hover frame active in Read-Only mode!
+        for (idx, (kind, button)) in bar2UtilityButtons.enumerated() where kind != .timer {
+            views.append(button)
+            if bar2UtilityHoverFrames.indices.contains(idx) {
+                views.append(bar2UtilityHoverFrames[idx])
+            }
+        }
         return views
     }
 
@@ -9081,6 +9144,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penPanel = nil
         penSource = nil
         penBar2Anchor = false
+        penAnchorPointInSelf = nil
+        if selectionOverlay.tappedDynamicPointIndex != nil {
+            selectionOverlay.tappedDynamicPointIndex = nil
+            selectionOverlay.setNeedsDisplay()
+        }
         if activeTextPopoverControl != nil {
             activeTextPopoverControl = nil
             refreshTextDock()
@@ -9198,8 +9266,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if forSelection {
             panel.onSelectionColor = { [weak self] hex in
                 guard let self else { return }
-                self.penSettings.edit(family) { options in
-                    options.colors[options.activeColor] = hex
+                // V100 (#10): Recoloring a table (or selection containing a table) must NEVER
+                // overwrite any Pen tool's active palette color!
+                if !self.selectedStrokes.contains(where: \.isTable) {
+                    self.penSettings.edit(family) { options in
+                        options.colors[options.activeColor] = hex
+                    }
                 }
                 self.recolorSelection(hex)
                 self.closePenPanel(animated: true)
@@ -9542,6 +9614,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             button.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
             bar2UtilityHoverFrames[index].frame = button.frame.insetBy(dx: 1, dy: 1)
+            if kind == .timer {
+                let tileRect = button.frame.insetBy(dx: 1, dy: 1)
+                timerSelectedTile.bounds = CGRect(origin: .zero, size: tileRect.size)
+                timerSelectedTile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
+                timerSelectedTile.layer.cornerRadius = min(13, tileRect.height * 0.32)
+            }
             x += toolSide + gap
         }
         if !animatingLassoWidth {
@@ -9574,6 +9652,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             historyBar.frame = canonical.rail
             undoButton.frame = canonical.undo
             redoButton.frame = canonical.redo
+        }
+        if !animatingTimerBar {
+            layoutTimerBar(animated: false)
         }
         _ = historyWidth
         if !draggingFloating && tool != .lasso {
@@ -9650,8 +9731,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V84: Allow finger pan/zoom behind an active selection; direct selection
         // dragging is claimed per-point via shouldClaimDirectTouchAtPoint.
         fingerScrollView.shouldPassThroughAllTouches =
-            hasActiveModalWindow || penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
-            tableGripMenuPopover != nil
+            hasActiveModalWindow || penPanel != nil || openPopover != nil || preparedPanelKind != nil
     }
 
     private func pointHitsActiveSelectionControlOrBody(_ location: CGPoint) -> Bool {
@@ -9659,12 +9739,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard !selectedIDs.isEmpty, editingTextStrokeID == nil, textSelectionMode != .textEdit else {
             return false
         }
-        // V99 (#10): Claim direct finger drags on any grip or gridline of a selected table.
+        // V100 (#12): Claim direct finger drags on any Table Resize control / gridline / body.
         if let tableStroke = selectedTableStroke, let td = tableStroke.tableData {
-            if hitTableGripIndex(at: location, for: td) != nil { return true }
-            return TableGeometry.hitTestLine(screenPoint: location, table: td, pageFrame: pageFrame,
-                                             showOuterBorder: TablePreferences.shared.showOuterBorder,
-                                             includeHiddenOuter: true, tolerancePt: 15)
+            if selectionResize {
+                if hitTableResizeControl(at: location, for: td) != nil { return true }
+                return TableGeometry.hitTestLine(screenPoint: location, table: td,
+                                                 pageFrame: pageFrame, tolerancePt: 15)
+            }
+            return td.bounds.contains(normalized(location)) ||
+                TableGeometry.hitTestLine(screenPoint: location, table: td,
+                                          pageFrame: pageFrame, tolerancePt: 15)
         }
         if selectionResize {
             if let rot = selectionOverlay.rotationHandle(),
@@ -9717,10 +9801,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               !fingerScrollView.isDragging, !fingerScrollView.isZooming,
               !pasteMenuVisible else { return }
         let location = gesture.location(in: self)
-        if let gripMenu = tableGripMenuPopover, !gripMenu.frame.contains(location) {
-            closeTableGripMenu(animated: true)
-            return
-        }
+        if !timerBar.isHidden && timerBar.frame.contains(location) { return }
         let onPage = containsPage(location)
         // V87 (#2): Allow interacting with protruding Lasso objects & handles
         // outside the paper margin anywhere within `canvasRect`.
@@ -9848,8 +9929,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             performSelectionAction(.resize, feedback: false)
             return
         }
-        // V99 (#10): Tapping a table line with a finger in ANY tool selects that table alone in Resize mode.
-        if let tableID = hitTableLine(at: location, includeHiddenOuter: false) {
+        // V100 (#12): Tapping a table line with a finger in ANY tool selects that table alone in Resize mode.
+        if let tableID = hitTableLine(at: location) {
             selectTable(tableID)
         }
     }
@@ -10576,7 +10657,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func screenTipRect(for samples: ArraySlice<StrokeSample>,
                                stroke: InkStroke, frame: CGRect) -> CGRect {
-        if stroke.isNote || stroke.isImage || stroke.isText {
+        if stroke.isNote || stroke.isImage || stroke.isText || stroke.isTable {
             return SelectionGeometry.bounds(of: stroke, in: frame).insetBy(dx: -36, dy: -36)
         }
         guard let first = samples.first else { return .null }
@@ -12052,6 +12133,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         strokeIndicesByNoteParent.removeAll(keepingCapacity: true)
         noteIndices.removeAll(keepingCapacity: true)
         noteIndices.reserveCapacity(page.strokes.count / 16)
+        tableIndices.removeAll(keepingCapacity: true)
         strokeBoundsCache.removeAll(keepingCapacity: true)
         strokeBoundsCache.reserveCapacity(page.strokes.count)
         spatialGrid.removeAll(keepingCapacity: true)
@@ -12082,6 +12164,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if strokeIndex[stroke.id] == nil { strokeIndex[stroke.id] = index }
         strokeIndicesByID[stroke.id, default: []].append(index)
         if stroke.isNote { noteIndices.append(index) }
+        if stroke.isTable { tableIndices.append(index) }
         if let parent = stroke.noteParent {
             strokeIndicesByNoteParent[parent, default: []].append(index)
         }
@@ -12089,7 +12172,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         layerBuckets[layer].append(index)
 
         var bounds = CGRect.null
-        if stroke.isImage {
+        if stroke.isTable, let td = stroke.tableData {
+            let padX = max(0.008, CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0)
+            let padY = padX / InkGeometry.pageAspect
+            bounds = td.bounds.insetBy(dx: -padX, dy: -padY)
+        } else if stroke.isImage {
             let corners = ImageGeometry.corners(of: stroke)
             if let first = corners.first {
                 var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
@@ -12156,6 +12243,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                               y: referenceFrame.minY + note.minY * referenceFrame.height,
                               width: note.width * referenceFrame.width,
                               height: note.height * referenceFrame.height)
+            return rect.insetBy(dx: -inkTileCandidateMargin,
+                                dy: -inkTileCandidateMargin)
+        }
+        if stroke.isTable, let td = stroke.tableData {
+            let b = td.bounds
+            let rect = CGRect(x: referenceFrame.minX + b.minX * referenceFrame.width,
+                              y: referenceFrame.minY + b.minY * referenceFrame.height,
+                              width: b.width * referenceFrame.width,
+                              height: b.height * referenceFrame.height)
             return rect.insetBy(dx: -inkTileCandidateMargin,
                                 dy: -inkTileCandidateMargin)
         }
@@ -12283,6 +12379,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if activePencil != nil && tool == .eraser {
                 let ordered = orderedLayerIndices(positions, layer: layer)
                 for index in ordered where page.strokes.indices.contains(index) {
+                    if page.strokes[index].isTable { continue }
                     let visible = eraserWorkingStrokes[index] ?? [page.strokes[index]]
                     for stroke in visible {
                         renderInk(stroke, in: ctx, frame: frame, preview: false,
@@ -12401,7 +12498,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let color = PenPalette.color(appearance.color)
         if stroke.isTable, let td = stroke.tableData {
             TableGeometry.drawTable(td, appearance: appearance,
-                                    showOuterBorder: TablePreferences.shared.showOuterBorder,
                                     in: ctx, frame: frame)
             return
         }
@@ -13972,11 +14068,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if hasActiveModalWindow { return }
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if draggingFloating { continue }
-            if let gripMenu = tableGripMenuPopover, !gripMenu.frame.contains(touch.location(in: self)) {
-                closeTableGripMenu(animated: true)
-                if touch.type == .pencil { consumedWindowTouches.insert(touch) }
-                continue
-            }
             if touch.type == .pencil {
                 if consumedWindowTouches.contains(touch) { continue }
                 let location = touch.location(in: self)
@@ -13985,6 +14076,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    !barContainer.frame.contains(location) &&
                    !(floatingBar.isHidden == false && floatingBar.frame.contains(location)) &&
                    !historyBar.frame.contains(location) &&
+                   !(!timerBar.isHidden && timerBar.frame.contains(location)) &&
                    !(selectionBar.isHidden == false && selectionBar.frame.contains(location)) &&
                    !(penPanel != nil && penBubble.frame.contains(location)) &&
                    !(openPopover != nil && popover.frame.contains(location)) &&
@@ -14031,6 +14123,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    (!pagesSidebar.isHidden && pagesSidebar.frame.contains(location)) ||
                    (!floatingBar.isHidden && floatingBar.frame.contains(location)) ||
                    historyBar.frame.contains(location) ||
+                   (!timerBar.isHidden && timerBar.frame.contains(location)) ||
                    (!selectionBar.isHidden && selectionBar.frame.contains(location)) {
                     continue
                 }
@@ -14071,6 +14164,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 if preparedTool == .forms {
                     beginFormsShapeTouch(touch, at: location)
+                    continue
+                }
+                if preparedTool == .table {
+                    beginTableDrawTouch(touch, at: location)
                     continue
                 }
                 if preparedTool == .laser {
@@ -14214,6 +14311,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    (!pagesSidebar.isHidden && pagesSidebar.frame.contains(location)) ||
                    (!floatingBar.isHidden && floatingBar.frame.contains(location)) ||
                    historyBar.frame.contains(location) ||
+                   (!timerBar.isHidden && timerBar.frame.contains(location)) ||
                    (!selectionBar.isHidden && selectionBar.frame.contains(location)) {
                     continue
                 }
@@ -14264,7 +14362,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         for touch in touches {
-            if touch === activeTableTouch {
+            if touch === activeTableDrawTouch {
+                updateTableDrawTouch(touch)
+            } else if touch === activeTableTouch {
                 updateTableInteraction(touch)
             } else if touch === transformTouch {
                 let origin = selectionOverlay.screen(transformStart)
@@ -14586,6 +14686,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 updateHoverCursor()
                 continue
             }
+            if touch === activeTableDrawTouch {
+                endTableDrawTouch(touch, cancelled: cancelled)
+                continue
+            }
             if touch === activeTableTouch {
                 endTableInteraction(touch, cancelled: cancelled)
                 if touch === activePencil {
@@ -14754,7 +14858,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             select(.lasso)
                             selectSingleStroke(imgHit)
                             performSelectionAction(.resize, feedback: false)
-                        } else if let tableID = hitTableLine(at: start, includeHiddenOuter: false) {
+                        } else if let tableID = hitTableLine(at: start) {
                             selectTable(tableID)
                         }
                     }
@@ -15027,30 +15131,39 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let overSqueezeBar = !squeezeRing.isHidden && squeezeRing.alpha > 0.01 &&
             squeezeRing.containsArcPoint(squeezeRing.convert(position, from: self), tolerance: 8)
         let overArrowheadBar = arrowheadBarPopover.map { !$0.isHidden && $0.frame.contains(position) } ?? false
-        let overTableGripMenu = tableGripMenuPopover.map { !$0.isHidden && $0.frame.contains(position) } ?? false
+        let overTimerBar = !timerBar.isHidden && timerBar.frame.contains(position)
         let overControls = (preparedPanelKind != nil && preparedPanel.frame.contains(position)) ||
             barContainer.frame.contains(position) ||
             (!floatingBar.isHidden && floatingBar.frame.contains(position)) ||
             historyBar.frame.contains(position) ||
+            overTimerBar ||
             (openPopover != nil && popover.frame.contains(position)) ||
             (penPanel != nil && penBubble.frame.contains(position)) ||
             overArrowheadBar ||
-            overTableGripMenu ||
             overSqueezeBar
         let modalOpen = hasActiveModalWindow
         let anyWindowOpen = modalOpen || penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
-            arrowheadBarPopover != nil || tableGripMenuPopover != nil
+            arrowheadBarPopover != nil
         let suppressPreview = isReadOnlyMode || isSqueezeMoveDragging || suppressHoverUntilLift || anyWindowOpen || draggingFloating ||
             pencilOnAccessory || overControls || (shadowContact && activePencil == nil)
-        // V97 (#16) & V99 (#10): Instant non-animated hover enlargement of Resize, Edit Points, "+", Rotation, and Table grips.
+        // V97 (#16) & V100 (#12): Instant non-animated hover enlargement of Resize, Edit Points, "+", Rotation, and Table Resize controls.
         var newHoveredHandle: Int? = nil
         var newHoveredPlus: Int? = nil
         var newHoveredRotate = false
-        var newHoveredTableGrip: Int? = nil
+        var newHoveredTableBoxHandle: Int? = nil
+        var newHoveredTableDot: Int? = nil
+        var newHoveredTableAddCol = false
+        var newHoveredTableAddRow = false
         if hoverActive && activePencil == nil && !overControls && !anyWindowOpen &&
            !selectedIDs.isEmpty && !selectionOverlay.isHidden && !selectionOverlay.manipulating {
             if selectionOverlay.tableMode, let tableStroke = selectedTableStroke, let td = tableStroke.tableData {
-                newHoveredTableGrip = hitTableGripIndex(at: position, for: td, reach: 17)
+                switch hitTableResizeControl(at: position, for: td, reach: 17) {
+                case .addColumn: newHoveredTableAddCol = true
+                case .addRow: newHoveredTableAddRow = true
+                case .dividerDot(let dotIdx): newHoveredTableDot = dotIdx
+                case .boxHandle(let handleIdx): newHoveredTableBoxHandle = handleIdx
+                case .none: break
+                }
             } else if let rotPt = selectionOverlay.rotationHandle(),
                hypot(rotPt.x - position.x, rotPt.y - position.y) < 22 {
                 newHoveredRotate = true
@@ -15088,11 +15201,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if selectionOverlay.hoveredHandleIndex != newHoveredHandle ||
            selectionOverlay.hoveredPlusIndex != newHoveredPlus ||
            selectionOverlay.hoveredRotationHandle != newHoveredRotate ||
-           selectionOverlay.hoveredTableGripIndex != newHoveredTableGrip {
+           selectionOverlay.hoveredTableBoxHandleIndex != newHoveredTableBoxHandle ||
+           selectionOverlay.hoveredTableDotIndex != newHoveredTableDot ||
+           selectionOverlay.hoveredTableAddColumn != newHoveredTableAddCol ||
+           selectionOverlay.hoveredTableAddRow != newHoveredTableAddRow {
             selectionOverlay.hoveredHandleIndex = newHoveredHandle
             selectionOverlay.hoveredPlusIndex = newHoveredPlus
             selectionOverlay.hoveredRotationHandle = newHoveredRotate
-            selectionOverlay.hoveredTableGripIndex = newHoveredTableGrip
+            selectionOverlay.hoveredTableBoxHandleIndex = newHoveredTableBoxHandle
+            selectionOverlay.hoveredTableDotIndex = newHoveredTableDot
+            selectionOverlay.hoveredTableAddColumn = newHoveredTableAddCol
+            selectionOverlay.hoveredTableAddRow = newHoveredTableAddRow
             selectionOverlay.setNeedsDisplay()
         }
         laserOverlay.pointMode = laserPointMode
@@ -15106,45 +15225,64 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         laserOverlay.hover = newLaserHover
         // The mark opacity is independent of the live cursor and shadow.
         if laserNeedsRedraw { laserOverlay.setNeedsDisplay() }
-        let showPreview = preparedTool == nil && tool != .lasso && !suppressPreview && containsPage(previewPosition) &&
+        // V100 (#2): Show ballpoint-style hover dot in Forms tool for "Beides" (.mixed),
+        // "Runde Linien" (.roundLines), and "Eckige Linien" (.angularLines)!
+        let formsHoverDot = preparedTool == .forms &&
+            (formsToolMode == .mixed || formsToolMode == .roundLines || formsToolMode == .angularLines)
+        let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
+            !suppressPreview && containsPage(previewPosition) &&
             (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
         if showPreview {
             previewOverlay.location = previewPosition
             previewOverlay.paper = pageFrame.intersection(canvasRect)
-            previewOverlay.tool = tool
-            previewOverlay.inkDiameter = inkWidth
-            let mainOptions = penSettings.options(.main)
-            // V99 (#6): Dashed/dotted Fountain & Brush behave as Fineliner (round hover dot).
-            let mainIsDashedOrDotted = mainOptions.patterns[mainOptions.activeSize] != .solid
-            previewOverlay.fountainNib = tool == .fineliner && mainOptions.activeKind == "fountain" && !mainIsDashedOrDotted
-            previewOverlay.brushNib = tool == .fineliner && mainOptions.activeKind == "brush" && !mainIsDashedOrDotted
-            previewOverlay.brushPressure = mainOptions.subtype.pressure
-            previewOverlay.brushForce = brushHoverForce
-            previewOverlay.fountainRounding = mainOptions.subtype.rounding
-            previewOverlay.fountainPressure = mainOptions.subtype.pressure
-            previewOverlay.fountainForce = fountainHoverForce
-            previewOverlay.fountainRoll = mainOptions.subtype.fountainRotation ? -currentNibRoll : 0
-            previewOverlay.fountainSharpness = mainOptions.subtype.sharpness
             previewOverlay.fullPage = pageFrame
-            previewOverlay.pencilAltitude = hoverOverlay.altitude
-            previewOverlay.pencilAzimuth = hoverOverlay.azimuth
-            previewOverlay.grainSeed = UInt64(bitPattern: Int64(hoverGrainSequence))
-            previewOverlay.grainZoom = zoom
-            previewOverlay.markerRectangular = tool == .highlighter &&
-                penSettings.options(.marker).activeKind == "rounded"
-            let rotationFamily: PenFamily = tool == .tape ? .tape : .marker
-            let rotateNib: Bool = penSettings.options(rotationFamily).reactToRotation
-            let baseRoll: CGFloat = previewOverlay.markerRectangular ? .pi / 2 : 0
-            previewOverlay.nibRoll = (rotateNib ? -currentNibRoll : 0) + baseRoll
-            let palette = penSettings.options(activePenFamily)
-            let selectedHex = palette.colors[palette.activeColor]
-            previewOverlay.inkColor = PenPalette.color(selectedHex)
-            previewOverlay.eraserDiameter = 2 * eraserRadius
-            // V85 (#17): Never visually clip or occlude the eraser around Sticky
-            // Note edges; eraseAtPoints still preserves strict note/paper scoping!
-            previewOverlay.eraserNoteClip = nil
-            previewOverlay.eraserOcclusions = []
-            previewOverlay.isTouching = activePencil != nil && tool == .eraser
+            if formsHoverDot {
+                previewOverlay.tool = .fineliner
+                previewOverlay.fountainNib = false
+                previewOverlay.brushNib = false
+                previewOverlay.markerRectangular = false
+                previewOverlay.inkDiameter = max(1.0, pageFrame.width * CGFloat(formsStrokeWidthMM) / 148.0)
+                previewOverlay.inkColor = PenPalette.color(formsStrokeColorHex)
+                previewOverlay.eraserOverdrawTables = []
+                previewOverlay.isTouching = false
+            } else {
+                previewOverlay.tool = tool
+                previewOverlay.inkDiameter = inkWidth
+                let mainOptions = penSettings.options(.main)
+                // V99 (#6): Dashed/dotted Fountain & Brush behave as Fineliner (round hover dot).
+                let mainIsDashedOrDotted = mainOptions.patterns[mainOptions.activeSize] != .solid
+                previewOverlay.fountainNib = tool == .fineliner && mainOptions.activeKind == "fountain" && !mainIsDashedOrDotted
+                previewOverlay.brushNib = tool == .fineliner && mainOptions.activeKind == "brush" && !mainIsDashedOrDotted
+                previewOverlay.brushPressure = mainOptions.subtype.pressure
+                previewOverlay.brushForce = brushHoverForce
+                previewOverlay.fountainRounding = mainOptions.subtype.rounding
+                previewOverlay.fountainPressure = mainOptions.subtype.pressure
+                previewOverlay.fountainForce = fountainHoverForce
+                previewOverlay.fountainRoll = mainOptions.subtype.fountainRotation ? -currentNibRoll : 0
+                previewOverlay.fountainSharpness = mainOptions.subtype.sharpness
+                previewOverlay.pencilAltitude = hoverOverlay.altitude
+                previewOverlay.pencilAzimuth = hoverOverlay.azimuth
+                previewOverlay.grainSeed = UInt64(bitPattern: Int64(hoverGrainSequence))
+                previewOverlay.grainZoom = zoom
+                previewOverlay.markerRectangular = tool == .highlighter &&
+                    penSettings.options(.marker).activeKind == "rounded"
+                let rotationFamily: PenFamily = tool == .tape ? .tape : .marker
+                let rotateNib: Bool = penSettings.options(rotationFamily).reactToRotation
+                let baseRoll: CGFloat = previewOverlay.markerRectangular ? .pi / 2 : 0
+                previewOverlay.nibRoll = (rotateNib ? -currentNibRoll : 0) + baseRoll
+                let palette = penSettings.options(activePenFamily)
+                let selectedHex = palette.colors[palette.activeColor]
+                previewOverlay.inkColor = PenPalette.color(selectedHex)
+                previewOverlay.eraserDiameter = 2 * eraserRadius
+                // V85 (#17): Never visually clip or occlude the eraser around Sticky
+                // Note edges; eraseAtPoints still preserves strict note/paper scoping!
+                previewOverlay.eraserNoteClip = nil
+                previewOverlay.eraserOcclusions = []
+                // V100 (#12): Draw table lines over the eraser hover/active cursor so
+                // the eraser cleanly glides UNDERNEATH table lines (O(tables) via tableIndices)!
+                previewOverlay.eraserOverdrawTables = (tool == .eraser) ? activePageTables() : []
+                previewOverlay.isTouching = activePencil != nil && tool == .eraser
+            }
             previewOverlay.setNeedsDisplay()
         }
         // Keep the last drawn preview in place while fading OUT. Clearing the
@@ -15323,6 +15461,7 @@ extension NotebookView: UIPencilInteractionDelegate {
     private func syncSqueezeRingState() {
         let family = activePenFamily
         squeezeRing.selectedTool = currentSqueezeTool()
+        squeezeRing.isTimerActive = isTimerBarVisible
         squeezeRing.updateToolContext(
             penFamily: family,
             penOptions: penSettings.options(family),
@@ -15862,6 +16001,7 @@ private final class ToolPreviewOverlay: UIView {
     var eraserDiameter: CGFloat = 20
     var eraserNoteClip: CGRect?
     var eraserOcclusions: [CGRect] = []
+    var eraserOverdrawTables: [InkStroke] = []
     var isTouching = false
 
     override func draw(_ rect: CGRect) {
@@ -15934,6 +16074,17 @@ private final class ToolPreviewOverlay: UIView {
             ctx.setStrokeColor(UIColor(white: 0.38, alpha: 0.80).cgColor)
             ctx.setLineWidth(max(1.1, min(2.3, 1.2 * eraserDiameter / 24)))
             ctx.strokeEllipse(in: circle)
+            // V100 (#12): Redraw table lines on top of the eraser circle so eraser hover &
+            // active erasing smoothly appear UNDERNEATH table lines!
+            if !eraserOverdrawTables.isEmpty && fullPage.width > 0 {
+                ctx.saveGState()
+                ctx.clip(to: circle.insetBy(dx: -3, dy: -3))
+                for stroke in eraserOverdrawTables {
+                    guard let td = stroke.tableData else { continue }
+                    TableGeometry.drawTable(td, appearance: stroke.appearance, in: ctx, frame: fullPage)
+                }
+                ctx.restoreGState()
+            }
         }
         ctx.restoreGState()
     }
@@ -17384,7 +17535,14 @@ extension NotebookView: UITextViewDelegate {
         invalidateInk(bounds)
     }
 
-    // MARK: - V99 (#10): Complete Table Tool Engine (Insert, Select, Grip Drag/Menu, Move, Auto-Shift & Overflow Warning)
+    // MARK: - V100 (#12): Complete Table Tool Overhaul (Direct 1×1 Draw, Resize Box, Green Divider Dots & Drag-to-Delete, Collision & Leapfrog Move)
+
+    private enum TableResizeControlHit {
+        case addColumn
+        case addRow
+        case dividerDot(Int)
+        case boxHandle(Int)
+    }
 
     private var selectedTableStroke: InkStroke? {
         guard selectedIDs.count == 1, let id = selectedIDs.first,
@@ -17392,28 +17550,83 @@ extension NotebookView: UITextViewDelegate {
         return stroke
     }
 
-    @objc private func handleTablePreferencesChanged() {
-        pencilKitProjection.invalidateDecorations()
-        invalidateInk(bounds)
-        if selectedTableStroke != nil {
-            updateSelectionOverlay()
-            selectionOverlay.setNeedsDisplay()
-        }
+    private func beginTableDrawTouch(_ touch: UITouch, at location: CGPoint) {
+        guard activeTableDrawTouch == nil else { return }
+        closePenPanel(animated: true)
+        closePopover(animated: true)
+        clearSelection()
+        activeTableDrawTouch = touch
+        activePencil = touch
+        tableDrawStartScreen = location
+        tableDrawCurrentScreen = location
+        tableDrawHasDragged = false
+        formsPreviewStroke = nil
+        updateHistoryButtons()
+        updateHoverCursor()
     }
 
-    private func insertNewTable(rows: Int, columns: Int) {
-        closePreparedPanel(restoreTool: false)
-        let centerScreen = CGPoint(x: canvasRect.midX, y: canvasRect.midY)
-        let built = TableGeometry.makeTable(
-            rows: rows,
-            columns: columns,
-            centerScreen: centerScreen,
-            pageFrame: pageFrame,
-            visibleRect: canvasRect)
-        let stroke = TableGeometry.makeStroke(
-            table: built.table,
-            colorHex: TablePreferences.shared.defaultColorHex,
-            widthMM: built.widthMM)
+    private func updateTableDrawTouch(_ touch: UITouch) {
+        let loc = touch.location(in: self)
+        tableDrawCurrentScreen = loc
+        let dist = hypot(loc.x - tableDrawStartScreen.x, loc.y - tableDrawStartScreen.y)
+        if !tableDrawHasDragged && dist >= 5 {
+            tableDrawHasDragged = true
+        }
+        guard tableDrawHasDragged else { return }
+        let startNorm = normalized(tableDrawStartScreen)
+        let curNorm = normalized(loc)
+        let rect = CGRect(x: min(startNorm.x, curNorm.x),
+                          y: min(startNorm.y, curNorm.y),
+                          width: abs(curNorm.x - startNorm.x),
+                          height: abs(curNorm.y - startNorm.y))
+        let table = TableGeometry.makeSingleCellTable(from: rect)
+        let widthMM = TableGeometry.autoWidthMM(forNormalizedRect: table.bounds, pageWidth: pageFrame.width)
+        formsPreviewStroke = TableGeometry.makeStroke(table: table, widthMM: widthMM)
+        syncActiveLiveOverlayLayers()
+        updateLiveOverlayTipRectForCurrentState()
+        pencilKitProjection.invalidateLiveInk()
+        invalidateInk(bounds)
+    }
+
+    private func endTableDrawTouch(_ touch: UITouch, cancelled: Bool) {
+        let startScreen = tableDrawStartScreen
+        let endScreen = touch.location(in: self)
+        let hadDrag = tableDrawHasDragged
+        activeTableDrawTouch = nil
+        activePencil = nil
+        tableDrawHasDragged = false
+        formsPreviewStroke = nil
+        syncActiveLiveOverlayLayers()
+        pencilKitProjection.invalidateLiveInk()
+
+        guard !cancelled else {
+            invalidateInk(bounds)
+            updateHistoryButtons()
+            updateHoverCursor()
+            return
+        }
+
+        let startNorm = normalized(startScreen)
+        let originNorm: CGPoint
+        let endNorm: CGPoint
+        if hadDrag {
+            originNorm = startNorm
+            endNorm = normalized(endScreen)
+        } else {
+            // Quick tap without dragging: place a clean default 1×1 table centered on the tap.
+            let halfW: CGFloat = 0.14
+            let halfH: CGFloat = 0.085
+            originNorm = CGPoint(x: startNorm.x - halfW, y: startNorm.y - halfH)
+            endNorm = CGPoint(x: startNorm.x + halfW, y: startNorm.y + halfH)
+        }
+        let rect = CGRect(x: min(originNorm.x, endNorm.x),
+                          y: min(originNorm.y, endNorm.y),
+                          width: abs(endNorm.x - originNorm.x),
+                          height: abs(endNorm.y - originNorm.y))
+        let table = TableGeometry.makeSingleCellTable(from: rect)
+        let widthMM = TableGeometry.autoWidthMM(forNormalizedRect: table.bounds, pageWidth: pageFrame.width)
+        let stroke = TableGeometry.makeStroke(table: table, widthMM: widthMM)
+
         let before = page.strokes
         page.strokes.append(stroke)
         rebuildStrokeIndex()
@@ -17421,6 +17634,8 @@ extension NotebookView: UITextViewDelegate {
         selectTable(stroke.id)
         commitSelectionMutation(before)
         pencilKitProjection.invalidateDecorations()
+        updateHistoryButtons()
+        updateHoverCursor()
     }
 
     private func selectTable(_ id: UUID) {
@@ -17428,7 +17643,6 @@ extension NotebookView: UITextViewDelegate {
         if tool != .lasso || preparedTool != nil {
             select(.lasso)
         }
-        closeTableGripMenu(animated: false)
         selectedIDs = [id]
         selectionDirectShape = nil
         textSelectionMode = .none
@@ -17445,15 +17659,23 @@ extension NotebookView: UITextViewDelegate {
         selectionOverlay.setNeedsDisplay()
     }
 
-    private func hitTableLine(at screenPoint: CGPoint, includeHiddenOuter: Bool) -> UUID? {
-        let showOuter = TablePreferences.shared.showOuterBorder
-        for stroke in page.strokes.reversed() where stroke.isTable {
-            guard let td = stroke.tableData else { continue }
+    private func activePageTables() -> [InkStroke] {
+        guard !tableIndices.isEmpty else { return [] }
+        var result: [InkStroke] = []
+        result.reserveCapacity(tableIndices.count)
+        for idx in tableIndices where page.strokes.indices.contains(idx) && page.strokes[idx].isTable {
+            result.append(page.strokes[idx])
+        }
+        return result
+    }
+
+    private func hitTableLine(at screenPoint: CGPoint) -> UUID? {
+        for idx in tableIndices.reversed() where page.strokes.indices.contains(idx) {
+            let stroke = page.strokes[idx]
+            guard stroke.isTable, let td = stroke.tableData else { continue }
             if TableGeometry.hitTestLine(screenPoint: screenPoint,
                                          table: td,
                                          pageFrame: pageFrame,
-                                         showOuterBorder: showOuter,
-                                         includeHiddenOuter: includeHiddenOuter,
                                          tolerancePt: 13.0) {
                 return stroke.id
             }
@@ -17461,21 +17683,60 @@ extension NotebookView: UITextViewDelegate {
         return nil
     }
 
-    private func hitTableGripIndex(at screenPoint: CGPoint,
-                                   for table: TableData,
-                                   reach: CGFloat = 20.0) -> Int? {
-        let grips = TableGeometry.allGrips(for: table)
-        var bestIdx: Int?
-        var bestDist = reach
-        for (idx, grip) in grips.enumerated() {
-            let sPt = selectionOverlay.screen(grip.normPoint)
-            let d = hypot(sPt.x - screenPoint.x, sPt.y - screenPoint.y)
-            if d < bestDist {
-                bestDist = d
-                bestIdx = idx
+    private func hitTableResizeControl(at screenPoint: CGPoint,
+                                       for table: TableData,
+                                       reach: CGFloat = 19.0) -> TableResizeControlHit? {
+        let geom = TableGeometry.resizeBoxGeometry(for: table, pageFrame: pageFrame)
+        let addReach = max(20.0, reach)
+        if table.columnCount < TableGeometry.maxGridCount,
+           hypot(screenPoint.x - geom.addColumnCenter.x,
+                 screenPoint.y - geom.addColumnCenter.y) <= addReach {
+            return .addColumn
+        }
+        if table.rowCount < TableGeometry.maxGridCount,
+           hypot(screenPoint.x - geom.addRowCenter.x,
+                 screenPoint.y - geom.addRowCenter.y) <= addReach {
+            return .addRow
+        }
+        let dots = TableGeometry.dividerDots(for: table)
+        var bestDot: Int?
+        var bestDotDist = reach
+        for (idx, dot) in dots.enumerated() {
+            let pt = selectionOverlay.screen(dot.normPoint)
+            let d = hypot(pt.x - screenPoint.x, pt.y - screenPoint.y)
+            if d < bestDotDist {
+                bestDotDist = d
+                bestDot = idx
             }
         }
-        return bestIdx
+        if let bestDot { return .dividerDot(bestDot) }
+
+        let box = geom.boxRect
+        let boxHandles: [CGPoint] = [
+            CGPoint(x: box.minX, y: box.minY), // 0: TL
+            CGPoint(x: box.maxX, y: box.minY), // 1: TR
+            CGPoint(x: box.maxX, y: box.maxY), // 2: BR
+            CGPoint(x: box.minX, y: box.maxY), // 3: BL
+            CGPoint(x: box.midX, y: box.minY), // 4: Top
+            CGPoint(x: box.midX, y: box.maxY), // 5: Bottom
+            CGPoint(x: box.minX, y: box.midY), // 6: Left
+            CGPoint(x: box.maxX, y: box.midY)  // 7: Right
+        ]
+        var visibleBoxIndices = [0, 1, 2, 3]
+        if box.width > 86 { visibleBoxIndices += [4, 5] }
+        if box.height > 86 { visibleBoxIndices += [6, 7] }
+        var bestHandle: Int?
+        var bestHandleDist = reach + 2
+        for idx in visibleBoxIndices {
+            let pt = boxHandles[idx]
+            let d = hypot(pt.x - screenPoint.x, pt.y - screenPoint.y)
+            if d < bestHandleDist {
+                bestHandleDist = d
+                bestHandle = idx
+            }
+        }
+        if let bestHandle { return .boxHandle(bestHandle) }
+        return nil
     }
 
     private func beginTableInteraction(_ touch: UITouch, at screenPoint: CGPoint) -> Bool {
@@ -17484,302 +17745,234 @@ extension NotebookView: UITextViewDelegate {
               let td = tableStroke.tableData else { return false }
 
         let reach: CGFloat = touch.type == .pencil ? 18 : 22
-        if let gripIdx = hitTableGripIndex(at: screenPoint, for: td, reach: reach) {
-            let grips = TableGeometry.allGrips(for: td)
-            guard grips.indices.contains(gripIdx) else { return false }
-            let grip = grips[gripIdx]
-            closeTableGripMenu(animated: false)
-            activeTableTouch = touch
-            tableTouchDownScreen = screenPoint
-            tableTouchMoved = false
-            tableGripDragDidOverflow = false
-            tableGripDragIndex = gripIdx
-            let relations = TableGeometry.buildRelations(
-                for: page.strokes,
-                tableID: tableStroke.id,
-                table: td)
-            tableGripDragSession = TableGripDragSession(
-                tableID: tableStroke.id,
-                grip: grip,
-                startNormPoint: normalized(screenPoint),
-                initialTable: td,
-                initialStrokes: page.strokes,
-                relations: relations)
-            tableLineDragTableID = nil
-            tableLineDragInitialTable = nil
-            tableLineDragBeforeStrokes = nil
-            selectionOverlay.activeTableGripIndex = gripIdx
-            selectionOverlay.manipulating = true
-            setSelectionBarVisible(false)
-            selectionOverlay.setNeedsDisplay()
-            return true
+        let isPencil = touch.type == .pencil
+
+        // 1. Table Resize Mode controls: green `+` buttons, green divider dots, 4 corner + 4 edge handles.
+        if selectionResize, let hit = hitTableResizeControl(at: screenPoint, for: td, reach: reach) {
+            switch hit {
+            case .addColumn:
+                if let updated = TableGeometry.appendColumn(tableID: tableStroke.id, in: page.strokes) {
+                    let before = page.strokes
+                    page.strokes = updated
+                    rebuildStrokeIndex()
+                    refreshSelectedTablePath(tableID: tableStroke.id)
+                    commitSelectionMutation(before)
+                    pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
+                                                     force: true, allowsHighResolutionRefresh: true)
+                    pencilKitProjectionRevision = pencilKitModelRevision
+                    pencilKitProjection.invalidateDecorations()
+                    updateSelectionOverlay()
+                    selectionOverlay.setNeedsDisplay()
+                    interactionFeedback(selectionOverlay, pencil: isPencil)
+                } else {
+                    showTableBannerMessage("Kein Platz für eine weitere Spalte!")
+                }
+                if touch === activePencil {
+                    activePencil = nil
+                    updateHistoryButtons()
+                }
+                return true
+
+            case .addRow:
+                if let updated = TableGeometry.appendRow(tableID: tableStroke.id, in: page.strokes) {
+                    let before = page.strokes
+                    page.strokes = updated
+                    rebuildStrokeIndex()
+                    refreshSelectedTablePath(tableID: tableStroke.id)
+                    commitSelectionMutation(before)
+                    pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
+                                                     force: true, allowsHighResolutionRefresh: true)
+                    pencilKitProjectionRevision = pencilKitModelRevision
+                    pencilKitProjection.invalidateDecorations()
+                    updateSelectionOverlay()
+                    selectionOverlay.setNeedsDisplay()
+                    interactionFeedback(selectionOverlay, pencil: isPencil)
+                } else {
+                    showTableBannerMessage("Kein Platz für eine weitere Zeile!")
+                }
+                if touch === activePencil {
+                    activePencil = nil
+                    updateHistoryButtons()
+                }
+                return true
+
+            case .dividerDot(let dotIdx):
+                let dots = TableGeometry.dividerDots(for: td)
+                guard dots.indices.contains(dotIdx) else { return false }
+                let dot = dots[dotIdx]
+                activeTableTouch = touch
+                tableTouchDownScreen = screenPoint
+                tableTouchMoved = false
+                tablePendingDeleteAxis = nil
+                tablePendingDeleteIndex = nil
+                tableDragSession = TableGeometry.beginDragSession(
+                    tableID: tableStroke.id,
+                    target: .dividerDot(dot),
+                    startNormPoint: normalized(screenPoint),
+                    strokes: page.strokes)
+                selectionOverlay.activeTableDotIndex = dotIdx
+                selectionOverlay.activeTableBoxHandleIndex = nil
+                selectionOverlay.manipulating = true
+                setSelectionBarVisible(false)
+                selectionOverlay.setNeedsDisplay()
+                return true
+
+            case .boxHandle(let handleIdx):
+                activeTableTouch = touch
+                tableTouchDownScreen = screenPoint
+                tableTouchMoved = false
+                tablePendingDeleteAxis = nil
+                tablePendingDeleteIndex = nil
+                let target: TableResizeDragTarget = handleIdx < 4
+                    ? .corner(handleIdx)
+                    : .edge(handleIdx)
+                tableDragSession = TableGeometry.beginDragSession(
+                    tableID: tableStroke.id,
+                    target: target,
+                    startNormPoint: normalized(screenPoint),
+                    strokes: page.strokes)
+                selectionOverlay.activeTableBoxHandleIndex = handleIdx
+                selectionOverlay.activeTableDotIndex = nil
+                selectionOverlay.manipulating = true
+                setSelectionBarVisible(false)
+                selectionOverlay.setNeedsDisplay()
+                return true
+            }
         }
 
-        // Dragging a table gridline (NOT a grip) moves ONLY the table without shifting any other content.
-        if TableGeometry.hitTestLine(screenPoint: screenPoint,
-                                     table: td,
-                                     pageFrame: pageFrame,
-                                     showOuterBorder: TablePreferences.shared.showOuterBorder,
-                                     includeHiddenOuter: true,
-                                     tolerancePt: touch.type == .pencil ? 14 : 16) {
-            closeTableGripMenu(animated: false)
+        // 2. Free table line drag (Resize Mode) OR table body/line drag (Normal Lasso Mode) -> Move + Leapfrog!
+        let hitsMoveTarget: Bool
+        if selectionResize {
+            hitsMoveTarget = TableGeometry.hitTestLine(screenPoint: screenPoint,
+                                                       table: td,
+                                                       pageFrame: pageFrame,
+                                                       tolerancePt: isPencil ? 14 : 16)
+        } else {
+            hitsMoveTarget = td.bounds.contains(normalized(screenPoint)) ||
+                TableGeometry.hitTestLine(screenPoint: screenPoint,
+                                          table: td,
+                                          pageFrame: pageFrame,
+                                          tolerancePt: isPencil ? 14 : 16)
+        }
+        if hitsMoveTarget {
             activeTableTouch = touch
             tableTouchDownScreen = screenPoint
             tableTouchMoved = false
-            tableGripDragSession = nil
-            tableGripDragIndex = nil
-            tableLineDragTableID = tableStroke.id
-            tableLineDragStartNorm = normalized(screenPoint)
-            tableLineDragInitialTable = td
-            tableLineDragBeforeStrokes = page.strokes
+            tablePendingDeleteAxis = nil
+            tablePendingDeleteIndex = nil
+            tableDragSession = TableGeometry.beginDragSession(
+                tableID: tableStroke.id,
+                target: .moveLine,
+                startNormPoint: normalized(screenPoint),
+                strokes: page.strokes)
+            selectionOverlay.activeTableBoxHandleIndex = nil
+            selectionOverlay.activeTableDotIndex = nil
             selectionOverlay.manipulating = true
+            // V100 (#12): Always hide Lasso Bar while moving a table!
             setSelectionBarVisible(false)
+            selectionOverlay.setNeedsDisplay()
             return true
         }
         return false
     }
 
     private func updateTableInteraction(_ touch: UITouch) {
+        guard var session = tableDragSession else { return }
         let loc = touch.location(in: self)
-        if !tableTouchMoved && hypot(loc.x - tableTouchDownScreen.x, loc.y - tableTouchDownScreen.y) >= 7 {
+        if !tableTouchMoved && hypot(loc.x - tableTouchDownScreen.x, loc.y - tableTouchDownScreen.y) >= 4 {
             tableTouchMoved = true
         }
         guard tableTouchMoved else { return }
 
-        if let session = tableGripDragSession {
-            let result = TableGeometry.applyGripDrag(
-                session: session,
-                currentNormPoint: normalized(loc),
-                autoShiftBehind: TablePreferences.shared.autoShiftBehindContent)
-            tableGripDragDidOverflow = result.didOverflowPageEdge
-            page.strokes = result.strokes
-            rebuildStrokeIndex()
-            pencilKitModelRevision &+= 1
-            pencilKitProjection.setCommitted(page.strokes,
-                                             revision: pencilKitModelRevision,
-                                             force: true,
-                                             allowsHighResolutionRefresh: false)
-            pencilKitProjectionRevision = pencilKitModelRevision
-            pencilKitProjection.invalidateDecorations()
-            if let updated = indexedStroke(withID: session.tableID)?.tableData {
-                let b = updated.bounds
-                selectionPath = [
-                    CGPoint(x: b.minX, y: b.minY),
-                    CGPoint(x: b.maxX, y: b.minY),
-                    CGPoint(x: b.maxX, y: b.maxY),
-                    CGPoint(x: b.minX, y: b.maxY)
-                ]
-            }
-            updateSelectionOverlay()
-            selectionOverlay.setNeedsDisplay()
-        } else if let tableID = tableLineDragTableID,
-                  let initialTable = tableLineDragInitialTable,
-                  let idx = indexOfStroke(withID: tableID) {
-            let cur = normalized(loc)
-            let dx = cur.x - tableLineDragStartNorm.x
-            let dy = cur.y - tableLineDragStartNorm.y
-            let movedTable = initialTable.translated(dx: dx, dy: dy)
-            page.strokes[idx].tableData = movedTable
-            let b = movedTable.bounds
-            selectionPath = [
-                CGPoint(x: b.minX, y: b.minY),
-                CGPoint(x: b.maxX, y: b.minY),
-                CGPoint(x: b.maxX, y: b.maxY),
-                CGPoint(x: b.minX, y: b.maxY)
-            ]
-            pencilKitModelRevision &+= 1
-            pencilKitProjection.setCommitted(page.strokes,
-                                             revision: pencilKitModelRevision,
-                                             force: true,
-                                             allowsHighResolutionRefresh: false)
-            pencilKitProjectionRevision = pencilKitModelRevision
-            pencilKitProjection.invalidateDecorations()
-            updateSelectionOverlay()
-            selectionOverlay.setNeedsDisplay()
-        }
+        let outcome = TableGeometry.evaluateDrag(session: &session, currentNormPoint: normalized(loc))
+        tableDragSession = session
+        tablePendingDeleteAxis = outcome.deleteAxis
+        tablePendingDeleteIndex = outcome.deleteCellIndex
+        page.strokes = outcome.updatedStrokes
+        rebuildStrokeIndex()
+        pencilKitModelRevision &+= 1
+        pencilKitProjection.setCommitted(page.strokes,
+                                         revision: pencilKitModelRevision,
+                                         force: true,
+                                         allowsHighResolutionRefresh: false)
+        pencilKitProjectionRevision = pencilKitModelRevision
+        pencilKitProjection.invalidateDecorations()
+
+        refreshSelectedTablePath(tableID: session.tableID)
+        selectionOverlay.tableDeleteHighlightRect = outcome.deleteHighlightRect
+        selectionOverlay.tableDeleteBadgeScreenPoint = (outcome.deleteHighlightRect != nil) ? loc : nil
+        // Keep Lasso Bar hidden for the entire duration of the table drag!
+        updateSelectionOverlay()
+        setSelectionBarVisible(false)
+        selectionOverlay.setNeedsDisplay()
     }
 
     private func endTableInteraction(_ touch: UITouch, cancelled: Bool) {
         let wasMoved = tableTouchMoved
-        let didOverflow = tableGripDragDidOverflow
-        let gripSession = tableGripDragSession
-        let lineTableID = tableLineDragTableID
-        let lineBefore = tableLineDragBeforeStrokes
+        let session = tableDragSession
+        let deleteAxis = tablePendingDeleteAxis
+        let deleteIdx = tablePendingDeleteIndex
 
         activeTableTouch = nil
-        tableGripDragSession = nil
-        tableGripDragIndex = nil
-        tableGripDragDidOverflow = false
-        tableLineDragTableID = nil
-        tableLineDragInitialTable = nil
-        tableLineDragBeforeStrokes = nil
-        selectionOverlay.activeTableGripIndex = nil
+        tableDragSession = nil
+        tablePendingDeleteAxis = nil
+        tablePendingDeleteIndex = nil
+        selectionOverlay.activeTableBoxHandleIndex = nil
+        selectionOverlay.activeTableDotIndex = nil
+        selectionOverlay.tableDeleteHighlightRect = nil
+        selectionOverlay.tableDeleteBadgeScreenPoint = nil
         selectionOverlay.manipulating = false
 
-        if let session = gripSession {
+        if let session {
             if cancelled {
                 page.strokes = session.initialStrokes
                 rebuildStrokeIndex()
+                refreshSelectedTablePath(tableID: session.tableID)
                 pencilKitModelRevision &+= 1
                 pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
                                                  force: true, allowsHighResolutionRefresh: true)
                 pencilKitProjectionRevision = pencilKitModelRevision
                 pencilKitProjection.invalidateDecorations()
+            } else if let axis = deleteAxis, let targetIdx = deleteIdx {
+                // Commit drag-to-delete column/row (and its cell contents)!
+                let deleted: [InkStroke]?
+                switch axis {
+                case .vertical:
+                    deleted = TableGeometry.deleteColumn(at: targetIdx, session: session)
+                case .horizontal:
+                    deleted = TableGeometry.deleteRow(at: targetIdx, session: session)
+                }
+                if let deleted {
+                    page.strokes = deleted
+                    rebuildStrokeIndex()
+                    refreshSelectedTablePath(tableID: session.tableID)
+                    commitSelectionMutation(session.initialStrokes)
+                    pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
+                                                     force: true, allowsHighResolutionRefresh: true)
+                    pencilKitProjectionRevision = pencilKitModelRevision
+                    pencilKitProjection.invalidateDecorations()
+                }
             } else if wasMoved {
                 commitSelectionMutation(session.initialStrokes)
                 pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
                                                  force: true, allowsHighResolutionRefresh: true)
                 pencilKitProjectionRevision = pencilKitModelRevision
                 pencilKitProjection.invalidateDecorations()
-                if didOverflow { showTableOverflowWarning() }
-            } else {
-                // Clean tap on a table grip -> open Add / Remove Row or Column menu!
-                let anchorPt = selectionOverlay.screen(session.grip.normPoint)
-                updateSelectionOverlay()
-                selectionOverlay.setNeedsDisplay()
-                openTableGripMenu(for: session.grip, tableID: session.tableID, at: anchorPt)
-                return
-            }
-        } else if lineTableID != nil, let before = lineBefore {
-            if cancelled {
-                page.strokes = before
-                rebuildStrokeIndex()
-                pencilKitModelRevision &+= 1
-                pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
-                                                 force: true, allowsHighResolutionRefresh: true)
-                pencilKitProjectionRevision = pencilKitModelRevision
-                pencilKitProjection.invalidateDecorations()
-            } else if wasMoved {
-                commitSelectionMutation(before)
-                pencilKitProjection.invalidateDecorations()
             }
         }
         updateSelectionOverlay()
         selectionOverlay.setNeedsDisplay()
     }
 
-    private func openTableGripMenu(for grip: TableGrip, tableID: UUID, at screenPoint: CGPoint) {
-        closeTableGripMenu(animated: false)
-        guard let stroke = indexedStroke(withID: tableID), let td = stroke.tableData else { return }
-        let menu = TableGripMenuPopoverView(grip: grip, table: td)
-        menu.onAction = { [weak self] action in
-            self?.closeTableGripMenu(animated: true)
-            self?.applyTableGripMenuAction(action, grip: grip, tableID: tableID)
-        }
-        let sz = menu.intrinsicMenuSize
-        let safeLeft = workspaceLeft + 12
-        let safeRight = bounds.maxX - 12 - sz.width
-        let safeTop = canvasRect.minY + 10
-        let safeBottom = bounds.height - safeAreaInsets.bottom - 12 - sz.height
-        let x = max(safeLeft, min(safeRight, screenPoint.x - sz.width * 0.5))
-        let preferAbove = screenPoint.y - sz.height - 14 >= safeTop
-        let rawY = preferAbove ? (screenPoint.y - sz.height - 14) : (screenPoint.y + 14)
-        let y = max(safeTop, min(safeBottom, rawY))
-        menu.frame = CGRect(x: x, y: y, width: sz.width, height: sz.height)
-        menu.alpha = 0
-        menu.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        addSubview(menu)
-        bringSubviewToFront(hoverOverlay)
-        tableGripMenuPopover = menu
-        tableGripMenuGrip = grip
-        tableGripMenuTableID = tableID
-        updateFingerScrollViewTouchPolicy()
-        UIView.animate(withDuration: 0.16, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            menu.alpha = 1
-            menu.transform = .identity
-        }
-    }
-
-    private func closeTableGripMenu(animated: Bool) {
-        guard let menu = tableGripMenuPopover else { return }
-        tableGripMenuPopover = nil
-        tableGripMenuGrip = nil
-        tableGripMenuTableID = nil
-        updateFingerScrollViewTouchPolicy()
-        if animated {
-            UIView.animate(withDuration: 0.12, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                menu.alpha = 0
-                menu.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-            } completion: { _ in
-                menu.removeFromSuperview()
-            }
-        } else {
-            menu.removeFromSuperview()
-        }
-    }
-
-    private func applyTableGripMenuAction(_ action: TableGripMenuPopoverView.Action,
-                                          grip: TableGrip,
-                                          tableID: UUID) {
-        guard action != .cancel else { return }
-        let before = page.strokes
-        let autoShift = TablePreferences.shared.autoShiftBehindContent
-        var didOverflow = false
-        switch action {
-        case .add:
-            if grip.isVertical {
-                guard let res = TableGeometry.insertColumn(
-                    in: page.strokes, tableID: tableID, at: grip.lineIndex,
-                    autoShiftBehind: autoShift) else { return }
-                page.strokes = res.strokes
-                didOverflow = res.didOverflowPageEdge
-            } else {
-                guard let res = TableGeometry.insertRow(
-                    in: page.strokes, tableID: tableID, at: grip.lineIndex,
-                    autoShiftBehind: autoShift) else { return }
-                page.strokes = res.strokes
-                didOverflow = res.didOverflowPageEdge
-            }
-        case .removeFirst:
-            let targetIdx = grip.lineIndex - 1
-            if grip.isVertical {
-                guard let updated = TableGeometry.removeColumn(
-                    in: page.strokes, tableID: tableID, at: targetIdx,
-                    autoShiftBehind: autoShift) else { return }
-                page.strokes = updated
-            } else {
-                guard let updated = TableGeometry.removeRow(
-                    in: page.strokes, tableID: tableID, at: targetIdx,
-                    autoShiftBehind: autoShift) else { return }
-                page.strokes = updated
-            }
-        case .removeSecond:
-            let targetIdx = grip.lineIndex
-            if grip.isVertical {
-                guard let updated = TableGeometry.removeColumn(
-                    in: page.strokes, tableID: tableID, at: targetIdx,
-                    autoShiftBehind: autoShift) else { return }
-                page.strokes = updated
-            } else {
-                guard let updated = TableGeometry.removeRow(
-                    in: page.strokes, tableID: tableID, at: targetIdx,
-                    autoShiftBehind: autoShift) else { return }
-                page.strokes = updated
-            }
-        case .cancel:
-            return
-        }
-
-        rebuildStrokeIndex()
-        if let updated = indexedStroke(withID: tableID)?.tableData {
-            let b = updated.bounds
-            selectionPath = [
-                CGPoint(x: b.minX, y: b.minY),
-                CGPoint(x: b.maxX, y: b.minY),
-                CGPoint(x: b.maxX, y: b.maxY),
-                CGPoint(x: b.minX, y: b.maxY)
-            ]
-        }
-        commitSelectionMutation(before)
-        pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
-                                         force: true, allowsHighResolutionRefresh: true)
-        pencilKitProjectionRevision = pencilKitModelRevision
-        pencilKitProjection.invalidateDecorations()
-        updateSelectionOverlay()
-        selectionOverlay.setNeedsDisplay()
-        if didOverflow { showTableOverflowWarning() }
+    private func refreshSelectedTablePath(tableID: UUID) {
+        guard let td = indexedStroke(withID: tableID)?.tableData else { return }
+        let b = td.bounds
+        selectionPath = [
+            CGPoint(x: b.minX, y: b.minY),
+            CGPoint(x: b.maxX, y: b.minY),
+            CGPoint(x: b.maxX, y: b.maxY),
+            CGPoint(x: b.minX, y: b.maxY)
+        ]
     }
 
     private func layoutTableOverflowBanner() {
@@ -17801,7 +17994,8 @@ extension NotebookView: UITextViewDelegate {
             height: bannerH)
     }
 
-    private func showTableOverflowWarning() {
+    private func showTableBannerMessage(_ message: String) {
+        tableOverflowBanner.text = message
         layoutTableOverflowBanner()
         bringSubviewToFront(tableOverflowBanner)
         bringSubviewToFront(hoverOverlay)
@@ -17814,7 +18008,7 @@ extension NotebookView: UITextViewDelegate {
             self.tableOverflowBanner.transform = .identity
         }
         tableOverflowTimer?.invalidate()
-        tableOverflowTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { [weak self] _ in
+        tableOverflowTimer = Timer.scheduledTimer(withTimeInterval: 3.6, repeats: false) { [weak self] _ in
             guard let self else { return }
             UIView.animate(withDuration: 0.22, animations: {
                 self.tableOverflowBanner.alpha = 0
@@ -17828,19 +18022,155 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
+    // MARK: - V100 (#13): Zeitmesser (Timer & Stopwatch) Floating Bar & Settings Popover
+
+    private func toggleTimerBar(animated: Bool) {
+        setTimerBarVisible(!isTimerBarVisible, animated: animated)
+    }
+
+    private func setTimerBarVisible(_ visible: Bool, animated: Bool) {
+        guard isTimerBarVisible != visible else { return }
+        isTimerBarVisible = visible
+        squeezeRing.isTimerActive = visible
+        if !visible && (penPanel is TimerSettingsPopoverViewController) {
+            closePenPanel(animated: true)
+        }
+        let targetFrame = canonicalTimerBarFrame()
+        let hiddenFrame = CGRect(x: bounds.width + 16, y: targetFrame.minY,
+                                 width: targetFrame.width, height: targetFrame.height)
+        if visible {
+            timerBar.isHidden = false
+            bringSubviewToFront(timerBar)
+            bringSubviewToFront(penBubble)
+            bringSubviewToFront(hoverOverlay)
+            if animated {
+                animatingTimerBar = true
+                timerBar.frame = hiddenFrame
+                timerBar.alpha = 0.2
+                UIView.animate(withDuration: 0.30, delay: 0,
+                               usingSpringWithDamping: 0.84, initialSpringVelocity: 0.2,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.timerBar.frame = targetFrame
+                    self.timerBar.alpha = 1
+                    self.timerSelectedTile.alpha = 1
+                } completion: { _ in
+                    self.animatingTimerBar = false
+                }
+            } else {
+                timerBar.frame = targetFrame
+                timerBar.alpha = 1
+                timerSelectedTile.alpha = 1
+            }
+        } else {
+            if animated {
+                animatingTimerBar = true
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction]) {
+                    self.timerBar.frame = hiddenFrame
+                    self.timerBar.alpha = 0
+                    self.timerSelectedTile.alpha = 0
+                } completion: { _ in
+                    self.animatingTimerBar = false
+                    if !self.isTimerBarVisible {
+                        self.timerBar.isHidden = true
+                    }
+                }
+            } else {
+                timerBar.isHidden = true
+                timerBar.alpha = 0
+                timerSelectedTile.alpha = 0
+            }
+        }
+        updateHoverCursor()
+    }
+
+    private func canonicalTimerBarFrame() -> CGRect {
+        let canonicalHistory = canonicalHistoryFrames().rail
+        let rightEdge = bounds.width - 14
+        let maxW = max(180, bounds.width - 28)
+        let width = min(maxW, timerBar.preferredWidth())
+        return CGRect(x: max(14, rightEdge - width),
+                      y: canonicalHistory.minY,
+                      width: width,
+                      height: canonicalHistory.height)
+    }
+
+    private func layoutTimerBar(animated: Bool) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let target = canonicalTimerBarFrame()
+        if !isTimerBarVisible {
+            timerBar.frame = CGRect(x: bounds.width + 16, y: target.minY,
+                                    width: target.width, height: target.height)
+            return
+        }
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.15,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.timerBar.frame = target
+                self.timerBar.layoutIfNeeded()
+                if self.penPanel is TimerSettingsPopoverViewController {
+                    self.layoutPenPanel(animated: false)
+                }
+            }
+        } else {
+            timerBar.frame = target
+            if penPanel is TimerSettingsPopoverViewController {
+                layoutPenPanel(animated: false)
+            }
+        }
+    }
+
+    private func updateTimerTilePress() {
+        guard let timerBtn = bar2UtilityButtons.first(where: { $0.0 == .timer })?.1 else { return }
+        let pressed = timerBtn.isPressed && isTimerBarVisible
+        UIView.animate(withDuration: pressed ? 0.08 : 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.timerSelectedTile.transform = pressed ? CGAffineTransform(scaleX: 0.90, y: 0.90) : .identity
+        }
+    }
+
+    private func showTimerSettingsPopover(from source: UIView) {
+        if penPanel is TimerSettingsPopoverViewController {
+            closePenPanel(animated: true)
+            return
+        }
+        if penPanel != nil { closePenPanel(animated: false) }
+        closePopover(animated: false)
+        closePreparedPanel(restoreTool: false)
+        let vc = TimerSettingsPopoverViewController()
+        vc.onFeedback = { [weak self] view, wasPencil in
+            self?.interactionFeedback(view, pencil: wasPencil)
+        }
+        showPenPanel(vc, from: source, forSelection: false, forBar2Anchor: true)
+    }
+
+    @objc private func handleTimerFinished() {
+        if !isTimerBarVisible {
+            setTimerBarVisible(true, animated: true)
+        } else {
+            layoutTimerBar(animated: true)
+        }
+    }
+
+    // MARK: - V100 (#8): App-Style Speech-Bubble Popover for Deleting a Dynamic Curve / Elbow Point
+
     private func promptDeleteDynamicPoint(strokeID: UUID, handleIndex: Int, sourcePoint: CGPoint) {
-        guard let host = hostViewController else { return }
+        if penPanel != nil { closePenPanel(animated: false) }
+        closePopover(animated: false)
+        closeArrowheadBar(animated: false)
         selectionOverlay.tappedDynamicPointIndex = handleIndex
         selectionOverlay.setNeedsDisplay()
-        let alert = UIAlertController(
-            title: nil,
-            message: "Möchtest du diesen Punkt entfernen?",
-            preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Nein", style: .cancel) { [weak self] _ in
+
+        let panel = DynamicPointDeletePopoverViewController()
+        panel.onFeedback = { [weak self] view, wasPencil in
+            self?.interactionFeedback(view, pencil: wasPencil)
+        }
+        panel.onCancelDelete = { [weak self] in
             self?.selectionOverlay.tappedDynamicPointIndex = nil
             self?.selectionOverlay.setNeedsDisplay()
-        })
-        alert.addAction(UIAlertAction(title: "Ja", style: .destructive) { [weak self] _ in
+        }
+        panel.onConfirmDelete = { [weak self] in
             guard let self else { return }
             self.selectionOverlay.tappedDynamicPointIndex = nil
             guard let idx = self.indexOfStroke(withID: strokeID),
@@ -17866,8 +18196,9 @@ extension NotebookView: UITextViewDelegate {
                 self.commitSelectionMutation(before)
             }
             self.updateSelectionOverlay()
-        })
-        host.present(alert, animated: true)
+        }
+        showPenPanel(panel, from: selectionOverlay, forSelection: true,
+                     anchorPointInSelf: sourcePoint)
     }
 
     private func handleTextDockControl(_ control: TextDockView.Control,

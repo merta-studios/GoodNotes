@@ -29,7 +29,7 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
 
     private let convertRow = UIView()
     private let convertLabel = UILabel()
-    private let convertSwitch = UISwitch()
+    private let convertSwitch = PencilSwitch(frame: .zero)
 
     private let existingModeCard = AccessoryButton(frame: .zero)
     private let createModeCard = AccessoryButton(frame: .zero)
@@ -419,7 +419,7 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
 
         let innerW = cardW - pad * 2
         convertRow.frame = CGRect(x: pad, y: cursorY, width: innerW, height: 48)
-        let swSize = convertSwitch.sizeThatFits(.zero)
+        let swSize = CGSize(width: 56, height: 32)
         convertSwitch.frame = CGRect(x: innerW - 14 - swSize.width,
                                      y: (48 - swSize.height) * 0.5,
                                      width: swSize.width, height: swSize.height)
@@ -428,12 +428,12 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
 
         let tabGap: CGFloat = 8
         let tabW = (innerW - tabGap) * 0.5
-        existingModeCard.frame = CGRect(x: pad, y: cursorY, width: tabW, height: 40)
-        createModeCard.frame = CGRect(x: pad + tabW + tabGap, y: cursorY, width: tabW, height: 40)
+        existingModeCard.setRestingFrame(CGRect(x: pad, y: cursorY, width: tabW, height: 40))
+        createModeCard.setRestingFrame(CGRect(x: pad + tabW + tabGap, y: cursorY, width: tabW, height: 40))
         cursorY = existingModeCard.frame.maxY + 12
 
         let confirmH: CGFloat = 48
-        confirmButton.frame = CGRect(x: pad, y: cardH - pad - confirmH, width: innerW, height: confirmH)
+        confirmButton.setRestingFrame(CGRect(x: pad, y: cardH - pad - confirmH, width: innerW, height: confirmH))
 
         let bodyH = max(72, confirmButton.frame.minY - cursorY - 12)
         let bodyRect = CGRect(x: pad, y: cursorY, width: innerW, height: bodyH)

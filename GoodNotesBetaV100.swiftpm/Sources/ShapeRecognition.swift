@@ -95,11 +95,200 @@ enum ShapeRecognition {
         return Array(points[0...bestIndex])
     }
 
-    private static func rectangle(_ points: [CGPoint], candidates: [CGPoint],
-                                  size: CGFloat, pageWidth: CGFloat, end: CGPoint) -> (shape: InkShape, error: CGFloat)? {
-        let uniform = resampleUniform(points, count: min(96, max(48, points.count)))
+    private static func signedArea(_ ring: [CGPoint]) -> CGFloat {
+        guard ring.count >= 3 else { return 0 }
+        var sum: CGFloat = 0
+        for i in 0..<ring.count {
+            let a = ring[i]
+            let b = ring[(i + 1) % ring.count]
+            sum += a.x * b.y - b.x * a.y
+        }
+        return sum * 0.5
+    }
+
+    /// Andrew's monotone chain convex hull in O(N log N) for solidity computation.
+    private static func convexHull(_ points: [CGPoint]) -> [CGPoint] {
+        guard points.count >= 3 else { return points }
+        let sorted = points.sorted { a, b in
+            a.x != b.x ? a.x < b.x : a.y < b.y
+        }
+        func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        var lower: [CGPoint] = []
+        for p in sorted {
+            while lower.count >= 2 && cross(lower[lower.count - 2], lower[lower.count - 1], p) <= 0 {
+                lower.removeLast()
+            }
+            lower.append(p)
+        }
+        var upper: [CGPoint] = []
+        for p in sorted.reversed() {
+            while upper.count >= 2 && cross(upper[upper.count - 2], upper[upper.count - 1], p) <= 0 {
+                upper.removeLast()
+            }
+            upper.append(p)
+        }
+        lower.removeLast()
+        upper.removeLast()
+        return lower + upper
+    }
+
+    /// Physical distance from a point to a closed polygon's boundary edges.
+    private static func distanceToClosedPolygon(_ p: CGPoint, vertices: [CGPoint]) -> CGFloat {
+        let n = vertices.count
+        guard n >= 2 else { return .greatestFiniteMagnitude }
+        var best = CGFloat.greatestFiniteMagnitude
+        for i in 0..<n {
+            let d = InkGeometry.distance(p, to: vertices[i], vertices[(i + 1) % n])
+            if d < best { best = d }
+        }
+        return best
+    }
+
+    /// Evaluates apples-to-apples physical mean and max distance from uniform samples
+    /// to a candidate closed polygon, normalized by stroke diagonal `size`.
+    private static func polygonFitError(samples: [CGPoint],
+                                        vertices: [CGPoint],
+                                        size: CGFloat) -> (mean: CGFloat, max: CGFloat) {
+        guard !samples.isEmpty, vertices.count >= 3, size > 0.0001 else {
+            return (.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        }
+        var sum: CGFloat = 0
+        var worst: CGFloat = 0
+        for p in samples {
+            let d = distanceToClosedPolygon(p, vertices: vertices)
+            sum += d
+            if d > worst { worst = d }
+        }
+        return ((sum / CGFloat(samples.count)) / size, worst / size)
+    }
+
+    /// Extracts clean non-redundant cyclic polygon vertices from a closed loop,
+    /// merging near-coincident vertices and pruning near-collinear interior bends
+    /// (including around the start/end seam!).
+    private static func cleanClosedPolygonVertices(_ ring: [CGPoint],
+                                                   size: CGFloat,
+                                                   pageWidth: CGFloat,
+                                                   rdpFactor: CGFloat = 0.036,
+                                                   minTurnDegrees: CGFloat = 22) -> [CGPoint] {
+        guard ring.count >= 4 else { return ring }
+        var pivot = 1
+        var farthest: CGFloat = 0
+        for i in ring.indices {
+            let d = distance(ring[i], ring[0])
+            if d > farthest { pivot = i; farthest = d }
+        }
+        let tol = max(2.8 / pageWidth, size * rdpFactor)
+        let firstHalf = simplify(Array(ring[0...pivot]), tolerance: tol)
+        var backRing = Array(ring[pivot...])
+        backRing.append(ring[0])
+        let secondHalf = simplify(backRing, tolerance: tol)
+        var verts = firstHalf + Array(secondHalf.dropFirst())
+        if verts.count >= 2 && distance(verts[0], verts[verts.count - 1]) < max(4.0 / pageWidth, size * 0.04) {
+            verts.removeLast()
+        }
+        // Merge consecutive vertices that are too close together.
+        let minEdge = max(5.5 / pageWidth, size * 0.06)
+        var merged = true
+        while merged && verts.count > 3 {
+            merged = false
+            for i in 0..<verts.count {
+                let next = (i + 1) % verts.count
+                if distance(verts[i], verts[next]) < minEdge {
+                    let mid = CGPoint(x: (verts[i].x + verts[next].x) * 0.5,
+                                      y: (verts[i].y + verts[next].y) * 0.5)
+                    verts[i] = mid
+                    verts.remove(at: next)
+                    merged = true
+                    break
+                }
+            }
+        }
+        // Iteratively remove near-collinear vertices (cyclic around the entire loop).
+        let minTurnRad = minTurnDegrees * .pi / 180
+        var pruned = true
+        while pruned && verts.count > 3 {
+            pruned = false
+            var smallestTurn = CGFloat.greatestFiniteMagnitude
+            var smallestIdx = -1
+            for i in 0..<verts.count {
+                let prev = verts[(i - 1 + verts.count) % verts.count]
+                let curr = verts[i]
+                let next = verts[(i + 1) % verts.count]
+                let ax = curr.x - prev.x, ay = curr.y - prev.y
+                let bx = next.x - curr.x, by = next.y - curr.y
+                guard hypot(ax, ay) > 0.0001, hypot(bx, by) > 0.0001 else { continue }
+                let turn = abs(atan2(ax * by - ay * bx, ax * bx + ay * by))
+                if turn < smallestTurn {
+                    smallestTurn = turn
+                    smallestIdx = i
+                }
+            }
+            if smallestIdx >= 0 && smallestTurn < minTurnRad {
+                verts.remove(at: smallestIdx)
+                pruned = true
+            }
+        }
+        return verts
+    }
+
+    /// Finds the maximum-area inscribed triangle on a uniformly resampled closed loop
+    /// and refines its 3 vertices locally, then evaluates exact physical boundary error.
+    /// Reliable even when a hand-drawn triangle has slightly rounded corners or overdrawn seam.
+    private static func fitTriangle(_ uniform: [CGPoint],
+                                    size: CGFloat) -> (vertices: [CGPoint], meanErr: CGFloat, maxErr: CGFloat)? {
+        let n = uniform.count
+        guard n >= 12 else { return nil }
+        // Subsample to ~36 points for exact O(k^3) maximum-area inscribed triangle search (~7k ops, <0.1ms).
+        let sub = resampleUniform(uniform, count: 36)
+        let m = sub.count
+        var bestArea: CGFloat = 0
+        var bestI = 0, bestJ = 1, bestK = 2
+        for i in 0..<(m - 2) {
+            let a = sub[i]
+            for j in (i + 1)..<(m - 1) {
+                let b = sub[j]
+                let abx = b.x - a.x, aby = b.y - a.y
+                for k in (j + 1)..<m {
+                    let c = sub[k]
+                    let area = abs(abx * (c.y - a.y) - aby * (c.x - a.x)) * 0.5
+                    if area > bestArea {
+                        bestArea = area
+                        bestI = i; bestJ = j; bestK = k
+                    }
+                }
+            }
+        }
+        guard bestArea > size * size * 0.03 else { return nil }
+        let triVerts = [sub[bestI], sub[bestJ], sub[bestK]]
+        // Reject degenerate needle triangles whose shortest edge is tiny.
+        let e0 = distance(triVerts[0], triVerts[1])
+        let e1 = distance(triVerts[1], triVerts[2])
+        let e2 = distance(triVerts[2], triVerts[0])
+        guard min(e0, min(e1, e2)) > size * 0.14 else { return nil }
+        let err = polygonFitError(samples: uniform, vertices: triVerts, size: size)
+        return (triVerts, err.mean, err.max)
+    }
+
+    private struct RectangleFitResult {
+        let shape: InkShape
+        let meanErr: CGFloat
+        let maxErr: CGFloat
+        let areaFill: CGFloat
+        let avgCornerRatio: CGFloat
+        let maxCornerRatio: CGFloat
+    }
+
+    private static func rectangle(_ uniform: [CGPoint],
+                                  polyArea: CGFloat,
+                                  size: CGFloat, pageWidth: CGFloat, end: CGPoint) -> RectangleFitResult? {
         var bestScore = CGFloat.greatestFiniteMagnitude
-        var bestRawError = CGFloat.greatestFiniteMagnitude
+        var bestMeanErr = CGFloat.greatestFiniteMagnitude
+        var bestMaxErr = CGFloat.greatestFiniteMagnitude
+        var bestAreaFill: CGFloat = 0
+        var bestAvgCornerRatio: CGFloat = 1
+        var bestMaxCornerRatio: CGFloat = 1
         var fitted: [CGPoint] = []
         var bestAngle: CGFloat = 0
 
@@ -115,43 +304,66 @@ enum ShapeRecognition {
                 loV = min(loV, v); hiV = max(hiV, v)
             }
             let spanU = hiU - loU, spanV = hiV - loV
-            if min(spanU, spanV) < size * 0.09 { return }
-            let edgeTolerance = max(7.5 / pageWidth, size * 0.088)
+            let minSpan = min(spanU, spanV)
+            if minSpan < size * 0.09 { return }
+
+            // V100 (#2): Area fill ratio discriminates rectangles (~0.95) from ovals (~0.785),
+            // triangles (~0.50), and irregular polygons cleanly!
+            let obbArea = spanU * spanV
+            let areaFill = polyArea / max(1e-7, obbArea)
+            if areaFill < 0.83 || areaFill > 1.15 { return }
+
+            let edgeTolerance = max(6.5 / pageWidth, size * 0.072)
             var counts = [Int](repeating: 0, count: 4)
-            var error: CGFloat = 0
+            var errorSum: CGFloat = 0
+            var worstError: CGFloat = 0
+            // Track closest stroke distance to EACH of the 4 OBB corners!
+            // Ovals stay > ~0.146*minSpan away from all 4 corners; triangles miss at least 1 corner!
+            var cornerDists = [CGFloat](repeating: .greatestFiniteMagnitude, count: 4)
+            let cornerUV = [
+                CGPoint(x: loU, y: loV), CGPoint(x: hiU, y: loV),
+                CGPoint(x: hiU, y: hiV), CGPoint(x: loU, y: hiV)
+            ]
             for p in uniform {
                 let u = p.x * ux + p.y * uy
                 let v = p.x * vx + p.y * vy
                 let lowU = abs(u - loU), highU = abs(u - hiU)
                 let lowV = abs(v - loV), highV = abs(v - hiV)
-                error += min(min(lowU, highU), min(lowV, highV))
-                // Mid-sections must be populated on ALL four edges. A
-                // triangle touches three sides at most; its missing fourth
-                // side must not be invented as a random rectangle corner.
-                if lowV < edgeTolerance && u > loU + spanU * 0.18 && u < hiU - spanU * 0.18 { counts[0] += 1 }
-                if highV < edgeTolerance && u > loU + spanU * 0.18 && u < hiU - spanU * 0.18 { counts[1] += 1 }
-                if lowU < edgeTolerance && v > loV + spanV * 0.18 && v < hiV - spanV * 0.18 { counts[2] += 1 }
-                if highU < edgeTolerance && v > loV + spanV * 0.18 && v < hiV - spanV * 0.18 { counts[3] += 1 }
+                let d = min(min(lowU, highU), min(lowV, highV))
+                errorSum += d
+                if d > worstError { worstError = d }
+                if lowV < edgeTolerance && u > loU + spanU * 0.16 && u < hiU - spanU * 0.16 { counts[0] += 1 }
+                if highV < edgeTolerance && u > loU + spanU * 0.16 && u < hiU - spanU * 0.16 { counts[1] += 1 }
+                if lowU < edgeTolerance && v > loV + spanV * 0.16 && v < hiV - spanV * 0.16 { counts[2] += 1 }
+                if highU < edgeTolerance && v > loV + spanV * 0.16 && v < hiV - spanV * 0.16 { counts[3] += 1 }
+                for ci in 0..<4 {
+                    let cd = hypot(u - cornerUV[ci].x, v - cornerUV[ci].y)
+                    if cd < cornerDists[ci] { cornerDists[ci] = cd }
+                }
             }
-            let minimumSupport = max(2, uniform.count / 36)
+            let minimumSupport = max(3, uniform.count / 28)
             if counts.contains(where: { $0 < minimumSupport }) { return }
-            // Debounced cyclic edge traversal: hand-drawn corners often bounce
-            // 1–2 samples between adjacent sides; require sustained runs so
-            // genuine rotated rectangles are never rejected by corner jitter.
+
+            let avgCornerRatio = (cornerDists[0] + cornerDists[1] + cornerDists[2] + cornerDists[3]) / (4 * minSpan)
+            let maxCornerRatio = cornerDists.max()! / minSpan
+            // Reject ovals, triangles, pentagons/hexagons whose stroke stays far from OBB corners.
+            if maxCornerRatio > 0.25 || avgCornerRatio > 0.175 { return }
+
+            // Debounced cyclic edge traversal: all 4 edges visited in cyclic order.
             var runs: [(edge: Int, count: Int)] = []
             for p in uniform {
                 let u = p.x * ux + p.y * uy
                 let v = p.x * vx + p.y * vy
                 let distances = [abs(v - loV), abs(u - hiU), abs(v - hiV), abs(u - loU)]
                 guard let nearest = distances.indices.min(by: { distances[$0] < distances[$1] }),
-                      distances[nearest] < edgeTolerance * 1.65 else { continue }
+                      distances[nearest] < edgeTolerance * 1.55 else { continue }
                 if let last = runs.last, last.edge == nearest {
                     runs[runs.count - 1].count += 1
                 } else {
                     runs.append((nearest, 1))
                 }
             }
-            let minRun = max(2, uniform.count / 32)
+            let minRun = max(2, uniform.count / 30)
             var edges: [Int] = []
             for run in runs where run.count >= minRun {
                 if edges.last != run.edge { edges.append(run.edge) }
@@ -160,24 +372,26 @@ enum ShapeRecognition {
             guard edges.count == 4, Set(edges).count == 4,
                   (0..<4).allSatisfy({ (edges[($0 + 1) % 4] - edges[$0] + 4) % 4 == 1 }) ||
                   (0..<4).allSatisfy({ (edges[$0] - edges[($0 + 1) % 4] + 4) % 4 == 1 }) else { return }
-            error /= CGFloat(uniform.count)
-            // Almost axis-aligned quadrilaterals should prefer exact axes.
-            let snapBias: CGFloat = min(angle, abs(.pi / 2 - angle)) < 5 * .pi / 180 ? 0.002 : 0
-            if error - snapBias < bestScore {
-                bestScore = error - snapBias
-                bestRawError = error
+
+            let meanErr = (errorSum / CGFloat(uniform.count)) / size
+            let maxErr = worstError / size
+            let snapBias: CGFloat = min(angle, abs(.pi / 2 - angle)) < 6 * .pi / 180 ? 0.0025 : 0
+            let score = meanErr + avgCornerRatio * 0.08 - snapBias
+            if score < bestScore {
+                bestScore = score
+                bestMeanErr = meanErr
+                bestMaxErr = maxErr
+                bestAreaFill = areaFill
+                bestAvgCornerRatio = avgCornerRatio
+                bestMaxCornerRatio = maxCornerRatio
                 bestAngle = angle
-                let cornersUV = [CGPoint(x: loU, y: loV), CGPoint(x: hiU, y: loV),
-                                 CGPoint(x: hiU, y: hiV), CGPoint(x: loU, y: hiV)]
-                fitted = cornersUV.map { uv in
+                fitted = cornerUV.map { uv in
                     CGPoint(x: uv.x * ux + uv.y * vx,
                             y: uv.x * uy + uv.y * vy)
                 }
             }
         }
 
-        // Coarse 3° scan across all orientations followed by 1° refinement around
-        // the best orientation so rotated rectangles align cleanly to any angle.
         for degree in stride(from: 0, through: 87, by: 3) {
             evaluate(angle: CGFloat(degree) * .pi / 180)
         }
@@ -189,7 +403,8 @@ enum ShapeRecognition {
             }
         }
         guard fitted.count == 4,
-              bestRawError < max(8.5 / pageWidth, size * 0.075) else { return nil }
+              bestMeanErr < max(7.0 / (pageWidth * max(0.001, size)), 0.056),
+              bestMaxErr < max(16.0 / (pageWidth * max(0.001, size)), 0.145) else { return nil }
         // Almost axis-aligned quadrilaterals snap cleanly to exact 90° axes.
         let straight = bestAngle < 8 * .pi / 180 ||
             abs(bestAngle - .pi / 2) < 8 * .pi / 180
@@ -208,15 +423,32 @@ enum ShapeRecognition {
         }
         let shape = InkShape(kind: .rectangle, start: corners[(handle + 2) % 4],
                              end: corners[handle], corners: corners, draggedCorner: handle)
-        return (shape, bestRawError / max(0.0001, size))
+        return RectangleFitResult(shape: shape,
+                                  meanErr: bestMeanErr,
+                                  maxErr: bestMaxErr,
+                                  areaFill: bestAreaFill,
+                                  avgCornerRatio: bestAvgCornerRatio,
+                                  maxCornerRatio: bestMaxCornerRatio)
+    }
+
+    private struct OvalFitResult {
+        let shape: InkShape
+        let radialError: CGFloat
+        let physMeanErr: CGFloat
+        let physMaxErr: CGFloat
+        let areaRatio: CGFloat
     }
 
     /// Fits an arbitrarily oriented ellipse or circle in physical page space
     /// using arc-length-resampled PCA refined over nearby angles, snapping
     /// near-orthogonal orientations within ±8° to exact horizontal/vertical axes.
-    private static func fitOrientedOval(_ rawPoints: [CGPoint]) -> (shape: InkShape, error: CGFloat)? {
-        guard rawPoints.count >= 8 else { return nil }
-        let points = resampleUniform(rawPoints, count: 64)
+    /// Returns BOTH normalized radial error and true physical boundary distance error
+    /// (in identical `distance / size` units as Rectangle & Polygon fits!).
+    private static func fitOrientedOval(_ uniform: [CGPoint],
+                                        polyArea: CGFloat,
+                                        size: CGFloat) -> OvalFitResult? {
+        guard uniform.count >= 12, size > 0.0001 else { return nil }
+        let points = uniform
         var meanX: CGFloat = 0, meanY: CGFloat = 0
         for p in points { meanX += p.x; meanY += p.y }
         meanX /= CGFloat(points.count)
@@ -230,7 +462,8 @@ enum ShapeRecognition {
         }
         let pcaTheta: CGFloat = 0.5 * atan2(2 * cxy, cxx - cyy)
 
-        func evaluateOval(at theta: CGFloat) -> (center: CGPoint, rx: CGFloat, ry: CGFloat, error: CGFloat)? {
+        func evaluateOval(at theta: CGFloat) -> (center: CGPoint, rx: CGFloat, ry: CGFloat,
+                                                 radialErr: CGFloat, physMean: CGFloat, physMax: CGFloat)? {
             let ux = cos(theta), uy = sin(theta)
             let vx = -uy, vy = ux
             var loU = CGFloat.greatestFiniteMagnitude, hiU = -CGFloat.greatestFiniteMagnitude
@@ -248,26 +481,45 @@ enum ShapeRecognition {
             let centerPhys = CGPoint(x: meanX + midU * ux + midV * vx,
                                      y: meanY + midU * uy + midV * vy)
             var radialError: CGFloat = 0
+            var physSum: CGFloat = 0
+            var physMax: CGFloat = 0
             var quadrants = 0
             for p in points {
                 let dx = p.x - centerPhys.x, dy = p.y - centerPhys.y
-                let u = (dx * ux + dy * uy) / rx
-                let v = (dx * vx + dy * vy) / ry
-                radialError += abs(hypot(u, v) - 1)
-                let q = (u >= 0 ? 0 : 1) + (v >= 0 ? 0 : 2)
+                let pu = dx * ux + dy * uy
+                let pv = dx * vx + dy * vy
+                let nu = pu / rx
+                let nv = pv / ry
+                let normR = hypot(nu, nv)
+                radialError += abs(normR - 1)
+                // First-order exact Euclidean distance to ellipse boundary along radial direction:
+                let physD: CGFloat
+                if normR > 0.0001 {
+                    let bx = (pu / normR), by = (pv / normR)
+                    // Normal vector on ellipse at (bx, by) is (bx/rx^2, by/ry^2)
+                    let nx = bx / (rx * rx), ny = by / (ry * ry)
+                    let nLen = max(1e-7, hypot(nx, ny))
+                    let dotDiff = abs((pu - bx) * nx + (pv - by) * ny) / nLen
+                    physD = min(hypot(pu - bx, pv - by), dotDiff)
+                } else {
+                    physD = min(rx, ry)
+                }
+                physSum += physD
+                if physD > physMax { physMax = physD }
+                let q = (nu >= 0 ? 0 : 1) + (nv >= 0 ? 0 : 2)
                 quadrants |= (1 << q)
             }
             // Genuine closed circle/oval covers all 4 quadrants around its center.
             guard quadrants == 0b1111 else { return nil }
-            radialError /= CGFloat(points.count)
-            return (centerPhys, rx, ry, radialError)
+            let count = CGFloat(points.count)
+            return (centerPhys, rx, ry, radialError / count, (physSum / count) / size, physMax / size)
         }
 
         var bestTheta = pcaTheta
         guard var best = evaluateOval(at: pcaTheta) else { return nil }
-        for offset in stride(from: -15, through: 15, by: 3) where offset != 0 {
+        for offset in stride(from: -18, through: 18, by: 3) where offset != 0 {
             let candidateTheta = pcaTheta + CGFloat(offset) * .pi / 180
-            if let candidate = evaluateOval(at: candidateTheta), candidate.error < best.error {
+            if let candidate = evaluateOval(at: candidateTheta), candidate.physMean < best.physMean {
                 best = candidate
                 bestTheta = candidateTheta
             }
@@ -276,23 +528,34 @@ enum ShapeRecognition {
         let nearestAxis = (bestTheta / quarter).rounded() * quarter
         if abs(atan2(sin(bestTheta - nearestAxis), cos(bestTheta - nearestAxis))) < 8 * .pi / 180,
            let axisAligned = evaluateOval(at: nearestAxis),
-           axisAligned.error <= best.error + 0.015 {
+           axisAligned.physMean <= best.physMean + 0.006 {
             best = axisAligned
             bestTheta = nearestAxis
         }
+        let ovalArea = CGFloat.pi * best.rx * best.ry
+        let areaRatio = polyArea / max(1e-7, ovalArea)
+        guard areaRatio >= 0.78 && areaRatio <= 1.24,
+              best.radialErr < 0.21,
+              best.physMean < 0.056 else { return nil }
+
         let aspectRatio = max(best.rx, best.ry) / min(best.rx, best.ry)
         let centerPage = pagePoint(best.center)
+        let shape: InkShape
         if aspectRatio < 1.18 {
             let radius = (best.rx + best.ry) / 2
-            let circle = InkShape(kind: .circle, start: centerPage,
-                                  end: CGPoint(x: centerPage.x + radius, y: centerPage.y))
-            return (circle, best.error)
+            shape = InkShape(kind: .circle, start: centerPage,
+                             end: CGPoint(x: centerPage.x + radius, y: centerPage.y))
+        } else {
+            shape = InkShape(kind: .ellipse, start: centerPage,
+                             end: CGPoint(x: centerPage.x + best.rx,
+                                          y: centerPage.y + best.ry / aspect),
+                             rotation: bestTheta)
         }
-        let ellipse = InkShape(kind: .ellipse, start: centerPage,
-                               end: CGPoint(x: centerPage.x + best.rx,
-                                            y: centerPage.y + best.ry / aspect),
-                               rotation: bestTheta)
-        return (ellipse, best.error)
+        return OvalFitResult(shape: shape,
+                             radialError: best.radialErr,
+                             physMeanErr: best.physMean,
+                             physMaxErr: best.physMax,
+                             areaRatio: areaRatio)
     }
 
     /// Snaps recognized Draw & Hold lines, rectangles, ovals, and individual
@@ -444,52 +707,130 @@ enum ShapeRecognition {
                      closureDist < size * 0.44
         let tolerance = max(2.5 / pageWidth, size * 0.018)
         if closed {
-            var ring = trimmed
-            ring.append(trimmed[0])
-            var pivot = 1
-            var farthest: CGFloat = 0
-            for i in trimmed.indices {
-                let d = distance(trimmed[i], trimmed[0])
-                if d > farthest { pivot = i; farthest = d }
+            // V100 (#2): Scale-invariant physical geometry classifier:
+            // compares Solidity (convexity), Triangle fit, Custom N-gon fit,
+            // Oriented Rectangle fit (with 4-corner proximity & area fill ratio),
+            // and Oriented Circle/Ellipse fit in IDENTICAL physical boundary error units!
+            var closedLoop = trimmed
+            if distance(closedLoop[0], closedLoop[closedLoop.count - 1]) > 0.0005 {
+                closedLoop.append(closedLoop[0])
             }
-            let firstHalf = simplify(Array(trimmed[0...pivot]), tolerance: tolerance)
-            let secondHalf = simplify(Array(ring[pivot...]), tolerance: tolerance)
-            let candidate = firstHalf + Array(secondHalf.dropFirst())
-            let corners = ShapeChains.strongCorners(candidate.map { pagePoint($0) },
-                                                    pageWidth: pageWidth)
-            let ovalFit = fitOrientedOval(trimmed)
-            let rectFit = candidate.count >= 3 ?
-                rectangle(trimmed, candidates: candidate, size: size,
-                          pageWidth: pageWidth, end: end) : nil
-            // Triangle: three strong corners forming a closed loop wins over
-            // noisy ellipse/rectangle fits.
-            if corners.count == 4,
-               distance(physical(corners[0]), physical(corners[3])) < 20 / pageWidth,
-               (ovalFit?.error ?? 1) > 0.11 {
-                return InkShape(kind: .polyline, start: corners[0], end: corners[0],
-                                vertices: [corners[0], corners[1], corners[2], corners[0]])
+            let uniform = resampleUniform(closedLoop, count: 96)
+            let polyArea = abs(signedArea(uniform))
+            let hull = convexHull(uniform)
+            let hullArea = abs(signedArea(hull))
+            let solidity: CGFloat = hullArea > 1e-7 ? min(1, polyArea / hullArea) : 1
+
+            // Helper to emit a cleanly closed `.polyline` from physical vertices.
+            func closedPolyline(_ physVerts: [CGPoint]) -> InkShape {
+                var pageVerts = physVerts.map { pagePoint($0) }
+                if let firstV = pageVerts.first,
+                   let lastV = pageVerts.last,
+                   distance(physical(firstV), physical(lastV)) > 0.0005 {
+                    pageVerts.append(firstV)
+                }
+                let s = pageVerts.first ?? start
+                return InkShape(kind: .polyline, start: s, end: s, vertices: pageVerts)
             }
-            // Compare rectangle vs oriented oval directly:
-            // V99 (#3): Do NOT reject rectangles via `corners.count <= 6` — natural hand-drawn
-            // rectangles with slightly rounded corners produce 7–10 `strongCorners` bends while
-            // `rectangle(...)` has already verified 4 contiguous cyclic sides and tight edge fit.
+
+            // 1. Concave custom shapes (stars, arrows, L-shapes, crosses, hearts, crescents):
+            // NEVER force concave shapes into rectangles or ovals!
+            if solidity < 0.865 {
+                let concaveVerts = cleanClosedPolygonVertices(
+                    trimmed, size: size, pageWidth: pageWidth,
+                    rdpFactor: 0.025, minTurnDegrees: 18)
+                if concaveVerts.count >= 3 {
+                    return closedPolyline(concaveVerts)
+                }
+            }
+
+            // 2. Evaluate all candidate convex models in identical `distance / size` units.
+            let rectFit = solidity >= 0.88
+                ? rectangle(uniform, polyArea: polyArea, size: size, pageWidth: pageWidth, end: end)
+                : nil
+            let ovalFit = solidity >= 0.88
+                ? fitOrientedOval(uniform, polyArea: polyArea, size: size)
+                : nil
+            let triFit = fitTriangle(uniform, size: size)
+            let polyVerts = cleanClosedPolygonVertices(
+                trimmed, size: size, pageWidth: pageWidth,
+                rdpFactor: 0.036, minTurnDegrees: 24)
+            let polyErr = polyVerts.count >= 3
+                ? polygonFitError(samples: uniform, vertices: polyVerts, size: size)
+                : (mean: CGFloat.greatestFiniteMagnitude, max: CGFloat.greatestFiniteMagnitude)
+
+            // 3. Triangle check: a genuine triangle fits 3 straight edges tightly and beats
+            //    any oval or rectangle approximation decisively (even with rounded hand corners).
+            if let triFit {
+                let ovalErr = ovalFit?.physMeanErr ?? .greatestFiniteMagnitude
+                let rectErr = rectFit?.meanErr ?? .greatestFiniteMagnitude
+                let triArea = abs(signedArea(triFit.vertices))
+                let triSolidity = hullArea > 1e-7 ? triArea / hullArea : 1
+                if triFit.meanErr < max(5.5 / (pageWidth * max(0.001, size)), 0.046),
+                   triFit.maxErr < max(15.0 / (pageWidth * max(0.001, size)), 0.135),
+                   triSolidity > 0.72,
+                   triFit.meanErr < ovalErr * 0.90,
+                   triFit.meanErr < rectErr * 1.05 {
+                    return closedPolyline(triFit.vertices)
+                }
+            }
+
+            // 4. Custom convex N-gon (pentagon, hexagon, house, octagon) or non-rectangular
+            //    quadrilateral (trapezoid, kite, diamond) whose sharp polygon beats both oval & rect.
+            if polyVerts.count >= 5 {
+                let ovalErr = ovalFit?.physMeanErr ?? .greatestFiniteMagnitude
+                let rectErr = rectFit?.meanErr ?? .greatestFiniteMagnitude
+                // Count how many vertices have genuinely crisp polygon corners (>= 30°).
+                var crispCorners = 0
+                for i in 0..<polyVerts.count {
+                    let prev = polyVerts[(i - 1 + polyVerts.count) % polyVerts.count]
+                    let curr = polyVerts[i]
+                    let next = polyVerts[(i + 1) % polyVerts.count]
+                    let ax = curr.x - prev.x, ay = curr.y - prev.y
+                    let bx = next.x - curr.x, by = next.y - curr.y
+                    let turn = abs(atan2(ax * by - ay * bx, ax * bx + ay * by))
+                    if turn >= 30 * .pi / 180 { crispCorners += 1 }
+                }
+                if crispCorners >= 4,
+                   polyErr.mean < 0.036,
+                   polyErr.mean < ovalErr * 0.68,
+                   (rectFit == nil || polyErr.mean < rectErr * 0.68) {
+                    return closedPolyline(polyVerts)
+                }
+            } else if polyVerts.count == 4, rectFit == nil {
+                // Non-rectangular 4-sided shape (trapezoid / parallelogram / diamond / kite):
+                // check if it fits 4 straight sides far better than an oval!
+                let ovalErr = ovalFit?.physMeanErr ?? .greatestFiniteMagnitude
+                if polyErr.mean < 0.036, polyErr.mean < ovalErr * 0.74 {
+                    return closedPolyline(polyVerts)
+                }
+            }
+
+            // 5. Direct Rectangle vs Oriented Oval/Circle showdown using physical distance,
+            //    area-fill ratio (rect ~0.95 vs oval ~0.785), and 4-corner coverage.
             if let rectFit, let ovalFit {
-                if rectFit.error * 2.0 < ovalFit.error {
-                    return rectFit.shape
-                }
-                if ovalFit.error < 0.21 {
-                    return ovalFit.shape
-                }
-                return rectFit.shape
+                let rectScore = rectFit.meanErr
+                    + max(0, 0.89 - rectFit.areaFill) * 0.18
+                    + max(0, rectFit.avgCornerRatio - 0.10) * 0.25
+                let ovalScore = ovalFit.physMeanErr
+                    + abs(rectFit.areaFill - 0.785) * 0.14
+                return rectScore <= ovalScore ? rectFit.shape : ovalFit.shape
             }
             if let rectFit {
                 return rectFit.shape
             }
-            if let ovalFit, ovalFit.error < 0.22 {
+            if let ovalFit {
                 return ovalFit.shape
             }
-            let simplified = candidate.map { pagePoint($0) }
-            return InkShape(kind: .polyline, start: start, end: end, vertices: simplified)
+
+            // 6. Clean closed custom polygon fallback (never collapses into an arbitrary rect/oval).
+            if polyVerts.count >= 3 {
+                return closedPolyline(polyVerts)
+            }
+            let fallbackVerts = cleanClosedPolygonVertices(
+                trimmed, size: size, pageWidth: pageWidth,
+                rdpFactor: 0.022, minTurnDegrees: 14)
+            return closedPolyline(fallbackVerts.isEmpty ? trimmed : fallbackVerts)
         }
 
         // Estimate the chord from several samples at each end; one shaky
