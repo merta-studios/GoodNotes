@@ -472,8 +472,8 @@ final class TableSettingsView: UIView, UIColorPickerViewControllerDelegate {
 
         // 3. Standardfarbe
         colorRow.frame = CGRect(x: pad, y: y, width: w, height: 48)
-        colorChevron.frame = CGRect(x: w - 26, y: (48 - 16) * 0.5, width: 14, height: 16)
-        colorSwatch.frame = CGRect(x: colorChevron.frame.minX - 32, y: (48 - 24) * 0.5, width: 24, height: 24)
+        colorChevron.frame = CGRect(x: w - 26, y: 16, width: 14, height: 16)
+        colorSwatch.frame = CGRect(x: colorChevron.frame.minX - 32, y: 12, width: 24, height: 24)
         colorLabel.frame = CGRect(x: 14, y: 0, width: max(40, colorSwatch.frame.minX - 22), height: 48)
         y += 56
 
