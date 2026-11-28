@@ -49,7 +49,7 @@ private class RadialCircleButton: UIControl {
         case tool(String)
         case timer
         case ruler
-        case formsSubTool(FormsSubTool, isTrigger: Bool = false)
+        case formsSubTool(FormsSubTool, isTrigger: Bool)
         case laserMode(Bool)
         case thicknessOption(UIImage?)
         case colorSwatch(hex: String, roundedSquare: Bool, showsCheckmark: Bool)
@@ -1849,7 +1849,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         for (idx, btn) in outerFormsButtons.enumerated() where all.indices.contains(idx) {
             let sub = all[idx]
             btn.isToolSelected = (sub == activeFormsSubTool)
-            btn.artworkStyle = .formsSubTool(sub)
+            btn.artworkStyle = .formsSubTool(sub, isTrigger: false)
         }
     }
 
@@ -1933,7 +1933,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                 let sub = all[idx]
                 btn.isHidden = false
                 btn.isToolSelected = (sub == activeFormsSubTool)
-                btn.artworkStyle = .formsSubTool(sub)
+                btn.artworkStyle = .formsSubTool(sub, isTrigger: false)
             }
             outerColorButtons.forEach { $0.isHidden = true }
             if resetScroll {
