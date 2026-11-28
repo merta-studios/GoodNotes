@@ -28,8 +28,8 @@ enum RulerEdgeTouchDecision {
 }
 
 final class RulerOverlayView: UIView {
-    /// Thickness of the translucent ruler bar in screen points.
-    static let rulerThickness: CGFloat = 68.0
+    /// V102 (#9): Doubled thickness of the translucent ruler bar in screen points (`136 pt`, 2× V101).
+    static let rulerThickness: CGFloat = 136.0
     /// Capture zone outside the edge (pt) where starting a Pencil stroke snaps cleanly to the ruler edge.
     static let edgeSnapOutsidePt: CGFloat = 14.0
     /// Tolerance slightly inside the edge (pt) where touching right on the ruler rim still snaps to that edge.

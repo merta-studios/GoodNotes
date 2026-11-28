@@ -67,9 +67,24 @@ final class BarContainerView: UIView {
     weak var eraserButton: UIButton?
     var extraButtons: [UIButton] = []
     weak var preparedToolsScroll: UIScrollView?
+    /// V102 (#14): Unified Bar 2 horizontal scroll view active in compact multitasking widths.
+    weak var bar2ScrollView: UIScrollView?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
+        if let bar2Scroll = bar2ScrollView, !bar2Scroll.isHidden, bar2Scroll.isScrollEnabled {
+            // Check buttons OUTSIDE bar2Scroll (e.g. Bar 1 Home button) first, then let
+            // bar2Scroll clip and dispatch taps/scroll gestures cleanly inside its viewport.
+            for button in extraButtons where !button.isHidden && !button.isDescendant(of: bar2Scroll) {
+                let local = button.convert(point, from: self)
+                if button.bounds.contains(local) { return button.hitTest(local, with: event) }
+            }
+            let localScroll = bar2Scroll.convert(point, from: self)
+            if bar2Scroll.bounds.contains(localScroll) {
+                return bar2Scroll.hitTest(localScroll, with: event)
+            }
+            return nil
+        }
         for button in ([lassoButton, penButton, eraserButton].compactMap({ $0 }) + extraButtons) where !button.isHidden {
             let local = button.convert(point, from: self)
             if button.bounds.contains(local) { return button.hitTest(local, with: event) }
@@ -79,5 +94,52 @@ final class BarContainerView: UIView {
             if scroll.bounds.contains(local) { return scroll.hitTest(local, with: event) }
         }
         return nil
+    }
+}
+
+/// V102 (#15): Touch-passthrough host for the unified white sticky Bar 3 in compact multitasking.
+/// Its visual layer extends `barCornerRadius` below the flat baseline for outward quarter-circle
+/// corners, so hits below `scrollView` must pass transparently to the canvas, selection, and Timer Bar.
+final class CompactStickyBarView: UIView {
+    weak var scrollView: UIScrollView?
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01,
+              let scroll = scrollView, !scroll.isHidden else { return nil }
+        let local = scroll.convert(point, from: self)
+        guard scroll.bounds.contains(local) else { return nil }
+        return scroll.hitTest(local, with: event)
+    }
+}
+
+extension AppTheme {
+    /// V102 (#12): Visual document tab path glued onto Bar 2 with downward flared concave
+    /// bottom corner fillets mirroring `outwardBarPath` and smooth convex top corners.
+    static func documentTabPath(width: CGFloat, height: CGFloat,
+                                topRadius: CGFloat, bottomRadius: CGFloat) -> UIBezierPath {
+        let br = min(bottomRadius, height * 0.45, width * 0.18)
+        let tr = min(topRadius, max(0, height - br), max(0, (width - 2 * br) * 0.45))
+        let path = UIBezierPath()
+        // Start at bottom-left flare tip on Bar 2's top edge
+        path.move(to: CGPoint(x: 0, y: height))
+        // Concave bottom-left quarter-circle flaring down & outward onto Bar 2
+        path.addArc(withCenter: CGPoint(x: 0, y: height - br), radius: br,
+                    startAngle: .pi / 2, endAngle: 0, clockwise: false)
+        // Left vertical wall up to top-left corner
+        path.addLine(to: CGPoint(x: br, y: tr))
+        // Convex top-left rounded corner
+        path.addArc(withCenter: CGPoint(x: br + tr, y: tr), radius: tr,
+                    startAngle: .pi, endAngle: -.pi / 2, clockwise: true)
+        // Top flat edge
+        path.addLine(to: CGPoint(x: width - br - tr, y: 0))
+        // Convex top-right rounded corner
+        path.addArc(withCenter: CGPoint(x: width - br - tr, y: tr), radius: tr,
+                    startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+        // Right vertical wall down to bottom-right fillet
+        path.addLine(to: CGPoint(x: width - br, y: height - br))
+        // Concave bottom-right quarter-circle flaring down & outward onto Bar 2
+        path.addArc(withCenter: CGPoint(x: width, y: height - br), radius: br,
+                    startAngle: .pi, endAngle: .pi / 2, clockwise: false)
+        path.close()
+        return path
     }
 }

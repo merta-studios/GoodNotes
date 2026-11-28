@@ -54,12 +54,13 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     required init?(coder: NSCoder) { fatalError("Use init(average:pattern:showPatterns:)") }
 
     private func computePreferredSize() -> CGSize {
+        // V102 (#4): Compact, balanced bottom height without wasted vertical space.
         if canToggleNoOutline && hideOutline {
-            return CGSize(width: 352, height: showRounding ? 212 : 132)
+            return CGSize(width: 352, height: showRounding ? 203 : 124)
         }
-        let baseHeight: CGFloat = showPatterns ? 318 : 218
+        let baseHeight: CGFloat = showPatterns ? 256 : 164
         let noOutlineExtra: CGFloat = canToggleNoOutline ? 64 : 0
-        let roundingExtra: CGFloat = showRounding ? 86 : 0
+        let roundingExtra: CGFloat = showRounding ? 80 : 0
         return CGSize(width: 352, height: baseHeight + noOutlineExtra + roundingExtra)
     }
 
@@ -68,7 +69,8 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         view.backgroundColor = .clear
         heading.font = AppTheme.futuraDemi(20)
         heading.text = "Stricheinstellungen"
-        heading.textAlignment = .center
+        // V102 (#4): Left-aligned title vertically centered with the close button.
+        heading.textAlignment = .left
         heading.textColor = AppTheme.ink
         view.addSubview(heading)
         close.addTarget(self, action: #selector(closePanel), for: .touchUpInside)
@@ -220,21 +222,22 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
-        heading.frame = CGRect(x: 14, y: 16, width: w - 80, height: 33)
         close.frame = CGRect(x: w - 62, y: 8, width: 50, height: 50)
+        // V102 (#4): Left-aligned and vertically centered with the close button (midY = 33).
+        heading.frame = CGRect(x: 20, y: 16, width: w - 84, height: 34)
         roundingTicks.forEach { $0.removeFromSuperview() }
         roundingTicks.removeAll()
 
         let outlineHidden = canToggleNoOutline && hideOutline
         var nextTop: CGFloat
         if outlineHidden {
-            nextTop = 66
+            nextTop = 64
         } else {
-            patternRow.frame = CGRect(x: 10, y: 69, width: w - 20, height: 84)
-            let top: CGFloat = showPatterns ? 161 : 72
-            value.frame = CGRect(x: 20, y: top, width: w - 40, height: 25)
-            slider.frame = CGRect(x: 18, y: top + 30, width: w - 36, height: 102)
-            nextTop = top + 140
+            patternRow.frame = CGRect(x: 10, y: 66, width: w - 20, height: 84)
+            let top: CGFloat = showPatterns ? 158 : 66
+            value.frame = CGRect(x: 20, y: top, width: w - 40, height: 24)
+            slider.frame = CGRect(x: 18, y: top + 26, width: w - 36, height: 56)
+            nextTop = slider.frame.maxY + 8
         }
 
         // V100 (#11): "Abrundung" ALWAYS precedes "Kein Strich" and remains editable when outline is off.
@@ -259,7 +262,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
                 view.addSubview(tick)
                 roundingTicks.append(tick)
             }
-            nextTop = roundingSlider.frame.maxY + 18
+            nextTop = roundingSlider.frame.maxY + 14
         }
 
         if canToggleNoOutline {
@@ -268,7 +271,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
                 // V100 (#11): Transform-safe placement so the ENTIRE button animates smoothly!
                 noOutlineButton.setRestingFrame(CGRect(x: 16, y: nextTop + 10, width: w - 32, height: 46))
             } else {
-                noOutlineButton.setRestingFrame(CGRect(x: 16, y: 68, width: w - 32, height: 48))
+                noOutlineButton.setRestingFrame(CGRect(x: 16, y: 64, width: w - 32, height: 46))
             }
         }
     }

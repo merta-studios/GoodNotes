@@ -320,7 +320,7 @@ final class BubbleScrollView: UIScrollView {
     }
 }
 
-final class AccessoryBubble: UIView {
+final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
     enum PointerEdge: Equatable { case top, bottom, left, right }
     var pointerEdge: PointerEdge = .top { didSet { setNeedsLayout() } }
     var pointerX: CGFloat = 55 { didSet { setNeedsLayout() } }
@@ -332,7 +332,19 @@ final class AccessoryBubble: UIView {
     /// V96 (#5): Keep the pointer tip directly aligned under edge buttons (e.g. Bar 2 `…`)
     /// by reducing corner rounding instead of shifting the arrow inward.
     var prefersExactPointerPosition = false { didSet { setNeedsLayout() } }
+    /// V102 (#16): In compact/multitasking windows, transforms ANY popover/window into a
+    /// bottom slide-in sheet with grabber handle, pull-down-to-dismiss, and scrollable content.
+    var isBottomSheet = false {
+        didSet {
+            sheetGrabber.isHidden = !isBottomSheet
+            sheetDismissPan.isEnabled = isBottomSheet
+            setNeedsLayout()
+        }
+    }
+    var onSheetDismiss: (() -> Void)?
     private let shape = CAShapeLayer()
+    private let sheetGrabber = UIView()
+    private lazy var sheetDismissPan = UIPanGestureRecognizer(target: self, action: #selector(handleSheetDismissPan(_:)))
     let contentView = BubbleScrollView()
 
     override init(frame: CGRect) {
@@ -351,12 +363,76 @@ final class AccessoryBubble: UIView {
         layer.insertSublayer(shape, at: 0)
         contentView.backgroundColor = .clear
         contentView.showsVerticalScrollIndicator = true
+        contentView.showsHorizontalScrollIndicator = false
         contentView.alwaysBounceVertical = false
         contentView.delaysContentTouches = false
         contentView.canCancelContentTouches = true
         contentView.clipsToBounds = true
         // Content sits inside the body; masking here clipped native glass controls.
         addSubview(contentView)
+
+        sheetGrabber.backgroundColor = UIColor.systemGray3
+        sheetGrabber.layer.cornerRadius = 2.5
+        sheetGrabber.isUserInteractionEnabled = false
+        sheetGrabber.isHidden = true
+        addSubview(sheetGrabber)
+
+        sheetDismissPan.delegate = self
+        sheetDismissPan.isEnabled = false
+        sheetDismissPan.cancelsTouchesInView = true
+        addGestureRecognizer(sheetDismissPan)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === sheetDismissPan else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        guard isBottomSheet else { return false }
+        let vel = sheetDismissPan.velocity(in: self)
+        // Must be primarily vertical drag (never hijack horizontal sliders or scroll).
+        guard abs(vel.y) > abs(vel.x) * 1.15 else { return false }
+        let loc = sheetDismissPan.location(in: self)
+        if let hit = hitTest(loc, with: nil) {
+            // Never steal drags from sliders, color pickers, or time picker wheels.
+            var cursor: UIView? = hit
+            while let v = cursor, v !== self {
+                if v is UISlider || v is UIPickerView || v is UISwitch { return false }
+                if v is UIControl && !(v is UIButton) { return false }
+                cursor = v.superview
+            }
+        }
+        // Always allow pull-down from top grabber/header band, or when inner scroll is at top.
+        if loc.y <= 54 { return vel.y > -20 }
+        return vel.y > 20 && contentView.contentOffset.y <= 1.0
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return false
+    }
+
+    @objc private func handleSheetDismissPan(_ pan: UIPanGestureRecognizer) {
+        guard isBottomSheet else { return }
+        let dy = pan.translation(in: superview ?? self).y
+        let vy = pan.velocity(in: superview ?? self).y
+        switch pan.state {
+        case .began, .changed:
+            let clamped = dy >= 0 ? dy : dy * 0.16
+            transform = CGAffineTransform(translationX: 0, y: clamped)
+        case .ended, .cancelled, .failed:
+            let threshold = min(90, bounds.height * 0.28)
+            if pan.state == .ended && (dy > threshold || vy > 580) {
+                onSheetDismiss?()
+            } else {
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               usingSpringWithDamping: 0.84, initialSpringVelocity: 0.15,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.transform = .identity
+                }
+            }
+        default:
+            break
+        }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     private func applyTheme() {
@@ -385,6 +461,49 @@ final class AccessoryBubble: UIView {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
+        if isBottomSheet {
+            let r: CGFloat = 24
+            let path = UIBezierPath(
+                roundedRect: bounds,
+                byRoundingCorners: [.topLeft, .topRight],
+                cornerRadii: CGSize(width: r, height: r))
+            let boundsAnim = (layer.animation(forKey: "bounds.size") as? CABasicAnimation)
+                ?? (layer.animation(forKey: "bounds") as? CABasicAnimation)
+                ?? (layer.animation(forKey: "position") as? CABasicAnimation)
+            let oldPath = shape.presentation()?.path ?? shape.path
+            shape.frame = bounds
+            if let anim = boundsAnim, let oldPath {
+                let pathAnim = CABasicAnimation(keyPath: "path")
+                pathAnim.fromValue = oldPath
+                pathAnim.toValue = path.cgPath
+                pathAnim.duration = anim.duration
+                pathAnim.timingFunction = anim.timingFunction
+                pathAnim.fillMode = .backwards
+                shape.add(pathAnim, forKey: "path")
+            }
+            shape.path = path.cgPath
+            sheetGrabber.isHidden = false
+            sheetGrabber.frame = CGRect(x: (bounds.width - 38) * 0.5, y: 8, width: 38, height: 5)
+            bringSubviewToFront(sheetGrabber)
+            contentView.layer.mask = nil
+            contentView.layer.cornerRadius = 0
+            contentView.frame = CGRect(x: 0, y: 18, width: bounds.width,
+                                       height: max(1, bounds.height - 18))
+            contentView.clipsToBounds = true
+            let needsVerticalScroll = contentView.contentSize.height > contentView.bounds.height + 1
+            let needsHorizontalScroll = contentView.contentSize.width > contentView.bounds.width + 1
+            contentView.isScrollEnabled = needsVerticalScroll || needsHorizontalScroll
+            contentView.alwaysBounceVertical = needsVerticalScroll
+            contentView.alwaysBounceHorizontal = needsHorizontalScroll
+            if !needsVerticalScroll && contentView.contentOffset.y != 0 {
+                contentView.contentOffset.y = 0
+            }
+            if !needsHorizontalScroll && contentView.contentOffset.x != 0 {
+                contentView.contentOffset.x = 0
+            }
+            return
+        }
+        sheetGrabber.isHidden = true
         let body: CGRect
         switch pointerEdge {
         case .top: body = bounds.inset(by: UIEdgeInsets(top: 12, left: 0, bottom: 0, right: 0))

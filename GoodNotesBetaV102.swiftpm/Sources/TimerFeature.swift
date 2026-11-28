@@ -508,10 +508,11 @@ final class TimerBarView: UIView {
     private let timeButton = TimerBarActionButton(frame: .zero)     // "Timer"/"Stoppuhr" + rolling readout
     private let closeButton = TimerBarActionButton(frame: .zero)    // "×" (`B01CloseGreen`)
 
-    // V101 (#8): Exact symmetric 4 pt inset around ALL 4 sides of the 46 pt bar -> 38×38 square outer buttons!
+    // V102 (#8): Exact symmetric 6 pt inset around ALL 4 sides of the 50 pt bar (38×38 square
+    // outer buttons -> top/bottom = (50 - 38)/2 = 6 pt == left/right padEdge = 6 pt!).
     private let btnH: CGFloat = 38
-    private let padEdge: CGFloat = 4
-    private let gap: CGFloat = 4
+    private let padEdge: CGFloat = 6
+    private let gap: CGFloat = 5
     private var lastRenderedSeconds: Int?
 
     override init(frame: CGRect) {
@@ -565,7 +566,7 @@ final class TimerBarView: UIView {
         addSubview(timeButton)
 
         closeButton.contentLayout = .iconOnly
-        closeButton.customIconSide = 19
+        closeButton.customIconSide = 24
         closeButton.restingColor = .clear
         closeButton.hoverSurfaceColor = AppTheme.hover
         closeButton.pressedSurfaceColor = AppTheme.pressed
@@ -656,7 +657,7 @@ final class TimerBarView: UIView {
         switch engine.state {
         case .idle, .paused:
             playPauseButton.contentLayout = .iconOnly
-            playPauseButton.customIconSide = 21
+            playPauseButton.customIconSide = 27
             playPauseButton.restingColor = lightSurface
             playPauseButton.hoverSurfaceColor = lightHover
             playPauseButton.pressedSurfaceColor = lightPressed
@@ -668,7 +669,7 @@ final class TimerBarView: UIView {
 
         case .running:
             playPauseButton.contentLayout = .iconOnly
-            playPauseButton.customIconSide = 21
+            playPauseButton.customIconSide = 27
             playPauseButton.restingColor = lightSurface
             playPauseButton.hoverSurfaceColor = lightHover
             playPauseButton.pressedSurfaceColor = lightPressed
@@ -826,7 +827,7 @@ private final class ZeitmesserModeCardButton: AccessoryButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let iconSide: CGFloat = 20
+        let iconSide: CGFloat = 26
         let gap: CGFloat = 7
         let textW = ceil(titleTextLabel.sizeThatFits(CGSize(width: bounds.width, height: bounds.height)).width)
         let total = iconSide + gap + textW

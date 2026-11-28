@@ -49,7 +49,7 @@ private class RadialCircleButton: UIControl {
         case tool(String)
         case timer
         case ruler
-        case formsSubTool(FormsSubTool)
+        case formsSubTool(FormsSubTool, isTrigger: Bool)
         case laserMode(Bool)
         case thicknessOption(UIImage?)
         case colorSwatch(hex: String, roundedSquare: Bool, showsCheckmark: Bool)
@@ -280,18 +280,21 @@ private class RadialCircleButton: UIControl {
                     dark ? "G12RulerWhite" : "G12RulerBlack",
                     traits: traitCollection)
             }
-        case .formsSubTool(let subTool):
+        case .formsSubTool(let subTool, let isTrigger):
             iconView.isHidden = false
             swatchView.isHidden = true
             if let base = subTool.blattwerkBase {
+                // V102 (#1): On the right sub-mode trigger button, render the first 3 modes
+                // colored whenever hovering OR while the Forms outer bar is open.
+                let showColored = isTrigger ? (hovered || isActionActive) : isToolSelected
                 iconView.image = BlattwerkArtwork.image(
                     base,
-                    selected: isToolSelected,
+                    selected: showColored,
                     traits: traitCollection)
             } else {
                 iconView.image = FormsDockView.shapeVectorIcon(
                     for: subTool,
-                    selected: isToolSelected,
+                    selected: isTrigger ? false : isToolSelected,
                     traits: traitCollection)
             }
         case .laserMode(let isPoint):
@@ -1642,9 +1645,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             btn0.accessibilityLabel = "Notizzettelfarbe"
 
         case .forms:
-            // V101 (#1): Forms right extension mirrors Note's 1-slot extension, displaying
-            // the active Forms sub-tool (including live Fill, Opacity, Color, Rounded Corners).
-            btn0.artworkStyle = .formsSubTool(activeFormsSubTool)
+            // V101 (#1) / V102 (#1): Forms right extension mirrors Note's 1-slot extension,
+            // displaying the active Forms sub-tool (and rendering the first 3 modes colored
+            // while hovering or while the Forms outer bar is open).
+            btn0.artworkStyle = .formsSubTool(activeFormsSubTool, isTrigger: true)
             btn0.iconSize = 25
             btn0.isToolSelected = false
             btn0.isActionActive = (activeOuterBar == .formsSubTool)
@@ -1845,7 +1849,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         for (idx, btn) in outerFormsButtons.enumerated() where all.indices.contains(idx) {
             let sub = all[idx]
             btn.isToolSelected = (sub == activeFormsSubTool)
-            btn.artworkStyle = .formsSubTool(sub)
+            btn.artworkStyle = .formsSubTool(sub, isTrigger: false)
         }
     }
 
@@ -1929,7 +1933,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                 let sub = all[idx]
                 btn.isHidden = false
                 btn.isToolSelected = (sub == activeFormsSubTool)
-                btn.artworkStyle = .formsSubTool(sub)
+                btn.artworkStyle = .formsSubTool(sub, isTrigger: false)
             }
             outerColorButtons.forEach { $0.isHidden = true }
             if resetScroll {

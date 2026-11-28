@@ -108,8 +108,11 @@ enum SelectionGlyph {
     }
 }
 
-final class SelectionActionBar: UIView {
+final class SelectionActionBar: UIView, UIScrollViewDelegate {
     var onAction: ((SelectionAction) -> Void)?
+    /// V102 (#13): Fires when the user scrolls the Lasso Bar horizontally in compact width so
+    /// any currently open popover attached to Lasso Bar dismisses cleanly.
+    var onScrollBegan: (() -> Void)?
     var menuProvider: (() -> UIMenu)?
     private(set) var buttons: [(SelectionAction, AccessoryButton)] = []
     private let scrollView = UIScrollView()
@@ -167,6 +170,7 @@ final class SelectionActionBar: UIView {
         scrollView.bounces = true
         scrollView.delaysContentTouches = false
         scrollView.clipsToBounds = true
+        scrollView.delegate = self
         addSubview(scrollView)
         colorDivider.backgroundColor = AppTheme.border
         scrollView.addSubview(colorDivider)
@@ -351,6 +355,9 @@ final class SelectionActionBar: UIView {
         if !scrollView.isScrollEnabled && scrollView.contentOffset.x != 0 {
             scrollView.contentOffset = .zero
         }
+    }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        onScrollBegan?()
     }
     @objc private func pressed(_ sender: AccessoryButton) {
         guard let action = buttons.first(where: { $0.1 === sender })?.0 else { return }
