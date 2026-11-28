@@ -7830,7 +7830,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dismissBar3Windows()
         hideSqueezeRing()
         closeArrowheadBar(animated: false)
-        closeTableGripMenu(animated: false)
         createObjectOverlay?.removeFromSuperview()
         let overlay = CreateObjectOverlayView(
             previewImage: previewImage,
@@ -8021,7 +8020,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dismissBar3Windows()
         hideSqueezeRing()
         closeArrowheadBar(animated: false)
-        closeTableGripMenu(animated: false)
         imageCropOverlay?.removeFromSuperview()
         let origID = stroke.originalImageAssetID ?? assetID
         let origImage = ImageAssetStore.shared.fullImage(for: origID) ?? fullImage
@@ -15227,8 +15225,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if laserNeedsRedraw { laserOverlay.setNeedsDisplay() }
         // V100 (#2): Show ballpoint-style hover dot in Forms tool for "Beides" (.mixed),
         // "Runde Linien" (.roundLines), and "Eckige Linien" (.angularLines)!
+        let formsPrefs = FormsToolPreferences.shared
         let formsHoverDot = preparedTool == .forms &&
-            (formsToolMode == .mixed || formsToolMode == .roundLines || formsToolMode == .angularLines)
+            (formsPrefs.selectedSubTool == .mixed ||
+             formsPrefs.selectedSubTool == .roundLines ||
+             formsPrefs.selectedSubTool == .angularLines)
         let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
             !suppressPreview && containsPage(previewPosition) &&
             (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
@@ -15241,8 +15242,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.fountainNib = false
                 previewOverlay.brushNib = false
                 previewOverlay.markerRectangular = false
-                previewOverlay.inkDiameter = max(1.0, pageFrame.width * CGFloat(formsStrokeWidthMM) / 148.0)
-                previewOverlay.inkColor = PenPalette.color(formsStrokeColorHex)
+                previewOverlay.inkDiameter = max(1.0, pageFrame.width * CGFloat(formsPrefs.widthMM) / 148.0)
+                previewOverlay.inkColor = PenPalette.color(formsPrefs.colorHex)
                 previewOverlay.eraserOverdrawTables = []
                 previewOverlay.isTouching = false
             } else {
@@ -18123,7 +18124,7 @@ extension NotebookView: UITextViewDelegate {
 
     private func updateTimerTilePress() {
         guard let timerBtn = bar2UtilityButtons.first(where: { $0.0 == .timer })?.1 else { return }
-        let pressed = timerBtn.isPressed && isTimerBarVisible
+        let pressed = timerBtn.isHighlighted && isTimerBarVisible
         UIView.animate(withDuration: pressed ? 0.08 : 0.16, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.timerSelectedTile.transform = pressed ? CGAffineTransform(scaleX: 0.90, y: 0.90) : .identity
