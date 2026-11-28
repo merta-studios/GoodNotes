@@ -1314,7 +1314,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         compactStickyScroll.alwaysBounceHorizontal = true
         compactStickyScroll.delaysContentTouches = false
         compactStickyScroll.canCancelContentTouches = true
-        compactStickyScroll.clipsToBounds = true
+        compactStickyScroll.clipsToBounds = false
+        compactStickyScroll.delegate = self
+        compactStickyScrollMask.fillColor = UIColor.black.cgColor
+        compactStickyScroll.layer.mask = compactStickyScrollMask
         compactStickyBar3.addSubview(compactStickyScroll)
         compactStickyBar3.scrollView = compactStickyScroll
         compactStickyDivider.backgroundColor = AppTheme.border
@@ -1340,20 +1343,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateHistoryButtons()
         let scrub = HistoryScrubRecognizer(target: self, action: #selector(scrubUndo(_:)))
         historyBar.addGestureRecognizer(scrub)
+        historyScrubRecognizer = scrub
         undoTimeline.isUserInteractionEnabled = false
         undoTimeline.isHidden = true
         historyBar.insertSubview(undoTimeline, at: 0)
+        sheetBackdropView.backgroundColor = UIColor.black.withAlphaComponent(0.32)
+        sheetBackdropView.alpha = 0
+        sheetBackdropView.isHidden = true
+        sheetBackdropView.isUserInteractionEnabled = false
+        sheetBackdropView.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(handleSheetBackdropTap)))
+        addSubview(sheetBackdropView)
         configurePopover()
         popover.onSheetDismiss = { [weak self] in self?.closePopover(animated: true) }
+        popover.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
         penBubble.clipsContentToBody = true
         penBubble.isHidden = true
         penBubble.onSheetDismiss = { [weak self] in self?.closePenPanel(animated: true) }
+        penBubble.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
         addSubview(penBubble)
         preparedPanel.onSheetDismiss = { [weak self] in self?.closePreparedPanel(restoreTool: true) }
+        preparedPanel.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
         arrowheadSheetBubble.isBottomSheet = true
         arrowheadSheetBubble.isHidden = true
         arrowheadSheetBubble.onSheetDismiss = { [weak self] in self?.closeArrowheadBar(animated: true) }
+        arrowheadSheetBubble.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
         addSubview(arrowheadSheetBubble)
+        sidebarSheetBubble.isBottomSheet = true
+        sidebarSheetBubble.isHidden = true
+        sidebarSheetBubble.onSheetDismiss = { [weak self] in self?.setSidebarOpen(false, animated: true) }
+        sidebarSheetBubble.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
+        addSubview(sidebarSheetBubble)
         let dismiss = OutsidePopoverTouch(target: nil, action: nil)
         dismiss.cancelsTouchesInView = false
         dismiss.delaysTouchesBegan = false
