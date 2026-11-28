@@ -377,7 +377,7 @@ enum TableGeometry {
 
         let pts: [CGPoint]
         if let shape = stroke.shape {
-            pts = shape.strokeSamples(for: stroke.tool).map(\.point)
+            pts = shape.points()
         } else {
             pts = stroke.samples.map(\.point)
         }
