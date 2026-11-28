@@ -440,13 +440,23 @@ final class ObjectsBrowserView: UIView {
             currentPageView.frame = pageClipView.bounds
         }
 
-        let delW: CGFloat = min(bounds.width - 40, 224)
+        // V100 (#7): Tightly size the red drop zone around its actual icon + label width
+        // with balanced horizontal padding so no empty red tail sticks out on the right.
         let delH: CGFloat = 36
+        let iconSide: CGFloat = 15
+        let iconGap: CGFloat = 6
+        let sidePad: CGFloat = 16
+        let maxTextW = max(60, bounds.width - 36 - sidePad * 2 - iconSide - iconGap)
+        let textW = ceil(dragDeleteLabel.sizeThatFits(CGSize(width: maxTextW, height: delH)).width)
+        let delW = min(bounds.width - 32, sidePad + iconSide + iconGap + textW + sidePad)
         dragDeleteZone.frame = CGRect(x: (bounds.width - delW) * 0.5,
                                       y: bottomBar.frame.minY - delH - 10,
                                       width: delW, height: delH)
-        dragDeleteIcon.frame = CGRect(x: 16, y: (delH - 15) * 0.5, width: 15, height: 15)
-        dragDeleteLabel.frame = CGRect(x: 37, y: 0, width: delW - 48, height: delH)
+        dragDeleteIcon.frame = CGRect(x: sidePad, y: (delH - iconSide) * 0.5,
+                                      width: iconSide, height: iconSide)
+        dragDeleteLabel.frame = CGRect(x: sidePad + iconSide + iconGap, y: 0,
+                                       width: max(40, delW - sidePad * 2 - iconSide - iconGap),
+                                       height: delH)
     }
 
     private func layoutCategoryStrip() {
@@ -1084,9 +1094,13 @@ final class ObjectsSettingsView: UIView {
         footerDivider.frame = CGRect(x: 16, y: footerTop, width: max(0, bounds.width - 32), height: sepH)
         let btnW = max(80, bounds.width - 28)
         let rowH: CGFloat = 48
-        resetRecentButton.frame = CGRect(x: 14, y: footerTop + 12, width: btnW, height: rowH)
-        resetActionsDivider.frame = CGRect(x: 26, y: resetRecentButton.frame.maxY, width: max(0, btnW - 24), height: 1)
-        resetAllButton.frame = CGRect(x: 14, y: resetRecentButton.frame.maxY + 1, width: btnW, height: rowH)
+        let recentRect = CGRect(x: 14, y: footerTop + 12, width: btnW, height: rowH)
+        let allRect = CGRect(x: 14, y: recentRect.maxY + 1, width: btnW, height: rowH)
+        // V100 (#5): Transform-safe bounds/center placement so whole-button press/hover
+        // scaling animates the entire button smoothly like Color Palette settings.
+        resetRecentButton.setRestingFrame(recentRect)
+        resetActionsDivider.frame = CGRect(x: 26, y: recentRect.maxY, width: max(0, btnW - 24), height: 1)
+        resetAllButton.setRestingFrame(allRect)
 
         listScroll.frame = CGRect(x: 0, y: 34, width: bounds.width,
                                   height: max(1, footerTop - 36))

@@ -17,7 +17,7 @@ private final class TableVectorOverlayView: UIView {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    func update(tables: [InkStroke], showOuterBorder: Bool, pageBounds: CGRect) {
+    func update(tables: [InkStroke], pageBounds: CGRect) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -25,8 +25,8 @@ private final class TableVectorOverlayView: UIView {
         while shapeLayers.count < tables.count {
             let sl = CAShapeLayer()
             sl.fillColor = nil
-            sl.lineCap = .square
-            sl.lineJoin = .miter
+            sl.lineCap = .round
+            sl.lineJoin = .round
             sl.lineDashPattern = nil
             layer.addSublayer(sl)
             shapeLayers.append(sl)
@@ -44,9 +44,9 @@ private final class TableVectorOverlayView: UIView {
                 sl.path = nil
                 continue
             }
-            sl.path = TableGeometry.gridPath(for: td, showOuterBorder: showOuterBorder, in: pageBounds)
+            sl.path = TableGeometry.gridPath(for: td, in: pageBounds)
             sl.strokeColor = PenPalette.color(stroke.appearance.color).cgColor
-            sl.lineWidth = max(0.5, pageBounds.width * CGFloat(max(TablePreferences.minWidthMM, stroke.appearance.widthMM)) / 148.0)
+            sl.lineWidth = max(0.5, pageBounds.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0)
         }
     }
 }
@@ -1807,9 +1807,7 @@ final class PencilKitProjectionView: UIView {
             $0.isTable && !hiddenStrokeIDs.contains($0.id)
         }
         let pageBounds = CGRect(origin: .zero, size: Self.referenceSize)
-        tableOverlay.update(tables: visibleTables,
-                            showOuterBorder: TablePreferences.shared.showOuterBorder,
-                            pageBounds: pageBounds)
+        tableOverlay.update(tables: visibleTables, pageBounds: pageBounds)
     }
 
     private static func cachedProjectedStrokes(for stroke: InkStroke) -> [PKStroke] {

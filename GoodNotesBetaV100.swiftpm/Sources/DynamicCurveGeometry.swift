@@ -902,62 +902,35 @@ enum DynamicCurveGeometry {
         let totalLen = polylineLength(pts)
         guard totalLen >= 0.014 else { return nil }
 
-        let aspect = InkGeometry.pageAspect
-        let first = pts[0], last = pts[pts.count - 1]
-        let gap = hypot(last.x - first.x, (last.y - first.y) * aspect)
-
-        // 1. Check Draw Shape recognition first for closed geometric shapes (rectangle, circle, ellipse, closed polygon)
+        // 1. Check Draw Shape recognition first for CLOSED geometric shapes ONLY
+        // (rectangle, circle, ellipse, triangle, closed custom polygon).
+        // V100 (#2): In "Beides" (.mixed) mode, NEVER emit open composite `.polyline`
+        // strokes — ONLY emit closed geometric shapes when closed; every open stroke
+        // converts cleanly to a Dynamic Curve (`.dynamicCurve`).
         if let recognized = ShapeRecognition.recognize(samples, pageWidth: pageWidth) {
             switch recognized.kind {
             case .rectangle, .circle, .ellipse:
                 var s = recognized
                 if s.supportsCornerRounding { s.cornerRounding = rounding }
                 return s
-            case .polyline where recognized.isClosed || gap < max(0.045, totalLen * 0.14):
+            case .polyline where recognized.isClosed:
                 var s = recognized
                 if s.supportsCornerRounding { s.cornerRounding = rounding }
                 return s
             case .line:
-                // Straight line: NEVER convert to plain `.line`!
-                // Near horizontal/vertical -> Dynamic Elbow; angled -> Dynamic Curve.
-                let dx = abs(recognized.end.x - recognized.start.x)
-                let dy = abs(recognized.end.y - recognized.start.y) * aspect
-                let angle = atan2(dy, dx)
-                let nearAxis = angle < 15 * .pi / 180 || angle > 75 * .pi / 180
-                if nearAxis {
-                    return fitDynamicElbow(samples: samples,
-                                           startArrow: startArrow, endArrow: endArrow)
-                }
                 return InkShape(kind: .dynamicCurve,
                                 start: recognized.start, end: recognized.end,
                                 vertices: [recognized.start, recognized.end],
                                 startArrowhead: startArrow, endArrowhead: endArrow)
-            case .curve:
+            case .curve, .polyline:
                 return fitDynamicCurve(samples: samples,
                                        startArrow: startArrow, endArrow: endArrow)
-            case .polyline:
-                // Open multi-segment polyline: if all segments are near 0°/90°, convert to Dynamic Elbow!
-                let verts = recognized.vertices
-                if verts.count >= 3 && areSegmentsOrthogonal(verts, toleranceDegrees: 18) {
-                    return fitDynamicElbow(samples: samples,
-                                           startArrow: startArrow, endArrow: endArrow)
-                }
-                // Non-orthogonal crisp polyline -> keep Draw Shape polyline (with rounding)
-                var s = recognized
-                s.cornerRounding = rounding
-                return s
             case .dynamicCurve, .dynamicElbow:
                 return recognized
             }
         }
 
-        // Fallback if ShapeRecognition returned nil (e.g. multi-wave S-curve):
-        // Check if orthogonal segments -> Dynamic Elbow, else Dynamic Curve!
-        let simplified = rdpSimplify(pts, tolerance: max(0.015, totalLen * 0.04))
-        if simplified.count >= 3 && areSegmentsOrthogonal(simplified, toleranceDegrees: 18) {
-            return fitDynamicElbow(samples: samples,
-                                   startArrow: startArrow, endArrow: endArrow)
-        }
+        // Open stroke fallback: always convert to Dynamic Curve (never composite polyline).
         return fitDynamicCurve(samples: samples,
                                startArrow: startArrow, endArrow: endArrow)
     }

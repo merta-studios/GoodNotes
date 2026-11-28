@@ -830,9 +830,9 @@ final class ImageToolSettingsView: UIView {
             card.frame = CGRect(x: x, y: y, width: tileW, height: tileH)
             card.viewWithTag(101)?.frame = CGRect(x: innerPad, y: innerPad,
                                                   width: thumbSide, height: thumbSide)
-            if let button = card.subviews.first(where: { $0.accessibilityIdentifier == "unlockButton" }) {
-                button.frame = CGRect(x: innerPad, y: innerPad + thumbSide + 8,
-                                      width: thumbSide, height: btnH)
+            if let button = card.subviews.first(where: { $0.accessibilityIdentifier == "unlockButton" }) as? AccessoryButton {
+                button.setRestingFrame(CGRect(x: innerPad, y: innerPad + thumbSide + 8,
+                                              width: thumbSide, height: btnH))
             }
         }
         let rows = (tileViews.count + 1) / 2
@@ -843,9 +843,9 @@ final class ImageToolSettingsView: UIView {
         scrollView.alwaysBounceVertical = needsScroll
         if !unlockAllButton.isHidden {
             let btnW = min(contentW, 196)
-            unlockAllButton.frame = CGRect(x: (bounds.width - btnW) / 2,
-                                           y: bounds.height - footerH + 6,
-                                           width: btnW, height: 36)
+            unlockAllButton.setRestingFrame(CGRect(x: (bounds.width - btnW) / 2,
+                                                   y: bounds.height - footerH + 6,
+                                                   width: btnW, height: 36))
         }
     }
 }

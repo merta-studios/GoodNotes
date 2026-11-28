@@ -55,7 +55,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
 
     private func computePreferredSize() -> CGSize {
         if canToggleNoOutline && hideOutline {
-            return CGSize(width: 352, height: 132)
+            return CGSize(width: 352, height: showRounding ? 212 : 132)
         }
         let baseHeight: CGFloat = showPatterns ? 318 : 218
         let noOutlineExtra: CGFloat = canToggleNoOutline ? 64 : 0
@@ -156,11 +156,13 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         patternRow.isHidden = !showPatterns || outlineHidden
         value.isHidden = outlineHidden
         slider.isHidden = outlineHidden
+        // V100 (#11): Keep "Abrundung" visible and editable even when "Kein Strich" is active!
         roundingDivider.isHidden = !showRounding || outlineHidden
-        roundingLabel.isHidden = !showRounding || outlineHidden
-        roundingSlider.isHidden = !showRounding || outlineHidden
-        for tick in roundingTicks { tick.isHidden = outlineHidden }
-        noOutlineDivider.isHidden = !canToggleNoOutline || outlineHidden
+        roundingLabel.isHidden = !showRounding
+        roundingSlider.isHidden = !showRounding
+        for tick in roundingTicks { tick.isHidden = !showRounding }
+        // V100 (#11): "Kein Strich" / "Strich aktivieren" sits below "Abrundung".
+        noOutlineDivider.isHidden = !canToggleNoOutline || (outlineHidden && !showRounding)
         noOutlineButton.isHidden = !canToggleNoOutline
         if canToggleNoOutline {
             noOutlineButton.setLabel(outlineHidden ? "Strich aktivieren" : "Kein Strich",
@@ -186,26 +188,27 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         roundingTicks.forEach { $0.removeFromSuperview() }
         roundingTicks.removeAll()
 
-        if canToggleNoOutline && hideOutline {
-            noOutlineButton.frame = CGRect(x: 16, y: 68, width: w - 32, height: 48)
-            return
+        let outlineHidden = canToggleNoOutline && hideOutline
+        var nextTop: CGFloat
+        if outlineHidden {
+            nextTop = 66
+        } else {
+            patternRow.frame = CGRect(x: 10, y: 69, width: w - 20, height: 84)
+            let top: CGFloat = showPatterns ? 161 : 72
+            value.frame = CGRect(x: 20, y: top, width: w - 40, height: 25)
+            slider.frame = CGRect(x: 18, y: top + 30, width: w - 36, height: 102)
+            nextTop = top + 140
         }
 
-        patternRow.frame = CGRect(x: 10, y: 69, width: w - 20, height: 84)
-        let top: CGFloat = showPatterns ? 161 : 72
-        value.frame = CGRect(x: 20, y: top, width: w - 40, height: 25)
-        slider.frame = CGRect(x: 18, y: top + 30, width: w - 36, height: 102)
-        var nextTop = top + 140
-        if canToggleNoOutline {
-            noOutlineDivider.frame = CGRect(x: 16, y: nextTop, width: w - 32, height: 1)
-            noOutlineButton.frame = CGRect(x: 16, y: nextTop + 10, width: w - 32, height: 46)
-            nextTop += 64
-        }
+        // V100 (#11): "Abrundung" ALWAYS precedes "Kein Strich" and remains editable when outline is off.
         if showRounding {
             let roundTop = nextTop
-            roundingDivider.frame = CGRect(x: 16, y: roundTop, width: w - 32, height: 1)
-            roundingLabel.frame = CGRect(x: 20, y: roundTop + 10, width: w - 40, height: 24)
-            roundingSlider.frame = CGRect(x: 18, y: roundTop + 35, width: w - 36, height: 30)
+            if !outlineHidden {
+                roundingDivider.frame = CGRect(x: 16, y: roundTop, width: w - 32, height: 1)
+            }
+            let labelTop = outlineHidden ? roundTop : roundTop + 10
+            roundingLabel.frame = CGRect(x: 20, y: labelTop, width: w - 40, height: 24)
+            roundingSlider.frame = CGRect(x: 18, y: labelTop + 25, width: w - 36, height: 30)
             // V97 (#6): 10%–90% tick marks matching the "Ausfüllen" slider.
             let trackInset: CGFloat = 15
             let trackStartX = roundingSlider.frame.minX + trackInset
@@ -218,6 +221,17 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
                 tick.layer.cornerRadius = 0.75
                 view.addSubview(tick)
                 roundingTicks.append(tick)
+            }
+            nextTop = roundingSlider.frame.maxY + 18
+        }
+
+        if canToggleNoOutline {
+            if !outlineHidden || showRounding {
+                noOutlineDivider.frame = CGRect(x: 16, y: nextTop, width: w - 32, height: 1)
+                // V100 (#11): Transform-safe placement so the ENTIRE button animates smoothly!
+                noOutlineButton.setRestingFrame(CGRect(x: 16, y: nextTop + 10, width: w - 32, height: 46))
+            } else {
+                noOutlineButton.setRestingFrame(CGRect(x: 16, y: 68, width: w - 32, height: 48))
             }
         }
     }

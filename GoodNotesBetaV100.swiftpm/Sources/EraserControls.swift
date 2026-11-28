@@ -18,6 +18,21 @@ class AccessoryButton: UIButton {
     var animatePressScale = false
     var onPressedChange: (() -> Void)?
 
+    /// Transform-safe layout setter: updates `bounds` and `center` instead of
+    /// `frame`, so laying out a superview while `transform != .identity` (e.g.
+    /// mid-press `0.94×` scale animation) NEVER stretches the button background
+    /// back to full size while leaving inner labels shrunk.
+    func setRestingFrame(_ rect: CGRect) {
+        let newSize = rect.size
+        let newCenter = CGPoint(x: rect.midX, y: rect.midY)
+        if bounds.size != newSize {
+            bounds = CGRect(origin: .zero, size: newSize)
+        }
+        if center != newCenter {
+            center = newCenter
+        }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.cornerRadius = 10
@@ -87,6 +102,7 @@ final class RoundedActionButton: AccessoryButton {
         restingColor = AppTheme.modeRest
         hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
         pressedSurfaceColor = AppTheme.pressed
+        animatePressScale = true
         layer.cornerRadius = 22
         titleText.font = AppTheme.futuraDemi(16)
         titleText.adjustsFontSizeToFitWidth = true
@@ -98,8 +114,13 @@ final class RoundedActionButton: AccessoryButton {
         arrow.isUserInteractionEnabled = false
         arrow.isHidden = true
         addSubview(arrow)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleButtonHover(_:)))
+        addGestureRecognizer(hover)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    @objc private func handleButtonHover(_ recognizer: UIHoverGestureRecognizer) {
+        isPencilHovered = recognizer.state == .began || recognizer.state == .changed
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = bounds.height / 2
@@ -529,6 +550,15 @@ class GlassCloseButton: UIButton {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    /// Updates the symbol point size cleanly (used by compact 42×42 Liquid Glass
+    /// header controls in Objects & Images panels so icons aren't oversized).
+    func setSymbol(name: String, pointSize: CGFloat, weight: UIImage.SymbolWeight = .semibold) {
+        var style = configuration
+        style?.image = UIImage(systemName: name, withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
+        configuration = style
+    }
+
     private func configureLegacy(image: UIImage?) {
         var style = UIButton.Configuration.filled()
         style.image = image
@@ -653,6 +683,7 @@ final class PencilSwitch: UIControl {
 final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     var wasPressedByPencil = false
     private(set) var initialLocationInView: CGPoint = .zero
+    private var initialTouchLocation: CGPoint = .zero
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
@@ -660,45 +691,97 @@ final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerD
         maximumNumberOfTouches = 1
         cancelsTouchesInView = true
         delaysTouchesBegan = false
+        allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.pencil.rawValue)
+        ]
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         if let first = touches.first {
             initialLocationInView = first.location(in: view)
+            initialTouchLocation = first.location(in: view?.window)
         }
         super.touchesBegan(touches, with: event)
     }
 
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        if state == .possible, let first = touches.first {
+            let cur = first.location(in: view?.window)
+            let dy = cur.y - initialTouchLocation.y
+            let dx = abs(cur.x - initialTouchLocation.x)
+            // V100 (#1): Trigger scrub decisively after just 4.5 pt of downward pull
+            // (even slightly angled) so top-left Undo/Redo scrubbing never drops drags.
+            if dy >= 4.5 && dy >= dx * 0.25 {
+                state = .began
+            }
+        }
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let delta = translation(in: view)
-        // Generous downward cone so even angled pulls from the bar's edges
-        // trigger the scrub rail immediately without requiring exact verticality.
-        return delta.y > 1.0 && delta.y >= abs(delta.x) * 0.25
+        let vel = velocity(in: view)
+        return (delta.y > 0.3 && delta.y >= abs(delta.x) * 0.15) ||
+               (vel.y > 20 && vel.y >= abs(vel.x) * 0.25)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
     }
 }
 
 // An open rail: only straight separators. The gaps are square, with no gray pills.
+// V100 (#1): Dividers behind/at the max-step limit smoothly fade out transparently
+// just like the Squeeze Bar radial scrub track.
 final class UndoTimelineView: UIView {
     var steps = 0 { didSet { setNeedsDisplay() } }
     var selectedSteps = 0 { didSet { setNeedsDisplay() } }
+    var currentStepFloat: CGFloat = 0 { didSet { setNeedsDisplay() } }
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
         isUserInteractionEnabled = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in
+            view.setNeedsDisplay()
+        }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), steps > 0 else { return }
-        ctx.setStrokeColor(AppTheme.border.resolvedColor(with: traitCollection).cgColor)
+        let base = AppTheme.border.resolvedColor(with: traitCollection)
+        var r: CGFloat = 0.5, g: CGFloat = 0.5, b: CGFloat = 0.5, a: CGFloat = 1
+        base.getRed(&r, green: &g, blue: &b, alpha: &a)
         ctx.setLineWidth(1.3)
+        ctx.setLineCap(.round)
+        // Proximity to the bottom max-step limit (0 = far away, 1 = right at max limit).
+        let distToMax = max(0, CGFloat(steps) - currentStepFloat)
+        let proxMax = max(0, min(1, 1.0 - distToMax / 3.5))
         for step in 1...steps {
+            // Divider `step` sits at y = step * 46, separating slot (step-1) and slot (step).
+            // As the user approaches/reaches `steps`, dividers closest to the bottom limit
+            // fade smoothly so the terminal divider becomes transparent at max.
+            let fromLimit = steps - step // 0 = last divider right before max slot
+            let behindFactor: CGFloat
+            switch fromLimit {
+            case 0: behindFactor = 0.0
+            case 1: behindFactor = 0.25
+            case 2: behindFactor = 0.55
+            case 3: behindFactor = 0.82
+            default: behindFactor = 1.0
+            }
+            let alphaFactor = 1.0 - proxMax * (1.0 - behindFactor)
+            guard alphaFactor > 0.01 else { continue }
             let y = CGFloat(step) * 46
+            ctx.setStrokeColor(UIColor(red: r, green: g, blue: b, alpha: a * alphaFactor).cgColor)
             ctx.move(to: CGPoint(x: 5, y: y))
             ctx.addLine(to: CGPoint(x: bounds.width - 5, y: y))
+            ctx.strokePath()
         }
-        ctx.strokePath()
     }
 }
 
