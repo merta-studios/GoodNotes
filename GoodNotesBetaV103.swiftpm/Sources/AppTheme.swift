@@ -97,14 +97,32 @@ final class BarContainerView: UIView {
     }
 }
 
-/// V102 (#15): Touch-passthrough host for the unified white sticky Bar 3 in compact multitasking.
-/// Its visual layer extends `barCornerRadius` below the flat baseline for outward quarter-circle
-/// corners, so hits below `scrollView` must pass transparently to the canvas, selection, and Timer Bar.
+/// V103 (#2/#3/#10/#12): ScrollView that allows drags starting on any `UIButton`/`AccessoryButton`
+/// to smoothly cancel the button press and scroll, while preserving sliders, switches, and pickers.
+final class ButtonScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        if view is UISlider || view is UISwitch || view is UIPickerView { return false }
+        if view is UIControl && !(view is UIButton) { return false }
+        return true
+    }
+}
+
+/// V102 (#15) / V103 (#5): Touch-passthrough host for the unified white sticky Bar 3 in compact
+/// multitasking. Its visual layer extends `barCornerRadius` below the flat baseline for outward
+/// quarter-circle corners, so empty hits below `scrollView` pass transparently through, while
+/// active downward history scrubbing on `scrubbingHistoryBar` stays interactive and unclipped.
 final class CompactStickyBarView: UIView {
     weak var scrollView: UIScrollView?
+    weak var scrubbingHistoryBar: UIView?
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard isUserInteractionEnabled, !isHidden, alpha > 0.01,
-              let scroll = scrollView, !scroll.isHidden else { return nil }
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
+        if let hist = scrubbingHistoryBar, !hist.isHidden {
+            let localHist = hist.convert(point, from: self)
+            if hist.bounds.contains(localHist) {
+                return hist.hitTest(localHist, with: event)
+            }
+        }
+        guard let scroll = scrollView, !scroll.isHidden else { return nil }
         let local = scroll.convert(point, from: self)
         guard scroll.bounds.contains(local) else { return nil }
         return scroll.hitTest(local, with: event)

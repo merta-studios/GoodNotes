@@ -6,7 +6,8 @@ enum SelectionAction: Equatable, Hashable {
          strokeSettings, lineStartArrow, lineEndArrow,
          pointsMode, duplicate, delete, resize, menu,
          cut, front, back, copy, paste, screenshot, fold, unfold, cropImage,
-         lockImages, createObject
+         lockImages, createObject,
+         convertMenu, convertToText, convertToMath
 }
 
 // Small original glyphs for the selection bar. The edit menu itself is UIKit's
@@ -115,7 +116,7 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
     var onScrollBegan: (() -> Void)?
     var menuProvider: (() -> UIMenu)?
     private(set) var buttons: [(SelectionAction, AccessoryButton)] = []
-    private let scrollView = UIScrollView()
+    private let scrollView = ButtonScrollView()
     private let colorDivider = UIView()
     var resizing = false { didSet { setNeedsLayout() } }
     var allowsRecolor = true { didSet { setNeedsLayout() } }

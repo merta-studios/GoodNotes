@@ -6,6 +6,14 @@ import UIKit
 final class PagesSidebarView: UIView {
     var onClose: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
+    /// V103 (#13): True when presented inside a bottom slide-in sheet in compact widths.
+    var isSheetPresentation = false {
+        didSet {
+            rightDivider.isHidden = isSheetPresentation
+            layer.shadowOpacity = isSheetPresentation ? 0 : 0.08
+            setNeedsLayout()
+        }
+    }
 
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)

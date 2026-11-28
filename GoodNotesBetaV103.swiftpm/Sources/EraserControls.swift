@@ -313,10 +313,11 @@ final class EraserSizeButton: UIButton {
 // speech-bubble shape; the tail points toward its source button.
 final class BubbleScrollView: UIScrollView {
     override func touchesShouldCancel(in view: UIView) -> Bool {
-        // Never hijack horizontal slider drags or switches with vertical scroll.
-        if view is UISlider || view is UISwitch { return false }
+        // V103 (#12): Never hijack sliders, switches, or pickers, while ALWAYS allowing
+        // drags starting on `UIButton`/`AccessoryButton` to scroll smoothly!
+        if view is UISlider || view is UISwitch || view is UIPickerView { return false }
         if view is UIControl && !(view is UIButton) { return false }
-        return super.touchesShouldCancel(in: view)
+        return true
     }
 }
 
@@ -342,9 +343,16 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         }
     }
     var onSheetDismiss: (() -> Void)?
+    /// V103 (#12): Reports normalized pull-down progress `0...1` while interactively swiping
+    /// down a bottom sheet so the dimmed modal backdrop fades smoothly with the finger.
+    var onSheetDragProgress: ((CGFloat) -> Void)?
     private let shape = CAShapeLayer()
     private let sheetGrabber = UIView()
     private lazy var sheetDismissPan = UIPanGestureRecognizer(target: self, action: #selector(handleSheetDismissPan(_:)))
+    private weak var sheetTrackedScroll: UIScrollView?
+    private var sheetDragStartedInHeader = false
+    private var sheetDragEngaged = false
+    private var sheetDragStartTranslationY: CGFloat = 0
     let contentView = BubbleScrollView()
 
     override init(frame: CGRect) {
@@ -379,8 +387,24 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
 
         sheetDismissPan.delegate = self
         sheetDismissPan.isEnabled = false
-        sheetDismissPan.cancelsTouchesInView = true
+        sheetDismissPan.cancelsTouchesInView = false
+        sheetDismissPan.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.pencil.rawValue)
+        ]
         addGestureRecognizer(sheetDismissPan)
+    }
+
+    private func innermostScrollView(from view: UIView?) -> UIScrollView? {
+        var cursor = view
+        while let v = cursor, v !== self {
+            if let sv = v as? UIScrollView, sv.isScrollEnabled,
+               sv.contentSize.height > sv.bounds.height + 1 {
+                return sv
+            }
+            cursor = v.superview
+        }
+        return nil
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -389,11 +413,11 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         }
         guard isBottomSheet else { return false }
         let vel = sheetDismissPan.velocity(in: self)
-        // Must be primarily vertical drag (never hijack horizontal sliders or scroll).
-        guard abs(vel.y) > abs(vel.x) * 1.15 else { return false }
+        // Must be primarily vertical drag (never hijack horizontal sliders or horizontal scroll).
+        guard abs(vel.y) > abs(vel.x) * 1.05 else { return false }
         let loc = sheetDismissPan.location(in: self)
-        if let hit = hitTest(loc, with: nil) {
-            // Never steal drags from sliders, color pickers, or time picker wheels.
+        let hit = hitTest(loc, with: nil)
+        if let hit {
             var cursor: UIView? = hit
             while let v = cursor, v !== self {
                 if v is UISlider || v is UIPickerView || v is UISwitch { return false }
@@ -401,33 +425,96 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
                 cursor = v.superview
             }
         }
-        // Always allow pull-down from top grabber/header band, or when inner scroll is at top.
-        if loc.y <= 54 { return vel.y > -20 }
-        return vel.y > 20 && contentView.contentOffset.y <= 1.0
+        sheetDragStartedInHeader = (loc.y <= 64)
+        sheetTrackedScroll = sheetDragStartedInHeader ? nil : innermostScrollView(from: hit)
+        if sheetDragStartedInHeader {
+            return vel.y > -40
+        }
+        // In the body: allow simultaneous recognition with scrollable content so pulling down
+        // from top (`contentOffset.y <= 0.5`) seamlessly transitions into dragging the sheet!
+        if let sv = sheetTrackedScroll {
+            return sv.contentOffset.y <= 1.0 || vel.y > 0
+        }
+        return vel.y > -20
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === sheetDismissPan, isBottomSheet else { return false }
+        if sheetDragStartedInHeader { return false }
+        if let scroll = otherGestureRecognizer.view as? UIScrollView, scroll.isDescendant(of: self) {
+            return true
+        }
         return false
     }
 
     @objc private func handleSheetDismissPan(_ pan: UIPanGestureRecognizer) {
         guard isBottomSheet else { return }
-        let dy = pan.translation(in: superview ?? self).y
+        let rawY = pan.translation(in: superview ?? self).y
         let vy = pan.velocity(in: superview ?? self).y
         switch pan.state {
-        case .began, .changed:
-            let clamped = dy >= 0 ? dy : dy * 0.16
-            transform = CGAffineTransform(translationX: 0, y: clamped)
+        case .began:
+            sheetDragEngaged = sheetDragStartedInHeader || sheetTrackedScroll == nil ||
+                (sheetTrackedScroll?.contentOffset.y ?? 0) <= 0.5
+            sheetDragStartTranslationY = rawY
+            if sheetDragEngaged, let sv = sheetTrackedScroll {
+                sv.bounces = false
+            }
+        case .changed:
+            if !sheetDragEngaged {
+                if let sv = sheetTrackedScroll {
+                    if sv.contentOffset.y <= 0.5 && vy > 0 {
+                        sheetDragEngaged = true
+                        sheetDragStartTranslationY = rawY
+                        sv.contentOffset.y = 0
+                        sv.bounces = false
+                    } else {
+                        return
+                    }
+                } else {
+                    sheetDragEngaged = true
+                    sheetDragStartTranslationY = rawY
+                }
+            }
+            let dy = rawY - sheetDragStartTranslationY
+            if let sv = sheetTrackedScroll, dy >= 0 {
+                // Keep inner scroll pinned at top while interactively pulling the sheet down.
+                sv.contentOffset.y = 0
+            }
+            if dy < 0 {
+                if !sheetDragStartedInHeader, let sv = sheetTrackedScroll {
+                    // User reversed upward -> release sheet back to inner scrolling cleanly!
+                    sheetDragEngaged = false
+                    sv.bounces = true
+                    transform = .identity
+                    onSheetDragProgress?(0)
+                    return
+                }
+                // Gentle rubber-band resistance when pulling upward on the header.
+                let rubber = -sqrt(max(0, -dy)) * 2.2
+                transform = CGAffineTransform(translationX: 0, y: rubber)
+                onSheetDragProgress?(0)
+            } else {
+                transform = CGAffineTransform(translationX: 0, y: dy)
+                let progress = min(1, max(0, dy / max(140, bounds.height)))
+                onSheetDragProgress?(progress)
+            }
         case .ended, .cancelled, .failed:
-            let threshold = min(90, bounds.height * 0.28)
-            if pan.state == .ended && (dy > threshold || vy > 580) {
+            sheetTrackedScroll?.bounces = true
+            let wasEngaged = sheetDragEngaged
+            let dy = wasEngaged ? max(0, rawY - sheetDragStartTranslationY) : 0
+            sheetDragEngaged = false
+            sheetTrackedScroll = nil
+            sheetDragStartedInHeader = false
+            let threshold = min(88, bounds.height * 0.22)
+            if pan.state == .ended && wasEngaged && (dy > threshold || (vy > 420 && dy > 12)) {
                 onSheetDismiss?()
             } else {
-                UIView.animate(withDuration: 0.24, delay: 0,
-                               usingSpringWithDamping: 0.84, initialSpringVelocity: 0.15,
+                UIView.animate(withDuration: 0.30, delay: 0,
+                               usingSpringWithDamping: 0.88, initialSpringVelocity: 0.2,
                                options: [.beginFromCurrentState, .allowUserInteraction]) {
                     self.transform = .identity
+                    self.onSheetDragProgress?(0)
                 }
             }
         default:
@@ -824,6 +911,9 @@ final class PencilSwitch: UIControl {
 // an ordinary tap remains a UIButton tap.
 final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     var wasPressedByPencil = false
+    /// V103 (#5): True when `historyBar` lives inside horizontal `compactStickyScroll` so
+    /// horizontal swipes scroll the sticky bar while downward drags trigger History Scrub cleanly.
+    var requireVerticalDominance = false
     private(set) var initialLocationInView: CGPoint = .zero
     private var initialTouchLocation: CGPoint = .zero
 
@@ -854,10 +944,20 @@ final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerD
             let cur = first.location(in: view?.window)
             let dy = cur.y - initialTouchLocation.y
             let dx = abs(cur.x - initialTouchLocation.x)
-            // V100 (#1): Trigger scrub decisively after just 4.5 pt of downward pull
-            // (even slightly angled) so top-left Undo/Redo scrubbing never drops drags.
-            if dy >= 4.5 && dy >= dx * 0.25 {
-                state = .began
+            if requireVerticalDominance {
+                if dx >= 8 && dx > dy * 1.15 {
+                    state = .failed
+                    return
+                }
+                if dy >= 6 && dy >= dx * 1.1 {
+                    state = .began
+                }
+            } else {
+                // V100 (#1): Trigger scrub decisively after just 4.5 pt of downward pull
+                // (even slightly angled) so top-left Undo/Redo scrubbing never drops drags.
+                if dy >= 4.5 && dy >= dx * 0.25 {
+                    state = .began
+                }
             }
         }
     }
@@ -865,6 +965,10 @@ final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureRecognizerD
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let delta = translation(in: view)
         let vel = velocity(in: view)
+        if requireVerticalDominance {
+            return (delta.y > 2.0 && delta.y >= abs(delta.x) * 1.1) ||
+                   (vel.y > 40 && vel.y >= abs(vel.x) * 1.1)
+        }
         return (delta.y > 0.3 && delta.y >= abs(delta.x) * 0.15) ||
                (vel.y > 20 && vel.y >= abs(vel.x) * 0.25)
     }
