@@ -30,6 +30,7 @@ final class PenDockView: UIView {
     private var state = PenFamilyOptions.defaults(.main)
     private var hoveringSelectedFamily = false
     private var isReordering = false
+    var isReorderingColors: Bool { isReordering }
     private var reorderIndex = 0
     private weak var draggingSwatch: AccessoryButton?
     private var dragGhost: UIView?
