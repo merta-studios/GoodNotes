@@ -18964,14 +18964,27 @@ extension NotebookView: UIPencilInteractionDelegate {
             }
         }
         rebuildStrokeIndex()
+        pencilKitModelRevision &+= 1
         zoomBakedPageCache.removeValue(forKey: activePageIndex)
-        if !syncPencilKitDiff(from: previousPage, to: page.strokes) {
+        if pencilKitProjection.superview != nil {
+            let dirtyRects = referenceDirtyRects(from: previousPage, to: page.strokes)
+            inkLayerCount = page.strokes.count
+            pencilKitProjection.setCommitted(
+                displayedPencilKitStrokes(),
+                revision: pencilKitModelRevision,
+                force: true,
+                dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                preserveUnaffectedTiles: false,
+                allowsHighResolutionRefresh: true)
+            pencilKitProjectionRevision = pencilKitModelRevision
+            pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
+                                             allowsHighResolutionRefresh: true)
+        } else {
             let dirty = changedRegion(before: previousPage, after: page.strokes)
             if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: previousPage.count) {
                 rebuildInkLayers()
             }
         }
-        scheduleActiveInkHighResRefresh(delay: 0.05)
         let delta = newSigned > previousSigned ? 1 : -1
         for _ in stride(from: previousSigned + delta, through: newSigned, by: delta) {
             squeezeFeedback(pencil: true)
@@ -18986,7 +18999,21 @@ extension NotebookView: UIPencilInteractionDelegate {
         page.strokes = original
         rebuildStrokeIndex()
         if displayedPage != original {
-            if !syncPencilKitDiff(from: displayedPage, to: original) {
+            pencilKitModelRevision &+= 1
+            if pencilKitProjection.superview != nil {
+                let dirtyRects = referenceDirtyRects(from: displayedPage, to: original)
+                inkLayerCount = page.strokes.count
+                pencilKitProjection.setCommitted(
+                    displayedPencilKitStrokes(),
+                    revision: pencilKitModelRevision,
+                    force: true,
+                    dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                    preserveUnaffectedTiles: false,
+                    allowsHighResolutionRefresh: true)
+                pencilKitProjectionRevision = pencilKitModelRevision
+                pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
+                                                 allowsHighResolutionRefresh: true)
+            } else {
                 let dirty = changedRegion(before: displayedPage, after: original)
                 if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: displayedPage.count) {
                     rebuildInkLayers()
@@ -18999,8 +19026,9 @@ extension NotebookView: UIPencilInteractionDelegate {
         if steps > 0 {
             if isRedo { performRedo(steps: steps) }
             else { performUndo(steps: steps) }
-        } else {
-            scheduleActiveInkHighResRefresh(delay: 0.02)
+        } else if pencilKitProjection.superview != nil {
+            pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
+                                             allowsHighResolutionRefresh: true)
         }
         updateHistoryButtons()
         syncSqueezeRingState()
@@ -20101,6 +20129,7 @@ extension NotebookView: PHPickerViewControllerDelegate,
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        pendingCustomTemplateImportCategoryID = nil
         pendingImageAnchorScreen = nil
         pendingPageImport = nil
         restoreToolIfSystemImportCanceled()

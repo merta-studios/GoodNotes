@@ -1611,6 +1611,9 @@ private final class TemplateCardButton: AccessoryButton {
 
         updateBorder()
         updateEditingBadges()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.updateBorder()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:subtitle:preview:)") }
@@ -1657,11 +1660,6 @@ private final class TemplateCardButton: AccessoryButton {
         deleteBadge.isHidden = !isEditingCard
         moveLeftBadge.isHidden = !isEditingCard
         moveRightBadge.isHidden = !isEditingCard
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        updateBorder()
     }
 
     override func layoutSubviews() {

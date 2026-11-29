@@ -164,8 +164,8 @@ def main() -> None:
     # #3: Live undo/redo/squeeze scrubbing stays sharp (stale tiles evicted)
     require("invalidateHighResolutionTiles()" in pk_proj and "tilesNeedRefreshAfterHiddenChange" in pk_proj,
             "#3: PencilKitProjectionView must evict stale tiles during undo/redo/scrub commits")
-    require("scheduleActiveInkHighResRefresh" in notebook,
-            "#3: NotebookView must schedule hi-res ink refresh after history scrubbing")
+    require("preserveUnaffectedTiles: false" in notebook and "allowsHighResolutionRefresh: true" in notebook,
+            "#3: NotebookView must force crisp hi-res ink refresh during undo/redo/squeeze scrubbing")
 
     # #4 & #12: Read-Only / Top-Bars-Hidden Pencil tap, historyBar hidden, statusBar hidden
     require(".ignoresSafeArea()" in app_swift and ".statusBarHidden(" in app_swift and "prefersStatusBarHidden: Bool { true }" in app_swift,
