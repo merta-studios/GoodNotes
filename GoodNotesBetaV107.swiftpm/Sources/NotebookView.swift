@@ -12900,7 +12900,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !pages[clamped].strokes.isEmpty {
                     let targetSize = layout.localRect(forPage: clamped).size
                     if targetSize.width > 1, targetSize.height > 1 {
-                        return PassivePageRenderer.renderPage(pages[clamped], size: targetSize, scale: 1.0)
+                        return PassivePageRenderer.render(
+                            strokes: pages[clamped].strokes,
+                            template: pages[clamped].template,
+                            pixelSize: CGSize(width: max(8, round(targetSize.width)),
+                                              height: max(8, round(targetSize.height))))
                     }
                 }
                 return nil
