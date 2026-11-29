@@ -91,13 +91,32 @@ struct DocumentPagesLayout {
         }
         return bestIndex
     }
+
+    /// V107 (#7): Returns the horizontal `[minX, maxX]` envelope in `fingerScrollContent` coordinates
+    /// across ALL pages currently intersecting `[minY, maxY]` (falling back to the nearest page).
+    /// Used so narrow pages above/below wide pages NEVER leave the user stranded in empty gray space!
+    func visibleHorizontalSpan(minY: CGFloat, maxY: CGFloat) -> (minX: CGFloat, maxX: CGFloat) {
+        guard !pageSizes.isEmpty else { return (0, contentWidth) }
+        var lo = CGFloat.greatestFiniteMagnitude
+        var hi = -CGFloat.greatestFiniteMagnitude
+        let range = visiblePageRange(minY: minY, maxY: maxY, prefetch: 0)
+        for idx in range {
+            let r = localRect(forPage: idx)
+            if r.maxY >= minY && r.minY <= maxY {
+                lo = min(lo, r.minX)
+                hi = max(hi, r.maxX)
+            }
+        }
+        if lo <= hi { return (lo, hi) }
+        let fallback = localRect(forPage: pageIndex(containingLocalY: (minY + maxY) * 0.5))
+        return (fallback.minX, fallback.maxX)
+    }
 }
 
-/// V103 (#16) / V104 (#14): Recycled lightweight view representing a non-active visible page in the
-/// vertical document stack. Empty pages allocate 0 bytes of bitmap backing. Uses the exact same
-/// single shadow configuration as `activePaperSheet` so shadows never stack or darken.
-/// V106 (#5): Single canonical drop-shadow style shared by BOTH `activePaperSheet`
-/// and every `PassivePageSlotView` so page shadows never jump when focus switches!
+/// V103 (#16) / V104 (#14) / V107 (#3): Recycled lightweight view representing a non-active visible
+/// page in the vertical document stack. Empty pages allocate 0 bytes of bitmap backing.
+/// Shadows live in a dedicated `pageShadowsContainer` strictly behind ALL pages so no page
+/// (active or passive) can ever cast a drop shadow onto a neighboring page!
 enum MultiPageShadowStyle {
     static let radius: CGFloat = 11
     static let offset: CGSize = CGSize(width: 0, height: 9)
@@ -108,6 +127,34 @@ enum MultiPageShadowStyle {
         layer.shadowOffset = offset
         layer.shadowRadius = radius
         layer.shadowOpacity = opacity(dark: dark)
+    }
+
+    static func clear(from layer: CALayer) {
+        layer.shadowOpacity = 0
+        layer.shadowPath = nil
+    }
+}
+
+/// V107 (#3): Dedicated shadow-casting backdrop placed strictly BEHIND all opaque page surfaces
+/// inside `fingerScrollContent` so every page casts a uniform drop shadow onto the canvas background
+/// without EVER casting a shadow onto pages above or below it!
+final class PageShadowBackdropView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .white
+        isUserInteractionEnabled = false
+        MultiPageShadowStyle.apply(to: layer, dark: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func applyTheme(dark: Bool) {
+        MultiPageShadowStyle.apply(to: layer, dark: dark)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.shadowPath = UIBezierPath(rect: bounds).cgPath
     }
 }
 
@@ -123,7 +170,7 @@ final class PassivePageSlotView: UIView {
         super.init(frame: frame)
         backgroundColor = .white
         isUserInteractionEnabled = false
-        MultiPageShadowStyle.apply(to: layer, dark: false)
+        MultiPageShadowStyle.clear(from: layer)
 
         imageView.backgroundColor = .clear
         imageView.contentMode = .scaleToFill
@@ -134,13 +181,13 @@ final class PassivePageSlotView: UIView {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func applyTheme(dark: Bool) {
-        MultiPageShadowStyle.apply(to: layer, dark: dark)
+        // Shadow lives in `pageShadowsContainer` behind all pages (zero inter-page shadow bleed!).
+        MultiPageShadowStyle.clear(from: layer)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         imageView.frame = bounds
-        layer.shadowPath = UIBezierPath(rect: bounds).cgPath
     }
 
     func prepareForReuse() {

@@ -1617,7 +1617,8 @@ final class PencilKitProjectionView: UIView {
                       dirtyRects: [CGRect]? = nil,
                       preserveUnaffectedTiles: Bool = false,
                       allowsHighResolutionRefresh: Bool = true,
-                      clearHiddenStrokeIDs: Bool = false) {
+                      clearHiddenStrokeIDs: Bool = false,
+                      keepExistingTilesUntilBaked: Bool = false) {
         let clearedHidden = clearHiddenStrokeIDs && !hiddenStrokeIDs.isEmpty
         if clearedHidden {
             hiddenStrokeIDs.removeAll()
@@ -1646,14 +1647,13 @@ final class PencilKitProjectionView: UIView {
             if baselineValidTileRevision == nil {
                 baselineValidTileRevision = tileRevisionCounter
             }
-        } else if clearedHidden && !zoomTiles.isEmpty {
-            // V101 (#11): During an atomic drop-commit handoff where zoom tiles already cover
-            // the viewport (and still hide the dropped strokes!), NEVER uncover `committedCanvases[0]`
-            // early! Keep the old masked tiles visible while baking replacements off-main-thread
-            // so `lassoTransformPreviewView` swaps with the new tiles in ONE atomic frame!
+        } else if (clearedHidden || keepExistingTilesUntilBaked) && !zoomTiles.isEmpty && allowsHighResolutionRefresh {
+            // V101 (#11) / V107 (#1 & #3): Keep existing tiles visible while baking replacements
+            // off-main-thread so newly baked tiles swap in ONE atomic CATransaction with ZERO
+            // blank frame or low-res flash!
         } else {
-            // Structural full-page changes (undo, redo, live scrub, clear, z-reorder) replace
-            // the tile set cleanly instead of leaving stale high-res tiles covering live changes!
+            // Structural full-page changes replace the tile set cleanly instead of leaving
+            // stale high-res tiles covering live changes when no async refresh is requested.
             invalidateHighResolutionTiles()
         }
         tileRevisionCounter &+= 1
