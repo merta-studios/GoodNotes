@@ -417,10 +417,12 @@ enum PassivePageRenderer {
                     // Visible normalized rect within page `pIdx` (with margin for thick strokes)
                     let padX = 0.05
                     let padY = 0.05
-                    let visPageMinX = Double(docRect.minX) - padX
-                    let visPageMaxX = Double(docRect.maxX) + padX
-                    let visPageMinY = Double((docRect.minY - pageTopDoc) / pageAspect) - padY
-                    let visPageMaxY = Double((docRect.maxY - pageTopDoc) / pageAspect) + padY
+                    let pageW = max(0.001, pDocRect.width)
+                    let pageH = max(0.001, pDocRect.height)
+                    let visPageMinX = Double((docRect.minX - pDocRect.minX) / pageW) - padX
+                    let visPageMaxX = Double((docRect.maxX - pDocRect.minX) / pageW) + padX
+                    let visPageMinY = Double((docRect.minY - pDocRect.minY) / pageH) - padY
+                    let visPageMaxY = Double((docRect.maxY - pDocRect.minY) / pageH) + padY
 
                     var collapsedNoteIDs: Set<UUID> = []
                     for s in strokes where s.isNote && s.noteCollapsed {

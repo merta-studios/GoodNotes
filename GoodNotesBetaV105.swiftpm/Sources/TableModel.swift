@@ -356,10 +356,18 @@ enum TableGeometry {
 
         var result: [InkStroke] = []
 
+        func strokeSamples(for shape: InkShape) -> [StrokeSample] {
+            shape.points().enumerated().map { idx, p in
+                StrokeSample(x: Double(p.x), y: Double(p.y),
+                             time: Double(idx) * 0.002, force: 0.5,
+                             altitude: .pi / 2, azimuth: 0)
+            }
+        }
+
         func appendLine(_ a: CGPoint, _ b: CGPoint) {
             guard hypot((b.x - a.x), (b.y - a.y) * InkGeometry.pageAspect) > 0.0002 else { return }
             let shape = InkShape(kind: .line, start: a, end: b)
-            let samples = shape.samples(pageWidth: refFrame.width)
+            let samples = strokeSamples(for: shape)
             result.append(InkStroke(tool: .fineliner, samples: samples, shape: shape,
                                     appearance: lineAppearance))
         }
@@ -372,7 +380,7 @@ enum TableGeometry {
                 x: 0.25 * start.x + 0.50 * corner.x + 0.25 * end.x,
                 y: 0.25 * start.y + 0.50 * corner.y + 0.25 * end.y)
             let shape = InkShape(kind: .curve, start: start, end: end, middle: mid)
-            let samples = shape.samples(pageWidth: refFrame.width)
+            let samples = strokeSamples(for: shape)
             result.append(InkStroke(tool: .fineliner, samples: samples, shape: shape,
                                     appearance: lineAppearance))
         }

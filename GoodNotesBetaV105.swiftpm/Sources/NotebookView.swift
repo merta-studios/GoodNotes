@@ -941,7 +941,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         inkCacheViewportRect = .null
     }
     private struct HistoryEntry {
-        let pageIndex: Int
+        var pageIndex: Int
         let before: [InkStroke]
         let after: [InkStroke]
     }
@@ -1804,8 +1804,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else if kind == .zoomView {
                 button.onPressedChange = { [weak self] in self?.updateZoomViewTilePress() }
             }
-            button.addAction(UIAction { [weak self, weak button] _ in
-                guard let self, let button, !self.isAnyToolbarScrolling else { return }
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, !self.isAnyToolbarScrolling else { return }
                 if kind == .timer {
                     self.toggleTimerBar(animated: true)
                 } else if kind == .ruler {
@@ -11802,7 +11802,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 cx += 4
                 bar2CompactRightDivider.frame = CGRect(x: cx, y: 9, width: 1, height: 28)
                 cx += 8
-                for (index, button) in bar2Right.enumerated() {
+                for button in bar2Right {
                     let ySquare = (secondBarHeight - buttonSize) * 0.5
                     button.frame = CGRect(x: cx, y: ySquare, width: buttonSize, height: buttonSize)
                     cx += buttonSize + 2
