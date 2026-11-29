@@ -128,9 +128,7 @@ final class SelectionOverlay: UIView {
         var pt = screen(dot.normPoint)
         guard !visibleViewport.isNull, !visibleViewport.isEmpty else { return pt }
         let b = table.bounds
-        let tMinX = paper.minX + b.minX * paper.width
         let tMaxX = paper.minX + b.maxX * paper.width
-        let tMinY = paper.minY + b.minY * paper.height
         let tMaxY = paper.minY + b.maxY * paper.height
         let inset: CGFloat = 18
         switch dot.axis {
