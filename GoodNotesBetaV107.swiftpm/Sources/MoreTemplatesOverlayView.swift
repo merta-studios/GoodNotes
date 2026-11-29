@@ -544,8 +544,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             naturalSizeMM: naturalMM,
             title: cleanTitle.isEmpty ? "Eigene Vorlage" : cleanTitle,
             selectedSize: nil,
-            customWidthMM: naturalMM.width,
-            customHeightMM: naturalMM.height)
+            customWidthMM: Double(naturalMM.width),
+            customHeightMM: Double(naturalMM.height))
         refreshImportPreviewUI()
         transitionMode(to: .importPreview, animated: true)
     }
@@ -1041,7 +1041,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         actions.append(UIAction(
             title: "Originalgröße",
             subtitle: PageTemplateDescriptor.formatCentimeters(
-                widthMM: draft.naturalSizeMM.width, heightMM: draft.naturalSizeMM.height),
+                widthMM: Double(draft.naturalSizeMM.width),
+                heightMM: Double(draft.naturalSizeMM.height)),
             state: draft.selectedSize == nil ? .on : .off
         ) { [weak self] _ in
             guard let self else { return }
@@ -2115,12 +2116,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let physicalMM: CGSize
         if let preset = draft.selectedSize {
             if preset == .custom {
-                physicalMM = CGSize(width: max(20, draft.customWidthMM),
-                                    height: max(20, draft.customHeightMM))
+                physicalMM = CGSize(width: CGFloat(max(20.0, draft.customWidthMM)),
+                                    height: CGFloat(max(20.0, draft.customHeightMM)))
             } else {
                 let orient: PageOrientation = draft.naturalSizeMM.width > draft.naturalSizeMM.height ? .landscape : .portrait
                 let dims = preset.dimensions(for: orient)
-                physicalMM = CGSize(width: dims.width, height: dims.height)
+                physicalMM = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
             }
         } else {
             physicalMM = draft.naturalSizeMM

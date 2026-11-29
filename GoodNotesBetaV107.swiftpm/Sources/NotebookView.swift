@@ -14759,10 +14759,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func syncProjectionHiddenStrokeIDs(dirtyRects: [CGRect]? = nil,
                                                allowsHighResolutionRefresh: Bool = true) {
-        guard pencilKitProjection.superview != nil else { return }
-        pencilKitProjection.setHiddenStrokeIDs(currentHiddenProjectionStrokeIDs(),
-                                               dirtyRects: dirtyRects,
-                                               allowsHighResolutionRefresh: allowsHighResolutionRefresh)
+        let hiddenIDs = currentHiddenProjectionStrokeIDs()
+        if pencilKitProjection.superview != nil {
+            pencilKitProjection.setHiddenStrokeIDs(hiddenIDs,
+                                                   dirtyRects: dirtyRects,
+                                                   allowsHighResolutionRefresh: allowsHighResolutionRefresh)
+        }
+        if isZoomViewActive && zoomProjectionPageIndex == activePageIndex {
+            zoomViewPanel.zoomProjectionView.setHiddenStrokeIDs(
+                hiddenIDs,
+                dirtyRects: dirtyRects,
+                allowsHighResolutionRefresh: allowsHighResolutionRefresh)
+        }
     }
 
     private func snapshotTextBoxForLayer1(_ stroke: InkStroke, scale: CGFloat)
@@ -23186,6 +23194,7 @@ extension NotebookView: UITextViewDelegate {
             } else {
                 strokes = pages[primaryIdx].strokes
             }
+            let switchedZoomPage = zoomProjectionPageIndex != primaryIdx
             zoomProjectionPageIndex = primaryIdx
             zoomProjectionRevision = targetRev
             zoomProjectionStrokeCount = strokes.count
@@ -23195,6 +23204,7 @@ extension NotebookView: UITextViewDelegate {
                 force: true,
                 preserveUnaffectedTiles: false,
                 allowsHighResolutionRefresh: allowsHighResolutionRefresh,
+                clearHiddenStrokeIDs: switchedZoomPage,
                 keepExistingTilesUntilBaked: true)
         }
         zoomViewPanel.zoomProjectionView.setPageFrame(
