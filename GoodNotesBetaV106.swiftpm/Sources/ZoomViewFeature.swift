@@ -3,116 +3,184 @@ import UIKit
 // MARK: - V104 (#16): Zoom View Mode ("Zoom Ansicht Modus")
 // Complete bottom zoom writing deck + upper overview green target box & vertical margin guide.
 
-/// Document-space state for Zoom View Mode (page-width normalized coordinates: x in [0, 1],
-/// y in [0, docHeightNorm], seamlessly crossing page boundaries).
+/// Document-space state for Zoom View Mode (document-width normalized coordinates:
+/// x spans `[docMinX, docMaxX]` across mixed page widths, y spans `[0, docHeightNorm]`).
 struct ZoomViewState {
+    static let lineHeightDefaultsKey = "goodnotes.zoomReturnLineHeightCM"
+    static let autoAdvanceDefaultsKey = "goodnotes.zoomAutoAdvanceEnabled"
+
     var zoomRectDoc: CGRect = CGRect(x: 0.1, y: 0.1, width: 0.42, height: 0.18)
     /// Normalized X position of the vertical green return-margin line across all pages.
     var marginXDoc: CGFloat = 0.0
     /// Whether the left-35% blue auto-advance preview zone is currently active.
     var autoAdvancePreviewActive: Bool = false
-    /// Target document X position that the Zoom Area jumps to when the user writes in the blue preview.
+    /// Target document X & Y positions that the Zoom Area jumps to when writing in the blue box.
     var autoAdvanceTargetXDoc: CGFloat = 0.0
+    var autoAdvanceTargetYDoc: CGFloat = 0.0
+    /// True when the blue box is previewing the next line (at the right page edge, matching Enter).
+    var autoAdvanceIsNextLine: Bool = false
 
-    static let minBoxWidthNorm: CGFloat = 0.14
+    /// V106 (#6): Persisted Enter/next-line vertical jump distance in centimeters (`0.1 cm`…`5.0 cm`).
+    var returnLineHeightCM: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: ZoomViewState.lineHeightDefaultsKey)
+        if saved >= 0.1 && saved <= 5.0 { return CGFloat(saved) }
+        return 0.5
+    }() {
+        didSet {
+            let clamped = max(0.1, min(5.0, (returnLineHeightCM * 10).rounded() / 10))
+            if clamped != returnLineHeightCM { returnLineHeightCM = clamped }
+            UserDefaults.standard.set(Double(clamped), forKey: Self.lineHeightDefaultsKey)
+        }
+    }
+
+    /// V106 (#6): Persisted toggle for Automatic Advance ("Automatischer Vorschub", default ON).
+    var autoAdvanceEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: ZoomViewState.autoAdvanceDefaultsKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: ZoomViewState.autoAdvanceDefaultsKey)
+    }() {
+        didSet {
+            UserDefaults.standard.set(autoAdvanceEnabled, forKey: Self.autoAdvanceDefaultsKey)
+            if !autoAdvanceEnabled {
+                autoAdvancePreviewActive = false
+                autoAdvanceIsNextLine = false
+            }
+        }
+    }
+
+    static let minBoxWidthNorm: CGFloat = 0.10
     static let maxBoxWidthNorm: CGFloat = 0.92
-    static let returnLineStepMM: CGFloat = 5.0
-    static let returnLineStepNorm: CGFloat = returnLineStepMM / 148.0
     /// V105 (#10g): Zoom Area can extend up to 50% of its width/height beyond every page edge.
     static let edgeOverhangFraction: CGFloat = 0.50
 
-    mutating func clamp(aspect: CGFloat, docHeightNorm: CGFloat) {
+    func returnLineStepNorm(docWidthMM: CGFloat = 148.0) -> CGFloat {
+        (returnLineHeightCM * 10.0) / max(10.0, docWidthMM)
+    }
+
+    mutating func clamp(aspect: CGFloat, docHeightNorm: CGFloat,
+                        docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0) {
         let safeAspect = max(0.25, aspect)
+        let docSpanX = max(0.2, docMaxX - docMinX)
         let maxWByHeight = max(Self.minBoxWidthNorm, docHeightNorm * safeAspect)
-        let maxW = min(Self.maxBoxWidthNorm, 1.0, maxWByHeight)
+        let maxW = min(Self.maxBoxWidthNorm * docSpanX, docSpanX, maxWByHeight)
         let w = max(Self.minBoxWidthNorm, min(maxW, zoomRectDoc.width))
         let h = min(docHeightNorm * 1.5, w / safeAspect)
-        let finalW = min(1.0, h * safeAspect)
+        let finalW = min(docSpanX, h * safeAspect)
         let overX = finalW * Self.edgeOverhangFraction
         let overY = h * Self.edgeOverhangFraction
-        let minX = -overX
-        let maxX = 1.0 - finalW + overX
+        let minX = docMinX - overX
+        let maxX = docMaxX - finalW + overX
         let minY = -overY
         let maxY = docHeightNorm - h + overY
         let x = max(minX, min(maxX, zoomRectDoc.origin.x))
         let y = max(minY, min(maxY, zoomRectDoc.origin.y))
         zoomRectDoc = CGRect(x: x, y: y, width: finalW, height: h)
-        clampMarginLine()
+        clampMarginLine(docMinX: docMinX, docMaxX: docMaxX)
     }
 
-    mutating func clampMarginLine() {
-        let maxMargin = max(0, 1.0 - zoomRectDoc.width * 0.5)
-        marginXDoc = max(0, min(maxMargin, marginXDoc))
+    mutating func clampMarginLine(docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0) {
+        let maxMargin = max(docMinX, docMaxX - zoomRectDoc.width * 0.5)
+        marginXDoc = max(docMinX, min(maxMargin, marginXDoc))
     }
 
-    var canShiftLeft: Bool {
-        zoomRectDoc.minX > -(zoomRectDoc.width * Self.edgeOverhangFraction) + 0.002
+    func canShiftLeft(docMinX: CGFloat = 0.0) -> Bool {
+        zoomRectDoc.minX > docMinX - (zoomRectDoc.width * Self.edgeOverhangFraction) + 0.002
     }
-    var canShiftRight: Bool {
-        zoomRectDoc.maxX < 1.0 + (zoomRectDoc.width * Self.edgeOverhangFraction) - 0.002
+    func canShiftRight(docMaxX: CGFloat = 1.0) -> Bool {
+        zoomRectDoc.maxX < docMaxX + (zoomRectDoc.width * Self.edgeOverhangFraction) - 0.002
     }
 
-    mutating func shiftHorizontal(fraction: CGFloat, docHeightNorm: CGFloat, aspect: CGFloat) {
+    mutating func shiftHorizontal(fraction: CGFloat, docHeightNorm: CGFloat, aspect: CGFloat,
+                                  docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0) {
         zoomRectDoc.origin.x += zoomRectDoc.width * fraction
         autoAdvancePreviewActive = false
-        clamp(aspect: aspect, docHeightNorm: docHeightNorm)
+        autoAdvanceIsNextLine = false
+        clamp(aspect: aspect, docHeightNorm: docHeightNorm, docMinX: docMinX, docMaxX: docMaxX)
     }
 
-    mutating func advanceNewLine(docHeightNorm: CGFloat, aspect: CGFloat) {
+    mutating func advanceNewLine(docHeightNorm: CGFloat, aspect: CGFloat,
+                                 docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0,
+                                 docWidthMM: CGFloat = 148.0) {
         zoomRectDoc.origin.x = marginXDoc
-        zoomRectDoc.origin.y += Self.returnLineStepNorm
+        zoomRectDoc.origin.y += returnLineStepNorm(docWidthMM: docWidthMM)
         autoAdvancePreviewActive = false
-        clamp(aspect: aspect, docHeightNorm: docHeightNorm)
+        autoAdvanceIsNextLine = false
+        clamp(aspect: aspect, docHeightNorm: docHeightNorm, docMinX: docMinX, docMaxX: docMaxX)
     }
 
-    /// Computes the preview doc rect shown in the left 35% blue zone (previewing the exact
-    /// area right next to the user's last written stroke where the Zoom Area will advance).
+    /// Computes the preview doc rect shown in the left 35% blue zone (either continuing
+    /// right next to the user's last written ink at ~25% from the left edge, or previewing
+    /// the start of the next line when the user reached the right page edge).
     func autoAdvancePreviewDocRect() -> CGRect {
         let previewW = zoomRectDoc.width * 0.35
         return CGRect(x: autoAdvanceTargetXDoc,
-                      y: zoomRectDoc.minY,
+                      y: autoAdvanceTargetYDoc,
                       width: previewW,
                       height: zoomRectDoc.height)
     }
 
-    /// V105 (#10e): Places the blue auto-advance target right next to the last written
-    /// handwriting (`lastWrittenMaxXDoc`), shifted slightly to the left so the trailing edge
-    /// of the just-written word stays visible as a writing anchor. Calling this repeatedly as
-    /// the user writes further right smoothly advances `autoAdvanceTargetXDoc` live!
+    /// V106 (#6): Called ONLY after a stroke finishes (never live mid-stroke!).
+    /// - Frames the trailing written ink at ~25% from the left edge of the blue box (75% free space!).
+    /// - When at the right edge of the active page, switches to a next-line preview (matching Enter).
     @discardableResult
-    mutating func updateAutoAdvancePreview(lastWrittenMaxXDoc: CGFloat) -> Bool {
-        guard canShiftRight else {
+    mutating func updateAutoAdvanceAfterStroke(lastWrittenMaxXDoc: CGFloat,
+                                               activePageMinX: CGFloat,
+                                               activePageMaxX: CGFloat,
+                                               docHeightNorm: CGFloat,
+                                               docMinX: CGFloat = 0.0,
+                                               docMaxX: CGFloat = 1.0,
+                                               docWidthMM: CGFloat = 148.0) -> Bool {
+        guard autoAdvanceEnabled else {
             autoAdvancePreviewActive = false
+            autoAdvanceIsNextLine = false
             return false
         }
-        // Place target beside the last written ink, shifted slightly left (~14% of zoom width)
-        // so the user sees the end of their word on the left side of the blue preview box.
-        let leftShift = zoomRectDoc.width * 0.14
-        let desiredTarget = lastWrittenMaxXDoc - leftShift
-        let minTarget = zoomRectDoc.minX + zoomRectDoc.width * 0.12
-        let maxTarget = 1.0 - zoomRectDoc.width + zoomRectDoc.width * Self.edgeOverhangFraction
-        let clampedTarget = max(minTarget, min(maxTarget, desiredTarget))
-        guard clampedTarget > zoomRectDoc.minX + 0.005 else {
-            if !autoAdvancePreviewActive { return false }
+        let previewW = zoomRectDoc.width * 0.35
+        let atRightEdge = (lastWrittenMaxXDoc >= activePageMaxX - zoomRectDoc.width * 0.16) ||
+                          (zoomRectDoc.maxX >= activePageMaxX - 0.012)
+        if atRightEdge {
+            let nextY = zoomRectDoc.minY + returnLineStepNorm(docWidthMM: docWidthMM)
+            let maxY = docHeightNorm - zoomRectDoc.height + zoomRectDoc.height * Self.edgeOverhangFraction
+            let clampedNextY = min(maxY, nextY)
+            let clampedMarginX = max(activePageMinX,
+                                     min(activePageMaxX - zoomRectDoc.width * 0.5, marginXDoc))
+            autoAdvanceTargetXDoc = clampedMarginX
+            autoAdvanceTargetYDoc = clampedNextY
+            autoAdvanceIsNextLine = true
+            autoAdvancePreviewActive = true
             return true
         }
-        // Only shift rightward (or initialize) so brief leftward pen hooks don't jitter back.
-        if !autoAdvancePreviewActive || clampedTarget > autoAdvanceTargetXDoc + 0.002 {
-            autoAdvanceTargetXDoc = clampedTarget
+
+        guard canShiftRight(docMaxX: docMaxX) else {
+            autoAdvancePreviewActive = false
+            autoAdvanceIsNextLine = false
+            return false
         }
+
+        // V106 (#6): Place written ink end at ~25% from the left edge of the blue box
+        // so 25% shows the just-written stroke as an anchor and 75% is open space to write!
+        let desiredTarget = lastWrittenMaxXDoc - previewW * 0.25
+        let minTarget = zoomRectDoc.minX + zoomRectDoc.width * 0.08
+        let maxTarget = activePageMaxX - zoomRectDoc.width + zoomRectDoc.width * Self.edgeOverhangFraction
+        let clampedTarget = max(minTarget, min(maxTarget, desiredTarget))
+        guard clampedTarget > zoomRectDoc.minX + 0.004 else {
+            return autoAdvancePreviewActive
+        }
+        autoAdvanceTargetXDoc = clampedTarget
+        autoAdvanceTargetYDoc = zoomRectDoc.minY
+        autoAdvanceIsNextLine = false
         autoAdvancePreviewActive = true
         return true
     }
 
-    mutating func triggerAutoAdvancePreviewIfPossible() -> Bool {
-        updateAutoAdvancePreview(lastWrittenMaxXDoc: zoomRectDoc.minX + zoomRectDoc.width * 0.72)
-    }
-
-    mutating func commitAutoAdvanceJump(aspect: CGFloat, docHeightNorm: CGFloat) {
+    mutating func commitAutoAdvanceJump(aspect: CGFloat, docHeightNorm: CGFloat,
+                                        docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0) {
         guard autoAdvancePreviewActive else { return }
-        zoomRectDoc.origin.x = autoAdvanceTargetXDoc
+        zoomRectDoc.origin = CGPoint(x: autoAdvanceTargetXDoc, y: autoAdvanceTargetYDoc)
         autoAdvancePreviewActive = false
-        clamp(aspect: aspect, docHeightNorm: docHeightNorm)
+        autoAdvanceIsNextLine = false
+        clamp(aspect: aspect, docHeightNorm: docHeightNorm, docMinX: docMinX, docMaxX: docMaxX)
     }
 }
 
@@ -615,9 +683,14 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         applyB03Icon(rightButton, baseName: "B03ArrowRight", fallbackSymbol: "arrow.right")
         applyB03Icon(enterButton, baseName: "B03EnterArrow", fallbackSymbol: "return")
         applyB03Icon(moreButton, baseName: "B03MoreDots", fallbackSymbol: "ellipsis")
-        closeButton.setImage(UIImage(systemName: "xmark",
-                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 14.5, weight: .bold)),
-                             for: .normal)
+        // V106 (#6): Official G07 close icons (`g07-schliessen-schwarz/weiss.png`) on Zoom Area & Blue Box!
+        applyB03Icon(closeButton, baseName: "G07Close", fallbackSymbol: "xmark")
+        if let rawBlueClose = UIImage(named: "G07CloseWhite", in: .module, compatibleWith: nil) {
+            let scaled = UIGraphicsImageRenderer(size: CGSize(width: 14, height: 14)).image { _ in
+                rawBlueClose.draw(in: CGRect(x: 0, y: 0, width: 14, height: 14))
+            }.withRenderingMode(.alwaysOriginal)
+            bluePreviewCloseButton.setImage(scaled, for: .normal)
+        }
         zoomArea.backgroundColor = dark
             ? UIColor(red: 0.065, green: 0.077, blue: 0.071, alpha: 1)
             : UIColor(red: 0.92, green: 0.93, blue: 0.92, alpha: 1)
@@ -633,19 +706,103 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         rightButton.alpha = canRight ? 1.0 : 0.30
     }
 
-    func setBluePreview(visible: Bool, image: UIImage?) {
+    /// V106 (#6): Smooth brief fade in/out for the Blue Auto-Advance box, plus smooth internal
+    /// slide whenever the preview shifts after a completed stroke (ZERO live-stroke lag!).
+    func setBluePreview(visible: Bool, image: UIImage?,
+                        animated: Bool = true,
+                        slideDirection: CGPoint = .zero) {
+        let wasVisible = isBluePreviewVisible
         isBluePreviewVisible = visible
-        bluePreviewContainer.isHidden = !visible
-        bluePreviewImageView.image = visible ? image : nil
-        if visible {
-            layoutBluePreview()
+
+        if !visible {
+            guard wasVisible || !bluePreviewContainer.isHidden else {
+                bluePreviewImageView.image = nil
+                return
+            }
+            if animated {
+                UIView.animate(withDuration: 0.16, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                    self.bluePreviewContainer.alpha = 0
+                    self.bluePreviewContainer.transform = CGAffineTransform(translationX: -8, y: 0)
+                } completion: { _ in
+                    if !self.isBluePreviewVisible {
+                        self.bluePreviewContainer.isHidden = true
+                        self.bluePreviewContainer.transform = .identity
+                        self.bluePreviewImageView.image = nil
+                    }
+                }
+            } else {
+                bluePreviewContainer.layer.removeAllAnimations()
+                bluePreviewContainer.alpha = 0
+                bluePreviewContainer.transform = .identity
+                bluePreviewContainer.isHidden = true
+                bluePreviewImageView.image = nil
+            }
+            return
+        }
+
+        layoutBluePreview()
+
+        if !wasVisible || bluePreviewContainer.isHidden {
+            bluePreviewImageView.layer.removeAllAnimations()
+            bluePreviewImageView.transform = .identity
+            bluePreviewImageView.image = image
+            bluePreviewContainer.isHidden = false
+            if animated {
+                bluePreviewContainer.alpha = 0
+                bluePreviewContainer.transform = CGAffineTransform(translationX: -10, y: 0)
+                UIView.animate(withDuration: 0.18, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                    self.bluePreviewContainer.alpha = 1
+                    self.bluePreviewContainer.transform = .identity
+                }
+            } else {
+                bluePreviewContainer.alpha = 1
+                bluePreviewContainer.transform = .identity
+            }
+            return
+        }
+
+        // Already visible: smoothly slide content inside the blue box after each completed stroke!
+        if animated && (abs(slideDirection.x) > 0.01 || abs(slideDirection.y) > 0.01),
+           let oldImg = bluePreviewImageView.image,
+           bluePreviewContainer.bounds.width > 10 {
+            let dx = max(-1, min(1, slideDirection.x)) * min(bluePreviewContainer.bounds.width * 0.42, 72)
+            let dy = max(-1, min(1, slideDirection.y)) * min(bluePreviewContainer.bounds.height * 0.35, 52)
+            let outgoing = UIImageView(frame: bluePreviewImageView.frame)
+            outgoing.image = oldImg
+            outgoing.contentMode = .scaleToFill
+            outgoing.isUserInteractionEnabled = false
+            bluePreviewContainer.insertSubview(outgoing, aboveSubview: bluePreviewImageView)
+
+            bluePreviewImageView.layer.removeAllAnimations()
+            bluePreviewImageView.image = image
+            bluePreviewImageView.transform = CGAffineTransform(translationX: dx, y: dy)
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           usingSpringWithDamping: 0.94, initialSpringVelocity: 0.18,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                outgoing.transform = CGAffineTransform(translationX: -dx, y: -dy)
+                outgoing.alpha = 0
+                self.bluePreviewImageView.transform = .identity
+            } completion: { _ in
+                outgoing.removeFromSuperview()
+            }
+        } else {
+            bluePreviewImageView.image = image
         }
     }
 
-    /// V105 (#10f): Fast directional slide transition when tapping Left or Right arrows.
+    /// V106 (#6): Immediate swap with ZERO animation (used by Enter button).
+    func setCommittedImageImmediate(_ newImage: UIImage?) {
+        committedImageView.layer.removeAllAnimations()
+        committedImageView.transform = .identity
+        committedImageView.image = newImage
+    }
+
+    /// V105 (#10f) / V106 (#6): Fluid directional slide transition when tapping Left or Right arrows.
     /// `direction`: +1 when moving right (content slides left), -1 when moving left (content slides right).
     func animateHorizontalShift(direction: CGFloat, newImage: UIImage?) {
-        let slideDist = min(zoomArea.bounds.width * 0.42, 220)
+        let slideDist = min(zoomArea.bounds.width * 0.55, 280)
         if let oldImg = committedImageView.image, zoomArea.bounds.width > 20 {
             let outgoing = UIImageView(frame: committedImageView.frame)
             outgoing.image = oldImg
@@ -653,11 +810,12 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             outgoing.isUserInteractionEnabled = false
             zoomArea.insertSubview(outgoing, aboveSubview: committedImageView)
 
+            committedImageView.layer.removeAllAnimations()
             committedImageView.image = newImage
             committedImageView.transform = CGAffineTransform(translationX: direction * slideDist, y: 0)
-            UIView.animate(withDuration: 0.17, delay: 0,
-                           usingSpringWithDamping: 0.94, initialSpringVelocity: 0.25,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           usingSpringWithDamping: 0.96, initialSpringVelocity: 0.15,
+                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
                 outgoing.transform = CGAffineTransform(translationX: -direction * slideDist, y: 0)
                 outgoing.alpha = 0
                 self.committedImageView.transform = .identity
@@ -912,59 +1070,122 @@ final class ZoomMorePopoverViewController: UIViewController, BubbleHostedPanel {
     var onBubbleSizeChange: (() -> Void)?
     var onResetMarginLine: (() -> Void)?
     var onRecenterZoom: (() -> Void)?
+    var onLineHeightChanged: ((CGFloat) -> Void)?
+    var onAutoAdvanceToggled: ((Bool) -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
 
-    private let resetMarginButton = AccessoryButton(frame: .zero)
-    private let recenterButton = AccessoryButton(frame: .zero)
-    private let divider = UIView()
+    private var lineHeightCM: CGFloat
+    private var autoAdvanceEnabled: Bool
 
-    override init(nibName: String?, bundle: Bundle?) {
+    private let resetMarginButton = RoundedActionButton(frame: .zero)
+    private let recenterButton = RoundedActionButton(frame: .zero)
+    private let actionDivider = UIView()
+
+    // V106 (#6): Persisted Line Height slider (0.1 cm – 5.0 cm)
+    private let lineHeightCard = UIView()
+    private let lineHeightTitle = UILabel()
+    private let lineHeightValue = UILabel()
+    private let lineHeightSlider = UISlider()
+
+    // V106 (#6): Persisted Custom Toggle ("Automatischer Vorschub", default ON)
+    private let autoAdvanceRow = UIView()
+    private let autoAdvanceTitle = UILabel()
+    private let autoAdvanceSwitch = PencilSwitch(frame: .zero)
+
+    init(lineHeightCM: CGFloat = 0.5, autoAdvanceEnabled: Bool = true) {
+        self.lineHeightCM = max(0.1, min(5.0, lineHeightCM))
+        self.autoAdvanceEnabled = autoAdvanceEnabled
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 244, height: 102)
+        preferredContentSize = CGSize(width: 312, height: 266)
     }
-    required init?(coder: NSCoder) { fatalError("Use init()") }
+    required init?(coder: NSCoder) { fatalError("Use init(lineHeightCM:autoAdvanceEnabled:)") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
-        configureRow(resetMarginButton, title: "Rücksprunglinie zurücksetzen",
-                     symbol: "arrow.left.to.line", action: #selector(resetMarginTapped))
-        configureRow(recenterButton, title: "Zoomansicht zentrieren",
-                     symbol: "scope", action: #selector(recenterTapped))
-        divider.backgroundColor = AppTheme.border
-        view.addSubview(divider)
+        let symCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        resetMarginButton.setLabel("Rücksprunglinie zurücksetzen")
+        resetMarginButton.setLeadingIcon(UIImage(systemName: "arrow.left.to.line", withConfiguration: symCfg),
+                                         tintColor: AppTheme.ink)
+        resetMarginButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        resetMarginButton.addTarget(self, action: #selector(resetMarginTapped), for: .touchUpInside)
+        view.addSubview(resetMarginButton)
+
+        recenterButton.setLabel("Zoomansicht zentrieren")
+        recenterButton.setLeadingIcon(UIImage(systemName: "scope", withConfiguration: symCfg),
+                                      tintColor: AppTheme.ink)
+        recenterButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        recenterButton.addTarget(self, action: #selector(recenterTapped), for: .touchUpInside)
+        view.addSubview(recenterButton)
+
+        actionDivider.backgroundColor = AppTheme.border
+        actionDivider.isUserInteractionEnabled = false
+        view.addSubview(actionDivider)
+
+        // Line-height slider card
+        lineHeightCard.backgroundColor = AppTheme.modeRest
+        lineHeightCard.layer.cornerRadius = 16
+        view.addSubview(lineHeightCard)
+
+        lineHeightTitle.text = "Zeilenhöhe (Enter)"
+        lineHeightTitle.font = AppTheme.futuraDemi(14)
+        lineHeightTitle.textColor = AppTheme.ink
+        lineHeightCard.addSubview(lineHeightTitle)
+
+        lineHeightValue.font = AppTheme.futuraDemi(13.5)
+        lineHeightValue.textColor = AppTheme.muted
+        lineHeightValue.textAlignment = .right
+        lineHeightCard.addSubview(lineHeightValue)
+
+        lineHeightSlider.minimumValue = 0.1
+        lineHeightSlider.maximumValue = 5.0
+        lineHeightSlider.value = Float(lineHeightCM)
+        lineHeightSlider.minimumTrackTintColor = AppTheme.penSelection
+        lineHeightSlider.addTarget(self, action: #selector(lineHeightChanged), for: .valueChanged)
+        lineHeightCard.addSubview(lineHeightSlider)
+        updateLineHeightLabel()
+
+        // Custom Toggle row ("Automatischer Vorschub")
+        autoAdvanceRow.backgroundColor = AppTheme.modeRest
+        autoAdvanceRow.layer.cornerRadius = 16
+        view.addSubview(autoAdvanceRow)
+
+        autoAdvanceTitle.text = "Automatischer Vorschub"
+        autoAdvanceTitle.font = AppTheme.futuraDemi(14.5)
+        autoAdvanceTitle.textColor = AppTheme.ink
+        autoAdvanceTitle.adjustsFontSizeToFitWidth = true
+        autoAdvanceTitle.minimumScaleFactor = 0.85
+        autoAdvanceRow.addSubview(autoAdvanceTitle)
+
+        autoAdvanceSwitch.isOn = autoAdvanceEnabled
+        autoAdvanceSwitch.accessibilityLabel = "Automatischer Vorschub"
+        autoAdvanceSwitch.addTarget(self, action: #selector(autoAdvanceChanged), for: .valueChanged)
+        autoAdvanceRow.addSubview(autoAdvanceSwitch)
     }
 
-    private func configureRow(_ btn: AccessoryButton, title: String, symbol: String, action: Selector) {
-        var cfg = UIButton.Configuration.plain()
-        cfg.title = title
-        cfg.image = UIImage(systemName: symbol,
-                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
-        cfg.imagePadding = 10
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
-        cfg.baseForegroundColor = AppTheme.ink
-        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = AppTheme.futuraDemi(14)
-            return out
-        }
-        btn.configuration = cfg
-        btn.contentHorizontalAlignment = .left
-        btn.restingColor = .clear
-        btn.hoverSurfaceColor = AppTheme.hover
-        btn.pressedSurfaceColor = AppTheme.pressed
-        btn.layer.cornerRadius = 10
-        btn.addTarget(self, action: action, for: .touchUpInside)
-        view.addSubview(btn)
+    private func updateLineHeightLabel() {
+        let formatted = String(format: "%.1f cm", Double(lineHeightCM)).replacingOccurrences(of: ".", with: ",")
+        lineHeightValue.text = formatted
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
-        resetMarginButton.frame = CGRect(x: 6, y: 8, width: max(100, w - 12), height: 40)
-        divider.frame = CGRect(x: 14, y: 50.5, width: max(60, w - 28), height: 0.5)
-        recenterButton.frame = CGRect(x: 6, y: 54, width: max(100, w - 12), height: 40)
+        let inset: CGFloat = 12
+        let rowW = max(120, w - inset * 2)
+        resetMarginButton.setRestingFrame(CGRect(x: inset, y: 12, width: rowW, height: 48))
+        recenterButton.setRestingFrame(CGRect(x: inset, y: 60, width: rowW, height: 48))
+        actionDivider.frame = CGRect(x: inset, y: 59.5, width: rowW, height: 1)
+
+        lineHeightCard.frame = CGRect(x: inset, y: 120, width: rowW, height: 74)
+        lineHeightTitle.frame = CGRect(x: 14, y: 10, width: max(60, rowW - 96), height: 20)
+        lineHeightValue.frame = CGRect(x: rowW - 82, y: 10, width: 68, height: 20)
+        lineHeightSlider.frame = CGRect(x: 14, y: 34, width: max(60, rowW - 28), height: 32)
+
+        autoAdvanceRow.frame = CGRect(x: inset, y: 204, width: rowW, height: 50)
+        autoAdvanceTitle.frame = CGRect(x: 14, y: 0, width: max(60, rowW - 86), height: 50)
+        autoAdvanceSwitch.frame = CGRect(x: rowW - 70, y: 8, width: 58, height: 34)
     }
 
     @objc private func resetMarginTapped() {
@@ -977,5 +1198,20 @@ final class ZoomMorePopoverViewController: UIViewController, BubbleHostedPanel {
         onInteraction?(recenterButton, recenterButton.wasPressedByPencil)
         onRecenterZoom?()
         onBubbleDismiss?()
+    }
+
+    @objc private func lineHeightChanged() {
+        let snapped = CGFloat((Double(lineHeightSlider.value) * 10.0).rounded() / 10.0)
+        let clamped = max(0.1, min(5.0, snapped))
+        guard abs(clamped - lineHeightCM) >= 0.05 else { return }
+        lineHeightCM = clamped
+        updateLineHeightLabel()
+        onLineHeightChanged?(clamped)
+    }
+
+    @objc private func autoAdvanceChanged() {
+        autoAdvanceEnabled = autoAdvanceSwitch.isOn
+        onInteraction?(autoAdvanceSwitch, autoAdvanceSwitch.wasPressedByPencil)
+        onAutoAdvanceToggled?(autoAdvanceEnabled)
     }
 }

@@ -96,6 +96,21 @@ struct DocumentPagesLayout {
 /// V103 (#16) / V104 (#14): Recycled lightweight view representing a non-active visible page in the
 /// vertical document stack. Empty pages allocate 0 bytes of bitmap backing. Uses the exact same
 /// single shadow configuration as `activePaperSheet` so shadows never stack or darken.
+/// V106 (#5): Single canonical drop-shadow style shared by BOTH `activePaperSheet`
+/// and every `PassivePageSlotView` so page shadows never jump when focus switches!
+enum MultiPageShadowStyle {
+    static let radius: CGFloat = 11
+    static let offset: CGSize = CGSize(width: 0, height: 9)
+    static func opacity(dark: Bool) -> Float { dark ? 0.45 : 0.21 }
+
+    static func apply(to layer: CALayer, dark: Bool) {
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOffset = offset
+        layer.shadowRadius = radius
+        layer.shadowOpacity = opacity(dark: dark)
+    }
+}
+
 final class PassivePageSlotView: UIView {
     var pageIndex: Int = -1
     var renderedRevision: UInt64 = 0
@@ -108,10 +123,7 @@ final class PassivePageSlotView: UIView {
         super.init(frame: frame)
         backgroundColor = .white
         isUserInteractionEnabled = false
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.21
-        layer.shadowRadius = 22
-        layer.shadowOffset = CGSize(width: 0, height: 9)
+        MultiPageShadowStyle.apply(to: layer, dark: false)
 
         imageView.backgroundColor = .clear
         imageView.contentMode = .scaleToFill
@@ -122,7 +134,7 @@ final class PassivePageSlotView: UIView {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func applyTheme(dark: Bool) {
-        layer.shadowOpacity = dark ? 0.55 : 0.21
+        MultiPageShadowStyle.apply(to: layer, dark: dark)
     }
 
     override func layoutSubviews() {

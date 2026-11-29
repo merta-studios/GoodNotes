@@ -88,14 +88,58 @@ class AccessoryButton: UIButton {
 }
 
 final class RoundedActionButton: AccessoryButton {
+    private let leadingIcon = UIImageView()
     private let titleText = UILabel()
+    private let detailText = UILabel()
     private let arrow = UIImageView(image: UIImage(systemName: "chevron.right",
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
-    var showsArrow = false { didSet { arrow.isHidden = !showsArrow } }
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+    private var hasLeadingIcon = false
+    private var hasDetailValue = false
+    var showsArrow = false { didSet { arrow.isHidden = !showsArrow; setNeedsLayout() } }
+    var arrowTintColor: UIColor = .black { didSet { arrow.tintColor = arrowTintColor } }
+    /// When `true` (default), uses full stadium pill radius (`bounds.height / 2`) matching
+    /// `PenPaletteViewController` & `PenSettingsViewController` action rows.
+    var usesFullPillCorners = true { didSet { setNeedsLayout() } }
+    var customCornerRadius: CGFloat = 22 { didSet { setNeedsLayout() } }
+
     func setLabel(_ title: String, destructive: Bool = false) {
         titleText.text = title
         titleText.textColor = destructive ? .systemRed : AppTheme.ink
         accessibilityLabel = title
+        setNeedsLayout()
+    }
+    func setLeadingIcon(_ image: UIImage?, tintColor: UIColor? = nil) {
+        if let tintColor {
+            leadingIcon.image = image?.withRenderingMode(.alwaysTemplate)
+            leadingIcon.tintColor = tintColor
+        } else {
+            leadingIcon.image = image?.withRenderingMode(.alwaysOriginal)
+        }
+        hasLeadingIcon = (image != nil)
+        leadingIcon.isHidden = !hasLeadingIcon
+        setNeedsLayout()
+    }
+    func setDetailValue(_ value: String?, color: UIColor = AppTheme.muted) {
+        detailText.text = value
+        detailText.textColor = color
+        hasDetailValue = (value != nil && !(value?.isEmpty ?? true))
+        detailText.isHidden = !hasDetailValue
+        setNeedsLayout()
+    }
+    func setValueText(_ value: String?) {
+        setDetailValue(value)
+    }
+    convenience init(title: String,
+                     value: String? = nil,
+                     icon: UIImage? = nil,
+                     showsChevron: Bool = false) {
+        self.init(frame: .zero)
+        setLabel(title)
+        if let value { setDetailValue(value) }
+        if let icon { setLeadingIcon(icon) }
+        showsArrow = showsChevron
+        arrowTintColor = AppTheme.muted
+        titleText.font = AppTheme.futuraMedium(14.5)
     }
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -104,11 +148,22 @@ final class RoundedActionButton: AccessoryButton {
         pressedSurfaceColor = AppTheme.pressed
         animatePressScale = true
         layer.cornerRadius = 22
+        leadingIcon.contentMode = .scaleAspectFit
+        leadingIcon.isUserInteractionEnabled = false
+        leadingIcon.isHidden = true
+        addSubview(leadingIcon)
         titleText.font = AppTheme.futuraDemi(16)
         titleText.adjustsFontSizeToFitWidth = true
         titleText.minimumScaleFactor = 0.8
         titleText.isUserInteractionEnabled = false
         addSubview(titleText)
+        detailText.font = AppTheme.futuraMedium(14.5)
+        detailText.textColor = AppTheme.muted
+        detailText.textAlignment = .right
+        detailText.lineBreakMode = .byTruncatingTail
+        detailText.isUserInteractionEnabled = false
+        detailText.isHidden = true
+        addSubview(detailText)
         arrow.tintColor = .black
         arrow.contentMode = .scaleAspectFit
         arrow.isUserInteractionEnabled = false
@@ -123,11 +178,35 @@ final class RoundedActionButton: AccessoryButton {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
-        titleText.frame = CGRect(x: 17, y: 0, width: bounds.width - (showsArrow ? 50 : 34),
-                                 height: bounds.height)
-        arrow.frame = CGRect(x: bounds.width - 34, y: (bounds.height - 17) / 2,
-                             width: 17, height: 17)
+        layer.cornerRadius = usesFullPillCorners ? (bounds.height / 2) : customCornerRadius
+        let leftX: CGFloat
+        if hasLeadingIcon {
+            let iconSize: CGFloat = 22
+            leadingIcon.frame = CGRect(x: 16, y: (bounds.height - iconSize) * 0.5,
+                                       width: iconSize, height: iconSize)
+            leftX = leadingIcon.frame.maxX + 12
+        } else {
+            leftX = 17
+        }
+        var rightEdge = bounds.width - 17
+        if showsArrow {
+            arrow.frame = CGRect(x: bounds.width - 32, y: (bounds.height - 16) * 0.5,
+                                 width: 15, height: 16)
+            rightEdge = arrow.frame.minX - 6
+        }
+        if hasDetailValue {
+            let detailW = min(max(44, (rightEdge - leftX) * 0.52),
+                              ceil(detailText.sizeThatFits(CGSize(width: rightEdge - leftX,
+                                                                  height: bounds.height)).width) + 4)
+            detailText.frame = CGRect(x: rightEdge - detailW, y: 0,
+                                      width: detailW, height: bounds.height)
+            let titleW = max(20, detailText.frame.minX - leftX - 8)
+            titleText.frame = CGRect(x: leftX, y: 0, width: titleW, height: bounds.height)
+        } else {
+            titleText.frame = CGRect(x: leftX, y: 0,
+                                     width: max(20, rightEdge - leftX),
+                                     height: bounds.height)
+        }
     }
 }
 

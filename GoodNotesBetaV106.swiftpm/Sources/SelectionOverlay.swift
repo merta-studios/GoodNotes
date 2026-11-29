@@ -120,32 +120,38 @@ final class SelectionOverlay: UIView {
                     middle(c[3], c[0]), middle(c[1], c[2])]
     }
 
-    /// V105 (#13): Screen-space center for a table's green divider dot.
-    /// When zoomed in so far that the top border (vertical lines) or left border (horizontal lines)
-    /// is scrolled out of view, slides the green dot smoothly down / right along its visible
-    /// gridline into the visible canvas area so the user can still grab & resize every visible line!
-    func screenPoint(for dot: TableDividerDot, table: TableData) -> CGPoint {
+    /// V105 (#13) / V106 (#7): Screen-space center for a table's green divider dot,
+    /// plus whether the dot was slid inward from the off-screen table border.
+    /// Uses clean safe insets below any top bars and away from iPad screen bezel edges so
+    /// slid dots are always unobstructed and effortless to grab!
+    func screenPointInfo(for dot: TableDividerDot, table: TableData) -> (point: CGPoint, isSlid: Bool) {
         var pt = screen(dot.normPoint)
-        guard !visibleViewport.isNull, !visibleViewport.isEmpty else { return pt }
+        guard !visibleViewport.isNull, !visibleViewport.isEmpty else { return (pt, false) }
         let b = table.bounds
         let tMaxX = paper.minX + b.maxX * paper.width
         let tMaxY = paper.minY + b.maxY * paper.height
-        let inset: CGFloat = 18
+        var slid = false
         switch dot.axis {
         case .vertical:
-            // Slide downward along the vertical gridline if top border is above visible viewport
-            let desiredY = visibleViewport.minY + inset
-            if pt.y < desiredY && tMaxY > desiredY + 10 {
-                pt.y = min(tMaxY - 12, desiredY)
+            // Slide downward along the vertical gridline if top border is above safe visible area
+            let desiredY = visibleViewport.minY + 24
+            if pt.y < desiredY && tMaxY > desiredY + 12 {
+                pt.y = min(tMaxY - 14, desiredY)
+                slid = true
             }
         case .horizontal:
-            // Slide rightward along the horizontal gridline if left border is left of visible viewport
-            let desiredX = visibleViewport.minX + inset
-            if pt.x < desiredX && tMaxX > desiredX + 10 {
-                pt.x = min(tMaxX - 12, desiredX)
+            // Slide rightward along the horizontal gridline if left border is left of safe visible area
+            let desiredX = visibleViewport.minX + 28
+            if pt.x < desiredX && tMaxX > desiredX + 12 {
+                pt.x = min(tMaxX - 14, desiredX)
+                slid = true
             }
         }
-        return pt
+        return (pt, slid)
+    }
+
+    func screenPoint(for dot: TableDividerDot, table: TableData) -> CGPoint {
+        screenPointInfo(for: dot, table: table).point
     }
 
     private func resizeHandleAngle(_ index: Int) -> CGFloat {

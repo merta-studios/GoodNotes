@@ -1639,7 +1639,8 @@ final class PencilKitProjectionView: UIView {
             onCommittedTilesSwapped?()
             return
         }
-        let canPreserveTiles = preserveUnaffectedTiles &&
+        let canPreserveTiles = allowsHighResolutionRefresh &&
+            preserveUnaffectedTiles &&
             (dirtyRects.map { !$0.isEmpty } ?? false) && !zoomTiles.isEmpty
         if canPreserveTiles {
             if baselineValidTileRevision == nil {
@@ -1651,8 +1652,8 @@ final class PencilKitProjectionView: UIView {
             // early! Keep the old masked tiles visible while baking replacements off-main-thread
             // so `lassoTransformPreviewView` swaps with the new tiles in ONE atomic frame!
         } else {
-            // Structural full-page changes (undo, clear, z-reorder) replace
-            // the tile set cleanly instead of leaving stale tiles behind.
+            // Structural full-page changes (undo, redo, live scrub, clear, z-reorder) replace
+            // the tile set cleanly instead of leaving stale high-res tiles covering live changes!
             invalidateHighResolutionTiles()
         }
         tileRevisionCounter &+= 1
@@ -1666,6 +1667,8 @@ final class PencilKitProjectionView: UIView {
         if allowsHighResolutionRefresh {
             tilesNeedRefreshAfterHiddenChange = false
             requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
+        } else {
+            tilesNeedRefreshAfterHiddenChange = true
         }
     }
 
