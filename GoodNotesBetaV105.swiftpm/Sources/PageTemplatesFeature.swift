@@ -1170,7 +1170,6 @@ final class MoreTemplatesOverlayView: UIView {
     private let closeButton = GlassCloseButton(frame: .zero)
     private let titleLabel = UILabel()
     private let confirmButton = UIButton(type: .system)
-    private let confirmGlass = UIVisualEffectView(effect: nil)
     private let headerDivider = UIView()
 
     // Paper size chips
@@ -1245,31 +1244,36 @@ final class MoreTemplatesOverlayView: UIView {
         titleLabel.textAlignment = .center
         panel.addSubview(titleLabel)
 
-        // Top-right Blue Liquid Glass Checkmark button
-        if #available(iOS 26.0, *) {
-            let glass = UIGlassEffect(style: .regular)
-            glass.tintColor = UIColor.systemBlue.withAlphaComponent(0.86)
-            glass.isInteractive = true
-            confirmGlass.effect = glass
-        } else {
-            confirmGlass.effect = UIBlurEffect(style: .systemChromeMaterial)
-            confirmGlass.contentView.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.90)
-        }
-        confirmGlass.clipsToBounds = true
-        confirmGlass.layer.cornerRadius = 20
-        confirmGlass.isUserInteractionEnabled = false
-        confirmButton.addSubview(confirmGlass)
-
+        // Top-right Blue Liquid Glass Checkmark button (native iPadOS 26 glass configuration
+        // matching GlassCloseButton, with crisp filled blue pill fallback on iOS 17–25)
         let checkImg = UIImage(
             systemName: "checkmark",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold))
-        confirmButton.setImage(checkImg, for: .normal)
-        confirmButton.tintColor = .white
-        confirmButton.layer.cornerRadius = 20
-        confirmButton.layer.shadowColor = UIColor.systemBlue.cgColor
-        confirmButton.layer.shadowOpacity = 0.32
-        confirmButton.layer.shadowRadius = 8
-        confirmButton.layer.shadowOffset = CGSize(width: 0, height: 3)
+        #if compiler(>=6.0)
+        if #available(iOS 26.0, *) {
+            var glass = UIButton.Configuration.glass()
+            glass.image = checkImg
+            glass.cornerStyle = .capsule
+            glass.baseBackgroundColor = UIColor.systemBlue
+            glass.baseForegroundColor = .white
+            confirmButton.configuration = glass
+        } else {
+            var filled = UIButton.Configuration.filled()
+            filled.image = checkImg
+            filled.cornerStyle = .capsule
+            filled.baseBackgroundColor = UIColor.systemBlue
+            filled.baseForegroundColor = .white
+            confirmButton.configuration = filled
+        }
+        #else
+        var filled = UIButton.Configuration.filled()
+        filled.image = checkImg
+        filled.cornerStyle = .capsule
+        filled.baseBackgroundColor = UIColor.systemBlue
+        filled.baseForegroundColor = .white
+        confirmButton.configuration = filled
+        #endif
+        confirmButton.isPointerInteractionEnabled = true
         confirmButton.accessibilityLabel = "Vorlage anwenden"
         confirmButton.addTarget(self, action: #selector(confirmTapped), for: .touchUpInside)
         panel.addSubview(confirmButton)
@@ -1367,11 +1371,7 @@ final class MoreTemplatesOverlayView: UIView {
 
         let pad: CGFloat = 16
         closeButton.frame = CGRect(x: 12, y: 10, width: 42, height: 42)
-        confirmButton.frame = CGRect(x: side - 52, y: 11, width: 40, height: 40)
-        confirmGlass.frame = confirmButton.bounds
-        if let imgView = confirmButton.imageView {
-            confirmButton.bringSubviewToFront(imgView)
-        }
+        confirmButton.frame = CGRect(x: side - 54, y: 10, width: 42, height: 42)
         titleLabel.frame = CGRect(x: 60, y: 16, width: side - 120, height: 30)
         headerDivider.frame = CGRect(x: 0, y: 60, width: side, height: 0.75)
 

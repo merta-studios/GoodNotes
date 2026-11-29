@@ -2264,9 +2264,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // horizontally mirrored for Redo!
         let thickUndoName = "B06UndoThick" + (dark ? "White" : "Black")
         let thickUndoImg = UIImage(named: thickUndoName, in: .module, compatibleWith: nil)
-            .map { UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
-                $0.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
-            }.withRenderingMode(.alwaysOriginal) }
+            .map { raw in
+                UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
+                    raw.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
+                }.withRenderingMode(.alwaysOriginal)
+            }
         if let thickUndoImg {
             undoButton.setArtwork(thickUndoImg)
             redoButton.setArtwork(thickUndoImg.withHorizontallyFlippedOrientation())
@@ -9811,7 +9813,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             picker.delegate = self
             picker.presentationController?.delegate = self
             host.present(picker, animated: true)
-        case .camera:
+        case .takePhoto:
             guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
                 pendingPageImport = nil
                 showNotice("Kamera auf diesem Gerät nicht verfügbar")
@@ -9831,7 +9833,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let scanner = VNDocumentCameraViewController()
             scanner.delegate = self
             host.present(scanner, animated: true)
-        case .files:
+        case .importFile:
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf, .image], asCopy: true)
             picker.allowsMultipleSelection = true
             picker.delegate = self
