@@ -2488,10 +2488,9 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
 
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
-    private let listContainer = UIView()
-    private let changeTemplateButton = AccessoryButton(frame: .zero)
+    private let changeTemplateButton = RoundedActionButton(frame: .zero)
     private let rowDivider = UIView()
-    private let hideTopBarsButton = AccessoryButton(frame: .zero)
+    private let hideTopBarsButton = RoundedActionButton(frame: .zero)
 
     init(height: CGFloat) {
         super.init(nibName: nil, bundle: nil)
@@ -2500,35 +2499,15 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     }
     required init?(coder: NSCoder) { fatalError("Use init(height:)") }
 
-    private func configureRow(_ button: AccessoryButton, title: String, assetName: String,
-                              fallbackSymbol: String, action: Selector) {
-        var cfg = UIButton.Configuration.plain()
-        cfg.title = title
+    private func makeRowIcon(assetName: String, fallbackSymbol: String) -> UIImage? {
         if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
-            cfg.image = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
+            return UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
                 raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
             }.withRenderingMode(.alwaysOriginal)
-        } else {
-            cfg.image = UIImage(systemName: fallbackSymbol,
-                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
-                .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
         }
-        cfg.imagePadding = 12
-        cfg.baseForegroundColor = AppTheme.ink
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
-        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = AppTheme.futuraMedium(15)
-            return out
-        }
-        button.configuration = cfg
-        button.contentHorizontalAlignment = .leading
-        button.restingColor = .clear
-        button.hoverSurfaceColor = AppTheme.hover
-        button.pressedSurfaceColor = AppTheme.pressed
-        button.layer.cornerRadius = 0
-        button.accessibilityLabel = title
-        button.addTarget(self, action: action, for: .touchUpInside)
+        return UIImage(systemName: fallbackSymbol,
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
     }
 
     override func viewDidLoad() {
@@ -2544,26 +2523,24 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(closeButton)
 
-        listContainer.backgroundColor = AppTheme.hover.withAlphaComponent(0.55)
-        listContainer.layer.cornerRadius = 15
-        listContainer.clipsToBounds = true
-        view.addSubview(listContainer)
+        // V106 (#13): Exact PenPalette Settings RoundedActionButton grouped row design!
+        changeTemplateButton.setLabel("Vorlage ändern")
+        changeTemplateButton.setLeadingIcon(makeRowIcon(assetName: "G14ChangeTemplateGreen",
+                                                        fallbackSymbol: "doc.plaintext"))
+        changeTemplateButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        changeTemplateButton.addTarget(self, action: #selector(changeTemplateTapped), for: .touchUpInside)
+        view.addSubview(changeTemplateButton)
 
-        configureRow(changeTemplateButton, title: "Vorlage ändern",
-                     assetName: "G14ChangeTemplateGreen",
-                     fallbackSymbol: "doc.plaintext",
-                     action: #selector(changeTemplateTapped))
-        listContainer.addSubview(changeTemplateButton)
+        hideTopBarsButton.setLabel("Obere Leiste ausblenden")
+        hideTopBarsButton.setLeadingIcon(makeRowIcon(assetName: "G17CollapseGreen",
+                                                     fallbackSymbol: "chevron.up.circle"))
+        hideTopBarsButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        hideTopBarsButton.addTarget(self, action: #selector(hideTopBarsTapped), for: .touchUpInside)
+        view.addSubview(hideTopBarsButton)
 
         rowDivider.backgroundColor = AppTheme.border
         rowDivider.isUserInteractionEnabled = false
-        listContainer.addSubview(rowDivider)
-
-        configureRow(hideTopBarsButton, title: "Obere Leiste ausblenden",
-                     assetName: "G17CollapseGreen",
-                     fallbackSymbol: "chevron.up.circle",
-                     action: #selector(hideTopBarsTapped))
-        listContainer.addSubview(hideTopBarsButton)
+        view.addSubview(rowDivider)
     }
 
     override func viewDidLayoutSubviews() {
@@ -2572,11 +2549,12 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         guard w > 1 else { return }
         titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
         closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
-        let rowH: CGFloat = 46
-        listContainer.frame = CGRect(x: 16, y: 68, width: max(120, w - 32), height: rowH * 2)
-        changeTemplateButton.frame = CGRect(x: 0, y: 0, width: listContainer.bounds.width, height: rowH)
-        rowDivider.frame = CGRect(x: 14, y: rowH - 0.5, width: max(0, listContainer.bounds.width - 28), height: 0.75)
-        hideTopBarsButton.frame = CGRect(x: 0, y: rowH, width: listContainer.bounds.width, height: rowH)
+        let rowH: CGFloat = 50
+        let listW = max(120, w - 24)
+        let topY: CGFloat = 70
+        changeTemplateButton.setRestingFrame(CGRect(x: 12, y: topY, width: listW, height: rowH))
+        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: topY + rowH, width: listW, height: rowH))
+        rowDivider.frame = CGRect(x: 12, y: topY + rowH - 0.5, width: listW, height: 1)
     }
 
     @objc private func changeTemplateTapped() {

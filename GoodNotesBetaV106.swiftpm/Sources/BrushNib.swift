@@ -21,11 +21,12 @@ enum BrushNib {
     /// live Core Graphics renderer and the committed PencilKit mask so live ink never jumps
     /// on lift and high sensitivity produces a wide dynamic range.
     ///
-    /// V104 (#1): When `speedPressure == true`, `speedEffect` (0...100%, steps of 10, default 50)
-    /// scales the velocity attenuation threshold down geometrically up to 10x at 100%:
-    /// - `0%` (or disabled): exact legacy behavior (`threshold = 700 pt/s`, `span = 3600`, floor `0.82`).
-    /// - `100%`: `10x` lower speed threshold (`70 pt/s`, `span = 360`, floor `0.08`) so strokes
-    ///   taper dramatically thinner at 10x slower movement.
+    /// V104 (#1) / V106 (#1): When `speedPressure == true`, `speedEffect` (0...100%, default 50)
+    /// controls ONLY the velocity threshold/span needed to reach thinning — keeping the full
+    /// thinning floor (`0.08`) constant across every slider setting:
+    /// - `speedPressure == false`: exact legacy gentle attenuation (`threshold = 700`, `span = 3600`, floor `0.82`).
+    /// - `speedPressure == true`: constant full thinning depth (`floor = 0.08`), while `0%` requires
+    ///   fast movement (`~700 pt/s`, span `~3600`) and `100%` thins at 10x slower movement (`~69 pt/s`, span `~350`).
     static func strokeWidths(points: [CGPoint], samples: [StrokeSample],
                              baseWidth: CGFloat, pageWidth: CGFloat,
                              sensitivity: Int,
@@ -34,18 +35,26 @@ enum BrushNib {
                              speedEffect: Int = 50) -> [CGFloat] {
         guard !points.isEmpty, points.count == samples.count else { return [] }
         let referenceScale = pageWidth > 0 ? (720 / pageWidth) : 1
-        let activeEffect: CGFloat = speedPressure
-            ? CGFloat(max(0, min(100, speedEffect))) / 100.0
-            : 0.0
-        let speedDivisor: CGFloat = pow(10.0, activeEffect)
-        let speedThreshold: CGFloat = 700.0 / speedDivisor
-        let speedSpan: CGFloat = 3600.0 / speedDivisor
-        let minAttenuation: CGFloat = 0.82 - 0.74 * activeEffect
+        let speedThreshold: CGFloat
+        let speedSpan: CGFloat
+        let minAttenuation: CGFloat
+        if speedPressure {
+            let effect = CGFloat(max(0, min(100, speedEffect))) / 100.0
+            // 10x speed-threshold range across 0%...100% while keeping full thinning depth constant.
+            let speedDivisor: CGFloat = pow(10.0, effect)
+            speedThreshold = 700.0 / speedDivisor
+            speedSpan = 3600.0 / speedDivisor
+            minAttenuation = 0.08
+        } else {
+            speedThreshold = 700.0
+            speedSpan = 3600.0
+            minAttenuation = 0.82
+        }
 
         // Precompute cumulative reference-space distance for smooth windowed speed when
         // speed-based width is active (matches FountainNib's zoom-invariant 32 ms window).
         var cumulativeRefDist: [CGFloat] = []
-        if activeEffect > 0.001 {
+        if speedPressure {
             cumulativeRefDist = [CGFloat](repeating: 0, count: points.count)
             for i in 1..<points.count {
                 let d = hypot(points[i].x - points[i - 1].x,
@@ -68,7 +77,7 @@ enum BrushNib {
                 distance = hypot(points[i].x - points[i - 1].x,
                                  points[i].y - points[i - 1].y)
                 let referenceSpeed: CGFloat
-                if activeEffect > 0.001 {
+                if speedPressure {
                     let tNow = samples[i].time
                     while windowStart < i - 1 && (tNow - samples[windowStart].time) > 0.032 {
                         windowStart += 1

@@ -149,7 +149,7 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
     ]
 
     var preferredWidth: CGFloat {
-        if lockedOnlyMode { return 120 } // 3x the 40pt bar height!
+        if lockedOnlyMode { return 138 }
         return CGFloat(visibleButtons.count) * 43 + 7
     }
     private var visibleButtons: [(SelectionAction, AccessoryButton)] {
@@ -250,8 +250,12 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
         var cfg = UIButton.Configuration.plain()
         cfg.title = "Entsperren"
         cfg.imagePadding = 6
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 14)
         cfg.baseForegroundColor = AppTheme.ink
+        // V106 (#10): Suppress UIButton.Configuration's rectangular default backdrop so
+        // AccessoryButton renders a clean full-capsule hover & press pill with neat margins.
+        cfg.background.backgroundColor = .clear
+        cfg.background.cornerRadius = 0
         if let raw = UIImage(named: "B01UnlockGreen", in: .module, compatibleWith: nil) {
             cfg.image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
                 raw.draw(in: CGRect(x: 0, y: 0, width: 20, height: 20))
@@ -269,12 +273,19 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
         unlockWideButton.restingColor = .clear
         unlockWideButton.hoverSurfaceColor = AppTheme.hover
         unlockWideButton.pressedSurfaceColor = AppTheme.pressed
-        unlockWideButton.layer.cornerRadius = 18
+        unlockWideButton.clipsToBounds = true
         unlockWideButton.animatePressScale = true
         unlockWideButton.accessibilityLabel = "Entsperren"
         unlockWideButton.isHidden = true
         unlockWideButton.addTarget(self, action: #selector(pressedUnlockWide), for: .touchUpInside)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleUnlockHover(_:)))
+        unlockWideButton.addGestureRecognizer(hover)
         addSubview(unlockWideButton)
+    }
+
+    @objc private func handleUnlockHover(_ recognizer: UIHoverGestureRecognizer) {
+        unlockWideButton.isPencilHovered =
+            recognizer.state == .began || recognizer.state == .changed
     }
 
     private func refreshUnlockWideButtonTheme() {
@@ -395,7 +406,10 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
             scrollView.isHidden = true
             colorDivider.isHidden = true
             unlockWideButton.isHidden = false
-            unlockWideButton.setRestingFrame(bounds.insetBy(dx: 2, dy: 2))
+            // V106 (#10): Generous clean inset margins & exact full-capsule corner radius!
+            let pillFrame = bounds.insetBy(dx: 4, dy: 3)
+            unlockWideButton.setRestingFrame(pillFrame)
+            unlockWideButton.layer.cornerRadius = pillFrame.height * 0.5
             return
         }
         scrollView.isHidden = false

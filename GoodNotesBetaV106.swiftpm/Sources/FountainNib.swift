@@ -17,22 +17,23 @@ enum FountainNib {
         return 1 + physicalForce * positiveGain
     }
 
-    /// V98 (#2) / V105 (#3): Strongly expressive speed-to-force curve scaled by `speedEffect` (0...100%).
-    /// At `0%`, speed modulation is very gentle; at `50%` (default) it matches the balanced V98 curve;
-    /// at `100%`, velocity sensitivity increases sharply for dramatic calligraphic hairlines.
+    /// V98 (#2) / V105 (#3) / V106 (#1): Speed-to-force curve where `speedEffect` (0...100%)
+    /// controls ONLY the velocity threshold required to thin the stroke — NEVER the maximum
+    /// thinning depth (the full calligraphic dynamic range stays constant across all slider values).
+    /// - `0%`: Requires 4x faster movement to reach full thinning.
+    /// - `50%` (default): Balanced velocity thresholds (`28…460 pt/s`).
+    /// - `100%`: Requires 4x slower movement (`7…115 pt/s`) to reach full thinning.
     static func speedForce(velocityRefPtsPerSec velocity: CGFloat, speedEffect: Int = 50) -> CGFloat {
         let effect = CGFloat(max(0, min(100, speedEffect))) / 100.0
-        // Geometric speed scaling centered around 50% (factor = 1.0 at 50%, 0.35x at 0%, 2.8x at 100%)
-        let speedScale = pow(2.8, (effect - 0.5) * 2.0)
+        // Geometric speed-threshold scaling centered at 50% (0.25x at 0%, 1.0x at 50%, 4.0x at 100%).
+        let speedScale = pow(4.0, (effect - 0.5) * 2.0)
         let minSpeed: CGFloat = 28.0 / speedScale
         let maxSpeed: CGFloat = 460.0 / speedScale
         let t = max(0, min(1, (velocity - minSpeed) / max(1, maxSpeed - minSpeed)))
         let smooth = t * t * (3 - 2 * t)
         let curved = pow(1 - smooth, 1.35)
-        let rawForce = 0.03 + curved * 0.95
-        // Blend modulation depth smoothly from subtle (0%) to full dynamic range (50%–100%)
-        let depth = min(1.0, 0.25 + effect * 1.5)
-        return 0.50 + (rawForce - 0.50) * depth
+        // Always retain the full dynamic thinning range (0.03...0.98); only the speed threshold scales.
+        return 0.03 + curved * 0.95
     }
 
     static func speedForce(distance: CGFloat, interval: TimeInterval, speedEffect: Int = 50) -> CGFloat {
