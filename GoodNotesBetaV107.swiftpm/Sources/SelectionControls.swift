@@ -252,10 +252,11 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
         cfg.imagePadding = 6
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 14)
         cfg.baseForegroundColor = AppTheme.ink
-        // V106 (#10): Suppress UIButton.Configuration's rectangular default backdrop so
-        // AccessoryButton renders a clean full-capsule hover & press pill with neat margins.
+        // V107 (#6): Full capsule configuration + clear background in EVERY state (normal/hovered/highlighted)
+        // so clicking "Entsperren" ALWAYS stays 100% pill-rounded and NEVER flashes square corners!
+        cfg.cornerStyle = .capsule
         cfg.background.backgroundColor = .clear
-        cfg.background.cornerRadius = 0
+        cfg.background.cornerRadius = 18
         if let raw = UIImage(named: "B01UnlockGreen", in: .module, compatibleWith: nil) {
             cfg.image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
                 raw.draw(in: CGRect(x: 0, y: 0, width: 20, height: 20))
@@ -270,9 +271,19 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
             return out
         }
         unlockWideButton.configuration = cfg
+        unlockWideButton.configurationUpdateHandler = { button in
+            var updated = button.configuration
+            updated?.cornerStyle = .capsule
+            updated?.background.backgroundColor = .clear
+            updated?.background.cornerRadius = max(12, button.bounds.height * 0.5)
+            button.configuration = updated
+            button.layer.cornerRadius = button.bounds.height * 0.5
+            button.layer.cornerCurve = .continuous
+        }
         unlockWideButton.restingColor = .clear
         unlockWideButton.hoverSurfaceColor = AppTheme.hover
         unlockWideButton.pressedSurfaceColor = AppTheme.pressed
+        unlockWideButton.usesCapsuleCorners = true
         unlockWideButton.clipsToBounds = true
         unlockWideButton.animatePressScale = true
         unlockWideButton.accessibilityLabel = "Entsperren"

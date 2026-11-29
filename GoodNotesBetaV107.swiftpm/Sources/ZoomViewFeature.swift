@@ -459,7 +459,13 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     // Exposed subviews
     let upperBar = UIView()
     let zoomArea = UIView()
+    let zoomCanvasStage = UIView()
     let committedImageView = UIImageView()
+    /// V107 (#4): Native vector template & PencilKit tiled Retina projection surface inside
+    /// Zoom Area — IDENTICAL to the normal canvas so writing, panning, and zooming stay
+    /// razor-sharp at 120 FPS with ZERO low-res bitmap flicker or hover/stroke lag!
+    let zoomPageTemplateView = PageTemplateBackgroundView(frame: .zero)
+    let zoomProjectionView = PencilKitProjectionView(frame: .zero)
     let liveOverlay = ZoomLiveStrokeOverlayView(frame: .zero)
     let lowerBar = UIView()
     let palmRestView = UIView()
@@ -566,9 +572,21 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         zoomArea.isMultipleTouchEnabled = true
         addSubview(zoomArea)
 
+        zoomCanvasStage.backgroundColor = .clear
+        zoomCanvasStage.clipsToBounds = true
+        zoomCanvasStage.isUserInteractionEnabled = false
+        zoomArea.addSubview(zoomCanvasStage)
+
         committedImageView.contentMode = .scaleToFill
         committedImageView.isUserInteractionEnabled = false
-        zoomArea.addSubview(committedImageView)
+        zoomCanvasStage.addSubview(committedImageView)
+
+        zoomPageTemplateView.isUserInteractionEnabled = false
+        zoomCanvasStage.addSubview(zoomPageTemplateView)
+
+        zoomProjectionView.isUserInteractionEnabled = false
+        zoomProjectionView.coordinateHostView = zoomArea
+        zoomCanvasStage.addSubview(zoomProjectionView)
 
         zoomArea.addSubview(liveOverlay)
 
@@ -792,39 +810,46 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    /// V106 (#6): Immediate swap with ZERO animation (used by Enter button).
+    /// V106 (#6) / V107 (#4): Immediate swap with ZERO animation (used by Enter button
+    /// AND when writing inside the Blue Auto-Advance box!).
     func setCommittedImageImmediate(_ newImage: UIImage?) {
+        zoomCanvasStage.layer.removeAllAnimations()
+        zoomCanvasStage.transform = .identity
         committedImageView.layer.removeAllAnimations()
         committedImageView.transform = .identity
         committedImageView.image = newImage
     }
 
-    /// V105 (#10f) / V106 (#6): Fluid directional slide transition when tapping Left or Right arrows.
+    /// V105 (#10f) / V106 (#6) / V107 (#4): Fluid directional slide transition for Left/Right arrows.
     /// `direction`: +1 when moving right (content slides left), -1 when moving left (content slides right).
     func animateHorizontalShift(direction: CGFloat, newImage: UIImage?) {
-        let slideDist = min(zoomArea.bounds.width * 0.55, 280)
-        if let oldImg = committedImageView.image, zoomArea.bounds.width > 20 {
-            let outgoing = UIImageView(frame: committedImageView.frame)
-            outgoing.image = oldImg
-            outgoing.contentMode = .scaleToFill
-            outgoing.isUserInteractionEnabled = false
-            zoomArea.insertSubview(outgoing, aboveSubview: committedImageView)
+        let slideDist = min(zoomArea.bounds.width * 0.48, 240)
+        if zoomArea.bounds.width > 20, let snap = zoomCanvasStage.snapshotView(afterScreenUpdates: false) {
+            snap.frame = zoomCanvasStage.frame
+            snap.isUserInteractionEnabled = false
+            zoomArea.insertSubview(snap, aboveSubview: zoomCanvasStage)
 
-            committedImageView.layer.removeAllAnimations()
             committedImageView.image = newImage
-            committedImageView.transform = CGAffineTransform(translationX: direction * slideDist, y: 0)
-            UIView.animate(withDuration: 0.26, delay: 0,
+            zoomCanvasStage.layer.removeAllAnimations()
+            zoomCanvasStage.transform = CGAffineTransform(translationX: direction * slideDist, y: 0)
+            UIView.animate(withDuration: 0.24, delay: 0,
                            usingSpringWithDamping: 0.96, initialSpringVelocity: 0.15,
                            options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-                outgoing.transform = CGAffineTransform(translationX: -direction * slideDist, y: 0)
-                outgoing.alpha = 0
-                self.committedImageView.transform = .identity
+                snap.transform = CGAffineTransform(translationX: -direction * slideDist, y: 0)
+                snap.alpha = 0
+                self.zoomCanvasStage.transform = .identity
             } completion: { _ in
-                outgoing.removeFromSuperview()
+                snap.removeFromSuperview()
             }
         } else {
             committedImageView.image = newImage
         }
+    }
+
+    /// V107 (#4): Updates crisp Retina preview image inside the Blue Box once async render finishes.
+    func updateBluePreviewImageIfVisible(_ image: UIImage?) {
+        guard isBluePreviewVisible, let image else { return }
+        bluePreviewImageView.image = image
     }
 
     func refreshLiveOverlay() {
@@ -867,7 +892,8 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         upperGrabber.frame = CGRect(x: clampedGrabX, y: (ubH - 5) * 0.5, width: grabW, height: 5)
 
         zoomArea.frame = CGRect(x: 0, y: ubH, width: w, height: max(1, zoomAreaHeight))
-        committedImageView.frame = zoomArea.bounds
+        zoomCanvasStage.frame = zoomArea.bounds
+        committedImageView.frame = zoomCanvasStage.bounds
         liveOverlay.frame = zoomArea.bounds
         if isBluePreviewVisible {
             layoutBluePreview()

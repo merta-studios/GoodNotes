@@ -16,6 +16,9 @@ class AccessoryButton: UIButton {
     }
     var wasPressedByPencil = false
     var animatePressScale = false
+    /// V107 (#6): When true, always enforces full capsule corner radius (`bounds.height / 2`)
+    /// so pill buttons stay perfectly rounded during hover, highlight, and press-scale animations!
+    var usesCapsuleCorners = false { didSet { setNeedsLayout() } }
     var onPressedChange: (() -> Void)?
 
     /// Transform-safe layout setter: updates `bounds` and `center` instead of
@@ -64,6 +67,14 @@ class AccessoryButton: UIButton {
         super.touchesBegan(touches, with: event)
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if usesCapsuleCorners {
+            layer.cornerRadius = bounds.height * 0.5
+            layer.cornerCurve = .continuous
+        }
+    }
+
     private func refreshSurface(animated: Bool = false) {
         let color: UIColor = !highlightsSurface ? restingColor :
             isHighlighted ? (pressedSurfaceColor ?? AppTheme.pressed) :
@@ -93,9 +104,20 @@ final class RoundedActionButton: AccessoryButton {
     private let detailText = UILabel()
     private let arrow = UIImageView(image: UIImage(systemName: "chevron.right",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+    enum ArrowDirection {
+        case right
+        case down
+    }
     private var hasLeadingIcon = false
     private var hasDetailValue = false
     var showsArrow = false { didSet { arrow.isHidden = !showsArrow; setNeedsLayout() } }
+    var arrowDirection: ArrowDirection = .right {
+        didSet {
+            let sym = arrowDirection == .down ? "chevron.down" : "chevron.right"
+            arrow.image = UIImage(systemName: sym,
+                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold))
+        }
+    }
     var arrowTintColor: UIColor = .black { didSet { arrow.tintColor = arrowTintColor } }
     /// When `true` (default), uses full stadium pill radius (`bounds.height / 2`) matching
     /// `PenPaletteViewController` & `PenSettingsViewController` action rows.
@@ -868,6 +890,31 @@ class GlassCloseButton: UIButton {
         var style = configuration
         style?.image = UIImage(systemName: name, withConfiguration:
             UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
+        configuration = style
+    }
+
+    /// V107 (#11): Applies a tinted Liquid Glass appearance (e.g. blue checkmark button in More Templates).
+    func applyTintedGlass(background: UIColor, foreground: UIColor) {
+        let currentImage = configuration?.image
+        let currentTitle = configuration?.title
+        #if compiler(>=6.0)
+        if #available(iOS 26.0, *) {
+            var glass = UIButton.Configuration.prominentGlass()
+            glass.image = currentImage
+            glass.title = currentTitle
+            glass.cornerStyle = .capsule
+            glass.baseBackgroundColor = background
+            glass.baseForegroundColor = foreground
+            configuration = glass
+            return
+        }
+        #endif
+        var style = UIButton.Configuration.filled()
+        style.image = currentImage
+        style.title = currentTitle
+        style.cornerStyle = .capsule
+        style.baseBackgroundColor = background
+        style.baseForegroundColor = foreground
         configuration = style
     }
 

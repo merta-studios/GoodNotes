@@ -47,6 +47,7 @@ jobs:
           @available(iOS 26.0, *)
           extension UIButton.Configuration {
               static func glass() -> UIButton.Configuration { .filled() }
+              static func prominentGlass() -> UIButton.Configuration { .filled() }
           }
           SWIFT
           fi
