@@ -1290,13 +1290,50 @@ enum PageTemplateRenderer {
 
 // MARK: - Live Active Paper Sheet Template View
 
+/// V108 (#3, #7): Zero-fade CATiledLayer backing so grid/lined/dotted/staff/imported
+/// page templates stay razor-sharp at ALL zoom levels (up to 16x) without ever allocating
+/// a huge full-page backing store or flickering during live pan/zoom.
+private final class CrispTemplateTiledLayer: CATiledLayer {
+    override class func fadeDuration() -> CFTimeInterval { 0 }
+}
+
 final class PageTemplateBackgroundView: UIView {
+    override class var layerClass: AnyClass { CrispTemplateTiledLayer.self }
+
+    private let stateLock = NSLock()
+    private var lockedTemplate: PageTemplateDescriptor = .defaultBlankA5
+    private var lockedBounds: CGRect = .zero
+    private var lastLayoutSize: CGSize = .zero
+
     var template: PageTemplateDescriptor = .defaultBlankA5 {
         didSet {
             if oldValue != template {
+                stateLock.lock()
+                lockedTemplate = template
+                stateLock.unlock()
                 backgroundColor = template.resolvedPaperUIColor
                 setNeedsDisplay()
             }
+        }
+    }
+
+    override var bounds: CGRect {
+        didSet {
+            stateLock.lock()
+            lockedBounds = bounds
+            stateLock.unlock()
+            if abs(bounds.width - oldValue.width) > 0.5 ||
+               abs(bounds.height - oldValue.height) > 0.5 {
+                setNeedsDisplay()
+            }
+        }
+    }
+
+    override var frame: CGRect {
+        didSet {
+            stateLock.lock()
+            lockedBounds = bounds
+            stateLock.unlock()
         }
     }
 
@@ -1304,15 +1341,40 @@ final class PageTemplateBackgroundView: UIView {
         super.init(frame: frame)
         isOpaque = true
         isUserInteractionEnabled = false
-        contentMode = .redraw
+        contentMode = .scaleToFill
         backgroundColor = .white
+        if let tiled = layer as? CATiledLayer {
+            tiled.levelsOfDetail = 5
+            tiled.levelsOfDetailBias = 4
+            tiled.tileSize = CGSize(width: 512, height: 512)
+        }
+        stateLock.lock()
+        lockedBounds = bounds
+        stateLock.unlock()
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        stateLock.lock()
+        lockedBounds = bounds
+        stateLock.unlock()
+        if abs(bounds.width - lastLayoutSize.width) > 0.5 ||
+           abs(bounds.height - lastLayoutSize.height) > 0.5 {
+            lastLayoutSize = bounds.size
+            setNeedsDisplay()
+        }
+    }
+
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        PageTemplateRenderer.draw(template: template, in: ctx, frame: bounds)
+        stateLock.lock()
+        let tpl = lockedTemplate
+        let pageBounds = lockedBounds
+        stateLock.unlock()
+        guard pageBounds.width > 0.5, pageBounds.height > 0.5 else { return }
+        PageTemplateRenderer.draw(template: tpl, in: ctx, frame: pageBounds)
     }
 }
 

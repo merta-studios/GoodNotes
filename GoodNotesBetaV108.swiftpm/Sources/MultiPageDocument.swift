@@ -406,6 +406,70 @@ enum PassivePageRenderer {
         }
     }
 
+    /// V108 (#1): Viewport-cropped high-resolution renderer for live Undo/Redo scrubbing.
+    /// Renders ONLY the visible region of the active page at full `screenScale * zoom`
+    /// so scrubbing stays razor-sharp even when deeply zoomed in (zero blur, fast off-main bake!).
+    static func renderCrop(strokes: [InkStroke],
+                           template: PageTemplateDescriptor = .defaultBlankA5,
+                           pageSize: CGSize,
+                           cropRectInPage: CGRect,
+                           scale: CGFloat) -> UIImage? {
+        guard pageSize.width >= 4, pageSize.height >= 4,
+              cropRectInPage.width >= 4, cropRectInPage.height >= 4 else { return nil }
+        let safeScale = max(1.0, min(scale, min(16.0, 2400.0 / max(cropRectInPage.width, cropRectInPage.height))))
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = safeScale
+        let pageFrame = CGRect(origin: .zero, size: pageSize)
+        return UIGraphicsImageRenderer(size: cropRectInPage.size, format: format).image { renderer in
+            let ctx = renderer.cgContext
+            ctx.translateBy(x: -cropRectInPage.minX, y: -cropRectInPage.minY)
+            PageTemplateRenderer.draw(template: template, in: ctx, frame: pageFrame)
+            guard !strokes.isEmpty else { return }
+
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+
+            var collapsedNoteIDs: Set<UUID> = []
+            for s in strokes where s.isNote && s.noteCollapsed {
+                collapsedNoteIDs.insert(s.id)
+            }
+
+            // AABB cull in normalized page coordinates to keep zoomed renders sub-10ms.
+            let padX = max(0.03, 24.0 / pageSize.width)
+            let padY = max(0.03, 24.0 / pageSize.height)
+            let normCrop = CGRect(
+                x: cropRectInPage.minX / pageSize.width - padX,
+                y: cropRectInPage.minY / pageSize.height - padY,
+                width: cropRectInPage.width / pageSize.width + padX * 2,
+                height: cropRectInPage.height / pageSize.height + padY * 2)
+
+            let layerOrder: [(Int, [InkStroke])] = (0...3).map { layer in
+                let list = strokes.filter { stroke in
+                    if let parent = stroke.noteParent, collapsedNoteIDs.contains(parent) {
+                        return false
+                    }
+                    guard visualLayer(for: stroke) == layer else { return false }
+                    if stroke.isNote || stroke.isImage || stroke.isText || stroke.isTable { return true }
+                    return strokeIntersects(stroke,
+                                            minX: Double(normCrop.minX),
+                                            maxX: Double(normCrop.maxX),
+                                            minY: Double(normCrop.minY),
+                                            maxY: Double(normCrop.maxY))
+                }
+                return (layer, list)
+            }
+
+            for (_, list) in layerOrder {
+                for stroke in list {
+                    drawStroke(stroke, in: ctx, frame: pageFrame)
+                }
+            }
+        }
+    }
+
     /// V104 (#16): High-speed AABB-culled slice renderer for Zoom View Mode (and its blue
     /// auto-advance preview). Renders the exact document rectangle `docRect` (in page-width
     /// normalized units, spanning 1 or 2 adjacent pages seamlessly) into `outputSize` at `scale`.
@@ -436,24 +500,26 @@ enum PassivePageRenderer {
             ctx.fill(CGRect(origin: .zero, size: outputSize))
 
             let hasExplicitRects = (pageDocRects?.count == pages.count)
-            let pageRange: ClosedRange<Int>
-            if hasExplicitRects {
-                pageRange = 0...(pages.count - 1)
-            } else {
-                let firstPage = max(0, Int(floor(docRect.minY / max(0.01, fallbackStride))))
-                let lastPage = min(pages.count - 1, Int(floor(max(0, docRect.maxY) / max(0.01, fallbackStride))))
-                guard firstPage <= lastPage else { return }
-                pageRange = firstPage...lastPage
+            var fallbackRects: [CGRect] = []
+            if !hasExplicitRects {
+                fallbackRects.reserveCapacity(pages.count)
+                var curY: CGFloat = 0
+                for page in pages {
+                    let h = max(0.05, page.template.aspectRatio)
+                    fallbackRects.append(CGRect(x: 0, y: curY, width: 1.0, height: h))
+                    curY += h + pageGapNorm
+                }
             }
+            let pageRange: ClosedRange<Int> = 0...(pages.count - 1)
 
             for pIdx in pageRange {
                 let pDocRect: CGRect
                 if let explicit = pageDocRects, explicit.indices.contains(pIdx) {
                     pDocRect = explicit[pIdx]
                 } else {
-                    pDocRect = CGRect(x: 0, y: CGFloat(pIdx) * fallbackStride,
-                                      width: 1.0, height: fallbackAspect)
+                    pDocRect = fallbackRects[pIdx]
                 }
+                guard pDocRect.intersects(docRect) else { continue }
                 let pageScreenRect = CGRect(
                     x: (pDocRect.minX - docRect.minX) * pxPerDocUnitX,
                     y: (pDocRect.minY - docRect.minY) * pxPerDocUnitY,
@@ -571,7 +637,8 @@ enum PassivePageRenderer {
             return
         }
         if stroke.tool == .pencil {
-            PencilGrain.drawStroke(stroke, in: ctx, pageFrame: frame, opacity: 1)
+            // V108 (#9): Native PencilKit Crayon ("Wachsmalstift") rasterization!
+            PencilKitProjectionView.renderCrayonStroke(stroke, in: ctx, pageFrame: frame)
             return
         }
 

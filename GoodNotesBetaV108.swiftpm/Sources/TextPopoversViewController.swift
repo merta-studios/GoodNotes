@@ -2477,36 +2477,73 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
 
 // MARK: - 7. Bar 2 Rightmost "..." ("Mehr") Popover (V93 / V105 #24)
 
+enum PageRotationDirection {
+    case clockwise90
+    case counterClockwise90
+    case rotate180
+}
+
 final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
     /// V105 (#22): Opens "Mehr Vorlagen" to change the active page's template.
     var onChangeTemplate: (() -> Void)?
+    /// V108 (#11): Rotates the active page + all its strokes/objects by 90° CW, 90° CCW, or 180° (undoable).
+    var onRotatePage: ((PageRotationDirection) -> Void)?
     /// V105 (#24): Hides Bar 1, Bar 2, and Bar 3 off-screen leaving only the top-left reveal button.
     var onHideTopBars: (() -> Void)?
 
+    private enum SubPage {
+        case main
+        case rotate
+        case settings
+    }
+
+    private var currentSubPage: SubPage = .main
+
     private let titleLabel = UILabel()
+    private let backButton = GlassBackButton(frame: .zero)
     private let closeButton = GlassCloseButton(frame: .zero)
+    private let pageClipContainer = UIView()
+
+    // Main subpage
+    private let mainContainer = UIView()
     private let changeTemplateButton = RoundedActionButton(frame: .zero)
-    private let rowDivider = UIView()
+    private let mainDivider1 = UIView()
+    private let rotatePageButton = RoundedActionButton(frame: .zero)
+    private let mainDivider2 = UIView()
     private let hideTopBarsButton = RoundedActionButton(frame: .zero)
+    private let settingsButton = RoundedActionButton(frame: .zero)
+
+    // "Seite drehen" subpage
+    private let rotateContainer = UIView()
+    private let rotateRightButton = RoundedActionButton(frame: .zero)
+    private let rotateDivider1 = UIView()
+    private let rotateLeftButton = RoundedActionButton(frame: .zero)
+    private let rotateDivider2 = UIView()
+    private let rotate180Button = RoundedActionButton(frame: .zero)
+
+    // "Einstellungen" placeholder subpage
+    private let settingsContainer = UIView()
+    private let settingsPlaceholderIcon = UIImageView()
+    private let settingsPlaceholderLabel = UILabel()
 
     init(height: CGFloat) {
         super.init(nibName: nil, bundle: nil)
         // Slightly narrower than the Lasso popover (390 pt) and extending to the bottom screen edge.
-        preferredContentSize = CGSize(width: 344, height: max(240, height))
+        preferredContentSize = CGSize(width: 344, height: max(260, height))
     }
     required init?(coder: NSCoder) { fatalError("Use init(height:)") }
 
-    private func makeRowIcon(assetName: String, fallbackSymbol: String) -> UIImage? {
+    private func makeRowIcon(assetName: String, fallbackSymbol: String, size: CGFloat = 22) -> UIImage? {
         if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
-            return UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
-                raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
+            return UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: size, height: size))
             }.withRenderingMode(.alwaysOriginal)
         }
         return UIImage(systemName: fallbackSymbol,
-                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.72, weight: .medium))?
             .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
     }
 
@@ -2520,47 +2557,244 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         titleLabel.textAlignment = .center
         view.addSubview(titleLabel)
 
+        backButton.isHidden = true
+        backButton.alpha = 0
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        view.addSubview(backButton)
+
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(closeButton)
 
-        // V106 (#13): Exact PenPalette Settings RoundedActionButton grouped row design!
+        pageClipContainer.backgroundColor = .clear
+        pageClipContainer.clipsToBounds = true
+        view.addSubview(pageClipContainer)
+
+        // --- Main Subpage ---
+        mainContainer.backgroundColor = .clear
+        pageClipContainer.addSubview(mainContainer)
+
+        // Group 1: Vorlage ändern / Seite drehen / Obere Leiste ausblenden
         changeTemplateButton.setLabel("Vorlage ändern")
         changeTemplateButton.setLeadingIcon(makeRowIcon(assetName: "G14ChangeTemplateGreen",
                                                         fallbackSymbol: "doc.plaintext"))
         changeTemplateButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         changeTemplateButton.addTarget(self, action: #selector(changeTemplateTapped), for: .touchUpInside)
-        view.addSubview(changeTemplateButton)
+        mainContainer.addSubview(changeTemplateButton)
+
+        rotatePageButton.setLabel("Seite drehen")
+        rotatePageButton.setLeadingIcon(makeRowIcon(assetName: "G13RotatePageGreen",
+                                                    fallbackSymbol: "rotate.right"))
+        rotatePageButton.showsArrow = true
+        rotatePageButton.arrowTintColor = AppTheme.muted
+        rotatePageButton.layer.maskedCorners = []
+        rotatePageButton.addTarget(self, action: #selector(openRotateSubpage), for: .touchUpInside)
+        mainContainer.addSubview(rotatePageButton)
 
         hideTopBarsButton.setLabel("Obere Leiste ausblenden")
         hideTopBarsButton.setLeadingIcon(makeRowIcon(assetName: "G17CollapseGreen",
                                                      fallbackSymbol: "chevron.up.circle"))
         hideTopBarsButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         hideTopBarsButton.addTarget(self, action: #selector(hideTopBarsTapped), for: .touchUpInside)
-        view.addSubview(hideTopBarsButton)
+        mainContainer.addSubview(hideTopBarsButton)
 
-        rowDivider.backgroundColor = AppTheme.border
-        rowDivider.isUserInteractionEnabled = false
-        view.addSubview(rowDivider)
+        for div in [mainDivider1, mainDivider2, rotateDivider1, rotateDivider2] {
+            div.backgroundColor = AppTheme.border
+            div.isUserInteractionEnabled = false
+        }
+        mainContainer.addSubview(mainDivider1)
+        mainContainer.addSubview(mainDivider2)
+
+        // Group 2: Einstellungen
+        settingsButton.setLabel("Einstellungen")
+        settingsButton.setLeadingIcon(makeRowIcon(assetName: "G15SettingsGreen",
+                                                  fallbackSymbol: "gearshape"))
+        settingsButton.showsArrow = true
+        settingsButton.arrowTintColor = AppTheme.muted
+        settingsButton.layer.maskedCorners = [
+            .layerMinXMinYCorner, .layerMaxXMinYCorner,
+            .layerMinXMaxYCorner, .layerMaxXMaxYCorner
+        ]
+        settingsButton.addTarget(self, action: #selector(openSettingsSubpage), for: .touchUpInside)
+        mainContainer.addSubview(settingsButton)
+
+        // --- "Seite drehen" Subpage ---
+        rotateContainer.backgroundColor = .clear
+        rotateContainer.isHidden = true
+        pageClipContainer.addSubview(rotateContainer)
+
+        rotateRightButton.setLabel("90° nach rechts drehen")
+        rotateRightButton.setLeadingIcon(makeRowIcon(assetName: "G13RotateRightGreen",
+                                                     fallbackSymbol: "rotate.right"))
+        rotateRightButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        rotateRightButton.addTarget(self, action: #selector(rotateRightTapped), for: .touchUpInside)
+        rotateContainer.addSubview(rotateRightButton)
+
+        rotateLeftButton.setLabel("90° nach links drehen")
+        rotateLeftButton.setLeadingIcon(makeRowIcon(assetName: "G13RotateLeftGreen",
+                                                    fallbackSymbol: "rotate.left"))
+        rotateLeftButton.layer.maskedCorners = []
+        rotateLeftButton.addTarget(self, action: #selector(rotateLeftTapped), for: .touchUpInside)
+        rotateContainer.addSubview(rotateLeftButton)
+
+        rotate180Button.setLabel("Um 180° drehen")
+        rotate180Button.setLeadingIcon(makeRowIcon(assetName: "G13Rotate180Green",
+                                                   fallbackSymbol: "arrow.triangle.2.circlepath"))
+        rotate180Button.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        rotate180Button.addTarget(self, action: #selector(rotate180Tapped), for: .touchUpInside)
+        rotateContainer.addSubview(rotate180Button)
+
+        rotateContainer.addSubview(rotateDivider1)
+        rotateContainer.addSubview(rotateDivider2)
+
+        // --- "Einstellungen" Placeholder Subpage ---
+        settingsContainer.backgroundColor = .clear
+        settingsContainer.isHidden = true
+        pageClipContainer.addSubview(settingsContainer)
+
+        settingsPlaceholderIcon.image = makeRowIcon(assetName: "G15SettingsGreen",
+                                                    fallbackSymbol: "gearshape", size: 36)
+        settingsPlaceholderIcon.contentMode = .scaleAspectFit
+        settingsPlaceholderIcon.alpha = 0.72
+        settingsContainer.addSubview(settingsPlaceholderIcon)
+
+        settingsPlaceholderLabel.text = "Weitere Einstellungen folgen bald."
+        settingsPlaceholderLabel.font = AppTheme.futuraMedium(14)
+        settingsPlaceholderLabel.textColor = AppTheme.muted
+        settingsPlaceholderLabel.textAlignment = .center
+        settingsPlaceholderLabel.numberOfLines = 0
+        settingsContainer.addSubview(settingsPlaceholderLabel)
+    }
+
+    private func container(for subPage: SubPage) -> UIView {
+        switch subPage {
+        case .main: return mainContainer
+        case .rotate: return rotateContainer
+        case .settings: return settingsContainer
+        }
+    }
+
+    private func headerTitle(for subPage: SubPage) -> String {
+        switch subPage {
+        case .main: return "Mehr"
+        case .rotate: return "Seite drehen"
+        case .settings: return "Einstellungen"
+        }
+    }
+
+    private func navigate(to target: SubPage, forward: Bool) {
+        guard target != currentSubPage else { return }
+        let outgoing = container(for: currentSubPage)
+        let incoming = container(for: target)
+        currentSubPage = target
+        let width = max(1, pageClipContainer.bounds.width)
+        let offset = forward ? width : -width
+
+        incoming.isHidden = false
+        incoming.alpha = 0
+        incoming.transform = CGAffineTransform(translationX: offset, y: 0)
+        let showBack = (target != .main)
+        if showBack { backButton.isHidden = false }
+        titleLabel.text = headerTitle(for: target)
+
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.90,
+            initialSpringVelocity: 0.12,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            outgoing.transform = CGAffineTransform(translationX: -offset * 0.45, y: 0)
+            outgoing.alpha = 0
+            incoming.transform = .identity
+            incoming.alpha = 1
+            self.backButton.alpha = showBack ? 1 : 0
+        } completion: { _ in
+            outgoing.isHidden = true
+            outgoing.transform = .identity
+            outgoing.alpha = 1
+            if !showBack { self.backButton.isHidden = true }
+        }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
-        guard w > 1 else { return }
-        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        let h = view.bounds.height
+        guard w > 1, h > 1 else { return }
+
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        titleLabel.frame = CGRect(x: 68, y: 15, width: max(1, w - 136), height: 38)
         closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+
+        let clipY: CGFloat = 68
+        let clipFrame = CGRect(x: 0, y: clipY, width: w, height: max(1, h - clipY))
+        pageClipContainer.frame = clipFrame
+        for sub in [mainContainer, rotateContainer, settingsContainer] {
+            sub.bounds = CGRect(origin: .zero, size: clipFrame.size)
+            sub.center = CGPoint(x: clipFrame.width * 0.5, y: clipFrame.height * 0.5)
+        }
+
         let rowH: CGFloat = 50
         let listW = max(120, w - 24)
-        let topY: CGFloat = 70
+        let topY: CGFloat = 4
+
+        // Main subpage rows
         changeTemplateButton.setRestingFrame(CGRect(x: 12, y: topY, width: listW, height: rowH))
-        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: topY + rowH, width: listW, height: rowH))
-        rowDivider.frame = CGRect(x: 12, y: topY + rowH - 0.5, width: listW, height: 1)
+        mainDivider1.frame = CGRect(x: 12, y: topY + rowH - 0.5, width: listW, height: 1)
+        rotatePageButton.setRestingFrame(CGRect(x: 12, y: topY + rowH, width: listW, height: rowH))
+        mainDivider2.frame = CGRect(x: 12, y: topY + rowH * 2 - 0.5, width: listW, height: 1)
+        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: topY + rowH * 2, width: listW, height: rowH))
+
+        let settingsY = topY + rowH * 3 + 16
+        settingsButton.setRestingFrame(CGRect(x: 12, y: settingsY, width: listW, height: rowH))
+
+        // Rotate subpage rows
+        rotateRightButton.setRestingFrame(CGRect(x: 12, y: topY, width: listW, height: rowH))
+        rotateDivider1.frame = CGRect(x: 12, y: topY + rowH - 0.5, width: listW, height: 1)
+        rotateLeftButton.setRestingFrame(CGRect(x: 12, y: topY + rowH, width: listW, height: rowH))
+        rotateDivider2.frame = CGRect(x: 12, y: topY + rowH * 2 - 0.5, width: listW, height: 1)
+        rotate180Button.setRestingFrame(CGRect(x: 12, y: topY + rowH * 2, width: listW, height: rowH))
+
+        // Settings placeholder subpage
+        let midY = max(68, clipFrame.height * 0.28)
+        settingsPlaceholderIcon.frame = CGRect(x: (w - 36) * 0.5, y: midY, width: 36, height: 36)
+        settingsPlaceholderLabel.frame = CGRect(x: 28, y: midY + 46, width: max(80, w - 56), height: 42)
     }
 
     @objc private func changeTemplateTapped() {
         onInteraction?(changeTemplateButton, changeTemplateButton.wasPressedByPencil)
         PopoverChrome.dismiss(self)
         onChangeTemplate?()
+    }
+
+    @objc private func openRotateSubpage() {
+        onInteraction?(rotatePageButton, rotatePageButton.wasPressedByPencil)
+        navigate(to: .rotate, forward: true)
+    }
+
+    @objc private func openSettingsSubpage() {
+        onInteraction?(settingsButton, settingsButton.wasPressedByPencil)
+        navigate(to: .settings, forward: true)
+    }
+
+    @objc private func backTapped() {
+        onInteraction?(backButton, backButton.wasPressedByPencil)
+        navigate(to: .main, forward: false)
+    }
+
+    @objc private func rotateRightTapped() {
+        onInteraction?(rotateRightButton, rotateRightButton.wasPressedByPencil)
+        onRotatePage?(.clockwise90)
+    }
+
+    @objc private func rotateLeftTapped() {
+        onInteraction?(rotateLeftButton, rotateLeftButton.wasPressedByPencil)
+        onRotatePage?(.counterClockwise90)
+    }
+
+    @objc private func rotate180Tapped() {
+        onInteraction?(rotate180Button, rotate180Button.wasPressedByPencil)
+        onRotatePage?(.rotate180)
     }
 
     @objc private func hideTopBarsTapped() {

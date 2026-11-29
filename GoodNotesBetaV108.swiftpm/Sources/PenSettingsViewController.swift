@@ -1,4 +1,5 @@
 import UIKit
+import PencilKit
 
 // Hosted in NotebookView's AccessoryBubble, anchored to its Bar-3 control.
 // Every option is backed by PenSettingsStore; height follows its subtype.
@@ -1042,27 +1043,48 @@ private final class PenWavePreview: UIView {
                 ctx.strokePath()
             }
         } else if family == .pencil {
-            ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
-            // Dense overlapping colored-pencil stamps showcasing authentic dry
-            // paper-tooth grain: whisper-light touch on left, rich bold press in
-            // the middle, and broad tilted shading on the right.
-            let steps = 150
-            for i in 0...steps {
-                let t = CGFloat(i) / CGFloat(steps)
+            // V108 (#9): Render preview wave with Apple's native PencilKit Crayon (.crayon)
+            // so the Buntstift preview matches the native Wachsmalstift drawn on canvas!
+            let resolvedColor = color.resolvedColor(with: traitCollection)
+            let sampleCount = 72
+            var pkPoints: [PKStrokePoint] = []
+            pkPoints.reserveCapacity(sampleCount + 1)
+            let basePointSize = max(6.0, min(20.0, width * 2.2))
+            for i in 0...sampleCount {
+                let t = CGFloat(i) / CGFloat(sampleCount)
                 let step = t * 36
                 let a = min(35, Int(step))
-                let point = CGPoint(x: points[a].x + (points[a + 1].x - points[a].x) * (step - CGFloat(a)),
-                                    y: points[a].y + (points[a + 1].y - points[a].y) * (step - CGFloat(a)))
-                let diameter = max(3.6, width * 1.45)
-                let force: CGFloat = 0.16 + 0.78 * pow(sin(.pi * t), 0.9)
-                let altitude: CGFloat = t > 0.60 ? (.pi / 2 - (t - 0.60) * 2.6) : (.pi / 2)
-                PencilGrain.draw(in: ctx, at: point, diameter: diameter,
-                    altitude: max(0.30, altitude),
-                    azimuth: atan2(points[a + 1].y - points[a].y,
-                                   points[a + 1].x - points[a].x),
+                let frac = step - CGFloat(a)
+                let pt = CGPoint(x: points[a].x + (points[a + 1].x - points[a].x) * frac,
+                                 y: points[a].y + (points[a + 1].y - points[a].y) * frac)
+                let force: CGFloat = 0.25 + 0.72 * pow(sin(.pi * t), 0.85)
+                let altitude: CGFloat = t > 0.60 ? max(0.32, .pi / 2 - (t - 0.60) * 2.3) : (.pi / 2)
+                let tiltFactor: CGFloat = 1 + max(0, (.pi / 2 - altitude) / (.pi / 2)) * 0.9
+                let diam = basePointSize * (0.85 + 0.28 * sqrt(force)) * tiltFactor
+                let az = atan2(points[a + 1].y - points[a].y, points[a + 1].x - points[a].x)
+                pkPoints.append(PKStrokePoint(
+                    location: pt,
+                    timeOffset: Double(i) / 60.0,
+                    size: CGSize(width: diam, height: diam),
+                    opacity: min(1.0, 0.30 + 0.70 * force),
                     force: force,
-                    seed: UInt64(i + 1) &* 0x9e3779b97f4a7c15,
-                    previewQuality: true)
+                    azimuth: az,
+                    altitude: altitude))
+            }
+            let pkStroke = PKStroke(
+                ink: PKInk(.crayon, color: resolvedColor),
+                path: PKStrokePath(controlPoints: pkPoints, creationDate: Date()))
+            let drawing = PKDrawing(strokes: [pkStroke])
+            var crayonImage: UIImage?
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                crayonImage = drawing.image(from: bounds, scale: max(2, traitCollection.displayScale))
+            }
+            if let cgImg = crayonImage?.cgImage {
+                ctx.saveGState()
+                ctx.translateBy(x: bounds.minX, y: bounds.maxY)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.draw(cgImg, in: CGRect(origin: .zero, size: bounds.size))
+                ctx.restoreGState()
             }
         } else if kind == "fountain" && family == .main {
             let forces: [CGFloat] = points.indices.map { i in

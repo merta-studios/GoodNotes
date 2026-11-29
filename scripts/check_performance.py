@@ -149,12 +149,11 @@ assert "rebakeInkRegion(dirty, previousStrokeCount: inkLayerCount)" in commit
 assert "private func commitSelectionMutation" in source
 assert "rasterAlreadyUpdated" in source
 
-# P3: pre-baked paper-tooth mask stamping along segment subdivisions.
+# P3: V108 (#9) upgraded Buntstift to native Metal PencilKit Crayon rendering.
 pencil_render = method_body("if stroke.tool == .pencil && !stroke.isClosedFragment {",
                             "if points.count == 1 {")
-assert "PencilGrain.stampStep(" in pencil_render
+assert "PencilKitProjectionView.renderCrayonStroke(" in pencil_render
 assert "estimatedSteps" not in pencil_render
-assert "PencilGrain.draw(in: ctx" in pencil_render
 assert "PencilGrainAtlas" not in source
 
 # P4 source-shape checks: preserve endpoints and associated pose/width while
