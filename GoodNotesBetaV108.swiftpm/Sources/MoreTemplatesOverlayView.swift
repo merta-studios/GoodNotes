@@ -338,12 +338,12 @@ final class TemplateCardButton: AccessoryButton {
             }
         }
 
-        // V107 (#11): Blue round checkmark badge (Browse) or gray selection circle (Edit)
-        // positioned cleanly at the bottom-right corner of the paper preview!
+        // V107 (#11) / V108 (#8): Crisp blue round checkmark badge (Browse) or gray selection circle (Edit)
+        // cleanly tucked at the bottom-right corner of the paper preview without clipping on narrow/landscape cards!
         let badgeSize: CGFloat = 24
-        let bx = min(w - badgeSize - 2, max(2, previewShadowWrap.frame.maxX - badgeSize * 0.72))
-        let by = min(previewArea.maxY - badgeSize * 0.65,
-                     max(2, previewShadowWrap.frame.maxY - badgeSize * 0.72))
+        let bx = min(w - badgeSize - 3, max(3, previewShadowWrap.frame.maxX - badgeSize + 5))
+        let by = min(previewArea.maxY - badgeSize + 2,
+                     max(3, previewShadowWrap.frame.maxY - badgeSize + 5))
         selectionBadge.frame = CGRect(x: bx, y: by, width: badgeSize, height: badgeSize)
     }
 
@@ -417,6 +417,17 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var draggingPaperGhostView: UIView?
     private var draggingPaperTouchOffset: CGPoint = .zero
     private var highlightedDropCategoryID: String?
+    /// V108 (#8): Crisp vertical insertion bar + edge auto-scroll timer during Edit paper drag-and-drop.
+    private let paperDropIndicatorView: UIView = {
+        let v = UIView()
+        v.backgroundColor = .systemBlue
+        v.layer.cornerRadius = 1.5
+        v.isUserInteractionEnabled = false
+        v.isHidden = true
+        return v
+    }()
+    private var paperDragAutoScrollLink: CADisplayLink?
+    private var paperDragLastPanelY: CGFloat = 0
 
     // Modal Chrome
     private let backdropView = UIView()
@@ -871,6 +882,57 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         updateDeleteButtonAppearance()
         rebuildCategorySections()
         refreshHeroAndSettings()
+
+        // V108 (#8): Keep custom-size and import-title text fields visible above the iPad keyboard.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardFrameChange(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillHide(_:)),
+            name: UIResponder.keyboardWillHideNotification,
+            object: nil)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        paperDragAutoScrollLink?.invalidate()
+        paperDragAutoScrollLink = nil
+    }
+
+    @objc private func handleKeyboardFrameChange(_ note: Notification) {
+        guard let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let localEnd = convert(endFrame, from: nil)
+        let overlap = max(0, panel.frame.maxY - localEnd.minY)
+        let bottomInset = overlap > 0 ? (overlap + 16) : 0
+        bodyScrollView.contentInset.bottom = bottomInset
+        bodyScrollView.verticalScrollIndicatorInsets.bottom = bottomInset
+        importScrollView.contentInset.bottom = bottomInset
+        importScrollView.verticalScrollIndicatorInsets.bottom = bottomInset
+        if overlap > 0 {
+            let activeScroll = importScrollView.isHidden ? bodyScrollView : importScrollView
+            if let responder = findFirstResponder(in: activeScroll) {
+                let rect = responder.convert(responder.bounds, to: activeScroll).insetBy(dx: 0, dy: -20)
+                activeScroll.scrollRectToVisible(rect, animated: true)
+            }
+        }
+    }
+
+    @objc private func handleKeyboardWillHide(_ note: Notification) {
+        bodyScrollView.contentInset.bottom = 0
+        bodyScrollView.verticalScrollIndicatorInsets.bottom = 0
+        importScrollView.contentInset.bottom = 0
+        importScrollView.verticalScrollIndicatorInsets.bottom = 0
+    }
+
+    private func findFirstResponder(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for sub in view.subviews {
+            if let found = findFirstResponder(in: sub) { return found }
+        }
+        return nil
     }
 
     private enum GroupedRowPosition { case top, middle, bottom, single }
@@ -1013,10 +1075,26 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         return UIMenu(title: "Ausrichtung", children: actions)
     }
 
+    private static func colorSwatchImage(for color: UIColor) -> UIImage {
+        let size = CGSize(width: 18, height: 18)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = UIScreen.main.scale
+        fmt.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 1.2, dy: 1.2)
+            ctx.cgContext.setFillColor(color.cgColor)
+            ctx.cgContext.fillEllipse(in: rect)
+            ctx.cgContext.setStrokeColor(UIColor.label.withAlphaComponent(0.28).cgColor)
+            ctx.cgContext.setLineWidth(1.0)
+            ctx.cgContext.strokeEllipse(in: rect)
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
     private func buildColorMenu() -> UIMenu {
         var actions: [UIAction] = PagePaperColor.presetSwatches.map { preset in
             UIAction(
                 title: preset.title,
+                image: Self.colorSwatchImage(for: preset.backgroundColor),
                 state: selectedColor == preset ? .on : .off
             ) { [weak self] _ in
                 guard let self else { return }
@@ -1025,9 +1103,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 self.refreshAllCategoryPreviews()
             }
         }
+        let customImg: UIImage? = selectedColor == .custom
+            ? Self.colorSwatchImage(for: PaperHexColor.color(fromHex: customColorHex) ?? .white)
+            : UIImage(systemName: "paintpalette")
         actions.append(UIAction(
             title: "Eigene Farbe wählen…",
-            image: UIImage(systemName: "paintpalette"),
+            image: customImg,
             state: selectedColor == .custom ? .on : .off
         ) { [weak self] _ in
             self?.presentCustomColorPicker()
@@ -1170,7 +1251,49 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func refreshImportPreviewUI() {
         guard let draft = pendingImportDraft else { return }
-        importPreviewImageView.image = draft.image
+        // V108 (#8): Live preview reflects the chosen target paper aspect ratio (Originalgröße, A4, A5, Custom…)
+        let targetMM: CGSize
+        if let preset = draft.selectedSize {
+            if preset == .custom {
+                targetMM = CGSize(width: CGFloat(max(20.0, draft.customWidthMM)),
+                                  height: CGFloat(max(20.0, draft.customHeightMM)))
+            } else {
+                let orient: PageOrientation = draft.naturalSizeMM.width > draft.naturalSizeMM.height ? .landscape : .portrait
+                let dims = preset.dimensions(for: orient)
+                targetMM = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
+            }
+        } else {
+            targetMM = draft.naturalSizeMM
+        }
+        let targetAspect = max(0.2, min(4.0, targetMM.height / max(1, targetMM.width)))
+        let naturalAspect = draft.image.size.height / max(1, draft.image.size.width)
+        if abs(targetAspect - naturalAspect) > 0.03 {
+            let canvasW: CGFloat = 420
+            let canvasH = round(canvasW * targetAspect)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.opaque = true
+            fmt.scale = UIScreen.main.scale
+            importPreviewImageView.image = UIGraphicsImageRenderer(
+                size: CGSize(width: canvasW, height: canvasH), format: fmt
+            ).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
+                let fitW: CGFloat
+                let fitH: CGFloat
+                if canvasW / canvasH > (1 / naturalAspect) {
+                    fitH = canvasH
+                    fitW = fitH / naturalAspect
+                } else {
+                    fitW = canvasW
+                    fitH = fitW * naturalAspect
+                }
+                draft.image.draw(in: CGRect(x: (canvasW - fitW) * 0.5,
+                                            y: (canvasH - fitH) * 0.5,
+                                            width: fitW, height: fitH))
+            }
+        } else {
+            importPreviewImageView.image = draft.image
+        }
         if !importTitleField.isFirstResponder {
             importTitleField.text = draft.title
         }
@@ -1404,22 +1527,25 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func updateDeleteButtonAppearance() {
-        let hasSelection = totalSelectedEditCount > 0
+        let count = totalSelectedEditCount
+        let hasSelection = count > 0
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
         let fg: UIColor
         if hasSelection {
-            bg = dark ? UIColor(red: 0.48, green: 0.12, blue: 0.14, alpha: 1)
-                      : UIColor(red: 0.24, green: 0.24, blue: 0.27, alpha: 1)
-            fg = dark ? .white : UIColor(red: 1.0, green: 0.45, blue: 0.45, alpha: 1)
+            // V108 (#8): Clear destructive red pill with live selection count so deleting is unmistakable.
+            bg = UIColor.systemRed
+            fg = .white
         } else {
-            bg = dark ? UIColor(white: 0.22, alpha: 1) : UIColor(white: 0.84, alpha: 1)
+            bg = dark ? UIColor(white: 0.22, alpha: 1) : UIColor(white: 0.86, alpha: 1)
             fg = AppTheme.muted
         }
-        configureHeaderPillButton(deleteSelectedButton, title: "Löschen",
+        let title = hasSelection ? "Löschen (\(count))" : "Löschen"
+        configureHeaderPillButton(deleteSelectedButton, title: title,
                                   bg: bg, fg: fg, prominent: hasSelection)
         deleteSelectedButton.isEnabled = hasSelection
         deleteSelectedButton.alpha = hasSelection ? 1.0 : 0.48
+        setNeedsLayout()
     }
 
     private func updateResetButtonState() {
@@ -1528,16 +1654,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             guard let ghost = draggingPaperGhostView else { return }
             ghost.center = CGPoint(x: locInPanel.x + draggingPaperTouchOffset.x,
                                    y: locInPanel.y + draggingPaperTouchOffset.y)
-            let targetCatID = categoryID(atPanelPoint: ghost.center)
-            if targetCatID != highlightedDropCategoryID {
-                highlightedDropCategoryID = targetCatID
-                for entry in categoryEntries {
-                    let isTarget = (entry.categoryID == targetCatID)
-                    entry.containerView.backgroundColor = isTarget
-                        ? UIColor.systemBlue.withAlphaComponent(0.08)
-                        : .clear
-                }
-            }
+            paperDragLastPanelY = locInPanel.y
+            startPaperDragAutoScrollIfNeeded()
+            updatePaperDropFeedback(atPanelPoint: ghost.center)
         case .ended:
             if let source = draggingPaperSource, let ghost = draggingPaperGhostView {
                 let dropPt = ghost.center
@@ -1574,6 +1693,88 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
+    private func updatePaperDropFeedback(atPanelPoint dropPt: CGPoint) {
+        let destEntry = categoryEntry(atPanelPoint: dropPt)
+        let targetCatID = destEntry?.categoryID
+        if targetCatID != highlightedDropCategoryID {
+            highlightedDropCategoryID = targetCatID
+            for entry in categoryEntries {
+                let isTarget = (entry.categoryID == targetCatID)
+                entry.containerView.backgroundColor = isTarget
+                    ? UIColor.systemBlue.withAlphaComponent(0.08)
+                    : .clear
+            }
+        }
+        guard let destEntry else {
+            paperDropIndicatorView.isHidden = true
+            return
+        }
+        let ptInScroll = panel.convert(dropPt, to: destEntry.cardsScroll)
+        var destIndex = destEntry.cards.count
+        for (idx, existingCard) in destEntry.cards.enumerated() {
+            if ptInScroll.x < existingCard.center.x {
+                destIndex = idx
+                break
+            }
+        }
+        let barX: CGFloat
+        if destEntry.cards.isEmpty {
+            barX = 20
+        } else if destIndex == 0 {
+            barX = max(8, destEntry.cards[0].frame.minX - 7)
+        } else if destIndex >= destEntry.cards.count {
+            barX = destEntry.cards[destEntry.cards.count - 1].frame.maxX + 5
+        } else {
+            barX = (destEntry.cards[destIndex - 1].frame.maxX + destEntry.cards[destIndex].frame.minX) * 0.5 - 1.5
+        }
+        if paperDropIndicatorView.superview !== destEntry.cardsScroll {
+            paperDropIndicatorView.removeFromSuperview()
+            destEntry.cardsScroll.addSubview(paperDropIndicatorView)
+        }
+        paperDropIndicatorView.frame = CGRect(x: barX, y: 10, width: 3, height: 118)
+        paperDropIndicatorView.isHidden = false
+        destEntry.cardsScroll.bringSubviewToFront(paperDropIndicatorView)
+    }
+
+    private func startPaperDragAutoScrollIfNeeded() {
+        let topZone = headerBar.frame.maxY + 48
+        let bottomZone = panel.bounds.height - 48
+        let needsScroll = paperDragLastPanelY < topZone || paperDragLastPanelY > bottomZone
+        if needsScroll && paperDragAutoScrollLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(stepPaperDragAutoScroll))
+            link.add(to: .main, forMode: .common)
+            paperDragAutoScrollLink = link
+        } else if !needsScroll, let link = paperDragAutoScrollLink {
+            link.invalidate()
+            paperDragAutoScrollLink = nil
+        }
+    }
+
+    @objc private func stepPaperDragAutoScroll() {
+        guard let ghost = draggingPaperGhostView else {
+            paperDragAutoScrollLink?.invalidate()
+            paperDragAutoScrollLink = nil
+            return
+        }
+        let topZone = headerBar.frame.maxY + 48
+        let bottomZone = panel.bounds.height - 48
+        var deltaY: CGFloat = 0
+        if paperDragLastPanelY < topZone {
+            let t = min(1, (topZone - paperDragLastPanelY) / 48)
+            deltaY = -7.5 * t
+        } else if paperDragLastPanelY > bottomZone {
+            let t = min(1, (paperDragLastPanelY - bottomZone) / 48)
+            deltaY = 7.5 * t
+        }
+        guard abs(deltaY) > 0.1 else { return }
+        let maxY = max(0, bodyScrollView.contentSize.height - bodyScrollView.bounds.height)
+        let nextY = min(maxY, max(0, bodyScrollView.contentOffset.y + deltaY))
+        if abs(nextY - bodyScrollView.contentOffset.y) > 0.1 {
+            bodyScrollView.contentOffset.y = nextY
+            updatePaperDropFeedback(atPanelPoint: ghost.center)
+        }
+    }
+
     private func categoryEntry(atPanelPoint pt: CGPoint) -> CategorySectionEntry? {
         for entry in categoryEntries {
             let rectInPanel = entry.containerView.convert(entry.containerView.bounds, to: panel)
@@ -1589,6 +1790,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func finishPaperDragCleanup(rebuild: Bool) {
+        paperDragAutoScrollLink?.invalidate()
+        paperDragAutoScrollLink = nil
+        paperDropIndicatorView.isHidden = true
+        paperDropIndicatorView.removeFromSuperview()
         bodyScrollView.isScrollEnabled = true
         for entry in categoryEntries {
             entry.cardsScroll.isScrollEnabled = entry.cardsScroll.contentSize.width > entry.cardsScroll.bounds.width + 1
@@ -1686,7 +1891,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         confirmButton.frame = CGRect(x: panelW - 14 - btnSide, y: btnY, width: btnSide, height: btnSide)
 
         editDoneButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
-        let delW: CGFloat = 104
+        let delFitW = ceil(deleteSelectedButton.sizeThatFits(CGSize(width: 170, height: btnSide)).width)
+        let delW = max(104, min(156, delFitW + 6))
         deleteSelectedButton.frame = CGRect(x: panelW - 14 - delW, y: btnY, width: delW, height: btnSide)
 
         importBackButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
@@ -1970,6 +2176,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     func dismissAnimated(completion: (() -> Void)? = nil) {
+        paperDragAutoScrollLink?.invalidate()
+        paperDragAutoScrollLink = nil
         endEditing(true)
         UIView.animate(withDuration: 0.18, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
