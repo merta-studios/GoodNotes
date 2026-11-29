@@ -4955,7 +4955,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             scrubCount = count
             layoutUndoTimeline(animateSnap: count != previousCount)
             guard count != previousCount else { return }
-            let previousPage = page.strokes
             if count == 0 {
                 page.strokes = original
             } else {
@@ -5060,16 +5059,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         scrubPreviewAwaitingSwap = false
         scrubPreviewRenderToken &+= 1
         let token = scrubPreviewRenderToken
-        let previewPage = NotebookPage(strokes: strokes, template: page.template)
+        let template = page.template
         let sheetSize = activePaperSheet.bounds.size
         guard sheetSize.width > 1, sheetSize.height > 1 else { return }
         let renderScale = min(window?.screen.scale ?? UIScreen.main.scale, 1.5)
+        let pixelSize = CGSize(width: max(8, round(sheetSize.width * renderScale)),
+                               height: max(8, round(sheetSize.height * renderScale)))
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.scrubPreviewRenderToken == token else { return }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let image = PassivePageRenderer.renderPage(previewPage,
-                                                           size: sheetSize,
-                                                           scale: renderScale)
+                let image = PassivePageRenderer.render(strokes: strokes,
+                                                       template: template,
+                                                       pixelSize: pixelSize)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.scrubPreviewRenderToken == token else { return }
                     guard self.scrubOriginal != nil || self.squeezeScrubOriginal != nil else { return }
