@@ -1,0 +1,2642 @@
+import UIKit
+
+// MARK: - Shared Zero-Flicker Page Slide Helper (V91)
+// Matches `PenSettingsViewController.transitionContent`: keeps both real UIKit
+// pages alive inside `pageWindow`, never sets `.frame` while transformed, and
+// uses bounds/center geometry so the slide never jumps or flickers.
+private func animateTextPageTransition(in pageWindow: UIView,
+                                       outgoing: UIView,
+                                       incoming: UIView,
+                                       forward: Bool,
+                                       targetWindowSize: CGSize,
+                                       onBegin: (() -> Void)? = nil,
+                                       onComplete: (() -> Void)? = nil) {
+    let shift = max(200, max(pageWindow.bounds.width, targetWindowSize.width)) * (forward ? 1 : -1)
+    outgoing.layer.removeAllAnimations()
+    incoming.layer.removeAllAnimations()
+
+    incoming.transform = .identity
+    incoming.bounds = CGRect(origin: .zero, size: targetWindowSize)
+    incoming.center = CGPoint(x: targetWindowSize.width * 0.5, y: targetWindowSize.height * 0.5)
+    incoming.setNeedsLayout()
+    incoming.layoutIfNeeded()
+
+    outgoing.isHidden = false
+    incoming.isHidden = false
+    incoming.transform = CGAffineTransform(translationX: shift, y: 0)
+
+    onBegin?()
+
+    UIView.animate(withDuration: 0.34, delay: 0,
+                   options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+        outgoing.transform = CGAffineTransform(translationX: -shift, y: 0)
+        incoming.transform = .identity
+    } completion: { _ in
+        outgoing.isHidden = true
+        outgoing.transform = .identity
+        incoming.transform = .identity
+        onComplete?()
+    }
+}
+
+// MARK: - Shared Connected Round Stepper Pill (Minus | Plus, zero gap)
+
+private final class ConnectedPillStepper: UIView {
+    let minusButton = AccessoryButton(frame: .zero)
+    let plusButton = AccessoryButton(frame: .zero)
+    private let divider = UIView()
+    var onDecrement: ((AccessoryButton) -> Void)?
+    var onIncrement: ((AccessoryButton) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = AppTheme.modeRest
+        layer.borderWidth = 0.8
+        layer.borderColor = AppTheme.border.cgColor
+        clipsToBounds = true
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
+        minusButton.restingColor = .clear
+        minusButton.setImage(UIImage(systemName: "minus", withConfiguration: cfg), for: .normal)
+        minusButton.tintColor = AppTheme.ink
+        minusButton.accessibilityLabel = "Verringern"
+        minusButton.addTarget(self, action: #selector(minusTapped), for: .touchUpInside)
+        addSubview(minusButton)
+
+        plusButton.restingColor = .clear
+        plusButton.setImage(UIImage(systemName: "plus", withConfiguration: cfg), for: .normal)
+        plusButton.tintColor = AppTheme.ink
+        plusButton.accessibilityLabel = "Erhöhen"
+        plusButton.addTarget(self, action: #selector(plusTapped), for: .touchUpInside)
+        addSubview(plusButton)
+
+        divider.backgroundColor = AppTheme.border
+        divider.isUserInteractionEnabled = false
+        addSubview(divider)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    @objc private func minusTapped() { onDecrement?(minusButton) }
+    @objc private func plusTapped() { onIncrement?(plusButton) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        layer.cornerRadius = h * 0.5
+        let halfW = floor((w - 1) * 0.5)
+        minusButton.frame = CGRect(x: 0, y: 0, width: halfW, height: h)
+        divider.frame = CGRect(x: halfW, y: 0, width: 1, height: h)
+        plusButton.frame = CGRect(x: halfW + 1, y: 0, width: max(1, w - halfW - 1), height: h)
+    }
+}
+
+// MARK: - Shared Horizontal Value Pill + Slider + Connected Stepper (Font Size & Line Spacing)
+
+private final class TextValueSliderRow: UIView, UITextFieldDelegate {
+    let pillContainer = UIView()
+    let textField = UITextField()
+    let slider = UISlider()
+    let stepper = ConnectedPillStepper(frame: .zero)
+
+    let minValue: Int
+    let maxValue: Int
+    let suffix: String
+    var onValueChange: ((Int) -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+
+    private(set) var value: Int
+    private var isEditingField = false
+
+    init(value: Int, minValue: Int, maxValue: Int, suffix: String) {
+        self.minValue = minValue
+        self.maxValue = maxValue
+        self.suffix = suffix
+        self.value = max(minValue, min(maxValue, value))
+        super.init(frame: .zero)
+
+        pillContainer.backgroundColor = AppTheme.modeRest
+        pillContainer.layer.borderWidth = 0.8
+        pillContainer.layer.borderColor = AppTheme.border.cgColor
+        pillContainer.clipsToBounds = true
+        let tap = UITapGestureRecognizer(target: self, action: #selector(focusTextField))
+        pillContainer.addGestureRecognizer(tap)
+        addSubview(pillContainer)
+
+        textField.font = AppTheme.futuraDemi(14.5)
+        textField.textColor = AppTheme.ink
+        textField.textAlignment = .center
+        textField.keyboardType = .numberPad
+        textField.returnKeyType = .done
+        textField.autocorrectionType = .no
+        textField.spellCheckingType = .no
+        textField.delegate = self
+        textField.addTarget(self, action: #selector(textDidChange), for: .editingChanged)
+        let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 42))
+        toolbar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "Fertig", style: .done, target: self, action: #selector(doneKeyboard))
+        ]
+        textField.inputAccessoryView = toolbar
+        pillContainer.addSubview(textField)
+
+        slider.minimumValue = Float(minValue)
+        slider.maximumValue = Float(maxValue)
+        slider.tintColor = AppTheme.selected
+        slider.addTarget(self, action: #selector(sliderMoved), for: .valueChanged)
+        addSubview(slider)
+
+        stepper.onDecrement = { [weak self] btn in
+            guard let self else { return }
+            self.onInteraction?(btn, btn.wasPressedByPencil)
+            self.setValue(self.value - 1, notify: true)
+        }
+        stepper.onIncrement = { [weak self] btn in
+            guard let self else { return }
+            self.onInteraction?(btn, btn.wasPressedByPencil)
+            self.setValue(self.value + 1, notify: true)
+        }
+        addSubview(stepper)
+        syncDisplay()
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(value:minValue:maxValue:suffix:)") }
+
+    func setValue(_ newValue: Int, notify: Bool) {
+        let clamped = max(minValue, min(maxValue, newValue))
+        value = clamped
+        syncDisplay()
+        if notify { onValueChange?(clamped) }
+    }
+
+    private func syncDisplay() {
+        slider.value = Float(value)
+        if !isEditingField {
+            textField.text = suffix.isEmpty ? "\(value)" : "\(value) \(suffix)"
+        }
+        stepper.minusButton.isEnabled = value > minValue
+        stepper.minusButton.alpha = value > minValue ? 1 : 0.35
+        stepper.plusButton.isEnabled = value < maxValue
+        stepper.plusButton.alpha = value < maxValue ? 1 : 0.35
+    }
+
+    @objc private func focusTextField() {
+        textField.becomeFirstResponder()
+    }
+
+    @objc private func doneKeyboard() {
+        textField.resignFirstResponder()
+    }
+
+    @objc private func sliderMoved() {
+        if isEditingField { textField.resignFirstResponder() }
+        let rounded = Int(slider.value.rounded())
+        if rounded != value { setValue(rounded, notify: true) }
+    }
+
+    @objc private func textDidChange() {
+        let raw = textField.text ?? ""
+        let digitsOnly = raw.filter { $0.isASCII && $0.isNumber }
+        if digitsOnly != raw {
+            textField.text = digitsOnly
+        }
+        guard !digitsOnly.isEmpty, let parsed = Int(digitsOnly) else { return }
+        let clamped = max(minValue, min(maxValue, parsed))
+        if parsed > maxValue {
+            textField.text = "\(maxValue)"
+        } else if parsed < minValue && digitsOnly.count >= "\(minValue)".count {
+            textField.text = "\(minValue)"
+        }
+        if clamped != value {
+            value = clamped
+            slider.value = Float(clamped)
+            onValueChange?(clamped)
+        }
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        isEditingField = true
+        textField.text = "\(value)"
+        DispatchQueue.main.async { [weak textField] in
+            textField?.selectAll(nil)
+        }
+    }
+
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange,
+                   replacementString string: String) -> Bool {
+        if string.isEmpty { return true }
+        let filtered = string.filter { $0.isASCII && $0.isNumber }
+        if filtered.isEmpty { return false }
+        let current = (textField.text ?? "") as NSString
+        let proposed = current.replacingCharacters(in: range, with: filtered)
+        if let parsed = Int(proposed), parsed > maxValue {
+            textField.text = "\(maxValue)"
+            textDidChange()
+            return false
+        }
+        return filtered == string
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        isEditingField = false
+        let digitsOnly = (textField.text ?? "").filter { $0.isASCII && $0.isNumber }
+        if let parsed = Int(digitsOnly) {
+            setValue(parsed, notify: true)
+        } else {
+            syncDisplay()
+        }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        let pillH: CGFloat = min(38, h)
+        let y = (h - pillH) * 0.5
+        let pillW: CGFloat = suffix.isEmpty ? 54 : 68
+        let stepperW: CGFloat = 82
+        let gap: CGFloat = 10
+
+        pillContainer.frame = CGRect(x: 0, y: y, width: pillW, height: pillH)
+        pillContainer.layer.cornerRadius = pillH * 0.5
+        textField.frame = pillContainer.bounds.insetBy(dx: 6, dy: 0)
+
+        stepper.frame = CGRect(x: max(0, w - stepperW), y: y, width: stepperW, height: pillH)
+
+        let sliderX = pillW + gap
+        let sliderW = max(40, stepper.frame.minX - gap - sliderX)
+        slider.frame = CGRect(x: sliderX, y: (h - 32) * 0.5, width: sliderW, height: 32)
+    }
+}
+
+// MARK: - Shared Pen-Thickness-Matched Settings Glass Button (V92)
+
+private func makeTextSettingsGlassButton() -> GlassBackButton {
+    let button = GlassBackButton(frame: .zero)
+    button.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+    button.accessibilityLabel = "Einstellungen"
+    return button
+}
+
+// MARK: - 1. Font Family Popover + Font Manager Modal (V92)
+
+final class TextFontFamilyPopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    var onSelectFont: ((String) -> Void)?
+    var onResetFont: (() -> Void)?
+    var onFontListChanged: (() -> Void)?
+    /// Hidden when opened from the Lasso Selection Bar; visible only in Text Tool Bar 3.
+    var hideSettingsButton: Bool = false {
+        didSet { if isViewLoaded { syncState(notifySize: false) } }
+    }
+
+    private var selectedFamily: String
+    private let defaultFamily: String
+    private var showingSettings = false
+    private var isTransitioning = false
+
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let backButton = GlassBackButton(frame: .zero)
+    private let settingsButton = makeTextSettingsGlassButton()
+    private let pageWindow = UIView()
+    private let mainContainer = UIView()
+    private let settingsContainer = UIView()
+    private let manageButton = RoundedActionButton(frame: .zero)
+    private let manageTitle = UILabel()
+    private let manageCount = UILabel()
+    private let manageChevron = UIImageView()
+    private let settingsDivider = UIView()
+    private let resetButton = RoundedActionButton(frame: .zero)
+
+    private var fontRows: [(family: String, button: RoundedActionButton, label: UILabel, check: UIImageView, divider: UIView?)] = []
+
+    init(selectedFamily: String, defaultFamily: String = TextToolPreferences.defaultFonts[0]) {
+        self.selectedFamily = selectedFamily
+        self.defaultFamily = defaultFamily
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = desiredSize(forSettings: false)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(selectedFamily:)") }
+
+    private func desiredSize(forSettings: Bool) -> CGSize {
+        if forSettings {
+            return CGSize(width: 296, height: 186)
+        }
+        let count = max(TextToolPreferences.minFonts, TextToolPreferences.shared.fontList.count)
+        let rowH: CGFloat = 50
+        return CGSize(width: 296, height: 74 + CGFloat(count) * rowH + 14)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.font = AppTheme.futuraDemi(19)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        view.addSubview(backButton)
+
+        settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
+        view.addSubview(settingsButton)
+
+        pageWindow.clipsToBounds = true
+        view.addSubview(pageWindow)
+        pageWindow.addSubview(mainContainer)
+
+        settingsContainer.isHidden = true
+        pageWindow.addSubview(settingsContainer)
+
+        // Stacked RoundedActionButton list matching PenPaletteViewController "Optionen" style
+        manageButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        manageButton.setTitle(nil, for: .normal)
+        manageButton.accessibilityLabel = "Schriftarten verwalten"
+        manageButton.addTarget(self, action: #selector(manageFontsTapped), for: .touchUpInside)
+        settingsContainer.addSubview(manageButton)
+
+        manageTitle.text = "Schriftarten verwalten"
+        manageTitle.font = AppTheme.futuraDemi(15)
+        manageTitle.textColor = AppTheme.ink
+        manageTitle.isUserInteractionEnabled = false
+        manageButton.addSubview(manageTitle)
+
+        manageCount.font = AppTheme.futuraDemi(13)
+        manageCount.textColor = AppTheme.muted
+        manageCount.textAlignment = .right
+        manageCount.isUserInteractionEnabled = false
+        manageButton.addSubview(manageCount)
+
+        manageChevron.image = UIImage(systemName: "chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        manageChevron.tintColor = AppTheme.muted
+        manageChevron.contentMode = .scaleAspectFit
+        manageChevron.isUserInteractionEnabled = false
+        manageButton.addSubview(manageChevron)
+
+        settingsDivider.backgroundColor = AppTheme.border
+        settingsDivider.isUserInteractionEnabled = false
+        settingsContainer.addSubview(settingsDivider)
+
+        resetButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        resetButton.setLabel("Schriftarten zurücksetzen", destructive: true)
+        resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+        settingsContainer.addSubview(resetButton)
+
+        rebuildFontRows()
+        syncState(notifySize: false)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (panel: Self, _: UITraitCollection) in
+            panel.settingsDivider.backgroundColor = AppTheme.border
+            for item in panel.fontRows {
+                item.divider?.backgroundColor = AppTheme.border
+            }
+            panel.syncState(notifySize: false)
+        }
+    }
+
+    private func rebuildFontRows() {
+        mainContainer.subviews.forEach { $0.removeFromSuperview() }
+        fontRows.removeAll()
+        let fonts = TextToolPreferences.shared.fontList
+        let checkCfg = UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
+        for (i, family) in fonts.enumerated() {
+            let row = RoundedActionButton(frame: .zero)
+            row.tag = i
+            if fonts.count == 1 {
+                row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                           .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else if i == 0 {
+                row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            } else if i == fonts.count - 1 {
+                row.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else {
+                row.layer.maskedCorners = []
+            }
+            row.addTarget(self, action: #selector(fontRowTapped(_:)), for: .touchUpInside)
+
+            let lbl = UILabel()
+            lbl.text = family == "System" ? "System (SF Pro)" : family
+            lbl.font = TextToolPreferences.resolveFont(family: family, size: 17, bold: false, italic: false)
+            lbl.lineBreakMode = .byTruncatingTail
+            lbl.isUserInteractionEnabled = false
+            row.addSubview(lbl)
+
+            let check = UIImageView(image: UIImage(systemName: "checkmark.circle.fill", withConfiguration: checkCfg))
+            check.tintColor = AppTheme.penSelection
+            check.contentMode = .scaleAspectFit
+            check.isUserInteractionEnabled = false
+            row.addSubview(check)
+
+            mainContainer.addSubview(row)
+            var divider: UIView?
+            if i > 0 {
+                let d = UIView()
+                d.backgroundColor = AppTheme.border
+                d.isUserInteractionEnabled = false
+                mainContainer.addSubview(d)
+                divider = d
+            }
+            fontRows.append((family, row, lbl, check, divider))
+        }
+    }
+
+    private func layoutMainContent(for size: CGSize) {
+        let rowH: CGFloat = 50
+        let gw = max(1, size.width - 4)
+        for (i, item) in fontRows.enumerated() {
+            let y = CGFloat(i) * rowH + 4
+            item.button.frame = CGRect(x: 2, y: y, width: gw, height: rowH)
+            item.label.frame = CGRect(x: 16, y: 0, width: max(1, gw - 56), height: rowH)
+            item.check.frame = CGRect(x: max(1, gw - 36), y: (rowH - 22) * 0.5, width: 22, height: 22)
+            item.divider?.frame = CGRect(x: 2, y: y, width: gw, height: 1)
+        }
+    }
+
+    private func layoutSettingsContent(for size: CGSize) {
+        let rowH: CGFloat = 50
+        let gw = max(1, size.width - 4)
+        manageButton.frame = CGRect(x: 2, y: 4, width: gw, height: rowH)
+        manageChevron.frame = CGRect(x: gw - 26, y: (rowH - 14) * 0.5, width: 14, height: 14)
+        manageCount.frame = CGRect(x: gw - 62, y: 0, width: 32, height: rowH)
+        manageTitle.frame = CGRect(x: 16, y: 0, width: max(1, gw - 84), height: rowH)
+        settingsDivider.frame = CGRect(x: 2, y: 4 + rowH, width: gw, height: 1)
+        resetButton.frame = CGRect(x: 2, y: 4 + rowH, width: gw, height: rowH)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        guard w > 1, h > 1 else { return }
+
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        settingsButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        pageWindow.frame = CGRect(x: 12, y: 66, width: max(1, w - 24), height: max(1, h - 76))
+
+        guard !isTransitioning else { return }
+        let pw = pageWindow.bounds.width
+        let ph = pageWindow.bounds.height
+        mainContainer.bounds = CGRect(origin: .zero, size: CGSize(width: pw, height: ph))
+        mainContainer.center = CGPoint(x: pw * 0.5, y: ph * 0.5)
+        settingsContainer.bounds = CGRect(origin: .zero, size: CGSize(width: pw, height: ph))
+        settingsContainer.center = CGPoint(x: pw * 0.5, y: ph * 0.5)
+        layoutMainContent(for: CGSize(width: pw, height: ph))
+        layoutSettingsContent(for: CGSize(width: pw, height: ph))
+    }
+
+    private func syncState(notifySize: Bool) {
+        titleLabel.text = showingSettings ? "Einstellungen" : "Schriftart"
+        settingsButton.isHidden = hideSettingsButton || showingSettings
+        backButton.isHidden = !showingSettings
+        if !isTransitioning {
+            mainContainer.isHidden = showingSettings
+            settingsContainer.isHidden = !showingSettings
+        }
+        manageCount.text = "\(TextToolPreferences.shared.fontList.count)/\(TextToolPreferences.maxFonts)"
+        for item in fontRows {
+            let isSelected = (item.family == selectedFamily)
+            item.button.restingColor = isSelected ? AppTheme.penSelection.withAlphaComponent(0.14) : AppTheme.modeRest
+            item.label.textColor = isSelected ? AppTheme.selected : AppTheme.ink
+            item.check.isHidden = !isSelected
+        }
+        let canReset = !TextToolPreferences.shared.isFontListDefault || selectedFamily != defaultFamily
+        resetButton.isEnabled = canReset
+        resetButton.alpha = canReset ? 1 : 0.42
+        preferredContentSize = desiredSize(forSettings: showingSettings)
+        if notifySize && isViewLoaded && view.window != nil {
+            onBubbleSizeChange?()
+        }
+    }
+
+    private func switchPage(toSettings: Bool) {
+        guard showingSettings != toSettings else { return }
+        view.layoutIfNeeded()
+        showingSettings = toSettings
+        let targetSize = desiredSize(forSettings: toSettings)
+        let targetPageSize = CGSize(width: max(1, targetSize.width - 24),
+                                    height: max(1, targetSize.height - 76))
+        if toSettings { layoutSettingsContent(for: targetPageSize) }
+        else { layoutMainContent(for: targetPageSize) }
+
+        isTransitioning = true
+        syncState(notifySize: false)
+        animateTextPageTransition(
+            in: pageWindow,
+            outgoing: toSettings ? mainContainer : settingsContainer,
+            incoming: toSettings ? settingsContainer : mainContainer,
+            forward: toSettings,
+            targetWindowSize: targetPageSize,
+            onBegin: { [weak self] in self?.onBubbleSizeChange?() },
+            onComplete: { [weak self] in
+                guard let self else { return }
+                self.isTransitioning = false
+                self.view.setNeedsLayout()
+            }
+        )
+    }
+
+    @objc private func fontRowTapped(_ sender: AccessoryButton) {
+        let fonts = TextToolPreferences.shared.fontList
+        guard fonts.indices.contains(sender.tag) else { return }
+        onInteraction?(sender, sender.wasPressedByPencil)
+        selectedFamily = fonts[sender.tag]
+        onSelectFont?(selectedFamily)
+        syncState(notifySize: false)
+    }
+
+    @objc private func settingsTapped() {
+        onInteraction?(settingsButton, settingsButton.wasPressedByPencil)
+        switchPage(toSettings: true)
+    }
+
+    @objc private func backTapped() {
+        onInteraction?(backButton, backButton.wasPressedByPencil)
+        switchPage(toSettings: false)
+    }
+
+    @objc private func manageFontsTapped() {
+        onInteraction?(manageButton, manageButton.wasPressedByPencil)
+        let manager = FontManagerViewController()
+        manager.onDidChange = { [weak self] in
+            guard let self else { return }
+            let list = TextToolPreferences.shared.fontList
+            if !list.contains(self.selectedFamily), let first = list.first {
+                self.selectedFamily = first
+                self.onSelectFont?(first)
+            }
+            self.rebuildFontRows()
+            self.syncState(notifySize: true)
+            self.view.setNeedsLayout()
+            self.onFontListChanged?()
+        }
+        let presenter = view.window?.rootViewController ?? self
+        if let existing = presenter.presentedViewController {
+            existing.dismiss(animated: false) { presenter.present(manager, animated: true) }
+        } else {
+            presenter.present(manager, animated: true)
+        }
+    }
+
+    @objc private func resetTapped() {
+        onInteraction?(resetButton, resetButton.wasPressedByPencil)
+        let alert = UIAlertController(title: "Schriftarten zurücksetzen?",
+                                      message: "Stellt die 3 Standard-Schriftarten wieder her.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            TextToolPreferences.shared.resetFonts()
+            self.selectedFamily = self.defaultFamily
+            self.rebuildFontRows()
+            self.onResetFont?()
+            self.onFontListChanged?()
+            self.switchPage(toSettings: false)
+        })
+        present(alert, animated: true)
+    }
+
+    @objc private func closeTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - Centered Modal Font Manager ("Schriftarten verwalten", min 3 / max 6)
+
+final class FontManagerViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
+    var onDidChange: (() -> Void)?
+
+    private let headerTitle = UILabel()
+    private let subtitleLabel = UILabel()
+    private let doneButton = UIButton(type: .system)
+    private let searchBar = UISearchBar()
+    private let tableView = UITableView(frame: .zero, style: .insetGrouped)
+    private let resetAllButton = UIButton(type: .system)
+
+    private let allSystemFonts: [String] = {
+        let curated = [
+            "Helvetica", "Georgia", "Chalkboard SE", "Helvetica Neue", "Avenir Next",
+            "Futura", "Baskerville", "Palatino", "Menlo", "Marker Felt", "Noteworthy",
+            "Snell Roundhand", "Courier New", "Times New Roman", "Verdana", "Trebuchet MS",
+            "Gill Sans", "Optima", "Didot", "American Typewriter", "Copperplate", "Zapfino"
+        ]
+        var seen = Set<String>()
+        var result: [String] = []
+        for name in curated + UIFont.familyNames.sorted() {
+            if seen.insert(name).inserted { result.append(name) }
+        }
+        return result
+    }()
+    private var searchQuery = ""
+
+    private var activeFonts: [String] { TextToolPreferences.shared.fontList }
+    private var availableToAdd: [String] {
+        let activeSet = Set(activeFonts)
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return allSystemFonts.filter { name in
+            !activeSet.contains(name) && (q.isEmpty || name.lowercased().contains(q))
+        }
+    }
+
+    init() {
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .formSheet
+        preferredContentSize = CGSize(width: 460, height: 580)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemGroupedBackground
+
+        headerTitle.text = "Meine Schriftarten verwalten"
+        headerTitle.font = AppTheme.futuraDemi(20)
+        headerTitle.textColor = AppTheme.ink
+        view.addSubview(headerTitle)
+
+        subtitleLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
+        subtitleLabel.textColor = AppTheme.muted
+        view.addSubview(subtitleLabel)
+
+        doneButton.setTitle("Fertig", for: .normal)
+        doneButton.titleLabel?.font = AppTheme.futuraDemi(17)
+        doneButton.tintColor = AppTheme.selected
+        doneButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(doneButton)
+
+        searchBar.placeholder = "System-Schriftart suchen…"
+        searchBar.searchBarStyle = .minimal
+        searchBar.delegate = self
+        view.addSubview(searchBar)
+
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.isEditing = true
+        tableView.allowsSelectionDuringEditing = true
+        tableView.keyboardDismissMode = .onDrag
+        view.addSubview(tableView)
+
+        resetAllButton.setTitle("Alle zurücksetzen", for: .normal)
+        resetAllButton.titleLabel?.font = AppTheme.futuraDemi(15)
+        resetAllButton.setTitleColor(.systemRed, for: .normal)
+        resetAllButton.addTarget(self, action: #selector(resetAllTapped), for: .touchUpInside)
+        view.addSubview(resetAllButton)
+
+        refreshHeader()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        headerTitle.frame = CGRect(x: 20, y: 18, width: w - 110, height: 26)
+        subtitleLabel.frame = CGRect(x: 20, y: 45, width: w - 110, height: 18)
+        doneButton.frame = CGRect(x: w - 86, y: 16, width: 70, height: 36)
+        searchBar.frame = CGRect(x: 8, y: 68, width: w - 16, height: 44)
+        let footerH: CGFloat = 52
+        tableView.frame = CGRect(x: 0, y: 114, width: w, height: max(100, h - 114 - footerH))
+        resetAllButton.frame = CGRect(x: 20, y: h - footerH + 6, width: w - 40, height: 38)
+    }
+
+    private func refreshHeader() {
+        let count = activeFonts.count
+        subtitleLabel.text = "\(count) von \(TextToolPreferences.maxFonts) Schriftarten"
+        let isDefault = TextToolPreferences.shared.isFontListDefault
+        resetAllButton.isEnabled = !isDefault
+        resetAllButton.alpha = isDefault ? 0.4 : 1
+    }
+
+    @objc private func closeTapped() { dismiss(animated: true) }
+
+    @objc private func resetAllTapped() {
+        let alert = UIAlertController(title: "Alle Schriftarten zurücksetzen?",
+                                      message: "Stellt Helvetica, Georgia und Chalkboard SE wieder her.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            TextToolPreferences.shared.resetFonts()
+            self.refreshHeader()
+            self.tableView.reloadData()
+            self.onDidChange?()
+        })
+        present(alert, animated: true)
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        searchQuery = searchText
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+    }
+
+    func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        section == 0 ? "Meine hinzugefügten Schriftarten:" : "Neue Schriftarten hinzufügen"
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? activeFonts.count : availableToAdd.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "FontCell")
+            ?? UITableViewCell(style: .default, reuseIdentifier: "FontCell")
+        let family = indexPath.section == 0 ? activeFonts[indexPath.row] : availableToAdd[indexPath.row]
+        var content = cell.defaultContentConfiguration()
+        content.text = family
+        content.textProperties.font = TextToolPreferences.resolveFont(family: family, size: 17, bold: false, italic: false)
+        let atCap = activeFonts.count >= TextToolPreferences.maxFonts
+        content.textProperties.color = (indexPath.section == 1 && atCap) ? AppTheme.unavailableInk : AppTheme.ink
+        cell.contentConfiguration = content
+        cell.selectionStyle = (indexPath.section == 1 && !atCap) ? .default : .none
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+        if indexPath.section == 0 {
+            return activeFonts.count > TextToolPreferences.minFonts ? .delete : .none
+        }
+        return activeFonts.count < TextToolPreferences.maxFonts ? .insert : .none
+    }
+
+    func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        indexPath.section == 0
+    }
+
+    func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath,
+                   toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
+        if proposedDestinationIndexPath.section != 0 {
+            return IndexPath(row: max(0, activeFonts.count - 1), section: 0)
+        }
+        return proposedDestinationIndexPath
+    }
+
+    func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        guard sourceIndexPath.section == 0, destinationIndexPath.section == 0 else { return }
+        TextToolPreferences.shared.moveFont(from: sourceIndexPath.row, to: destinationIndexPath.row)
+        refreshHeader()
+        onDidChange?()
+    }
+
+    private func animateAddFont(at sourceIndexPath: IndexPath) {
+        let candidates = availableToAdd
+        guard sourceIndexPath.section == 1,
+              activeFonts.count < TextToolPreferences.maxFonts,
+              candidates.indices.contains(sourceIndexPath.row) else { return }
+        let family = candidates[sourceIndexPath.row]
+        let prevCount = activeFonts.count
+        let destIndexPath = IndexPath(row: prevCount, section: 0)
+        guard TextToolPreferences.shared.addFont(family) else { return }
+        refreshHeader()
+
+        tableView.performBatchUpdates({
+            tableView.moveRow(at: sourceIndexPath, to: destIndexPath)
+        }, completion: { [weak self] _ in
+            guard let self else { return }
+            // Refresh editing/cap visuals cleanly without jumping scroll position.
+            let wasAtMin = (prevCount == TextToolPreferences.minFonts)
+            let nowAtCap = (self.activeFonts.count >= TextToolPreferences.maxFonts)
+            if wasAtMin || nowAtCap {
+                UIView.performWithoutAnimation {
+                    self.tableView.beginUpdates()
+                    if wasAtMin {
+                        let s0Paths = (0..<self.activeFonts.count).map { IndexPath(row: $0, section: 0) }
+                        self.tableView.reloadRows(at: s0Paths, with: .none)
+                    }
+                    if nowAtCap, let visible = self.tableView.indexPathsForVisibleRows {
+                        let s1Visible = visible.filter { $0.section == 1 }
+                        if !s1Visible.isEmpty {
+                            self.tableView.reloadRows(at: s1Visible, with: .none)
+                        }
+                    }
+                    self.tableView.endUpdates()
+                }
+            }
+        })
+
+        // Smoothly scroll upward along with the font sliding into "Meine hinzugefügten Schriftarten:".
+        UIView.animate(withDuration: 0.42, delay: 0.02,
+                       usingSpringWithDamping: 0.90, initialSpringVelocity: 0.1,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.tableView.scrollToRow(at: destIndexPath, at: .top, animated: false)
+        }
+        onDidChange?()
+    }
+
+    private func animateRemoveFont(at sourceIndexPath: IndexPath) {
+        guard sourceIndexPath.section == 0,
+              activeFonts.indices.contains(sourceIndexPath.row) else { return }
+        let family = activeFonts[sourceIndexPath.row]
+        let prevAtCap = (activeFonts.count >= TextToolPreferences.maxFonts)
+        guard TextToolPreferences.shared.removeFont(at: sourceIndexPath.row) else { return }
+        refreshHeader()
+
+        let updatedAvailable = availableToAdd
+        tableView.performBatchUpdates({
+            if let destRow = updatedAvailable.firstIndex(of: family) {
+                tableView.moveRow(at: sourceIndexPath, to: IndexPath(row: destRow, section: 1))
+            } else {
+                tableView.deleteRows(at: [sourceIndexPath], with: .automatic)
+            }
+        }, completion: { [weak self] _ in
+            guard let self else { return }
+            let nowAtMin = (self.activeFonts.count <= TextToolPreferences.minFonts)
+            if prevAtCap || nowAtMin {
+                UIView.performWithoutAnimation {
+                    self.tableView.beginUpdates()
+                    if nowAtMin {
+                        let s0Paths = (0..<self.activeFonts.count).map { IndexPath(row: $0, section: 0) }
+                        self.tableView.reloadRows(at: s0Paths, with: .none)
+                    }
+                    if prevAtCap, let visible = self.tableView.indexPathsForVisibleRows {
+                        let s1Visible = visible.filter { $0.section == 1 }
+                        if !s1Visible.isEmpty {
+                            self.tableView.reloadRows(at: s1Visible, with: .none)
+                        }
+                    }
+                    self.tableView.endUpdates()
+                }
+            }
+        })
+        onDidChange?()
+    }
+
+    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
+                   forRowAt indexPath: IndexPath) {
+        if editingStyle == .delete, indexPath.section == 0 {
+            animateRemoveFont(at: indexPath)
+        } else if editingStyle == .insert, indexPath.section == 1 {
+            animateAddFont(at: indexPath)
+        }
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 1 else { return }
+        animateAddFont(at: indexPath)
+    }
+}
+
+// MARK: - 2. Font Size Popover (V91 #17, #18, #21 — Compact Wide Horizontal Row)
+
+final class TextFontSizePopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    var onChangeSize: ((Int) -> Void)?
+    var onResetSize: (() -> Void)?
+    var hideSettingsButton: Bool = false {
+        didSet { if isViewLoaded { syncState() } }
+    }
+
+    private var fontSize: Int
+    private let defaultSize: Int
+    private var showingSettings = false
+    private var isTransitioning = false
+
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let backButton = GlassBackButton(frame: .zero)
+    private let settingsButton = makeTextSettingsGlassButton()
+    private let pageWindow = UIView()
+    private let mainContainer = UIView()
+    private let settingsContainer = UIView()
+    private let valueRow: TextValueSliderRow
+    private let resetButton = RoundedActionButton(frame: .zero)
+
+    init(fontSize: Int, defaultSize: Int = TextToolPreferences.defaultFontSize) {
+        let clamped = max(TextToolPreferences.minFontSize, min(TextToolPreferences.maxFontSize, fontSize))
+        self.fontSize = clamped
+        self.defaultSize = defaultSize
+        self.valueRow = TextValueSliderRow(
+            value: clamped,
+            minValue: TextToolPreferences.minFontSize,
+            maxValue: TextToolPreferences.maxFontSize,
+            suffix: "pt"
+        )
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = desiredSize(forSettings: false)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(fontSize:)") }
+
+    private func desiredSize(forSettings: Bool) -> CGSize {
+        forSettings ? CGSize(width: 368, height: 132) : CGSize(width: 368, height: 122)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.font = AppTheme.futuraDemi(19)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        view.addSubview(backButton)
+
+        settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
+        view.addSubview(settingsButton)
+
+        pageWindow.clipsToBounds = true
+        view.addSubview(pageWindow)
+        pageWindow.addSubview(mainContainer)
+        settingsContainer.isHidden = true
+        pageWindow.addSubview(settingsContainer)
+
+        valueRow.onInteraction = { [weak self] v, p in self?.onInteraction?(v, p) }
+        valueRow.onValueChange = { [weak self] newValue in
+            guard let self else { return }
+            self.fontSize = newValue
+            self.onChangeSize?(newValue)
+            self.syncResetState()
+        }
+        mainContainer.addSubview(valueRow)
+
+        resetButton.layer.cornerRadius = 12
+        resetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                           .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        resetButton.setLabel("Schriftgröße zurücksetzen", destructive: true)
+        resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+        settingsContainer.addSubview(resetButton)
+
+        syncState()
+    }
+
+    private func layoutMainContent(for size: CGSize) {
+        valueRow.frame = CGRect(x: 0, y: max(0, (size.height - 40) * 0.5), width: size.width, height: 40)
+    }
+
+    private func layoutSettingsContent(for size: CGSize) {
+        resetButton.frame = CGRect(x: 0, y: 6, width: size.width, height: 48)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        guard w > 1, h > 1 else { return }
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        settingsButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        pageWindow.frame = CGRect(x: 14, y: 66, width: max(1, w - 28), height: max(1, h - 76))
+
+        guard !isTransitioning else { return }
+        let pw = pageWindow.bounds.width
+        let ph = pageWindow.bounds.height
+        mainContainer.bounds = CGRect(origin: .zero, size: CGSize(width: pw, height: ph))
+        mainContainer.center = CGPoint(x: pw * 0.5, y: ph * 0.5)
+        settingsContainer.bounds = CGRect(origin: .zero, size: CGSize(width: pw, height: ph))
+        settingsContainer.center = CGPoint(x: pw * 0.5, y: ph * 0.5)
+        layoutMainContent(for: CGSize(width: pw, height: ph))
+        layoutSettingsContent(for: CGSize(width: pw, height: ph))
+    }
+
+    private func syncResetState() {
+        let canReset = (fontSize != defaultSize)
+        resetButton.isEnabled = canReset
+        resetButton.alpha = canReset ? 1 : 0.42
+    }
+
+    private func syncState() {
+        titleLabel.text = showingSettings ? "Einstellungen" : "Schriftgröße"
+        settingsButton.isHidden = hideSettingsButton || showingSettings
+        backButton.isHidden = !showingSettings
+        if !isTransitioning {
+            mainContainer.isHidden = showingSettings
+            settingsContainer.isHidden = !showingSettings
+        }
+        syncResetState()
+        preferredContentSize = desiredSize(forSettings: showingSettings)
+    }
+
+    private func switchPage(toSettings: Bool) {
+        guard showingSettings != toSettings else { return }
+        view.endEditing(true)
+        view.layoutIfNeeded()
+        showingSettings = toSettings
+        let targetSize = desiredSize(forSettings: toSettings)
+        let targetPageSize = CGSize(width: max(1, targetSize.width - 28),
+                                    height: max(1, targetSize.height - 76))
+        if toSettings { layoutSettingsContent(for: targetPageSize) }
+        else { layoutMainContent(for: targetPageSize) }
+
+        isTransitioning = true
+        syncState()
+        animateTextPageTransition(
+            in: pageWindow,
+            outgoing: toSettings ? mainContainer : settingsContainer,
+            incoming: toSettings ? settingsContainer : mainContainer,
+            forward: toSettings,
+            targetWindowSize: targetPageSize,
+            onBegin: { [weak self] in self?.onBubbleSizeChange?() },
+            onComplete: { [weak self] in
+                guard let self else { return }
+                self.isTransitioning = false
+                self.view.setNeedsLayout()
+            }
+        )
+    }
+
+    @objc private func settingsTapped() {
+        onInteraction?(settingsButton, settingsButton.wasPressedByPencil)
+        switchPage(toSettings: true)
+    }
+    @objc private func backTapped() {
+        onInteraction?(backButton, backButton.wasPressedByPencil)
+        switchPage(toSettings: false)
+    }
+    @objc private func resetTapped() {
+        onInteraction?(resetButton, resetButton.wasPressedByPencil)
+        let alert = UIAlertController(title: "Schriftgröße zurücksetzen?",
+                                      message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            self.fontSize = self.defaultSize
+            self.valueRow.setValue(self.defaultSize, notify: false)
+            self.onResetSize?()
+            self.switchPage(toSettings: false)
+        })
+        present(alert, animated: true)
+    }
+    @objc private func closeTapped() {
+        view.endEditing(true)
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - 3. Text Alignment Popover (V91 #19 — Larger Icons, Taller Type-Selector Buttons)
+
+final class TextAlignmentPopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    var onSelectAlignment: ((TextAlignmentMode) -> Void)?
+
+    private var alignment: TextAlignmentMode
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private var items: [(mode: TextAlignmentMode, button: AccessoryButton, icon: UIImageView)] = []
+
+    init(alignment: TextAlignmentMode) {
+        self.alignment = alignment
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = CGSize(width: 262, height: 140)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(alignment:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.text = "Ausrichtung"
+        titleLabel.font = AppTheme.futuraDemi(19)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        for (index, mode) in TextAlignmentMode.allCases.enumerated() {
+            let btn = AccessoryButton(frame: .zero)
+            btn.tag = index
+            btn.restingColor = AppTheme.modeRest
+            btn.selectedSurfaceColor = AppTheme.penSelection
+            btn.layer.cornerRadius = 12
+            btn.accessibilityLabel = mode.title
+            btn.addTarget(self, action: #selector(alignmentTapped(_:)), for: .touchUpInside)
+
+            let iv = UIImageView()
+            iv.contentMode = .scaleAspectFit
+            iv.isUserInteractionEnabled = false
+            btn.addSubview(iv)
+
+            view.addSubview(btn)
+            items.append((mode, btn, iv))
+        }
+        refresh()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (panel: Self, _: UITraitCollection) in
+            panel.refresh()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        guard w > 1 else { return }
+        titleLabel.frame = CGRect(x: 48, y: 15, width: max(1, w - 96), height: 30)
+        closeButton.frame = CGRect(x: w - 58, y: 8, width: 46, height: 46)
+        let pad: CGFloat = 14
+        let gap: CGFloat = 8
+        let btnW = max(1, (w - pad * 2 - gap * 2) / 3)
+        let btnH: CGFloat = 60
+        let iconS: CGFloat = 32
+        for (i, item) in items.enumerated() {
+            item.button.frame = CGRect(x: pad + CGFloat(i) * (btnW + gap), y: 62, width: btnW, height: btnH)
+            item.icon.frame = CGRect(x: (btnW - iconS) * 0.5, y: (btnH - iconS) * 0.5, width: iconS, height: iconS)
+        }
+    }
+
+    private func refresh() {
+        for item in items {
+            let active = (item.mode == alignment)
+            item.button.selectedSurfaceColor = AppTheme.penSelection
+            item.button.isSelectedMode = active // Prevents hover from turning selected gray!
+            if active {
+                // High-contrast white artwork on the dark green type-selector surface (matching LassoModeChoice)
+                let whiteName: String
+                switch item.mode {
+                case .left:   whiteName = "B02TextLeftWhite"
+                case .center: whiteName = "B02TextCenterWhite"
+                case .right:  whiteName = "B02TextRightWhite"
+                }
+                item.icon.image = UIImage(named: whiteName, in: .module, compatibleWith: traitCollection)?
+                    .withRenderingMode(.alwaysOriginal)
+            } else {
+                item.icon.image = item.mode.iconImage(selected: false, traits: traitCollection)
+            }
+            item.button.accessibilityTraits = active ? [.button, .selected] : .button
+        }
+    }
+
+    @objc private func alignmentTapped(_ sender: AccessoryButton) {
+        guard TextAlignmentMode.allCases.indices.contains(sender.tag) else { return }
+        onInteraction?(sender, sender.wasPressedByPencil)
+        alignment = TextAlignmentMode.allCases[sender.tag]
+        onSelectAlignment?(alignment)
+        refresh()
+    }
+
+    @objc private func closeTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - 4. Line Spacing Popover (V91 #17, #18, #22 — Exact Same Compact Horizontal Redesign)
+
+final class TextLineSpacingPopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    var onChangeLineSpacing: ((Int) -> Void)?
+    var onResetLineSpacing: (() -> Void)?
+    var hideSettingsButton: Bool = false {
+        didSet { if isViewLoaded { syncState() } }
+    }
+
+    private var lineSpacing: Int
+    private let defaultLineSpacing: Int
+    private var showingSettings = false
+    private var isTransitioning = false
+
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let backButton = GlassBackButton(frame: .zero)
+    private let settingsButton = makeTextSettingsGlassButton()
+    private let pageWindow = UIView()
+    private let mainContainer = UIView()
+    private let settingsContainer = UIView()
+    private let valueRow: TextValueSliderRow
+    private let resetButton = RoundedActionButton(frame: .zero)
+
+    init(lineSpacing: Int, defaultLineSpacing: Int = TextToolPreferences.defaultLineSpacing) {
+        let clamped = max(TextToolPreferences.minLineSpacing, min(TextToolPreferences.maxLineSpacing, lineSpacing))
+        self.lineSpacing = clamped
+        self.defaultLineSpacing = defaultLineSpacing
+        self.valueRow = TextValueSliderRow(
+            value: clamped,
+            minValue: TextToolPreferences.minLineSpacing,
+            maxValue: TextToolPreferences.maxLineSpacing,
+            suffix: ""
+        )
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = desiredSize(forSettings: false)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(lineSpacing:)") }
+
+    private func desiredSize(forSettings: Bool) -> CGSize {
+        forSettings ? CGSize(width: 368, height: 132) : CGSize(width: 368, height: 122)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.font = AppTheme.futuraDemi(19)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        view.addSubview(backButton)
+
+        settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
+        view.addSubview(settingsButton)
+
+        pageWindow.clipsToBounds = true
+        view.addSubview(pageWindow)
+        pageWindow.addSubview(mainContainer)
+        settingsContainer.isHidden = true
+        pageWindow.addSubview(settingsContainer)
+
+        valueRow.onInteraction = { [weak self] v, p in self?.onInteraction?(v, p) }
+        valueRow.onValueChange = { [weak self] newValue in
+            guard let self else { return }
+            self.lineSpacing = newValue
+            self.onChangeLineSpacing?(newValue)
+            self.syncResetState()
+        }
+        mainContainer.addSubview(valueRow)
+
+        resetButton.layer.cornerRadius = 12
+        resetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                           .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        resetButton.setLabel("Zeilenabstand zurücksetzen", destructive: true)
+        resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+        settingsContainer.addSubview(resetButton)
+
+        syncState()
+    }
+
+    private func layoutMainContent(for size: CGSize) {
+        valueRow.frame = CGRect(x: 0, y: max(0, (size.height - 40) * 0.5), width: size.width, height: 40)
+    }
+
+    private func layoutSettingsContent(for size: CGSize) {
+        resetButton.frame = CGRect(x: 0, y: 6, width: size.width, height: 48)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        guard w > 1, h > 1 else { return }
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        settingsButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        pageWindow.frame = CGRect(x: 14, y: 66, width: max(1, w - 28), height: max(1, h - 76))
+
+        guard !isTransitioning else { return }
+        let pw = pageWindow.bounds.width
+        let ph = pageWindow.bounds.height
+        mainContainer.bounds = CGRect(origin: .zero, size: CGSize(width: pw, height: ph))
+        mainContainer.center = CGPoint(x: pw * 0.5, y: ph * 0.5)
+        settingsContainer.bounds = CGRect(origin: .zero, size: CGSize(width: pw, height: ph))
+        settingsContainer.center = CGPoint(x: pw * 0.5, y: ph * 0.5)
+        layoutMainContent(for: CGSize(width: pw, height: ph))
+        layoutSettingsContent(for: CGSize(width: pw, height: ph))
+    }
+
+    private func syncResetState() {
+        let canReset = (lineSpacing != defaultLineSpacing)
+        resetButton.isEnabled = canReset
+        resetButton.alpha = canReset ? 1 : 0.42
+    }
+
+    private func syncState() {
+        titleLabel.text = showingSettings ? "Einstellungen" : "Zeilenabstand"
+        settingsButton.isHidden = hideSettingsButton || showingSettings
+        backButton.isHidden = !showingSettings
+        if !isTransitioning {
+            mainContainer.isHidden = showingSettings
+            settingsContainer.isHidden = !showingSettings
+        }
+        syncResetState()
+        preferredContentSize = desiredSize(forSettings: showingSettings)
+    }
+
+    private func switchPage(toSettings: Bool) {
+        guard showingSettings != toSettings else { return }
+        view.endEditing(true)
+        view.layoutIfNeeded()
+        showingSettings = toSettings
+        let targetSize = desiredSize(forSettings: toSettings)
+        let targetPageSize = CGSize(width: max(1, targetSize.width - 28),
+                                    height: max(1, targetSize.height - 76))
+        if toSettings { layoutSettingsContent(for: targetPageSize) }
+        else { layoutMainContent(for: targetPageSize) }
+
+        isTransitioning = true
+        syncState()
+        animateTextPageTransition(
+            in: pageWindow,
+            outgoing: toSettings ? mainContainer : settingsContainer,
+            incoming: toSettings ? settingsContainer : mainContainer,
+            forward: toSettings,
+            targetWindowSize: targetPageSize,
+            onBegin: { [weak self] in self?.onBubbleSizeChange?() },
+            onComplete: { [weak self] in
+                guard let self else { return }
+                self.isTransitioning = false
+                self.view.setNeedsLayout()
+            }
+        )
+    }
+
+    @objc private func settingsTapped() {
+        onInteraction?(settingsButton, settingsButton.wasPressedByPencil)
+        switchPage(toSettings: true)
+    }
+    @objc private func backTapped() {
+        onInteraction?(backButton, backButton.wasPressedByPencil)
+        switchPage(toSettings: false)
+    }
+    @objc private func resetTapped() {
+        onInteraction?(resetButton, resetButton.wasPressedByPencil)
+        let alert = UIAlertController(title: "Zeilenabstand zurücksetzen?",
+                                      message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            self.lineSpacing = self.defaultLineSpacing
+            self.valueRow.setValue(self.defaultLineSpacing, notify: false)
+            self.onResetLineSpacing?()
+            self.switchPage(toSettings: false)
+        })
+        present(alert, animated: true)
+    }
+    @objc private func closeTapped() {
+        view.endEditing(true)
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - 5. Text Format (B / I / U / S) Popover (V91 #23 — Taller Buttons, No Hover Gray When Selected)
+
+final class TextFormattingPopoverViewController: UIViewController, BubbleHostedPanel {
+    enum FormatFlag: Int, CaseIterable {
+        case bold = 0
+        case italic = 1
+        case underline = 2
+        case strikethrough = 3
+    }
+
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    var onToggleFlag: ((FormatFlag, Bool) -> Void)?
+
+    private var boldState: Bool?
+    private var italicState: Bool?
+    private var underlineState: Bool?
+    private var strikeState: Bool?
+
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let boldButton = AccessoryButton(frame: .zero)
+    private let italicButton = AccessoryButton(frame: .zero)
+    private let underlineButton = AccessoryButton(frame: .zero)
+    private let strikeButton = AccessoryButton(frame: .zero)
+
+    init(bold: Bool?, italic: Bool?, underline: Bool?, strikethrough: Bool?) {
+        self.boldState = bold
+        self.italicState = italic
+        self.underlineState = underline
+        self.strikeState = strikethrough
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = CGSize(width: 284, height: 140)
+    }
+
+    convenience init(formatting: TextFormatting) {
+        self.init(bold: formatting.isBold,
+                  italic: formatting.isItalic,
+                  underline: formatting.isUnderline,
+                  strikethrough: formatting.isStrikethrough)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(bold:italic:underline:strikethrough:)") }
+
+    func updateStates(bold: Bool?, italic: Bool?, underline: Bool?, strikethrough: Bool?) {
+        boldState = bold
+        italicState = italic
+        underlineState = underline
+        strikeState = strikethrough
+        if isViewLoaded { refresh() }
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.text = "Format"
+        titleLabel.font = AppTheme.futuraDemi(19)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        let setup: [(FormatFlag, AccessoryButton, String, String)] = [
+            (.bold,          boldButton,      "bold",          "Fett"),
+            (.italic,        italicButton,    "italic",        "Kursiv"),
+            (.underline,     underlineButton, "underline",     "Unterstrichen"),
+            (.strikethrough, strikeButton,    "strikethrough", "Durchgestrichen")
+        ]
+        for (flag, btn, sym, label) in setup {
+            btn.tag = flag.rawValue
+            btn.restingColor = AppTheme.modeRest
+            btn.selectedSurfaceColor = AppTheme.penSelection
+            btn.layer.cornerRadius = 12
+            btn.accessibilityLabel = label
+            btn.setImage(UIImage(systemName: sym, withConfiguration: cfg), for: .normal)
+            btn.addTarget(self, action: #selector(flagTapped(_:)), for: .touchUpInside)
+            view.addSubview(btn)
+        }
+        refresh()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        guard w > 1 else { return }
+        titleLabel.frame = CGRect(x: 48, y: 15, width: max(1, w - 96), height: 30)
+        closeButton.frame = CGRect(x: w - 58, y: 8, width: 46, height: 46)
+        let pad: CGFloat = 14
+        let gap: CGFloat = 8
+        let all = [boldButton, italicButton, underlineButton, strikeButton]
+        let btnW = max(1, (w - pad * 2 - gap * CGFloat(all.count - 1)) / CGFloat(all.count))
+        for (i, btn) in all.enumerated() {
+            btn.frame = CGRect(x: pad + CGFloat(i) * (btnW + gap), y: 62, width: btnW, height: 60)
+        }
+    }
+
+    private func refresh() {
+        let pairs: [(AccessoryButton, Bool?)] = [
+            (boldButton, boldState),
+            (italicButton, italicState),
+            (underlineButton, underlineState),
+            (strikeButton, strikeState)
+        ]
+        for (btn, state) in pairs {
+            let selected = (state == true)
+            btn.selectedSurfaceColor = AppTheme.penSelection
+            btn.isSelectedMode = selected // Never turns gray again on hover when selected!
+            btn.tintColor = selected ? .white : AppTheme.ink
+            btn.accessibilityTraits = selected ? [.button, .selected] : .button
+        }
+    }
+
+    @objc private func flagTapped(_ sender: AccessoryButton) {
+        guard let flag = FormatFlag(rawValue: sender.tag) else { return }
+        onInteraction?(sender, sender.wasPressedByPencil)
+        let nextValue: Bool
+        switch flag {
+        case .bold:
+            nextValue = !(boldState ?? false)
+            boldState = nextValue
+        case .italic:
+            nextValue = !(italicState ?? false)
+            italicState = nextValue
+        case .underline:
+            nextValue = !(underlineState ?? false)
+            underlineState = nextValue
+        case .strikethrough:
+            nextValue = !(strikeState ?? false)
+            strikeState = nextValue
+        }
+        onToggleFlag?(flag, nextValue)
+        refresh()
+    }
+
+    @objc private func closeTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - 6. Textfeld-Stil Popover (V93 — Fixed Width, Transparency Steppers, Shadow Switch, Min 5 / Max 10 + Delete & Pencil Pro Haptics)
+
+final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPanel {
+    private enum Page {
+        case tabs
+        case settings
+    }
+
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    var onChangeBoxStyle: ((TextBoxStyle) -> Void)?
+    var onResetBoxStyle: (() -> Void)?
+    /// Hidden when opened from the Lasso Selection Bar; visible only in Text Tool Bar 3.
+    var hideSettingsButton: Bool = false {
+        didSet { if isViewLoaded { syncAll() } }
+    }
+
+    private var formatting: TextFormatting
+    private let penStore: PenSettingsStore
+    private var page: Page = .tabs
+    private var isTransitioning = false
+
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let backButton = GlassBackButton(frame: .zero)
+    private let settingsButton = makeTextSettingsGlassButton()
+    private let tabsControl = UISegmentedControl(items: ["Voreinstellungen", "Erweitert"])
+    private let pageWindow = UIView()
+
+    // Tabs host (holds Voreinstellungen & Erweitert smoothly)
+    private let tabsContentView = UIView()
+    private let presetsGridContainer = UIView()
+    private var presetButtons: [AccessoryButton] = []
+    private var presetSelectionRings: [CAShapeLayer] = []
+    private var reorderCanvasStorage: UIFeedbackGenerator?
+    @available(iOS 17.5, *)
+    private var reorderCanvas: UICanvasFeedbackGenerator {
+        if let cached = reorderCanvasStorage as? UICanvasFeedbackGenerator { return cached }
+        let generator = UICanvasFeedbackGenerator(view: presetsGridContainer)
+        reorderCanvasStorage = generator
+        return generator
+    }
+    private lazy var reorderFeedback: UISelectionFeedbackGenerator = {
+        if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: presetsGridContainer) }
+        return UISelectionFeedbackGenerator()
+    }()
+    private var draggingPresetIndex: Int?
+    private weak var draggingPresetButton: AccessoryButton?
+    private var dragTouchOffset: CGPoint = .zero
+    private var dragHoldStart: CGPoint = .zero
+    private var didMoveDuringDrag = false
+    private var holdDeleteTimer: Timer?
+
+    // Settings page
+    private let settingsView = UIView()
+    private let resetButton = RoundedActionButton(frame: .zero)
+
+    // Advanced tab ("Erweitert"): 8 stacked rows + Save Preset
+    private let advancedView = UIView()
+    private let advGroupCard = UIView()
+    private let bgColorRow = AccessoryButton(frame: .zero)
+    private let bgSwatch = UIView()
+    private let bgSlash = CAShapeLayer()
+    private let bgAlphaRowView = UIView()
+    private let bgAlphaValueLabel = UILabel()
+    private let bgAlphaStepper = ConnectedPillStepper(frame: .zero)
+    private let borderColorRow = AccessoryButton(frame: .zero)
+    private let borderSwatch = UIView()
+    private let borderSlash = CAShapeLayer()
+    private let borderAlphaRowView = UIView()
+    private let borderAlphaValueLabel = UILabel()
+    private let borderAlphaStepper = ConnectedPillStepper(frame: .zero)
+    private let radiusRowView = UIView()
+    private let radiusValueLabel = UILabel()
+    private let radiusStepper = ConnectedPillStepper(frame: .zero)
+    private let shadowRowView = UIView()
+    private let shadowSwitch = PencilSwitch()
+    private let borderWidthRowView = UIView()
+    private let borderWidthValueLabel = UILabel()
+    private let borderWidthStepper = ConnectedPillStepper(frame: .zero)
+    private let paddingRowView = UIView()
+    private let paddingValueLabel = UILabel()
+    private let paddingStepper = ConnectedPillStepper(frame: .zero)
+    private let savePresetButton = RoundedActionButton(frame: .zero)
+    private var advDividers: [UIView] = []
+    private var advRowTitles: [UILabel] = []
+
+    private static let fixedWidth: CGFloat = 356
+
+    init(formatting: TextFormatting, penStore: PenSettingsStore) {
+        self.formatting = formatting
+        self.penStore = penStore
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = desiredSize(for: .tabs, segment: 0)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(formatting:penStore:)") }
+
+    deinit {
+        holdDeleteTimer?.invalidate()
+    }
+
+    private func presetRowCount() -> Int {
+        max(1, (TextToolPreferences.shared.boxStylePresets.count + 4) / 5)
+    }
+
+    private func desiredSize(for p: Page, segment: Int) -> CGSize {
+        if p == .settings {
+            return CGSize(width: Self.fixedWidth, height: 138)
+        }
+        if segment == 0 {
+            let rows = max(2, presetRowCount())
+            let gridH = CGFloat(rows) * 52 + CGFloat(max(0, rows - 1)) * 12 + 12
+            return CGSize(width: Self.fixedWidth, height: 112 + gridH + 10)
+        }
+        let hasSaveButton = TextToolPreferences.shared.boxStylePresets.count < TextToolPreferences.maxBoxStylePresets
+        return CGSize(width: Self.fixedWidth, height: 112 + 8 * 46 + (hasSaveButton ? 60 : 14))
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.font = AppTheme.futuraDemi(19)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        view.addSubview(backButton)
+
+        settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
+        view.addSubview(settingsButton)
+
+        tabsControl.selectedSegmentIndex = 0
+        tabsControl.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
+        view.addSubview(tabsControl)
+
+        pageWindow.clipsToBounds = true
+        view.addSubview(pageWindow)
+
+        setupMainPage()
+        setupSettingsPage()
+        setupAdvancedPage()
+        syncAll()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (panel: Self, _: UITraitCollection) in
+            panel.advGroupCard.layer.borderColor = AppTheme.border.cgColor
+            panel.bgSwatch.layer.borderColor = AppTheme.border.cgColor
+            panel.borderSwatch.layer.borderColor = AppTheme.border.cgColor
+            panel.syncAll()
+        }
+    }
+
+    private func setupMainPage() {
+        pageWindow.addSubview(tabsContentView)
+        presetsGridContainer.backgroundColor = .clear
+        presetsGridContainer.clipsToBounds = false
+        tabsContentView.addSubview(presetsGridContainer)
+        rebuildPresetGrid()
+    }
+
+    private func rebuildPresetGrid() {
+        presetsGridContainer.subviews.forEach { $0.removeFromSuperview() }
+        presetButtons.removeAll()
+        presetSelectionRings.removeAll()
+        let presets = TextToolPreferences.shared.boxStylePresets
+        for (index, style) in presets.enumerated() {
+            let btn = AccessoryButton(frame: .zero)
+            btn.tag = index
+            btn.restingColor = .clear
+            btn.highlightsSurface = false
+            btn.layer.cornerRadius = style.isNone || style.cornerRadiusPt > 0 ? 10 : 0
+            btn.clipsToBounds = false
+            btn.accessibilityLabel = index == 0 ? "Kein Stil" : "Stil \(index)"
+            btn.addTarget(self, action: #selector(presetTapped(_:)), for: .touchUpInside)
+
+            let swatch = TextBoxStyleSwatchView(frame: .zero)
+            swatch.boxStyle = style
+            swatch.tag = 500
+            swatch.isUserInteractionEnabled = false
+            btn.addSubview(swatch)
+
+            let ring = CAShapeLayer()
+            ring.fillColor = UIColor.clear.cgColor
+            ring.strokeColor = AppTheme.penSelection.cgColor
+            ring.lineWidth = 2.4
+            ring.isHidden = true
+            btn.layer.addSublayer(ring)
+
+            if index > 0 {
+                let drag = UILongPressGestureRecognizer(target: self, action: #selector(handlePresetDrag(_:)))
+                drag.minimumPressDuration = 0.28
+                btn.addGestureRecognizer(drag)
+            }
+            presetsGridContainer.addSubview(btn)
+            presetButtons.append(btn)
+            presetSelectionRings.append(ring)
+        }
+    }
+
+    private func setupSettingsPage() {
+        settingsView.isHidden = true
+        pageWindow.addSubview(settingsView)
+
+        resetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                           .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        resetButton.setLabel("Alle Textfeldstile zurücksetzen", destructive: true)
+        resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+        settingsView.addSubview(resetButton)
+    }
+
+    private func setupAdvancedPage() {
+        advancedView.isHidden = true
+        tabsContentView.addSubview(advancedView)
+
+        advGroupCard.backgroundColor = AppTheme.modeRest
+        advGroupCard.layer.cornerRadius = 14
+        advGroupCard.layer.borderWidth = 1.0
+        advGroupCard.layer.borderColor = AppTheme.border.cgColor
+        advGroupCard.clipsToBounds = true
+        advancedView.addSubview(advGroupCard)
+
+        func configureColorRow(_ row: AccessoryButton, title: String, swatch: UIView,
+                               slash: CAShapeLayer, action: Selector) {
+            row.restingColor = .clear
+            row.layer.cornerRadius = 0
+            row.addTarget(self, action: action, for: .touchUpInside)
+            let lbl = UILabel()
+            lbl.text = title
+            lbl.font = AppTheme.futuraDemi(14)
+            lbl.textColor = AppTheme.ink
+            lbl.tag = 700
+            lbl.isUserInteractionEnabled = false
+            row.addSubview(lbl)
+            advRowTitles.append(lbl)
+
+            swatch.layer.cornerRadius = 12
+            swatch.layer.borderWidth = 1
+            swatch.layer.borderColor = AppTheme.border.cgColor
+            swatch.clipsToBounds = true
+            swatch.isUserInteractionEnabled = false
+            slash.strokeColor = UIColor.systemRed.cgColor
+            slash.lineWidth = 1.6
+            slash.lineCap = .round
+            swatch.layer.addSublayer(slash)
+            row.addSubview(swatch)
+
+            let chev = UIImageView(image: UIImage(systemName: "chevron.right",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)))
+            chev.tintColor = AppTheme.muted
+            chev.contentMode = .scaleAspectFit
+            chev.tag = 701
+            chev.isUserInteractionEnabled = false
+            row.addSubview(chev)
+            advGroupCard.addSubview(row)
+        }
+
+        func configureStepperRow(_ container: UIView, title: String, valueLabel: UILabel,
+                                 stepper: ConnectedPillStepper,
+                                 onDec: @escaping () -> Void, onInc: @escaping () -> Void) {
+            container.backgroundColor = .clear
+            let lbl = UILabel()
+            lbl.text = title
+            lbl.font = AppTheme.futuraDemi(14)
+            lbl.textColor = AppTheme.ink
+            lbl.tag = 700
+            container.addSubview(lbl)
+            advRowTitles.append(lbl)
+
+            valueLabel.font = AppTheme.futuraDemi(13)
+            valueLabel.textColor = AppTheme.muted
+            valueLabel.textAlignment = .right
+            container.addSubview(valueLabel)
+
+            stepper.onDecrement = { [weak self] btn in
+                self?.onInteraction?(btn, btn.wasPressedByPencil)
+                onDec()
+            }
+            stepper.onIncrement = { [weak self] btn in
+                self?.onInteraction?(btn, btn.wasPressedByPencil)
+                onInc()
+            }
+            container.addSubview(stepper)
+            advGroupCard.addSubview(container)
+        }
+
+        // Exact 8-row order:
+        // 1. Hintergrundfarbe, 2. Hintergrund Transparenz,
+        // 3. Rahmenfarbe, 4. Rahmen Transparenz,
+        // 5. Abgerundete Ecken, 6. Schatten, 7. Rahmen, 8. Rahmenabstand
+        configureColorRow(bgColorRow, title: "Hintergrundfarbe", swatch: bgSwatch,
+                          slash: bgSlash, action: #selector(pickBackgroundColorTapped))
+        configureStepperRow(bgAlphaRowView, title: "Hintergrund Transparenz",
+                            valueLabel: bgAlphaValueLabel, stepper: bgAlphaStepper,
+                            onDec: { [weak self] in self?.stepBackgroundTransparency(-10) },
+                            onInc: { [weak self] in self?.stepBackgroundTransparency(10) })
+
+        configureColorRow(borderColorRow, title: "Rahmenfarbe", swatch: borderSwatch,
+                          slash: borderSlash, action: #selector(pickBorderColorTapped))
+        configureStepperRow(borderAlphaRowView, title: "Rahmen Transparenz",
+                            valueLabel: borderAlphaValueLabel, stepper: borderAlphaStepper,
+                            onDec: { [weak self] in self?.stepBorderTransparency(-10) },
+                            onInc: { [weak self] in self?.stepBorderTransparency(10) })
+
+        configureStepperRow(radiusRowView, title: "Abgerundete Ecken",
+                            valueLabel: radiusValueLabel, stepper: radiusStepper,
+                            onDec: { [weak self] in self?.stepRadius(-1) },
+                            onInc: { [weak self] in self?.stepRadius(1) })
+
+        shadowRowView.backgroundColor = .clear
+        let shadowTitle = UILabel()
+        shadowTitle.text = "Schatten"
+        shadowTitle.font = AppTheme.futuraDemi(14)
+        shadowTitle.textColor = AppTheme.ink
+        shadowTitle.tag = 700
+        shadowRowView.addSubview(shadowTitle)
+        advRowTitles.append(shadowTitle)
+        shadowSwitch.onTintColor = AppTheme.selected
+        shadowSwitch.addTarget(self, action: #selector(shadowToggled), for: .valueChanged)
+        shadowRowView.addSubview(shadowSwitch)
+        advGroupCard.addSubview(shadowRowView)
+
+        configureStepperRow(borderWidthRowView, title: "Rahmen",
+                            valueLabel: borderWidthValueLabel, stepper: borderWidthStepper,
+                            onDec: { [weak self] in self?.stepBorderWidth(-1) },
+                            onInc: { [weak self] in self?.stepBorderWidth(1) })
+
+        configureStepperRow(paddingRowView, title: "Rahmenabstand",
+                            valueLabel: paddingValueLabel, stepper: paddingStepper,
+                            onDec: { [weak self] in self?.stepPadding(-1) },
+                            onInc: { [weak self] in self?.stepPadding(1) })
+
+        for _ in 0..<7 {
+            let d = UIView()
+            d.backgroundColor = AppTheme.border
+            d.isUserInteractionEnabled = false
+            advGroupCard.addSubview(d)
+            advDividers.append(d)
+        }
+
+        savePresetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                                .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        savePresetButton.setLabel("Als Voreinstellung speichern", destructive: false)
+        savePresetButton.addTarget(self, action: #selector(addPresetTapped(_:)), for: .touchUpInside)
+        advancedView.addSubview(savePresetButton)
+    }
+
+    private func presetSlotFrame(index: Int, containerWidth: CGFloat) -> CGRect {
+        let cols = 5
+        let gap: CGFloat = 10
+        let padX: CGFloat = 4
+        let availW = max(1, containerWidth - padX * 2)
+        let cellSide = min(52, floor((availW - gap * CGFloat(cols - 1)) / CGFloat(cols)))
+        let totalRowW = cellSide * CGFloat(cols) + gap * CGFloat(cols - 1)
+        let startX = (containerWidth - totalRowW) * 0.5
+        let col = index % cols
+        let row = index / cols
+        return CGRect(x: startX + CGFloat(col) * (cellSide + gap),
+                      y: 4 + CGFloat(row) * (cellSide + gap + 2),
+                      width: cellSide, height: cellSide)
+    }
+
+    private func layoutPresetTiles(for size: CGSize, skipDragging: Bool = false) {
+        presetsGridContainer.frame = CGRect(origin: .zero, size: size)
+        let presets = TextToolPreferences.shared.boxStylePresets
+        for (i, btn) in presetButtons.enumerated() {
+            if skipDragging && btn === draggingPresetButton { continue }
+            let slot = presetSlotFrame(index: i, containerWidth: size.width)
+            btn.bounds = CGRect(origin: .zero, size: slot.size)
+            btn.center = CGPoint(x: slot.midX, y: slot.midY)
+            btn.viewWithTag(500)?.frame = btn.bounds
+            if presetSelectionRings.indices.contains(i), presets.indices.contains(i) {
+                let style = presets[i]
+                let inset = btn.bounds.insetBy(dx: 3.0, dy: 3.0)
+                let t = max(0, min(1, style.cornerRadiusPt / 20.0))
+                let smoothT = t * t * 0.45 + t * 0.55
+                let maxR = min(inset.width, inset.height) * 0.38
+                let baseR: CGFloat = style.isNone
+                    ? min(10, inset.width * 0.24)
+                    : (style.cornerRadiusPt <= 0.05 ? 0 : smoothT * maxR)
+                let ringRect = inset.insetBy(dx: -3.2, dy: -3.2)
+                let ringR = baseR > 0 ? baseR + 3.2 : 2.5
+                presetSelectionRings[i].path = UIBezierPath(roundedRect: ringRect, cornerRadius: ringR).cgPath
+            }
+        }
+    }
+
+    private func layoutSettingsContent(for size: CGSize) {
+        resetButton.frame = CGRect(x: 2, y: 6, width: max(1, size.width - 4), height: 50)
+    }
+
+    private func layoutAdvancedContent(for size: CGSize) {
+        advancedView.frame = CGRect(origin: .zero, size: size)
+        let rowH: CGFloat = 46
+        let totalH = rowH * 8
+        advGroupCard.frame = CGRect(x: 0, y: 2, width: size.width, height: totalH)
+        let gw = advGroupCard.bounds.width
+
+        let orderedRows: [UIView] = [
+            bgColorRow, bgAlphaRowView,
+            borderColorRow, borderAlphaRowView,
+            radiusRowView, shadowRowView,
+            borderWidthRowView, paddingRowView
+        ]
+        for (i, row) in orderedRows.enumerated() {
+            let y = CGFloat(i) * rowH
+            row.frame = CGRect(x: 0, y: y, width: gw, height: rowH)
+            if i < advDividers.count {
+                advDividers[i].frame = CGRect(x: 12, y: y + rowH - 0.5, width: max(1, gw - 24), height: 0.5)
+            }
+        }
+
+        for (row, swatch, slash) in [
+            (bgColorRow, bgSwatch, bgSlash),
+            (borderColorRow, borderSwatch, borderSlash)
+        ] {
+            row.viewWithTag(700)?.frame = CGRect(x: 14, y: 0, width: max(1, gw - 74), height: rowH)
+            swatch.frame = CGRect(x: gw - 54, y: (rowH - 24) * 0.5, width: 24, height: 24)
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 4, y: 20))
+            p.addLine(to: CGPoint(x: 20, y: 4))
+            slash.path = p.cgPath
+            row.viewWithTag(701)?.frame = CGRect(x: gw - 24, y: (rowH - 14) * 0.5, width: 14, height: 14)
+        }
+
+        for (container, valueLbl, stepper) in [
+            (bgAlphaRowView, bgAlphaValueLabel, bgAlphaStepper),
+            (borderAlphaRowView, borderAlphaValueLabel, borderAlphaStepper),
+            (radiusRowView, radiusValueLabel, radiusStepper),
+            (borderWidthRowView, borderWidthValueLabel, borderWidthStepper),
+            (paddingRowView, paddingValueLabel, paddingStepper)
+        ] {
+            let stepperW: CGFloat = 76
+            let stepperH: CGFloat = 30
+            stepper.frame = CGRect(x: gw - stepperW - 12, y: (rowH - stepperH) * 0.5,
+                                   width: stepperW, height: stepperH)
+            let valW: CGFloat = 44
+            valueLbl.frame = CGRect(x: stepper.frame.minX - valW - 6, y: 0, width: valW, height: rowH)
+            container.viewWithTag(700)?.frame = CGRect(x: 14, y: 0,
+                                                       width: max(1, valueLbl.frame.minX - 16),
+                                                       height: rowH)
+        }
+
+        // V93: Explicit 58x34 size for PencilSwitch (sizeThatFits(.zero) returns .zero).
+        shadowRowView.viewWithTag(700)?.frame = CGRect(x: 14, y: 0, width: max(1, gw - 84), height: rowH)
+        let swSize = CGSize(width: 58, height: 34)
+        shadowSwitch.frame = CGRect(x: gw - swSize.width - 12, y: (rowH - swSize.height) * 0.5,
+                                    width: swSize.width, height: swSize.height)
+
+        let canSave = TextToolPreferences.shared.boxStylePresets.count < TextToolPreferences.maxBoxStylePresets
+        savePresetButton.isHidden = !canSave
+        savePresetButton.frame = CGRect(x: 0, y: advGroupCard.frame.maxY + 10, width: size.width, height: 44)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        guard w > 1, h > 1 else { return }
+
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        settingsButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
+        tabsControl.frame = CGRect(x: 14, y: 66, width: max(1, w - 28), height: 32)
+        let contentTop: CGFloat = (page == .settings) ? 66 : 110
+        pageWindow.frame = CGRect(x: 14, y: contentTop,
+                                  width: max(1, w - 28), height: max(1, h - contentTop - 10))
+
+        guard !isTransitioning else { return }
+        let pw = pageWindow.bounds.width
+        let ph = pageWindow.bounds.height
+        for container in [tabsContentView, settingsView] {
+            container.bounds = CGRect(origin: .zero, size: CGSize(width: pw, height: ph))
+            container.center = CGPoint(x: pw * 0.5, y: ph * 0.5)
+        }
+        layoutPresetTiles(for: CGSize(width: pw, height: ph), skipDragging: draggingPresetButton != nil)
+        layoutSettingsContent(for: CGSize(width: pw, height: ph))
+        layoutAdvancedContent(for: CGSize(width: pw, height: ph))
+    }
+
+    private func syncAll() {
+        let onSettings = (page == .settings)
+        titleLabel.text = onSettings ? "Einstellungen" : "Textfeld-Stil"
+        settingsButton.isHidden = hideSettingsButton || onSettings
+        backButton.isHidden = !onSettings
+        tabsControl.isHidden = onSettings
+        let showPresets = (tabsControl.selectedSegmentIndex == 0)
+        if !isTransitioning {
+            tabsContentView.isHidden = onSettings
+            settingsView.isHidden = !onSettings
+            presetsGridContainer.isHidden = !showPresets
+            advancedView.isHidden = showPresets
+        }
+
+        let style = formatting.boxStyle
+        let presets = TextToolPreferences.shared.boxStylePresets
+        for (i, btn) in presetButtons.enumerated() where presets.indices.contains(i) {
+            let match = style.matchesVisually(presets[i])
+            if presetSelectionRings.indices.contains(i) {
+                presetSelectionRings[i].isHidden = !match
+                presetSelectionRings[i].strokeColor = AppTheme.penSelection.cgColor
+            }
+            btn.accessibilityTraits = match ? [.button, .selected] : .button
+        }
+
+        // Background color & transparency interdependence
+        let hasBgColor = !style.isNone && style.backgroundColorHex != nil
+        if hasBgColor, let bg = style.backgroundColorHex {
+            bgSwatch.backgroundColor = PenPalette.color(bg).withAlphaComponent(style.effectiveBackgroundAlpha)
+            bgSlash.isHidden = true
+        } else {
+            bgSwatch.backgroundColor = AppTheme.surface
+            bgSlash.isHidden = false
+        }
+        let bgAlphaPct = hasBgColor ? style.backgroundTransparencyPct : 100
+        bgAlphaValueLabel.text = "\(bgAlphaPct)%"
+        bgAlphaRowView.alpha = hasBgColor ? 1.0 : 0.38
+        bgAlphaRowView.isUserInteractionEnabled = hasBgColor
+        bgAlphaStepper.minusButton.isEnabled = hasBgColor && bgAlphaPct > 0
+        bgAlphaStepper.minusButton.alpha = (hasBgColor && bgAlphaPct > 0) ? 1 : 0.35
+        bgAlphaStepper.plusButton.isEnabled = hasBgColor && bgAlphaPct < 100
+        bgAlphaStepper.plusButton.alpha = (hasBgColor && bgAlphaPct < 100) ? 1 : 0.35
+
+        // Border color & (transparency / thickness / padding) interdependence
+        let hasBorderColor = !style.isNone && style.borderColorHex != nil
+        if hasBorderColor, let bc = style.borderColorHex {
+            borderSwatch.backgroundColor = PenPalette.color(bc).withAlphaComponent(style.effectiveBorderAlpha)
+            borderSlash.isHidden = true
+        } else {
+            borderSwatch.backgroundColor = AppTheme.surface
+            borderSlash.isHidden = false
+        }
+        let borderAlphaPct = hasBorderColor ? style.borderTransparencyPct : 100
+        borderAlphaValueLabel.text = "\(borderAlphaPct)%"
+        borderAlphaRowView.alpha = hasBorderColor ? 1.0 : 0.38
+        borderAlphaRowView.isUserInteractionEnabled = hasBorderColor
+        borderAlphaStepper.minusButton.isEnabled = hasBorderColor && borderAlphaPct > 0
+        borderAlphaStepper.minusButton.alpha = (hasBorderColor && borderAlphaPct > 0) ? 1 : 0.35
+        borderAlphaStepper.plusButton.isEnabled = hasBorderColor && borderAlphaPct < 100
+        borderAlphaStepper.plusButton.alpha = (hasBorderColor && borderAlphaPct < 100) ? 1 : 0.35
+
+        let radInt = Int((style.isNone ? 0 : style.cornerRadiusPt).rounded())
+        radiusValueLabel.text = "\(radInt) pt"
+        radiusStepper.minusButton.isEnabled = radInt > 0
+        radiusStepper.minusButton.alpha = radInt > 0 ? 1 : 0.35
+        radiusStepper.plusButton.isEnabled = radInt < 20
+        radiusStepper.plusButton.alpha = radInt < 20 ? 1 : 0.35
+
+        shadowSwitch.isOn = !style.isNone && style.hasShadow
+
+        let bwInt = Int((hasBorderColor ? style.borderWidthPt : 0).rounded())
+        borderWidthValueLabel.text = "\(bwInt) pt"
+        borderWidthRowView.alpha = hasBorderColor ? 1.0 : 0.38
+        borderWidthRowView.isUserInteractionEnabled = hasBorderColor
+        borderWidthStepper.minusButton.isEnabled = hasBorderColor && bwInt > 0
+        borderWidthStepper.minusButton.alpha = (hasBorderColor && bwInt > 0) ? 1 : 0.35
+        borderWidthStepper.plusButton.isEnabled = hasBorderColor && bwInt < 20
+        borderWidthStepper.plusButton.alpha = (hasBorderColor && bwInt < 20) ? 1 : 0.35
+
+        let padInt = Int(style.paddingPt.rounded())
+        paddingValueLabel.text = "\(padInt) pt"
+        paddingRowView.alpha = hasBorderColor ? 1.0 : 0.38
+        paddingRowView.isUserInteractionEnabled = hasBorderColor
+        paddingStepper.minusButton.isEnabled = hasBorderColor && padInt > 0
+        paddingStepper.minusButton.alpha = (hasBorderColor && padInt > 0) ? 1 : 0.35
+        paddingStepper.plusButton.isEnabled = hasBorderColor && padInt < 20
+        paddingStepper.plusButton.alpha = (hasBorderColor && padInt < 20) ? 1 : 0.35
+
+        let canReset = !TextToolPreferences.shared.areBoxStylesDefault || !style.isNone
+        resetButton.isEnabled = canReset
+        resetButton.alpha = canReset ? 1 : 0.42
+        preferredContentSize = desiredSize(for: page, segment: tabsControl.selectedSegmentIndex)
+    }
+
+    private func navigate(to next: Page, forward: Bool) {
+        guard next != page else { return }
+        view.layoutIfNeeded()
+        let outgoing = (page == .tabs) ? tabsContentView : settingsView
+        let incoming = (next == .tabs) ? tabsContentView : settingsView
+        page = next
+        let targetSize = desiredSize(for: next, segment: tabsControl.selectedSegmentIndex)
+        let contentTop: CGFloat = (next == .settings) ? 66 : 110
+        let targetPageSize = CGSize(width: max(1, targetSize.width - 28),
+                                    height: max(1, targetSize.height - contentTop - 10))
+        if next == .settings {
+            layoutSettingsContent(for: targetPageSize)
+        } else {
+            layoutPresetTiles(for: targetPageSize)
+            layoutAdvancedContent(for: targetPageSize)
+        }
+
+        isTransitioning = true
+        syncAll()
+        animateTextPageTransition(
+            in: pageWindow,
+            outgoing: outgoing,
+            incoming: incoming,
+            forward: forward,
+            targetWindowSize: targetPageSize,
+            onBegin: { [weak self] in self?.onBubbleSizeChange?() },
+            onComplete: { [weak self] in
+                guard let self else { return }
+                self.isTransitioning = false
+                self.view.setNeedsLayout()
+            }
+        )
+    }
+
+    @objc private func segmentChanged() {
+        onInteraction?(tabsControl, false)
+        let toAdvanced = (tabsControl.selectedSegmentIndex == 1)
+        presetsGridContainer.isHidden = toAdvanced
+        advancedView.isHidden = !toAdvanced
+        syncAll()
+        onBubbleSizeChange?()
+        view.setNeedsLayout()
+    }
+
+    private func mutateStyle(_ block: (inout TextBoxStyle) -> Void) {
+        var st = formatting.boxStyle
+        st.isNone = false
+        block(&st)
+        formatting.boxStyle = st
+        onChangeBoxStyle?(st)
+        syncAll()
+    }
+
+    private func stepBackgroundTransparency(_ delta: Int) {
+        guard !formatting.boxStyle.isNone, formatting.boxStyle.backgroundColorHex != nil else { return }
+        let next = max(0, min(100, formatting.boxStyle.backgroundTransparencyPct + delta))
+        mutateStyle {
+            $0.backgroundTransparencyPct = next
+            if next >= 100 {
+                $0.backgroundColorHex = nil
+            }
+        }
+    }
+
+    private func stepBorderTransparency(_ delta: Int) {
+        guard !formatting.boxStyle.isNone, formatting.boxStyle.borderColorHex != nil else { return }
+        let next = max(0, min(100, formatting.boxStyle.borderTransparencyPct + delta))
+        mutateStyle {
+            $0.borderTransparencyPct = next
+            if next >= 100 {
+                $0.borderColorHex = nil
+            }
+        }
+    }
+
+    private func stepRadius(_ delta: Int) {
+        let cur = Int((formatting.boxStyle.isNone ? 0 : formatting.boxStyle.cornerRadiusPt).rounded())
+        let next = max(0, min(20, cur + delta))
+        mutateStyle { $0.cornerRadiusPt = CGFloat(next) }
+    }
+
+    private func stepBorderWidth(_ delta: Int) {
+        guard !formatting.boxStyle.isNone, formatting.boxStyle.borderColorHex != nil else { return }
+        let cur = Int(formatting.boxStyle.borderWidthPt.rounded())
+        let next = max(0, min(20, cur + delta))
+        mutateStyle {
+            $0.borderWidthPt = CGFloat(next)
+            if next <= 0 {
+                $0.borderColorHex = nil
+            }
+        }
+    }
+
+    private func stepPadding(_ delta: Int) {
+        guard !formatting.boxStyle.isNone, formatting.boxStyle.borderColorHex != nil else { return }
+        let cur = Int(formatting.boxStyle.paddingPt.rounded())
+        let next = max(0, min(20, cur + delta))
+        mutateStyle { $0.paddingPt = CGFloat(next) }
+    }
+
+    @objc private func presetTapped(_ sender: AccessoryButton) {
+        let presets = TextToolPreferences.shared.boxStylePresets
+        guard presets.indices.contains(sender.tag) else { return }
+        onInteraction?(sender, sender.wasPressedByPencil)
+        formatting.boxStyle = presets[sender.tag]
+        onChangeBoxStyle?(presets[sender.tag])
+        syncAll()
+    }
+
+    @objc private func addPresetTapped(_ sender: AccessoryButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        var current = formatting.boxStyle
+        if current.isNone {
+            current = TextBoxStyle(isNone: false, backgroundColorHex: "FFFFFF",
+                                   borderColorHex: "C7C7CC", cornerRadiusPt: 10,
+                                   hasShadow: false, borderWidthPt: 1.5, paddingPt: 10)
+            formatting.boxStyle = current
+            onChangeBoxStyle?(current)
+        }
+        TextToolPreferences.shared.formatting.boxStyle = current
+        if TextToolPreferences.shared.addCurrentStyleToPresets() {
+            rebuildPresetGrid()
+            tabsControl.selectedSegmentIndex = 0
+            syncAll()
+            onBubbleSizeChange?()
+            view.setNeedsLayout()
+        }
+    }
+
+    private func confirmDeletePreset(at index: Int, anchor: UIView) {
+        guard index > 0,
+              TextToolPreferences.shared.boxStylePresets.count > TextToolPreferences.minBoxStylePresets,
+              TextToolPreferences.shared.boxStylePresets.indices.contains(index) else { return }
+        let menu = UIAlertController(title: "Voreinstellung", message: nil, preferredStyle: .actionSheet)
+        menu.addAction(UIAlertAction(title: "Voreinstellung löschen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            if TextToolPreferences.shared.removePreset(at: index) {
+                self.formatting.boxStyle = TextToolPreferences.shared.formatting.boxStyle
+                self.onChangeBoxStyle?(self.formatting.boxStyle)
+                self.rebuildPresetGrid()
+                self.syncAll()
+                self.onBubbleSizeChange?()
+                self.view.setNeedsLayout()
+            }
+        })
+        menu.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        menu.popoverPresentationController?.sourceView = anchor
+        menu.popoverPresentationController?.sourceRect = anchor.bounds
+        present(menu, animated: true)
+    }
+
+    /// Smooth drag-to-reorder presets across slots 1...N (Slot 0 fixed) with Apple Pencil Pro
+    /// `UICanvasFeedbackGenerator` haptics matching Color Palette AND long-press delete (min 5).
+    @objc private func handlePresetDrag(_ gesture: UILongPressGestureRecognizer) {
+        guard let btn = gesture.view as? AccessoryButton else { return }
+        let loc = gesture.location(in: presetsGridContainer)
+        switch gesture.state {
+        case .began:
+            guard let idx = presetButtons.firstIndex(where: { $0 === btn }), idx > 0 else { return }
+            draggingPresetIndex = idx
+            draggingPresetButton = btn
+            didMoveDuringDrag = false
+            dragHoldStart = loc
+            dragTouchOffset = CGPoint(x: btn.center.x - loc.x, y: btn.center.y - loc.y)
+            presetsGridContainer.bringSubviewToFront(btn)
+            if btn.wasPressedByPencil, #available(iOS 17.5, *) {
+                reorderCanvas.prepare()
+            } else {
+                reorderFeedback.prepare()
+            }
+            holdDeleteTimer?.invalidate()
+            if TextToolPreferences.shared.boxStylePresets.count > TextToolPreferences.minBoxStylePresets {
+                holdDeleteTimer = Timer.scheduledTimer(withTimeInterval: 0.72, repeats: false) { [weak self, weak btn] _ in
+                    guard let self, let btn, let currentIdx = self.draggingPresetIndex,
+                          !self.didMoveDuringDrag else { return }
+                    let targetSlot = self.presetSlotFrame(index: currentIdx,
+                                                          containerWidth: self.presetsGridContainer.bounds.width)
+                    self.draggingPresetIndex = nil
+                    self.draggingPresetButton = nil
+                    UIView.animate(withDuration: 0.16) {
+                        btn.transform = .identity
+                        btn.alpha = 1
+                        btn.center = CGPoint(x: targetSlot.midX, y: targetSlot.midY)
+                    }
+                    self.confirmDeletePreset(at: currentIdx, anchor: btn)
+                }
+            }
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.curveEaseOut, .beginFromCurrentState]) {
+                btn.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
+                btn.alpha = 0.92
+            }
+        case .changed:
+            guard let fromIdx = draggingPresetIndex, draggingPresetButton === btn else { return }
+            if hypot(loc.x - dragHoldStart.x, loc.y - dragHoldStart.y) > 8 {
+                didMoveDuringDrag = true
+                holdDeleteTimer?.invalidate()
+                holdDeleteTimer = nil
+            }
+            btn.center = CGPoint(x: loc.x + dragTouchOffset.x, y: loc.y + dragTouchOffset.y)
+            let count = presetButtons.count
+            var bestIdx = fromIdx
+            var bestDist = CGFloat.greatestFiniteMagnitude
+            for slotIdx in 1..<count {
+                let f = presetSlotFrame(index: slotIdx, containerWidth: presetsGridContainer.bounds.width)
+                let d = hypot(btn.center.x - f.midX, btn.center.y - f.midY)
+                if d < bestDist {
+                    bestDist = d
+                    bestIdx = slotIdx
+                }
+            }
+            if bestIdx != fromIdx && bestIdx > 0 {
+                didMoveDuringDrag = true
+                holdDeleteTimer?.invalidate()
+                holdDeleteTimer = nil
+                TextToolPreferences.shared.movePreset(from: fromIdx, to: bestIdx)
+                let movedBtn = presetButtons.remove(at: fromIdx)
+                presetButtons.insert(movedBtn, at: bestIdx)
+                let movedRing = presetSelectionRings.remove(at: fromIdx)
+                presetSelectionRings.insert(movedRing, at: bestIdx)
+                for (i, b) in presetButtons.enumerated() { b.tag = i }
+                draggingPresetIndex = bestIdx
+                let slot = presetSlotFrame(index: bestIdx, containerWidth: presetsGridContainer.bounds.width)
+                if btn.wasPressedByPencil, #available(iOS 17.5, *) {
+                    reorderCanvas.alignmentOccurred(at: CGPoint(x: slot.midX, y: slot.midY))
+                    reorderCanvas.prepare()
+                } else {
+                    reorderFeedback.selectionChanged()
+                    reorderFeedback.prepare()
+                }
+                UIView.animate(withDuration: 0.22, delay: 0,
+                               usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.layoutPresetTiles(for: self.presetsGridContainer.bounds.size, skipDragging: true)
+                }
+            }
+        case .ended, .cancelled, .failed:
+            holdDeleteTimer?.invalidate()
+            holdDeleteTimer = nil
+            guard let idx = draggingPresetIndex, draggingPresetButton === btn else { return }
+            let targetSlot = presetSlotFrame(index: idx, containerWidth: presetsGridContainer.bounds.width)
+            draggingPresetIndex = nil
+            draggingPresetButton = nil
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           usingSpringWithDamping: 0.80, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                btn.transform = .identity
+                btn.alpha = 1
+                btn.center = CGPoint(x: targetSlot.midX, y: targetSlot.midY)
+            } completion: { _ in
+                self.syncAll()
+            }
+        default:
+            break
+        }
+    }
+
+    @objc private func settingsTapped() {
+        onInteraction?(settingsButton, settingsButton.wasPressedByPencil)
+        navigate(to: .settings, forward: true)
+    }
+
+    @objc private func backTapped() {
+        onInteraction?(backButton, backButton.wasPressedByPencil)
+        navigate(to: .tabs, forward: false)
+    }
+
+    /// V93: Centered custom color picker for Hintergrundfarbe; selecting a color resets
+    /// `backgroundTransparencyPct` from 100% back to 0%; clearing sets `backgroundColorHex = nil`.
+    @objc private func pickBackgroundColorTapped() {
+        onInteraction?(bgColorRow, bgColorRow.wasPressedByPencil)
+        let current = formatting.boxStyle.backgroundColorHex.map { PenPalette.color($0) } ?? .white
+        let picker = LassoColorPickerViewController(color: current)
+        picker.heading = "Hintergrundfarbe"
+        picker.allowsClearColor = true
+        picker.onChange = { [weak self] color in
+            let hex = PenPalette.hex(color)
+            self?.mutateStyle {
+                $0.backgroundColorHex = hex
+                if $0.backgroundTransparencyPct >= 100 {
+                    $0.backgroundTransparencyPct = 0
+                }
+            }
+        }
+        picker.onClearColor = { [weak self] in
+            self?.mutateStyle {
+                $0.backgroundColorHex = nil
+            }
+        }
+        let presenter = view.window?.rootViewController ?? self
+        if let existing = presenter.presentedViewController {
+            existing.dismiss(animated: false) { presenter.present(picker, animated: true) }
+        } else {
+            presenter.present(picker, animated: true)
+        }
+    }
+
+    /// V93: Centered custom color picker for Rahmenfarbe; selecting a color resets
+    /// `borderTransparencyPct` from 100% -> 0% and `borderWidthPt` from 0 pt -> 10 pt!
+    @objc private func pickBorderColorTapped() {
+        onInteraction?(borderColorRow, borderColorRow.wasPressedByPencil)
+        let current = formatting.boxStyle.borderColorHex.map { PenPalette.color($0) } ?? .black
+        let picker = LassoColorPickerViewController(color: current)
+        picker.heading = "Rahmenfarbe"
+        picker.allowsClearColor = true
+        picker.onChange = { [weak self] color in
+            let hex = PenPalette.hex(color)
+            self?.mutateStyle {
+                $0.borderColorHex = hex
+                if $0.borderTransparencyPct >= 100 {
+                    $0.borderTransparencyPct = 0
+                }
+                if $0.borderWidthPt <= 0 {
+                    $0.borderWidthPt = 10
+                }
+            }
+        }
+        picker.onClearColor = { [weak self] in
+            self?.mutateStyle {
+                $0.borderColorHex = nil
+            }
+        }
+        let presenter = view.window?.rootViewController ?? self
+        if let existing = presenter.presentedViewController {
+            existing.dismiss(animated: false) { presenter.present(picker, animated: true) }
+        } else {
+            presenter.present(picker, animated: true)
+        }
+    }
+
+    @objc private func shadowToggled() {
+        onInteraction?(shadowSwitch, shadowSwitch.wasPressedByPencil)
+        let enabled = shadowSwitch.isOn
+        mutateStyle { $0.hasShadow = enabled }
+    }
+
+    @objc private func resetTapped() {
+        onInteraction?(resetButton, resetButton.wasPressedByPencil)
+        let alert = UIAlertController(
+            title: "Alle Textfeldstile zurücksetzen?",
+            message: "Setzt alle Textfeldstile und Voreinstellungen auf die Standardwerte zurück.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            TextToolPreferences.shared.resetBoxStyles()
+            self.formatting.boxStyle = .none
+            self.tabsControl.selectedSegmentIndex = 0
+            self.rebuildPresetGrid()
+            self.onResetBoxStyle?()
+            self.navigate(to: .tabs, forward: false)
+        })
+        present(alert, animated: true)
+    }
+
+    @objc private func closeTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - 7. Bar 2 Rightmost "..." ("Mehr") Popover (V93 / V105 #24)
+
+final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    /// V105 (#22): Opens "Mehr Vorlagen" to change the active page's template.
+    var onChangeTemplate: (() -> Void)?
+    /// V105 (#24): Hides Bar 1, Bar 2, and Bar 3 off-screen leaving only the top-left reveal button.
+    var onHideTopBars: (() -> Void)?
+
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let listContainer = UIView()
+    private let changeTemplateButton = AccessoryButton(frame: .zero)
+    private let rowDivider = UIView()
+    private let hideTopBarsButton = AccessoryButton(frame: .zero)
+
+    init(height: CGFloat) {
+        super.init(nibName: nil, bundle: nil)
+        // Slightly narrower than the Lasso popover (390 pt) and extending to the bottom screen edge.
+        preferredContentSize = CGSize(width: 344, height: max(240, height))
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(height:)") }
+
+    private func configureRow(_ button: AccessoryButton, title: String, assetName: String,
+                              fallbackSymbol: String, action: Selector) {
+        var cfg = UIButton.Configuration.plain()
+        cfg.title = title
+        if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
+            cfg.image = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
+            }.withRenderingMode(.alwaysOriginal)
+        } else {
+            cfg.image = UIImage(systemName: fallbackSymbol,
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
+                .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+        }
+        cfg.imagePadding = 12
+        cfg.baseForegroundColor = AppTheme.ink
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = AppTheme.futuraMedium(15)
+            return out
+        }
+        button.configuration = cfg
+        button.contentHorizontalAlignment = .leading
+        button.restingColor = .clear
+        button.hoverSurfaceColor = AppTheme.hover
+        button.pressedSurfaceColor = AppTheme.pressed
+        button.layer.cornerRadius = 0
+        button.accessibilityLabel = title
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.text = "Mehr"
+        titleLabel.font = AppTheme.futuraDemi(20)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        listContainer.backgroundColor = AppTheme.hover.withAlphaComponent(0.55)
+        listContainer.layer.cornerRadius = 15
+        listContainer.clipsToBounds = true
+        view.addSubview(listContainer)
+
+        configureRow(changeTemplateButton, title: "Vorlage ändern",
+                     assetName: "G14ChangeTemplateGreen",
+                     fallbackSymbol: "doc.plaintext",
+                     action: #selector(changeTemplateTapped))
+        listContainer.addSubview(changeTemplateButton)
+
+        rowDivider.backgroundColor = AppTheme.border
+        rowDivider.isUserInteractionEnabled = false
+        listContainer.addSubview(rowDivider)
+
+        configureRow(hideTopBarsButton, title: "Obere Leiste ausblenden",
+                     assetName: "G17CollapseGreen",
+                     fallbackSymbol: "chevron.up.circle",
+                     action: #selector(hideTopBarsTapped))
+        listContainer.addSubview(hideTopBarsButton)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        guard w > 1 else { return }
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+        let rowH: CGFloat = 46
+        listContainer.frame = CGRect(x: 16, y: 68, width: max(120, w - 32), height: rowH * 2)
+        changeTemplateButton.frame = CGRect(x: 0, y: 0, width: listContainer.bounds.width, height: rowH)
+        rowDivider.frame = CGRect(x: 14, y: rowH - 0.5, width: max(0, listContainer.bounds.width - 28), height: 0.75)
+        hideTopBarsButton.frame = CGRect(x: 0, y: rowH, width: listContainer.bounds.width, height: rowH)
+    }
+
+    @objc private func changeTemplateTapped() {
+        onInteraction?(changeTemplateButton, changeTemplateButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onChangeTemplate?()
+    }
+
+    @objc private func hideTopBarsTapped() {
+        onInteraction?(hideTopBarsButton, hideTopBarsButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onHideTopBars?()
+    }
+
+    @objc private func closeTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - 8. Bar 2 "Teilen" Empty Popover (V105 #20)
+
+final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+
+    override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
+        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
+        preferredContentSize = CGSize(width: 316, height: 220)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.text = "Teilen"
+        titleLabel.font = AppTheme.futuraDemi(20)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        view.addSubview(titleLabel)
+
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        guard w > 1 else { return }
+        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+    }
+
+    @objc private func closeTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+    }
+}
