@@ -650,7 +650,7 @@ enum PassivePageRenderer {
                         buckets[visualLayer(for: stroke)].append(stroke)
                     }
                     for bucket in buckets {
-                        drawStrokeList(bucket, in: ctx, frame: pageScreenRect, scale: safeScale)
+                        drawStrokeList(bucket, in: ctx, frame: pageScreenRect, scale: format.scale)
                     }
                 }
                 ctx.restoreGState()
