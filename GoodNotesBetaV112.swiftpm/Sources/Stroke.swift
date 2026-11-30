@@ -621,6 +621,50 @@ struct InkStroke: Codable, Identifiable, Equatable {
         tableData = try? c.decode(TableData.self, forKey: .tableData)
     }
 
+    /// V112: O(1) Copy-on-Write buffer-identity fast path for `[StrokeSample]` equality.
+    /// Avoids scanning hundreds of `StrokeSample` structs in `-Onone` when comparing
+    /// cached or undo-snapshotted strokes whose sample arrays share the same CoW backing.
+    @inline(__always)
+    static func samplesEqualFast(_ lhs: [StrokeSample], _ rhs: [StrokeSample]) -> Bool {
+        if lhs.count != rhs.count { return false }
+        if lhs.isEmpty { return true }
+        let sameBacking = lhs.withUnsafeBufferPointer { a in
+            rhs.withUnsafeBufferPointer { b in
+                a.baseAddress == b.baseAddress
+            }
+        }
+        if sameBacking { return true }
+        return lhs == rhs
+    }
+
+    static func == (lhs: InkStroke, rhs: InkStroke) -> Bool {
+        guard lhs.id == rhs.id,
+              lhs.tool == rhs.tool,
+              lhs.samples.count == rhs.samples.count,
+              lhs.wasPrecisionClipped == rhs.wasPrecisionClipped,
+              lhs.wasShapeFragment == rhs.wasShapeFragment,
+              lhs.isClosedFragment == rhs.isClosedFragment,
+              lhs.isNote == rhs.isNote,
+              lhs.noteParent == rhs.noteParent,
+              lhs.noteCollapsed == rhs.noteCollapsed,
+              lhs.tapeRevealed == rhs.tapeRevealed,
+              lhs.isImage == rhs.isImage,
+              lhs.imageAssetID == rhs.imageAssetID,
+              lhs.originalImageAssetID == rhs.originalImageAssetID,
+              lhs.imageCropRect == rhs.imageCropRect,
+              lhs.isLocked == rhs.isLocked,
+              lhs.isText == rhs.isText,
+              lhs.isTable == rhs.isTable,
+              lhs.appearance == rhs.appearance,
+              lhs.shape == rhs.shape,
+              lhs.noteOpenShape == rhs.noteOpenShape,
+              lhs.textData == rhs.textData,
+              lhs.tableData == rhs.tableData else {
+            return false
+        }
+        return samplesEqualFast(lhs.samples, rhs.samples)
+    }
+
     mutating func setShape(_ newShape: InkShape) {
         let template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,
                                                        altitude: 0, azimuth: 0)
@@ -840,16 +884,32 @@ enum InkGeometry {
             func sweepHits(_ testSamples: [StrokeSample], clipRadius: CGFloat) -> Bool {
                 guard let f = testSamples.first else { return false }
                 let rSq = clipRadius * clipRadius
+                let padExtra = clipRadius - radius
+                let minX = sweepMinX - padExtra, maxX = sweepMaxX + padExtra
+                let minY = sweepMinY - padExtra, maxY = sweepMaxY + padExtra
                 if testSamples.count == 1 {
                     let px = CGFloat(f.x), py = CGFloat(f.y) * pageAspect
+                    guard px >= minX && px <= maxX && py >= minY && py <= maxY else { return false }
                     return centers.contains {
                         let dx = px - $0.x, dy = py - $0.y
                         return dx * dx + dy * dy < rSq
                     }
                 }
+                var ax = CGFloat(f.x), ay = CGFloat(f.y) * pageAspect
                 for i in 1..<testSamples.count {
                     let a = testSamples[i - 1], b = testSamples[i]
+                    let bx = CGFloat(b.x), by = CGFloat(b.y) * pageAspect
+                    let segMinX = ax < bx ? ax : bx, segMaxX = ax > bx ? ax : bx
+                    let segMinY = ay < by ? ay : by, segMaxY = ay > by ? ay : by
+                    ax = bx; ay = by
+                    if segMaxX < minX || segMinX > maxX || segMaxY < minY || segMinY > maxY {
+                        continue
+                    }
                     for center in centers {
+                        if center.x + clipRadius < segMinX || center.x - clipRadius > segMaxX ||
+                           center.y + clipRadius < segMinY || center.y - clipRadius > segMaxY {
+                            continue
+                        }
                         if coveredInterval(a, b, center: center, radius: clipRadius) != nil {
                             return true
                         }

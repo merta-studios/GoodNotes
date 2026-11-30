@@ -1,0 +1,90 @@
+name: Build Sideloadly IPA (Manual Only)
+
+# IMPORTANT: Strictly manual on-demand trigger ONLY!
+# Never add push, pull_request, or schedule triggers here — macOS runners cost
+# billing minutes and this workflow must ONLY run when explicitly requested.
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Xcode build configuration (Release recommended for full iPad speed)"
+        required: false
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+      bundle_id:
+        description: "CFBundleIdentifier (keep default unless testing parallel installs)"
+        required: false
+        default: "de.mertastudios.goodnotes.betav29"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    name: Build Unsigned iPadOS IPA (Sideloadly)
+    # macos-15 (Apple Silicon M1 3-core) is the fastest & lowest-cost standard
+    # GitHub-hosted macOS runner for native iphoneos Release compilation.
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Select newest available Xcode & read VERSION
+        id: meta
+        run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          APP_NAME="GoodNotesBetaV${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
+          # Pick the highest installed Xcode version for modern iOS SDK support.
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$LATEST_XCODE" ] && [ -d "$LATEST_XCODE/Contents/Developer" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos" || true
+
+      - name: Build unsigned Release .ipa
+        env:
+          CONFIG: ${{ inputs.configuration || 'Release' }}
+          BUNDLE_ID: ${{ inputs.bundle_id || 'de.mertastudios.goodnotes.betav29' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa-out"
+          python3 scripts/build_sideload_ipa.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --bundle-id "$BUNDLE_ID" \
+            --configuration "$CONFIG" \
+            --work-dir "$RUNNER_TEMP/ipa-build" \
+            --output "$RUNNER_TEMP/ipa-out/${{ steps.meta.outputs.app_name }}-${CONFIG}-unsigned.ipa"
+
+      - name: Upload Sideloadly IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.app_name }}-ipa
+          path: ${{ runner.temp }}/ipa-out/*.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Write Build Summary
+        run: |
+          IPA_FILE="$RUNNER_TEMP/ipa-out/${{ steps.meta.outputs.app_name }}-${{ inputs.configuration || 'Release' }}-unsigned.ipa"
+          IPA_SIZE="$(du -h "$IPA_FILE" | cut -f1)"
+          {
+            echo "## GoodNotesBetaV${{ steps.meta.outputs.version }} — Sideloadly IPA Ready"
+            echo ""
+            echo "- **Artifact:** \`${{ steps.meta.outputs.app_name }}-ipa\`"
+            echo "- **File:** \`$(basename "$IPA_FILE")\` (${IPA_SIZE})"
+            echo "- **Configuration:** \`${{ inputs.configuration || 'Release' }}\` (native \`arm64\`, full \`-O\` optimization)"
+            echo "- **Bundle ID:** \`${{ inputs.bundle_id || 'de.mertastudios.goodnotes.betav29' }}\`"
+            echo ""
+            echo "### Installation via Sideloadly"
+            echo "1. Download and unzip the \`${{ steps.meta.outputs.app_name }}-ipa\` artifact from this run."
+            echo "2. Open **Sideloadly**, connect your iPad, drag the \`.ipa\` into Sideloadly, enter your Apple ID, and click **Start**."
+          } >> "$GITHUB_STEP_SUMMARY"
