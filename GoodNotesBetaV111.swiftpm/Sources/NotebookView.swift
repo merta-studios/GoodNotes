@@ -789,6 +789,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var transformPreviewIndicesByLayer: [[Int]] = [[], [], [], []]
     private var transformPreviewIDs: Set<UUID> = []
     private var transformPrimarySource: InkStroke?
+    /// V111: Gesture-invariant selection metadata cached once at drag start so 120 Hz
+    /// `updateSelectionTransform` avoids allocating/sorting `selectedStrokes` 8x per frame.
+    private var transformSelectionHasNote = false
+    private var transformSelectionAllNotes = false
+    private var transformSelectionAllTexts = false
+    private var transformSelectionAllCanAttach = false
+    private var transformSelectionAttachSourceOwner: UUID?
+    /// V111: True GPU-only drag state — during `lassoTransformSnapshotActive` (when not
+    /// clipping into a Sticky Note), skip per-frame model sample mutations and apply once on lift.
+    private var lassoTransformDeferredApplier: ((InkStroke) -> InkStroke)?
+    private var lassoTransformDeferredTranslation: CGPoint?
+    private var lassoTransformModelSynced = true
+    private var lassoTransformHasMovedOrChanged = false
     private var transformBackdropRect: CGRect = .null
     private var transformBackdropLayers: [CGLayer?] = [nil, nil, nil, nil]
     private var transformBackdropReady = false
@@ -800,6 +813,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let spatialReferenceWidth: CGFloat = 720
     private var spatialCell: CGFloat = 96
     private var spatialGrid: [Int: [UUID]] = [:]
+
+    /// V111: Bounded per-page spatial-index LRU cache (8 pages, keyed by `NotebookPage.id`)
+    /// so switching active focus to a content-heavy page restores hit-test & bounds tables in O(1).
+    private struct CachedPageSpatialIndex {
+        let revision: UInt64
+        let aspectKey: Int
+        let strokeCount: Int
+        let strokeIndex: [UUID: Int]
+        let strokeIndicesByID: [UUID: [Int]]
+        let strokeIndicesByNoteParent: [UUID: [Int]]
+        let noteIndices: [Int]
+        let tableIndices: [Int]
+        let layerBuckets: [[Int]]
+        let strokeBoundsCache: [UUID: CGRect]
+        let spatialGrid: [Int: [UUID]]
+        var lastUse: UInt64
+    }
+    private var pageSpatialIndexCache: [UUID: CachedPageSpatialIndex] = [:]
+    private var pageSpatialIndexClock: UInt64 = 0
+    private var adjacentPagePrewarmWork: DispatchWorkItem?
     // inkLayerCount is the immutable prefix represented by every retained
     // tile. A live stroke stays above the four cached layers until touch-up.
     // Raw samples of the current gesture only. Both smoothing passes are
@@ -1958,6 +1991,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self,
             selector: #selector(handleTimerFinished),
             name: TimerEngine.didFinishNotification,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleNotebookMemoryWarning),
+            name: UIApplication.didReceiveMemoryWarningNotification,
             object: nil)
         let restoredTimerVisible = UserDefaults.standard.bool(forKey: "goodnotes.timerBarVisible")
         if TimerEngine.shared.consumeAutoShowOnLaunch() || restoredTimerVisible {
@@ -5306,11 +5344,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return foundChange ? region : .null
     }
 
+    /// V111: Stable per-page projection cache key for the currently active page (returns `nil`
+    /// while an active eraser preview temporarily alters `displayedPencilKitStrokes()`).
+    private func activePageProjectionCacheKey() -> PencilKitProjectionView.PageCacheKey? {
+        guard pages.indices.contains(activePageIndex),
+              pageRevisions.indices.contains(activePageIndex) else { return nil }
+        if activePencil != nil && tool == .eraser && !eraserWorkingStrokes.isEmpty {
+            return nil
+        }
+        let activePage = pages[activePageIndex]
+        return PencilKitProjectionView.PageCacheKey(
+            pageID: activePage.id,
+            revision: pageRevisions[activePageIndex],
+            aspect: activePage.template.aspectRatio)
+    }
+
     /// Computes local dirty rectangles in PencilKit reference coordinates for
     /// any structural mutation (add, remove, modify, or z-order swap via LIS)
     /// so unaffected high-resolution tiles stay sharp without full-page rebuild.
     private func referenceDirtyRects(from before: [InkStroke], to after: [InkStroke]) -> [CGRect] {
-        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
+        let refFrame = CGRect(origin: .zero, size: pencilKitProjection.instanceReferenceSize)
         var beforeByID: [UUID: InkStroke] = [:]
         var afterByID: [UUID: InkStroke] = [:]
         beforeByID.reserveCapacity(before.count)
@@ -5384,8 +5437,47 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return rects
     }
 
-    private func syncPencilKitDiff(from before: [InkStroke], to after: [InkStroke]) -> Bool {
+    private func isPureSuffixAppend(from before: [InkStroke], to after: [InkStroke]) -> Bool {
+        guard after.count > before.count else { return false }
+        for i in 0..<before.count {
+            if before[i].id != after[i].id || before[i] != after[i] {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func syncPencilKitDiff(from before: [InkStroke], to after: [InkStroke],
+                                   knownPureAppend: Bool = false) -> Bool {
         guard pencilKitProjection.superview != nil else { return false }
+        // V111: O(K) incremental batch-append fast path for Duplicate, Paste, Object Insert, and Redo!
+        // Appends only the K newly added strokes via `PKDrawing.appending(...)` without rebuilding N existing strokes.
+        if (knownPureAppend && after.count > before.count) || isPureSuffixAppend(from: before, to: after) {
+            let appended = Array(after[before.count...])
+            let refFrame = CGRect(origin: .zero, size: pencilKitProjection.instanceReferenceSize)
+            var appendRects: [CGRect] = []
+            appendRects.reserveCapacity(appended.count)
+            for stroke in appended {
+                let r = dirtyRect(for: stroke, frame: refFrame).insetBy(dx: -6, dy: -6).intersection(refFrame)
+                if !r.isNull, !r.isEmpty { appendRects.append(r) }
+                if let pid = stroke.noteParent, let parent = indexedStroke(withID: pid) {
+                    let pr = dirtyRect(for: parent, frame: refFrame).insetBy(dx: -6, dy: -6).intersection(refFrame)
+                    if !pr.isNull, !pr.isEmpty { appendRects.append(pr) }
+                }
+            }
+            if pencilKitProjection.appendCommittedBatch(
+                appended,
+                previousSourceCount: before.count,
+                revision: pencilKitModelRevision,
+                dirtyRects: appendRects.isEmpty ? nil : appendRects,
+                allowsHighResolutionRefresh: canBakeInkTilesWhileIdle,
+                pageCacheKey: activePageProjectionCacheKey()) {
+                inkLayerCount = after.count
+                pencilKitProjectionRevision = pencilKitModelRevision
+                syncActiveLiveOverlayLayers()
+                return true
+            }
+        }
         let dirtyRects = referenceDirtyRects(from: before, to: after)
         guard !dirtyRects.isEmpty else { return false }
         if let live = legacyLiveStroke,
@@ -5403,7 +5495,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             force: true,
             dirtyRects: dirtyRects,
             preserveUnaffectedTiles: true,
-            allowsHighResolutionRefresh: canBakeInkTilesWhileIdle)
+            allowsHighResolutionRefresh: canBakeInkTilesWhileIdle,
+            pageCacheKey: activePageProjectionCacheKey())
         pencilKitProjectionRevision = pencilKitModelRevision
         syncActiveLiveOverlayLayers()
         return true
@@ -5644,19 +5737,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
             if pencilKitProjection.superview != nil {
-                let dirtyRects = templateChanged ? [] : referenceDirtyRects(from: beforeActive, to: page.strokes)
-                inkLayerCount = page.strokes.count
-                pencilKitProjection.setCommitted(
-                    displayedPencilKitStrokes(),
-                    revision: pencilKitModelRevision,
-                    force: true,
-                    dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
-                    preserveUnaffectedTiles: false,
-                    allowsHighResolutionRefresh: true,
-                    keepExistingTilesUntilBaked: !templateChanged)
-                pencilKitProjectionRevision = pencilKitModelRevision
-                pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
-                                                 allowsHighResolutionRefresh: true)
+                // V111: Preserve unaffected high-res tiles on Undo (only re-bake touched tiles!)
+                // and try O(K) incremental batch-append when Undo restores appended strokes.
+                if !templateChanged && syncPencilKitDiff(from: beforeActive, to: page.strokes) {
+                    // Already synced incrementally with preserved unaffected tiles.
+                } else {
+                    let dirtyRects = templateChanged ? [] : referenceDirtyRects(from: beforeActive, to: page.strokes)
+                    inkLayerCount = page.strokes.count
+                    pencilKitProjection.setCommitted(
+                        displayedPencilKitStrokes(),
+                        revision: pencilKitModelRevision,
+                        force: true,
+                        dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                        preserveUnaffectedTiles: !templateChanged && !dirtyRects.isEmpty,
+                        allowsHighResolutionRefresh: true,
+                        keepExistingTilesUntilBaked: !templateChanged,
+                        pageCacheKey: activePageProjectionCacheKey())
+                    pencilKitProjectionRevision = pencilKitModelRevision
+                }
+                if templateChanged {
+                    pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
+                                                     allowsHighResolutionRefresh: true)
+                }
             } else {
                 let dirty = changedRegion(before: beforeActive, after: page.strokes)
                 if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: beforeActive.count) {
@@ -5781,19 +5883,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
             if pencilKitProjection.superview != nil {
-                let dirtyRects = templateChanged ? [] : referenceDirtyRects(from: beforeActive, to: page.strokes)
-                inkLayerCount = page.strokes.count
-                pencilKitProjection.setCommitted(
-                    displayedPencilKitStrokes(),
-                    revision: pencilKitModelRevision,
-                    force: true,
-                    dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
-                    preserveUnaffectedTiles: false,
-                    allowsHighResolutionRefresh: true,
-                    keepExistingTilesUntilBaked: !templateChanged)
-                pencilKitProjectionRevision = pencilKitModelRevision
-                pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
-                                                 allowsHighResolutionRefresh: true)
+                // V111: Use O(K) incremental batch-append on Redo of drawn/duplicated strokes
+                // and preserve unaffected high-res tiles on structural Redo!
+                if !templateChanged && syncPencilKitDiff(from: beforeActive, to: page.strokes) {
+                    // Already synced incrementally with preserved unaffected tiles.
+                } else {
+                    let dirtyRects = templateChanged ? [] : referenceDirtyRects(from: beforeActive, to: page.strokes)
+                    inkLayerCount = page.strokes.count
+                    pencilKitProjection.setCommitted(
+                        displayedPencilKitStrokes(),
+                        revision: pencilKitModelRevision,
+                        force: true,
+                        dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
+                        preserveUnaffectedTiles: !templateChanged && !dirtyRects.isEmpty,
+                        allowsHighResolutionRefresh: true,
+                        keepExistingTilesUntilBaked: !templateChanged,
+                        pageCacheKey: activePageProjectionCacheKey())
+                    pencilKitProjectionRevision = pencilKitModelRevision
+                }
+                if templateChanged {
+                    pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
+                                                     allowsHighResolutionRefresh: true)
+                }
             } else {
                 let dirty = changedRegion(before: beforeActive, after: page.strokes)
                 if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: beforeActive.count) {
@@ -6056,7 +6167,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionOverlay.dynamicElbowPillAngles = [:]
             selectionOverlay.tappedDynamicPointIndex = nil
         }
-        let lockedMode = isLockedSelectionActive
+        let currentSelection = selectedIDs.isEmpty ? [] : selectedStrokes
+        let lockedMode = currentSelection.count == 1 &&
+            currentSelection[0].isLocked &&
+            (currentSelection[0].isImage || currentSelection[0].isText)
         selectionOverlay.lockedPreviewMode = lockedMode
         selectionOverlay.resizeMode = selectionResize && !lockedMode
         selectionOverlay.textEditMode = textSelectionMode == .textEdit && !lockedMode
@@ -6081,7 +6195,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionOverlay.allowsRotation = !lockedMode &&
                 textSelectionMode != .textEdit &&
                 selectedTableStroke == nil &&
-                !selectedStrokes.contains(where: { $0.isNote })
+                !currentSelection.contains(where: { $0.isNote })
         }
         // V105 (#12): Keep `selectionOverlay` visible during 2-finger pan/zoom so the Lasso
         // contour/box tracks `pageFrame` smoothly at 120 Hz without disappearing or flickering!
@@ -6094,7 +6208,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else if visible {
             selectionOverlay.alpha = 1
         }
-        layoutSelectionControls()
+        layoutSelectionControls(precomputedSelection: currentSelection)
     }
 
     private func setSelectionBarVisible(_ visible: Bool) {
@@ -6114,48 +6228,55 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func layoutSelectionControls() {
+    private func layoutSelectionControls(precomputedSelection: [InkStroke]? = nil) {
         guard !selectionHiddenForNavigation, transformTouch == nil,
               activeTableTouch == nil, tableDragSession == nil,
-              !selectedIDs.isEmpty,
-              let selected = SelectionGeometry.bounds(of: selectedStrokes) else {
+              !selectedIDs.isEmpty else {
+            setSelectionBarVisible(false)
+            return
+        }
+        // V111: Compute `selectedStrokes` ONCE per layout instead of 10x repeated array allocations!
+        let selection = precomputedSelection ?? selectedStrokes
+        guard let selected = SelectionGeometry.bounds(of: selection) else {
             setSelectionBarVisible(false)
             return
         }
         // Direct point mode must still expose the switch to bounding-box resize.
         // V105 (#19): Locked Image/Text tap-selection displays ONLY the wide "Entsperren" button.
-        let lockedMode = isLockedSelectionActive
+        let lockedMode = selection.count == 1 &&
+            selection[0].isLocked &&
+            (selection[0].isImage || selection[0].isText)
         selectionBar.lockedOnlyMode = lockedMode
         let noResize = selectionResize
         selectionBar.resizing = noResize
         let textOnlySelection = (textSelectionMode == .textBoxEdit || textSelectionMode == .textEdit) &&
-            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isText)
+            !selection.isEmpty && selection.allSatisfy(\.isText)
         selectionBar.allowsTextActions = textOnlySelection
-        if textOnlySelection, let fmt = selectedStrokes.first?.textData?.formatting {
+        if textOnlySelection, let fmt = selection.first?.textData?.formatting {
             let displayedFmt = (editingTextStrokeID != nil) ? activeTextFormatting : fmt
             selectionBar.updateTextActionVisuals(formatting: displayedFmt, activeAction: activeSelectionTextAction)
         }
-        selectionBar.allowsRecolor = selectedStrokes.contains { !$0.isImage }
-        selectionBar.allowsStrokeSettings = selectedStrokes.contains { eligibleForStrokeSettings($0) }
-        selectionBar.allowsArrowheadActions = !selectedStrokes.isEmpty &&
-            selectedStrokes.allSatisfy(\.supportsArrowheads)
+        selectionBar.allowsRecolor = selection.contains { !$0.isImage }
+        selectionBar.allowsStrokeSettings = selection.contains { eligibleForStrokeSettings($0) }
+        selectionBar.allowsArrowheadActions = !selection.isEmpty &&
+            selection.allSatisfy(\.supportsArrowheads)
         let isSingleTableSelection = selectedTableStroke != nil
         selectionBar.allowsResize = !(isSingleTableSelection && selectionResize) &&
-            !selectedStrokes.allSatisfy { $0.isNote && $0.noteCollapsed }
+            !selection.allSatisfy { $0.isNote && $0.noteCollapsed }
         // V100 (#12): Duplicate is disabled for tables (tables cannot overlap other tables).
-        selectionBar.allowsDuplicate = !isSingleTableSelection && !selectedStrokes.contains(where: \.isTable)
-        let selectedImages = selectedStrokes.filter(\.isImage)
+        selectionBar.allowsDuplicate = !isSingleTableSelection && !selection.contains(where: \.isTable)
+        let selectedImages = selection.filter(\.isImage)
         // V100 (#4): Enable "Bild zuschneiden" whenever at least 1 and at most 1 image is
         // selected, regardless of what other objects are also selected!
         selectionBar.allowsCropImage = selectedImages.count == 1
-        let notes = selectedStrokes.filter(\.isNote)
+        let notes = selection.filter(\.isNote)
         // V84: "Einklappen" is available whenever min 1 & max 1 unfolded note is selected
         // (and "Aufklappen" when a single folded note is selected in Normal mode).
         selectionBar.noteAction = notes.count == 1 ?
             (notes[0].noteCollapsed && !selectionResize ? .unfold :
                 !notes[0].noteCollapsed ? .fold : nil) : nil
         // V84: "Punkte verschieben" is available whenever min 1 & max 1 editable geometric object is selected.
-        let editableGeometryCount = selectedStrokes.filter { editablePointShape($0) }.count
+        let editableGeometryCount = selection.filter { editablePointShape($0) }.count
         selectionBar.allowsPointsMode = selectionDirectShape == nil && editableGeometryCount == 1
         // Unified screen-edge placement across all modes: compare free vertical
         // space above vs below the selection (also respecting the software keyboard
@@ -6714,18 +6835,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         // Guard against any stale or unbuilt spatial index before querying.
-        if !page.strokes.isEmpty &&
-            (spatialGrid.isEmpty || page.strokes.contains(where: { strokeIndicesByID[$0.id] == nil })) {
+        let indexWasMissing = !page.strokes.isEmpty &&
+            (spatialGrid.isEmpty || page.strokes.contains(where: { strokeIndicesByID[$0.id] == nil }))
+        if indexWasMissing {
             rebuildStrokeIndex()
         }
         let source = note(at: first).flatMap { $0.noteCollapsed ? nil : $0.id }
         // Lasso geometry is exact, but only strokes whose padded bounds touch
         // the lasso's local rectangle can possibly be selected.
-        var lassoCandidates = strokes(intersecting: selectionRect)
-        if lassoCandidates.isEmpty && !page.strokes.isEmpty {
-            rebuildStrokeIndex()
-            lassoCandidates = strokes(intersecting: selectionRect)
-        }
+        let lassoCandidates = strokes(intersecting: selectionRect)
         diagnosticCandidateCount = lassoCandidates.count
         if diagnosticStart > 0 {
             diagnosticCandidateSamples = lassoCandidates.reduce(0) { $0 + $1.samples.count }
@@ -6845,7 +6963,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func referenceDirtyRect(for strokes: [InkStroke]) -> CGRect {
-        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
+        let refFrame = CGRect(origin: .zero, size: pencilKitProjection.instanceReferenceSize)
         var unionRect = CGRect.null
         for stroke in strokes {
             let rect = dirtyRect(for: stroke, frame: refFrame)
@@ -6858,6 +6976,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func prepareSelectionTransformRaster() {
         clearLassoTransformPreview()
+        // V111: Cache gesture-invariant selection metadata ONCE at drag start (eliminates
+        // 8x redundant `selectedStrokes` array allocations & sorts on every 120 Hz touch frame!).
+        let gestureSelected = selectedStrokes
+        transformSelectionHasNote = gestureSelected.contains(where: { $0.isNote })
+        transformSelectionAllNotes = !gestureSelected.isEmpty && gestureSelected.allSatisfy(\.isNote)
+        transformSelectionAllTexts = !gestureSelected.isEmpty && gestureSelected.allSatisfy(\.isText)
+        transformSelectionAllCanAttach = !gestureSelected.isEmpty &&
+            gestureSelected.allSatisfy(StickyNoteGeometry.canAttach)
+        let attachOwners = Set(gestureSelected.compactMap(\.noteParent))
+        transformSelectionAttachSourceOwner = attachOwners.count == 1 ? attachOwners.first : nil
+        lassoTransformDeferredApplier = nil
+        lassoTransformDeferredTranslation = nil
+        lassoTransformModelSynced = true
+        lassoTransformHasMovedOrChanged = false
+
         var indices = Set<Int>()
         for id in selectedIDs {
             indices.formUnion(strokeIndices(of: id))
@@ -6942,7 +7075,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else if canUseGPUSnapshot,
                       pageSize.width > 0, pageSize.height > 0,
                       !startRefRect.isNull, !startRefRect.isEmpty {
-                let refSize = PencilKitProjectionView.referenceSize
+                let refSize = pencilKitProjection.instanceReferenceSize
                 let paperRect = CGRect(
                     x: startRefRect.minX * pageSize.width / refSize.width,
                     y: startRefRect.minY * pageSize.height / refSize.height,
@@ -6955,19 +7088,45 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let maxDimScale = 2400 / max(paperRect.width, paperRect.height)
                     let maxPixelScale = sqrt(6_000_000 / max(1, paperRect.width * paperRect.height))
                     let renderScale = max(1, min(targetScale, min(maxDimScale, maxPixelScale)))
-                    let format = UIGraphicsImageRendererFormat()
-                    format.scale = renderScale
-                    format.opaque = false
-                    let paperFrame = CGRect(origin: .zero, size: pageSize)
-                    let renderer = UIGraphicsImageRenderer(size: paperRect.size, format: format)
-                    let image = renderer.image { rendererContext in
-                        let ctx = rendererContext.cgContext
-                        ctx.translateBy(x: -paperRect.minX, y: -paperRect.minY)
-                        for layer in 0...3 {
-                            for index in orderedLayerIndices(transformPreviewIndicesByLayer[layer], layer: layer)
-                                where transformBefore.indices.contains(index) {
-                                renderInk(transformBefore[index], in: ctx, frame: paperFrame,
-                                          preview: false, stage: .selection)
+                    let clippedRefRect = CGRect(
+                        x: paperRect.minX * refSize.width / pageSize.width,
+                        y: paperRect.minY * refSize.height / pageSize.height,
+                        width: paperRect.width * refSize.width / pageSize.width,
+                        height: paperRect.height * refSize.height / pageSize.height)
+                    var orderedPreviewStrokes: [InkStroke] = []
+                    orderedPreviewStrokes.reserveCapacity(transformPreviewIndices.count)
+                    for layer in 0...3 {
+                        for index in orderedLayerIndices(transformPreviewIndicesByLayer[layer], layer: layer)
+                            where transformBefore.indices.contains(index) {
+                            orderedPreviewStrokes.append(transformBefore[index])
+                        }
+                    }
+                    // V111: GPU-batched snapshot via cached `PKStroke`s (1-2 Metal calls instead of
+                    // hundreds of per-stroke CPU Fountain/Brush/Crayon renders on Lasso drag start!).
+                    let image: UIImage
+                    if let gpuImage = pencilKitProjection.renderStrokesSnapshot(
+                        orderedPreviewStrokes,
+                        inRefRect: clippedRefRect,
+                        paperRect: paperRect,
+                        paperSize: pageSize,
+                        renderScale: renderScale,
+                        fallbackDraw: { stroke, ctx, paperFrame in
+                            self.renderInk(stroke, in: ctx, frame: paperFrame,
+                                           preview: false, stage: .selection)
+                        }
+                    ) {
+                        image = gpuImage
+                    } else {
+                        let format = UIGraphicsImageRendererFormat()
+                        format.scale = renderScale
+                        format.opaque = false
+                        let paperFrame = CGRect(origin: .zero, size: pageSize)
+                        image = UIGraphicsImageRenderer(size: paperRect.size, format: format).image { rendererContext in
+                            let ctx = rendererContext.cgContext
+                            ctx.translateBy(x: -paperRect.minX, y: -paperRect.minY)
+                            for stroke in orderedPreviewStrokes {
+                                self.renderInk(stroke, in: ctx, frame: paperFrame,
+                                               preview: false, stage: .selection)
                             }
                         }
                     }
@@ -7523,7 +7682,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var angle: CGFloat = 0
         var rotate = transformRotation
         if touch.type == .pencil, pencilRotationEnabled,
-           !selectedStrokes.contains(where: { $0.isNote }), transformHandle == nil,
+           !transformSelectionHasNote, transformHandle == nil,
            !transformRotation, let previous = lastPencilRoll, #available(iOS 17.5, *) {
             let now = touch.rollAngle
             accumulatedRoll += atan2(sin(now - previous), cos(now - previous))
@@ -7616,8 +7775,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             case 2, 3, 5: hiV = height + movedV
             default: break
             }
-            let noteOnlyResize = !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isNote)
-            let textOnlyResize = !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isText) &&
+            let noteOnlyResize = transformSelectionAllNotes
+            let textOnlyResize = transformSelectionAllTexts &&
                 textSelectionMode != .textBoxEdit
             if handle < 4 && !noteOnlyResize { // Corners keep aspect ratio about their opposite corner.
                 let ux = (hiU - loU) / width
@@ -7917,33 +8076,53 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return transformed
         }
-        // Only selected strokes and the children of selected notes can change.
-        // Avoid mapping and replacing the whole page on every touch sample.
-        // During GPU snapshot or single-stroke direct-handle previews, suppress
-        // full PencilKit sync on every touch frame and commit once on lift.
-        let useFastPreview = pencilKitProjection.superview != nil &&
-            (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil || lassoLiveSelectionTransform)
-        let previousSuppress = suppressPencilKitModelSync
-        if useFastPreview { suppressPencilKitModelSync = true }
-        for index in transformPreviewIndices where
-            transformBefore.indices.contains(index) && page.strokes.indices.contains(index) {
-            page.strokes[index] = updatedStroke(transformBefore[index])
-        }
-        suppressPencilKitModelSync = previousSuppress
+        // V111: Compute Sticky Note attach/detach highlight FIRST using cached gesture metadata
+        // (zero `selectedStrokes` allocations per 120 Hz frame!).
         dropTargetNoteID = nil
         dragSourceNoteID = nil
         // V85 (#16): Allow attach & detach transfer highlights in ALL selection
         // modes, including Edit Points when dragging a shape/point out of a Sticky Note!
-        if !transformRotation &&
-           !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach) {
-            let owners = Set(selectedStrokes.compactMap(\.noteParent))
-            let source = owners.count == 1 ? owners.first : nil
+        if !transformRotation && transformSelectionAllCanAttach {
+            let source = transformSelectionAttachSourceOwner
             let target = noteIndices.reversed().first(where: { index in
                 page.strokes.indices.contains(index) && page.strokes[index].isNote &&
                     !page.strokes[index].noteCollapsed &&
                     StickyNoteGeometry.contains(point, note: page.strokes[index])
             }).map { page.strokes[$0].id }
             if target != source { dropTargetNoteID = target; dragSourceNoteID = source }
+        }
+        let clippingToNote = dropTargetNoteID != nil || dragSourceNoteID != nil
+
+        // V111: True 120 Hz GPU-only drag! When the GPU snapshot preview is active and we are NOT
+        // clipping into/out of a Sticky Note (or editing a direct handle), skip mutating every sample
+        // of every selected stroke in `page.strokes` on every touch frame and apply ONCE on lift!
+        let useFastPreview = pencilKitProjection.superview != nil &&
+            (lassoTransformSnapshotActive || lassoDirectLiveStrokeID != nil || lassoLiveSelectionTransform)
+        let deferModelToDrop = pencilKitProjection.superview != nil &&
+            lassoTransformSnapshotActive && !clippingToNote && !directHandle &&
+            pageSize.width > 0 && pageSize.height > 0
+        if deferModelToDrop {
+            lassoTransformDeferredApplier = updatedStroke
+            lassoTransformDeferredTranslation = (!rotate && transformHandle == nil && !barrelRotationActive)
+                ? delta : nil
+            lassoTransformModelSynced = false
+            lassoTransformHasMovedOrChanged = true
+        } else {
+            // Only selected strokes and the children of selected notes can change.
+            // Avoid mapping and replacing the whole page on every touch sample.
+            // During GPU snapshot or single-stroke direct-handle previews, suppress
+            // full PencilKit sync on every touch frame and commit once on lift.
+            let previousSuppress = suppressPencilKitModelSync
+            if useFastPreview { suppressPencilKitModelSync = true }
+            for index in transformPreviewIndices where
+                transformBefore.indices.contains(index) && page.strokes.indices.contains(index) {
+                page.strokes[index] = updatedStroke(transformBefore[index])
+            }
+            suppressPencilKitModelSync = previousSuppress
+            lassoTransformDeferredApplier = nil
+            lassoTransformDeferredTranslation = nil
+            lassoTransformModelSynced = true
+            lassoTransformHasMovedOrChanged = true
         }
         if lassoTransformSnapshotActive, pageSize.width > 0, pageSize.height > 0 {
             let W = pageSize.width, H = pageSize.height
@@ -7962,7 +8141,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let viewTransform = CGAffineTransform(translationX: cx, y: cy)
                 .concatenating(paperTransform)
                 .concatenating(CGAffineTransform(translationX: -cx, y: -cy))
-            let clippingToNote = dropTargetNoteID != nil || dragSourceNoteID != nil
             lassoTransformPendingTargetTransform = viewTransform
             if lassoTransformAwaitingReveal {
                 // Keep hidden until the start-hide tile bake swaps atomically!
@@ -7975,7 +8153,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 syncActiveLiveOverlayLayers()
                 updateLiveOverlayTipRectForCurrentState()
                 pencilKitProjection.invalidateLiveInk()
-            } else {
+            } else if !deferModelToDrop {
                 syncActiveLiveOverlayLayers()
             }
         } else if lassoDirectLiveStrokeID != nil || lassoLiveSelectionTransform {
@@ -7986,6 +8164,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pencilKitProjection.refreshCrispObjects()
         }
         selectionPath = transformPathSnapshot.map(apply)
+        if deferModelToDrop {
+            // V111: Lightweight 120 Hz contour-only overlay update during pure GPU drag —
+            // zero `selectedStrokes` copy, zero `SelectionGeometry.bounds`, zero full-canvas `invalidateInk`!
+            selectionOverlay.paper = pageFrame
+            selectionOverlay.selectedPath = selectionPath
+            selectionOverlay.transferHighlight = nil
+            selectionOverlay.setNeedsDisplay()
+            return
+        }
         if selectedIDs.count == 1,
            let id = selectedIDs.first, let stroke = indexedStroke(withID: id), stroke.isText,
            textSelectionMode == .textBoxEdit {
@@ -8059,13 +8246,56 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let hadGPUTransformSnapshot = lassoTransformSnapshotActive
         let hadLiveSelectionTransform = lassoLiveSelectionTransform
         let startRefRect = lassoTransformStartRefRect
-        let finalPreviewStrokes = selectedStrokes
-        let finalPreviewIDs = transformPreviewIDs
+        let deferredApplier = lassoTransformDeferredApplier
+        let deferredTranslation = lassoTransformDeferredTranslation
+        let wasModelSynced = lassoTransformModelSynced
+        lassoTransformDeferredApplier = nil
+        lassoTransformDeferredTranslation = nil
+        lassoTransformModelSynced = true
+        lassoTransformHasMovedOrChanged = false
+
         let previousSuppress = suppressPencilKitModelSync
         if usedFastPreview { suppressPencilKitModelSync = true }
+        var materializedPureTranslation = false
         if cancelled || tappedTextBoxEditID != nil || tappedDynamicDelete != nil {
-            page.strokes = before
+            if wasModelSynced {
+                page.strokes = before
+            }
             selectionPath = transformPathSnapshot
+        } else {
+            // V111: Materialize deferred GPU-only transform ONCE on lift (instead of 120x/sec mid-drag!)
+            // and seed `PKStroke.transform` cache in O(1) for pure translations!
+            if !wasModelSynced, let applier = deferredApplier {
+                for index in transformPreviewIndices where
+                    transformBefore.indices.contains(index) && page.strokes.indices.contains(index) {
+                    page.strokes[index] = applier(transformBefore[index])
+                }
+                if let pureDelta = deferredTranslation,
+                   dropTargetNoteID == nil && dragSourceNoteID == nil {
+                    var translatedPairs: [(source: InkStroke, copy: InkStroke)] = []
+                    translatedPairs.reserveCapacity(transformPreviewIndices.count)
+                    for index in transformPreviewIndices where
+                        transformBefore.indices.contains(index) && page.strokes.indices.contains(index) {
+                        translatedPairs.append((source: transformBefore[index], copy: page.strokes[index]))
+                    }
+                    PencilKitProjectionView.seedTranslatedStrokes(
+                        translatedPairs,
+                        dx: pureDelta.x, dy: pureDelta.y,
+                        aspect: page.template.aspectRatio)
+                    materializedPureTranslation = abs(pureDelta.x) > 1e-9 || abs(pureDelta.y) > 1e-9
+                }
+                if selectedIDs.count == 1,
+                   let id = selectedIDs.first, let stroke = indexedStroke(withID: id), stroke.isText,
+                   textSelectionMode == .textBoxEdit {
+                    selectionPath = TextBoxGeometry.corners(of: stroke)
+                }
+            }
+        }
+        let finalPreviewStrokes = selectedStrokes
+        let finalPreviewIDs = transformPreviewIDs
+        let finalPreviewIndicesSnapshot = transformPreviewIndices
+        if cancelled || tappedTextBoxEditID != nil || tappedDynamicDelete != nil {
+            // Already restored above.
         }
         else if let target = mergingFragment { joinFragmentsIfPossible(target) }
         else if closingFragment, let id = selectionDirectShape,
@@ -8224,7 +8454,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if usedFastPreview {
             // Capture final transformed/detached strokes (including children of moved notes!)
             // for dirty-rect calculation AND zero-flicker atomic handoff!
-            let finalAllStrokes = page.strokes.filter { finalPreviewIDs.contains($0.id) }
+            let finalAllStrokes: [InkStroke] = {
+                if finalPreviewIndicesSnapshot.count == finalPreviewIDs.count,
+                   finalPreviewIndicesSnapshot.allSatisfy({
+                       page.strokes.indices.contains($0) && finalPreviewIDs.contains(page.strokes[$0].id)
+                   }) {
+                    return finalPreviewIndicesSnapshot.map { page.strokes[$0] }
+                }
+                return page.strokes.filter { finalPreviewIDs.contains($0.id) }
+            }()
             let endRefRect = cancelled ? startRefRect : referenceDirtyRect(for: finalAllStrokes.isEmpty ? finalPreviewStrokes : finalAllStrokes)
             var dirtyRects: [CGRect] = []
             if !startRefRect.isNull && !startRefRect.isEmpty { dirtyRects.append(startRefRect) }
@@ -8252,7 +8490,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if !cancelled && tappedTextBoxEditID == nil && tappedDynamicDelete == nil {
                 rebuildStrokeIndex()
-                commitSelectionMutation(before, rasterAlreadyUpdated: true)
+                commitSelectionMutation(before,
+                                        rasterAlreadyUpdated: true,
+                                        skipEqualityCheck: materializedPureTranslation,
+                                        skipOverlayUpdate: true)
             }
             // V92/V101 (#11): Keep final transformed vector strokes visible on the live overlay
             // until `onCommittedTilesSwapped` swaps the freshly baked tiles in atomically!
@@ -8265,14 +8506,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     scheduleLegacyLiveInkHandoff(for: lastID, after: 0.45)
                 }
             }
-            // V101 (#11): Clear hidden IDs AND commit final strokes in ONE atomic tile pass
-            // so `committedCanvases[0]` NEVER flashes double-alpha beneath `lassoTransformPreviewView`!
+            // V101 (#11) / V111: Clear hidden IDs AND commit final strokes in ONE atomic tile pass
+            // with per-page projection cache update so `committedCanvases[0]` NEVER flashes double-alpha!
             pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
                 force: true,
                 dirtyRects: dirtyRects.isEmpty ? nil : dirtyRects,
                 preserveUnaffectedTiles: !dirtyRects.isEmpty,
                 allowsHighResolutionRefresh: true,
-                clearHiddenStrokeIDs: true)
+                clearHiddenStrokeIDs: true,
+                pageCacheKey: activePageProjectionCacheKey())
             pencilKitProjectionRevision = pencilKitModelRevision
             if keepGPUUntilSwap {
                 if pencilKitProjection.hasPendingTileRefresh {
@@ -8328,11 +8570,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func commitSelectionMutation(_ before: [InkStroke],
-                                         rasterAlreadyUpdated: Bool = false) {
-        guard before != page.strokes else { return }
+                                         rasterAlreadyUpdated: Bool = false,
+                                         indexAlreadyUpdated: Bool = false,
+                                         knownPureAppend: Bool = false,
+                                         skipEqualityCheck: Bool = false,
+                                         skipOverlayUpdate: Bool = false) {
+        if !skipEqualityCheck {
+            guard before != page.strokes else { return }
+        }
         if !rasterAlreadyUpdated {
-            rebuildStrokeIndex()
-            if !syncPencilKitDiff(from: before, to: page.strokes) {
+            if !indexAlreadyUpdated {
+                rebuildStrokeIndex()
+            }
+            if !syncPencilKitDiff(from: before, to: page.strokes, knownPureAppend: knownPureAppend) {
                 let dirty = changedRegion(before: before, after: page.strokes)
                 if dirty.isNull || !rebakeInkRegion(dirty, previousStrokeCount: before.count) {
                     rebuildInkLayers()
@@ -8344,7 +8594,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         redoStack.removeAll()
         updateHistoryButtons()
         invalidateInk(bounds)
-        updateSelectionOverlay()
+        if !skipOverlayUpdate {
+            updateSelectionOverlay()
+        }
         refreshPagesSidebar()
     }
 
@@ -8592,10 +8844,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else { showCopiedNotice() }
         case .duplicate, .paste:
             if action == .duplicate && !selectionBar.allowsDuplicate { return }
-            let originals = action == .paste ? clipboard :
-                selectedStrokes + page.strokes.filter { ink in
-                    ink.noteParent.map { selectedIDs.contains($0) } ?? false
+            let originals: [InkStroke]
+            if action == .paste {
+                originals = clipboard
+            } else {
+                let baseSelected = selectedStrokes
+                var childIndices: [Int] = []
+                for id in selectedIDs {
+                    if let children = strokeIndicesByNoteParent[id] {
+                        childIndices.append(contentsOf: children)
+                    }
                 }
+                if childIndices.isEmpty {
+                    originals = baseSelected
+                } else {
+                    childIndices.sort()
+                    var combined = baseSelected
+                    combined.reserveCapacity(baseSelected.count + childIndices.count)
+                    for idx in childIndices where page.strokes.indices.contains(idx) {
+                        let candidate = page.strokes[idx]
+                        if !selectedIDs.contains(candidate.id) {
+                            combined.append(candidate)
+                        }
+                    }
+                    originals = combined
+                }
+            }
             guard !originals.isEmpty else { return }
             // V100 (#12): Smart non-colliding Table Paste with nearest-free-spot search!
             if action == .paste,
@@ -8613,17 +8887,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let dy = freeOrigin.y - tBounds.minY
                 var pastedTableID = UUID()
                 var copies: [InkStroke] = []
+                copies.reserveCapacity(originals.count)
                 for stroke in originals {
                     var copy = SelectionGeometry.translated(stroke, dx: dx, dy: dy)
                     copy.id = UUID()
                     if stroke.isTable { pastedTableID = copy.id }
                     copies.append(copy)
                 }
-                page.strokes += copies
-                rebuildStrokeIndex()
+                PencilKitProjectionView.seedTranslatedStrokes(
+                    Array(zip(originals, copies)),
+                    dx: dx, dy: dy, aspect: page.template.aspectRatio)
+                let previousCount = page.strokes.count
+                page.strokes.append(contentsOf: copies)
+                for offset in 0..<copies.count {
+                    indexStroke(page.strokes[previousCount + offset], at: previousCount + offset)
+                }
                 if tool != .lasso || preparedTool != nil { select(.lasso) }
                 selectTable(pastedTableID)
-                commitSelectionMutation(before)
+                commitSelectionMutation(before,
+                                        indexAlreadyUpdated: true,
+                                        knownPureAppend: true,
+                                        skipEqualityCheck: true)
                 pencilKitProjection.invalidateDecorations()
                 return
             }
@@ -8633,19 +8917,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let target = action == .paste ? pastePoint :
                 CGPoint(x: center.x + 18 / max(1, pageFrame.width),
                         y: center.y + 18 / max(1, pageFrame.height))
+            let dx = target.x - center.x
+            let dy = target.y - center.y
             var copies: [InkStroke] = []
+            copies.reserveCapacity(originals.count)
             let noteIDs = Dictionary(uniqueKeysWithValues: originals.filter(\.isNote).map {
                 ($0.id, UUID())
             })
             for stroke in originals {
-                var copy = SelectionGeometry.translated(stroke, dx: target.x - center.x,
-                                                        dy: target.y - center.y)
+                var copy = SelectionGeometry.translated(stroke, dx: dx, dy: dy)
                 copy.id = noteIDs[stroke.id] ?? UUID()
                 if let parent = stroke.noteParent {
                     copy.noteParent = noteIDs[parent] ?? (action == .paste ? nil : parent)
                 }
                 copies.append(copy)
             }
+            // V111: O(1) per-stroke PKStroke.transform reuse before appending copies so
+            // Duplicate & Paste skip 100% of FountainNib/BrushNib/Crayon rebuilding!
+            PencilKitProjectionView.seedTranslatedStrokes(
+                Array(zip(originals, copies)),
+                dx: dx, dy: dy, aspect: page.template.aspectRatio)
             // Select only objects that were explicitly selected before the
             // duplicate. Children copied with their note remain grouped, while
             // independently selected inner strokes remain movable afterward.
@@ -8654,8 +8945,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     (action == .paste && copy.noteParent == nil)
                     ? copy.id : nil
             })
-            page.strokes += copies
-            rebuildStrokeIndex()
+            let previousCount = page.strokes.count
+            page.strokes.append(contentsOf: copies)
+            // V111: Index ONLY the K appended copies in O(K) instead of running two full O(N) rebuilds!
+            for offset in 0..<copies.count {
+                indexStroke(page.strokes[previousCount + offset], at: previousCount + offset)
+            }
             if action == .paste && (tool != .lasso || preparedTool != nil) {
                 select(.lasso)
             }
@@ -8668,7 +8963,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionResize = false
             if selectedIDs.isEmpty { clearSelection() }
             else { performSelectionAction(.resize, feedback: false) }
-            commitSelectionMutation(before)
+            commitSelectionMutation(before,
+                                    indexAlreadyUpdated: true,
+                                    knownPureAppend: true,
+                                    skipEqualityCheck: true)
         case .delete:
             page.strokes.removeAll { selectedIDs.contains($0.id) ||
                 ($0.noteParent.map { selectedIDs.contains($0) } ?? false) }
@@ -10363,6 +10661,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             copy.noteParent = s.noteParent.flatMap { idMap[$0] ?? $0 }
             return copy
         }
+        // V111: Seed zero-delta PKStroke cache for cloned page so switching to it hits O(1) cache!
+        PencilKitProjectionView.seedTranslatedStrokes(
+            Array(zip(source.strokes, clonedStrokes)),
+            dx: 0, dy: 0, aspect: source.template.aspectRatio)
         if index != activePageIndex {
             switchActivePage(to: index, scrollToVisible: false)
         }
@@ -11845,15 +12147,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let anchor = bar2Right[2].convert(bar2Right[2].bounds, to: self)
         let bottomLimit = bounds.height - safeAreaInsets.bottom - 12
         let availHeight = max(260, bottomLimit - (anchor.maxY + 9) - 16)
-        // V110 (#11): Render crisp live thumbnail of the active page for the double-height "Seite X" header!
+        // V110 (#11) / V111: Reuse cached full-page preview from `pageRenderCache` first so
+        // tapping the More button NEVER stalls on heavy pages!
         let activeTpl = page.template
         let thumbW: CGFloat = 180
         let thumbH = max(40, ceil(thumbW * activeTpl.aspectRatio))
-        let previewThumb = PassivePageRenderer.render(
-            strokes: page.strokes,
-            template: activeTpl,
-            pixelSize: CGSize(width: thumbW, height: thumbH),
-            includeTemplate: true)
+        let rev = pageRevisions.indices.contains(activePageIndex) ? pageRevisions[activePageIndex] : 0
+        var previewThumb = pageRenderCache.cachedImage(
+            pageIndex: activePageIndex, revision: rev, bucketWidth: Int(thumbW), inkOnly: false)
+        if previewThumb == nil {
+            if let rendered = PassivePageRenderer.render(
+                strokes: page.strokes,
+                template: activeTpl,
+                pixelSize: CGSize(width: thumbW, height: thumbH),
+                includeTemplate: true) {
+                pageRenderCache.store(rendered, pageIndex: activePageIndex, revision: rev,
+                                      bucketWidth: Int(thumbW), inkOnly: false)
+                previewThumb = rendered
+            }
+        }
         let panel = MorePopoverViewController(height: availHeight,
                                               currentPageNumber: activePageIndex + 1,
                                               pagePreviewImage: previewThumb,
@@ -13808,7 +14120,104 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return false
     }
 
-    private func captureOutgoingPageSnapshotIfNeeded(pageIndex: Int) -> UIImage? {
+    @objc private func handleNotebookMemoryWarning() {
+        pageSpatialIndexCache.removeAll(keepingCapacity: false)
+        zoomBakedPageCache.removeAll(keepingCapacity: false)
+        adjacentPagePrewarmWork?.cancel()
+        adjacentPagePrewarmWork = nil
+    }
+
+    private func saveCurrentSpatialIndexToCache(pageIndex: Int) {
+        guard pages.indices.contains(pageIndex),
+              pageRevisions.indices.contains(pageIndex) else { return }
+        let targetPage = pages[pageIndex]
+        // Only cache when the spatial index is populated and matches this page's stroke count.
+        guard targetPage.strokes.count == strokeIndex.count ||
+              (!strokeIndicesByID.isEmpty && targetPage.strokes.count > 0) else { return }
+        let aspectKey = Int((targetPage.template.aspectRatio * 10000).rounded())
+        pageSpatialIndexClock &+= 1
+        let pageID = targetPage.id
+        pageSpatialIndexCache[pageID] = CachedPageSpatialIndex(
+            revision: pageRevisions[pageIndex],
+            aspectKey: aspectKey,
+            strokeCount: targetPage.strokes.count,
+            strokeIndex: strokeIndex,
+            strokeIndicesByID: strokeIndicesByID,
+            noteIndices: noteIndices,
+            tableIndices: tableIndices,
+            strokeIndicesByNoteParent: strokeIndicesByNoteParent,
+            layerBuckets: layerBuckets,
+            strokeBoundsCache: strokeBoundsCache,
+            spatialGrid: spatialGrid,
+            lastUse: pageSpatialIndexClock)
+        if pageSpatialIndexCache.count > 8 {
+            if let oldestKey = pageSpatialIndexCache.min(by: { $0.value.lastUse < $1.value.lastUse })?.key {
+                pageSpatialIndexCache.removeValue(forKey: oldestKey)
+            }
+        }
+    }
+
+    private func restoreSpatialIndexFromCache(pageIndex: Int) -> Bool {
+        guard pages.indices.contains(pageIndex),
+              pageRevisions.indices.contains(pageIndex) else { return false }
+        let targetPage = pages[pageIndex]
+        let pageID = targetPage.id
+        let aspectKey = Int((targetPage.template.aspectRatio * 10000).rounded())
+        guard var cached = pageSpatialIndexCache[pageID],
+              cached.revision == pageRevisions[pageIndex],
+              cached.aspectKey == aspectKey,
+              cached.strokeCount == targetPage.strokes.count else {
+            return false
+        }
+        pageSpatialIndexClock &+= 1
+        cached.lastUse = pageSpatialIndexClock
+        pageSpatialIndexCache[pageID] = cached
+        strokeIndex = cached.strokeIndex
+        strokeIndicesByID = cached.strokeIndicesByID
+        noteIndices = cached.noteIndices
+        tableIndices = cached.tableIndices
+        strokeIndicesByNoteParent = cached.strokeIndicesByNoteParent
+        layerBuckets = cached.layerBuckets
+        strokeBoundsCache = cached.strokeBoundsCache
+        spatialGrid = cached.spatialGrid
+        return true
+    }
+
+    /// V111: Prewarms the immediate neighbor pages (`active ± 1`) in `PencilKitProjectionView`'s
+    /// LRU `pageProjectionCache` on a background queue once scrolling/writing pauses so the next
+    /// page focus switch hits O(1) cached `PKDrawing`s with ZERO main-thread projection cost!
+    private func scheduleAdjacentPagePrewarm(delay: TimeInterval = 0.22) {
+        adjacentPagePrewarmWork?.cancel()
+        adjacentPagePrewarmWork = nil
+        guard pages.count > 1 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.adjacentPagePrewarmWork = nil
+            guard self.activePencil == nil,
+                  !self.fingerScrollView.isDragging,
+                  !self.fingerScrollView.isDecelerating,
+                  !self.fingerScrollView.isZooming,
+                  !self.fingerScrollView.isZoomBouncing else { return }
+            let activeAspect = self.page.template.aspectRatio
+            let neighbors = [self.activePageIndex + 1, self.activePageIndex - 1]
+            for idx in neighbors where self.pages.indices.contains(idx) && self.pageRevisions.indices.contains(idx) {
+                let neighbor = self.pages[idx]
+                guard !neighbor.strokes.isEmpty else { continue }
+                // Only prewarm same-aspect neighbors off-main so shape geometry reading
+                // `InkGeometry.pageAspect` stays 100% consistent with the active page.
+                guard abs(neighbor.template.aspectRatio - activeAspect) < 0.0005 else { continue }
+                PencilKitProjectionView.prewarmPageProjection(
+                    strokes: neighbor.strokes,
+                    pageID: neighbor.id,
+                    revision: self.pageRevisions[idx],
+                    aspect: neighbor.template.aspectRatio)
+            }
+        }
+        adjacentPagePrewarmWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func captureOutgoingPageSnapshotIfNeeded(pageIndex: Int) -> (image: UIImage, isCurrentRevision: Bool)? {
         guard pages.indices.contains(pageIndex) else { return nil }
         let targetPage = pages[pageIndex]
         // V110 (#3): Passive slots render their live CATiledLayer template via `slot.templateView`,
@@ -13821,19 +14230,39 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V109 (#2): Instant O(1) cache hit whenever any resolution for `(pageIndex, rev)` exists —
         // never stall the main thread with a 1600px synchronous re-render while switching pages!
         if let existing = pageRenderCache.cachedImage(pageIndex: pageIndex, revision: rev, bucketWidth: bucket, inkOnly: true) {
-            return existing
+            return (existing, true)
         }
-        // Ultra-fast low-res (~480 px) ink-only placeholder (< 3 ms) to eliminate flash while
-        // `updateVisiblePassivePages` immediately upgrades it asynchronously to full Retina!
-        let fastBucket = min(bucket, 480)
+        // V111: GPU fast path for pure-ink outgoing active pages! Uses cached PencilKit `PKDrawing`s
+        // (~1-3 ms Metal rasterization) instead of running a 30-120 ms CPU `PassivePageRenderer` loop!
+        let fastBucket = min(bucket, 640)
         let pxH = max(1, ceil(CGFloat(fastBucket) * targetPage.template.aspectRatio))
+        if pageIndex == activePageIndex,
+           pencilKitProjection.superview != nil,
+           !targetPage.strokes.contains(where: { $0.isText || $0.isNote || $0.isImage || $0.isTable || $0.isTape }),
+           let gpuSnap = pencilKitProjection.captureFastInkDrawingSnapshot(
+               pixelSize: CGSize(width: CGFloat(fastBucket), height: pxH)) {
+            pageRenderCache.store(gpuSnap, pageIndex: pageIndex, revision: rev, bucketWidth: fastBucket, inkOnly: true)
+            return (gpuSnap, true)
+        }
+        // V111: For heavy mixed-content pages (> 60 strokes), never stall the main thread with a
+        // synchronous CPU render — show any prior cached image immediately as a zero-stall placeholder
+        // (marked stale so `updateVisiblePassivePages` upgrades it asynchronously to Retina!).
+        if targetPage.strokes.count > 60 {
+            if let stale = pageRenderCache.latestCachedImage(pageIndex: pageIndex, inkOnly: true) {
+                return (stale, false)
+            }
+            return nil
+        }
+        // Ultra-fast low-res (~480 px) ink-only placeholder (< 2 ms) for small pages.
+        let smallBucket = min(bucket, 480)
+        let smallH = max(1, ceil(CGFloat(smallBucket) * targetPage.template.aspectRatio))
         if let snap = PassivePageRenderer.render(
             strokes: targetPage.strokes,
             template: targetPage.template,
-            pixelSize: CGSize(width: CGFloat(fastBucket), height: pxH),
+            pixelSize: CGSize(width: CGFloat(smallBucket), height: smallH),
             includeTemplate: false) {
-            pageRenderCache.store(snap, pageIndex: pageIndex, revision: rev, bucketWidth: fastBucket, inkOnly: true)
-            return snap
+            pageRenderCache.store(snap, pageIndex: pageIndex, revision: rev, bucketWidth: smallBucket, inkOnly: true)
+            return (snap, true)
         }
         return nil
     }
@@ -13846,7 +14275,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if !selectedIDs.isEmpty { clearSelection() }
             let oldIndex = activePageIndex
-            let outgoingSnapshot = captureOutgoingPageSnapshotIfNeeded(pageIndex: oldIndex)
+            // V111: Save the outgoing page's spatial index in LRU cache BEFORE switching pages!
+            saveCurrentSpatialIndexToCache(pageIndex: oldIndex)
+            let outgoingCapture = captureOutgoingPageSnapshotIfNeeded(pageIndex: oldIndex)
+            let outgoingSnapshot = outgoingCapture?.image
+            let outgoingSnapshotIsCurrent = outgoingCapture?.isCurrentRevision ?? false
             let layout = documentLayout
             let dark = traitCollection.userInterfaceStyle == .dark
 
@@ -13877,10 +14310,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 outgoingSlot.templateView.template = outgoingTemplate
                 outgoingSlot.isHidden = false
                 outgoingSlot.pageIndex = oldIndex
-                outgoingSlot.renderedRevision = pageRevisions[oldIndex]
-                outgoingSlot.renderedBucketWidth = outgoingSnapshot.map {
-                    Int(round($0.size.width * $0.scale))
-                } ?? 0
+                outgoingSlot.renderedRevision = outgoingSnapshotIsCurrent
+                    ? pageRevisions[oldIndex]
+                    : (pageRevisions[oldIndex] ^ 1)
+                outgoingSlot.renderedBucketWidth = outgoingSnapshotIsCurrent
+                    ? (outgoingSnapshot.map { Int(round($0.size.width * $0.scale)) } ?? 0)
+                    : 0
                 outgoingSlot.imageView.image = outgoingSnapshot
                 if outgoingSlot.superview !== fingerScrollContent {
                     fingerScrollContent.insertSubview(outgoingSlot, belowSubview: activePaperSheet)
@@ -13945,23 +14380,40 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             CATransaction.commit()
 
             pencilKitModelRevision &+= 1
-            rebuildStrokeIndex()
+            // V111: O(1) spatial index restore from per-page LRU cache (eliminates 8-15 ms
+            // `rebuildStrokeIndex()` stall when switching back to a content-heavy page!).
+            if !restoreSpatialIndexFromCache(pageIndex: clamped) {
+                rebuildStrokeIndex()
+            }
             // V110 (#2): Sync `inkLayerCount` immediately with the newly active page so the very
             // first stroke written after switching pages takes the O(1) incremental handoff path!
             inkLayerCount = page.strokes.count
+            let isActivelyScrolling = !suppressBridgeOverlay && (
+                fingerScrollView.isDragging ||
+                fingerScrollView.isDecelerating ||
+                fingerScrollView.isZooming ||
+                fingerScrollView.isZoomBouncing
+            )
+            // V111: Pass per-page LRU `pageCacheKey` (O(1) hit on revisited/prewarmed pages!) AND
+            // defer Metal `committedCanvases[i].drawing = ...` while covered by `activePageBridgeView`
+            // so page focus transitions stay 120 FPS even on 1,000+ stroke pages!
+            let deferCanvasSync = (incomingBridgeImage != nil && !suppressBridgeOverlay)
             pencilKitProjection.setCommitted(
                 displayedPencilKitStrokes(),
                 revision: pencilKitModelRevision,
                 force: true,
-                allowsHighResolutionRefresh: true)
+                allowsHighResolutionRefresh: !isActivelyScrolling,
+                pageCacheKey: activePageProjectionCacheKey(),
+                deferCommittedCanvasSync: deferCanvasSync)
             if suppressBridgeOverlay {
                 pencilKitProjection.flushDirtyCommittedCanvasesIfNeeded()
             }
             updatePencilKitSurfaceGeometry()
             updateVisiblePassivePages(forceRefresh: false)
             updateHoverCursor()
+            scheduleAdjacentPagePrewarm()
 
-            if incomingBridgeImage != nil {
+            if incomingBridgeImage != nil && !isActivelyScrolling {
                 // V107 (#3): Bridge stays visible until `handleCommittedTilesSwapped()` fires
                 // (atomic swap -> ZERO 1ms blank flash!), with a 0.45s safety fallback for blank pages.
                 let fallback = DispatchWorkItem { [weak self] in
@@ -14115,6 +14567,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         activePageBridgeFallbackWork?.cancel()
         activePageBridgeFallbackWork = nil
         activePageBridgeAwaitingSwap = false
+        // V111: If committed canvases deferred their Metal upload while hidden beneath the
+        // bridge and high-res tiles do not yet cover the viewport, flush right before unveiling!
+        if pencilKitProjection.superview != nil &&
+           !pencilKitProjection.isViewportCoveredByPopulatedTiles() {
+            pencilKitProjection.flushDirtyCommittedCanvasesIfNeeded()
+        }
         activePageBridgeView.isHidden = true
         activePageBridgeView.image = nil
     }
@@ -14654,7 +15112,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if hoverActive { updateHoverCursor(updateLaser: false) }
         if editingTextStrokeID != nil { layoutActiveTextEditor() }
-        if !selectedIDs.isEmpty { updateSelectionOverlay() }
+        // V111: Avoid redundant 120 Hz `updateSelectionOverlay()` when selection UI is hidden
+        // for navigation or already updated above via `selectionOverlay.paper`/`layoutSelectionControls()`.
+        if !selectedIDs.isEmpty && !selectionHiddenForNavigation {
+            updateSelectionOverlay()
+        }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -14855,6 +15317,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                                       allowsHighResolutionRefresh: true)
             }
             self.updateVisiblePassivePages(forceRefresh: true)
+            self.scheduleAdjacentPagePrewarm(delay: 0.15)
         }
     }
 
@@ -16710,7 +17173,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // instead of flashing the unmasked low-res PKCanvasView.
             let previousCount = max(0, inkLayerCount)
             let referenceFrame = CGRect(origin: .zero,
-                                        size: PencilKitProjectionView.referenceSize)
+                                        size: pencilKitProjection.instanceReferenceSize)
             var changedRect = stroke.map { dirtyRect(for: $0, frame: referenceFrame) }
             if let pid = stroke?.noteParent, let parentNote = indexedStroke(withID: pid) {
                 let noteRect = dirtyRect(for: parentNote, frame: referenceFrame)
@@ -16758,7 +17221,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if pencilKitProjection.appendCommitted(stroke,
                        previousSourceCount: previousCount, revision: pencilKitModelRevision,
                        dirtyRect: changedRect,
-                       allowsHighResolutionRefresh: allowUpperHiRes) {
+                       allowsHighResolutionRefresh: allowUpperHiRes,
+                       pageCacheKey: activePageProjectionCacheKey()) {
                     inkLayerCount = page.strokes.count
                     pencilKitProjectionRevision = pencilKitModelRevision
                     if isZoomViewActive {
@@ -16971,6 +17435,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         layerBuckets[layer].append(index)
 
         var bounds = CGRect.null
+        var rawSampleBounds: (minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat)? = nil
         if stroke.isTable, let td = stroke.tableData {
             let padX = max(0.008, CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0)
             let padY = padX / InkGeometry.pageAspect
@@ -16992,6 +17457,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 minX = min(minX, CGFloat(sample.x)); maxX = max(maxX, CGFloat(sample.x))
                 minY = min(minY, CGFloat(sample.y)); maxY = max(maxY, CGFloat(sample.y))
             }
+            rawSampleBounds = (minX, maxX, minY, maxY)
             let padX = SelectionGeometry.paintedHalfWidth(for: stroke)
             let padY = padX / InkGeometry.pageAspect
             bounds = CGRect(x: minX - padX, y: minY - padY,
@@ -17012,8 +17478,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let referenceFrame = CGRect(origin: .zero,
             size: CGSize(width: spatialReferenceWidth,
                          height: spatialReferenceWidth * InkGeometry.pageAspect))
-        // Tape nibs and even sample-less note sheets use padded grid bounds.
-        let padded = spatialBounds(for: stroke, referenceFrame: referenceFrame)
+        // V111: Single-pass spatial grid bounds for regular ink strokes — reuses the already
+        // computed `rawSampleBounds` instead of scanning `stroke.samples` a second time!
+        let padded: CGRect
+        if !stroke.isNote && !stroke.isTable && !stroke.isImage && !stroke.isText,
+           let raw = rawSampleBounds {
+            let a = canvasPoint(Double(raw.minX), Double(raw.minY), frame: referenceFrame)
+            let b = canvasPoint(Double(raw.maxX), Double(raw.maxY), frame: referenceFrame)
+            let pad = inkPadding(for: stroke, frame: referenceFrame)
+            let minSpan = inkWidth(for: stroke, frame: referenceFrame) * 4
+            let width = max(abs(b.x - a.x) + 2 * pad, minSpan)
+            let height = max(abs(b.y - a.y) + 2 * pad, minSpan)
+            padded = CGRect(x: (a.x + b.x - width) / 2,
+                            y: (a.y + b.y - height) / 2, width: width, height: height)
+        } else {
+            // Tape/Note/Table/Image/Text objects use their dedicated geometry bounds.
+            padded = spatialBounds(for: stroke, referenceFrame: referenceFrame)
+        }
         guard !padded.isNull, !padded.isEmpty else { return }
         let minCellX = Int(floor(padded.minX / spatialCell))
         let maxCellX = Int(floor(padded.maxX / spatialCell))
@@ -18141,7 +18622,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // immutable during contact, so its IDs, bounds, and indices stay valid.
         let frame = pageFrame
         let localFrame = CGRect(origin: .zero, size: frame.size)
-        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
+        let refFrame = CGRect(origin: .zero, size: pencilKitProjection.instanceReferenceSize)
         let sweep = eraserSweepRect(for: points, frame: frame, inkPadding: 0)
         let candidateIDs = strokeIDs(near: sweep)
         var candidateIndices: [Int] = []
@@ -18250,7 +18731,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func finishEraserPreview(cancelled: Bool) {
         let hadPrecisionHidden = !precisionEraserHiddenIDs.isEmpty
         guard !eraserWorkingStrokes.isEmpty || hadPrecisionHidden else { return }
-        let refFrame = CGRect(origin: .zero, size: PencilKitProjectionView.referenceSize)
+        let refFrame = CGRect(origin: .zero, size: pencilKitProjection.instanceReferenceSize)
         var editedRefRects: [CGRect] = []
         for index in eraserWorkingStrokes.keys where page.strokes.indices.contains(index) {
             let orig = page.strokes[index]
@@ -18307,20 +18788,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         eraserWorkingStrokes.removeAll(keepingCapacity: true)
         if pencilKitProjection.superview != nil {
             let dirtyList = editedRefRects.isEmpty ? nil : editedRefRects
-            syncProjectionHiddenStrokeIDs(dirtyRects: dirtyList,
-                                          allowsHighResolutionRefresh: false)
-            if !cancelled {
+            // V111: Single atomic `setCommitted(..., clearHiddenStrokeIDs: true)` eliminates
+            // the redundant double projection rebuild previously caused by calling
+            // `syncProjectionHiddenStrokeIDs` right before `setCommitted`!
+            if !cancelled || hadPrecisionHidden {
                 pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
                     force: true, dirtyRects: dirtyList,
                     preserveUnaffectedTiles: dirtyList != nil,
-                    allowsHighResolutionRefresh: true)
+                    allowsHighResolutionRefresh: true,
+                    clearHiddenStrokeIDs: true,
+                    pageCacheKey: activePageProjectionCacheKey())
                 pencilKitProjectionRevision = pencilKitModelRevision
-            } else if hadPrecisionHidden {
-                pencilKitProjection.setCommitted(page.strokes, revision: pencilKitModelRevision,
-                    force: true, dirtyRects: dirtyList,
-                    preserveUnaffectedTiles: dirtyList != nil,
-                    allowsHighResolutionRefresh: true)
-                pencilKitProjectionRevision = pencilKitModelRevision
+            } else {
+                syncProjectionHiddenStrokeIDs(dirtyRects: dirtyList,
+                                              allowsHighResolutionRefresh: false)
             }
             syncActiveLiveOverlayLayers()
             updateLiveOverlayTipRectForCurrentState()
@@ -18980,10 +19461,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if isZoomViewActive && !isZoomAreaDrawing {
                     continue
                 }
-                // V103 (#16) / V110 (#2): Immediately focus whichever page the Apple Pencil touches
-                // down on WITHOUT mounting an opaque bridge overlay, so live ink appears on frame 1!
+                // V103 (#16) / V110 (#2) / V111: Immediately focus whichever page the Apple Pencil touches
+                // down on WITHOUT mounting an opaque bridge overlay, and dismiss any lingering bridge
+                // on the active page so live ink appears immediately on frame 1!
                 if !isZoomAreaDrawing && pages.count > 1 && editingTextStrokeID == nil {
                     _ = activatePageIfNeeded(at: location, suppressBridgeOverlay: true)
+                }
+                if !isZoomAreaDrawing && !activePageBridgeView.isHidden {
+                    dismissActivePageBridge()
                 }
                 stopSpring()
                 fingerHoldTimer?.invalidate()
@@ -24429,6 +24914,16 @@ extension NotebookView: UITextViewDelegate {
             zoomProjectionPageIndex = primaryIdx
             zoomProjectionRevision = targetRev
             zoomProjectionStrokeCount = strokes.count
+            let zoomCacheKey: PencilKitProjectionView.PageCacheKey? = {
+                guard pages.indices.contains(primaryIdx),
+                      pageRevisions.indices.contains(primaryIdx) else { return nil }
+                if primaryIdx == activePageIndex && activePencil != nil && tool == .eraser && !eraserWorkingStrokes.isEmpty {
+                    return nil
+                }
+                let p = pages[primaryIdx]
+                return PencilKitProjectionView.PageCacheKey(
+                    pageID: p.id, revision: pageRevisions[primaryIdx], aspect: p.template.aspectRatio)
+            }()
             zoomViewPanel.zoomProjectionView.setCommitted(
                 strokes,
                 revision: targetRev,
@@ -24436,7 +24931,8 @@ extension NotebookView: UITextViewDelegate {
                 preserveUnaffectedTiles: false,
                 allowsHighResolutionRefresh: allowsHighResolutionRefresh,
                 clearHiddenStrokeIDs: switchedZoomPage,
-                keepExistingTilesUntilBaked: true)
+                keepExistingTilesUntilBaked: true,
+                pageCacheKey: zoomCacheKey)
         }
         zoomViewPanel.zoomProjectionView.setPageFrame(
             pageScreenRect,

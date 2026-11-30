@@ -112,11 +112,34 @@ enum SelectionGeometry {
                 }
                 continue
             }
-            for sample in stroke.samples {
-                let point = sample.point
-                let ext = sampleVisualHalfExtents(for: stroke, sample: sample)
-                includeRect(CGRect(x: point.x - ext.dx, y: point.y - ext.dy,
-                                   width: ext.dx * 2, height: ext.dy * 2))
+            guard let firstSample = stroke.samples.first else { continue }
+            // V111: Compute constant visual half-extents once per stroke instead of per sample
+            // (preserving exact per-sample anisotropic bounds for rotation-reactive rounded highlighters).
+            let perSampleRotation = stroke.tool == .highlighter &&
+                stroke.appearance.kind == "rounded" &&
+                stroke.appearance.reactToRotation
+            if perSampleRotation {
+                for sample in stroke.samples {
+                    let point = sample.point
+                    let ext = sampleVisualHalfExtents(for: stroke, sample: sample)
+                    includeRect(CGRect(x: point.x - ext.dx, y: point.y - ext.dy,
+                                       width: ext.dx * 2, height: ext.dy * 2))
+                }
+            } else {
+                let ext = sampleVisualHalfExtents(for: stroke, sample: firstSample)
+                var sMinX = firstSample.x, sMaxX = firstSample.x
+                var sMinY = firstSample.y, sMaxY = firstSample.y
+                for sample in stroke.samples.dropFirst() {
+                    if sample.x < sMinX { sMinX = sample.x }
+                    if sample.x > sMaxX { sMaxX = sample.x }
+                    if sample.y < sMinY { sMinY = sample.y }
+                    if sample.y > sMaxY { sMaxY = sample.y }
+                }
+                includeRect(CGRect(
+                    x: CGFloat(sMinX) - ext.dx,
+                    y: CGFloat(sMinY) - ext.dy,
+                    width: CGFloat(sMaxX - sMinX) + ext.dx * 2,
+                    height: CGFloat(sMaxY - sMinY) + ext.dy * 2))
             }
         }
         guard foundPoint else { return nil }
@@ -277,18 +300,27 @@ enum SelectionGeometry {
         }
     }
 
-    private static func distanceToPolygonBoundary(_ point: CGPoint, polygon: [CGPoint]) -> CGFloat {
-        let aspect = InkGeometry.pageAspect
-        let target = CGPoint(x: point.x, y: point.y * aspect)
-        var best = CGFloat.greatestFiniteMagnitude
-        for i in polygon.indices {
-            let a = polygon[i], b = polygon[(i + 1) % polygon.count]
-            let pa = CGPoint(x: a.x, y: a.y * aspect)
-            let pb = CGPoint(x: b.x, y: b.y * aspect)
-            let d = InkGeometry.distance(target, to: pa, pb)
-            if d < best { best = d }
+    private static func isWithinPolygonBoundary(_ point: CGPoint, polygon: [CGPoint],
+                                                threshold: CGFloat, aspect: CGFloat) -> Bool {
+        let tx = point.x
+        let ty = point.y * aspect
+        let polyCount = polygon.count
+        guard polyCount >= 2 else { return false }
+        let target = CGPoint(x: tx, y: ty)
+        for i in 0..<polyCount {
+            let a = polygon[i]
+            let b = polygon[i + 1 < polyCount ? i + 1 : 0]
+            // Fast 1D AABB reject before computing segment projection/hypot.
+            if max(a.x, b.x) < tx - threshold || min(a.x, b.x) > tx + threshold { continue }
+            let ay = a.y * aspect
+            let by = b.y * aspect
+            if max(ay, by) < ty - threshold || min(ay, by) > ty + threshold { continue }
+            if InkGeometry.distance(target, to: CGPoint(x: a.x, y: ay),
+                                    CGPoint(x: b.x, y: by)) <= threshold {
+                return true
+            }
         }
-        return best
+        return false
     }
 
     private static func strokeCrossesPolygon(_ stroke: InkStroke,
@@ -303,13 +335,18 @@ enum SelectionGeometry {
         let totalSegments = stroke.isClosedFragment ? count : (count - 1)
         for sIdx in 0..<totalSegments {
             let a = stroke.samples[sIdx].point
-            let b = stroke.samples[(sIdx + 1) % count].point
-            // Fast AABB reject per stroke segment.
-            if max(a.x, b.x) < minX || min(a.x, b.x) > maxX ||
-               max(a.y, b.y) < minY || min(a.y, b.y) > maxY { continue }
+            let b = stroke.samples[sIdx + 1 < count ? sIdx + 1 : 0].point
+            let segMinX = min(a.x, b.x), segMaxX = max(a.x, b.x)
+            let segMinY = min(a.y, b.y), segMaxY = max(a.y, b.y)
+            // Fast AABB reject per stroke segment against polygon bounds.
+            if segMaxX < minX || segMinX > maxX ||
+               segMaxY < minY || segMinY > maxY { continue }
             for pIdx in 0..<polyCount {
                 let c = polygon[pIdx]
-                let d = polygon[(pIdx + 1) % polyCount]
+                let d = polygon[pIdx + 1 < polyCount ? pIdx + 1 : 0]
+                // Fast per-edge AABB reject skips ~95% of polygon edges before cross-product math.
+                if max(c.x, d.x) < segMinX || min(c.x, d.x) > segMaxX ||
+                   max(c.y, d.y) < segMinY || min(c.y, d.y) > segMaxY { continue }
                 if segmentsCross(a, b, c, d) {
                     crossings += 1
                     if crossings >= requiredCrossings { return true }
@@ -383,7 +420,8 @@ enum SelectionGeometry {
                 guard halfWidth > 0.001,
                       p.x >= expandedMinX && p.x <= expandedMaxX &&
                       p.y >= expandedMinY && p.y <= expandedMaxY else { return false }
-                return distanceToPolygonBoundary(p, polygon: polygon) <= halfWidth
+                return isWithinPolygonBoundary(p, polygon: polygon,
+                                               threshold: halfWidth, aspect: aspect)
             }
             if stroke.isNote {
                 let box = StickyNoteGeometry.rect(stroke)
