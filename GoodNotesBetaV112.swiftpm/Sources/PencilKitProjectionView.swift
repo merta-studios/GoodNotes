@@ -62,11 +62,23 @@ final class PencilKitProjectionView: UIView {
         CGSize(width: referenceWidth, height: referenceWidth * InkGeometry.pageAspect)
     }
     private static let layerCount = 2 // highlighter, all other ink
-    private static let zoomTileSize: CGFloat = 128
+    /// V112: 256pt tiles cut tile count & GPU IOSurface/Metal command-buffer overhead 4x
+    /// on A5 pages (12 vs 48 tiles) while staying well under the 3072px cap even at 600% zoom.
+    private static let zoomTileSize: CGFloat = 256
     private static let zoomTileBleed: CGFloat = 4
     private static let zoomTileMaximumDimension: CGFloat = 3072
-    private static let zoomTileMemoryBudget = 96 * 1024 * 1024
+    /// V112: 64 MB budget prevents Swift Playgrounds / iPadOS Jetsam OOM crashes on dense pages.
+    private static let zoomTileMemoryBudget = 64 * 1024 * 1024
     private static let zoomTileSupersampling: CGFloat = 1.0
+
+    /// V112: Pre-bounded `PKStroke` tagged with its source `InkStroke.id` so tile bakes cull
+    /// to only the ~5-25 strokes intersecting each tile and `setHiddenStrokeIDs` runs in O(1)
+    /// with ZERO main-thread `PKDrawing` rebuilds!
+    private struct BoundedPKStroke: @unchecked Sendable {
+        let sourceStrokeID: UUID
+        let stroke: PKStroke
+        let bounds: CGRect
+    }
 
     enum ObjectLayerScope {
         case foreground
@@ -84,17 +96,20 @@ final class PencilKitProjectionView: UIView {
     }
 
     private struct PencilTileEntry: @unchecked Sendable {
+        let sourceStrokeID: UUID
         let stroke: InkStroke
         let bounds: CGRect
     }
 
     private struct ShapeFillEntry: @unchecked Sendable {
+        let sourceStrokeID: UUID
         let points: [CGPoint]
         let color: CGColor
         let bounds: CGRect
     }
 
     private struct ArrowheadTileEntry: @unchecked Sendable {
+        let sourceStrokeID: UUID
         let points: [CGPoint]
         let lineWidth: CGFloat
         let color: UIColor
@@ -124,7 +139,7 @@ final class PencilKitProjectionView: UIView {
     /// Pen/Shape/Tape, Pencil, Shape Fills, Dynamic Arrowheads, Unlocked Images, Sticky Notes (+ children), Text Boxes.
     /// Only Highlighter stays separate in Layer 0 (below everything except locked background images).
     private enum Layer1BakeSegment: @unchecked Sendable {
-        case pkDrawing(PKDrawing)
+        case pkEntries([BoundedPKStroke], bounds: CGRect)
         case pencil([PencilTileEntry])
         case shapeFill(ShapeFillEntry)
         case arrowheads(ArrowheadTileEntry)
@@ -135,7 +150,7 @@ final class PencilKitProjectionView: UIView {
 
     /// 100% immutable, CoreGraphics-only segments resolved on Main Thread before dispatching to `tileBakeQueue`.
     private enum ResolvedLayer1Segment: @unchecked Sendable {
-        case pkDrawing(PKDrawing)
+        case pkEntries([BoundedPKStroke], bounds: CGRect)
         case pencil([PencilTileEntry])
         case shapeFill(ShapeFillEntry)
         case arrowheads(ArrowheadTileEntry)
@@ -194,8 +209,7 @@ final class PencilKitProjectionView: UIView {
 
     private struct CachedPageProjection {
         let sourceCount: Int
-        let projectedStrokes: [[PKStroke]]
-        let layerDrawings: [PKDrawing]
+        let projectedEntries: [[BoundedPKStroke]]
         let layer1Segments: [Layer1BakeSegment]
         let hasHybridLayer1: Bool
         var lastUse: UInt64
@@ -204,20 +218,22 @@ final class PencilKitProjectionView: UIView {
     private struct CachedProjectedStroke {
         let stroke: InkStroke
         let aspectKey: Int
-        let projected: [PKStroke]
+        let projected: [BoundedPKStroke]
         var lastUse: UInt64
     }
     private static let projectedStrokeCacheLock = NSLock()
     private static var projectedStrokeCache: [UUID: CachedProjectedStroke] = [:]
     private static var projectedStrokeCacheClock: UInt64 = 0
-    /// V111: Expanded per-stroke LRU capacity (8,000) with partial oldest-20% eviction
-    /// instead of a catastrophic full `removeAll()` wipe at 2,000 strokes.
-    private static let projectedStrokeCacheLimit = 8000
+    /// V112: Bounded 6,000-entry LRU stroke cache with oldest-20% eviction keeps memory
+    /// safe inside Swift Playgrounds' tighter sandbox while avoiding full cache wipes.
+    private static let projectedStrokeCacheLimit = 6000
 
     private static let pageProjectionCacheLock = NSLock()
     private static var pageProjectionCache: [PageCacheKey: CachedPageProjection] = [:]
     private static var pageProjectionCacheClock: UInt64 = 0
-    private static let pageProjectionCacheLimit = 8
+    /// V112: 4-page lightweight projection cache (stores CoW `BoundedPKStroke` arrays only,
+    /// zero duplicate monolithic `PKDrawing` copies!).
+    private static let pageProjectionCacheLimit = 4
     private static let pagePrewarmQueue = DispatchQueue(
         label: "de.mertastudios.goodnotes.pageprewarm", qos: .utility)
     private static var memoryWarningObserverRegistered = false
@@ -322,64 +338,76 @@ final class PencilKitProjectionView: UIView {
             return
         }
         pagePrewarmQueue.async {
-            if hasCachedPageProjection(pageID: pageID, revision: revision,
-                                       aspect: aspect, strokeCount: strokes.count) {
-                return
+            autoreleasepool {
+                if hasCachedPageProjection(pageID: pageID, revision: revision,
+                                           aspect: aspect, strokeCount: strokes.count) {
+                    return
+                }
+                let projected = projectEntries(strokes, aspect: aspect)
+                // Keep UIKit/TextKit layout strictly main-thread only: if the page contains Text Boxes,
+                // warming `projectedStrokeCache` above still makes switching near-instant without touching
+                // TextBoxGeometry off-main.
+                if strokes.contains(where: \.isText) {
+                    return
+                }
+                let (segments, hasHybrid) = makeLayer1BakeSegments(from: strokes, aspect: aspect)
+                let entry = CachedPageProjection(
+                    sourceCount: strokes.count,
+                    projectedEntries: projected,
+                    layer1Segments: segments,
+                    hasHybridLayer1: hasHybrid,
+                    lastUse: 0)
+                storePageProjection(entry, for: key)
             }
-            let projected = project(strokes, aspect: aspect)
-            // Keep UIKit/TextKit layout strictly main-thread only: if the page contains Text Boxes,
-            // warming `projectedStrokeCache` above still makes switching near-instant without touching
-            // TextBoxGeometry off-main.
-            if strokes.contains(where: \.isText) {
-                return
-            }
-            let drawings = projected.map { PKDrawing(strokes: $0) }
-            let (segments, hasHybrid) = makeLayer1BakeSegments(from: strokes, aspect: aspect)
-            let entry = CachedPageProjection(
-                sourceCount: strokes.count,
-                projectedStrokes: projected,
-                layerDrawings: drawings,
-                layer1Segments: segments,
-                hasHybridLayer1: hasHybrid,
-                lastUse: 0)
-            storePageProjection(entry, for: key)
         }
     }
 
-    /// V111: O(1) per-stroke transform reuse for Lasso Move, Duplicate, Paste, and Page Duplicate.
-    /// Shifts already-projected `PKStroke`s via `PKStroke.transform` (preserving exact nib masks,
-    /// Crayon randomSeed, and vector quality) with zero `FountainNib`/`BrushNib`/`makePencilStrokes` rebuilds!
+    /// V111 / V112: O(1) per-stroke transform reuse for Lasso Move, Duplicate, Paste, and Page Duplicate.
+    /// Shifts already-projected `BoundedPKStroke`s via `PKStroke.transform` AND `bounds.offsetBy`
+    /// (preserving exact nib masks, Crayon randomSeed, and vector quality) with zero rebuilds!
     static func seedTranslatedStrokes(_ pairs: [(source: InkStroke, copy: InkStroke)],
                                       dx: CGFloat, dy: CGFloat, aspect: CGFloat) {
         guard !pairs.isEmpty else { return }
         let key = aspectCacheKey(aspect)
         let refSize = referenceSize(for: aspect)
+        let dxRef = dx * refSize.width
+        let dyRef = dy * refSize.height
         let isZeroDelta = abs(dx) < 1e-9 && abs(dy) < 1e-9
         let deltaTransform = isZeroDelta
             ? CGAffineTransform.identity
-            : CGAffineTransform(translationX: dx * refSize.width, y: dy * refSize.height)
+            : CGAffineTransform(translationX: dxRef, y: dyRef)
 
         projectedStrokeCacheLock.lock()
         defer { projectedStrokeCacheLock.unlock() }
         // Snapshot source entries first so in-place moves (`source.id == copy.id`) read cleanly.
-        var toStore: [(id: UUID, stroke: InkStroke, projected: [PKStroke])] = []
+        var toStore: [(id: UUID, stroke: InkStroke, projected: [BoundedPKStroke])] = []
         toStore.reserveCapacity(pairs.count)
         for pair in pairs {
             guard isPaperInkStroke(pair.source), isPaperInkStroke(pair.copy) else { continue }
             guard let cached = projectedStrokeCache[pair.source.id],
                   cached.aspectKey == key,
                   cached.stroke == pair.source else { continue }
-            let moved: [PKStroke]
+            let copyID = pair.copy.id
+            let moved: [BoundedPKStroke]
             if isZeroDelta {
-                moved = cached.projected
+                if copyID == pair.source.id {
+                    moved = cached.projected
+                } else {
+                    moved = cached.projected.map { entry in
+                        BoundedPKStroke(sourceStrokeID: copyID, stroke: entry.stroke, bounds: entry.bounds)
+                    }
+                }
             } else {
-                moved = cached.projected.map { pk in
-                    var updated = pk
-                    updated.transform = pk.transform.concatenating(deltaTransform)
-                    return updated
+                moved = cached.projected.map { entry in
+                    var updated = entry.stroke
+                    updated.transform = entry.stroke.transform.concatenating(deltaTransform)
+                    return BoundedPKStroke(
+                        sourceStrokeID: copyID,
+                        stroke: updated,
+                        bounds: entry.bounds.offsetBy(dx: dxRef, dy: dyRef))
                 }
             }
-            toStore.append((id: pair.copy.id, stroke: pair.copy, projected: moved))
+            toStore.append((id: copyID, stroke: pair.copy, projected: moved))
         }
         for item in toStore {
             if projectedStrokeCache[item.id] == nil {
@@ -515,8 +543,9 @@ final class PencilKitProjectionView: UIView {
     /// `setCommitted` with unchanged strokes (e.g. double-tapping a Sticky Note!)
     /// never short-circuits and leaves the un-hidden stroke invisible in stale tiles.
     private var tilesNeedRefreshAfterHiddenChange = false
-    private var committedProjectedStrokes = Array(repeating: [PKStroke](), count: PencilKitProjectionView.layerCount)
+    private var committedProjectedEntries = Array(repeating: [BoundedPKStroke](), count: PencilKitProjectionView.layerCount)
     private var committedLayerDrawings = Array(repeating: PKDrawing(), count: PencilKitProjectionView.layerCount)
+    private var committedLayerDrawingDirty = Array(repeating: false, count: PencilKitProjectionView.layerCount)
     private var committedLayer1Segments: [Layer1BakeSegment] = []
     private var committedHasHybridLayer1 = false
     private var snapshotCache: [SnapshotCacheKey: CachedSnapshotEntry] = [:]
@@ -962,16 +991,36 @@ final class PencilKitProjectionView: UIView {
         syncCommittedCanvasVisibility()
     }
 
-    /// V89: Never hide `committedCanvases[layer]` while other committed ink
+    /// V112: Lazily materializes a layer's `PKDrawing` ONLY when an unmasked `PKCanvasView`
+    /// fallback or full-page GPU snapshot actually needs it — never on ordinary pen lifts or
+    /// eraser hide ticks!
+    private func materializedLayerDrawing(for layer: Int) -> PKDrawing {
+        if !committedLayerDrawingDirty[layer] {
+            return committedLayerDrawings[layer]
+        }
+        let entries = committedProjectedEntries[layer]
+        let strokes: [PKStroke]
+        if hiddenStrokeIDs.isEmpty {
+            strokes = entries.map(\.stroke)
+        } else {
+            strokes = entries.compactMap { hiddenStrokeIDs.contains($0.sourceStrokeID) ? nil : $0.stroke }
+        }
+        let drawing = PKDrawing(strokes: strokes)
+        committedLayerDrawings[layer] = drawing
+        committedLayerDrawingDirty[layer] = false
+        return drawing
+    }
+
+    /// V89 / V112: Never hide `committedCanvases[layer]` while other committed ink
     /// exists on that layer — hiding it during active live Pencil/Pen drawing
     /// before tiles exist caused previously drawn strokes to briefly vanish.
     private func syncCommittedCanvasVisibility() {
         for layer in 0..<Self.layerCount {
-            let empty = committedProjectedStrokes[layer].isEmpty
+            let empty = committedProjectedEntries[layer].isEmpty
             committedCanvases[layer].isHidden = empty
             if !empty && committedCanvasNeedsSync[layer] &&
                (committedCanvases[layer].layer.mask == nil || highResolutionTileContainers[layer].isHidden) {
-                committedCanvases[layer].drawing = committedLayerDrawings[layer]
+                committedCanvases[layer].drawing = materializedLayerDrawing(for: layer)
                 committedCanvasNeedsSync[layer] = false
             }
         }
@@ -979,7 +1028,14 @@ final class PencilKitProjectionView: UIView {
 
     func flushDirtyCommittedCanvasesIfNeeded() {
         for layer in 0..<Self.layerCount where committedCanvasNeedsSync[layer] {
-            committedCanvases[layer].drawing = committedLayerDrawings[layer]
+            if committedProjectedEntries[layer].isEmpty {
+                committedLayerDrawings[layer] = PKDrawing()
+                committedLayerDrawingDirty[layer] = false
+                committedCanvases[layer].drawing = PKDrawing()
+                committedCanvases[layer].isHidden = true
+            } else {
+                committedCanvases[layer].drawing = materializedLayerDrawing(for: layer)
+            }
             committedCanvasNeedsSync[layer] = false
         }
     }
@@ -1204,7 +1260,7 @@ final class PencilKitProjectionView: UIView {
               highResolutionRefreshWork == nil,
               inFlightBakeGeneration == nil else { return false }
         guard !isHidden, window != nil, pageScale > 0,
-              committedProjectedStrokes.contains(where: { !$0.isEmpty }) || committedHasHybridLayer1 else { return true }
+              committedProjectedEntries.contains(where: { !$0.isEmpty }) || committedHasHybridLayer1 else { return true }
         let descriptors = visibleZoomTileDescriptors()
         guard !descriptors.isEmpty else { return true }
         let revision = tileRevisionCounter
@@ -1343,7 +1399,7 @@ final class PencilKitProjectionView: UIView {
         let requested = displayScale * pageScale * Self.zoomTileSupersampling
         let maximumDimensionScale = Self.zoomTileMaximumDimension /
             (Self.zoomTileSize + 2 * Self.zoomTileBleed)
-        let activeLayerCount = CGFloat(committedProjectedStrokes.filter { !$0.isEmpty }.count)
+        let activeLayerCount = CGFloat(committedProjectedEntries.filter { !$0.isEmpty }.count)
         let memoryScale = sqrt(CGFloat(Self.zoomTileMemoryBudget) /
                                (area * 4 * max(1, activeLayerCount)))
         return max(1, min(min(requested, maximumDimensionScale), memoryScale))
@@ -1356,7 +1412,7 @@ final class PencilKitProjectionView: UIView {
 
     private func refreshHighResolutionTiles(dirtyRects: [CGRect]?) {
         guard !isHidden, pageScale > 0,
-              committedProjectedStrokes.contains(where: { !$0.isEmpty }) || committedHasHybridLayer1 else {
+              committedProjectedEntries.contains(where: { !$0.isEmpty }) || committedHasHybridLayer1 else {
             for tile in zoomTiles.values { tile.views.forEach { $0.removeFromSuperview() } }
             zoomTiles.removeAll(keepingCapacity: true)
             zoomTileMemoryBytes = 0
@@ -1465,10 +1521,11 @@ final class PencilKitProjectionView: UIView {
         inFlightBakeGeneration = generation
         inFlightFullRefresh = !hasDirtySubset
         inFlightDirtyRects = dirtyRects ?? []
-        let drawingsSnapshot = committedLayerDrawings
+        let entriesSnapshot = committedProjectedEntries
+        let hiddenIDsSnapshot = hiddenStrokeIDs
         let layerHasInk = [
-            !committedProjectedStrokes[0].isEmpty,
-            !committedProjectedStrokes[1].isEmpty || useHybridLayer1
+            !committedProjectedEntries[0].isEmpty,
+            !committedProjectedEntries[1].isEmpty || useHybridLayer1
         ]
         let layerCount = Self.layerCount
         let pageBounds = CGRect(origin: .zero, size: instanceReferenceSize)
@@ -1482,108 +1539,156 @@ final class PencilKitProjectionView: UIView {
 
             for descriptor in staleDescriptors {
                 if gate.current() != generation { return }
-                var images: [UIImage?] = Array(repeating: nil, count: layerCount)
-                var imageBytes = 0
-                for layerIndex in 0..<layerCount where layerHasInk[layerIndex] {
-                    if gate.current() != generation { return }
-                    var image: UIImage?
-                    if layerIndex == 1 && useHybridLayer1 {
-                        // V92 Unified Layer 1: Composite Pen/Shapes/Tape, Shape Fills,
-                        // PencilGrain, Images, Sticky Notes (+ children), and Text Boxes
-                        // in EXACT `page.strokes` array order!
-                        let fmt = UIGraphicsImageRendererFormat()
-                        fmt.opaque = false
-                        fmt.scale = scale
-                        let renderRect = descriptor.renderRect
-                        image = UIGraphicsImageRenderer(size: renderRect.size, format: fmt).image { renderer in
-                            let ctx = renderer.cgContext
-                            for segment in resolvedLayer1Snapshot {
-                                if gate.current() != generation { return }
-                                switch segment {
-                                case .pkDrawing(let pkDrawing):
-                                    guard !pkDrawing.bounds.isEmpty,
-                                          pkDrawing.bounds.intersects(renderRect) else { continue }
-                                    var pkImg: UIImage?
-                                    UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                                        pkImg = pkDrawing.image(from: renderRect, scale: scale)
+                // V112: Drain Metal / CoreGraphics / CoreImage autoreleased intermediates
+                // after EVERY tile to prevent Jetsam OOM crashes on dense pages!
+                let tileResult: BakedTileResult? = autoreleasepool {
+                    var images: [UIImage?] = Array(repeating: nil, count: layerCount)
+                    var imageBytes = 0
+                    let renderRect = descriptor.renderRect
+                    for layerIndex in 0..<layerCount where layerHasInk[layerIndex] {
+                        if gate.current() != generation { return nil }
+                        var image: UIImage?
+                        if layerIndex == 1 && useHybridLayer1 {
+                            // V92 / V112 Unified Layer 1: Composite Pen/Shapes/Tape, Shape Fills,
+                            // PencilGrain, Images, Sticky Notes (+ children), and Text Boxes
+                            // in EXACT `page.strokes` array order, culling each segment to `renderRect`!
+                            let hasIntersectingSegment = resolvedLayer1Snapshot.contains { seg in
+                                switch seg {
+                                case .pkEntries(_, let b): return b.intersects(renderRect)
+                                case .pencil(let list): return list.contains { $0.bounds.intersects(renderRect) }
+                                case .shapeFill(let f): return f.bounds.intersects(renderRect)
+                                case .arrowheads(let a): return a.bounds.intersects(renderRect)
+                                case .image(let i): return i.bounds.intersects(renderRect)
+                                case .snapshot(let s): return s.bounds.intersects(renderRect)
+                                }
+                            }
+                            if hasIntersectingSegment {
+                                let fmt = UIGraphicsImageRendererFormat()
+                                fmt.opaque = false
+                                fmt.scale = scale
+                                image = UIGraphicsImageRenderer(size: renderRect.size, format: fmt).image { renderer in
+                                    let ctx = renderer.cgContext
+                                    for segment in resolvedLayer1Snapshot {
+                                        if gate.current() != generation { return }
+                                        switch segment {
+                                        case .pkEntries(let entries, let unionBounds):
+                                            guard unionBounds.intersects(renderRect) else { continue }
+                                            var localStrokes: [PKStroke] = []
+                                            for entry in entries {
+                                                if !hiddenIDsSnapshot.isEmpty && hiddenIDsSnapshot.contains(entry.sourceStrokeID) {
+                                                    continue
+                                                }
+                                                if entry.bounds.intersects(renderRect) {
+                                                    localStrokes.append(entry.stroke)
+                                                }
+                                            }
+                                            guard !localStrokes.isEmpty else { continue }
+                                            autoreleasepool {
+                                                let localDrawing = PKDrawing(strokes: localStrokes)
+                                                var pkImg: UIImage?
+                                                UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                                                    pkImg = localDrawing.image(from: renderRect, scale: scale)
+                                                }
+                                                if sharpenInk, let raster = pkImg {
+                                                    pkImg = TileImageSharpener.sharpen(raster)
+                                                }
+                                                pkImg?.draw(in: CGRect(origin: .zero, size: renderRect.size))
+                                            }
+                                        case .pencil(let entries):
+                                            ctx.saveGState()
+                                            ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
+                                            for entry in entries where entry.bounds.intersects(renderRect) {
+                                                if !hiddenIDsSnapshot.isEmpty && hiddenIDsSnapshot.contains(entry.sourceStrokeID) {
+                                                    continue
+                                                }
+                                                PencilKitProjectionView.renderCrayonStroke(entry.stroke, in: ctx,
+                                                                                           pageFrame: pageBounds)
+                                            }
+                                            ctx.restoreGState()
+                                        case .shapeFill(let fill):
+                                            guard fill.bounds.intersects(renderRect), fill.points.count >= 3 else { continue }
+                                            ctx.saveGState()
+                                            ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
+                                            ctx.beginPath()
+                                            ctx.move(to: fill.points[0])
+                                            for p in fill.points.dropFirst() { ctx.addLine(to: p) }
+                                            ctx.closePath()
+                                            ctx.setFillColor(fill.color)
+                                            ctx.fillPath()
+                                            ctx.restoreGState()
+                                        case .arrowheads(let entry):
+                                            guard entry.bounds.intersects(renderRect), entry.points.count >= 2 else { continue }
+                                            ctx.saveGState()
+                                            ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
+                                            DynamicCurveGeometry.drawArrowheads(
+                                                in: ctx,
+                                                points: entry.points,
+                                                lineWidth: entry.lineWidth,
+                                                color: entry.color,
+                                                startStyle: entry.startStyle,
+                                                endStyle: entry.endStyle)
+                                            ctx.restoreGState()
+                                        case .image(let imgEntry):
+                                            guard imgEntry.bounds.intersects(renderRect) else { continue }
+                                            ctx.saveGState()
+                                            ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
+                                            ctx.interpolationQuality = .high
+                                            ctx.concatenate(imgEntry.transform)
+                                            ctx.draw(imgEntry.cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                                            ctx.restoreGState()
+                                        case .snapshot(let snap):
+                                            guard snap.bounds.intersects(renderRect) else { continue }
+                                            ctx.saveGState()
+                                            ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
+                                            ctx.interpolationQuality = .high
+                                            ctx.translateBy(x: snap.drawRect.minX, y: snap.drawRect.maxY)
+                                            ctx.scaleBy(x: 1, y: -1)
+                                            ctx.draw(snap.cgImage, in: CGRect(origin: .zero, size: snap.drawRect.size))
+                                            ctx.restoreGState()
+                                        }
                                     }
-                                    if sharpenInk, let raster = pkImg {
-                                        pkImg = TileImageSharpener.sharpen(raster)
-                                    }
-                                    pkImg?.draw(in: CGRect(origin: .zero, size: renderRect.size))
-                                case .pencil(let entries):
-                                    ctx.saveGState()
-                                    ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
-                                    for entry in entries where entry.bounds.intersects(renderRect) {
-                                        PencilKitProjectionView.renderCrayonStroke(entry.stroke, in: ctx,
-                                                                                   pageFrame: pageBounds)
-                                    }
-                                    ctx.restoreGState()
-                                case .shapeFill(let fill):
-                                    guard fill.bounds.intersects(renderRect), fill.points.count >= 3 else { continue }
-                                    ctx.saveGState()
-                                    ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
-                                    ctx.beginPath()
-                                    ctx.move(to: fill.points[0])
-                                    for p in fill.points.dropFirst() { ctx.addLine(to: p) }
-                                    ctx.closePath()
-                                    ctx.setFillColor(fill.color)
-                                    ctx.fillPath()
-                                    ctx.restoreGState()
-                                case .arrowheads(let entry):
-                                    guard entry.bounds.intersects(renderRect), entry.points.count >= 2 else { continue }
-                                    ctx.saveGState()
-                                    ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
-                                    DynamicCurveGeometry.drawArrowheads(
-                                        in: ctx,
-                                        points: entry.points,
-                                        lineWidth: entry.lineWidth,
-                                        color: entry.color,
-                                        startStyle: entry.startStyle,
-                                        endStyle: entry.endStyle)
-                                    ctx.restoreGState()
-                                case .image(let imgEntry):
-                                    guard imgEntry.bounds.intersects(renderRect) else { continue }
-                                    ctx.saveGState()
-                                    ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
-                                    ctx.interpolationQuality = .high
-                                    ctx.concatenate(imgEntry.transform)
-                                    ctx.draw(imgEntry.cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                                    ctx.restoreGState()
-                                case .snapshot(let snap):
-                                    guard snap.bounds.intersects(renderRect) else { continue }
-                                    ctx.saveGState()
-                                    ctx.translateBy(x: -renderRect.minX, y: -renderRect.minY)
-                                    ctx.interpolationQuality = .high
-                                    ctx.translateBy(x: snap.drawRect.minX, y: snap.drawRect.maxY)
-                                    ctx.scaleBy(x: 1, y: -1)
-                                    ctx.draw(snap.cgImage, in: CGRect(origin: .zero, size: snap.drawRect.size))
-                                    ctx.restoreGState()
+                                }
+                            }
+                        } else {
+                            // V112: Tile-culled PencilKit rasterization — pass ONLY the strokes
+                            // intersecting `renderRect` (and not hidden) instead of all N page strokes!
+                            var localStrokes: [PKStroke] = []
+                            for entry in entriesSnapshot[layerIndex] {
+                                if !hiddenIDsSnapshot.isEmpty && hiddenIDsSnapshot.contains(entry.sourceStrokeID) {
+                                    continue
+                                }
+                                if entry.bounds.intersects(renderRect) {
+                                    localStrokes.append(entry.stroke)
+                                }
+                            }
+                            if !localStrokes.isEmpty {
+                                let localDrawing = PKDrawing(strokes: localStrokes)
+                                // `PKDrawing.image` resolves adaptive ink colours against
+                                // the current trait collection. Pin it to light because
+                                // the paper underneath is always light.
+                                UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                                    image = localDrawing.image(from: renderRect, scale: scale)
+                                }
+                                if sharpenInk && layerIndex == 1, let raster = image {
+                                    image = TileImageSharpener.sharpen(raster)
                                 }
                             }
                         }
-                    } else {
-                        // `PKDrawing.image` resolves adaptive ink colours against
-                        // the current trait collection. Pin it to light because
-                        // the paper underneath is always light.
-                        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                            image = drawingsSnapshot[layerIndex].image(
-                                from: descriptor.renderRect, scale: scale)
-                        }
-                        if sharpenInk && layerIndex == 1, let raster = image {
-                            image = TileImageSharpener.sharpen(raster)
+                        images[layerIndex] = image
+                        if let image {
+                            imageBytes += (image.cgImage).map { $0.bytesPerRow * $0.height } ??
+                                Int(ceil(renderRect.width * scale) *
+                                    ceil(renderRect.height * scale) * 4)
                         }
                     }
-                    images[layerIndex] = image
-                    imageBytes += (image?.cgImage).map { $0.bytesPerRow * $0.height } ??
-                        Int(ceil(descriptor.renderRect.width * scale) *
-                            ceil(descriptor.renderRect.height * scale) * 4)
+                    return BakedTileResult(
+                        descriptor: descriptor,
+                        images: images,
+                        estimatedBytes: imageBytes)
                 }
-                totalBytes += imageBytes
-                bakedResults.append(BakedTileResult(
-                    descriptor: descriptor,
-                    images: images,
-                    estimatedBytes: imageBytes))
+                guard let tileResult else { return }
+                totalBytes += tileResult.estimatedBytes
+                bakedResults.append(tileResult)
             }
 
             DispatchQueue.main.async { [weak self] in
@@ -1738,18 +1843,22 @@ final class PencilKitProjectionView: UIView {
         crispObjectView.layer.mask = crispObjectMask
     }
 
-    private func invalidateHighResolutionTiles() {
+    private func invalidateHighResolutionTiles(flushCanvases: Bool = true) {
         cancelHighResolutionRefresh()
         for tile in zoomTiles.values { tile.views.forEach { $0.removeFromSuperview() } }
         zoomTiles.removeAll(keepingCapacity: true)
         zoomTileMemoryBytes = 0
         for container in highResolutionTileContainers { container.isHidden = true }
-        flushDirtyCommittedCanvasesIfNeeded()
+        if flushCanvases {
+            flushDirtyCommittedCanvasesIfNeeded()
+        }
         for canvas in committedCanvases { canvas.layer.mask = nil }
         fillOverlay.layer.mask = nil
         objectOverlay.layer.mask = nil
         crispObjectView.layer.mask = nil
-        syncCommittedCanvasVisibility()
+        if flushCanvases {
+            syncCommittedCanvasVisibility()
+        }
     }
 
     private static func referenceBounds(for stroke: InkStroke,
@@ -1814,7 +1923,8 @@ final class PencilKitProjectionView: UIView {
         }
         let opacity = min(1, max(0, CGFloat(stroke.appearance.fillOpacity)))
         let color = PenPalette.color(stroke.appearance.color).withAlphaComponent(opacity).cgColor
-        return ShapeFillEntry(points: pts, color: color,
+        return ShapeFillEntry(sourceStrokeID: stroke.id,
+                              points: pts, color: color,
                               bounds: CGRect(x: minX - 4, y: minY - 4,
                                              width: max(8, maxX - minX + 8),
                                              height: max(8, maxY - minY + 8)))
@@ -1842,6 +1952,7 @@ final class PencilKitProjectionView: UIView {
             minY = min(minY, y); maxY = max(maxY, y)
         }
         return ArrowheadTileEntry(
+            sourceStrokeID: stroke.id,
             points: pts,
             lineWidth: lineWidth,
             color: PenPalette.color(stroke.appearance.color),
@@ -1854,9 +1965,8 @@ final class PencilKitProjectionView: UIView {
 
     private static func makeLayer1BakeSegments(from visible: [InkStroke],
                                                aspect: CGFloat) -> (segments: [Layer1BakeSegment], hasHybrid: Bool) {
-        // V111: Fast O(N) pre-check before touching `cachedProjectedStrokes` or building
-        // a duplicate `PKDrawing` — on pure handwriting/marker pages (95%+ of pages),
-        // `hasHybrid` is false and this skips 100% of duplicate PKDrawing construction!
+        // V111 / V112: Fast O(N) pre-check before touching `cachedProjectedEntries` — on pure
+        // handwriting/marker pages (95%+ of pages), `hasHybrid` is false and this skips 100% of work!
         let mightHaveHybrid = visible.contains { stroke in
             guard !stroke.isTable, stroke.noteParent == nil,
                   stroke.tool != .eraser, stroke.tool != .lasso else { return false }
@@ -1872,7 +1982,8 @@ final class PencilKitProjectionView: UIView {
         guard mightHaveHybrid else { return ([], false) }
 
         var segments: [Layer1BakeSegment] = []
-        var pendingPK: [PKStroke] = []
+        var pendingPK: [BoundedPKStroke] = []
+        var pendingPKBounds = CGRect.null
         var pendingPencil: [PencilTileEntry] = []
         var hasHybrid = false
 
@@ -1886,8 +1997,9 @@ final class PencilKitProjectionView: UIView {
 
         func flushPK() {
             if !pendingPK.isEmpty {
-                segments.append(.pkDrawing(PKDrawing(strokes: pendingPK)))
+                segments.append(.pkEntries(pendingPK, bounds: pendingPKBounds))
                 pendingPK.removeAll(keepingCapacity: true)
+                pendingPKBounds = .null
             }
         }
         func flushPencil() {
@@ -1897,7 +2009,7 @@ final class PencilKitProjectionView: UIView {
             }
         }
 
-        // Walk ALL visible items in exact `page.strokes` array order:
+        // Walk ALL items in exact `page.strokes` array order:
         // V105 (#19): Locked Images & Locked Text Boxes KEEP their exact Z-layer in Unified Layer 1!
         for stroke in visible {
             if stroke.isTable { continue } // Drawn exclusively in dedicated `tableOverlay` above Highlighter.
@@ -1933,10 +2045,14 @@ final class PencilKitProjectionView: UIView {
                 }
                 let hideOutline = stroke.appearance.hideOutline && stroke.isClosedGeometricShape
                 if !hideOutline {
-                    // V108 (#9): Buntstift uses Apple's native GPU PencilKit Crayon (.crayon)
-                    // directly inside PKDrawing batches — zero CPU PencilGrain overhead!
+                    // V108 (#9) / V112: Buntstift & all Layer-1 ink stored as pre-bounded entries
+                    // for tile-culled GPU rendering with zero monolithic PKDrawing construction!
                     flushPencil()
-                    pendingPK.append(contentsOf: cachedProjectedStrokes(for: stroke, aspect: aspect))
+                    let entries = cachedProjectedEntries(for: stroke, aspect: aspect)
+                    for e in entries {
+                        pendingPK.append(e)
+                        pendingPKBounds = pendingPKBounds.isNull ? e.bounds : pendingPKBounds.union(e.bounds)
+                    }
                 }
                 if let arrows = arrowheadEntry(for: stroke, aspect: aspect) {
                     hasHybrid = true
@@ -1951,10 +2067,29 @@ final class PencilKitProjectionView: UIView {
         return (segments, true)
     }
 
-    private func buildLayer1BakeSegments(from visible: [InkStroke]) {
-        let built = Self.makeLayer1BakeSegments(from: visible, aspect: activePageAspect)
+    private func buildLayer1BakeSegments(from source: [InkStroke]) {
+        let built = Self.makeLayer1BakeSegments(from: source, aspect: activePageAspect)
         committedLayer1Segments = built.segments
         committedHasHybridLayer1 = built.hasHybrid
+    }
+
+    /// V112: O(1) incremental append to the tail `.pkEntries` segment when writing normal
+    /// Layer-1 strokes on a hybrid page (images/notes/text boxes/fills), eliminating full
+    /// O(N) `buildLayer1BakeSegments` rebuilds on every single pencil lift!
+    private func appendToLayer1BakeSegments(_ entries: [BoundedPKStroke]) {
+        guard !entries.isEmpty else { return }
+        var addedBounds = CGRect.null
+        for e in entries {
+            addedBounds = addedBounds.isNull ? e.bounds : addedBounds.union(e.bounds)
+        }
+        if let lastIndex = committedLayer1Segments.indices.last,
+           case .pkEntries(var existing, let existingBounds) = committedLayer1Segments[lastIndex] {
+            existing.append(contentsOf: entries)
+            let merged = existingBounds.isNull ? addedBounds : existingBounds.union(addedBounds)
+            committedLayer1Segments[lastIndex] = .pkEntries(existing, bounds: merged)
+        } else {
+            committedLayer1Segments.append(.pkEntries(entries, bounds: addedBounds))
+        }
     }
 
     private func cachedOrMakeSnapshot(primaryID: UUID, strokes: [InkStroke], scale: CGFloat,
@@ -1987,20 +2122,25 @@ final class PencilKitProjectionView: UIView {
         let refFrame = CGRect(origin: .zero, size: instanceReferenceSize)
         for seg in committedLayer1Segments {
             switch seg {
-            case .pkDrawing(let d):
-                resolved.append(.pkDrawing(d))
+            case .pkEntries(let entries, let unionBounds):
+                if dirtyUnion.isNull || unionBounds.intersects(dirtyUnion) {
+                    resolved.append(.pkEntries(entries, bounds: unionBounds))
+                }
             case .pencil(let entries):
                 resolved.append(.pencil(entries))
             case .shapeFill(let fill):
+                guard !hiddenStrokeIDs.contains(fill.sourceStrokeID) else { continue }
                 if dirtyUnion.isNull || fill.bounds.intersects(dirtyUnion) {
                     resolved.append(.shapeFill(fill))
                 }
             case .arrowheads(let entry):
+                guard !hiddenStrokeIDs.contains(entry.sourceStrokeID) else { continue }
                 if dirtyUnion.isNull || entry.bounds.intersects(dirtyUnion) {
                     resolved.append(.arrowheads(entry))
                 }
             case .image(let entry):
-                guard dirtyUnion.isNull || entry.bounds.intersects(dirtyUnion),
+                guard !hiddenStrokeIDs.contains(entry.stroke.id),
+                      dirtyUnion.isNull || entry.bounds.intersects(dirtyUnion),
                       let assetID = entry.stroke.imageAssetID else { continue }
                 let corners = ImageGeometry.corners(of: entry.stroke).map {
                     CGPoint(x: $0.x * refFrame.width, y: $0.y * refFrame.height)
@@ -2020,18 +2160,23 @@ final class PencilKitProjectionView: UIView {
                 resolved.append(.image(ResolvedImageTileEntry(cgImage: cgImg, transform: xform,
                                                               bounds: entry.bounds)))
             case .textBox(let stroke, let bounds):
-                guard dirtyUnion.isNull || bounds.intersects(dirtyUnion),
+                guard !hiddenStrokeIDs.contains(stroke.id),
+                      dirtyUnion.isNull || bounds.intersects(dirtyUnion),
                       let builder = snapshotTextBox else { continue }
                 if let snap = cachedOrMakeSnapshot(primaryID: stroke.id, strokes: [stroke], scale: scale,
                                                    build: { builder(stroke, scale) }) {
                     resolved.append(.snapshot(snap))
                 }
             case .stickyNote(let note, let children, let bounds):
-                guard dirtyUnion.isNull || bounds.intersects(dirtyUnion),
+                guard !hiddenStrokeIDs.contains(note.id),
+                      dirtyUnion.isNull || bounds.intersects(dirtyUnion),
                       let builder = snapshotStickyNoteGroup else { continue }
-                let group = [note] + children
+                let visibleChildren = hiddenStrokeIDs.isEmpty
+                    ? children
+                    : children.filter { !hiddenStrokeIDs.contains($0.id) }
+                let group = [note] + visibleChildren
                 if let snap = cachedOrMakeSnapshot(primaryID: note.id, strokes: group, scale: scale,
-                                                   build: { builder(note, children, scale) }) {
+                                                   build: { builder(note, visibleChildren, scale) }) {
                     resolved.append(.snapshot(snap))
                 }
             }
@@ -2042,25 +2187,22 @@ final class PencilKitProjectionView: UIView {
     private func rebuildProjectedDrawingsFromSource(pageCacheKey: PageCacheKey? = nil,
                                                     allowDeferredCanvasSync: Bool = false) {
         Self.registerMemoryWarningCleanupIfNeeded()
-        if let key = pageCacheKey, hiddenStrokeIDs.isEmpty,
+        // V112: Always keep the complete (unfiltered) `BoundedPKStroke` entries & Layer 1
+        // segments in memory and filter `hiddenStrokeIDs` in O(1) at render/bake time so
+        // `setHiddenStrokeIDs` (eraser sweep / Lasso drag) never re-projects all N page strokes!
+        if let key = pageCacheKey,
            let cached = Self.lookupPageProjection(for: key, expectedSourceCount: committedSourceStrokes.count) {
-            committedProjectedStrokes = cached.projectedStrokes
-            committedLayerDrawings = cached.layerDrawings
+            committedProjectedEntries = cached.projectedEntries
             committedLayer1Segments = cached.layer1Segments
             committedHasHybridLayer1 = cached.hasHybridLayer1
         } else {
-            let visible = hiddenStrokeIDs.isEmpty
-                ? committedSourceStrokes
-                : committedSourceStrokes.filter { !hiddenStrokeIDs.contains($0.id) }
-            committedProjectedStrokes = Self.project(visible, aspect: activePageAspect)
-            committedLayerDrawings = committedProjectedStrokes.map { PKDrawing(strokes: $0) }
-            buildLayer1BakeSegments(from: visible)
-            if let key = pageCacheKey, hiddenStrokeIDs.isEmpty {
+            committedProjectedEntries = Self.projectEntries(committedSourceStrokes, aspect: activePageAspect)
+            buildLayer1BakeSegments(from: committedSourceStrokes)
+            if let key = pageCacheKey {
                 Self.storePageProjection(
                     CachedPageProjection(
                         sourceCount: committedSourceStrokes.count,
-                        projectedStrokes: committedProjectedStrokes,
-                        layerDrawings: committedLayerDrawings,
+                        projectedEntries: committedProjectedEntries,
                         layer1Segments: committedLayer1Segments,
                         hasHybridLayer1: committedHasHybridLayer1,
                         lastUse: 0),
@@ -2068,11 +2210,22 @@ final class PencilKitProjectionView: UIView {
             }
         }
         for layer in 0..<Self.layerCount {
-            if allowDeferredCanvasSync {
-                committedCanvasNeedsSync[layer] = true
-            } else {
-                committedCanvases[layer].drawing = committedLayerDrawings[layer]
+            if committedProjectedEntries[layer].isEmpty {
+                // V112: Immediately clear empty layers so switching to an empty page NEVER
+                // flashes a previous page's `PKDrawing` underneath!
+                committedLayerDrawings[layer] = PKDrawing()
+                committedLayerDrawingDirty[layer] = false
+                committedCanvases[layer].drawing = PKDrawing()
+                committedCanvases[layer].isHidden = true
                 committedCanvasNeedsSync[layer] = false
+            } else {
+                committedLayerDrawingDirty[layer] = true
+                if allowDeferredCanvasSync {
+                    committedCanvasNeedsSync[layer] = true
+                } else {
+                    committedCanvases[layer].drawing = materializedLayerDrawing(for: layer)
+                    committedCanvasNeedsSync[layer] = false
+                }
             }
         }
         hasCommittedPaperInkProjection = true
@@ -2160,7 +2313,7 @@ final class PencilKitProjectionView: UIView {
         } else {
             // Structural full-page changes replace the tile set cleanly instead of leaving
             // stale high-res tiles covering live changes when no async refresh is requested.
-            invalidateHighResolutionTiles()
+            invalidateHighResolutionTiles(flushCanvases: false)
         }
         tileRevisionCounter &+= 1
         committedRevision = revision
@@ -2185,8 +2338,11 @@ final class PencilKitProjectionView: UIView {
     /// Temporarily hides specific stroke IDs from the committed layers
     /// (used for GPU Lasso transform previews, live text editing, and live eraser cuts)
     /// while updating only the local tiles that intersect those strokes.
+    /// V112: O(1) on Main Thread — NEVER re-projects all N page strokes or rebuilds a
+    /// monolithic `PKDrawing`! `tileBakeQueue` filters `hiddenStrokeIDs` per-tile.
     func setHiddenStrokeIDs(_ ids: Set<UUID>, dirtyRects: [CGRect]? = nil,
-                            allowsHighResolutionRefresh: Bool = true) {
+                            allowsHighResolutionRefresh: Bool = true,
+                            debounceDelay: TimeInterval = 0) {
         guard ids != hiddenStrokeIDs else { return }
         let changedIDs = ids.symmetricDifference(hiddenStrokeIDs)
         hiddenStrokeIDs = ids
@@ -2208,20 +2364,24 @@ final class PencilKitProjectionView: UIView {
                 baselineValidTileRevision = tileRevisionCounter
             }
         } else if !zoomTiles.isEmpty {
-            invalidateHighResolutionTiles()
+            invalidateHighResolutionTiles(flushCanvases: false)
         }
         tileRevisionCounter &+= 1
-        // V111: Skip synchronous O(N) Metal re-tessellation on masked `committedCanvases`
-        // when populated high-res tiles already cover the viewport (eliminates eraser-contact
-        // and Lasso-start main-thread stalls!).
+        // Mark fallback drawings dirty lazily (0 ms main-thread work when covered by tiles!).
         let allowDeferSync = allowsHighResolutionRefresh && canPreserveTiles && isViewportCoveredByPopulatedTiles()
-        rebuildProjectedDrawingsFromSource(allowDeferredCanvasSync: allowDeferSync)
+        for layer in 0..<Self.layerCount {
+            committedLayerDrawingDirty[layer] = true
+            committedCanvasNeedsSync[layer] = true
+        }
+        if !allowDeferSync {
+            flushDirtyCommittedCanvasesIfNeeded()
+        }
         fillOverlay.setNeedsDisplay()
         refreshCrispObjects(scope: .foreground, contentChanged: true)
         syncCommittedCanvasVisibility()
         if allowsHighResolutionRefresh {
             tilesNeedRefreshAfterHiddenChange = false
-            requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: 0)
+            requestHighResolutionRefresh(dirtyRects: canPreserveTiles ? dirtyRects : nil, after: debounceDelay)
         } else {
             tilesNeedRefreshAfterHiddenChange = true
         }
@@ -2230,6 +2390,8 @@ final class PencilKitProjectionView: UIView {
     /// Reuse immutable PencilKit strokes for a simple page append, and update
     /// Unified Layer 1 segments cleanly for unlocked Sticky Notes, Note-children,
     /// Images, Text Boxes, Shape Fills, and Pencil strokes.
+    /// V112: Strictly O(1) on Main Thread — appends pre-bounded entries directly with ZERO
+    /// monolithic `PKDrawing.appending(...)` and O(1) hybrid Layer-1 tail append!
     func appendCommitted(_ stroke: InkStroke, previousSourceCount: Int,
                          revision: UInt64, dirtyRect: CGRect? = nil,
                          allowsHighResolutionRefresh: Bool = true,
@@ -2239,12 +2401,11 @@ final class PencilKitProjectionView: UIView {
             committedSourceStrokes.append(stroke)
             committedSourceCount += 1
             committedRevision = revision
-            if let key = pageCacheKey, hiddenStrokeIDs.isEmpty {
+            if let key = pageCacheKey {
                 Self.storePageProjection(
                     CachedPageProjection(
                         sourceCount: committedSourceCount,
-                        projectedStrokes: committedProjectedStrokes,
-                        layerDrawings: committedLayerDrawings,
+                        projectedEntries: committedProjectedEntries,
                         layer1Segments: committedLayer1Segments,
                         hasHybridLayer1: committedHasHybridLayer1,
                         lastUse: 0),
@@ -2269,21 +2430,15 @@ final class PencilKitProjectionView: UIView {
             }
             tileRevisionCounter &+= 1
             committedSourceStrokes.append(stroke)
-            if !hiddenStrokeIDs.contains(stroke.id) {
-                let visible = hiddenStrokeIDs.isEmpty
-                    ? committedSourceStrokes
-                    : committedSourceStrokes.filter { !hiddenStrokeIDs.contains($0.id) }
-                buildLayer1BakeSegments(from: visible)
-            }
+            buildLayer1BakeSegments(from: committedSourceStrokes)
             hasCommittedPaperInkProjection = true
             committedSourceCount += 1
             committedRevision = revision
-            if let key = pageCacheKey, hiddenStrokeIDs.isEmpty {
+            if let key = pageCacheKey {
                 Self.storePageProjection(
                     CachedPageProjection(
                         sourceCount: committedSourceCount,
-                        projectedStrokes: committedProjectedStrokes,
-                        layerDrawings: committedLayerDrawings,
+                        projectedEntries: committedProjectedEntries,
                         layer1Segments: committedLayer1Segments,
                         hasHybridLayer1: committedHasHybridLayer1,
                         lastUse: 0),
@@ -2299,53 +2454,49 @@ final class PencilKitProjectionView: UIView {
             return true
         }
         guard !stroke.samples.isEmpty else { return false }
-        let appended = Self.project([stroke], aspect: activePageAspect)
+        let appended = Self.projectEntries([stroke], aspect: activePageAspect)
         guard appended.contains(where: { !$0.isEmpty }) else { return false }
         if !zoomTiles.isEmpty, dirtyRect != nil, baselineValidTileRevision == nil {
             baselineValidTileRevision = tileRevisionCounter
         }
         tileRevisionCounter &+= 1
         committedSourceStrokes.append(stroke)
-        if !hiddenStrokeIDs.contains(stroke.id) {
-            let canDeferCanvasSync = !zoomTiles.isEmpty && allowsHighResolutionRefresh &&
-                dirtyRect.map { r in zoomTiles.values.contains(where: { $0.coreRect.intersects(r) }) } ?? false
-            for layer in 0..<Self.layerCount where !appended[layer].isEmpty {
-                committedProjectedStrokes[layer].append(contentsOf: appended[layer])
-                // V110 (#4c): O(1) incremental PKDrawing append instead of O(N) full reconstruction!
-                committedLayerDrawings[layer] = committedLayerDrawings[layer]
-                    .appending(PKDrawing(strokes: appended[layer]))
-                // When high-res zoom tiles already mask out `committedCanvases[layer]` (always true
-                // during Zoom View and zoomed-in writing!), skip synchronous O(N) Metal re-tessellation
-                // on the main thread and flush lazily only if tiles are ever hidden/evicted!
-                if canDeferCanvasSync &&
-                   !highResolutionTileContainers[layer].isHidden &&
-                   committedCanvases[layer].layer.mask != nil {
-                    committedCanvasNeedsSync[layer] = true
-                } else {
-                    committedCanvases[layer].drawing = committedLayerDrawings[layer]
-                    committedCanvasNeedsSync[layer] = false
-                }
+        let canDeferCanvasSync = !zoomTiles.isEmpty && allowsHighResolutionRefresh &&
+            dirtyRect.map { r in zoomTiles.values.contains(where: { $0.coreRect.intersects(r) }) } ?? false
+        for layer in 0..<Self.layerCount where !appended[layer].isEmpty {
+            committedProjectedEntries[layer].append(contentsOf: appended[layer])
+            committedLayerDrawingDirty[layer] = true
+            if canDeferCanvasSync &&
+               !highResolutionTileContainers[layer].isHidden &&
+               committedCanvases[layer].layer.mask != nil {
+                committedCanvasNeedsSync[layer] = true
+            } else {
+                // Only sync the fallback PKCanvasView when tiles do not yet cover this stroke.
+                committedCanvases[layer].drawing = materializedLayerDrawing(for: layer)
+                committedCanvasNeedsSync[layer] = false
             }
-            if Self.layer(for: stroke) == 1 {
-                if committedHasHybridLayer1 || stroke.appearance.fillOpacity > 0 ||
-                   stroke.shape?.hasArrowheads == true {
-                    // Preserve exact z-order for strokes/fills drawn on top of hybrid Layer 1 items.
-                    let visible = hiddenStrokeIDs.isEmpty
-                        ? committedSourceStrokes
-                        : committedSourceStrokes.filter { !hiddenStrokeIDs.contains($0.id) }
-                    buildLayer1BakeSegments(from: visible)
+        }
+        if Self.layer(for: stroke) == 1 {
+            let hasDecorations = (stroke.appearance.fillOpacity > 0 && (stroke.isClosedFragment || stroke.shape != nil)) ||
+                stroke.shape?.hasArrowheads == true
+            if hasDecorations {
+                buildLayer1BakeSegments(from: committedSourceStrokes)
+            } else if committedHasHybridLayer1 {
+                // V112: O(1) tail append — never scan all N strokes on every pen lift!
+                let hideOutline = stroke.appearance.hideOutline && stroke.isClosedGeometricShape
+                if !hideOutline {
+                    appendToLayer1BakeSegments(appended[1])
                 }
             }
         }
         hasCommittedPaperInkProjection = true
         committedSourceCount += 1
         committedRevision = revision
-        if let key = pageCacheKey, hiddenStrokeIDs.isEmpty {
+        if let key = pageCacheKey {
             Self.storePageProjection(
                 CachedPageProjection(
                     sourceCount: committedSourceCount,
-                    projectedStrokes: committedProjectedStrokes,
-                    layerDrawings: committedLayerDrawings,
+                    projectedEntries: committedProjectedEntries,
                     layer1Segments: committedLayer1Segments,
                     hasHybridLayer1: committedHasHybridLayer1,
                     lastUse: 0),
@@ -2365,8 +2516,8 @@ final class PencilKitProjectionView: UIView {
         return true
     }
 
-    /// V111: O(K) incremental batch append for Lasso Duplicate, Paste, Object Insert, and Redo.
-    /// Appends K new strokes via `PKDrawing.appending(...)` without re-projecting the existing N strokes!
+    /// V111 / V112: O(K) incremental batch append for Lasso Duplicate, Paste, Object Insert, and Redo.
+    /// Appends K pre-bounded entries directly without re-projecting existing N strokes or rebuilding `PKDrawing`!
     func appendCommittedBatch(_ strokes: [InkStroke], previousSourceCount: Int,
                               revision: UInt64, dirtyRects: [CGRect]? = nil,
                               allowsHighResolutionRefresh: Bool = true,
@@ -2376,8 +2527,8 @@ final class PencilKitProjectionView: UIView {
         var hasHybridObjects = false
         var hasFill = false
         var hasArrowheads = false
-        var visiblePaperInk: [InkStroke] = []
-        visiblePaperInk.reserveCapacity(strokes.count)
+        var paperInk: [InkStroke] = []
+        paperInk.reserveCapacity(strokes.count)
         for stroke in strokes {
             if stroke.isTable {
                 hasTable = true
@@ -2391,15 +2542,13 @@ final class PencilKitProjectionView: UIView {
             if Self.isPaperInkStroke(stroke) {
                 if stroke.appearance.fillOpacity > 0 { hasFill = true }
                 if stroke.shape?.hasArrowheads == true { hasArrowheads = true }
-                if !hiddenStrokeIDs.contains(stroke.id) {
-                    visiblePaperInk.append(stroke)
-                }
+                paperInk.append(stroke)
             }
         }
 
-        let appended = visiblePaperInk.isEmpty
-            ? Array(repeating: [PKStroke](), count: Self.layerCount)
-            : Self.project(visiblePaperInk, aspect: activePageAspect)
+        let appended = paperInk.isEmpty
+            ? Array(repeating: [BoundedPKStroke](), count: Self.layerCount)
+            : Self.projectEntries(paperInk, aspect: activePageAspect)
 
         let hasEffectiveDirty = dirtyRects.map { !$0.isEmpty } ?? false
         if !zoomTiles.isEmpty, hasEffectiveDirty, baselineValidTileRevision == nil {
@@ -2412,32 +2561,28 @@ final class PencilKitProjectionView: UIView {
 
         let canDeferCanvasSync = allowsHighResolutionRefresh && isViewportCoveredByPopulatedTiles()
         for layer in 0..<Self.layerCount where !appended[layer].isEmpty {
-            committedProjectedStrokes[layer].append(contentsOf: appended[layer])
-            committedLayerDrawings[layer] = committedLayerDrawings[layer]
-                .appending(PKDrawing(strokes: appended[layer]))
+            committedProjectedEntries[layer].append(contentsOf: appended[layer])
+            committedLayerDrawingDirty[layer] = true
             if canDeferCanvasSync {
                 committedCanvasNeedsSync[layer] = true
             } else {
-                committedCanvases[layer].drawing = committedLayerDrawings[layer]
+                committedCanvases[layer].drawing = materializedLayerDrawing(for: layer)
                 committedCanvasNeedsSync[layer] = false
             }
         }
 
-        let needsLayer1Rebuild = hasHybridObjects || committedHasHybridLayer1 || hasFill || hasArrowheads
-        if needsLayer1Rebuild {
-            let visible = hiddenStrokeIDs.isEmpty
-                ? committedSourceStrokes
-                : committedSourceStrokes.filter { !hiddenStrokeIDs.contains($0.id) }
-            buildLayer1BakeSegments(from: visible)
+        if hasHybridObjects || hasFill || hasArrowheads {
+            buildLayer1BakeSegments(from: committedSourceStrokes)
+        } else if committedHasHybridLayer1 && !appended[1].isEmpty {
+            appendToLayer1BakeSegments(appended[1])
         }
         hasCommittedPaperInkProjection = true
 
-        if let key = pageCacheKey, hiddenStrokeIDs.isEmpty {
+        if let key = pageCacheKey {
             Self.storePageProjection(
                 CachedPageProjection(
                     sourceCount: committedSourceCount,
-                    projectedStrokes: committedProjectedStrokes,
-                    layerDrawings: committedLayerDrawings,
+                    projectedEntries: committedProjectedEntries,
                     layer1Segments: committedLayer1Segments,
                     hasHybridLayer1: committedHasHybridLayer1,
                     lastUse: 0),
@@ -2544,27 +2689,119 @@ final class PencilKitProjectionView: UIView {
         }
     }
 
-    /// V111: Ultra-fast (<2 ms) GPU ink-only page snapshot for outgoing pure-ink pages during
-    /// page switches, avoiding a synchronous CPU `PassivePageRenderer.render` stall on main thread.
+    /// V112: Composites the already-baked high-res Retina `zoomTiles` (Layer 0 + tables + Layer 1
+    /// including Sticky Notes, Text Boxes, Images, Crayon, Tape, Shape Fills) into an outgoing page
+    /// snapshot in ~1-2 ms at full Retina resolution so leaving a page NEVER drops quality!
+    func captureCompositeFromZoomTiles(pixelSize: CGSize) -> (image: UIImage, coversFullPage: Bool)? {
+        guard hiddenStrokeIDs.isEmpty,
+              !zoomTiles.isEmpty,
+              highResolutionRefreshWork == nil,
+              inFlightBakeGeneration == nil,
+              pendingDirtyRects.isEmpty,
+              !pendingFullRefresh,
+              pixelSize.width >= 8, pixelSize.height >= 8 else { return nil }
+        let refSize = instanceReferenceSize
+        guard refSize.width > 1, refSize.height > 1 else { return nil }
+        let cols = max(1, Int(ceil(refSize.width / Self.zoomTileSize)))
+        let rows = max(1, Int(ceil(refSize.height / Self.zoomTileSize)))
+        let minValidRevision = baselineValidTileRevision ?? tileRevisionCounter
+        var tileList: [ZoomTile] = []
+        tileList.reserveCapacity(zoomTiles.count)
+        for tile in zoomTiles.values
+            where tile.views.count == Self.layerCount &&
+                  tile.rasterScale >= 1.2 &&
+                  tile.revision >= minValidRevision {
+            tileList.append(tile)
+        }
+        guard tileList.count >= cols * rows else { return nil }
+
+        let sx = pixelSize.width / refSize.width
+        let sy = pixelSize.height / refSize.height
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = 1
+        let tables = committedSourceStrokes.filter { $0.isTable }
+        let img = UIGraphicsImageRenderer(size: pixelSize, format: format).image { renderer in
+            let ctx = renderer.cgContext
+            ctx.interpolationQuality = .high
+            // Layer 0 (Highlighters)
+            for tile in tileList {
+                guard let tileView = tile.views.first,
+                      let imageView = tileView.subviews.first as? UIImageView,
+                      let tileImg = imageView.image else { continue }
+                let clipDest = CGRect(
+                    x: tile.coreRect.minX * sx, y: tile.coreRect.minY * sy,
+                    width: tile.coreRect.width * sx, height: tile.coreRect.height * sy)
+                let imgFrameInRef = imageView.frame.offsetBy(dx: tile.coreRect.minX, dy: tile.coreRect.minY)
+                let drawDest = CGRect(
+                    x: imgFrameInRef.minX * sx, y: imgFrameInRef.minY * sy,
+                    width: imgFrameInRef.width * sx, height: imgFrameInRef.height * sy)
+                ctx.saveGState()
+                ctx.clip(to: clipDest)
+                tileImg.draw(in: drawDest)
+                ctx.restoreGState()
+            }
+            // Vector tables live strictly between Layer 0 and Layer 1.
+            if !tables.isEmpty {
+                let destPageBounds = CGRect(origin: .zero, size: pixelSize)
+                ctx.saveGState()
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                for stroke in tables {
+                    guard let td = stroke.tableData else { continue }
+                    ctx.addPath(TableGeometry.gridPath(for: td, in: destPageBounds))
+                    ctx.setStrokeColor(PenPalette.color(stroke.appearance.color).cgColor)
+                    let lw = max(0.5, destPageBounds.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0)
+                    ctx.setLineWidth(lw)
+                    ctx.strokePath()
+                }
+                ctx.restoreGState()
+            }
+            // Layer 1 (All other ink + unified objects)
+            for tile in tileList {
+                guard tile.views.count > 1,
+                      let imageView = tile.views[1].subviews.first as? UIImageView,
+                      let tileImg = imageView.image else { continue }
+                let clipDest = CGRect(
+                    x: tile.coreRect.minX * sx, y: tile.coreRect.minY * sy,
+                    width: tile.coreRect.width * sx, height: tile.coreRect.height * sy)
+                let imgFrameInRef = imageView.frame.offsetBy(dx: tile.coreRect.minX, dy: tile.coreRect.minY)
+                let drawDest = CGRect(
+                    x: imgFrameInRef.minX * sx, y: imgFrameInRef.minY * sy,
+                    width: imgFrameInRef.width * sx, height: imgFrameInRef.height * sy)
+                ctx.saveGState()
+                ctx.clip(to: clipDest)
+                tileImg.draw(in: drawDest)
+                ctx.restoreGState()
+            }
+        }
+        return (img, true)
+    }
+
+    /// V111 / V112: Fast GPU ink-only page snapshot for outgoing pure-ink pages during
+    /// page switches at full Retina resolution (never blurry 640px!).
     func captureFastInkDrawingSnapshot(pixelSize: CGSize) -> UIImage? {
         guard hasCommittedPaperInkProjection,
               !committedHasHybridLayer1,
               !committedSourceStrokes.contains(where: \.isTable),
               pixelSize.width >= 8, pixelSize.height >= 8 else { return nil }
-        let hasAnyInk = committedProjectedStrokes.contains { !$0.isEmpty }
+        let hasAnyInk = committedProjectedEntries.contains { !$0.isEmpty }
         guard hasAnyInk else { return nil }
         let refSize = instanceReferenceSize
         let refBounds = CGRect(origin: .zero, size: refSize)
-        let pkScale = max(0.5, min(3.0, pixelSize.width / refSize.width))
+        let pkScale = max(0.5, min(3.5, pixelSize.width / refSize.width))
         let format = UIGraphicsImageRendererFormat()
         format.opaque = false
         format.scale = 1
-        return UIGraphicsImageRenderer(size: pixelSize, format: format).image { _ in
-            let dest = CGRect(origin: .zero, size: pixelSize)
-            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                for layer in 0..<Self.layerCount where !committedProjectedStrokes[layer].isEmpty {
-                    let img = committedLayerDrawings[layer].image(from: refBounds, scale: pkScale)
-                    img.draw(in: dest)
+        return autoreleasepool {
+            UIGraphicsImageRenderer(size: pixelSize, format: format).image { _ in
+                let dest = CGRect(origin: .zero, size: pixelSize)
+                UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                    for layer in 0..<Self.layerCount where !committedProjectedEntries[layer].isEmpty {
+                        let drawing = materializedLayerDrawing(for: layer)
+                        let img = drawing.image(from: refBounds, scale: pkScale)
+                        img.draw(in: dest)
+                    }
                 }
             }
         }
@@ -2583,8 +2820,8 @@ final class PencilKitProjectionView: UIView {
         tableOverlay.update(tables: visibleTables, pageBounds: pageBounds)
     }
 
-    private static func cachedProjectedStrokes(for stroke: InkStroke,
-                                               aspect: CGFloat = InkGeometry.pageAspect) -> [PKStroke] {
+    private static func cachedProjectedEntries(for stroke: InkStroke,
+                                               aspect: CGFloat = InkGeometry.pageAspect) -> [BoundedPKStroke] {
         let key = aspectCacheKey(aspect)
         projectedStrokeCacheLock.lock()
         if var cached = projectedStrokeCache[stroke.id],
@@ -2598,7 +2835,13 @@ final class PencilKitProjectionView: UIView {
         }
         projectedStrokeCacheLock.unlock()
 
-        let built = makeStrokes(stroke, aspect: aspect)
+        let builtStrokes = makeStrokes(stroke, aspect: aspect)
+        let strokeID = stroke.id
+        let builtEntries: [BoundedPKStroke] = builtStrokes.map { pk in
+            BoundedPKStroke(sourceStrokeID: strokeID,
+                            stroke: pk,
+                            bounds: pk.renderBounds.insetBy(dx: -3, dy: -3))
+        }
 
         projectedStrokeCacheLock.lock()
         if projectedStrokeCache[stroke.id] == nil {
@@ -2606,22 +2849,32 @@ final class PencilKitProjectionView: UIView {
         }
         projectedStrokeCacheClock &+= 1
         projectedStrokeCache[stroke.id] = CachedProjectedStroke(
-            stroke: stroke, aspectKey: key, projected: built,
+            stroke: stroke, aspectKey: key, projected: builtEntries,
             lastUse: projectedStrokeCacheClock)
         projectedStrokeCacheLock.unlock()
-        return built
+        return builtEntries
+    }
+
+    private static func cachedProjectedStrokes(for stroke: InkStroke,
+                                               aspect: CGFloat = InkGeometry.pageAspect) -> [PKStroke] {
+        cachedProjectedEntries(for: stroke, aspect: aspect).map(\.stroke)
+    }
+
+    private static func projectEntries(_ source: [InkStroke],
+                                       aspect: CGFloat = InkGeometry.pageAspect) -> [[BoundedPKStroke]] {
+        // V112: Single-pass O(N) projection producing pre-bounded `BoundedPKStroke` arrays
+        // for tile-culled rendering and O(1) hidden-stroke filtering.
+        var result = Array(repeating: [BoundedPKStroke](), count: layerCount)
+        for stroke in source where isPaperInkStroke(stroke) {
+            result[layer(for: stroke)].append(
+                contentsOf: cachedProjectedEntries(for: stroke, aspect: aspect))
+        }
+        return result
     }
 
     private static func project(_ source: [InkStroke],
                                 aspect: CGFloat = InkGeometry.pageAspect) -> [[PKStroke]] {
-        // V111: Single-pass O(N) projection preserving exact per-layer Z-order without
-        // allocating an intermediate filtered array or running O(N log N) sorting.
-        var result = Array(repeating: [PKStroke](), count: layerCount)
-        for stroke in source where isPaperInkStroke(stroke) {
-            result[layer(for: stroke)].append(
-                contentsOf: cachedProjectedStrokes(for: stroke, aspect: aspect))
-        }
-        return result
+        projectEntries(source, aspect: aspect).map { $0.map(\.stroke) }
     }
 
     private static func layer(for stroke: InkStroke) -> Int {

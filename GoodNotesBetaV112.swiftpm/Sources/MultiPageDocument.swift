@@ -255,9 +255,8 @@ final class PageRenderCache {
     }
 
     static func bucketWidth(forPixelWidth px: CGFloat) -> Int {
-        // V105 (#9): Raised Retina passive-page quality tiers so adjacent baked pages look
-        // razor sharp both at 1x overview and when zoomed in.
-        if px <= 960 { return 960 }
+        // V105 (#9) / V112: Minimum 1440px Retina tier so passive pages stay razor-sharp
+        // immediately after losing focus both at 1x overview and when zoomed in.
         if px <= 1440 { return 1440 }
         if px <= 2048 { return 2048 }
         return 2600
@@ -376,11 +375,13 @@ final class PageRenderCache {
             guard let op, !op.isCancelled else { return }
             let pixelW = CGFloat(bucketWidth)
             let pixelH = ceil(pixelW * template.aspectRatio)
-            let rendered = PassivePageRenderer.render(
-                strokes: strokes,
-                template: template,
-                pixelSize: CGSize(width: pixelW, height: pixelH),
-                includeTemplate: !inkOnly)
+            let rendered: UIImage? = autoreleasepool {
+                PassivePageRenderer.render(
+                    strokes: strokes,
+                    template: template,
+                    pixelSize: CGSize(width: pixelW, height: pixelH),
+                    includeTemplate: !inkOnly)
+            }
             guard !op.isCancelled else { return }
             DispatchQueue.main.async {
                 guard let self, !op.isCancelled else { return }
