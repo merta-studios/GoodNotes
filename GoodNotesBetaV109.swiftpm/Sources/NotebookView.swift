@@ -17149,8 +17149,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var diagnosticStep = 1
         var diagnosticSelectedSamples = 0
         var diagnosticPathPoints = 0
-        var diagnosticGrainClouds = 0
-        var diagnosticGrainParticles = 0
+        let diagnosticGrainClouds = 0
+        let diagnosticGrainParticles = 0
         defer {
             if diagnosticStart > 0 {
                 performanceDiagnostics.recordStrokeRender(stroke: stroke, stage: stage,

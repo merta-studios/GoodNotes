@@ -510,8 +510,6 @@ enum PassivePageRenderer {
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
         format.scale = max(1, min(3, scale))
-        let fallbackAspect = InkGeometry.pageAspect
-        let fallbackStride = fallbackAspect + pageGapNorm
         let pxPerDocUnitX = outputSize.width / docRect.width
         let pxPerDocUnitY = outputSize.height / docRect.height
 

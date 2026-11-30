@@ -633,14 +633,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - Long-Press Drag-and-Drop Reordering (PenPaletteViewController-style Live Empty Gap)
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === longPressRecognizer {
             return !isMultiSelectMode &&
                    sectionSegmented.selectedSegmentIndex == 0 &&
                    filterMode == .allPages &&
                    pageSummaries.count > 1
         }
-        return true
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
