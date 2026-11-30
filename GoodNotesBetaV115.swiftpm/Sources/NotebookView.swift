@@ -6482,6 +6482,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func clearSelection() {
+        selectionOverlay.endGPUOutlineDrag()
         // Fade a snapshot of the old contour/handles; the real overlay can
         // immediately stop intercepting and be cleared for the next selection.
         if !selectionOverlay.isHidden,
@@ -8328,14 +8329,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         selectionPath = transformPathSnapshot.map(apply)
         if deferModelToDrop {
-            // V111: Lightweight 120 Hz contour-only overlay update during pure GPU drag —
-            // zero `selectedStrokes` copy, zero `SelectionGeometry.bounds`, zero full-canvas `invalidateInk`!
-            selectionOverlay.paper = pageFrame
-            selectionOverlay.selectedPath = selectionPath
-            selectionOverlay.transferHighlight = nil
-            selectionOverlay.setNeedsDisplay()
+            // V115: Zero-CPU GPU `CAShapeLayer` transform for pure Lasso translation drag —
+            // eliminates 120 Hz full-screen Core Graphics `SelectionOverlay.draw(_:)` rasterization!
+            let isPureTranslation = (transformHandle == nil && !transformRotation && !barrelRotationActive)
+            if isPureTranslation {
+                selectionOverlay.paper = pageFrame
+                selectionOverlay.transferHighlight = nil
+                if !selectionOverlay.isGPUOutlineDragActive {
+                    selectionOverlay.selectedPath = transformPathSnapshot
+                    selectionOverlay.beginGPUOutlineDrag()
+                }
+                let originShift = apply(.zero)
+                selectionOverlay.updateGPUOutlineDrag(
+                    screenTranslation: CGPoint(
+                        x: originShift.x * pageFrame.width,
+                        y: originShift.y * pageFrame.height
+                    )
+                )
+            } else {
+                selectionOverlay.endGPUOutlineDrag()
+                selectionOverlay.paper = pageFrame
+                selectionOverlay.selectedPath = selectionPath
+                selectionOverlay.transferHighlight = nil
+            }
             return
         }
+        selectionOverlay.endGPUOutlineDrag()
         if selectedIDs.count == 1,
            let id = selectedIDs.first, let stroke = indexedStroke(withID: id), stroke.isText,
            textSelectionMode == .textBoxEdit {
@@ -8380,6 +8399,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func finishSelectionTransform(cancelled: Bool) {
+        selectionOverlay.endGPUOutlineDrag()
         guard transformTouch != nil else { return }
         let tappedTextBoxEditID: UUID? = (!cancelled && textSelectionMode == .textBoxEdit &&
             transformHandle == nil && !transformRotation && !barrelRotationActive &&
@@ -16351,7 +16371,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if metalPresTrackDisplayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(onMetalPresTrackTick))
             if #available(iOS 15.0, *) {
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             }
             link.add(to: .main, forMode: .common)
             metalPresTrackDisplayLink = link
@@ -16403,35 +16423,43 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let aspect = page.template.aspectRatio
         metalPageScene.editingTextBoxID = editingTextStrokeID
 
-        // 1. Live Ink + Predicted Touches + Forms Preview + Draw Shape (25% / 50%)
-        var liveItems: [(stroke: InkStroke, alpha: Float, cacheAsPrimary: Bool)] = []
-        if let preview = formsPreviewStroke {
-            liveItems.append((stroke: preview, alpha: 1.0, cacheAsPrimary: false))
-        }
-        if let stroke = legacyLiveStroke {
-            if activePencil != nil, stroke.tool == .drawShape {
-                var rawStroke = stroke
-                if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
-                    rawStroke.samples.append(contentsOf: predictedGhostSamples)
-                }
-                liveItems.append((stroke: rawStroke, alpha: 0.25, cacheAsPrimary: false))
-                if let shape = previewShape {
-                    var shaped = stroke
-                    shaped.setShape(shape)
-                    liveItems.append((stroke: shaped, alpha: 0.50, cacheAsPrimary: false))
-                }
-            } else if activePencil != nil, !predictedGhostSamples.isEmpty, stroke.shape == nil {
-                var combined = stroke
-                combined.samples.append(contentsOf: predictedGhostSamples)
-                liveItems.append((stroke: combined, alpha: 1.0, cacheAsPrimary: false))
-            } else {
-                liveItems.append((stroke: stroke, alpha: 1.0, cacheAsPrimary: true))
+        // 1. V115 Incremental O(1) Live Ink + Separate Predicted Ghost Tail + Forms/DrawShape Preview
+        if let stroke = legacyLiveStroke, activePencil != nil, stroke.tool == .drawShape {
+            var liveItems: [(stroke: InkStroke, alpha: Float, cacheAsPrimary: Bool)] = []
+            if let preview = formsPreviewStroke {
+                liveItems.append((stroke: preview, alpha: 1.0, cacheAsPrimary: false))
             }
-        }
-        if liveItems.isEmpty {
-            metalPageScene.clearLiveStrokes()
-        } else {
+            var rawStroke = stroke
+            if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
+                rawStroke.samples.append(contentsOf: predictedGhostSamples)
+            }
+            liveItems.append((stroke: rawStroke, alpha: 0.25, cacheAsPrimary: false))
+            if let shape = previewShape {
+                var shaped = stroke
+                shaped.setShape(shape)
+                liveItems.append((stroke: shaped, alpha: 0.50, cacheAsPrimary: false))
+            }
             metalPageScene.setLiveStrokes(items: liveItems, aspect: aspect)
+        } else if legacyLiveStroke != nil || formsPreviewStroke != nil {
+            var extras: [(stroke: InkStroke, alpha: Float)] = []
+            if let preview = formsPreviewStroke {
+                extras.append((stroke: preview, alpha: 1.0))
+            }
+            let predSamples: [StrokeSample] = {
+                guard let stroke = legacyLiveStroke, activePencil != nil, stroke.shape == nil else {
+                    return []
+                }
+                return predictedGhostSamples
+            }()
+            metalPageScene.setLiveStroke(
+                confirmedStroke: legacyLiveStroke,
+                predictedSamples: predSamples,
+                predictedAlpha: 1.0,
+                extraItems: extras,
+                aspect: aspect
+            )
+        } else {
+            metalPageScene.clearLiveStrokes()
         }
 
         // 2. 0 ms Live Eraser State (Hide-Once original IDs + live cut fragments)

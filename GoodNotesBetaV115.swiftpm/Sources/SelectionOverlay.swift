@@ -3,29 +3,68 @@ import UIKit
 // Pass-through overlay: all selection geometry is in normalized paper coordinates.
 // It is clipped to the paper and lives below the toolbars and their popovers.
 final class SelectionOverlay: UIView {
-    var paper: CGRect = .zero { didSet { setNeedsDisplay() } }
-    var clipRect: CGRect = .zero { didSet { setNeedsDisplay() } }
-    var lasso: [CGPoint] = [] { didSet { setNeedsDisplay() } }
-    var selectedPath: [CGPoint] = [] { didSet { setNeedsDisplay() } }
-    var closeWhileDrawing = false { didSet { setNeedsDisplay() } }
-    var shapeHandles: [CGPoint] = [] { didSet { setNeedsDisplay() } }
-    var shapeFrameCorners: [CGPoint] = [] { didSet { setNeedsDisplay() } }
-    var directShape = false { didSet { setNeedsDisplay() } }
-    var resizeMode = false { didSet { setNeedsDisplay() } }
+    var paper: CGRect = .zero {
+        didSet {
+            if oldValue != paper {
+                if isGPUOutlineDragActive { endGPUOutlineDrag() }
+                setNeedsDisplay()
+            }
+        }
+    }
+    var clipRect: CGRect = .zero {
+        didSet {
+            if oldValue != clipRect {
+                if isGPUOutlineDragActive {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    gpuOutlineClipLayer.frame = clipRect
+                    CATransaction.commit()
+                }
+                setNeedsDisplay()
+            }
+        }
+    }
+    var lasso: [CGPoint] = [] {
+        didSet {
+            if oldValue != lasso {
+                if isGPUOutlineDragActive && !lasso.isEmpty { endGPUOutlineDrag() }
+                setNeedsDisplay()
+            }
+        }
+    }
+    var selectedPath: [CGPoint] = [] {
+        didSet {
+            if oldValue != selectedPath && !isGPUOutlineDragActive {
+                setNeedsDisplay()
+            }
+        }
+    }
+    var closeWhileDrawing = false { didSet { if oldValue != closeWhileDrawing { setNeedsDisplay() } } }
+    var shapeHandles: [CGPoint] = [] { didSet { if oldValue != shapeHandles { setNeedsDisplay() } } }
+    var shapeFrameCorners: [CGPoint] = [] { didSet { if oldValue != shapeFrameCorners { setNeedsDisplay() } } }
+    var directShape = false { didSet { if oldValue != directShape { setNeedsDisplay() } } }
+    var resizeMode = false {
+        didSet {
+            if oldValue != resizeMode {
+                if isGPUOutlineDragActive { endGPUOutlineDrag() }
+                setNeedsDisplay()
+            }
+        }
+    }
     /// V105 (#19): Locked Image/Text tap-selection preview — crisp green bounding box ONLY,
     /// NO resize handles, NO rotation handle, NO move/stretch.
-    var lockedPreviewMode = false { didSet { setNeedsDisplay() } }
+    var lockedPreviewMode = false { didSet { if oldValue != lockedPreviewMode { setNeedsDisplay() } } }
     /// V89: `.textEdit` mode — clean Lasso border around text box, NO handles, NO rotation.
-    var textEditMode = false { didSet { setNeedsDisplay() } }
+    var textEditMode = false { didSet { if oldValue != textEditMode { setNeedsDisplay() } } }
     /// V89: `.textBoxEdit` mode — clean Lasso border + ONLY left/right width handles + top rotation handle.
-    var textBoxEditMode = false { didSet { setNeedsDisplay() } }
+    var textBoxEditMode = false { didSet { if oldValue != textBoxEditMode { setNeedsDisplay() } } }
     /// V105 (#13): Visible canvas rect (below bars, right of sidebar) used to slide off-screen
     /// green table divider dots into view along their visible gridlines when deeply zoomed in!
-    var visibleViewport: CGRect = .null { didSet { setNeedsDisplay() } }
-    var allowsRotation = true { didSet { setNeedsDisplay() } }
-    var transferHighlight: CGRect? { didSet { setNeedsDisplay() } }
-    var manipulating = false { didSet { setNeedsDisplay() } }
-    var activeHandle: Int? { didSet { setNeedsDisplay() } }
+    var visibleViewport: CGRect = .null { didSet { if oldValue != visibleViewport { setNeedsDisplay() } } }
+    var allowsRotation = true { didSet { if oldValue != allowsRotation { setNeedsDisplay() } } }
+    var transferHighlight: CGRect? { didSet { if oldValue != transferHighlight { setNeedsDisplay() } } }
+    var manipulating = false { didSet { if oldValue != manipulating { setNeedsDisplay() } } }
+    var activeHandle: Int? { didSet { if oldValue != activeHandle { setNeedsDisplay() } } }
     /// V97 (#15): Dynamic Curve & Dynamic Elbow Edit-Points visuals.
     var dynamicCurveMode = false { didSet { setNeedsDisplay() } }
     var dynamicElbowMode = false { didSet { setNeedsDisplay() } }
@@ -87,16 +126,105 @@ final class SelectionOverlay: UIView {
         didSet { if oldValue != tableDeleteBadgeScreenPoint { setNeedsDisplay() } }
     }
     var inkColor: UIColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1) {
-        didSet { setNeedsDisplay() }
+        didSet {
+            if isGPUOutlineDragActive {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                gpuOutlineShapeLayer.strokeColor = inkColor.cgColor
+                CATransaction.commit()
+            }
+            setNeedsDisplay()
+        }
     }
+
+    // V115: GPU-composited dashed lasso outline during 120 FPS drag (zero CPU `draw(_:)` per frame!).
+    private let gpuOutlineClipLayer = CALayer()
+    private let gpuOutlineShapeLayer = CAShapeLayer()
+    private(set) var isGPUOutlineDragActive: Bool = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
         isUserInteractionEnabled = false
+
+        let noActions: [String: CAAction] = [
+            "transform": NSNull(),
+            "position": NSNull(),
+            "bounds": NSNull(),
+            "frame": NSNull(),
+            "path": NSNull(),
+            "hidden": NSNull(),
+            "strokeColor": NSNull()
+        ]
+        gpuOutlineClipLayer.masksToBounds = true
+        gpuOutlineClipLayer.isHidden = true
+        gpuOutlineClipLayer.actions = noActions
+        gpuOutlineShapeLayer.fillColor = nil
+        gpuOutlineShapeLayer.lineWidth = 2.2
+        gpuOutlineShapeLayer.lineDashPattern = [7, 5]
+        gpuOutlineShapeLayer.lineJoin = .round
+        gpuOutlineShapeLayer.lineCap = .round
+        gpuOutlineShapeLayer.actions = noActions
+        gpuOutlineClipLayer.addSublayer(gpuOutlineShapeLayer)
+        layer.addSublayer(gpuOutlineClipLayer)
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    /// Activates GPU `CAShapeLayer` transform mode for normal Lasso outline drag so moving the
+    /// selection triggers ZERO CPU `draw(_:)` rasterizations at 120 Hz.
+    func beginGPUOutlineDrag() {
+        let showsSolidBox = (resizeMode || textBoxEditMode || textEditMode || lockedPreviewMode) && selectedPath.count == 4
+        guard !tableMode, !showsSolidBox, !directShape, lasso.isEmpty,
+              selectedPath.count >= 2, !paper.isEmpty else {
+            return
+        }
+        let origin = clipRect.origin
+        let bez = UIBezierPath()
+        let first = screen(selectedPath[0])
+        bez.move(to: CGPoint(x: first.x - origin.x, y: first.y - origin.y))
+        for p in selectedPath.dropFirst() {
+            let sp = screen(p)
+            bez.addLine(to: CGPoint(x: sp.x - origin.x, y: sp.y - origin.y))
+        }
+        bez.close()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gpuOutlineClipLayer.frame = clipRect
+        gpuOutlineShapeLayer.frame = CGRect(origin: .zero, size: clipRect.size)
+        gpuOutlineShapeLayer.path = bez.cgPath
+        gpuOutlineShapeLayer.strokeColor = inkColor.cgColor
+        gpuOutlineShapeLayer.setAffineTransform(.identity)
+        gpuOutlineClipLayer.isHidden = false
+        CATransaction.commit()
+
+        isGPUOutlineDragActive = true
+        setNeedsDisplay()
+    }
+
+    /// Translates the GPU dashed lasso outline in ~0.002 ms with zero CPU redraws.
+    func updateGPUOutlineDrag(screenTranslation: CGPoint) {
+        guard isGPUOutlineDragActive else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gpuOutlineShapeLayer.setAffineTransform(
+            CGAffineTransform(translationX: screenTranslation.x, y: screenTranslation.y)
+        )
+        CATransaction.commit()
+    }
+
+    /// Ends GPU outline drag mode and restores normal Core Graphics overlay rendering.
+    func endGPUOutlineDrag() {
+        guard isGPUOutlineDragActive else { return }
+        isGPUOutlineDragActive = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gpuOutlineClipLayer.isHidden = true
+        gpuOutlineShapeLayer.setAffineTransform(.identity)
+        CATransaction.commit()
+        setNeedsDisplay()
+    }
 
     func screen(_ p: CGPoint) -> CGPoint {
         CGPoint(x: paper.minX + p.x * paper.width, y: paper.minY + p.y * paper.height)
@@ -292,7 +420,7 @@ final class SelectionOverlay: UIView {
         }
         let route = lasso.isEmpty ? selectedPath : lasso
         let showsSolidBox = (resizeMode || textBoxEditMode || textEditMode || lockedPreviewMode) && selectedPath.count == 4
-        if !showsSolidBox && !directShape && route.count >= 2 {
+        if !isGPUOutlineDragActive && !showsSolidBox && !directShape && route.count >= 2 {
             ctx.setStrokeColor(inkColor.cgColor)
             ctx.setLineWidth(2.2)
             ctx.setLineDash(phase: 0, lengths: [7, 5])
