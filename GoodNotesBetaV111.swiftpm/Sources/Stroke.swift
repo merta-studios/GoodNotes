@@ -640,27 +640,46 @@ struct InkStroke: Codable, Identifiable, Equatable {
 }
 
 struct NotebookPage: Codable {
+    // V111: Stable per-page identifier so per-page projection & spatial caches stay
+    // collision-free even across page insertion, deletion, duplication, and Undo/Redo.
+    var id: UUID = UUID()
     // A5 is 148 × 210 mm. Coordinates in samples are normalized to this page.
     var widthMillimeters: Double = 148
     var heightMillimeters: Double = 210
     var template: PageTemplateDescriptor = .defaultBlankA5
     var strokes: [InkStroke] = []
 
-    init(widthMillimeters: Double = 148,
+    private enum CodingKeys: String, CodingKey {
+        case id, widthMillimeters, heightMillimeters, template, strokes
+    }
+
+    init(id: UUID = UUID(),
+         widthMillimeters: Double = 148,
          heightMillimeters: Double = 210,
          template: PageTemplateDescriptor = .defaultBlankA5,
          strokes: [InkStroke] = []) {
+        self.id = id
         self.widthMillimeters = widthMillimeters
         self.heightMillimeters = heightMillimeters
         self.template = template
         self.strokes = strokes
     }
 
-    init(strokes: [InkStroke], template: PageTemplateDescriptor) {
+    init(id: UUID = UUID(), strokes: [InkStroke], template: PageTemplateDescriptor) {
+        self.id = id
         self.widthMillimeters = template.widthMillimeters
         self.heightMillimeters = template.heightMillimeters
         self.template = template
         self.strokes = strokes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
+        widthMillimeters = (try? c.decodeIfPresent(Double.self, forKey: .widthMillimeters)) ?? 148
+        heightMillimeters = (try? c.decodeIfPresent(Double.self, forKey: .heightMillimeters)) ?? 210
+        template = (try? c.decodeIfPresent(PageTemplateDescriptor.self, forKey: .template)) ?? .defaultBlankA5
+        strokes = (try? c.decodeIfPresent([InkStroke].self, forKey: .strokes)) ?? []
     }
 
     static func make(from template: PageTemplateDescriptor) -> NotebookPage {
