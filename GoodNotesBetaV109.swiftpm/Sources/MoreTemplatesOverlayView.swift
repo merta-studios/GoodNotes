@@ -13,6 +13,9 @@ final class SelectionCircleBadge: UIControl {
     var browseSelectedStyle: Bool = false {
         didSet { updateAppearance(animated: false) }
     }
+    /// V109 (#12): When `true`, `updateAppearance` never overwrites `self.isHidden` (used by
+    /// `PagesSidebarView` so Dark Mode trait updates cannot reveal checkboxes outside Multi-Select!).
+    var respectsExternalHidden: Bool = false
 
     private let circleView = UIView()
     private let checkImageView = UIImageView()
@@ -56,33 +59,36 @@ final class SelectionCircleBadge: UIControl {
 
     private func updateAppearance(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
+        let accentGreen = AppTheme.penSelection
         let apply = {
             if self.browseSelectedStyle {
                 self.isHidden = !self.isChecked
-                self.circleView.backgroundColor = UIColor.systemBlue
-                self.circleView.layer.borderWidth = 1.6
+                self.circleView.backgroundColor = accentGreen
+                self.circleView.layer.borderWidth = 1.8
                 self.circleView.layer.borderColor = UIColor.white.cgColor
-                self.circleView.layer.shadowColor = UIColor.systemBlue.cgColor
-                self.circleView.layer.shadowOpacity = dark ? 0.55 : 0.42
-                self.circleView.layer.shadowRadius = 6
-                self.circleView.layer.shadowOffset = CGSize(width: 0, height: 2)
+                self.circleView.layer.shadowColor = accentGreen.cgColor
+                self.circleView.layer.shadowOpacity = dark ? 0.62 : 0.48
+                self.circleView.layer.shadowRadius = 7
+                self.circleView.layer.shadowOffset = CGSize(width: 0, height: 2.5)
                 self.checkImageView.alpha = 1
             } else {
-                self.isHidden = false
+                if !self.respectsExternalHidden {
+                    self.isHidden = false
+                }
                 if self.isChecked {
-                    self.circleView.backgroundColor = UIColor.systemBlue
-                    self.circleView.layer.borderWidth = 1.4
+                    self.circleView.backgroundColor = accentGreen
+                    self.circleView.layer.borderWidth = 1.6
                     self.circleView.layer.borderColor = UIColor.white.cgColor
-                    self.circleView.layer.shadowColor = UIColor.systemBlue.cgColor
-                    self.circleView.layer.shadowOpacity = 0.35
-                    self.circleView.layer.shadowRadius = 4
-                    self.circleView.layer.shadowOffset = CGSize(width: 0, height: 1.5)
+                    self.circleView.layer.shadowColor = accentGreen.cgColor
+                    self.circleView.layer.shadowOpacity = dark ? 0.55 : 0.42
+                    self.circleView.layer.shadowRadius = 6
+                    self.circleView.layer.shadowOffset = CGSize(width: 0, height: 2)
                     self.checkImageView.alpha = 1
                 } else {
                     self.circleView.backgroundColor = dark
                         ? UIColor(white: 0.18, alpha: 0.88)
                         : UIColor(white: 0.96, alpha: 0.94)
-                    self.circleView.layer.borderWidth = 1.6
+                    self.circleView.layer.borderWidth = 1.7
                     self.circleView.layer.borderColor = (dark
                         ? UIColor.white.withAlphaComponent(0.38)
                         : UIColor.black.withAlphaComponent(0.28)).cgColor
@@ -338,19 +344,19 @@ final class TemplateCardButton: AccessoryButton {
             }
         }
 
-        // V107 (#11) / V108 (#8): Crisp blue round checkmark badge (Browse) or gray selection circle (Edit)
-        // cleanly tucked at the bottom-right corner of the paper preview without clipping on narrow/landscape cards!
-        let badgeSize: CGFloat = 24
-        let bx = min(w - badgeSize - 3, max(3, previewShadowWrap.frame.maxX - badgeSize + 5))
-        let by = min(previewArea.maxY - badgeSize + 2,
-                     max(3, previewShadowWrap.frame.maxY - badgeSize + 5))
+        // V109 (#7): Larger green checkmark badge (Browse) or edit circle (Edit), centered at
+        // the bottom-center of the paper preview!
+        let badgeSize: CGFloat = 28
+        let bx = round(previewShadowWrap.frame.midX - badgeSize * 0.5)
+        let by = min(previewArea.maxY - badgeSize * 0.5,
+                     max(3, previewShadowWrap.frame.maxY - badgeSize * 0.5 - 2))
         selectionBadge.frame = CGRect(x: bx, y: by, width: badgeSize, height: badgeSize)
     }
 
     @objc private func renamePressed() { onRenameTapped?() }
 }
 
-// MARK: - V107 (#11) Faithfully Redesigned "Mehr Vorlagen" Modal
+// MARK: - V107 (#11) / V109 (#7) Faithfully Redesigned "Mehr Vorlagen" Modal
 
 final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPickerViewControllerDelegate {
     var onConfirm: ((PageTemplateDescriptor) -> Void)?
@@ -371,10 +377,36 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let image: UIImage
         let categoryID: String
         let naturalSizeMM: CGSize
+        let dominantColor: UIColor
+        let dominantColorHex: String
         var title: String
         var selectedSize: PagePaperSize? // nil == Originalgröße
+        var orientation: PageOrientation
         var customWidthMM: Double
         var customHeightMM: Double
+
+        var resolvedPhysicalMM: CGSize {
+            if let preset = selectedSize {
+                if preset == .custom {
+                    let lo = max(20.0, min(customWidthMM, customHeightMM))
+                    let hi = max(20.0, max(customWidthMM, customHeightMM))
+                    if orientation == .landscape {
+                        return CGSize(width: hi, height: lo)
+                    } else {
+                        return CGSize(width: lo, height: hi)
+                    }
+                } else {
+                    let dims = preset.dimensions(for: orientation)
+                    return CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
+                }
+            } else {
+                let lo = max(20.0, min(naturalSizeMM.width, naturalSizeMM.height))
+                let hi = max(20.0, max(naturalSizeMM.width, naturalSizeMM.height))
+                return orientation == .landscape
+                    ? CGSize(width: hi, height: lo)
+                    : CGSize(width: lo, height: hi)
+            }
+        }
     }
 
     private final class CategorySectionEntry {
@@ -401,6 +433,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var selectedOrientation: PageOrientation
     private var selectedColor: PagePaperColor
     private var customColorHex: String
+    private var selectedBorderless: Bool
+    private var selectedLineWidthMultiplier: Double
     private var selectedItem: TemplateLibraryItem
 
     // Edit-mode multi-selection state
@@ -460,6 +494,22 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private let colorRowButton = RoundedActionButton(title: "Papierfarbe", value: "Weiß", showsChevron: true)
     private let settingsDivider1 = UIView()
     private let settingsDivider2 = UIView()
+    private let settingsDivider3 = UIView()
+    private let settingsDivider4 = UIView()
+
+    /// V109 (#7): `"Ohne Rand"` custom switch row (only on Kariert, Kariert Groß, Liniert, Liniert Breit, Millimeterpapier).
+    private let borderlessRowView = UIView()
+    private let borderlessLabel = UILabel()
+    private let borderlessSwitch = PencilSwitch(frame: .zero)
+
+    /// V109 (#7): `"Dicke der Linien"` slider row (`0.1` – `2.0`, default `1.0`) on all templates except `"Leer"` & imported.
+    private let lineThicknessRowView = UIView()
+    private let lineThicknessLabel = UILabel()
+    private let lineThicknessValueLabel = UILabel()
+    private let lineThicknessSlider = UISlider(frame: .zero)
+
+    /// V109 (#7): Shown in place of hidden paper settings when an imported/custom template is selected.
+    private let noSettingsLabel = UILabel()
 
     private let customSizeContainer = UIView()
     private let customWidthLabel = UILabel()
@@ -482,7 +532,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         title: "Kategorie erstellen",
         icon: UIImage(systemName: "plus.circle.fill",
                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))?
-            .withTintColor(UIColor.systemBlue, renderingMode: .alwaysOriginal))
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal))
     private let editFooterDivider = UIView()
     private let resetAllButton = RoundedActionButton(title: "Kategorien und Vorlagen zurücksetzen")
 
@@ -495,6 +545,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private let importTitleField = UITextField()
     private let importFormDivider = UIView()
     private let importSizeButton = RoundedActionButton(title: "Größe", value: "Originalgröße", showsChevron: true)
+    private let importFormDivider2 = UIView()
+    private let importOrientationButton = RoundedActionButton(title: "Ausrichtung", value: "Hochformat", showsChevron: true)
+    private let importFormDivider3 = UIView()
+    private let importDominantColorContainer = UIView()
+    private let importDominantColorTitle = UILabel()
+    private let importDominantColorDot = UIView()
+    private let importDominantColorValue = UILabel()
     private let importCustomSizeContainer = UIView()
     private let importCustomWLabel = UILabel()
     private let importCustomWField = UITextField()
@@ -504,6 +561,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     init(initialTemplate: PageTemplateDescriptor) {
         self.customColorHex = initialTemplate.customColorHex ?? PageTemplateStore.shared.lastCustomPaperColorHex
+        self.selectedBorderless = initialTemplate.borderless
+        self.selectedLineWidthMultiplier = max(0.1, min(2.0, initialTemplate.lineWidthMultiplier))
         if initialTemplate.isImported {
             self.selectedSize = .custom
             self.customWidthMM = initialTemplate.effectiveWidthMM
@@ -548,13 +607,19 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             let desc = PageTemplateDescriptor.importedImage(from: image)
             naturalMM = CGSize(width: desc.widthMillimeters, height: desc.heightMillimeters)
         }
+        let domColor = PageTemplateRenderer.dominantColor(of: image)
+        let domHex = PaperHexColor.hexString(from: domColor)
+        let naturalOrient: PageOrientation = naturalMM.width > naturalMM.height ? .landscape : .portrait
         let cleanTitle = suggestedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         pendingImportDraft = PendingImportDraft(
             image: image,
             categoryID: categoryID,
             naturalSizeMM: naturalMM,
+            dominantColor: domColor,
+            dominantColorHex: domHex,
             title: cleanTitle.isEmpty ? "Eigene Vorlage" : cleanTitle,
             selectedSize: nil,
+            orientation: naturalOrient,
             customWidthMM: Double(naturalMM.width),
             customHeightMM: Double(naturalMM.height))
         refreshImportPreviewUI()
@@ -577,7 +642,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             paperColor: selectedColor,
             customWidthMM: customWidthMM,
             customHeightMM: customHeightMM,
-            customColorHex: customColorHex)
+            customColorHex: customColorHex,
+            borderless: selectedBorderless,
+            lineWidthMultiplier: selectedLineWidthMultiplier)
     }
 
     private var heroGrayColor: UIColor {
@@ -621,16 +688,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         headerBar.addSubview(closeButton)
 
-        // Browse top-right: Blue-background Liquid Glass Checkmark with smaller icon
+        // V109 (#7): Green-background Liquid Glass Checkmark!
         confirmButton.setSymbol(name: "checkmark", pointSize: 13.5, weight: .bold)
-        confirmButton.applyTintedGlass(background: .systemBlue, foreground: .white)
+        confirmButton.applyTintedGlass(background: AppTheme.penSelection, foreground: .white)
         confirmButton.accessibilityLabel = "Vorlage anwenden"
         confirmButton.addTarget(self, action: #selector(confirmTapped), for: .touchUpInside)
         headerBar.addSubview(confirmButton)
 
-        // Edit mode top-left: Blue Liquid Glass Checkmark moves to top-left!
+        // Edit mode top-left: Green Liquid Glass Checkmark moves to top-left!
         editDoneButton.setSymbol(name: "checkmark", pointSize: 13.5, weight: .bold)
-        editDoneButton.applyTintedGlass(background: .systemBlue, foreground: .white)
+        editDoneButton.applyTintedGlass(background: AppTheme.penSelection, foreground: .white)
         editDoneButton.accessibilityLabel = "Bearbeitung beenden"
         editDoneButton.isHidden = true
         editDoneButton.addTarget(self, action: #selector(exitEditModeTapped), for: .touchUpInside)
@@ -647,9 +714,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         importBackButton.addTarget(self, action: #selector(importBackTapped), for: .touchUpInside)
         headerBar.addSubview(importBackButton)
 
-        // Import preview top-right: Blue Liquid Glass "Importieren" button
+        // Import preview top-right: Green Liquid Glass "Importieren" button
         configureHeaderPillButton(importConfirmButton, title: "Importieren",
-                                  bg: .systemBlue, fg: .white, prominent: true)
+                                  bg: AppTheme.penSelection, fg: .white, prominent: true)
         importConfirmButton.isHidden = true
         importConfirmButton.addTarget(self, action: #selector(importConfirmTapped), for: .touchUpInside)
         headerBar.addSubview(importConfirmButton)
@@ -720,6 +787,60 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         settingsDivider2.backgroundColor = AppTheme.border
         settingsDivider2.isUserInteractionEnabled = false
         heroGraySection.addSubview(settingsDivider2)
+
+        settingsDivider3.backgroundColor = AppTheme.border
+        settingsDivider3.isUserInteractionEnabled = false
+        heroGraySection.addSubview(settingsDivider3)
+
+        settingsDivider4.backgroundColor = AppTheme.border
+        settingsDivider4.isUserInteractionEnabled = false
+        heroGraySection.addSubview(settingsDivider4)
+
+        // V109 (#7): `"Ohne Rand"` custom switch row
+        borderlessRowView.backgroundColor = AppTheme.surface
+        borderlessRowView.layer.cornerRadius = 24
+        borderlessRowView.layer.maskedCorners = []
+        heroGraySection.addSubview(borderlessRowView)
+
+        borderlessLabel.text = "Ohne Rand"
+        borderlessLabel.font = AppTheme.futuraMedium(14.5)
+        borderlessLabel.textColor = AppTheme.ink
+        borderlessRowView.addSubview(borderlessLabel)
+
+        borderlessSwitch.isOn = selectedBorderless
+        borderlessSwitch.addTarget(self, action: #selector(borderlessSwitchChanged), for: .valueChanged)
+        borderlessRowView.addSubview(borderlessSwitch)
+
+        // V109 (#7): `"Dicke der Linien"` slider row (`0.1` – `2.0`, default `1.0`)
+        lineThicknessRowView.backgroundColor = AppTheme.surface
+        lineThicknessRowView.layer.cornerRadius = 24
+        lineThicknessRowView.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        heroGraySection.addSubview(lineThicknessRowView)
+
+        lineThicknessLabel.text = "Dicke der Linien"
+        lineThicknessLabel.font = AppTheme.futuraMedium(14)
+        lineThicknessLabel.textColor = AppTheme.ink
+        lineThicknessRowView.addSubview(lineThicknessLabel)
+
+        lineThicknessValueLabel.font = AppTheme.futuraDemi(13.5)
+        lineThicknessValueLabel.textColor = AppTheme.muted
+        lineThicknessValueLabel.textAlignment = .right
+        lineThicknessRowView.addSubview(lineThicknessValueLabel)
+
+        lineThicknessSlider.minimumValue = 0.1
+        lineThicknessSlider.maximumValue = 2.0
+        lineThicknessSlider.value = Float(selectedLineWidthMultiplier)
+        lineThicknessSlider.minimumTrackTintColor = AppTheme.penSelection
+        lineThicknessSlider.addTarget(self, action: #selector(lineThicknessChanged), for: .valueChanged)
+        lineThicknessRowView.addSubview(lineThicknessSlider)
+
+        // V109 (#7): Shown when an imported/custom template is selected (replaces hidden settings).
+        noSettingsLabel.text = "Keine Einstellungen verfügbar."
+        noSettingsLabel.font = AppTheme.futuraMedium(13.5)
+        noSettingsLabel.textColor = AppTheme.muted
+        noSettingsLabel.textAlignment = .center
+        noSettingsLabel.isHidden = true
+        heroGraySection.addSubview(noSettingsLabel)
 
         // Inline custom cm fields (shown right under grouped settings when Größe == Benutzerdefiniert)
         customSizeContainer.backgroundColor = AppTheme.surface
@@ -844,9 +965,44 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         importFormDivider.isUserInteractionEnabled = false
         importScrollView.addSubview(importFormDivider)
 
-        configureSettingsDropdownRow(importSizeButton, position: .bottom)
+        configureSettingsDropdownRow(importSizeButton, position: .middle)
         importSizeButton.restingColor = AppTheme.modeRest
         importScrollView.addSubview(importSizeButton)
+
+        importFormDivider2.backgroundColor = AppTheme.border
+        importFormDivider2.isUserInteractionEnabled = false
+        importScrollView.addSubview(importFormDivider2)
+
+        configureSettingsDropdownRow(importOrientationButton, position: .middle)
+        importOrientationButton.restingColor = AppTheme.modeRest
+        importScrollView.addSubview(importOrientationButton)
+
+        importFormDivider3.backgroundColor = AppTheme.border
+        importFormDivider3.isUserInteractionEnabled = false
+        importScrollView.addSubview(importFormDivider3)
+
+        // V109 (#7): Dimmed, non-editable dominant color extracted from imported image.
+        importDominantColorContainer.backgroundColor = AppTheme.modeRest
+        importDominantColorContainer.layer.cornerRadius = 25
+        importDominantColorContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        importDominantColorContainer.isUserInteractionEnabled = false
+        importDominantColorContainer.alpha = 0.56
+        importScrollView.addSubview(importDominantColorContainer)
+
+        importDominantColorTitle.text = "Papierfarbe"
+        importDominantColorTitle.font = AppTheme.futuraMedium(14.5)
+        importDominantColorTitle.textColor = AppTheme.ink
+        importDominantColorContainer.addSubview(importDominantColorTitle)
+
+        importDominantColorDot.layer.cornerRadius = 9
+        importDominantColorDot.layer.borderWidth = 1.0
+        importDominantColorDot.layer.borderColor = UIColor.black.withAlphaComponent(0.18).cgColor
+        importDominantColorContainer.addSubview(importDominantColorDot)
+
+        importDominantColorValue.font = AppTheme.futuraMedium(13.5)
+        importDominantColorValue.textColor = AppTheme.muted
+        importDominantColorValue.textAlignment = .right
+        importDominantColorContainer.addSubview(importDominantColorValue)
 
         importCustomSizeContainer.backgroundColor = AppTheme.modeRest
         importCustomSizeContainer.layer.cornerRadius = 16
@@ -1119,21 +1275,23 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private func buildImportSizeMenu() -> UIMenu {
         guard let draft = pendingImportDraft else { return UIMenu(children: []) }
         var actions: [UIAction] = []
+        let origLo = Double(min(draft.naturalSizeMM.width, draft.naturalSizeMM.height))
+        let origHi = Double(max(draft.naturalSizeMM.width, draft.naturalSizeMM.height))
+        let origW = draft.orientation == .landscape ? origHi : origLo
+        let origH = draft.orientation == .landscape ? origLo : origHi
         actions.append(UIAction(
             title: "Originalgröße",
-            subtitle: PageTemplateDescriptor.formatCentimeters(
-                widthMM: Double(draft.naturalSizeMM.width),
-                heightMM: Double(draft.naturalSizeMM.height)),
+            subtitle: PageTemplateDescriptor.formatCentimeters(widthMM: origW, heightMM: origH),
             state: draft.selectedSize == nil ? .on : .off
         ) { [weak self] _ in
             guard let self else { return }
             self.pendingImportDraft?.selectedSize = nil
             self.refreshImportPreviewUI()
             self.setNeedsLayout()
+            self.layoutIfNeeded()
         })
-        let naturalOrient: PageOrientation = draft.naturalSizeMM.width > draft.naturalSizeMM.height ? .landscape : .portrait
         for preset in PagePaperSize.standardPresets {
-            let dims = preset.dimensions(for: naturalOrient)
+            let dims = preset.dimensions(for: draft.orientation)
             actions.append(UIAction(
                 title: preset.title,
                 subtitle: PageTemplateDescriptor.formatCentimeters(widthMM: dims.width, heightMM: dims.height),
@@ -1145,6 +1303,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 self.pendingImportDraft?.customHeightMM = dims.height
                 self.refreshImportPreviewUI()
                 self.setNeedsLayout()
+                self.layoutIfNeeded()
             })
         }
         actions.append(UIAction(
@@ -1155,8 +1314,49 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.pendingImportDraft?.selectedSize = .custom
             self.refreshImportPreviewUI()
             self.setNeedsLayout()
+            self.layoutIfNeeded()
         })
         return UIMenu(title: "Größe", children: actions)
+    }
+
+    private func buildImportOrientationMenu() -> UIMenu {
+        guard let draft = pendingImportDraft else { return UIMenu(children: []) }
+        let actions = PageOrientation.allCases.map { orient in
+            UIAction(title: orient.title, state: draft.orientation == orient ? .on : .off) { [weak self] _ in
+                guard let self, var d = self.pendingImportDraft else { return }
+                d.orientation = orient
+                if let preset = d.selectedSize, preset != .custom {
+                    let dims = preset.dimensions(for: orient)
+                    d.customWidthMM = dims.width
+                    d.customHeightMM = dims.height
+                } else {
+                    let lo = min(d.customWidthMM, d.customHeightMM)
+                    let hi = max(d.customWidthMM, d.customHeightMM)
+                    d.customWidthMM = orient == .landscape ? hi : lo
+                    d.customHeightMM = orient == .landscape ? lo : hi
+                }
+                self.pendingImportDraft = d
+                self.refreshImportPreviewUI()
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+            }
+        }
+        return UIMenu(title: "Ausrichtung", children: actions)
+    }
+
+    @objc private func borderlessSwitchChanged() {
+        selectedBorderless = borderlessSwitch.isOn
+        refreshHeroAndSettings()
+        refreshAllCategoryPreviews()
+    }
+
+    @objc private func lineThicknessChanged() {
+        let stepped = (Double(lineThicknessSlider.value) * 10.0).rounded() / 10.0
+        selectedLineWidthMultiplier = max(0.1, min(2.0, stepped))
+        lineThicknessValueLabel.text = String(format: "%.1f", selectedLineWidthMultiplier)
+            .replacingOccurrences(of: ".", with: ",")
+        refreshHeroAndSettings()
+        refreshAllCategoryPreviews()
     }
 
     private func presentCustomColorPicker() {
@@ -1188,27 +1388,55 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         heroBottomTypeLabel.text = selectedItem.isCustomImported ? "Eigene" : selectedItem.title
 
         let isCustomItem = selectedItem.isCustomImported
-        sizeRowButton.setDetailValue(
-            isCustomItem
-                ? PageTemplateDescriptor.formatCentimeters(widthMM: desc.widthMillimeters, heightMM: desc.heightMillimeters)
-                : selectedSize.title,
-            color: AppTheme.muted)
-        sizeRowButton.isEnabled = !isCustomItem
-        sizeRowButton.alpha = isCustomItem ? 0.55 : 1.0
-        sizeRowButton.menu = buildSizeMenu()
+        let showBorderless = !isCustomItem && selectedItem.pattern.supportsBorderlessOption
+        let showThickness = !isCustomItem && selectedItem.pattern.supportsLineThicknessOption
 
-        orientationRowButton.setDetailValue(selectedOrientation.title, color: AppTheme.muted)
-        orientationRowButton.isEnabled = !isCustomItem
-        orientationRowButton.alpha = isCustomItem ? 0.55 : 1.0
-        orientationRowButton.menu = buildOrientationMenu()
+        // V109 (#7): For custom/imported templates, completely HIDE paper settings (do not merely dim)
+        // and display `"Keine Einstellungen verfügbar."` in their place.
+        settingsCaptionLabel.isHidden = isCustomItem
+        sizeRowButton.isHidden = isCustomItem
+        orientationRowButton.isHidden = isCustomItem
+        colorRowButton.isHidden = isCustomItem
+        settingsDivider1.isHidden = isCustomItem
+        settingsDivider2.isHidden = isCustomItem
+        settingsDivider3.isHidden = !(showBorderless || showThickness)
+        settingsDivider4.isHidden = !(showBorderless && showThickness)
+        borderlessRowView.isHidden = !showBorderless
+        lineThicknessRowView.isHidden = !showThickness
+        noSettingsLabel.isHidden = !isCustomItem
 
-        let colorDisplay: String = isCustomItem
-            ? "Original"
-            : (selectedColor == .custom ? "Eigene" : selectedColor.title)
-        colorRowButton.setDetailValue(colorDisplay, color: AppTheme.muted)
-        colorRowButton.isEnabled = !isCustomItem
-        colorRowButton.alpha = isCustomItem ? 0.55 : 1.0
-        colorRowButton.menu = buildColorMenu()
+        if !isCustomItem {
+            sizeRowButton.setDetailValue(selectedSize.title, color: AppTheme.muted)
+            sizeRowButton.isEnabled = true
+            sizeRowButton.alpha = 1.0
+            sizeRowButton.menu = buildSizeMenu()
+
+            orientationRowButton.setDetailValue(selectedOrientation.title, color: AppTheme.muted)
+            orientationRowButton.isEnabled = true
+            orientationRowButton.alpha = 1.0
+            orientationRowButton.menu = buildOrientationMenu()
+
+            let colorDisplay: String = (selectedColor == .custom ? "Eigene" : selectedColor.title)
+            colorRowButton.setDetailValue(colorDisplay, color: AppTheme.muted)
+            colorRowButton.isEnabled = true
+            colorRowButton.alpha = 1.0
+            colorRowButton.menu = buildColorMenu()
+
+            // Round bottom corners ONLY on the bottom-most visible settings row.
+            let bottomCorners: CACornerMask = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            colorRowButton.layer.maskedCorners = (!showBorderless && !showThickness) ? bottomCorners : []
+            borderlessRowView.layer.maskedCorners = (showBorderless && !showThickness) ? bottomCorners : []
+            lineThicknessRowView.layer.maskedCorners = showThickness ? bottomCorners : []
+
+            if borderlessSwitch.isOn != selectedBorderless {
+                borderlessSwitch.isOn = selectedBorderless
+            }
+            if !lineThicknessSlider.isTracking {
+                lineThicknessSlider.value = Float(selectedLineWidthMultiplier)
+            }
+            lineThicknessValueLabel.text = String(format: "%.1f", selectedLineWidthMultiplier)
+                .replacingOccurrences(of: ".", with: ",")
+        }
 
         customSizeContainer.isHidden = isCustomItem || selectedSize != .custom
         if !customWidthField.isFirstResponder {
@@ -1240,7 +1468,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                     paperColor: selectedColor,
                     customWidthMM: customWidthMM,
                     customHeightMM: customHeightMM,
-                    customColorHex: customColorHex)
+                    customColorHex: customColorHex,
+                    borderless: selectedBorderless,
+                    lineWidthMultiplier: selectedLineWidthMultiplier)
                 card.updatePreview(PageTemplateRenderer.previewImage(
                     for: desc,
                     boundingBox: CGSize(width: 96, height: 120),
@@ -1249,57 +1479,68 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
-    private func refreshImportPreviewUI() {
-        guard let draft = pendingImportDraft else { return }
-        // V108 (#8): Live preview reflects the chosen target paper aspect ratio (Originalgröße, A4, A5, Custom…)
-        let targetMM: CGSize
-        if let preset = draft.selectedSize {
-            if preset == .custom {
-                targetMM = CGSize(width: CGFloat(max(20.0, draft.customWidthMM)),
-                                  height: CGFloat(max(20.0, draft.customHeightMM)))
-            } else {
-                let orient: PageOrientation = draft.naturalSizeMM.width > draft.naturalSizeMM.height ? .landscape : .portrait
-                let dims = preset.dimensions(for: orient)
-                targetMM = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
-            }
-        } else {
-            targetMM = draft.naturalSizeMM
-        }
+    private func compositeImportedImage(for draft: PendingImportDraft, maxCanvasSide: CGFloat) -> UIImage {
+        let targetMM = draft.resolvedPhysicalMM
         let targetAspect = max(0.2, min(4.0, targetMM.height / max(1, targetMM.width)))
         let naturalAspect = draft.image.size.height / max(1, draft.image.size.width)
-        if abs(targetAspect - naturalAspect) > 0.03 {
-            let canvasW: CGFloat = 420
-            let canvasH = round(canvasW * targetAspect)
-            let fmt = UIGraphicsImageRendererFormat()
-            fmt.opaque = true
-            fmt.scale = UIScreen.main.scale
-            importPreviewImageView.image = UIGraphicsImageRenderer(
-                size: CGSize(width: canvasW, height: canvasH), format: fmt
-            ).image { ctx in
-                UIColor.white.setFill()
-                ctx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
-                let fitW: CGFloat
-                let fitH: CGFloat
-                if canvasW / canvasH > (1 / naturalAspect) {
-                    fitH = canvasH
-                    fitW = fitH / naturalAspect
-                } else {
-                    fitW = canvasW
-                    fitH = fitW * naturalAspect
-                }
-                draft.image.draw(in: CGRect(x: (canvasW - fitW) * 0.5,
-                                            y: (canvasH - fitH) * 0.5,
-                                            width: fitW, height: fitH))
-            }
+        let canvasW: CGFloat
+        let canvasH: CGFloat
+        if targetAspect >= 1 {
+            canvasH = maxCanvasSide
+            canvasW = max(24, round(maxCanvasSide / targetAspect))
         } else {
-            importPreviewImageView.image = draft.image
+            canvasW = maxCanvasSide
+            canvasH = max(24, round(maxCanvasSide * targetAspect))
         }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.opaque = true
+        fmt.scale = UIScreen.main.scale
+        return UIGraphicsImageRenderer(size: CGSize(width: canvasW, height: canvasH), format: fmt).image { ctx in
+            draft.dominantColor.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
+            let fitW: CGFloat
+            let fitH: CGFloat
+            if canvasW / canvasH > (1 / naturalAspect) {
+                fitH = canvasH
+                fitW = fitH / naturalAspect
+            } else {
+                fitW = canvasW
+                fitH = fitW * naturalAspect
+            }
+            draft.image.draw(in: CGRect(
+                x: (canvasW - fitW) * 0.5,
+                y: (canvasH - fitH) * 0.5,
+                width: fitW, height: fitH))
+        }
+    }
+
+    private func refreshImportPreviewUI() {
+        guard let draft = pendingImportDraft else { return }
+        let targetMM = draft.resolvedPhysicalMM
+        // V109 (#7): Live preview renders the image fitted cleanly onto the target size + orientation
+        // with the dominant background color filling any aspect-ratio margin.
+        importPreviewImageView.image = compositeImportedImage(for: draft, maxCanvasSide: 440)
         if !importTitleField.isFirstResponder {
             importTitleField.text = draft.title
         }
-        let sizeText = draft.selectedSize?.title ?? "Originalgröße"
+        let cmStr = PageTemplateDescriptor.formatCentimeters(
+            widthMM: Double(targetMM.width),
+            heightMM: Double(targetMM.height))
+        let sizeText: String
+        if let preset = draft.selectedSize {
+            sizeText = preset == .custom ? "\(preset.title) (\(cmStr))" : "\(preset.title) · \(cmStr)"
+        } else {
+            sizeText = "Originalgröße · \(cmStr)"
+        }
         importSizeButton.setDetailValue(sizeText, color: AppTheme.muted)
         importSizeButton.menu = buildImportSizeMenu()
+
+        importOrientationButton.setDetailValue(draft.orientation.title, color: AppTheme.muted)
+        importOrientationButton.menu = buildImportOrientationMenu()
+
+        importDominantColorDot.backgroundColor = draft.dominantColor
+        importDominantColorValue.text = draft.dominantColorHex
+
         importCustomSizeContainer.isHidden = (draft.selectedSize != .custom)
         if !importCustomWField.isFirstResponder {
             importCustomWField.text = String(format: "%.1f", draft.customWidthMM / 10.0)
@@ -1307,6 +1548,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         if !importCustomHField.isFirstResponder {
             importCustomHField.text = String(format: "%.1f", draft.customHeightMM / 10.0)
         }
+        setNeedsLayout()
     }
 
     // MARK: - Build Category Sections (Browse + Edit)
@@ -1382,7 +1624,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                     paperColor: selectedColor,
                     customWidthMM: customWidthMM,
                     customHeightMM: customHeightMM,
-                    customColorHex: customColorHex)
+                    customColorHex: customColorHex,
+                    borderless: selectedBorderless,
+                    lineWidthMultiplier: selectedLineWidthMultiplier)
                 let preview = PageTemplateRenderer.previewImage(
                     for: desc,
                     boundingBox: CGSize(width: 96, height: 120),
@@ -1622,7 +1866,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
-    // MARK: - Paper Long-Press Reorder (Within & Across Categories!)
+    // MARK: - Paper Long-Press Reorder (Live Animated Empty-Gap Slot Within & Across Categories!)
 
     @objc private func handlePaperLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard mode == .edit, let card = gesture.view as? TemplateCardButton else { return }
@@ -1645,7 +1889,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 draggingPaperGhostView = snap
                 draggingPaperTouchOffset = CGPoint(x: startFrame.midX - locInPanel.x,
                                                    y: startFrame.midY - locInPanel.y)
-                card.alpha = 0.18
+                // V109 (#7): Hide original card completely so its slot appears as a live empty gap!
+                card.alpha = 0
                 UIView.animate(withDuration: 0.16) {
                     snap.transform = CGAffineTransform(scaleX: 1.07, y: 1.07)
                 }
@@ -1659,41 +1904,50 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             updatePaperDropFeedback(atPanelPoint: ghost.center)
         case .ended:
             if let source = draggingPaperSource, let ghost = draggingPaperGhostView {
-                let dropPt = ghost.center
-                if let destEntry = categoryEntry(atPanelPoint: dropPt) {
-                    let ptInScroll = panel.convert(dropPt, to: destEntry.cardsScroll)
-                    var destIndex = destEntry.cards.count
-                    for (idx, existingCard) in destEntry.cards.enumerated() {
-                        if ptInScroll.x < existingCard.center.x {
-                            destIndex = idx
-                            break
-                        }
-                    }
-                    if destEntry.categoryID == source.categoryID,
-                       let oldIdx = destEntry.cards.firstIndex(where: { $0.itemID == source.itemID }),
-                       oldIdx < destIndex {
-                        destIndex = max(0, destIndex - 1)
-                    }
-                    PageTemplateStore.shared.moveTemplate(
-                        itemID: source.itemID,
-                        fromCategory: source.categoryID,
-                        toCategory: destEntry.categoryID,
-                        atIndex: destIndex)
-                    if source.categoryID != destEntry.categoryID,
-                       selectedEditItemsByCategory[source.categoryID]?.remove(source.itemID) != nil {
-                        selectedEditItemsByCategory[destEntry.categoryID, default: []].insert(source.itemID)
-                    }
-                    UISelectionFeedbackGenerator().selectionChanged()
+                // Spring-animate floating card smoothly into its live empty gap slot!
+                let landingFrame = source.card.convert(source.card.bounds, to: panel)
+                paperDragAutoScrollLink?.invalidate()
+                paperDragAutoScrollLink = nil
+                paperDropIndicatorView.isHidden = true
+                UIView.animate(withDuration: 0.26, delay: 0,
+                               usingSpringWithDamping: 0.84, initialSpringVelocity: 0.1,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    ghost.transform = .identity
+                    ghost.frame = landingFrame
+                    ghost.layer.shadowOpacity = 0.08
+                } completion: { _ in
+                    self.finishPaperDragCleanup(rebuild: true)
                 }
+            } else {
+                finishPaperDragCleanup(rebuild: true)
             }
-            finishPaperDragCleanup(rebuild: true)
         case .cancelled, .failed:
             finishPaperDragCleanup(rebuild: false)
         default: break
         }
     }
 
+    private func layoutCardsHorizontally(in entry: CategorySectionEntry) {
+        let sidePad: CGFloat = 22
+        let cardW: CGFloat = 112
+        let cardH: CGFloat = 162
+        let cardGap: CGFloat = 12
+        let panelW = panel.bounds.width
+        var cx = sidePad
+        for c in entry.cards {
+            c.setRestingFrame(CGRect(x: cx, y: 2, width: cardW, height: cardH - 4))
+            cx += cardW + cardGap
+        }
+        if let imp = entry.importCard {
+            imp.setRestingFrame(CGRect(x: cx, y: 2, width: cardW, height: cardH - 4))
+            cx += cardW + cardGap
+        }
+        let totalW = max(panelW, cx - cardGap + sidePad)
+        entry.cardsScroll.contentSize = CGSize(width: totalW, height: cardH)
+    }
+
     private func updatePaperDropFeedback(atPanelPoint dropPt: CGPoint) {
+        guard let source = draggingPaperSource else { return }
         let destEntry = categoryEntry(atPanelPoint: dropPt)
         let targetCatID = destEntry?.categoryID
         if targetCatID != highlightedDropCategoryID {
@@ -1701,39 +1955,67 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             for entry in categoryEntries {
                 let isTarget = (entry.categoryID == targetCatID)
                 entry.containerView.backgroundColor = isTarget
-                    ? UIColor.systemBlue.withAlphaComponent(0.08)
+                    ? AppTheme.penSelection.withAlphaComponent(0.07)
                     : .clear
             }
         }
-        guard let destEntry else {
-            paperDropIndicatorView.isHidden = true
+        paperDropIndicatorView.isHidden = true
+        guard let destEntry else { return }
+
+        // Compute target slot index using slot geometry (cardW + gap) for flicker-free hysteresis.
+        let sidePad: CGFloat = 22
+        let slotStride: CGFloat = 112 + 12
+        let ptInScroll = panel.convert(dropPt, to: destEntry.cardsScroll)
+        let rawSlot = Int(floor((ptInScroll.x - sidePad + slotStride * 0.5) / slotStride))
+
+        let currentCatID = source.categoryID
+        guard let srcEntry = categoryEntries.first(where: { $0.categoryID == currentCatID }),
+              let srcIdx = srcEntry.cards.firstIndex(where: { $0 === source.card }) else {
             return
         }
-        let ptInScroll = panel.convert(dropPt, to: destEntry.cardsScroll)
-        var destIndex = destEntry.cards.count
-        for (idx, existingCard) in destEntry.cards.enumerated() {
-            if ptInScroll.x < existingCard.center.x {
-                destIndex = idx
-                break
+
+        if destEntry.categoryID == currentCatID {
+            let clampedDest = max(0, min(max(0, destEntry.cards.count - 1), rawSlot))
+            guard clampedDest != srcIdx else { return }
+            let movedCard = destEntry.cards.remove(at: srcIdx)
+            destEntry.cards.insert(movedCard, at: clampedDest)
+            PageTemplateStore.shared.moveTemplate(
+                itemID: source.itemID,
+                fromCategory: currentCatID,
+                toCategory: currentCatID,
+                atIndex: clampedDest)
+            UISelectionFeedbackGenerator().selectionChanged()
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.2,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutCardsHorizontally(in: destEntry)
+            }
+        } else {
+            // Live cross-category shift: immediately open an empty gap slot in `destEntry`
+            // and collapse the vacated gap in `srcEntry` with spring animation!
+            let clampedDest = max(0, min(destEntry.cards.count, rawSlot))
+            let movedCard = srcEntry.cards.remove(at: srcIdx)
+            movedCard.categoryID = destEntry.categoryID
+            movedCard.removeFromSuperview()
+            destEntry.cardsScroll.addSubview(movedCard)
+            destEntry.cards.insert(movedCard, at: clampedDest)
+            draggingPaperSource = (destEntry.categoryID, source.itemID, movedCard)
+            PageTemplateStore.shared.moveTemplate(
+                itemID: source.itemID,
+                fromCategory: currentCatID,
+                toCategory: destEntry.categoryID,
+                atIndex: clampedDest)
+            if selectedEditItemsByCategory[currentCatID]?.remove(source.itemID) != nil {
+                selectedEditItemsByCategory[destEntry.categoryID, default: []].insert(source.itemID)
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.2,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutCardsHorizontally(in: srcEntry)
+                self.layoutCardsHorizontally(in: destEntry)
             }
         }
-        let barX: CGFloat
-        if destEntry.cards.isEmpty {
-            barX = 20
-        } else if destIndex == 0 {
-            barX = max(8, destEntry.cards[0].frame.minX - 7)
-        } else if destIndex >= destEntry.cards.count {
-            barX = destEntry.cards[destEntry.cards.count - 1].frame.maxX + 5
-        } else {
-            barX = (destEntry.cards[destIndex - 1].frame.maxX + destEntry.cards[destIndex].frame.minX) * 0.5 - 1.5
-        }
-        if paperDropIndicatorView.superview !== destEntry.cardsScroll {
-            paperDropIndicatorView.removeFromSuperview()
-            destEntry.cardsScroll.addSubview(paperDropIndicatorView)
-        }
-        paperDropIndicatorView.frame = CGRect(x: barX, y: 10, width: 3, height: 118)
-        paperDropIndicatorView.isHidden = false
-        destEntry.cardsScroll.bringSubviewToFront(paperDropIndicatorView)
     }
 
     private func startPaperDragAutoScrollIfNeeded() {
@@ -1916,10 +2198,22 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
         // --- Upper Gray Section (Browse Mode Only) ---
         if mode == .browse {
+            let isCustomItem = selectedItem.isCustomImported
             let showCustomSize = !customSizeContainer.isHidden
+            let showBorderless = !borderlessRowView.isHidden
+            let showThickness = !lineThicknessRowView.isHidden
             let isCompact = panelW < 520
-            let rowH: CGFloat = 48
-            let rowsTotalH = rowH * 3 + (showCustomSize ? 52 : 0)
+            let rowH: CGFloat = 46
+            let thicknessRowH: CGFloat = 68
+            let rowsTotalH: CGFloat
+            if isCustomItem {
+                rowsTotalH = 44
+            } else {
+                rowsTotalH = rowH * 3
+                    + (showBorderless ? rowH : 0)
+                    + (showThickness ? thicknessRowH : 0)
+                    + (showCustomSize ? 52 : 0)
+            }
 
             if isCompact {
                 let topCapY: CGFloat = 16
@@ -1929,17 +2223,24 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 heroBottomTypeLabel.frame = CGRect(x: sidePad, y: previewArea.maxY + 8, width: panelW - sidePad * 2, height: 18)
 
                 let setY = heroBottomTypeLabel.frame.maxY + 14
-                settingsCaptionLabel.frame = CGRect(x: sidePad + 4, y: setY, width: panelW - sidePad * 2, height: 18)
-                layoutSettingsGroup(x: sidePad, y: setY + 22, width: panelW - sidePad * 2, rowH: rowH, showCustomSize: showCustomSize)
-
-                let grayH = setY + 22 + rowsTotalH + 20
-                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
-                cursorY = grayH
+                if isCustomItem {
+                    noSettingsLabel.frame = CGRect(x: sidePad, y: setY + 8, width: panelW - sidePad * 2, height: 28)
+                    let grayH = setY + 48
+                    heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
+                    cursorY = grayH
+                } else {
+                    settingsCaptionLabel.frame = CGRect(x: sidePad + 4, y: setY, width: panelW - sidePad * 2, height: 18)
+                    layoutSettingsGroup(x: sidePad, y: setY + 22, width: panelW - sidePad * 2,
+                                        rowH: rowH, thicknessRowH: thicknessRowH, showCustomSize: showCustomSize)
+                    let grayH = setY + 22 + rowsTotalH + 20
+                    heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
+                    cursorY = grayH
+                }
             } else {
                 let leftColW = min(244, round(panelW * 0.36))
                 let rightX = sidePad + leftColW + 18
                 let rightW = panelW - rightX - sidePad
-                let grayH: CGFloat = max(296, rowsTotalH + 84)
+                let grayH: CGFloat = max(296, rowsTotalH + 64)
                 heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
 
                 // Left: "Papier" above, large preview centered, template type below
@@ -1956,11 +2257,17 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 heroBottomTypeLabel.frame = CGRect(
                     x: sidePad, y: previewArea.maxY + 10, width: leftColW, height: 18)
 
-                // Right: VERTICALLY CENTERED "Papier Einstellungen:" + PenPalette-style grouped options
-                let settingsBlockH = 22 + rowsTotalH
-                let rightTopY = round((grayH - settingsBlockH) * 0.5)
-                settingsCaptionLabel.frame = CGRect(x: rightX + 6, y: rightTopY, width: rightW - 6, height: 18)
-                layoutSettingsGroup(x: rightX, y: rightTopY + 22, width: rightW, rowH: rowH, showCustomSize: showCustomSize)
+                // Right: VERTICALLY CENTERED "Papier Einstellungen:" + grouped options,
+                // OR centered "Keine Einstellungen verfügbar." for custom/imported templates.
+                if isCustomItem {
+                    noSettingsLabel.frame = CGRect(x: rightX, y: round((grayH - 28) * 0.5), width: rightW, height: 28)
+                } else {
+                    let settingsBlockH = 22 + rowsTotalH
+                    let rightTopY = round((grayH - settingsBlockH) * 0.5)
+                    settingsCaptionLabel.frame = CGRect(x: rightX + 6, y: rightTopY, width: rightW - 6, height: 18)
+                    layoutSettingsGroup(x: rightX, y: rightTopY + 22, width: rightW,
+                                        rowH: rowH, thicknessRowH: thicknessRowH, showCustomSize: showCustomSize)
+                }
 
                 cursorY = grayH
             }
@@ -2060,15 +2367,40 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func layoutSettingsGroup(x: CGFloat, y: CGFloat, width: CGFloat,
-                                     rowH: CGFloat, showCustomSize: Bool) {
-        sizeRowButton.setRestingFrame(CGRect(x: x, y: y, width: width, height: rowH))
-        settingsDivider1.frame = CGRect(x: x, y: y + rowH, width: width, height: 1)
-        orientationRowButton.setRestingFrame(CGRect(x: x, y: y + rowH, width: width, height: rowH))
-        settingsDivider2.frame = CGRect(x: x, y: y + rowH * 2, width: width, height: 1)
-        colorRowButton.setRestingFrame(CGRect(x: x, y: y + rowH * 2, width: width, height: rowH))
+                                     rowH: CGFloat, thicknessRowH: CGFloat, showCustomSize: Bool) {
+        var cy = y
+        sizeRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: rowH))
+        cy += rowH
+        settingsDivider1.frame = CGRect(x: x, y: cy, width: width, height: 1)
+        orientationRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: rowH))
+        cy += rowH
+        settingsDivider2.frame = CGRect(x: x, y: cy, width: width, height: 1)
+        colorRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: rowH))
+        cy += rowH
+
+        if !borderlessRowView.isHidden {
+            settingsDivider3.frame = CGRect(x: x, y: cy, width: width, height: 1)
+            borderlessRowView.frame = CGRect(x: x, y: cy, width: width, height: rowH)
+            let swW: CGFloat = 52
+            let swH: CGFloat = 30
+            borderlessLabel.frame = CGRect(x: 18, y: 0, width: max(60, width - swW - 38), height: rowH)
+            borderlessSwitch.frame = CGRect(x: width - swW - 14, y: (rowH - swH) * 0.5, width: swW, height: swH)
+            cy += rowH
+        }
+
+        if !lineThicknessRowView.isHidden {
+            let div = borderlessRowView.isHidden ? settingsDivider3 : settingsDivider4
+            div.frame = CGRect(x: x, y: cy, width: width, height: 1)
+            lineThicknessRowView.frame = CGRect(x: x, y: cy, width: width, height: thicknessRowH)
+            let valW: CGFloat = 44
+            lineThicknessLabel.frame = CGRect(x: 18, y: 7, width: max(80, width - valW - 36), height: 20)
+            lineThicknessValueLabel.frame = CGRect(x: width - valW - 18, y: 7, width: valW, height: 20)
+            lineThicknessSlider.frame = CGRect(x: 16, y: 31, width: max(80, width - 32), height: 30)
+            cy += thicknessRowH
+        }
 
         if showCustomSize {
-            let cy = y + rowH * 3 + 8
+            cy += 8
             customSizeContainer.frame = CGRect(x: x, y: cy, width: width, height: 44)
             layoutCmFields(in: customSizeContainer,
                            wLbl: customWidthLabel, wField: customWidthField,
@@ -2079,17 +2411,33 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func layoutImportPreviewContent(width: CGFloat, viewportHeight: CGFloat) {
         let sidePad: CGFloat = 28
-        let previewArea = CGRect(
+        let maxPreviewH = max(200, min(320, viewportHeight - 280))
+        let fullPreviewArea = CGRect(
             x: sidePad,
             y: 22,
             width: width - sidePad * 2,
-            height: max(220, min(360, viewportHeight - 230)))
-        layoutFittedPreview(importPreviewImageView, shadowWrap: importPreviewShadowWrap, in: previewArea)
+            height: maxPreviewH)
+        // V109 (#7): Scale the import preview proportionally to the chosen physical paper size
+        // relative to A4 (297mm long edge) so switching e.g. A5 <-> A7 visibly changes page size!
+        if let draft = pendingImportDraft {
+            let mm = draft.resolvedPhysicalMM
+            let longSideMM = max(mm.width, mm.height)
+            let physicalScale = max(0.38, min(1.0, longSideMM / 297.0))
+            let scaledW = fullPreviewArea.width * physicalScale
+            let scaledH = fullPreviewArea.height * physicalScale
+            let scaledArea = CGRect(
+                x: fullPreviewArea.midX - scaledW * 0.5,
+                y: fullPreviewArea.midY - scaledH * 0.5,
+                width: scaledW, height: scaledH)
+            layoutFittedPreview(importPreviewImageView, shadowWrap: importPreviewShadowWrap, in: scaledArea)
+        } else {
+            layoutFittedPreview(importPreviewImageView, shadowWrap: importPreviewShadowWrap, in: fullPreviewArea)
+        }
 
         let formW = min(width - sidePad * 2, 480)
         let formX = round((width - formW) * 0.5)
-        var fy = previewArea.maxY + 24
-        let rowH: CGFloat = 50
+        var fy = fullPreviewArea.maxY + 20
+        let rowH: CGFloat = 48
 
         importTitleContainer.frame = CGRect(x: formX, y: fy, width: formW, height: rowH)
         importTitleCaption.frame = CGRect(x: 18, y: 0, width: 70, height: rowH)
@@ -2098,6 +2446,20 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
         importFormDivider.frame = CGRect(x: formX, y: fy, width: formW, height: 1)
         importSizeButton.setRestingFrame(CGRect(x: formX, y: fy, width: formW, height: rowH))
+        fy += rowH
+
+        importFormDivider2.frame = CGRect(x: formX, y: fy, width: formW, height: 1)
+        importOrientationButton.setRestingFrame(CGRect(x: formX, y: fy, width: formW, height: rowH))
+        fy += rowH
+
+        importFormDivider3.frame = CGRect(x: formX, y: fy, width: formW, height: 1)
+        importDominantColorContainer.frame = CGRect(x: formX, y: fy, width: formW, height: rowH)
+        importDominantColorTitle.frame = CGRect(x: 18, y: 0, width: 130, height: rowH)
+        let hexW: CGFloat = 76
+        importDominantColorValue.frame = CGRect(x: formW - hexW - 18, y: 0, width: hexW, height: rowH)
+        importDominantColorDot.frame = CGRect(x: importDominantColorValue.frame.minX - 24,
+                                              y: (rowH - 18) * 0.5,
+                                              width: 18, height: 18)
         fy += rowH
 
         if !importCustomSizeContainer.isHidden {
@@ -2321,23 +2683,19 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func importConfirmTapped() {
         guard let draft = pendingImportDraft else { return }
         endEditing(true)
-        let physicalMM: CGSize
-        if let preset = draft.selectedSize {
-            if preset == .custom {
-                physicalMM = CGSize(width: CGFloat(max(20.0, draft.customWidthMM)),
-                                    height: CGFloat(max(20.0, draft.customHeightMM)))
-            } else {
-                let orient: PageOrientation = draft.naturalSizeMM.width > draft.naturalSizeMM.height ? .landscape : .portrait
-                let dims = preset.dimensions(for: orient)
-                physicalMM = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
-            }
-        } else {
-            physicalMM = draft.naturalSizeMM
-        }
+        let physicalMM = draft.resolvedPhysicalMM
+        // V109 (#7): Composite the imported image cleanly onto the chosen paper aspect & orientation
+        // (filled with its extracted dominant background color if margins are needed).
+        let targetAspect = max(0.2, min(4.0, physicalMM.height / max(1, physicalMM.width)))
+        let naturalAspect = draft.image.size.height / max(1, draft.image.size.width)
+        let finalImage: UIImage = abs(targetAspect - naturalAspect) > 0.02
+            ? compositeImportedImage(for: draft, maxCanvasSide: 1400)
+            : draft.image
         let item = PageTemplateStore.shared.addCustomTemplate(
-            image: draft.image,
+            image: finalImage,
             title: draft.title,
             physicalMM: physicalMM,
+            dominantColorHex: draft.dominantColorHex,
             toCategory: draft.categoryID)
         selectedItem = item
         pendingImportDraft = nil
@@ -2356,6 +2714,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
         if let w = parseCM(importCustomWField.text) { pendingImportDraft?.customWidthMM = w }
         if let h = parseCM(importCustomHField.text) { pendingImportDraft?.customHeightMM = h }
+        refreshImportPreviewUI()
+        setNeedsLayout()
     }
 
     // MARK: - Color Picker & Custom Dimensions Delegates

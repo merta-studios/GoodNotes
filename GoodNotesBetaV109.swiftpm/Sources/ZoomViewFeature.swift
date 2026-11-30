@@ -509,6 +509,9 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     private var dragStartZoomH: CGFloat = 0
     private var dragStartPalmH: CGFloat = 0
     private var lastZoomPanPt: CGPoint = .zero
+    /// V109 (#3): Tracks active finger count during `zoomPan` so lifting 1 of 2 fingers
+    /// at the end of a simultaneous pinch+pan re-anchors cleanly without shifting the viewport.
+    private var lastZoomPanTouchCount: Int = 0
     private var lastZoomPinchScale: CGFloat = 1.0
     private var activePencilTouch: UITouch?
 
@@ -1010,14 +1013,25 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func handleZoomPan(_ pan: UIPanGestureRecognizer) {
         let loc = pan.location(in: zoomArea)
+        let touches = pan.numberOfTouches
         switch pan.state {
         case .began:
             lastZoomPanPt = loc
+            lastZoomPanTouchCount = touches
         case .changed:
+            // V109 (#3): Re-anchor whenever the active finger count changes (e.g. lifting
+            // 1 of 2 fingers at the end of a simultaneous pinch) so the midpoint->single-finger
+            // jump never shifts the Zoom View viewport.
+            if touches != lastZoomPanTouchCount || lastZoomPanTouchCount == 0 {
+                lastZoomPanPt = loc
+                lastZoomPanTouchCount = touches
+                return
+            }
             let delta = CGPoint(x: loc.x - lastZoomPanPt.x, y: loc.y - lastZoomPanPt.y)
             lastZoomPanPt = loc
             onZoomAreaPanDelta?(delta)
         case .ended, .cancelled, .failed:
+            lastZoomPanTouchCount = 0
             onZoomAreaGestureEnded?()
         default: break
         }
@@ -1035,6 +1049,8 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             onZoomAreaPinch?(rel, anchor)
         case .ended, .cancelled, .failed:
             lastZoomPinchScale = 1.0
+            // Force simultaneous pan recognizer to re-anchor cleanly on any remaining finger.
+            lastZoomPanTouchCount = 0
             onZoomAreaGestureEnded?()
         default: break
         }
