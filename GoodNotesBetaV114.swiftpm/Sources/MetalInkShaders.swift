@@ -137,9 +137,12 @@ final class MetalInkContext {
               let queue = device.makeCommandQueue() else {
             return nil
         }
+        let resolvedSampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
+        let colorFormat: MTLPixelFormat = .bgra8Unorm
+        let stencilFormat: MTLPixelFormat = .stencil8
         self.device = device
         self.commandQueue = queue
-        self.sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
+        self.sampleCount = resolvedSampleCount
 
         let library: MTLLibrary
         do {
@@ -165,10 +168,10 @@ final class MetalInkContext {
                 guard let fFn = library.makeFunction(name: fragment) else { return nil }
                 desc.fragmentFunction = fFn
             }
-            desc.rasterSampleCount = sampleCount ?? self.sampleCount
-            desc.stencilAttachmentPixelFormat = self.stencilPixelFormat
+            desc.rasterSampleCount = sampleCount ?? resolvedSampleCount
+            desc.stencilAttachmentPixelFormat = stencilFormat
             let att = desc.colorAttachments[0]!
-            att.pixelFormat = self.colorPixelFormat
+            att.pixelFormat = colorFormat
             att.writeMask = colorWrite ? .all : []
             if blending && colorWrite {
                 att.isBlendingEnabled = true
