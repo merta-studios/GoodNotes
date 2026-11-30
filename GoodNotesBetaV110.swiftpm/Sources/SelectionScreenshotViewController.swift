@@ -31,9 +31,9 @@ final class ScreenshotOverlayView: UIView, UIScrollViewDelegate {
         backgroundColor = .clear
         isOpaque = false
 
+        // V110 (#5): Unified dimmed backdrop — tapping outside does NOT dismiss centered modals.
         backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.46)
-        let dismissTap = UITapGestureRecognizer(target: self, action: #selector(backdropTapped))
-        backdropView.addGestureRecognizer(dismissTap)
+        backdropView.isUserInteractionEnabled = true
         addSubview(backdropView)
 
         // Semi-transparent chrome (blur + subtle neutral tint, NOT solid opaque
@@ -199,7 +199,6 @@ final class ScreenshotOverlayView: UIView, UIScrollViewDelegate {
         }
     }
 
-    @objc private func backdropTapped() { onClose?() }
     @objc private func closePressed() { onClose?() }
 
     // V99 (#7): Fully absorb all touches so nothing behind the screenshot window can receive input.

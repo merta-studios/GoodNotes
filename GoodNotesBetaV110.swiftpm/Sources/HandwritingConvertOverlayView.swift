@@ -193,14 +193,14 @@ final class HandwritingConvertOverlayView: UIView {
     func presentAnimated() {
         setNeedsLayout()
         layoutIfNeeded()
+        // V110 (#5): Unified centered modal presentation — pure opacity fade, no scale transform.
+        backdrop.alpha = 0
         card.alpha = 0
-        card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        UIView.animate(withDuration: 0.26, delay: 0,
-                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.12,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        card.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdrop.alpha = 1
             self.card.alpha = 1
-            self.card.transform = .identity
         }
         startVisionPipeline()
     }
@@ -215,11 +215,10 @@ final class HandwritingConvertOverlayView: UIView {
         activeAITask?.cancel()
         activeAITask = nil
         endEditing(true)
-        UIView.animate(withDuration: 0.18, delay: 0,
+        UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.curveEaseIn, .beginFromCurrentState]) {
             self.backdrop.alpha = 0
             self.card.alpha = 0
-            self.card.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
         } completion: { _ in
             self.removeFromSuperview()
             completion?()

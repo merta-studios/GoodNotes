@@ -229,9 +229,17 @@ final class PencilKitProjectionView: UIView {
     private static let calibrationProbeLength: CGFloat = 64
 
     private let committedCanvases = (0..<PencilKitProjectionView.layerCount).map { _ in PKCanvasView(frame: .zero) }
-    /// V108 (#9): Dedicated GPU Metal PencilKit live Crayon surface for 120-FPS lag-free Buntstift drawing.
+    /// V110 (#4c): Tracks layers whose `committedCanvases[layer].drawing` was lazily deferred
+    /// while high-res zoom tiles already mask the entire viewport (eliminates O(N) Metal
+    /// re-tessellation freezes after every stroke on heavy pages / in Zoom View!).
+    private var committedCanvasNeedsSync = Array(repeating: false, count: PencilKitProjectionView.layerCount)
+    /// V108 (#9) / V110 (#7): Dedicated GPU Metal PencilKit live Crayon surface rendered at full
+    /// native screen-viewport resolution (`1/scale` inverse transform, identical to `liveInkOverlays`)
+    /// so live Buntstift drawing stays 100% Retina razor-sharp at ALL zoom levels!
     private let liveCrayonCanvas = PKCanvasView(frame: .zero)
     private var hasLiveCrayonStroke = false
+    private var liveCrayonSourceStroke: InkStroke?
+    private var liveCrayonScreenBounds: CGRect = .zero
     /// V108 (#2): Per-instance page aspect ratio (height / width) so active canvas and Zoom View
     /// each project ink isotropically (`scaleX == scaleY`) even when displaying differently shaped pages.
     private var activePageAspect: CGFloat = InkGeometry.pageAspect
@@ -492,9 +500,11 @@ final class PencilKitProjectionView: UIView {
         canvas.maximumZoomScale = 1
     }
 
-    /// V108 (#9): Updates the live Metal PencilKit Crayon stroke at 120 FPS (zero CPU PencilGrain!).
+    /// V108 (#9) / V110 (#7): Updates the live Metal PencilKit Crayon stroke at 120 FPS in native
+    /// screen-viewport coordinates (zero zoom blur while drawing, identical clarity to baked tiles!).
     func setLiveCrayonStroke(_ stroke: InkStroke?) {
         guard let stroke, stroke.tool == .pencil, !stroke.isClosedFragment, !stroke.samples.isEmpty else {
+            liveCrayonSourceStroke = nil
             if hasLiveCrayonStroke {
                 hasLiveCrayonStroke = false
                 liveCrayonCanvas.drawing = PKDrawing()
@@ -502,12 +512,48 @@ final class PencilKitProjectionView: UIView {
             }
             return
         }
+        liveCrayonSourceStroke = stroke
+        if liveCrayonScreenBounds.isEmpty, let host = coordinateHostView ?? superview {
+            updateLiveInkOverlayGeometry(screenBounds: host.bounds)
+        }
+        applyLiveCrayonDrawing(for: stroke)
+    }
+
+    private func applyLiveCrayonDrawing(for stroke: InkStroke) {
+        let refSize = instanceReferenceSize
         let requestedReferenceWidth = CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * Self.referenceWidth
         let baseWidth = max(0.05, requestedReferenceWidth)
-        let pkStrokes = Self.makePencilStrokes(stroke, baseWidth: baseWidth, aspect: activePageAspect)
-        liveCrayonCanvas.drawing = PKDrawing(strokes: pkStrokes)
-        liveCrayonCanvas.isHidden = pkStrokes.isEmpty
-        hasLiveCrayonStroke = !pkStrokes.isEmpty
+        let refStrokes = Self.makePencilStrokes(stroke, baseWidth: baseWidth, aspect: activePageAspect)
+        guard !refStrokes.isEmpty else {
+            hasLiveCrayonStroke = false
+            liveCrayonCanvas.drawing = PKDrawing()
+            liveCrayonCanvas.isHidden = true
+            return
+        }
+
+        // Map reference-space strokes into native screen-viewport coordinates matching
+        // `liveCrayonCanvas` (whose view transform cancels `PencilKitProjectionView`'s zoom scale).
+        let useScreenSpace = !liveCrayonScreenBounds.isEmpty &&
+            pageScreenFrame.width > 1 && pageScreenFrame.height > 1
+        let finalStrokes: [PKStroke]
+        if useScreenSpace {
+            let scaleX = pageScreenFrame.width / max(1, refSize.width)
+            let scaleY = pageScreenFrame.height / max(1, refSize.height)
+            let dx = pageScreenFrame.minX - liveCrayonScreenBounds.minX
+            let dy = pageScreenFrame.minY - liveCrayonScreenBounds.minY
+            let refToScreen = CGAffineTransform(scaleX: scaleX, y: scaleY)
+                .concatenating(CGAffineTransform(translationX: dx, y: dy))
+            finalStrokes = refStrokes.map { src in
+                var copy = src
+                copy.transform = src.transform.concatenating(refToScreen)
+                return copy
+            }
+        } else {
+            finalStrokes = refStrokes
+        }
+        liveCrayonCanvas.drawing = PKDrawing(strokes: finalStrokes)
+        liveCrayonCanvas.isHidden = false
+        hasLiveCrayonStroke = true
     }
 
     /// V108 (#2): Syncs internal reference coordinate height to match the hosted page's true aspect ratio
@@ -527,16 +573,14 @@ final class PencilKitProjectionView: UIView {
             canvas.contentSize = refSize
             canvas.contentOffset = .zero
         }
-        liveCrayonCanvas.bounds = pageBounds
-        liveCrayonCanvas.center = CGPoint(x: pageBounds.midX, y: pageBounds.midY)
-        liveCrayonCanvas.transform = .identity
-        liveCrayonCanvas.contentSize = refSize
-        liveCrayonCanvas.contentOffset = .zero
         tableOverlay.frame = pageBounds
         fillOverlay.frame = pageBounds
         for container in highResolutionTileContainers { container.frame = pageBounds }
         underlayObjectOverlay.frame = pageBounds
         objectOverlay.frame = pageBounds
+        if let host = coordinateHostView ?? superview {
+            updateLiveInkOverlayGeometry(screenBounds: host.bounds)
+        }
         if !committedSourceStrokes.isEmpty {
             rebuildProjectedDrawingsFromSource()
             refreshTableOverlay()
@@ -556,16 +600,14 @@ final class PencilKitProjectionView: UIView {
             canvas.contentSize = refSize
             canvas.contentOffset = .zero
         }
-        liveCrayonCanvas.bounds = pageBounds
-        liveCrayonCanvas.center = CGPoint(x: pageBounds.midX, y: pageBounds.midY)
-        liveCrayonCanvas.transform = .identity
-        liveCrayonCanvas.contentSize = refSize
-        liveCrayonCanvas.contentOffset = .zero
         tableOverlay.frame = pageBounds
         fillOverlay.frame = pageBounds
         for container in highResolutionTileContainers { container.frame = pageBounds }
         underlayObjectOverlay.frame = pageBounds
         objectOverlay.frame = pageBounds
+        if let host = coordinateHostView ?? superview {
+            updateLiveInkOverlayGeometry(screenBounds: host.bounds)
+        }
     }
 
     /// Mounts the projection at 1× paper coordinates inside `UIScrollView`'s
@@ -662,6 +704,22 @@ final class PencilKitProjectionView: UIView {
             overlay.transform = CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY)
             overlay.applyScreenScale(screenScale)
         }
+        // V110 (#7): Match `liveCrayonCanvas` to the exact same native screen-viewport geometry
+        // so live Crayon drawing stays razor-sharp at ALL zoom levels!
+        let crayonBounds = CGRect(origin: .zero, size: screenBounds.size)
+        liveCrayonScreenBounds = screenBounds
+        if liveCrayonCanvas.bounds != crayonBounds {
+            liveCrayonCanvas.bounds = crayonBounds
+            liveCrayonCanvas.contentSize = screenBounds.size
+            liveCrayonCanvas.contentOffset = .zero
+        }
+        liveCrayonCanvas.center = localCenter
+        liveCrayonCanvas.transform = CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY)
+        liveCrayonCanvas.contentScaleFactor = screenScale
+        liveCrayonCanvas.layer.contentsScale = screenScale
+        if let activeCrayon = liveCrayonSourceStroke {
+            applyLiveCrayonDrawing(for: activeCrayon)
+        }
     }
 
     func setLiveInkLayer(_ layer: Int?) {
@@ -694,7 +752,20 @@ final class PencilKitProjectionView: UIView {
     /// before tiles exist caused previously drawn strokes to briefly vanish.
     private func syncCommittedCanvasVisibility() {
         for layer in 0..<Self.layerCount {
-            committedCanvases[layer].isHidden = committedProjectedStrokes[layer].isEmpty
+            let empty = committedProjectedStrokes[layer].isEmpty
+            committedCanvases[layer].isHidden = empty
+            if !empty && committedCanvasNeedsSync[layer] &&
+               (committedCanvases[layer].layer.mask == nil || highResolutionTileContainers[layer].isHidden) {
+                committedCanvases[layer].drawing = committedLayerDrawings[layer]
+                committedCanvasNeedsSync[layer] = false
+            }
+        }
+    }
+
+    func flushDirtyCommittedCanvasesIfNeeded() {
+        for layer in 0..<Self.layerCount where committedCanvasNeedsSync[layer] {
+            committedCanvases[layer].drawing = committedLayerDrawings[layer]
+            committedCanvasNeedsSync[layer] = false
         }
     }
 
@@ -1404,6 +1475,7 @@ final class PencilKitProjectionView: UIView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         guard !coveredRects.isEmpty else {
+            flushDirtyCommittedCanvasesIfNeeded()
             for canvas in committedCanvases { canvas.layer.mask = nil }
             fillOverlay.layer.mask = nil
             objectOverlay.layer.mask = nil
@@ -1437,6 +1509,7 @@ final class PencilKitProjectionView: UIView {
         zoomTiles.removeAll(keepingCapacity: true)
         zoomTileMemoryBytes = 0
         for container in highResolutionTileContainers { container.isHidden = true }
+        flushDirtyCommittedCanvasesIfNeeded()
         for canvas in committedCanvases { canvas.layer.mask = nil }
         fillOverlay.layer.mask = nil
         objectOverlay.layer.mask = nil
@@ -1715,6 +1788,7 @@ final class PencilKitProjectionView: UIView {
         committedLayerDrawings = committedProjectedStrokes.map { PKDrawing(strokes: $0) }
         for layer in 0..<Self.layerCount {
             committedCanvases[layer].drawing = committedLayerDrawings[layer]
+            committedCanvasNeedsSync[layer] = false
         }
         buildLayer1BakeSegments(from: visible)
         hasCommittedPaperInkProjection = true
@@ -1902,10 +1976,24 @@ final class PencilKitProjectionView: UIView {
         tileRevisionCounter &+= 1
         committedSourceStrokes.append(stroke)
         if !hiddenStrokeIDs.contains(stroke.id) {
+            let canDeferCanvasSync = !zoomTiles.isEmpty && allowsHighResolutionRefresh &&
+                dirtyRect.map { r in zoomTiles.values.contains(where: { $0.coreRect.intersects(r) }) } ?? false
             for layer in 0..<Self.layerCount where !appended[layer].isEmpty {
                 committedProjectedStrokes[layer].append(contentsOf: appended[layer])
-                committedLayerDrawings[layer] = PKDrawing(strokes: committedProjectedStrokes[layer])
-                committedCanvases[layer].drawing = committedLayerDrawings[layer]
+                // V110 (#4c): O(1) incremental PKDrawing append instead of O(N) full reconstruction!
+                committedLayerDrawings[layer] = committedLayerDrawings[layer]
+                    .appending(PKDrawing(strokes: appended[layer]))
+                // When high-res zoom tiles already mask out `committedCanvases[layer]` (always true
+                // during Zoom View and zoomed-in writing!), skip synchronous O(N) Metal re-tessellation
+                // on the main thread and flush lazily only if tiles are ever hidden/evicted!
+                if canDeferCanvasSync &&
+                   !highResolutionTileContainers[layer].isHidden &&
+                   committedCanvases[layer].layer.mask != nil {
+                    committedCanvasNeedsSync[layer] = true
+                } else {
+                    committedCanvases[layer].drawing = committedLayerDrawings[layer]
+                    committedCanvasNeedsSync[layer] = false
+                }
             }
             if Self.layer(for: stroke) == 1 {
                 if committedHasHybridLayer1 || stroke.appearance.fillOpacity > 0 {
@@ -2678,47 +2766,81 @@ final class PencilKitProjectionView: UIView {
 
         var controlPoints: [PKStrokePoint] = []
         controlPoints.reserveCapacity(keptIndices.count)
+        var pressureCorePoints: [PKStrokePoint] = []
+        pressureCorePoints.reserveCapacity(keptIndices.count)
         var softenedForce = CGFloat(firstSample.force).clamped(to: 0...1)
+        var maxObservedStrength: CGFloat = 0
 
         for idx in keptIndices {
             let sample = samples[idx]
             let point = points[idx]
             let rawForce = CGFloat(sample.force).clamped(to: 0...1)
-            softenedForce += (rawForce - softenedForce) * 0.45
-            let effectiveForce = appearance.pencilPressure ? softenedForce : 0.72
+            softenedForce += (rawForce - softenedForce) * 0.52
+            let effectiveForce = appearance.pencilPressure ? softenedForce : 0.62
             let strength = PencilGrain.pressureStrength(
                 force: effectiveForce, pressureEnabled: appearance.pencilPressure)
+            if strength > maxObservedStrength { maxObservedStrength = strength }
             let rawAltitude = CGFloat(sample.altitude).clamped(to: 0.18...(.pi / 2))
             let altitude = appearance.pencilTilt ? rawAltitude : (.pi / 2)
             let tilt = PencilGrain.tiltAmount(
                 altitude: altitude, tiltEnabled: appearance.pencilTilt)
 
-            // Crayon naturally broadens on tilt and saturates with pressure.
-            let widthMultiplier = (0.86 + 0.30 * sqrt(strength)) * (1 + tilt * 1.15)
+            // V110 (#7): Restore authentic Crayon ("Buntstift") pressure response!
+            // Apple PencilKit's `.crayon` shader reads `PKStrokePoint.force` in raw Apple Pencil
+            // force units (~0.15 feather-light -> ~4.16 heavy press), NOT 0...1! Clamping `force`
+            // to `1.0` stripped away 75% of the crayon's dynamic pressure/grain saturation range.
+            let widthMultiplier = (0.82 + 0.38 * sqrt(strength)) * (1 + tilt * 1.15)
             let pointDiameter = max(1.0, nominalPointDiameter * widthMultiplier)
-            let opacity = min(1.0, max(0.18, (0.22 + 0.78 * pow(strength, 0.72)) * (1 - tilt * 0.14)))
-            let pkForce = appearance.pencilPressure ? max(0.08, min(1.0, 0.10 + 0.90 * strength)) : 0.75
+            let opacity = min(1.0, max(0.16, (0.18 + 0.82 * pow(strength, 0.82)) * (1 - tilt * 0.12)))
+            let pkForce: CGFloat = appearance.pencilPressure
+                ? max(0.18, min(4.16, 0.20 + 3.96 * pow(strength, 1.05)))
+                : 1.65
             let pkAzimuth = appearance.pencilTilt ? CGFloat(sample.azimuth) : 0
             let timeOffset = max(0, sample.time - firstSample.time)
+            let loc = CGPoint(x: point.x * inverseScale, y: point.y * inverseScale)
 
             controlPoints.append(PKStrokePoint(
-                location: CGPoint(x: point.x * inverseScale, y: point.y * inverseScale),
+                location: loc,
                 timeOffset: timeOffset,
                 size: CGSize(width: pointDiameter, height: pointDiameter),
                 opacity: opacity,
                 force: pkForce,
                 azimuth: pkAzimuth,
                 altitude: altitude))
+
+            // Secondary wax-pigment density pass that activates smoothly on firm pressing
+            // (`strength > 0.42`), deepening color & filling paper tooth just like pressing harder
+            // with a real colored pencil while remaining 0-opacity during light shading.
+            let coreStrength = max(0, (strength - 0.40) / 0.60)
+            let coreOpacity = min(0.92, pow(coreStrength, 1.15) * 0.92 * (1 - tilt * 0.10))
+            let coreDiameter = max(1.0, pointDiameter * 0.92)
+            pressureCorePoints.append(PKStrokePoint(
+                location: loc,
+                timeOffset: timeOffset,
+                size: CGSize(width: coreDiameter, height: coreDiameter),
+                opacity: coreOpacity,
+                force: max(0.5, pkForce),
+                azimuth: pkAzimuth,
+                altitude: altitude))
         }
 
         guard let path = makePath(controlPoints) else { return [] }
         let ink = PKInk(.crayon, color: PenPalette.color(appearance.color))
+        let baseSeed = deterministicRandomSeed(for: stroke.id)
         guard let pkStroke = makeStroke(ink: ink, path: path,
                                         transform: strokeTransform, mask: nil,
-                                        randomSeed: deterministicRandomSeed(for: stroke.id)) else {
+                                        randomSeed: baseSeed) else {
             return []
         }
-        return [pkStroke]
+        var strokes: [PKStroke] = [pkStroke]
+        if appearance.pencilPressure && maxObservedStrength > 0.46,
+           let corePath = makePath(pressureCorePoints),
+           let coreStroke = makeStroke(ink: ink, path: corePath,
+                                       transform: strokeTransform, mask: nil,
+                                       randomSeed: baseSeed &+ 17) {
+            strokes.append(coreStroke)
+        }
+        return strokes
     }
 
     /// V108 (#9): Off-canvas rasterizer for PassivePageRenderer, thumbnails, and preview curves

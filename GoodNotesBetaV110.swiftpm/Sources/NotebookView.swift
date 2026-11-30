@@ -2392,43 +2392,65 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         undoTimeline.setNeedsDisplay()
     }
 
-    /// V104 (#3) / V106 (#2): Suppress button & hover haptics while scrolling Bar 2 or Bar 3 so sliding
-    /// across scrollable buttons never fires unintended tactile feedback, while preserving normal taps!
+    /// V104 (#3) / V106 (#2) / V110 (#8, #9): Suppress button & hover haptics ONLY during active
+    /// user scrolling of Bar 2 or Bar 3 — NEVER lock buttons or haptics after programmatic scroll/layout!
     private var isAnyToolbarScrolling: Bool {
-        bar2ScrollMovedDuringDrag ||
+        let bar2ActiveDrag = bar2ScrollView.isTracking || bar2ScrollView.isDragging || bar2ScrollView.isDecelerating
+        return (bar2ScrollMovedDuringDrag && bar2ActiveDrag) ||
         bar2ScrollView.isDragging || bar2ScrollView.isDecelerating ||
         compactStickyScroll.isDragging || compactStickyScroll.isDecelerating ||
         floatingBarScroll.isDragging || floatingBarScroll.isDecelerating ||
         penDock.colorsScroll.isDragging || penDock.colorsScroll.isDecelerating ||
-        (CACurrentMediaTime() - lastToolbarScrollTime) < 0.14
+        (CACurrentMediaTime() - lastToolbarScrollTime) < 0.12
     }
 
     // UIKit chooses whether a Pencil Pro actually produces tactile feedback.
     // Request it only for successfully activated buttons, never passive hover or scrolling.
     private func buttonFeedback(_ button: UIView, wasPencil: Bool) {
         guard !isAnyToolbarScrolling else { return }
-        // V106 (#2): Keep Pencil Pro activation haptics on Bar 2, Bar 3, Compact Sticky Bar, and History,
-        // while strictly suppressing them whenever Bar 2/3 is scrolling!
-        guard wasPencil, button.isDescendant(of: barContainer) ||
-              button.isDescendant(of: floatingBar) ||
-              button.isDescendant(of: compactStickyBar3) ||
-              button.isDescendant(of: historyBar) else { return }
+        // V106 (#2) / V110 (#9): Reliable haptics on Bar 2, Bar 3, Compact Sticky Bar, and History
+        // for BOTH Apple Pencil Pro (canvasFeedback) and finger taps (selectionFeedback)!
+        let inToolbar = button.isDescendant(of: barContainer) ||
+            button.isDescendant(of: floatingBar) ||
+            button.isDescendant(of: compactStickyBar3) ||
+            button.isDescendant(of: historyBar)
+        guard inToolbar else { return }
         let location = button.convert(CGPoint(x: button.bounds.midX,
                                               y: button.bounds.midY), to: self)
-        if #available(iOS 17.5, *) {
-            // The view-bound selection generator only addresses selection UI;
-            // Pencil Pro contact needs a canvas feedback event at the tip.
-            canvasFeedback.pathCompleted(at: location)
-            canvasFeedback.prepare()
+        if wasPencil {
+            if #available(iOS 17.5, *) {
+                // The view-bound selection generator only addresses selection UI;
+                // Pencil Pro contact needs a canvas feedback event at the tip.
+                canvasFeedback.pathCompleted(at: location)
+                canvasFeedback.prepare()
+            } else {
+                shapeFeedback.impactOccurred()
+                shapeFeedback.prepare()
+            }
         } else {
-            shapeFeedback.impactOccurred()
-            shapeFeedback.prepare()
+            if #available(iOS 17.5, *) {
+                selectionFeedback.selectionChanged(at: location)
+                selectionFeedback.prepare()
+            } else {
+                legacyFeedback.selectionChanged()
+                legacyFeedback.prepare()
+            }
         }
     }
 
     private func interactionFeedback(_ button: UIView, pencil: Bool) {
         guard !isAnyToolbarScrolling else { return }
-        if pencil { buttonFeedback(button, wasPencil: true); return }
+        if pencil {
+            let location = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self)
+            if #available(iOS 17.5, *) {
+                canvasFeedback.pathCompleted(at: location)
+                canvasFeedback.prepare()
+            } else {
+                shapeFeedback.impactOccurred()
+                shapeFeedback.prepare()
+            }
+            return
+        }
         let position = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self)
         if #available(iOS 17.5, *) {
             selectionFeedback.selectionChanged(at: position)
@@ -10596,10 +10618,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pagesSidebar.layoutIfNeeded()
     }
 
-    @objc private func pagesWindowBackdropTapped() {
-        setSidebarOpen(false, animated: true)
-    }
-
     private func presentPagesWindowOverlay(animated: Bool) {
         closePenPanel(animated: false)
         closePopover(animated: false)
@@ -10617,9 +10635,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let overlay = pagesWindowOverlay ?? UIView(frame: bounds)
         overlay.backgroundColor = .clear
         let backdrop = pagesWindowBackdrop ?? UIView(frame: overlay.bounds)
-        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.36)
+        // V110 (#5): Unified centered modal backdrop — dimmed, tapping outside does NOT dismiss!
+        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        backdrop.isUserInteractionEnabled = true
         if backdrop.superview !== overlay {
-            backdrop.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(pagesWindowBackdropTapped)))
             overlay.addSubview(backdrop)
         }
         let panel = pagesWindowPanel ?? UIView(frame: .zero)
@@ -10655,17 +10674,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         layoutPagesWindowOverlay()
 
         if animated {
+            // V110 (#5): Unified centered modal presentation — pure opacity fade, no scale transform.
             backdrop.alpha = 0
             panel.alpha = 0
-            panel.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
-            UIView.animate(withDuration: 0.28, delay: 0,
-                           usingSpringWithDamping: 0.88, initialSpringVelocity: 0.14,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+            panel.transform = .identity
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
                 self.sidebarSelectedTile.alpha = 1
                 self.sidebarSelectedTile.transform = .identity
                 backdrop.alpha = 1
                 panel.alpha = 1
-                panel.transform = .identity
             }
         } else {
             sidebarSelectedTile.alpha = 1
@@ -10706,7 +10724,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             completion?()
         }
         if animated {
-            UIView.animate(withDuration: 0.20, delay: 0,
+            UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
                 if restoreHidden {
                     self.sidebarSelectedTile.alpha = 0
@@ -10714,7 +10732,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 backdrop.alpha = 0
                 panel.alpha = 0
-                panel.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
             } completion: { _ in finish() }
         } else {
             if restoreHidden {
@@ -11828,8 +11845,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let anchor = bar2Right[2].convert(bar2Right[2].bounds, to: self)
         let bottomLimit = bounds.height - safeAreaInsets.bottom - 12
         let availHeight = max(260, bottomLimit - (anchor.maxY + 9) - 16)
+        // V110 (#11): Render crisp live thumbnail of the active page for the double-height "Seite X" header!
+        let activeTpl = page.template
+        let thumbW: CGFloat = 180
+        let thumbH = max(40, ceil(thumbW * activeTpl.aspectRatio))
+        let previewThumb = PassivePageRenderer.render(
+            strokes: page.strokes,
+            template: activeTpl,
+            pixelSize: CGSize(width: thumbW, height: thumbH),
+            includeTemplate: true)
         let panel = MorePopoverViewController(height: availHeight,
-                                              currentPageNumber: activePageIndex + 1)
+                                              currentPageNumber: activePageIndex + 1,
+                                              pagePreviewImage: previewThumb,
+                                              pageAspectRatio: activeTpl.aspectRatio)
         panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
         panel.onChangeTemplate = { [weak self] in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: true)
@@ -12076,8 +12104,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
         }
         refreshPagesSidebar()
-        // V109 (#9): Show crisp `"Gedreht"` toast after rotating a page.
-        showNotice("Gedreht")
+        // V109 (#9) / V110 (#10): Show crisp `"✓  Gedreht"` toast with white checkmark matching `"✓  Kopiert"`.
+        showNotice("✓  Gedreht")
     }
 
     /// V105 (#24): Smoothly hides or restores Bar 1, Bar 2, and Bar 3 off-screen.
@@ -13547,7 +13575,42 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               !pasteMenuVisible else { return }
         let location = gesture.location(in: self)
         if !timerBar.isHidden && timerBar.frame.contains(location) { return }
-        if isZoomViewActive && zoomViewPanel.frame.contains(location) { return }
+        if isZoomViewActive {
+            if zoomViewPanel.frame.contains(location) { return }
+            if barContainer.frame.contains(location) { return }
+            if !floatingBar.isHidden && floatingBar.frame.contains(location) { return }
+            if isSidebarOpen && !sidebarPresentedAsSheet && pagesSidebar.frame.contains(location) { return }
+            // V110 (#4a): Tapping anywhere on a page in the upper overview immediately moves the
+            // green zoom box (centered on the tap point) and refreshes the Zoom Area!
+            if location.y < zoomViewPanel.frame.minY,
+               let tappedPageIdx = pageIndex(atScreenPoint: location) {
+                let doc = documentFrame
+                if doc.width > 1 {
+                    let docX = (location.x - doc.minX) / doc.width
+                    let docY = (location.y - doc.minY) / doc.width
+                    dismissZoomAutoAdvancePreview()
+                    let r = zoomViewState.zoomRectDoc
+                    zoomViewState.zoomRectDoc = CGRect(
+                        x: docX - r.width * 0.5,
+                        y: docY - r.height * 0.5,
+                        width: r.width,
+                        height: r.height)
+                    let boundsX = zoomDocBoundsX
+                    zoomViewState.clamp(aspect: zoomAreaAspect,
+                                        docHeightNorm: zoomDocHeightNorm,
+                                        docMinX: boundsX.minX,
+                                        docMaxX: boundsX.maxX)
+                    if tappedPageIdx != activePageIndex {
+                        switchActivePage(to: tappedPageIdx, scrollToVisible: false, suppressBridgeOverlay: false)
+                    }
+                    syncZoomOverviewOverlay()
+                    syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+                    ensureZoomBoxVisibleInOverview(animated: true)
+                    return
+                }
+            }
+            return
+        }
         if pages.count > 1 && editingTextStrokeID == nil {
             _ = activatePageIfNeeded(at: location)
         }
@@ -13736,10 +13799,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @discardableResult
-    private func activatePageIfNeeded(at screenPoint: CGPoint) -> Bool {
+    private func activatePageIfNeeded(at screenPoint: CGPoint, suppressBridgeOverlay: Bool = false) -> Bool {
         guard pages.count > 1, let idx = pageIndex(atScreenPoint: screenPoint) else { return false }
         if idx != activePageIndex {
-            switchActivePage(to: idx, scrollToVisible: false)
+            switchActivePage(to: idx, scrollToVisible: false, suppressBridgeOverlay: suppressBridgeOverlay)
             return true
         }
         return false
@@ -13748,35 +13811,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func captureOutgoingPageSnapshotIfNeeded(pageIndex: Int) -> UIImage? {
         guard pages.indices.contains(pageIndex) else { return nil }
         let targetPage = pages[pageIndex]
-        let isPlainEmpty = targetPage.strokes.isEmpty &&
-            targetPage.template.pattern == .blank &&
-            targetPage.template.paperColor == .white &&
-            !targetPage.template.isImported
-        if isPlainEmpty { return nil }
+        // V110 (#3): Passive slots render their live CATiledLayer template via `slot.templateView`,
+        // so empty pages require 0 bytes & 0 ms snapshot overhead; inked pages render ink-only!
+        if targetPage.strokes.isEmpty { return nil }
         let localSize = documentLayout.localRect(forPage: pageIndex).size
         let screenW = max(localSize.width * zoom, 360) * contentScaleFactor
         let bucket = PageRenderCache.bucketWidth(forPixelWidth: screenW)
         let rev = pageRevisions[pageIndex]
         // V109 (#2): Instant O(1) cache hit whenever any resolution for `(pageIndex, rev)` exists —
         // never stall the main thread with a 1600px synchronous re-render while switching pages!
-        if let existing = pageRenderCache.cachedImage(pageIndex: pageIndex, revision: rev, bucketWidth: bucket) {
+        if let existing = pageRenderCache.cachedImage(pageIndex: pageIndex, revision: rev, bucketWidth: bucket, inkOnly: true) {
             return existing
         }
-        // Ultra-fast low-res (~480 px) placeholder (< 3 ms) to eliminate white flash while
+        // Ultra-fast low-res (~480 px) ink-only placeholder (< 3 ms) to eliminate flash while
         // `updateVisiblePassivePages` immediately upgrades it asynchronously to full Retina!
         let fastBucket = min(bucket, 480)
         let pxH = max(1, ceil(CGFloat(fastBucket) * targetPage.template.aspectRatio))
         if let snap = PassivePageRenderer.render(
             strokes: targetPage.strokes,
             template: targetPage.template,
-            pixelSize: CGSize(width: CGFloat(fastBucket), height: pxH)) {
-            pageRenderCache.store(snap, pageIndex: pageIndex, revision: rev, bucketWidth: fastBucket)
+            pixelSize: CGSize(width: CGFloat(fastBucket), height: pxH),
+            includeTemplate: false) {
+            pageRenderCache.store(snap, pageIndex: pageIndex, revision: rev, bucketWidth: fastBucket, inkOnly: true)
             return snap
         }
         return nil
     }
 
-    private func switchActivePage(to newIndex: Int, scrollToVisible: Bool) {
+    private func switchActivePage(to newIndex: Int, scrollToVisible: Bool, suppressBridgeOverlay: Bool = false) {
         let clamped = max(0, min(pages.count - 1, newIndex))
         if clamped != activePageIndex {
             if editingTextStrokeID != nil {
@@ -13788,28 +13850,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let layout = documentLayout
             let dark = traitCollection.userInterfaceStyle == .dark
 
-            // V109 (#2): Reuse existing passive slot bitmap or cached bitmap ONLY — never perform
-            // a synchronous main-thread `PassivePageRenderer.render` on page switch, keeping
-            // rapid alternating writing between 2 pages instant (< 3 ms)!
+            // V109 (#2) / V110 (#2, #3): Reuse existing ink-only passive slot bitmap ONLY when NOT
+            // switching on immediate Pencil touch-down (`suppressBridgeOverlay == true`). Never cover
+            // live Pencil strokes with a bridge image!
             let incomingRev = pageRevisions[clamped]
             let incomingBridgeImage: UIImage? = {
+                guard !suppressBridgeOverlay, !pages[clamped].strokes.isEmpty else { return nil }
                 if let existingImg = passivePageSlots[clamped]?.imageView.image,
                    passivePageSlots[clamped]?.pageIndex == clamped,
                    passivePageSlots[clamped]?.renderedRevision == incomingRev {
                     return existingImg
                 }
-                return pageRenderCache.cachedImage(pageIndex: clamped, revision: incomingRev, bucketWidth: 1280)
+                return pageRenderCache.cachedImage(pageIndex: clamped, revision: incomingRev, bucketWidth: 1280, inkOnly: true)
             }()
 
-            // V105 (#9) / V106 (#5) / V107 (#3): Mount the outgoing page's PassivePageSlotView
-            // BEFORE moving `activePaperSheet`, keeping `pageShadowsContainer` strictly behind ALL sheets!
+            // V105 (#9) / V106 (#5) / V107 (#3) / V110 (#3): Mount the outgoing page's PassivePageSlotView
+            // with live CATiledLayer template BEFORE moving `activePaperSheet`!
             if pages.indices.contains(oldIndex) {
                 let outgoingSlot = passivePageSlots[oldIndex]
                     ?? recycledPassiveSlots.popLast()
                     ?? PassivePageSlotView(frame: .zero)
                 outgoingSlot.prepareForReuse()
                 outgoingSlot.applyTheme(dark: dark)
-                outgoingSlot.backgroundColor = pages[oldIndex].template.resolvedPaperUIColor
+                let outgoingTemplate = pages[oldIndex].template
+                outgoingSlot.backgroundColor = outgoingTemplate.resolvedPaperUIColor
+                outgoingSlot.templateView.template = outgoingTemplate
                 outgoingSlot.isHidden = false
                 outgoingSlot.pageIndex = oldIndex
                 outgoingSlot.renderedRevision = pageRevisions[oldIndex]
@@ -13821,9 +13886,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     fingerScrollContent.insertSubview(outgoingSlot, belowSubview: activePaperSheet)
                 }
                 fingerScrollContent.sendSubviewToBack(pageShadowsContainer)
+                let outgoingRect = layout.localRect(forPage: oldIndex)
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                outgoingSlot.frame = layout.localRect(forPage: oldIndex)
+                outgoingSlot.frame = outgoingRect
+                outgoingSlot.templateView.frame = CGRect(origin: .zero, size: outgoingRect.size)
                 CATransaction.commit()
                 passivePageSlots[oldIndex] = outgoingSlot
             }
@@ -13862,6 +13929,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             scrubPreviewOverlayView.frame = CGRect(origin: .zero, size: newRect.size)
             lassoTransformClipContainer.frame = CGRect(origin: .zero, size: newRect.size)
             if let bridge = incomingBridgeImage {
+                activePageBridgeView.isOpaque = false
+                activePageBridgeView.backgroundColor = .clear
                 activePageBridgeView.frame = CGRect(origin: .zero, size: newRect.size)
                 activePageBridgeView.image = bridge
                 activePageBridgeView.isHidden = false
@@ -13877,11 +13946,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
+            // V110 (#2): Sync `inkLayerCount` immediately with the newly active page so the very
+            // first stroke written after switching pages takes the O(1) incremental handoff path!
+            inkLayerCount = page.strokes.count
             pencilKitProjection.setCommitted(
                 displayedPencilKitStrokes(),
                 revision: pencilKitModelRevision,
                 force: true,
                 allowsHighResolutionRefresh: true)
+            if suppressBridgeOverlay {
+                pencilKitProjection.flushDirtyCommittedCanvasesIfNeeded()
+            }
             updatePencilKitSurfaceGeometry()
             updateVisiblePassivePages(forceRefresh: false)
             updateHoverCursor()
@@ -14191,12 +14266,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 CATransaction.commit()
             }
 
-            let isPlainEmpty = strokes.isEmpty &&
-                template.pattern == .blank &&
-                template.paperColor == .white &&
-                !template.isImported
-            if isPlainEmpty {
-                // Plain white empty page: 0 bytes bitmap allocation!
+            // V110 (#3): Passive pages render their template via the exact same live
+            // CATiledLayer-backed `PageTemplateBackgroundView` as the active page so templates
+            // remain razor-sharp at every zoom level (up to 600%), NEVER blurry raster bitmaps!
+            if slot.templateView.template != template {
+                slot.templateView.template = template
+            }
+            if slot.templateView.frame != slot.bounds {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                slot.templateView.frame = slot.bounds
+                CATransaction.commit()
+            }
+
+            if strokes.isEmpty {
+                // Template is rendered live via `slot.templateView` — 0 bytes ink bitmap needed!
                 slot.pageIndex = idx
                 slot.renderedRevision = rev
                 slot.renderedBucketWidth = 0
@@ -14215,7 +14299,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
 
             slot.pageIndex = idx
-            if let cached = pageRenderCache.cachedImage(pageIndex: idx, revision: rev, bucketWidth: bucket) {
+            if let cached = pageRenderCache.cachedImage(pageIndex: idx, revision: rev, bucketWidth: bucket, inkOnly: true) {
                 slot.imageView.image = cached
                 let cachedPxW = Int(round(cached.size.width * cached.scale))
                 slot.renderedRevision = rev
@@ -14225,15 +14309,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
 
-            // V109 (#4): Coalesced renders in `PageRenderCache` never cancel identical in-flight work;
-            // accept any completion matching `(idx, rev)` that meets or improves resolution so 120 Hz
-            // scrolling never discards finished bitmaps via monotonically incremented request tokens!
+            // V109 (#4) / V110 (#3): Coalesced ink-only renders composite crisply above `templateView`.
             pageRenderCache.requestRender(
                 pageIndex: idx,
                 revision: rev,
                 strokes: strokes,
                 template: template,
-                bucketWidth: bucket
+                bucketWidth: bucket,
+                inkOnly: true
             ) { [weak self, weak slot] image in
                 guard let self, let slot, let image,
                       slot.pageIndex == idx,
@@ -14642,22 +14725,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        let userActivelyScrolling = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
         if scrollView === compactStickyScroll {
-            lastToolbarScrollTime = CACurrentMediaTime()
+            if userActivelyScrolling {
+                lastToolbarScrollTime = CACurrentMediaTime()
+            }
             updateCompactStickyScrollMask()
             return
         }
         if scrollView === bar2ScrollView {
-            if abs(scrollView.contentOffset.x - bar2ScrollStartOffsetX) > 1.5 ||
-               scrollView.isDragging || scrollView.isDecelerating {
-                bar2ScrollMovedDuringDrag = true
-                lastToolbarScrollTime = CACurrentMediaTime()
+            // V110 (#8, #9): NEVER latch `bar2ScrollMovedDuringDrag` or `lastToolbarScrollTime`
+            // from programmatic offset/layout adjustments! Only real user dragging counts.
+            if userActivelyScrolling {
+                if abs(scrollView.contentOffset.x - bar2ScrollStartOffsetX) > 1.5 ||
+                   scrollView.isDragging || scrollView.isDecelerating {
+                    bar2ScrollMovedDuringDrag = true
+                    lastToolbarScrollTime = CACurrentMediaTime()
+                }
+            } else if bar2ScrollMovedDuringDrag {
+                bar2ScrollMovedDuringDrag = false
             }
             return
         }
         if scrollView === floatingBarScroll ||
            scrollView === penDock.colorsScroll {
-            lastToolbarScrollTime = CACurrentMediaTime()
+            if userActivelyScrolling {
+                lastToolbarScrollTime = CACurrentMediaTime()
+            }
             return
         }
         guard scrollView === fingerScrollView else { return }
@@ -14686,6 +14780,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
+        // V110 (#1): Proactively focus whichever page dominates the viewport while scrolling
+        // so the sidebar indicator, active template, and PencilKit canvas stay immediately ready!
+        if !syncingFingerScrollView, pages.count > 1,
+           !isZoomViewActive,
+           activePencil == nil,
+           selectedIDs.isEmpty,
+           editingTextStrokeID == nil,
+           !scrollView.isZooming,
+           !scrollView.isZoomBouncing,
+           !isAnimatingPageJump,
+           pageSize.height > 0, canvasRect.height > 0 {
+            let dominant = mostVisiblePageIndex()
+            if dominant != activePageIndex {
+                switchActivePage(to: dominant, scrollToVisible: false, suppressBridgeOverlay: false)
+            }
+        }
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
 
@@ -14762,9 +14872,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard scrollView === fingerScrollView else { return }
         if !decelerate {
             pruneInactiveFingerTouches()
+            activateCenteredVisiblePageIfIdle()
             settleFingerScrollViewInsets(animated: true)
             restoreSelectionAfterNavigationIfSettled()
-            activateCenteredVisiblePageIfIdle()
             updateVisiblePassivePages(forceRefresh: false)
             scheduleIdleHighResFocusSync(delay: 0.06)
             if isZoomViewActive { syncZoomOverviewOverlay() }
@@ -18806,7 +18916,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if touch.type == .pencil {
                 if consumedWindowTouches.contains(touch) { continue }
                 let location = touch.location(in: self)
-                if containsPage(location) &&
+                if (containsPage(location) || pageIndex(atScreenPoint: location) != nil) &&
                    (penPanel != nil || openPopover != nil || preparedPanelKind != nil) &&
                    !barContainer.frame.contains(location) &&
                    !(floatingBar.isHidden == false && floatingBar.frame.contains(location)) &&
@@ -18870,9 +18980,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if isZoomViewActive && !isZoomAreaDrawing {
                     continue
                 }
-                // V103 (#16): Automatically activate whichever page the Apple Pencil touches down on!
+                // V103 (#16) / V110 (#2): Immediately focus whichever page the Apple Pencil touches
+                // down on WITHOUT mounting an opaque bridge overlay, so live ink appears on frame 1!
                 if !isZoomAreaDrawing && pages.count > 1 && editingTextStrokeID == nil {
-                    _ = activatePageIfNeeded(at: location)
+                    _ = activatePageIfNeeded(at: location, suppressBridgeOverlay: true)
                 }
                 stopSpring()
                 fingerHoldTimer?.invalidate()
@@ -19346,7 +19457,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             isZoomAreaDrawing = false
             let finishedDocMaxX = zoomLastStrokeDocMaxX
             zoomLastStrokeDocMaxX = nil
-            zoomBakedPageCache.removeValue(forKey: activePageIndex)
             if endedTool == .eraser {
                 syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
             }
@@ -19362,6 +19472,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     updateZoomAutoAdvanceAfterStroke(writtenDocX: rightmost)
                 }
             }
+            // V110 (#4b): If the green zoom box is currently outside the visible upper overview
+            // when the user finishes writing a stroke, smoothly scroll ONLY as far as needed to
+            // bring the green box cleanly back into view!
+            ensureZoomBoxVisibleInOverview(animated: true)
         }
     }
 
@@ -19931,6 +20045,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pencilPosition = recognizer.location(in: self)
             pencilIntentUntil = CACurrentMediaTime() + 0.7
             hoverActive = true
+            // V110 (#1): Proactively focus whichever page the Apple Pencil hovers over so the
+            // page is already live & ready before the tip even touches the glass!
+            if pages.count > 1,
+               !isZoomViewActive,
+               !isReadOnlyMode,
+               !hasActiveModalWindow,
+               activePencil == nil,
+               editingTextStrokeID == nil,
+               selectedIDs.isEmpty,
+               !fingerScrollView.isDragging,
+               !fingerScrollView.isDecelerating,
+               !fingerScrollView.isZooming {
+                _ = activatePageIfNeeded(at: pencilPosition, suppressBridgeOverlay: false)
+            }
             hoverOverlay.location = recognizer.location(in: self)
             hoverOverlay.azimuth = recognizer.azimuthAngle(in: self)
             hoverOverlay.altitude = recognizer.altitudeAngle
@@ -23672,6 +23800,7 @@ extension NotebookView: UITextViewDelegate {
             self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
             self.zoomViewPanel.animateHorizontalShift(direction: -1,
                                                       newImage: self.zoomViewPanel.committedImageView.image)
+            self.ensureZoomBoxVisibleInOverview(animated: true)
         }
         zoomViewPanel.onShiftRight = { [weak self] btn, wasPencil in
             guard let self, self.isZoomViewActive else { return }
@@ -23687,6 +23816,7 @@ extension NotebookView: UITextViewDelegate {
             self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
             self.zoomViewPanel.animateHorizontalShift(direction: 1,
                                                       newImage: self.zoomViewPanel.committedImageView.image)
+            self.ensureZoomBoxVisibleInOverview(animated: true)
         }
         zoomViewPanel.onReturnLine = { [weak self] btn, wasPencil in
             guard let self, self.isZoomViewActive else { return }
@@ -23702,6 +23832,7 @@ extension NotebookView: UITextViewDelegate {
             self.syncZoomOverviewOverlay()
             self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
             self.zoomViewPanel.setCommittedImageImmediate(self.zoomViewPanel.committedImageView.image)
+            self.ensureZoomBoxVisibleInOverview(animated: true)
         }
         zoomViewPanel.onClose = { [weak self] btn, wasPencil in
             guard let self else { return }
@@ -24016,6 +24147,89 @@ extension NotebookView: UITextViewDelegate {
                             docMinX: boundsX.minX, docMaxX: boundsX.maxX)
     }
 
+    /// V110 (#4b): When the green zoom box lies wholly or partially outside the visible upper
+    /// overview viewport (above `zoomViewPanel`), smoothly scrolls `fingerScrollView` by the
+    /// MINIMAL delta needed to bring the green box cleanly back inside the visible frame.
+    private func ensureZoomBoxVisibleInOverview(animated: Bool) {
+        guard isZoomViewActive,
+              !fingerScrollView.isDragging,
+              !fingerScrollView.isZooming,
+              !fingerScrollView.isDecelerating,
+              pageSize.width > 0, canvasRect.height > 0 else { return }
+        let doc = documentFrame
+        guard doc.width > 1 else { return }
+        let r = zoomViewState.zoomRectDoc
+        let greenBox = CGRect(
+            x: doc.minX + r.minX * doc.width,
+            y: doc.minY + r.minY * doc.width,
+            width: r.width * doc.width,
+            height: r.height * doc.width)
+
+        let margin: CGFloat = 14
+        let safeTop = canvasRect.minY + margin
+        let safeBottom = max(safeTop + 20, zoomViewPanel.frame.minY - margin)
+        let safeLeft = activeSidebarWidth + margin
+        let safeRight = max(safeLeft + 20, bounds.width - margin)
+
+        var dy: CGFloat = 0
+        if greenBox.height >= (safeBottom - safeTop) {
+            let targetCenterY = (safeTop + safeBottom) * 0.5
+            dy = greenBox.midY - targetCenterY
+        } else if greenBox.minY < safeTop {
+            dy = greenBox.minY - safeTop
+        } else if greenBox.maxY > safeBottom {
+            dy = greenBox.maxY - safeBottom
+        }
+
+        var dx: CGFloat = 0
+        if greenBox.width >= (safeRight - safeLeft) {
+            let targetCenterX = (safeLeft + safeRight) * 0.5
+            dx = greenBox.midX - targetCenterX
+        } else if greenBox.minX < safeLeft {
+            dx = greenBox.minX - safeLeft
+        } else if greenBox.maxX > safeRight {
+            dx = greenBox.maxX - safeRight
+        }
+
+        guard abs(dx) >= 1.5 || abs(dy) >= 1.5 else { return }
+
+        let curZoom = max(1, fingerScrollView.zoomScale)
+        let rawTarget = CGPoint(
+            x: fingerScrollView.contentOffset.x + dx,
+            y: fingerScrollView.contentOffset.y + dy)
+        let insets = restingFingerScrollViewInsets(for: curZoom, verticalOffset: rawTarget.y)
+        let target = clampedFingerOffset(rawTarget, for: insets, zoomScale: curZoom)
+        guard hypot(target.x - fingerScrollView.contentOffset.x,
+                    target.y - fingerScrollView.contentOffset.y) >= 1.0 else { return }
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.26,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.syncingFingerScrollView = true
+                self.fingerScrollView.contentInset = insets
+                self.fingerScrollView.contentOffset = target
+                self.syncingFingerScrollView = false
+                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: false)
+                self.syncZoomOverviewOverlay()
+            } completion: { [weak self] _ in
+                guard let self, self.isZoomViewActive else { return }
+                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
+                self.updateVisiblePassivePages(forceRefresh: false)
+                self.syncZoomOverviewOverlay()
+            }
+        } else {
+            syncingFingerScrollView = true
+            fingerScrollView.contentInset = insets
+            fingerScrollView.contentOffset = target
+            syncingFingerScrollView = false
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+            syncZoomOverviewOverlay()
+        }
+    }
+
     private func syncZoomOverviewOverlay() {
         guard isZoomViewActive else { return }
         let doc = documentFrame
@@ -24132,6 +24346,7 @@ extension NotebookView: UITextViewDelegate {
             ctx.fill(CGRect(origin: .zero, size: areaSize))
             let pxPerDocX = areaSize.width / max(0.0001, r.width)
             let pxPerDocY = areaSize.height / max(0.0001, r.height)
+            var missedNeighborCache = false
             for idx in 0..<pages.count where idx != primaryIdx && pDocRects.indices.contains(idx) {
                 let pRect = pDocRects[idx]
                 guard pRect.intersects(r) else { continue }
@@ -24145,6 +24360,12 @@ extension NotebookView: UITextViewDelegate {
                 } else {
                     ctx.setFillColor(pages[idx].template.resolvedPaperUIColor.cgColor)
                     ctx.fill(dest)
+                    missedNeighborCache = true
+                }
+            }
+            if missedNeighborCache {
+                DispatchQueue.main.async { [weak self] in
+                    self?.scheduleZoomVectorCrispUp()
                 }
             }
         }
@@ -24223,33 +24444,27 @@ extension NotebookView: UITextViewDelegate {
             allowsHighResolutionRefresh: allowsHighResolutionRefresh)
     }
 
-    /// V106 (#6): Returns a high-res cached bitmap for `pageIndex` (keyed by `pageRevisions[idx]`),
-    /// eliminating raw stroke re-drawing during Zoom Area pan, zoom, and blue-box updates!
+    /// V106 (#6) / V110 (#4c): Returns a cached bitmap for `pageIndex` with ZERO synchronous
+    /// main-thread rendering! Eliminates the 30-120 ms per-stroke lag spike when writing in Zoom View
+    /// while the async Retina slice render upgrades the Blue Auto-Advance box off-main-thread.
     private func bakedZoomPageImage(forPage idx: Int) -> UIImage? {
         guard pages.indices.contains(idx), pageRevisions.indices.contains(idx) else { return nil }
         let rev = pageRevisions[idx]
         if let entry = zoomBakedPageCache[idx], entry.revision == rev {
             return entry.image
         }
-        // Keep cache bounded to 6 nearby pages so memory stays tiny.
-        if zoomBakedPageCache.count >= 6 {
-            let farthest = zoomBakedPageCache.keys.max(by: { abs($0 - idx) < abs($1 - idx) })
-            if let farthest { zoomBakedPageCache.removeValue(forKey: farthest) }
-        }
-        let targetPage = pages[idx]
-        if let cached = pageRenderCache.cachedImage(pageIndex: idx, revision: rev, bucketWidth: 1600),
-           Int(round(cached.size.width * cached.scale)) >= 1200 {
+        if let cached = pageRenderCache.cachedImage(pageIndex: idx, revision: rev, bucketWidth: 1600, inkOnly: false),
+           Int(round(cached.size.width * cached.scale)) >= 800 {
+            if zoomBakedPageCache.count >= 6 {
+                let farthest = zoomBakedPageCache.keys.max(by: { abs($0 - idx) < abs($1 - idx) })
+                if let farthest { zoomBakedPageCache.removeValue(forKey: farthest) }
+            }
             zoomBakedPageCache[idx] = (rev, cached)
             return cached
         }
-        let pxW: CGFloat = 1800
-        let pxH = max(1, ceil(pxW * targetPage.template.aspectRatio))
-        guard let rendered = PassivePageRenderer.render(
-            strokes: targetPage.strokes,
-            template: targetPage.template,
-            pixelSize: CGSize(width: pxW, height: pxH)) else { return nil }
-        zoomBakedPageCache[idx] = (rev, rendered)
-        return rendered
+        // Return the most recent previous-revision cached image as an instant 0 ms placeholder
+        // rather than blocking the main thread with an 1800px `PassivePageRenderer.render`!
+        return zoomBakedPageCache[idx]?.image
     }
 
     /// V106 (#6): Sub-millisecond 120 FPS compositor that blits cached high-res page bitmaps
@@ -24476,7 +24691,7 @@ extension NotebookView: UITextViewDelegate {
         }
         if targetPage != activePageIndex {
             zoomLineRightmostDocX = nil
-            switchActivePage(to: targetPage, scrollToVisible: false)
+            switchActivePage(to: targetPage, scrollToVisible: false, suppressBridgeOverlay: true)
         }
         isZoomAreaDrawing = true
         touchesBegan([touch], with: nil)

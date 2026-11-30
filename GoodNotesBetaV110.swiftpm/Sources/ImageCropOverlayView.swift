@@ -104,9 +104,9 @@ final class ImageCropOverlayView: UIView {
         backgroundColor = .clear
         isOpaque = false
 
-        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.52)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(backdropTapped))
-        backdropView.addGestureRecognizer(tap)
+        // V110 (#5): Unified dimmed backdrop — tapping outside does NOT dismiss centered modals.
+        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.46)
+        backdropView.isUserInteractionEnabled = true
         addSubview(backdropView)
 
         cardView.backgroundColor = .clear
@@ -814,7 +814,6 @@ final class ImageCropOverlayView: UIView {
     }
 
     // MARK: Actions
-    @objc private func backdropTapped() { onCancel?() }
     @objc private func cancelPressed() { onCancel?() }
 
     @objc private func restoreOriginalPressed() {

@@ -119,6 +119,13 @@ final class RoundedActionButton: AccessoryButton {
         }
     }
     var arrowTintColor: UIColor = .black { didSet { arrow.tintColor = arrowTintColor } }
+    /// V110 (#6): Flips the downward chevron 180° when an inline expandable row (e.g. slider) is open.
+    var arrowFlipped: Bool = false {
+        didSet {
+            guard oldValue != arrowFlipped else { return }
+            arrow.transform = arrowFlipped ? CGAffineTransform(rotationAngle: .pi) : .identity
+        }
+    }
     /// When `true` (default), uses full stadium pill radius (`bounds.height / 2`) matching
     /// `PenPaletteViewController` & `PenSettingsViewController` action rows.
     var usesFullPillCorners = true { didSet { setNeedsLayout() } }
