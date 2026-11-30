@@ -87,33 +87,47 @@ enum FountainNib {
                           baseWidth: CGFloat, pressure: Int, rounding: Int,
                           sharpness: Int, rotates: Bool,
                           taperStart: Bool = true, taperEnd: Bool = true) -> CGPath {
+        let polygons = sweptPolygons(points: points, forces: forces, rolls: rolls,
+                                     baseWidth: baseWidth, pressure: pressure,
+                                     rounding: rounding, sharpness: sharpness,
+                                     rotates: rotates, taperStart: taperStart,
+                                     taperEnd: taperEnd)
         let path = CGMutablePath()
+        guard let firstOutline = polygons.first else { return path }
+        for polygon in polygons {
+            MarkerNib.appendOrientedPolygon(polygon, matching: firstOutline, to: path)
+        }
+        return path
+    }
+
+    /// V114: Returns the exact convex polygons forming this fountain pen stroke,
+    /// shared 1:1 between Metal GPU triangle-fan tessellation and Core Graphics paths.
+    static func sweptPolygons(points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
+                              baseWidth: CGFloat, pressure: Int, rounding: Int,
+                              sharpness: Int, rotates: Bool,
+                              taperStart: Bool = true, taperEnd: Bool = true) -> [[CGPoint]] {
         guard !points.isEmpty, points.count == forces.count,
-              points.count == rolls.count else { return path }
+              points.count == rolls.count else { return [] }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
         let minor: CGFloat = 1 - 0.62 * oval // Round to flat calligraphic ellipse, body AND caps.
-        // V96 (#9): Keep tip sharpness clean and predictable across 0...100% without
-        // collapsing to 0.002-width needle darts or cancelling out flat nibs.
         let minEndTaper: CGFloat = max(0.18, 1.0 - tip * 0.80)
 
         if points.count == 1 {
-            // Apply the same start taper on sample 0 as on multi-point strokes so the
-            // very first touch frame never flashes large before shrinking on sample 1.
             let initialTaper: CGFloat = taperStart ? minEndTaper : 1.0
             let diameter = baseWidth * widthFactor(force: forces[0], sensitivity: pressure) * initialTaper
             let radius = max(0.35, diameter) / 2
             let angle = rotates ? rolls[0] : 0
             let c = cos(angle), s = sin(angle)
+            var poly: [CGPoint] = []
+            poly.reserveCapacity(24)
             for step in 0..<24 {
                 let phase = CGFloat(step) * .pi / 12
                 let x = radius * cos(phase), y = radius * minor * sin(phase)
-                let point = CGPoint(x: points[0].x + x * c - y * s,
-                                    y: points[0].y + x * s + y * c)
-                if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                poly.append(CGPoint(x: points[0].x + x * c - y * s,
+                                    y: points[0].y + x * s + y * c))
             }
-            path.closeSubpath()
-            return path
+            return [poly]
         }
         var length: [CGFloat] = [0]
         length.reserveCapacity(points.count)
@@ -122,20 +136,18 @@ enum FountainNib {
                                                  points[i].y - points[i - 1].y))
         }
         let total = length[length.count - 1]
-        // Bounded natural entry/exit taper length (never swallows whole letters at high sharpness).
         let nominalCapLength = max(2.0, baseWidth * (0.55 + tip * 1.45))
         let effectiveCapLength = taperEnd
             ? min(nominalCapLength, max(1.5, total * 0.35))
             : nominalCapLength
+        var polygons: [[CGPoint]] = []
+        polygons.reserveCapacity(points.count + 2)
         var previous: [CGPoint] = []
-        var firstOutline: [CGPoint]?
         var firstCap: [CGPoint]?
         var lastCap: [CGPoint]?
         var easedForce = max(0, min(1, forces[0]))
         var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
         for i in points.indices {
-            // Pressure changes cannot jump an entire nib width at a single
-            // coalesced sample. Easing also prevents sharp contour spikes.
             easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.45
             let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
             let travel = i == 0 ? 0 : hypot(points[i].x - points[i - 1].x,
@@ -175,21 +187,16 @@ enum FountainNib {
             }
             let polygon = previous.isEmpty ? current : MarkerNib.hull(previous + current)
             if previous.isEmpty {
-                firstOutline = polygon
                 firstCap = current
             }
             lastCap = current
-            if let first = polygon.first {
-                path.move(to: first)
-                for vertex in polygon.dropFirst() { path.addLine(to: vertex) }
-                path.closeSubpath()
+            if polygon.count >= 3 {
+                polygons.append(polygon)
             }
             previous = current
         }
-        if let firstOutline, let firstCap, let lastCap {
-            MarkerNib.appendOrientedPolygon(firstCap, matching: firstOutline, to: path)
-            MarkerNib.appendOrientedPolygon(lastCap, matching: firstOutline, to: path)
-        }
-        return path
+        if let firstCap, firstCap.count >= 3 { polygons.append(firstCap) }
+        if let lastCap, lastCap.count >= 3 { polygons.append(lastCap) }
+        return polygons
     }
 }

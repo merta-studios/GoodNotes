@@ -466,6 +466,9 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     /// razor-sharp at 120 FPS with ZERO low-res bitmap flicker or hover/stroke lag!
     let zoomPageTemplateView = PageTemplateBackgroundView(frame: .zero)
     let zoomProjectionView = PencilKitProjectionView(frame: .zero)
+    /// V114: Native Metal GPU Vector Canvas inside the Zoom Area — shares the exact same
+    /// `MetalPageScene` as the main canvas for 120 FPS razor-sharp vector rendering!
+    let metalZoomCanvasView = MetalVectorCanvasView(frame: .zero)
     let liveOverlay = ZoomLiveStrokeOverlayView(frame: .zero)
     let lowerBar = UIView()
     let palmRestView = UIView()
@@ -590,6 +593,10 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         zoomProjectionView.isUserInteractionEnabled = false
         zoomProjectionView.coordinateHostView = zoomArea
         zoomCanvasStage.addSubview(zoomProjectionView)
+
+        metalZoomCanvasView.isUserInteractionEnabled = false
+        metalZoomCanvasView.isHidden = true
+        zoomCanvasStage.addSubview(metalZoomCanvasView)
 
         zoomArea.addSubview(liveOverlay)
 
@@ -897,6 +904,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         zoomArea.frame = CGRect(x: 0, y: ubH, width: w, height: max(1, zoomAreaHeight))
         zoomCanvasStage.frame = zoomArea.bounds
         committedImageView.frame = zoomCanvasStage.bounds
+        metalZoomCanvasView.frame = zoomCanvasStage.bounds
         liveOverlay.frame = zoomArea.bounds
         if isBluePreviewVisible {
             layoutBluePreview()

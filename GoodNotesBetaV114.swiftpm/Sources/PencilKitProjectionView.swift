@@ -365,6 +365,8 @@ final class PencilKitProjectionView: UIView {
     static func seedTranslatedStrokes(_ pairs: [(source: InkStroke, copy: InkStroke)],
                                       dx: CGFloat, dy: CGFloat, aspect: CGFloat) {
         guard !pairs.isEmpty else { return }
+        MetalStrokeGeometryCache.seedTranslated(pairs, dx: dx, dy: dy, aspect: aspect)
+        if MetalInkContext.shared != nil { return }
         VectorStrokeCache.seedTranslated(pairs, dx: dx, dy: dy, aspect: aspect)
         let key = aspectCacheKey(aspect)
         let refSize = referenceSize(for: aspect)
@@ -597,6 +599,14 @@ final class PencilKitProjectionView: UIView {
     /// Called after a committed tile set has been swapped in, inside the same
     /// transaction. The live vector can be removed at exactly this moment.
     var onCommittedTilesSwapped: (() -> Void)?
+
+    /// V114: Native Metal GPU Vector Engine bridge!
+    /// When attached, all committed/incremental/live/table/hidden/snapshot calls route
+    /// directly into the GPU `MetalPageScene` (bypassing all legacy CPU tiles & overlays).
+    weak var metalScene: MetalPageScene?
+    var onMetalSceneNeedsRender: ((Bool) -> Void)?
+    var onMetalLiveStateSyncRequested: (() -> Void)?
+
     var drawFills: ((CGContext, CGRect) -> Void)? {
         didSet { fillOverlay.drawObjects = drawFills }
     }
@@ -747,6 +757,13 @@ final class PencilKitProjectionView: UIView {
     /// V108 (#9) / V110 (#7): Updates the live Metal PencilKit Crayon stroke at 120 FPS in native
     /// screen-viewport coordinates (zero zoom blur while drawing, identical clarity to baked tiles!).
     func setLiveCrayonStroke(_ stroke: InkStroke?) {
+        if metalScene != nil {
+            liveCrayonSourceStroke = nil
+            hasLiveCrayonStroke = false
+            liveCrayonCanvas.isHidden = true
+            onMetalLiveStateSyncRequested?()
+            return
+        }
         guard let stroke, stroke.tool == .pencil, !stroke.isClosedFragment, !stroke.samples.isEmpty else {
             liveCrayonSourceStroke = nil
             if hasLiveCrayonStroke {
@@ -860,6 +877,11 @@ final class PencilKitProjectionView: UIView {
         hostedPageSize = pageSize
         guard pageSize.width > 0, pageSize.height > 0 else { return }
         syncActivePageAspect(pageSize.height / pageSize.width)
+        if let metalScene {
+            metalScene.setPageAspect(activePageAspect)
+            isHidden = true
+            return
+        }
         let refSize = instanceReferenceSize
         bounds = CGRect(origin: .zero, size: refSize)
         center = CGPoint(x: pageSize.width / 2, y: pageSize.height / 2)
@@ -879,6 +901,15 @@ final class PencilKitProjectionView: UIView {
             viewport == lastConfiguredViewport && lastConfiguredPageFrame != .zero
         lastConfiguredPageFrame = pageFrame
         lastConfiguredViewport = viewport
+        if let metalScene {
+            isHidden = true
+            if pageFrame.width > 0, pageFrame.height > 0 {
+                syncActivePageAspect(pageFrame.height / pageFrame.width)
+                metalScene.setPageAspect(activePageAspect)
+                pageScale = pageFrame.width / instanceReferenceSize.width
+            }
+            return
+        }
         guard pageFrame.width > 0, pageFrame.height > 0 else {
             isHidden = true
             for container in highResolutionTileContainers { container.isHidden = true }
@@ -940,6 +971,7 @@ final class PencilKitProjectionView: UIView {
     /// Keep active vector ink screen-resolved while placing it in the matching
     /// semantic layer between PencilKit's committed layers.
     func updateLiveInkOverlayGeometry(screenBounds: CGRect) {
+        if metalScene != nil { return }
         guard !screenBounds.isEmpty,
               pageScreenFrame.width > 0, pageScreenFrame.height > 0 else { return }
         let refSize = instanceReferenceSize
@@ -980,6 +1012,12 @@ final class PencilKitProjectionView: UIView {
     }
 
     func setActiveLiveInkLayers(_ layers: Set<Int>) {
+        if metalScene != nil {
+            activeLiveInkLayers = layers
+            liveInkLayer = layers.sorted().last
+            onMetalLiveStateSyncRequested?()
+            return
+        }
         let valid = layers.filter { liveInkOverlays.indices.contains($0) }
         activeLiveInkLayers = valid
         liveInkLayer = valid.sorted().last
@@ -1016,6 +1054,7 @@ final class PencilKitProjectionView: UIView {
     /// V113: Returns true iff every tile covering the current screen viewport is already mounted
     /// and visible.
     func isViewportCoveredByPopulatedTiles() -> Bool {
+        if metalScene != nil { return true }
         guard !zoomTiles.isEmpty else { return false }
         let descriptors = visibleZoomTileDescriptors()
         guard !descriptors.isEmpty else { return false }
@@ -1193,6 +1232,10 @@ final class PencilKitProjectionView: UIView {
     }
 
     func refreshCrispObjects(scope: ObjectLayerScope = .both, contentChanged: Bool = true) {
+        if metalScene != nil {
+            onMetalLiveStateSyncRequested?()
+            return
+        }
         if scope == .foreground || scope == .both {
             if contentChanged { foregroundObjectRevision &+= 1 }
             // V92 Unified Layer 1: When snapshot callbacks are wired, unlocked Images,
@@ -1239,6 +1282,7 @@ final class PencilKitProjectionView: UIView {
     }
 
     func updateLiveTipRect(_ screenRect: CGRect?, forLayer layer: Int? = nil) {
+        if metalScene != nil { return }
         let targetLayers: [Int]
         if let layer, liveInkOverlays.indices.contains(layer) {
             targetLayers = [layer]
@@ -1252,11 +1296,13 @@ final class PencilKitProjectionView: UIView {
 
     func setFrozenLiveImage(_ image: CGImage?, screenRect: CGRect,
                             scale: CGFloat, forLayer layer: Int) {
+        if metalScene != nil { return }
         guard liveInkOverlays.indices.contains(layer) else { return }
         liveInkOverlays[layer].setFrozenImage(image, screenRect: screenRect, scale: scale)
     }
 
     func clearAllFrozenLiveImages() {
+        if metalScene != nil { return }
         for overlay in liveInkOverlays {
             overlay.setFrozenImage(nil, screenRect: .zero, scale: 1)
             overlay.setTipFrame(nil)
@@ -1265,6 +1311,10 @@ final class PencilKitProjectionView: UIView {
 
     func invalidateLiveInk(_ rect: CGRect? = nil) {
         _ = rect
+        if metalScene != nil {
+            onMetalLiveStateSyncRequested?()
+            return
+        }
         guard !activeLiveInkLayers.isEmpty else { return }
         // Always repaint the full live tip view: partial dirty rectangles clip
         // round start/end caps into angular flats whenever the tail invalidates.
@@ -1276,7 +1326,8 @@ final class PencilKitProjectionView: UIView {
     /// V101 (#11): True while a tile bake is queued or running off-main-thread.
     /// Used by Lasso transform start/drop handoffs to wait for the exact atomic tile swap.
     var hasPendingTileRefresh: Bool {
-        pendingFullRefresh || !pendingDirtyRects.isEmpty ||
+        if metalScene != nil { return false }
+        return pendingFullRefresh || !pendingDirtyRects.isEmpty ||
         highResolutionRefreshWork != nil || inFlightBakeGeneration != nil
     }
 
@@ -1287,6 +1338,7 @@ final class PencilKitProjectionView: UIView {
     /// layer tiles have caught up; at ordinary zoom the PencilKit canvases are
     /// already at device resolution, so no tile wait is needed.
     func hasCurrentHighResolutionTilesForViewport() -> Bool {
+        if metalScene != nil { return true }
         // While a swap is pending or baking in the background, the old tiles are
         // still the visible, stable image. The live vector overlay must not be
         // removed before the new tiles carry the committed stroke.
@@ -2292,6 +2344,11 @@ final class PencilKitProjectionView: UIView {
         committedRevision = revision
         committedSourceStrokes = strokes
         committedSourceCount = strokes.count
+        if let metalScene {
+            metalScene.setCommittedStrokes(strokes, aspect: activePageAspect)
+            onMetalSceneNeedsRender?(false)
+            return
+        }
         refreshTableOverlay()
     }
 
@@ -2306,6 +2363,20 @@ final class PencilKitProjectionView: UIView {
         let clearedHidden = clearHiddenStrokeIDs && !hiddenStrokeIDs.isEmpty
         if clearedHidden {
             hiddenStrokeIDs.removeAll()
+        }
+        if let metalScene {
+            guard force || clearedHidden || committedRevision != revision else { return }
+            tileRevisionCounter &+= 1
+            committedRevision = revision
+            committedSourceStrokes = strokes
+            committedSourceCount = strokes.count
+            if clearHiddenStrokeIDs {
+                metalScene.setGeneralHiddenIDs([])
+            }
+            metalScene.setCommittedStrokes(strokes, aspect: activePageAspect)
+            onMetalSceneNeedsRender?(false)
+            onCommittedTilesSwapped?()
+            return
         }
         guard force || clearedHidden || committedRevision != revision else { return }
         // Only locked background images & vector tables live outside the unified tile layers.
@@ -2376,6 +2447,20 @@ final class PencilKitProjectionView: UIView {
                                 allowsHighResolutionRefresh: Bool = true,
                                 clearHiddenStrokeIDs: Bool = true,
                                 pageCacheKey: PageCacheKey? = nil) -> Bool {
+        if let metalScene {
+            if clearHiddenStrokeIDs {
+                hiddenStrokeIDs.removeAll(keepingCapacity: true)
+                metalScene.setGeneralHiddenIDs([])
+            }
+            tileRevisionCounter &+= 1
+            committedRevision = revision
+            committedSourceStrokes = newSource
+            committedSourceCount = newSource.count
+            metalScene.updateCommittedStrokes(at: indices, in: newSource, aspect: activePageAspect)
+            onMetalSceneNeedsRender?(false)
+            onCommittedTilesSwapped?()
+            return true
+        }
         guard !indices.isEmpty,
               hasCommittedPaperInkProjection,
               !committedHasHybridLayer1,
@@ -2466,6 +2551,18 @@ final class PencilKitProjectionView: UIView {
                                   dirtyRects: [CGRect]? = nil,
                                   allowsHighResolutionRefresh: Bool = true,
                                   pageCacheKey: PageCacheKey? = nil) -> Bool {
+        if let metalScene {
+            hiddenStrokeIDs.removeAll(keepingCapacity: true)
+            metalScene.setGeneralHiddenIDs([])
+            tileRevisionCounter &+= 1
+            committedRevision = revision
+            committedSourceStrokes = newSource
+            committedSourceCount = newSource.count
+            metalScene.applyEraserDiff(newOrderedStrokes: newSource, aspect: activePageAspect)
+            onMetalSceneNeedsRender?(false)
+            onCommittedTilesSwapped?()
+            return true
+        }
         guard hasCommittedPaperInkProjection, !committedHasHybridLayer1 else { return false }
         for s in insertedStrokes {
             if s.isNote || s.noteParent != nil || s.isImage || s.isText || s.isTable { return false }
@@ -2547,6 +2644,14 @@ final class PencilKitProjectionView: UIView {
     func setHiddenStrokeIDs(_ ids: Set<UUID>, dirtyRects: [CGRect]? = nil,
                             allowsHighResolutionRefresh: Bool = true,
                             debounceDelay: TimeInterval = 0) {
+        if let metalScene {
+            guard ids != hiddenStrokeIDs else { return }
+            hiddenStrokeIDs = ids
+            tileRevisionCounter &+= 1
+            metalScene.setGeneralHiddenIDs(ids)
+            onMetalLiveStateSyncRequested?()
+            return
+        }
         guard ids != hiddenStrokeIDs else { return }
         let changedIDs = ids.symmetricDifference(hiddenStrokeIDs)
         hiddenStrokeIDs = ids
@@ -2595,6 +2700,17 @@ final class PencilKitProjectionView: UIView {
                          revision: UInt64, dirtyRect: CGRect? = nil,
                          allowsHighResolutionRefresh: Bool = true,
                          pageCacheKey: PageCacheKey? = nil) -> Bool {
+        if let metalScene {
+            guard previousSourceCount == committedSourceCount else { return false }
+            tileRevisionCounter &+= 1
+            committedSourceStrokes.append(stroke)
+            committedSourceCount += 1
+            committedRevision = revision
+            metalScene.appendCommittedStroke(stroke, aspect: activePageAspect)
+            onMetalSceneNeedsRender?(false)
+            onCommittedTilesSwapped?()
+            return true
+        }
         guard previousSourceCount == committedSourceCount else { return false }
         if stroke.isTable {
             committedSourceStrokes.append(stroke)
@@ -2716,6 +2832,17 @@ final class PencilKitProjectionView: UIView {
                               revision: UInt64, dirtyRects: [CGRect]? = nil,
                               allowsHighResolutionRefresh: Bool = true,
                               pageCacheKey: PageCacheKey? = nil) -> Bool {
+        if let metalScene {
+            guard !strokes.isEmpty, previousSourceCount == committedSourceCount else { return false }
+            tileRevisionCounter &+= 1
+            committedSourceStrokes.append(contentsOf: strokes)
+            committedSourceCount += strokes.count
+            committedRevision = revision
+            metalScene.appendCommittedBatch(strokes, aspect: activePageAspect)
+            onMetalSceneNeedsRender?(false)
+            onCommittedTilesSwapped?()
+            return true
+        }
         guard !strokes.isEmpty, previousSourceCount == committedSourceCount else { return false }
         var hasTable = false
         var hasHybridObjects = false
@@ -2892,6 +3019,18 @@ final class PencilKitProjectionView: UIView {
     /// including Sticky Notes, Text Boxes, Images, Crayon, Tape, Shape Fills) into an outgoing page
     /// snapshot in ~1-2 ms at full Retina resolution so leaving a page NEVER drops quality!
     func captureCompositeFromZoomTiles(pixelSize: CGSize) -> (image: UIImage, coversFullPage: Bool)? {
+        if let metalScene {
+            guard hiddenStrokeIDs.isEmpty, pixelSize.width >= 8, pixelSize.height >= 8 else { return nil }
+            if let img = MetalVectorCanvasView.renderOffscreenSnapshot(
+                strokes: committedSourceStrokes,
+                aspect: activePageAspect,
+                pixelSize: pixelSize,
+                editingTextBoxID: metalScene.editingTextBoxID
+            ) {
+                return (img, true)
+            }
+            return nil
+        }
         guard hiddenStrokeIDs.isEmpty,
               !zoomTiles.isEmpty,
               highResolutionRefreshWork == nil,
@@ -2980,6 +3119,15 @@ final class PencilKitProjectionView: UIView {
     /// V113: Fast vector-crisp ink-only page snapshot for outgoing pure-ink pages during
     /// page switches at full Retina resolution (using cached `CachedVectorStroke` paths!).
     func captureFastInkDrawingSnapshot(pixelSize: CGSize) -> UIImage? {
+        if let metalScene {
+            guard !committedSourceStrokes.isEmpty, pixelSize.width >= 8, pixelSize.height >= 8 else { return nil }
+            return MetalVectorCanvasView.renderOffscreenSnapshot(
+                strokes: committedSourceStrokes,
+                aspect: activePageAspect,
+                pixelSize: pixelSize,
+                editingTextBoxID: metalScene.editingTextBoxID
+            )
+        }
         guard hasCommittedPaperInkProjection,
               !committedHasHybridLayer1,
               tableStrokeIDs.isEmpty,
@@ -3029,11 +3177,19 @@ final class PencilKitProjectionView: UIView {
     }
 
     func invalidateDecorations() {
+        if metalScene != nil {
+            onMetalLiveStateSyncRequested?()
+            return
+        }
         refreshTableOverlay()
         fillOverlay.setNeedsDisplay()
     }
 
     func refreshTableOverlay() {
+        if metalScene != nil {
+            onMetalSceneNeedsRender?(false)
+            return
+        }
         let visibleTables = committedSourceStrokes.filter {
             $0.isTable && !hiddenStrokeIDs.contains($0.id)
         }

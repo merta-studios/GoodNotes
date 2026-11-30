@@ -55,11 +55,24 @@ enum TapeNib {
     }
 
     static func sweptPath(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> CGPath {
+        let polygons = sweptPolygons(points: points, height: height, rolls: rolls)
+        let path = CGMutablePath()
+        guard let firstOutline = polygons.first else { return path }
+        for polygon in polygons {
+            MarkerNib.appendOrientedPolygon(polygon, matching: firstOutline, to: path)
+        }
+        return path
+    }
+
+    /// V114: Returns the exact convex polygons forming this tape stroke,
+    /// shared 1:1 between Metal GPU tessellation and Core Graphics paths.
+    static func sweptPolygons(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> [[CGPoint]] {
+        guard !points.isEmpty else { return [] }
         let minDistance = max(1.5, height * 0.12)
         let keptIndices = StrokePointDecimator.indices(points, minDistance: minDistance)
-        let path = CGMutablePath()
+        var polygons: [[CGPoint]] = []
+        polygons.reserveCapacity(keptIndices.count + 2)
         var previous: [CGPoint] = []
-        var firstOutline: [CGPoint]?
         var firstCap: [CGPoint]?
         var lastCap: [CGPoint]?
         for index in keptIndices {
@@ -68,21 +81,14 @@ enum TapeNib {
                                   roll: rolls.indices.contains(index) ? rolls[index] : 0)
             let polygon = previous.isEmpty ? current : MarkerNib.hull(previous + current)
             if previous.isEmpty {
-                firstOutline = polygon
                 firstCap = current
             }
             lastCap = current
-            if let first = polygon.first {
-                path.move(to: first)
-                for vertex in polygon.dropFirst() { path.addLine(to: vertex) }
-                path.closeSubpath()
-            }
+            if polygon.count >= 3 { polygons.append(polygon) }
             previous = current
         }
-        if let firstOutline, let firstCap, let lastCap {
-            MarkerNib.appendOrientedPolygon(firstCap, matching: firstOutline, to: path)
-            MarkerNib.appendOrientedPolygon(lastCap, matching: firstOutline, to: path)
-        }
-        return path
+        if let firstCap, firstCap.count >= 3 { polygons.append(firstCap) }
+        if let lastCap, lastCap.count >= 3 { polygons.append(lastCap) }
+        return polygons
     }
 }
