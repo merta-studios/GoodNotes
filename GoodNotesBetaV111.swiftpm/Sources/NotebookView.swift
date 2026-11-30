@@ -14238,7 +14238,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pxH = max(1, ceil(CGFloat(fastBucket) * targetPage.template.aspectRatio))
         if pageIndex == activePageIndex,
            pencilKitProjection.superview != nil,
-           !targetPage.strokes.contains(where: { $0.isText || $0.isNote || $0.isImage || $0.isTable || $0.isTape }),
+           !targetPage.strokes.contains(where: { $0.isText || $0.isNote || $0.isImage || $0.isTable || $0.tool == .tape }),
            let gpuSnap = pencilKitProjection.captureFastInkDrawingSnapshot(
                pixelSize: CGSize(width: CGFloat(fastBucket), height: pxH)) {
             pageRenderCache.store(gpuSnap, pageIndex: pageIndex, revision: rev, bucketWidth: fastBucket, inkOnly: true)
