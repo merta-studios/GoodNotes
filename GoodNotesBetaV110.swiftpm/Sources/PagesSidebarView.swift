@@ -3,7 +3,7 @@ import UIKit
 /// V109 (#12): Persisted display presentation mode for the Pages overview (`Darstellung`).
 enum PagesDisplayMode: String, CaseIterable {
     case small  // 3 columns in sidebar ("Klein")
-    case large  // Default: 1 column in sidebar ("Groß")
+    case large  // Default: 2 columns in sidebar ("Groß")
     case window // Centered modal window with 4 columns ("Fenster")
 
     var title: String {
@@ -17,7 +17,7 @@ enum PagesDisplayMode: String, CaseIterable {
     var columnCount: Int {
         switch self {
         case .small: return 3
-        case .large: return 1
+        case .large: return 2
         case .window: return 4
         }
     }
@@ -140,6 +140,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     private let headerDivider = UIView()
     private let rightDivider = UIView()
 
+    // V110 (#12): Clipped body container enabling left/right slide animations between
+    // "Seiten" (`pagesBodyContainer`) and "Gliederung" (`outlineBodyContainer`).
+    private let sectionBodyClipContainer = UIView()
+    private let pagesBodyContainer = UIView()
+    private let outlineBodyContainer = UIView()
+    private let outlineEmptyLabel = UILabel()
+    private var lastRenderedSegmentIndex: Int = 0
+
     // Scrollable Page Grid + Empty/Outline Views
     private let gridScrollView = ButtonScrollView()
     private var cardViews: [SidebarPageCardView] = []
@@ -247,20 +255,39 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         rightDivider.isUserInteractionEnabled = false
         addSubview(rightDivider)
 
-        // Scrollable Grid Container
+        // V110 (#12): Left/right animated section container ("Seiten" <-> "Gliederung")
+        sectionBodyClipContainer.backgroundColor = .clear
+        sectionBodyClipContainer.clipsToBounds = true
+        addSubview(sectionBodyClipContainer)
+
+        pagesBodyContainer.backgroundColor = .clear
+        sectionBodyClipContainer.addSubview(pagesBodyContainer)
+
+        outlineBodyContainer.backgroundColor = .clear
+        outlineBodyContainer.isHidden = true
+        sectionBodyClipContainer.addSubview(outlineBodyContainer)
+
+        outlineEmptyLabel.text = "Keine Gliederung vorhanden."
+        outlineEmptyLabel.font = AppTheme.futuraMedium(14)
+        outlineEmptyLabel.textColor = AppTheme.muted
+        outlineEmptyLabel.textAlignment = .center
+        outlineEmptyLabel.numberOfLines = 0
+        outlineBodyContainer.addSubview(outlineEmptyLabel)
+
+        // Scrollable Grid Container inside `pagesBodyContainer`
         gridScrollView.backgroundColor = .clear
         gridScrollView.alwaysBounceVertical = true
         gridScrollView.showsVerticalScrollIndicator = true
         gridScrollView.delaysContentTouches = true
         gridScrollView.canCancelContentTouches = true
-        addSubview(gridScrollView)
+        pagesBodyContainer.addSubview(gridScrollView)
 
         emptyStateLabel.font = AppTheme.futuraMedium(14)
         emptyStateLabel.textColor = AppTheme.muted
         emptyStateLabel.textAlignment = .center
         emptyStateLabel.numberOfLines = 0
         emptyStateLabel.isHidden = true
-        addSubview(emptyStateLabel)
+        pagesBodyContainer.addSubview(emptyStateLabel)
 
         // PenPaletteViewController-style Long-Press Reorder Gesture
         longPressRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
@@ -289,10 +316,19 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         if sectionSegmented.selectedSegmentIndex != 0 {
             sectionSegmented.selectedSegmentIndex = 0
         }
+        lastRenderedSegmentIndex = 0
         if isMultiSelectMode {
             isMultiSelectMode = false
             selectedPageIndices.removeAll()
         }
+        pagesBodyContainer.transform = .identity
+        pagesBodyContainer.alpha = 1
+        pagesBodyContainer.isHidden = false
+        outlineBodyContainer.transform = .identity
+        outlineBodyContainer.alpha = 1
+        outlineBodyContainer.isHidden = true
+        controlsRow.transform = .identity
+        controlsRow.alpha = 1
         filterMode = .allPages
         filterButton.menu = buildFilterMenu()
         displayButton.menu = buildDisplayMenu()
@@ -415,18 +451,32 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
         titleLabel.text = isOutline ? "Gliederung" : "Seiten"
         titleLabel.isHidden = selecting
+        titleLabel.alpha = selecting ? 0 : 1
+        titleLabel.transform = .identity
         closeButton.isHidden = selecting
+        closeButton.alpha = selecting ? 0 : 1
+        closeButton.transform = .identity
         sectionSegmented.isHidden = selecting
+        sectionSegmented.alpha = selecting ? 0 : 1
+        sectionSegmented.transform = .identity
         controlsRow.isHidden = selecting || isOutline
+        controlsRow.alpha = (selecting || isOutline) ? 0 : 1
+        controlsRow.transform = .identity
 
         selectAllGlassButton.isHidden = !selecting
+        selectAllGlassButton.alpha = selecting ? 1 : 0
+        selectAllGlassButton.transform = .identity
         selectDoneButton.isHidden = !selecting
+        selectDoneButton.alpha = selecting ? 1 : 0
+        selectDoneButton.transform = .identity
         multiSelectActionsScroll.isHidden = !selecting
+        multiSelectActionsScroll.alpha = selecting ? 1 : 0
+        multiSelectActionsScroll.transform = .identity
 
-        if isOutline {
-            gridScrollView.isHidden = true
-            emptyStateLabel.isHidden = true
-        } else if filterMode == .bookmarksOnly {
+        pagesBodyContainer.isHidden = isOutline
+        outlineBodyContainer.isHidden = !isOutline
+
+        if filterMode == .bookmarksOnly {
             gridScrollView.isHidden = true
             emptyStateLabel.text = "Keine Lesezeichen vorhanden."
             emptyStateLabel.isHidden = false
@@ -436,7 +486,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         }
 
         for (i, card) in cardViews.enumerated() {
-            card.isMultiSelectMode = selecting
+            card.setMultiSelectMode(selecting, animated: false)
             card.isMultiSelected = selectedPageIndices.contains(i)
             card.isActivePage = (i == activePageIndex)
         }
@@ -587,28 +637,173 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func sectionSegmentChanged(_ sender: UISegmentedControl) {
         onInteraction?(sender, false)
-        if sender.selectedSegmentIndex == 1 && isMultiSelectMode {
+        let newIdx = sender.selectedSegmentIndex
+        let oldIdx = lastRenderedSegmentIndex
+        guard newIdx != oldIdx else { return }
+        lastRenderedSegmentIndex = newIdx
+
+        if newIdx == 1 && isMultiSelectMode {
             isMultiSelectMode = false
             selectedPageIndices.removeAll()
         }
-        updateModeVisibility()
-        setNeedsLayout()
+
+        // V110 (#12): Smooth left/right slide animation between "Seiten" (0) and "Gliederung" (1)!
+        let toOutline = (newIdx == 1)
+        let outgoing = toOutline ? pagesBodyContainer : outlineBodyContainer
+        let incoming = toOutline ? outlineBodyContainer : pagesBodyContainer
+        let slideWidth = max(120, sectionBodyClipContainer.bounds.width > 1 ? sectionBodyClipContainer.bounds.width : bounds.width)
+        let enterOffset: CGFloat = toOutline ? slideWidth : -slideWidth
+        let exitOffset: CGFloat = toOutline ? -slideWidth * 0.42 : slideWidth * 0.42
+
+        UIView.transition(with: titleLabel, duration: 0.22, options: .transitionCrossDissolve) {
+            self.titleLabel.text = toOutline ? "Gliederung" : "Seiten"
+        }
+
+        incoming.layer.removeAllAnimations()
+        outgoing.layer.removeAllAnimations()
+        incoming.isHidden = false
+        incoming.alpha = 0
+        incoming.transform = CGAffineTransform(translationX: enterOffset, y: 0)
+
+        if !toOutline {
+            controlsRow.isHidden = false
+            controlsRow.alpha = 0
+            controlsRow.transform = CGAffineTransform(translationX: -22, y: 0)
+        }
+
+        UIView.animate(
+            withDuration: 0.30,
+            delay: 0,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0.14,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            outgoing.transform = CGAffineTransform(translationX: exitOffset, y: 0)
+            outgoing.alpha = 0
+            incoming.transform = .identity
+            incoming.alpha = 1
+            if toOutline {
+                self.controlsRow.alpha = 0
+                self.controlsRow.transform = CGAffineTransform(translationX: -22, y: 0)
+            } else {
+                self.controlsRow.alpha = 1
+                self.controlsRow.transform = .identity
+            }
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        } completion: { _ in
+            guard self.sectionSegmented.selectedSegmentIndex == newIdx else { return }
+            outgoing.isHidden = true
+            outgoing.transform = .identity
+            outgoing.alpha = 1
+            if toOutline {
+                self.controlsRow.isHidden = true
+                self.controlsRow.transform = .identity
+            }
+        }
     }
 
     @objc private func enterMultiSelectTapped() {
-        onInteraction?(selectButton, false)
-        isMultiSelectMode = true
-        selectedPageIndices.removeAll()
-        updateModeVisibility()
-        setNeedsLayout()
+        onInteraction?(selectButton, selectButton.wasPressedByPencil)
+        setMultiSelectMode(true, animated: true)
     }
 
     @objc private func exitMultiSelectTapped() {
         onInteraction?(selectDoneButton, selectDoneButton.wasPressedByPencil)
-        isMultiSelectMode = false
+        setMultiSelectMode(false, animated: true)
+    }
+
+    /// V110 (#12): Smoothly animates entering and leaving Multi-Select ("Auswählen") mode
+    /// (header crossfade/slide, divider + grid height transition, and card checkbox/border transitions).
+    private func setMultiSelectMode(_ enabled: Bool, animated: Bool) {
+        guard isMultiSelectMode != enabled else { return }
+        isMultiSelectMode = enabled
         selectedPageIndices.removeAll()
-        updateModeVisibility()
-        setNeedsLayout()
+        updateSelectAllButtonTitle()
+
+        guard animated, window != nil else {
+            updateModeVisibility()
+            setNeedsLayout()
+            return
+        }
+
+        let isOutline = (sectionSegmented.selectedSegmentIndex == 1)
+        let selecting = enabled && !isOutline
+
+        let normalViews: [UIView] = [titleLabel, closeButton, sectionSegmented, controlsRow]
+        let multiViews: [UIView] = [selectAllGlassButton, selectDoneButton, multiSelectActionsScroll]
+
+        if selecting {
+            for v in multiViews {
+                v.isHidden = false
+                v.alpha = 0
+                v.transform = CGAffineTransform(translationX: 0, y: 8)
+            }
+        } else {
+            for v in normalViews {
+                if v === controlsRow && isOutline { continue }
+                v.isHidden = false
+                v.alpha = 0
+                v.transform = CGAffineTransform(translationX: 0, y: -8)
+            }
+        }
+
+        for (i, card) in cardViews.enumerated() {
+            card.isMultiSelected = false
+            card.isActivePage = (i == activePageIndex)
+            card.setMultiSelectMode(selecting, animated: true)
+        }
+
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0.14,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            if selecting {
+                for v in normalViews {
+                    v.alpha = 0
+                    v.transform = CGAffineTransform(translationX: 0, y: -8)
+                }
+                for v in multiViews {
+                    v.alpha = 1
+                    v.transform = .identity
+                }
+            } else {
+                for v in multiViews {
+                    v.alpha = 0
+                    v.transform = CGAffineTransform(translationX: 0, y: 8)
+                }
+                for v in normalViews {
+                    if v === self.controlsRow && isOutline {
+                        v.alpha = 0
+                    } else {
+                        v.alpha = 1
+                        v.transform = .identity
+                    }
+                }
+            }
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        } completion: { _ in
+            guard self.isMultiSelectMode == enabled else { return }
+            if selecting {
+                for v in normalViews {
+                    v.isHidden = true
+                    v.transform = .identity
+                }
+            } else {
+                for v in multiViews {
+                    v.isHidden = true
+                    v.transform = .identity
+                }
+                if isOutline {
+                    self.controlsRow.isHidden = true
+                    self.controlsRow.transform = .identity
+                }
+            }
+        }
     }
 
     @objc private func toggleSelectAllTapped() {
@@ -627,8 +822,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func placeholderActionTapped(_ sender: UIControl) {
-        onInteraction?(sender, false)
-        UISelectionFeedbackGenerator().selectionChanged()
+        let wasPencil = (sender as? MultiSelectPlaceholderActionButton)?.wasPressedByPencil ?? false
+        onInteraction?(sender, wasPencil)
     }
 
     // MARK: - Long-Press Drag-and-Drop Reordering (PenPaletteViewController-style Live Empty Gap)
@@ -829,56 +1024,71 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
         var cursorY = topPad
 
+        // Always keep BOTH Normal and Multi-Select header layouts valid (using bounds+center
+        // so active enter/exit transforms never clash with frame assignment!).
+        let normalTitleY = topPad
+        let segH: CGFloat = 34
+        let segY = normalTitleY + closeSide + 10
+        let controlsH: CGFloat = 34
+        let controlsY = segY + segH + 10
+        let normalRowW = max(120, w - pad * 2)
+
+        func applyRestingRect(_ view: UIView, _ rect: CGRect) {
+            view.bounds = CGRect(origin: .zero, size: rect.size)
+            view.center = CGPoint(x: rect.midX, y: rect.midY)
+        }
+
+        applyRestingRect(titleLabel, CGRect(x: pad, y: normalTitleY,
+                                            width: max(60, w - pad * 2 - closeSide - 8), height: closeSide))
+        applyRestingRect(closeButton, CGRect(x: w - pad - closeSide, y: normalTitleY,
+                                             width: closeSide, height: closeSide))
+        applyRestingRect(sectionSegmented, CGRect(x: pad, y: segY, width: normalRowW, height: segH))
+
+        let gap: CGFloat = 7
+        applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
+        let btnW = (normalRowW - gap * 2) / 3.0
+        applyRestingRect(filterButton, CGRect(x: 0, y: 0, width: btnW, height: controlsH))
+        applyRestingRect(displayButton, CGRect(x: btnW + gap, y: 0, width: btnW, height: controlsH))
+        applyRestingRect(selectButton, CGRect(x: (btnW + gap) * 2, y: 0, width: btnW, height: controlsH))
+
+        let doneX = w - pad - closeSide
+        let pillMaxW = max(136, min(220, doneX - pad - 12))
+        applyRestingRect(selectDoneButton, CGRect(x: doneX, y: topPad, width: closeSide, height: closeSide))
+        applyRestingRect(selectAllGlassButton, CGRect(x: pad, y: topPad, width: pillMaxW, height: closeSide))
+        let multiBarY = topPad + closeSide + 12
+        let multiBarH: CGFloat = 54
+        applyRestingRect(multiSelectActionsScroll, CGRect(x: 0, y: multiBarY, width: w, height: multiBarH))
+        let itemW: CGFloat = max(72, (w - pad * 2 - 24) / CGFloat(max(1, multiSelectActionButtons.count)))
+        var ax = pad
+        for btn in multiSelectActionButtons {
+            applyRestingRect(btn, CGRect(x: ax, y: 0, width: itemW, height: multiBarH))
+            ax += itemW + 8
+        }
+        multiSelectActionsScroll.contentSize = CGSize(width: max(w, ax - 8 + pad), height: multiBarH)
+
         if selecting {
-            // Multi-Select Header: Wide Liquid Glass "Alle auswählen" pill top-left + green checkmark top-right
-            let doneX = w - pad - closeSide
-            selectDoneButton.frame = CGRect(x: doneX, y: cursorY, width: closeSide, height: closeSide)
-            let pillMaxW = max(136, min(220, doneX - pad - 12))
-            selectAllGlassButton.frame = CGRect(x: pad, y: cursorY, width: pillMaxW, height: closeSide)
-            cursorY += closeSide + 12
-
-            // Directly below: horizontal placeholder icon+label action bar
-            let barH: CGFloat = 54
-            multiSelectActionsScroll.frame = CGRect(x: 0, y: cursorY, width: w, height: barH)
-            let itemW: CGFloat = max(72, (w - pad * 2 - 24) / CGFloat(max(1, multiSelectActionButtons.count)))
-            var ax = pad
-            for btn in multiSelectActionButtons {
-                btn.frame = CGRect(x: ax, y: 0, width: itemW, height: barH)
-                ax += itemW + 8
-            }
-            multiSelectActionsScroll.contentSize = CGSize(width: max(w, ax - 8 + pad), height: barH)
-            cursorY += barH + 8
+            cursorY = multiBarY + multiBarH + 8
+        } else if !isOutline {
+            cursorY = controlsY + controlsH + 10
         } else {
-            // Normal Header: "Seiten" / "Gliederung" title + Liquid Glass X button
-            titleLabel.frame = CGRect(x: pad, y: cursorY, width: max(60, w - pad * 2 - closeSide - 8), height: closeSide)
-            closeButton.frame = CGRect(x: w - pad - closeSide, y: cursorY, width: closeSide, height: closeSide)
-            cursorY += closeSide + 10
-
-            // Directly below title: Segmented Control ("Seiten" | "Gliederung")
-            let segH: CGFloat = 34
-            sectionSegmented.frame = CGRect(x: pad, y: cursorY, width: max(120, w - pad * 2), height: segH)
-            cursorY += segH + 10
-
-            // Below Segmented Control (when on "Seiten"): 3 equal-width green buttons
-            if !isOutline {
-                let rowH: CGFloat = 34
-                let gap: CGFloat = 7
-                let rowW = max(120, w - pad * 2)
-                controlsRow.frame = CGRect(x: pad, y: cursorY, width: rowW, height: rowH)
-                let btnW = (rowW - gap * 2) / 3.0
-                filterButton.frame = CGRect(x: 0, y: 0, width: btnW, height: rowH)
-                displayButton.frame = CGRect(x: btnW + gap, y: 0, width: btnW, height: rowH)
-                selectButton.frame = CGRect(x: (btnW + gap) * 2, y: 0, width: btnW, height: rowH)
-                cursorY += rowH + 10
-            }
+            cursorY = segY + segH + 10
         }
 
         headerDivider.frame = CGRect(x: 0, y: cursorY, width: w, height: 0.6)
         rightDivider.frame = CGRect(x: w - 0.6, y: 0, width: 0.6, height: h)
 
         let bodyRect = CGRect(x: 0, y: cursorY + 0.6, width: w, height: max(1, h - cursorY - 0.6))
-        gridScrollView.frame = bodyRect
-        emptyStateLabel.frame = CGRect(x: pad + 8, y: bodyRect.midY - 24, width: max(80, w - (pad + 8) * 2), height: 48)
+        sectionBodyClipContainer.frame = bodyRect
+        let localBody = CGRect(origin: .zero, size: bodyRect.size)
+        for container in [pagesBodyContainer, outlineBodyContainer] {
+            container.bounds = localBody
+            container.center = CGPoint(x: localBody.midX, y: localBody.midY)
+        }
+        gridScrollView.frame = localBody
+        emptyStateLabel.frame = CGRect(x: pad + 8, y: localBody.midY - 24,
+                                       width: max(80, w - (pad + 8) * 2), height: 48)
+        outlineEmptyLabel.frame = CGRect(x: pad + 8, y: localBody.midY - 24,
+                                         width: max(80, w - (pad + 8) * 2), height: 48)
 
         layoutGridCards()
     }
@@ -888,12 +1098,12 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         guard w > 1 else { return }
 
         let cols = isWindowPresentation ? 4 : displayMode.columnCount
-        let sidePad: CGFloat = isWindowPresentation ? 24 : (cols == 3 ? 10 : 18)
-        let colGap: CGFloat = isWindowPresentation ? 20 : (cols == 3 ? 8 : 14)
-        let rowGap: CGFloat = isWindowPresentation ? 22 : (cols == 3 ? 12 : 18)
+        let sidePad: CGFloat = isWindowPresentation ? 24 : (cols == 3 ? 10 : 14)
+        let colGap: CGFloat = isWindowPresentation ? 20 : (cols == 3 ? 8 : 12)
+        let rowGap: CGFloat = isWindowPresentation ? 22 : (cols == 3 ? 12 : 16)
         let topPad: CGFloat = isWindowPresentation ? 20 : 14
         let bottomPad: CGFloat = 24
-        let footerH: CGFloat = cols == 3 ? 22 : 28
+        let footerH: CGFloat = cols == 3 ? 22 : 26
 
         let cellW = max(56, floor((w - sidePad * 2 - colGap * CGFloat(cols - 1)) / CGFloat(cols)))
 
@@ -929,13 +1139,32 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     }
 }
 
-// MARK: - Equal-Width Green Sidebar Pill Button ("Alle Seiten", "Darstellung", "Auswählen")
+// MARK: - Equal-Width Dark Translucent Green Sidebar Pill Button (V110 #12)
 
 private final class GreenSidebarPillButton: UIButton {
+    var wasPressedByPencil = false
+    private var isPencilHovered = false
+
+    private static let darkGreenRest = UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.16, green: 0.46, blue: 0.27, alpha: 0.72)
+            : UIColor(red: 0.11, green: 0.37, blue: 0.21, alpha: 0.74)
+    }
+    private static let darkGreenHover = UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.20, green: 0.52, blue: 0.31, alpha: 0.84)
+            : UIColor(red: 0.13, green: 0.42, blue: 0.24, alpha: 0.86)
+    }
+    private static let darkGreenPressed = UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.12, green: 0.38, blue: 0.22, alpha: 0.92)
+            : UIColor(red: 0.08, green: 0.30, blue: 0.16, alpha: 0.94)
+    }
+
     init(title: String, showsArrow: Bool) {
         super.init(frame: .zero)
         var cfg = UIButton.Configuration.filled()
-        cfg.baseBackgroundColor = AppTheme.penSelection
+        cfg.baseBackgroundColor = Self.darkGreenRest
         cfg.baseForegroundColor = .white
         cfg.cornerStyle = .capsule
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
@@ -950,20 +1179,65 @@ private final class GreenSidebarPillButton: UIButton {
             cfg.imagePadding = 3
         }
         configuration = cfg
+        isPointerInteractionEnabled = true
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:showsArrow:)") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            updateInteractionAppearance()
+        }
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = (gesture.state == .began || gesture.state == .changed)
+        guard hovered != isPencilHovered else { return }
+        isPencilHovered = hovered
+        updateInteractionAppearance()
+    }
+
+    private func updateInteractionAppearance() {
+        var cfg = configuration
+        if isHighlighted {
+            cfg?.baseBackgroundColor = Self.darkGreenPressed
+        } else if isPencilHovered {
+            cfg?.baseBackgroundColor = Self.darkGreenHover
+        } else {
+            cfg?.baseBackgroundColor = Self.darkGreenRest
+        }
+        configuration = cfg
+        let targetScale: CGFloat = isHighlighted ? 0.94 : (isPencilHovered ? 1.02 : 1.0)
+        UIView.animate(
+            withDuration: 0.16,
+            delay: 0,
+            usingSpringWithDamping: 0.80,
+            initialSpringVelocity: 0.2,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
+        }
+    }
 }
 
 // MARK: - Wide Liquid Glass "Alle auswählen" / "Alle abwählen" Pill Button
 
 private final class GlassSelectAllPillButton: UIButton {
     var wasPressedByPencil = false
+    private var isPencilHovered = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         applyGlassTitle("Alle auswählen")
         isPointerInteractionEnabled = true
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -971,6 +1245,29 @@ private final class GlassSelectAllPillButton: UIButton {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         super.touchesBegan(touches, with: event)
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            updateScale()
+        }
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = (gesture.state == .began || gesture.state == .changed)
+        guard hovered != isPencilHovered else { return }
+        isPencilHovered = hovered
+        updateScale()
+    }
+
+    private func updateScale() {
+        let s: CGFloat = isHighlighted ? 0.94 : (isPencilHovered ? 1.02 : 1.0)
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       usingSpringWithDamping: 0.80, initialSpringVelocity: 0.2,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.transform = CGAffineTransform(scaleX: s, y: s)
+        }
     }
 
     func setTitleText(_ text: String) {
@@ -1001,15 +1298,18 @@ private final class GlassSelectAllPillButton: UIButton {
     }
 }
 
-// MARK: - Multi-Select Placeholder Action Button (Icon + Label)
+// MARK: - Multi-Select Placeholder Action Button (Icon + Label + Hover/Press Animations)
 
 private final class MultiSelectPlaceholderActionButton: UIControl {
+    var wasPressedByPencil = false
+    private var isPencilHovered = false
     private let iconView = UIImageView()
     private let label = UILabel()
 
     init(symbolName: String, title: String) {
         super.init(frame: .zero)
-        layer.cornerRadius = 10
+        layer.cornerRadius = 11
+        layer.cornerCurve = .continuous
         backgroundColor = .clear
 
         let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
@@ -1026,13 +1326,43 @@ private final class MultiSelectPlaceholderActionButton: UIControl {
         label.lineBreakMode = .byTruncatingTail
         label.isUserInteractionEnabled = false
         addSubview(label)
+
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(symbolName:title:)") }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
     override var isHighlighted: Bool {
         didSet {
-            backgroundColor = isHighlighted ? AppTheme.hover : .clear
+            guard isHighlighted != oldValue else { return }
+            updateAppearance()
+        }
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = (gesture.state == .began || gesture.state == .changed)
+        guard hovered != isPencilHovered else { return }
+        isPencilHovered = hovered
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        let targetBg: UIColor = isHighlighted ? AppTheme.pressed : (isPencilHovered ? AppTheme.hover : .clear)
+        let targetScale: CGFloat = isHighlighted ? 0.93 : (isPencilHovered ? 1.03 : 1.0)
+        UIView.animate(
+            withDuration: 0.16,
+            delay: 0,
+            usingSpringWithDamping: 0.80,
+            initialSpringVelocity: 0.2,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.backgroundColor = targetBg
+            self.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
         }
     }
 
@@ -1043,27 +1373,39 @@ private final class MultiSelectPlaceholderActionButton: UIControl {
     }
 }
 
-// MARK: - V109 (#12) Sharp-Cornered Shadow Page Thumbnail Card with Gapped Green Active Border
+// MARK: - V109 (#12) / V110 (#12) Sharp-Cornered Shadow Page Thumbnail Card with Dark Green Active Border
 
 private final class SidebarPageCardView: UIView {
+    /// V110 (#12): Dark green border & active page accent color.
+    private static let activeDarkGreen = UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.20, green: 0.54, blue: 0.32, alpha: 1.0)
+            : UIColor(red: 0.11, green: 0.38, blue: 0.21, alpha: 1.0)
+    }
+
     var pageIndex: Int = 0
     var onTap: ((Int) -> Void)?
     var onRequestDelete: ((Int) -> Void)?
 
     var isActivePage: Bool = false {
-        didSet { updateBorderState() }
+        didSet { updateBorderState(animated: false) }
     }
     var isMultiSelectMode: Bool = false {
-        didSet { updateSelectionBadgeState() }
+        didSet { updateSelectionBadgeState(animated: false) }
     }
     var isMultiSelected: Bool = false {
-        didSet { updateSelectionBadgeState() }
+        didSet {
+            selectBadge.isChecked = isMultiSelected
+        }
     }
 
     private var aspectRatio: CGFloat = 1.414
     private var canDelete: Bool = true
+    private var isCardHovered: Bool = false
+    private var isCardPressed: Bool = false
+    private var isChevronHovered: Bool = false
 
-    /// Outer green border container with 3.5 pt breathing gap around the sharp page preview.
+    /// Outer dark-green border container with 4.5 pt breathing gap around the sharp page preview.
     private let activeBorderView = UIView()
     private let shadowContainer = UIView()
     private let thumbnailImageView = UIImageView()
@@ -1076,13 +1418,14 @@ private final class SidebarPageCardView: UIView {
         backgroundColor = .clear
         clipsToBounds = false
 
-        // Green border with little spacing/gap around the active page preview
+        // V110 (#12): Dark green border with breathing gap around the active page preview
         activeBorderView.backgroundColor = .clear
-        activeBorderView.layer.cornerRadius = 3
-        activeBorderView.layer.borderWidth = 2.5
-        activeBorderView.layer.borderColor = AppTheme.penSelection.cgColor
+        activeBorderView.layer.cornerRadius = 3.5
+        activeBorderView.layer.borderWidth = 2.6
+        activeBorderView.layer.borderColor = Self.activeDarkGreen.cgColor
         activeBorderView.isUserInteractionEnabled = false
         activeBorderView.isHidden = true
+        activeBorderView.alpha = 0
         addSubview(activeBorderView)
 
         // Sharp-cornered, borderless drop-shadow paper preview
@@ -1111,22 +1454,27 @@ private final class SidebarPageCardView: UIView {
         let chevronCfg = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
         menuChevronButton.setImage(UIImage(systemName: "chevron.down", withConfiguration: chevronCfg), for: .normal)
         menuChevronButton.tintColor = AppTheme.muted
+        menuChevronButton.layer.cornerRadius = 11
         menuChevronButton.showsMenuAsPrimaryAction = true
         menuChevronButton.accessibilityLabel = "Seitenoptionen"
+        menuChevronButton.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleChevronHover(_:))))
         addSubview(menuChevronButton)
 
-        // Bottom-centered green circular checkbox (same component as MoreTemplates Edit mode)
+        // Bottom-centered larger green circular checkbox (higher inside the paper preview, V110 #6)
         selectBadge.browseSelectedStyle = false
         selectBadge.respectsExternalHidden = true
         selectBadge.isUserInteractionEnabled = false
         selectBadge.isHidden = true
+        selectBadge.alpha = 0
         addSubview(selectBadge)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(cardTapped))
         addGestureRecognizer(tap)
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleCardHover(_:))))
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.activeBorderView.layer.borderColor = AppTheme.penSelection.cgColor
+            self.activeBorderView.layer.borderColor = Self.activeDarkGreen.cgColor
+            self.updateBorderState(animated: false)
             let dark = self.traitCollection.userInterfaceStyle == .dark
             self.shadowContainer.layer.shadowOpacity = dark ? 0.36 : 0.20
         }
@@ -1150,6 +1498,11 @@ private final class SidebarPageCardView: UIView {
         setNeedsLayout()
     }
 
+    func setMultiSelectMode(_ selecting: Bool, animated: Bool) {
+        isMultiSelectMode = selecting
+        updateSelectionBadgeState(animated: animated)
+    }
+
     func updatePageNumberOnly(_ pageNumber: Int) {
         pageNumberLabel.text = "\(pageNumber)"
     }
@@ -1158,16 +1511,121 @@ private final class SidebarPageCardView: UIView {
         thumbnailImageView.image = image
     }
 
-    private func updateBorderState() {
-        activeBorderView.isHidden = !isActivePage || isMultiSelectMode
-        pageNumberLabel.textColor = (isActivePage && !isMultiSelectMode) ? AppTheme.penSelection : AppTheme.muted
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        isCardPressed = true
+        updateCardInteractionAppearance()
     }
 
-    private func updateSelectionBadgeState() {
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        isCardPressed = false
+        updateCardInteractionAppearance()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        isCardPressed = false
+        updateCardInteractionAppearance()
+    }
+
+    @objc private func handleCardHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = (gesture.state == .began || gesture.state == .changed)
+        guard hovered != isCardHovered else { return }
+        isCardHovered = hovered
+        updateCardInteractionAppearance()
+    }
+
+    @objc private func handleChevronHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = (gesture.state == .began || gesture.state == .changed)
+        guard hovered != isChevronHovered else { return }
+        isChevronHovered = hovered
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.menuChevronButton.backgroundColor = hovered ? AppTheme.hover : .clear
+            self.menuChevronButton.transform = hovered
+                ? CGAffineTransform(scaleX: 1.08, y: 1.08) : .identity
+        }
+    }
+
+    private func updateCardInteractionAppearance() {
+        let scale: CGFloat = isCardPressed ? 0.96 : (isCardHovered ? 1.025 : 1.0)
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let baseShadow: Float = dark ? 0.36 : 0.20
+        let targetShadow: Float = isCardHovered ? (dark ? 0.48 : 0.30) : baseShadow
+        UIView.animate(
+            withDuration: 0.18,
+            delay: 0,
+            usingSpringWithDamping: 0.80,
+            initialSpringVelocity: 0.18,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.shadowContainer.transform = CGAffineTransform(scaleX: scale, y: scale)
+            self.activeBorderView.transform = CGAffineTransform(scaleX: scale, y: scale)
+            self.shadowContainer.layer.shadowOpacity = targetShadow
+        }
+    }
+
+    private func updateBorderState(animated: Bool) {
+        let showBorder = isActivePage && !isMultiSelectMode
+        pageNumberLabel.textColor = showBorder ? Self.activeDarkGreen : AppTheme.muted
+        if showBorder {
+            activeBorderView.isHidden = false
+        }
+        let apply = {
+            self.activeBorderView.alpha = showBorder ? 1 : 0
+        }
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply) { _ in
+                if !showBorder { self.activeBorderView.isHidden = true }
+            }
+        } else {
+            apply()
+            activeBorderView.isHidden = !showBorder
+        }
+    }
+
+    private func updateSelectionBadgeState(animated: Bool) {
         selectBadge.isChecked = isMultiSelected
-        selectBadge.isHidden = !isMultiSelectMode
-        menuChevronButton.isHidden = isMultiSelectMode
-        updateBorderState()
+        let selecting = isMultiSelectMode
+        if selecting {
+            selectBadge.isHidden = false
+            if animated {
+                selectBadge.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+            }
+        } else {
+            menuChevronButton.isHidden = false
+        }
+        let apply = {
+            self.selectBadge.alpha = selecting ? 1 : 0
+            self.selectBadge.transform = selecting ? .identity : CGAffineTransform(scaleX: 0.65, y: 0.65)
+            self.menuChevronButton.alpha = selecting ? 0 : 1
+        }
+        if animated {
+            UIView.animate(
+                withDuration: 0.26,
+                delay: 0,
+                usingSpringWithDamping: 0.82,
+                initialSpringVelocity: 0.18,
+                options: [.beginFromCurrentState, .allowUserInteraction],
+                animations: apply
+            ) { _ in
+                if !selecting {
+                    self.selectBadge.isHidden = true
+                    self.selectBadge.transform = .identity
+                } else {
+                    self.menuChevronButton.isHidden = true
+                }
+            }
+        } else {
+            apply()
+            selectBadge.isHidden = !selecting
+            selectBadge.transform = .identity
+            menuChevronButton.isHidden = selecting
+        }
+        updateBorderState(animated: animated)
     }
 
     private func rebuildMenu() {
@@ -1222,20 +1680,23 @@ private final class SidebarPageCardView: UIView {
             width: fitW,
             height: fitH)
 
-        shadowContainer.frame = thumbRect
+        shadowContainer.bounds = CGRect(origin: .zero, size: thumbRect.size)
+        shadowContainer.center = CGPoint(x: thumbRect.midX, y: thumbRect.midY)
         thumbnailImageView.frame = shadowContainer.bounds
         shadowContainer.layer.shadowPath = UIBezierPath(rect: shadowContainer.bounds).cgPath
 
-        // Green border sits cleanly around the preview with a little spacing/gap!
-        activeBorderView.frame = thumbRect.insetBy(dx: -borderGap, dy: -borderGap)
+        // Dark green border sits cleanly around the preview with a little spacing/gap!
+        let borderRect = thumbRect.insetBy(dx: -borderGap, dy: -borderGap)
+        activeBorderView.bounds = CGRect(origin: .zero, size: borderRect.size)
+        activeBorderView.center = CGPoint(x: borderRect.midX, y: borderRect.midY)
 
-        // Bottom-centered green selection circle (same size & placement as MoreTemplates Edit mode)
-        let badgeSide: CGFloat = w < 100 ? 22 : 28
-        selectBadge.frame = CGRect(
-            x: round(thumbRect.midX - badgeSide * 0.5),
-            y: round(thumbRect.maxY - badgeSide * 0.5 - 2),
-            width: badgeSide,
-            height: badgeSide)
+        // V110 (#6): Larger green selection circle positioned cleanly HIGHER inside the paper preview,
+        // consistent with MoreTemplates browse & edit cards!
+        let badgeSide: CGFloat = w < 100 ? 26 : 32
+        let insetFromBottom: CGFloat = w < 100 ? 7 : 10
+        let badgeY = round(max(thumbRect.minY + 4, thumbRect.maxY - badgeSide - insetFromBottom))
+        selectBadge.bounds = CGRect(origin: .zero, size: CGSize(width: badgeSide, height: badgeSide))
+        selectBadge.center = CGPoint(x: round(thumbRect.midX), y: badgeY + badgeSide * 0.5)
 
         let footerY = h - footerH
         let chevronW: CGFloat = 26
@@ -1244,10 +1705,12 @@ private final class SidebarPageCardView: UIView {
             y: footerY,
             width: max(20, w - chevronW - 4),
             height: footerH)
-        menuChevronButton.frame = CGRect(
+        let chevRect = CGRect(
             x: min(w - chevronW, max(thumbRect.maxX - chevronW + 4, w - chevronW)),
             y: footerY - 2,
             width: chevronW,
             height: footerH + 4)
+        menuChevronButton.bounds = CGRect(origin: .zero, size: chevRect.size)
+        menuChevronButton.center = CGPoint(x: chevRect.midX, y: chevRect.midY)
     }
 }

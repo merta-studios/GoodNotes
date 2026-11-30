@@ -2502,6 +2502,9 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     }
 
     private let currentPageNumber: Int
+    private let maxAvailableHeight: CGFloat
+    private let pagePreviewImage: UIImage?
+    private let pageAspectRatio: CGFloat
     private var currentSubPage: SubPage = .main
 
     private let titleLabel = UILabel()
@@ -2511,8 +2514,11 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
 
     // Main subpage
     private let mainContainer = UIView()
-    /// V109 (#10): Non-interactive top row visually connected to Group 1 ("Seite X").
+    /// V109 (#10) / V110 (#11): Double-height non-interactive top header row ("Seite X")
+    /// displaying a crisp live thumbnail preview of the active page beside the page title!
     private let pageNumberRow = UIView()
+    private let pagePreviewShadowWrap = UIView()
+    private let pagePreviewImageView = UIImageView()
     private let pageNumberLabel = UILabel()
     private let mainDivider0 = UIView()
     private let changeTemplateButton = RoundedActionButton(frame: .zero)
@@ -2530,13 +2536,30 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     private let rotateDivider2 = UIView()
     private let rotate180Button = RoundedActionButton(frame: .zero)
 
-    init(height: CGFloat, currentPageNumber: Int = 1) {
+    init(height: CGFloat,
+         currentPageNumber: Int = 1,
+         pagePreviewImage: UIImage? = nil,
+         pageAspectRatio: CGFloat = 1.414) {
         self.currentPageNumber = max(1, currentPageNumber)
+        self.maxAvailableHeight = max(260, height)
+        self.pagePreviewImage = pagePreviewImage
+        self.pageAspectRatio = max(0.35, min(2.6, pageAspectRatio))
         super.init(nibName: nil, bundle: nil)
         // Slightly narrower than the Lasso popover (390 pt) and extending to the bottom screen edge.
-        preferredContentSize = CGSize(width: 344, height: max(260, height))
+        preferredContentSize = CGSize(width: 344, height: targetHeight(for: .main))
     }
-    required init?(coder: NSCoder) { fatalError("Use init(height:currentPageNumber:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(height:currentPageNumber:pagePreviewImage:pageAspectRatio:)") }
+
+    private func targetHeight(for subPage: SubPage) -> CGFloat {
+        switch subPage {
+        case .main:
+            return maxAvailableHeight
+        case .rotate:
+            // V110 (#10): Compact fit for the 3-row "Seite drehen" subpage!
+            // Header (68) + topY (4) + 3 rows (150) + bottom padding (18) = 240 pt.
+            return min(maxAvailableHeight, 240)
+        }
+    }
 
     private func makeRowIcon(assetName: String, fallbackSymbol: String, size: CGFloat = 22) -> UIImage? {
         if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
@@ -2575,16 +2598,34 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         mainContainer.backgroundColor = .clear
         pageClipContainer.addSubview(mainContainer)
 
-        // V109 (#10): Non-interactive "Seite X" header row seamlessly attached to top of Group 1!
+        // V109 (#10) / V110 (#11): Double-height non-interactive "Seite X" header row with live page preview!
         pageNumberRow.backgroundColor = AppTheme.modeRest
         pageNumberRow.layer.cornerRadius = 25
         pageNumberRow.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         pageNumberRow.isUserInteractionEnabled = false
         mainContainer.addSubview(pageNumberRow)
 
+        pagePreviewShadowWrap.backgroundColor = .clear
+        pagePreviewShadowWrap.layer.shadowColor = UIColor.black.cgColor
+        pagePreviewShadowWrap.layer.shadowOpacity = 0.16
+        pagePreviewShadowWrap.layer.shadowRadius = 6
+        pagePreviewShadowWrap.layer.shadowOffset = CGSize(width: 0, height: 2)
+        pagePreviewShadowWrap.isUserInteractionEnabled = false
+        pageNumberRow.addSubview(pagePreviewShadowWrap)
+
+        pagePreviewImageView.image = pagePreviewImage
+        pagePreviewImageView.backgroundColor = .white
+        pagePreviewImageView.contentMode = .scaleToFill
+        pagePreviewImageView.layer.cornerRadius = 4.5
+        pagePreviewImageView.layer.borderWidth = 0.5
+        pagePreviewImageView.layer.borderColor = UIColor.black.withAlphaComponent(0.12).cgColor
+        pagePreviewImageView.clipsToBounds = true
+        pagePreviewImageView.isUserInteractionEnabled = false
+        pagePreviewShadowWrap.addSubview(pagePreviewImageView)
+
         pageNumberLabel.text = "Seite \(currentPageNumber)"
-        pageNumberLabel.font = AppTheme.futuraDemi(14.5)
-        pageNumberLabel.textColor = AppTheme.muted
+        pageNumberLabel.font = AppTheme.futuraDemi(16)
+        pageNumberLabel.textColor = AppTheme.ink
         pageNumberLabel.textAlignment = .left
         pageNumberRow.addSubview(pageNumberLabel)
 
@@ -2692,6 +2733,10 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         if showBack { backButton.isHidden = false }
         titleLabel.text = headerTitle(for: target)
 
+        // V110 (#10): Dynamically resize popover to fit "Seite drehen" (shrinks smoothly!) and restore on back.
+        preferredContentSize = CGSize(width: 344, height: targetHeight(for: target))
+        onBubbleSizeChange?()
+
         UIView.animate(
             withDuration: 0.28,
             delay: 0,
@@ -2731,13 +2776,34 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         }
 
         let rowH: CGFloat = 50
-        let pageHeaderH: CGFloat = 44
+        // V110 (#11): Double the height of a standard option row (100 pt) with live page thumbnail!
+        let pageHeaderH: CGFloat = rowH * 2
         let listW = max(120, w - 24)
         let topY: CGFloat = 4
 
-        // Main subpage rows (Seite X header visually attached to top of Group 1)
+        // Main subpage rows (double-height Seite X header + thumbnail visually attached to top of Group 1)
         pageNumberRow.frame = CGRect(x: 12, y: topY, width: listW, height: pageHeaderH)
-        pageNumberLabel.frame = CGRect(x: 18, y: 0, width: max(60, listW - 36), height: pageHeaderH)
+        let previewSlot = CGRect(x: 16, y: 10, width: 66, height: pageHeaderH - 20)
+        let fitW: CGFloat
+        let fitH: CGFloat
+        if previewSlot.width * pageAspectRatio <= previewSlot.height {
+            fitW = previewSlot.width
+            fitH = round(fitW * pageAspectRatio)
+        } else {
+            fitH = previewSlot.height
+            fitW = round(fitH / pageAspectRatio)
+        }
+        pagePreviewShadowWrap.frame = CGRect(
+            x: round(previewSlot.midX - fitW * 0.5),
+            y: round(previewSlot.midY - fitH * 0.5),
+            width: fitW,
+            height: fitH)
+        pagePreviewImageView.frame = pagePreviewShadowWrap.bounds
+        pagePreviewShadowWrap.layer.shadowPath = UIBezierPath(
+            roundedRect: pagePreviewShadowWrap.bounds, cornerRadius: 4.5).cgPath
+
+        let labelX = previewSlot.maxX + 14
+        pageNumberLabel.frame = CGRect(x: labelX, y: 0, width: max(60, listW - labelX - 16), height: pageHeaderH)
         let g1Start = topY + pageHeaderH
         mainDivider0.frame = CGRect(x: 12, y: g1Start - 0.5, width: listW, height: 1)
         changeTemplateButton.setRestingFrame(CGRect(x: 12, y: g1Start, width: listW, height: rowH))
@@ -2874,10 +2940,9 @@ final class SettingsModalOverlayView: UIView {
         backgroundColor = .clear
         isMultipleTouchEnabled = true
 
-        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.36)
+        // V110 (#5): Unified dimmed backdrop — tapping outside never dismisses centered modals.
+        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.42)
         backdropView.isUserInteractionEnabled = true
-        let dismissTap = UITapGestureRecognizer(target: self, action: #selector(backdropTapped))
-        backdropView.addGestureRecognizer(dismissTap)
         addSubview(backdropView)
 
         panel.backgroundColor = .clear
@@ -2971,23 +3036,22 @@ final class SettingsModalOverlayView: UIView {
     }
 
     func presentAnimated() {
+        // V110 (#5): Unified centered modal presentation — pure opacity fade, no scale transform.
         backdropView.alpha = 0
         panel.alpha = 0
-        panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.88, initialSpringVelocity: 0.15,
-                       options: [.allowUserInteraction]) {
+        panel.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
-            self.panel.transform = .identity
         }
     }
 
     func dismissAnimated(completion: @escaping () -> Void) {
-        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn]) {
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
             self.panel.alpha = 0
-            self.panel.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
         } completion: { _ in
             self.removeFromSuperview()
             completion()
@@ -2996,10 +3060,6 @@ final class SettingsModalOverlayView: UIView {
 
     @objc private func closeButtonTapped() {
         onInteraction?(closeButton, closeButton.wasPressedByPencil)
-        onDismiss?()
-    }
-
-    @objc private func backdropTapped() {
         onDismiss?()
     }
 }

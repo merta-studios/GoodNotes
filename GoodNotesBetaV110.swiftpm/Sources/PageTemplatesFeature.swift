@@ -1584,13 +1584,23 @@ final class PageTemplateBackgroundView: UIView {
         contentMode = .scaleToFill
         backgroundColor = .white
         if let tiled = layer as? CATiledLayer {
-            tiled.levelsOfDetail = 5
-            tiled.levelsOfDetailBias = 4
+            // V110 (#3): Support sharp vector tiling up to extreme zoom levels on both
+            // active AND passive unfocused pages without vanishing hairlines.
+            tiled.levelsOfDetail = 6
+            tiled.levelsOfDetailBias = 5
             tiled.tileSize = CGSize(width: 512, height: 512)
         }
         stateLock.lock()
         lockedBounds = bounds
         stateLock.unlock()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if let screenScale = window?.screen.scale {
+            contentScaleFactor = screenScale
+            layer.contentsScale = screenScale
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }

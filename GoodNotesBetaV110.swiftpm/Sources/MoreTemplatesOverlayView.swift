@@ -26,7 +26,7 @@ final class SelectionCircleBadge: UIControl {
         circleView.isUserInteractionEnabled = false
         addSubview(circleView)
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+        let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)
         checkImageView.image = UIImage(systemName: "checkmark", withConfiguration: cfg)
         checkImageView.tintColor = .white
         checkImageView.contentMode = .scaleAspectFit
@@ -344,12 +344,12 @@ final class TemplateCardButton: AccessoryButton {
             }
         }
 
-        // V109 (#7): Larger green checkmark badge (Browse) or edit circle (Edit), centered at
-        // the bottom-center of the paper preview!
-        let badgeSize: CGFloat = 28
+        // V110 (#6): Larger green checkmark badge (Browse) or edit circle (Edit), positioned
+        // cleanly HIGHER inside the lower portion of the paper preview!
+        let badgeSize: CGFloat = 32
         let bx = round(previewShadowWrap.frame.midX - badgeSize * 0.5)
-        let by = min(previewArea.maxY - badgeSize * 0.5,
-                     max(3, previewShadowWrap.frame.maxY - badgeSize * 0.5 - 2))
+        let by = round(max(previewShadowWrap.frame.minY + 4,
+                           previewShadowWrap.frame.maxY - badgeSize - 10))
         selectionBadge.frame = CGRect(x: bx, y: by, width: badgeSize, height: badgeSize)
     }
 
@@ -496,17 +496,24 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private let settingsDivider2 = UIView()
     private let settingsDivider3 = UIView()
     private let settingsDivider4 = UIView()
+    private let settingsDivider5 = UIView()
 
-    /// V109 (#7): `"Ohne Rand"` custom switch row (only on Kariert, Kariert Groß, Liniert, Liniert Breit, Millimeterpapier).
+    /// V109 (#7) / V110 (#6): `"Ohne Rand"` custom switch row (animates `0 <-> 46` vertically centered).
     private let borderlessRowView = UIView()
     private let borderlessLabel = UILabel()
     private let borderlessSwitch = PencilSwitch(frame: .zero)
 
-    /// V109 (#7): `"Dicke der Linien"` slider row (`0.1` – `2.0`, default `1.0`) on all templates except `"Leer"` & imported.
-    private let lineThicknessRowView = UIView()
-    private let lineThicknessLabel = UILabel()
-    private let lineThicknessValueLabel = UILabel()
+    /// V110 (#6): `"Dicke der Linien"` dropdown-style option row (value + downward arrow)
+    /// that smoothly expands/collapses `lineThicknessSliderContainer` directly below!
+    private let lineThicknessRowButton = RoundedActionButton(title: "Dicke der Linien", value: "1,0", showsChevron: true)
+    private let lineThicknessSliderContainer = UIView()
     private let lineThicknessSlider = UISlider(frame: .zero)
+    private var isLineThicknessSliderExpanded = false
+    private var showsBorderlessSetting = false
+    private var showsLineThicknessSetting = false
+    private var showsCustomSizeSetting = false
+    private var showsNoSettingsState = false
+    private var hasCompletedInitialHeroLayout = false
 
     /// V109 (#7): Shown in place of hidden paper settings when an imported/custom template is selected.
     private let noSettingsLabel = UILabel()
@@ -660,8 +667,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private func setupUI() {
         backgroundColor = .clear
 
-        // Clicking outside NEVER closes the modal — subtle focus bounce only!
-        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.46)
+        // V110 (#5): Unified dimmed backdrop — tapping outside never dismisses or bounces centered modals.
+        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.42)
         backdropView.isUserInteractionEnabled = true
         let outsideTap = UITapGestureRecognizer(target: self, action: #selector(backdropTappedBounce))
         backdropView.addGestureRecognizer(outsideTap)
@@ -776,30 +783,18 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         configureSettingsDropdownRow(sizeRowButton, position: .top)
         configureSettingsDropdownRow(orientationRowButton, position: .middle)
         configureSettingsDropdownRow(colorRowButton, position: .bottom)
-        heroGraySection.addSubview(sizeRowButton)
-        heroGraySection.addSubview(orientationRowButton)
-        heroGraySection.addSubview(colorRowButton)
+        for row in [sizeRowButton, orientationRowButton, colorRowButton] {
+            row.usesFullPillCorners = false
+            row.customCornerRadius = 23
+            row.clipsToBounds = true
+            heroGraySection.addSubview(row)
+        }
 
-        settingsDivider1.backgroundColor = AppTheme.border
-        settingsDivider1.isUserInteractionEnabled = false
-        heroGraySection.addSubview(settingsDivider1)
-
-        settingsDivider2.backgroundColor = AppTheme.border
-        settingsDivider2.isUserInteractionEnabled = false
-        heroGraySection.addSubview(settingsDivider2)
-
-        settingsDivider3.backgroundColor = AppTheme.border
-        settingsDivider3.isUserInteractionEnabled = false
-        heroGraySection.addSubview(settingsDivider3)
-
-        settingsDivider4.backgroundColor = AppTheme.border
-        settingsDivider4.isUserInteractionEnabled = false
-        heroGraySection.addSubview(settingsDivider4)
-
-        // V109 (#7): `"Ohne Rand"` custom switch row
+        // V109 (#7) / V110 (#6): `"Ohne Rand"` custom switch row (clips cleanly for 0 <-> 46 height animation)
         borderlessRowView.backgroundColor = AppTheme.surface
-        borderlessRowView.layer.cornerRadius = 24
+        borderlessRowView.layer.cornerRadius = 23
         borderlessRowView.layer.maskedCorners = []
+        borderlessRowView.clipsToBounds = true
         heroGraySection.addSubview(borderlessRowView)
 
         borderlessLabel.text = "Ohne Rand"
@@ -811,35 +806,44 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         borderlessSwitch.addTarget(self, action: #selector(borderlessSwitchChanged), for: .valueChanged)
         borderlessRowView.addSubview(borderlessSwitch)
 
-        // V109 (#7): `"Dicke der Linien"` slider row (`0.1` – `2.0`, default `1.0`)
-        lineThicknessRowView.backgroundColor = AppTheme.surface
-        lineThicknessRowView.layer.cornerRadius = 24
-        lineThicknessRowView.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        heroGraySection.addSubview(lineThicknessRowView)
+        // V110 (#6): `"Dicke der Linien"` styled identically to Größe/Ausrichtung/Papierfarbe
+        // (right-aligned value + downward chevron); tapping reveals the inline slider directly below!
+        configureSettingsDropdownRow(lineThicknessRowButton, position: .bottom)
+        lineThicknessRowButton.usesFullPillCorners = false
+        lineThicknessRowButton.customCornerRadius = 23
+        lineThicknessRowButton.clipsToBounds = true
+        lineThicknessRowButton.showsMenuAsPrimaryAction = false
+        lineThicknessRowButton.addTarget(self, action: #selector(toggleLineThicknessSlider), for: .touchUpInside)
+        heroGraySection.addSubview(lineThicknessRowButton)
 
-        lineThicknessLabel.text = "Dicke der Linien"
-        lineThicknessLabel.font = AppTheme.futuraMedium(14)
-        lineThicknessLabel.textColor = AppTheme.ink
-        lineThicknessRowView.addSubview(lineThicknessLabel)
-
-        lineThicknessValueLabel.font = AppTheme.futuraDemi(13.5)
-        lineThicknessValueLabel.textColor = AppTheme.muted
-        lineThicknessValueLabel.textAlignment = .right
-        lineThicknessRowView.addSubview(lineThicknessValueLabel)
+        lineThicknessSliderContainer.backgroundColor = AppTheme.surface
+        lineThicknessSliderContainer.layer.cornerRadius = 23
+        lineThicknessSliderContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        lineThicknessSliderContainer.clipsToBounds = true
+        heroGraySection.addSubview(lineThicknessSliderContainer)
 
         lineThicknessSlider.minimumValue = 0.1
         lineThicknessSlider.maximumValue = 2.0
         lineThicknessSlider.value = Float(selectedLineWidthMultiplier)
         lineThicknessSlider.minimumTrackTintColor = AppTheme.penSelection
         lineThicknessSlider.addTarget(self, action: #selector(lineThicknessChanged), for: .valueChanged)
-        lineThicknessRowView.addSubview(lineThicknessSlider)
+        lineThicknessSliderContainer.addSubview(lineThicknessSlider)
+
+        // V110 (#6): Add ALL five 1pt row dividers STRICTLY ABOVE the white row surfaces
+        // so `"Ohne Rand"`, `"Dicke der Linien"`, and the expanded slider ALWAYS display crisp dividers!
+        for div in [settingsDivider1, settingsDivider2, settingsDivider3, settingsDivider4, settingsDivider5] {
+            div.backgroundColor = AppTheme.border
+            div.isUserInteractionEnabled = false
+            heroGraySection.addSubview(div)
+        }
 
         // V109 (#7): Shown when an imported/custom template is selected (replaces hidden settings).
         noSettingsLabel.text = "Keine Einstellungen verfügbar."
         noSettingsLabel.font = AppTheme.futuraMedium(13.5)
         noSettingsLabel.textColor = AppTheme.muted
         noSettingsLabel.textAlignment = .center
-        noSettingsLabel.isHidden = true
+        noSettingsLabel.alpha = 0
+        noSettingsLabel.isUserInteractionEnabled = false
         heroGraySection.addSubview(noSettingsLabel)
 
         // Inline custom cm fields (shown right under grouped settings when Größe == Benutzerdefiniert)
@@ -847,6 +851,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         customSizeContainer.layer.cornerRadius = 14
         customSizeContainer.layer.borderWidth = 0.6
         customSizeContainer.layer.borderColor = AppTheme.border.cgColor
+        customSizeContainer.clipsToBounds = true
         heroGraySection.addSubview(customSizeContainer)
 
         customWidthLabel.text = "B (cm)"
@@ -1346,16 +1351,23 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     @objc private func borderlessSwitchChanged() {
         selectedBorderless = borderlessSwitch.isOn
-        refreshHeroAndSettings()
+        refreshHeroAndSettings(animated: false)
         refreshAllCategoryPreviews()
+    }
+
+    @objc private func toggleLineThicknessSlider() {
+        guard showsLineThicknessSetting else { return }
+        isLineThicknessSliderExpanded.toggle()
+        refreshHeroAndSettings(animated: true)
     }
 
     @objc private func lineThicknessChanged() {
         let stepped = (Double(lineThicknessSlider.value) * 10.0).rounded() / 10.0
         selectedLineWidthMultiplier = max(0.1, min(2.0, stepped))
-        lineThicknessValueLabel.text = String(format: "%.1f", selectedLineWidthMultiplier)
+        let formatted = String(format: "%.1f", selectedLineWidthMultiplier)
             .replacingOccurrences(of: ".", with: ",")
-        refreshHeroAndSettings()
+        lineThicknessRowButton.setDetailValue(formatted, color: AppTheme.muted)
+        refreshHeroAndSettings(animated: false)
         refreshAllCategoryPreviews()
     }
 
@@ -1376,7 +1388,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     // MARK: - Refresh Browse Hero & Settings
 
-    private func refreshHeroAndSettings() {
+    private func refreshHeroAndSettings(animated: Bool = true) {
         let desc = currentDescriptor
         let scale = UIScreen.main.scale
         heroPreviewImageView.image = PageTemplateRenderer.previewImage(
@@ -1390,43 +1402,42 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let isCustomItem = selectedItem.isCustomImported
         let showBorderless = !isCustomItem && selectedItem.pattern.supportsBorderlessOption
         let showThickness = !isCustomItem && selectedItem.pattern.supportsLineThicknessOption
+        let showCustomSize = !isCustomItem && selectedSize == .custom
+        if !showThickness {
+            isLineThicknessSliderExpanded = false
+        }
+        let showSlider = showThickness && isLineThicknessSliderExpanded
 
-        // V109 (#7): For custom/imported templates, completely HIDE paper settings (do not merely dim)
-        // and display `"Keine Einstellungen verfügbar."` in their place.
-        settingsCaptionLabel.isHidden = isCustomItem
-        sizeRowButton.isHidden = isCustomItem
-        orientationRowButton.isHidden = isCustomItem
-        colorRowButton.isHidden = isCustomItem
-        settingsDivider1.isHidden = isCustomItem
-        settingsDivider2.isHidden = isCustomItem
-        settingsDivider3.isHidden = !(showBorderless || showThickness)
-        settingsDivider4.isHidden = !(showBorderless && showThickness)
-        borderlessRowView.isHidden = !showBorderless
-        lineThicknessRowView.isHidden = !showThickness
-        noSettingsLabel.isHidden = !isCustomItem
+        let layoutChanged = (showsNoSettingsState != isCustomItem) ||
+            (showsBorderlessSetting != showBorderless) ||
+            (showsLineThicknessSetting != showThickness) ||
+            (showsCustomSizeSetting != showCustomSize)
+
+        showsNoSettingsState = isCustomItem
+        showsBorderlessSetting = showBorderless
+        showsLineThicknessSetting = showThickness
+        showsCustomSizeSetting = showCustomSize
 
         if !isCustomItem {
             sizeRowButton.setDetailValue(selectedSize.title, color: AppTheme.muted)
             sizeRowButton.isEnabled = true
-            sizeRowButton.alpha = 1.0
             sizeRowButton.menu = buildSizeMenu()
 
             orientationRowButton.setDetailValue(selectedOrientation.title, color: AppTheme.muted)
             orientationRowButton.isEnabled = true
-            orientationRowButton.alpha = 1.0
             orientationRowButton.menu = buildOrientationMenu()
 
             let colorDisplay: String = (selectedColor == .custom ? "Eigene" : selectedColor.title)
             colorRowButton.setDetailValue(colorDisplay, color: AppTheme.muted)
             colorRowButton.isEnabled = true
-            colorRowButton.alpha = 1.0
             colorRowButton.menu = buildColorMenu()
 
             // Round bottom corners ONLY on the bottom-most visible settings row.
             let bottomCorners: CACornerMask = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
             colorRowButton.layer.maskedCorners = (!showBorderless && !showThickness) ? bottomCorners : []
             borderlessRowView.layer.maskedCorners = (showBorderless && !showThickness) ? bottomCorners : []
-            lineThicknessRowView.layer.maskedCorners = showThickness ? bottomCorners : []
+            lineThicknessRowButton.layer.maskedCorners = (showThickness && !showSlider) ? bottomCorners : []
+            lineThicknessSliderContainer.layer.maskedCorners = bottomCorners
 
             if borderlessSwitch.isOn != selectedBorderless {
                 borderlessSwitch.isOn = selectedBorderless
@@ -1434,11 +1445,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             if !lineThicknessSlider.isTracking {
                 lineThicknessSlider.value = Float(selectedLineWidthMultiplier)
             }
-            lineThicknessValueLabel.text = String(format: "%.1f", selectedLineWidthMultiplier)
+            let formatted = String(format: "%.1f", selectedLineWidthMultiplier)
                 .replacingOccurrences(of: ".", with: ",")
+            lineThicknessRowButton.setDetailValue(formatted, color: AppTheme.muted)
         }
 
-        customSizeContainer.isHidden = isCustomItem || selectedSize != .custom
         if !customWidthField.isFirstResponder {
             customWidthField.text = String(format: "%.1f", customWidthMM / 10.0)
         }
@@ -1452,7 +1463,25 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 card.isSelectedCard = (card.itemID == selectedItem.id)
             }
         }
-        setNeedsLayout()
+
+        let shouldAnimate = animated && window != nil && hasCompletedInitialHeroLayout &&
+            (layoutChanged || lineThicknessRowButton.arrowFlipped != showSlider)
+        if shouldAnimate {
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0,
+                usingSpringWithDamping: 0.88,
+                initialSpringVelocity: 0.12,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.lineThicknessRowButton.arrowFlipped = showSlider
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+            }
+        } else {
+            lineThicknessRowButton.arrowFlipped = showSlider
+            setNeedsLayout()
+        }
     }
 
     private func refreshAllCategoryPreviews() {
@@ -2198,49 +2227,65 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
         // --- Upper Gray Section (Browse Mode Only) ---
         if mode == .browse {
-            let isCustomItem = selectedItem.isCustomImported
-            let showCustomSize = !customSizeContainer.isHidden
-            let showBorderless = !borderlessRowView.isHidden
-            let showThickness = !lineThicknessRowView.isHidden
+            let isCustomItem = showsNoSettingsState
+            let showBorderless = !isCustomItem && showsBorderlessSetting
+            let showThickness = !isCustomItem && showsLineThicknessSetting
+            let showSlider = showThickness && isLineThicknessSliderExpanded
+            let showCustomSize = !isCustomItem && showsCustomSizeSetting
             let isCompact = panelW < 520
             let rowH: CGFloat = 46
-            let thicknessRowH: CGFloat = 68
+            let sliderRowH: CGFloat = 48
+            let customSizeH: CGFloat = 44
             let rowsTotalH: CGFloat
             if isCustomItem {
-                rowsTotalH = 44
+                rowsTotalH = 0
             } else {
                 rowsTotalH = rowH * 3
                     + (showBorderless ? rowH : 0)
-                    + (showThickness ? thicknessRowH : 0)
-                    + (showCustomSize ? 52 : 0)
+                    + (showThickness ? rowH : 0)
+                    + (showSlider ? sliderRowH : 0)
+                    + (showCustomSize ? (customSizeH + 8) : 0)
             }
 
             if isCompact {
+                // V110 (#6): Constant gray hero height — never jumps when settings appear/disappear!
+                let grayH: CGFloat = 564
+                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
+
                 let topCapY: CGFloat = 16
                 heroTopCaptionLabel.frame = CGRect(x: sidePad, y: topCapY, width: panelW - sidePad * 2, height: 18)
-                let previewArea = CGRect(x: (panelW - 150) * 0.5, y: topCapY + 24, width: 150, height: 170)
+                let previewArea = CGRect(x: (panelW - 150) * 0.5, y: topCapY + 24, width: 150, height: 162)
                 layoutFittedPreview(heroPreviewImageView, shadowWrap: heroPreviewShadowWrap, in: previewArea)
                 heroBottomTypeLabel.frame = CGRect(x: sidePad, y: previewArea.maxY + 8, width: panelW - sidePad * 2, height: 18)
 
-                let setY = heroBottomTypeLabel.frame.maxY + 14
-                if isCustomItem {
-                    noSettingsLabel.frame = CGRect(x: sidePad, y: setY + 8, width: panelW - sidePad * 2, height: 28)
-                    let grayH = setY + 48
-                    heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
-                    cursorY = grayH
-                } else {
-                    settingsCaptionLabel.frame = CGRect(x: sidePad + 4, y: setY, width: panelW - sidePad * 2, height: 18)
-                    layoutSettingsGroup(x: sidePad, y: setY + 22, width: panelW - sidePad * 2,
-                                        rowH: rowH, thicknessRowH: thicknessRowH, showCustomSize: showCustomSize)
-                    let grayH = setY + 22 + rowsTotalH + 20
-                    heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
-                    cursorY = grayH
-                }
+                let settingsBandTop = heroBottomTypeLabel.frame.maxY + 10
+                let settingsBandH = max(120, grayH - settingsBandTop - 12)
+                let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
+                let setY = round(settingsBandTop + (settingsBandH - settingsBlockH) * 0.5)
+                noSettingsLabel.frame = CGRect(x: sidePad,
+                                               y: round(settingsBandTop + (settingsBandH - 28) * 0.5),
+                                               width: panelW - sidePad * 2, height: 28)
+                noSettingsLabel.alpha = isCustomItem ? 1 : 0
+                settingsCaptionLabel.frame = CGRect(x: sidePad + 4, y: setY,
+                                                    width: panelW - sidePad * 2,
+                                                    height: isCustomItem ? 0 : 18)
+                settingsCaptionLabel.alpha = isCustomItem ? 0 : 1
+                layoutSettingsGroup(x: sidePad, y: setY + (isCustomItem ? 0 : 22),
+                                    width: panelW - sidePad * 2,
+                                    rowH: rowH, sliderRowH: sliderRowH, customSizeH: customSizeH,
+                                    isCustomItem: isCustomItem,
+                                    showBorderless: showBorderless,
+                                    showThickness: showThickness,
+                                    showSlider: showSlider,
+                                    showCustomSize: showCustomSize)
+                cursorY = grayH
             } else {
                 let leftColW = min(244, round(panelW * 0.36))
                 let rightX = sidePad + leftColW + 18
                 let rightW = panelW - rightX - sidePad
-                let grayH: CGFloat = max(296, rowsTotalH + 64)
+                // V110 (#6): Generous constant gray hero height so the rear gray area NEVER
+                // resizes regardless of which template options or inline slider are visible!
+                let grayH: CGFloat = 382
                 heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
 
                 // Left: "Papier" above, large preview centered, template type below
@@ -2257,20 +2302,28 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 heroBottomTypeLabel.frame = CGRect(
                     x: sidePad, y: previewArea.maxY + 10, width: leftColW, height: 18)
 
-                // Right: VERTICALLY CENTERED "Papier Einstellungen:" + grouped options,
-                // OR centered "Keine Einstellungen verfügbar." for custom/imported templates.
-                if isCustomItem {
-                    noSettingsLabel.frame = CGRect(x: rightX, y: round((grayH - 28) * 0.5), width: rightW, height: 28)
-                } else {
-                    let settingsBlockH = 22 + rowsTotalH
-                    let rightTopY = round((grayH - settingsBlockH) * 0.5)
-                    settingsCaptionLabel.frame = CGRect(x: rightX + 6, y: rightTopY, width: rightW - 6, height: 18)
-                    layoutSettingsGroup(x: rightX, y: rightTopY + 22, width: rightW,
-                                        rowH: rowH, thicknessRowH: thicknessRowH, showCustomSize: showCustomSize)
-                }
+                // Right: VERTICALLY CENTERED "Papier Einstellungen:" + animated 0 <-> targetHeight rows,
+                // OR vertically centered "Keine Einstellungen verfügbar." for custom/imported templates.
+                noSettingsLabel.frame = CGRect(x: rightX, y: round((grayH - 28) * 0.5), width: rightW, height: 28)
+                noSettingsLabel.alpha = isCustomItem ? 1 : 0
+                let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
+                let rightTopY = round((grayH - settingsBlockH) * 0.5)
+                settingsCaptionLabel.frame = CGRect(x: rightX + 6, y: rightTopY,
+                                                    width: rightW - 6,
+                                                    height: isCustomItem ? 0 : 18)
+                settingsCaptionLabel.alpha = isCustomItem ? 0 : 1
+                layoutSettingsGroup(x: rightX, y: rightTopY + (isCustomItem ? 0 : 22),
+                                    width: rightW,
+                                    rowH: rowH, sliderRowH: sliderRowH, customSizeH: customSizeH,
+                                    isCustomItem: isCustomItem,
+                                    showBorderless: showBorderless,
+                                    showThickness: showThickness,
+                                    showSlider: showSlider,
+                                    showCustomSize: showCustomSize)
 
                 cursorY = grayH
             }
+            hasCompletedInitialHeroLayout = true
         }
 
         // --- Lower Light Section ("Papier Vorlagen" + "Bearbeiten" + Categories) ---
@@ -2367,45 +2420,88 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func layoutSettingsGroup(x: CGFloat, y: CGFloat, width: CGFloat,
-                                     rowH: CGFloat, thicknessRowH: CGFloat, showCustomSize: Bool) {
+                                     rowH: CGFloat, sliderRowH: CGFloat, customSizeH: CGFloat,
+                                     isCustomItem: Bool,
+                                     showBorderless: Bool,
+                                     showThickness: Bool,
+                                     showSlider: Bool,
+                                     showCustomSize: Bool) {
         var cy = y
-        sizeRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: rowH))
-        cy += rowH
-        settingsDivider1.frame = CGRect(x: x, y: cy, width: width, height: 1)
-        orientationRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: rowH))
-        cy += rowH
-        settingsDivider2.frame = CGRect(x: x, y: cy, width: width, height: 1)
-        colorRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: rowH))
-        cy += rowH
+        let baseH: CGFloat = isCustomItem ? 0 : rowH
+        let baseAlpha: CGFloat = isCustomItem ? 0 : 1
 
-        if !borderlessRowView.isHidden {
-            settingsDivider3.frame = CGRect(x: x, y: cy, width: width, height: 1)
-            borderlessRowView.frame = CGRect(x: x, y: cy, width: width, height: rowH)
-            let swW: CGFloat = 52
-            let swH: CGFloat = 30
-            borderlessLabel.frame = CGRect(x: 18, y: 0, width: max(60, width - swW - 38), height: rowH)
-            borderlessSwitch.frame = CGRect(x: width - swW - 14, y: (rowH - swH) * 0.5, width: swW, height: swH)
-            cy += rowH
-        }
+        sizeRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: baseH))
+        sizeRowButton.alpha = baseAlpha
+        sizeRowButton.isUserInteractionEnabled = !isCustomItem
+        cy += baseH
 
-        if !lineThicknessRowView.isHidden {
-            let div = borderlessRowView.isHidden ? settingsDivider3 : settingsDivider4
-            div.frame = CGRect(x: x, y: cy, width: width, height: 1)
-            lineThicknessRowView.frame = CGRect(x: x, y: cy, width: width, height: thicknessRowH)
-            let valW: CGFloat = 44
-            lineThicknessLabel.frame = CGRect(x: 18, y: 7, width: max(80, width - valW - 36), height: 20)
-            lineThicknessValueLabel.frame = CGRect(x: width - valW - 18, y: 7, width: valW, height: 20)
-            lineThicknessSlider.frame = CGRect(x: 16, y: 31, width: max(80, width - 32), height: 30)
-            cy += thicknessRowH
-        }
+        settingsDivider1.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
+        settingsDivider1.alpha = baseAlpha
 
+        orientationRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: baseH))
+        orientationRowButton.alpha = baseAlpha
+        orientationRowButton.isUserInteractionEnabled = !isCustomItem
+        cy += baseH
+
+        settingsDivider2.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
+        settingsDivider2.alpha = baseAlpha
+
+        colorRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: baseH))
+        colorRowButton.alpha = baseAlpha
+        colorRowButton.isUserInteractionEnabled = !isCustomItem
+        cy += baseH
+
+        // V110 (#6): `"Ohne Rand"` row with dedicated top divider (`settingsDivider3`) and 0 <-> rowH animation
+        let borderlessH: CGFloat = showBorderless ? rowH : 0
+        settingsDivider3.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
+        settingsDivider3.alpha = showBorderless ? 1 : 0
+        borderlessRowView.frame = CGRect(x: x, y: cy, width: width, height: borderlessH)
+        borderlessRowView.alpha = showBorderless ? 1 : 0
+        borderlessRowView.isUserInteractionEnabled = showBorderless
+        let swW: CGFloat = 52
+        let swH: CGFloat = 30
+        borderlessLabel.frame = CGRect(x: 18, y: (borderlessH - rowH) * 0.5,
+                                       width: max(60, width - swW - 38), height: rowH)
+        borderlessSwitch.frame = CGRect(x: width - swW - 14, y: (borderlessH - swH) * 0.5,
+                                        width: swW, height: swH)
+        cy += borderlessH
+
+        // V110 (#6): `"Dicke der Linien"` dropdown row with dedicated top divider (`settingsDivider4`)
+        let thicknessH: CGFloat = showThickness ? rowH : 0
+        settingsDivider4.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
+        settingsDivider4.alpha = showThickness ? 1 : 0
+        lineThicknessRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: thicknessH))
+        lineThicknessRowButton.alpha = showThickness ? 1 : 0
+        lineThicknessRowButton.isUserInteractionEnabled = showThickness
+        cy += thicknessH
+
+        // V110 (#6): Expandable inline slider directly under `"Dicke der Linien"` with top divider (`settingsDivider5`)
+        let curSliderH: CGFloat = showSlider ? sliderRowH : 0
+        settingsDivider5.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
+        settingsDivider5.alpha = showSlider ? 1 : 0
+        lineThicknessSliderContainer.frame = CGRect(x: x, y: cy, width: width, height: curSliderH)
+        lineThicknessSliderContainer.alpha = showSlider ? 1 : 0
+        lineThicknessSliderContainer.isUserInteractionEnabled = showSlider
+        lineThicknessSlider.frame = CGRect(x: 16, y: (curSliderH - 30) * 0.5,
+                                           width: max(80, width - 32), height: 30)
+        cy += curSliderH
+
+        // Custom cm fields (animates 0 <-> customSizeH below the settings group)
+        let customGap: CGFloat = showCustomSize ? 8 : 0
+        let curCustomH: CGFloat = showCustomSize ? customSizeH : 0
+        customSizeContainer.frame = CGRect(x: x, y: cy + customGap, width: width, height: curCustomH)
+        customSizeContainer.alpha = showCustomSize ? 1 : 0
+        customSizeContainer.isUserInteractionEnabled = showCustomSize
         if showCustomSize {
-            cy += 8
-            customSizeContainer.frame = CGRect(x: x, y: cy, width: width, height: 44)
             layoutCmFields(in: customSizeContainer,
                            wLbl: customWidthLabel, wField: customWidthField,
                            timesLbl: customTimesLabel,
                            hLbl: customHeightLabel, hField: customHeightField)
+        }
+
+        // Keep all 5 crisp 1pt dividers strictly above the white row surfaces.
+        for div in [settingsDivider1, settingsDivider2, settingsDivider3, settingsDivider4, settingsDivider5] {
+            heroGraySection.bringSubviewToFront(div)
         }
     }
 
@@ -2525,15 +2621,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         host.addSubview(self)
         setNeedsLayout()
         layoutIfNeeded()
+        // V110 (#5): Unified centered modal presentation — pure opacity fade, no scale transform.
         backdropView.alpha = 0
         panel.alpha = 0
-        panel.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.16,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        panel.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
-            self.panel.transform = .identity
         }
     }
 
@@ -2541,11 +2636,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperDragAutoScrollLink?.invalidate()
         paperDragAutoScrollLink = nil
         endEditing(true)
-        UIView.animate(withDuration: 0.18, delay: 0,
+        UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
             self.panel.alpha = 0
-            self.panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
         } completion: { _ in
             self.removeFromSuperview()
             completion?()
@@ -2555,15 +2649,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     // MARK: - Actions
 
     @objc private func backdropTappedBounce() {
+        // V110 (#5): Tapping dimmed backdrop never dismisses or scales centered modals.
         endEditing(true)
-        UIView.animate(withDuration: 0.09, animations: {
-            self.panel.transform = CGAffineTransform(scaleX: 1.012, y: 1.012)
-        }) { _ in
-            UIView.animate(withDuration: 0.16, delay: 0,
-                           usingSpringWithDamping: 0.72, initialSpringVelocity: 0.2) {
-                self.panel.transform = .identity
-            }
-        }
     }
 
     @objc private func closeTapped() {

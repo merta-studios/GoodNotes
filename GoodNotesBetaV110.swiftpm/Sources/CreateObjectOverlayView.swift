@@ -55,7 +55,7 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
         super.init(frame: .zero)
         backgroundColor = .clear
 
-        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.38)
+        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.42)
         backdrop.addTarget(self, action: #selector(tappedBackdrop), for: .touchUpInside)
         addSubview(backdrop)
 
@@ -349,10 +349,9 @@ final class CreateObjectOverlayView: UIView, UITextFieldDelegate {
     }
 
     @objc private func tappedBackdrop() {
+        // V110 (#5): Tapping dimmed backdrop never dismisses centered modal windows (only closes keyboard).
         if nameField.isFirstResponder {
             nameField.resignFirstResponder()
-        } else {
-            onClose?()
         }
     }
 

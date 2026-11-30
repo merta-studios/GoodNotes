@@ -164,6 +164,10 @@ final class PassivePageSlotView: UIView {
     var renderedBucketWidth: Int = 0
     var pendingRequestToken: UInt64 = 0
 
+    /// V110 (#3): Native `CATiledLayer` paper template surface beneath the passive ink bitmap
+    /// so lined/grid/dotted/staff/imported page templates stay razor-sharp at ALL zoom levels
+    /// on unfocused pages and hairlines never vanish!
+    let templateView = PageTemplateBackgroundView(frame: .zero)
     let imageView = UIImageView()
 
     override init(frame: CGRect) {
@@ -172,7 +176,11 @@ final class PassivePageSlotView: UIView {
         isUserInteractionEnabled = false
         MultiPageShadowStyle.clear(from: layer)
 
+        templateView.isUserInteractionEnabled = false
+        addSubview(templateView)
+
         imageView.backgroundColor = .clear
+        imageView.isOpaque = false
         imageView.contentMode = .scaleToFill
         imageView.clipsToBounds = true
         addSubview(imageView)
@@ -187,6 +195,7 @@ final class PassivePageSlotView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        templateView.frame = bounds
         imageView.frame = bounds
     }
 
@@ -196,6 +205,7 @@ final class PassivePageSlotView: UIView {
         renderedBucketWidth = 0
         pendingRequestToken = 0
         imageView.image = nil
+        templateView.template = .defaultBlankA5
     }
 }
 
@@ -206,6 +216,7 @@ final class PageRenderCache {
         let pageIndex: Int
         let revision: UInt64
         let bucketWidth: Int
+        let inkOnly: Bool
     }
 
     private let maxEntries: Int
@@ -219,7 +230,7 @@ final class PageRenderCache {
         return q
     }()
     private var inFlightOperations: [Int: Operation] = [:]
-    /// V109 (#4): Tracks active in-flight `(pageIndex, revision, bucketWidth)` keys and coalesced
+    /// V109 (#4): Tracks active in-flight `(pageIndex, revision, bucketWidth, inkOnly)` keys and coalesced
     /// completions so 120 Hz scroll/zoom updates NEVER cancel & restart identical passive renders.
     private var inFlightKeys: [Int: CacheKey] = [:]
     private var inFlightCompletions: [Int: [(UIImage?) -> Void]] = [:]
@@ -252,17 +263,18 @@ final class PageRenderCache {
         return 2600
     }
 
-    func cachedImage(pageIndex: Int, revision: UInt64, bucketWidth: Int) -> UIImage? {
-        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth)
+    func cachedImage(pageIndex: Int, revision: UInt64, bucketWidth: Int, inkOnly: Bool = false) -> UIImage? {
+        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
         if let img = entries[key] {
             touch(key)
             return img
         }
-        // Fallback: return the highest-resolution cached image for the exact same page+revision
+        // Fallback: return the highest-resolution cached image for the exact same page+revision+mode
         // immediately while a sharper bucket renders in the background (zero white flash).
         var bestKey: CacheKey?
         var bestImg: UIImage?
-        for (existingKey, img) in entries where existingKey.pageIndex == pageIndex && existingKey.revision == revision {
+        for (existingKey, img) in entries where existingKey.pageIndex == pageIndex &&
+            existingKey.revision == revision && existingKey.inkOnly == inkOnly {
             if bestKey == nil || existingKey.bucketWidth > bestKey!.bucketWidth {
                 bestKey = existingKey
                 bestImg = img
@@ -275,8 +287,8 @@ final class PageRenderCache {
         return nil
     }
 
-    func store(_ image: UIImage, pageIndex: Int, revision: UInt64, bucketWidth: Int) {
-        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth)
+    func store(_ image: UIImage, pageIndex: Int, revision: UInt64, bucketWidth: Int, inkOnly: Bool = false) {
+        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
         // Drop stale revisions for this page index first.
         let staleKeys = entries.keys.filter { $0.pageIndex == pageIndex && $0.revision != revision }
         for stale in staleKeys {
@@ -291,6 +303,8 @@ final class PageRenderCache {
     func invalidate(pageIndex: Int) {
         inFlightOperations[pageIndex]?.cancel()
         inFlightOperations.removeValue(forKey: pageIndex)
+        inFlightKeys.removeValue(forKey: pageIndex)
+        inFlightCompletions.removeValue(forKey: pageIndex)
         let keys = entries.keys.filter { $0.pageIndex == pageIndex }
         for key in keys {
             entries.removeValue(forKey: key)
@@ -323,14 +337,15 @@ final class PageRenderCache {
                        strokes: [InkStroke],
                        template: PageTemplateDescriptor = .defaultBlankA5,
                        bucketWidth: Int,
+                       inkOnly: Bool = false,
                        completion: @escaping (UIImage?) -> Void) {
-        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth)
+        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
         if let hit = entries[key] {
             touch(key)
             completion(hit)
             return
         }
-        // V109 (#4): If this exact `(pageIndex, revision, bucketWidth)` is already rendering,
+        // V109 (#4): If this exact `(pageIndex, revision, bucketWidth, inkOnly)` is already rendering,
         // coalesce the completion callback instead of canceling and restarting the render loop!
         if inFlightKeys[pageIndex] == key,
            let existing = inFlightOperations[pageIndex], !existing.isCancelled {
@@ -348,7 +363,8 @@ final class PageRenderCache {
             let rendered = PassivePageRenderer.render(
                 strokes: strokes,
                 template: template,
-                pixelSize: CGSize(width: pixelW, height: pixelH))
+                pixelSize: CGSize(width: pixelW, height: pixelH),
+                includeTemplate: !inkOnly)
             guard !op.isCancelled else { return }
             DispatchQueue.main.async {
                 guard let self, !op.isCancelled else { return }
@@ -361,7 +377,7 @@ final class PageRenderCache {
                     callbacks = []
                 }
                 if let rendered {
-                    self.store(rendered, pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth)
+                    self.store(rendered, pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
                 }
                 for cb in callbacks {
                     cb(rendered)
@@ -391,15 +407,21 @@ final class PageRenderCache {
 enum PassivePageRenderer {
     static func render(strokes: [InkStroke],
                        template: PageTemplateDescriptor = .defaultBlankA5,
-                       pixelSize: CGSize) -> UIImage? {
+                       pixelSize: CGSize,
+                       includeTemplate: Bool = true) -> UIImage? {
         guard pixelSize.width >= 8, pixelSize.height >= 8 else { return nil }
+        if !includeTemplate && strokes.isEmpty { return nil }
         let format = UIGraphicsImageRendererFormat()
-        format.opaque = true
+        format.opaque = includeTemplate
         format.scale = 1
         return UIGraphicsImageRenderer(size: pixelSize, format: format).image { renderer in
             let ctx = renderer.cgContext
             let frame = CGRect(origin: .zero, size: pixelSize)
-            PageTemplateRenderer.draw(template: template, in: ctx, frame: frame)
+            if includeTemplate {
+                PageTemplateRenderer.draw(template: template, in: ctx, frame: frame)
+            } else {
+                ctx.clear(frame)
+            }
             guard !strokes.isEmpty else { return }
 
             ctx.setAllowsAntialiasing(true)
