@@ -1,8 +1,12 @@
-name: Build Sideloadly IPA (Manual Only)
+name: Build Sideloadly IPA (On-Demand Only)
 
-# IMPORTANT: Strictly manual on-demand trigger ONLY!
-# Never add push, pull_request, or schedule triggers here — macOS runners cost
-# billing minutes and this workflow must ONLY run when explicitly requested.
+# IMPORTANT: Strictly on-demand trigger ONLY!
+# Runs ONLY when:
+#   1. Manually dispatched via GitHub Actions UI ("Run workflow"), OR
+#   2. A merge to `main` explicitly updates `.github/ipa-build-trigger.txt`
+#      (ONLY allowed when the user explicitly requests building an IPA!).
+# Normal code pushes and pull requests NEVER touch `.github/ipa-build-trigger.txt`
+# and therefore NEVER consume macOS billing minutes.
 on:
   workflow_dispatch:
     inputs:
@@ -19,6 +23,11 @@ on:
         required: false
         default: "de.mertastudios.goodnotes.betav29"
         type: string
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/ipa-build-trigger.txt'
 
 permissions:
   contents: read

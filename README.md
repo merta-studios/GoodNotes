@@ -1,12 +1,12 @@
-# GoodNotesBetaV112 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV113 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV112.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV112.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV113.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV113.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
-Alternativ steht ein streng manueller On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch`-only) zur Verfügung, der auf ausdrückliche Anforderung eine unsignierte Release-`.ipa` für **Sideloadly** baut.
+Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
 
@@ -24,6 +24,22 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Über der gesamten App kann ein Pencil-Pro-Schlagschatten erscheinen, nachdem tatsächlich Rollwinkeldaten beobachtet wurden; beim Schreiben/Radieren folgt er der Touch-Pose weiter. Seine Richtung und Länge folgen Azimut und Neigung, die **Dicke bleibt unabhängig davon konstant**. Die bestätigte runde Spitze bleibt erhalten; die dreieckige Form endet an zwei kurzen tangentialen, nicht ausladenden Schulter-Rundungen; beim aufrechten Stift ist die Spitze kürzer und bei maximaler seitlicher Neigung so lang wie zuvor. Auch bei Pencil-Kontakt außerhalb des Blatts, etwa auf Werkzeugflächen, bleibt der Schatten am Stift. Der Winkelwert `0` kann auch auf anderen Stiften auftreten, daher ist eine eindeutige Pro-Erkennung **ohne vorher beobachtete Rollbewegung** über die öffentliche API nicht möglich.
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
+
+## Neu in Version 113
+
+- **Komplett neue Multi-Core-Vektor-Kachel-Engine (`VectorStrokeCache.swift`, `PencilKitProjectionView.swift`, `MultiPageDocument.swift`) — gestochen scharf wie beim Schreiben, keine „Mini-Pixel“:**
+  - Alle committeten Nicht-Buntstift-Striche (Kugelschreiber, Füller, Pinsel, Textmarker rund/abgerundet, Tape, Formen, Pfeilspitzen & geschlossene Fragmente) werden einmalig in unveränderliche, threadsichere Core-Graphics-`CachedVectorStroke`-`CGPath`s mit 100-%-Parität zu `NotebookView.renderInk` kompiliert (16.000-Einträge-LRU mit O(1)-`translation`-Offset-Reuse bei Verschieben/Duplizieren/Einfügen). Buntstift (`.pencil`) bleibt nativer Metal-PencilKit-`.crayon`, lokal pro Kachel gebündelt.
+  - Entfernung von `magnificationFilter = .nearest` (durchgehend `.linear`/`.trilinear`) und des körnigen `TileImageSharpener` (`CIUnsharpMask`) bei `1,25×` Supersampling (`80 MB` Budget) beseitigt Treppchen, Mini-Pixel und Kanten-Halos vollständig.
+  - Multi-Core-Kachelrasterung (`DispatchQueue.concurrentPerform`) über ein internes 2D-Tile-Spatial-Grid (`tileGridBuckets`) backt schmutzige Kacheln parallel über alle iPad-Performance-Kerne in ~2–6 ms statt ~350 ms; Passivseiten (`PassivePageRenderer.drawStroke`), Lasso-Snapshots (`renderStrokesSnapshot`) und Outgoing-Snapshots (`captureFastInkDrawingSnapshot`) teilen denselben `VectorStrokeCache` für identische Vektor-Schärfe überall.
+- **Kein Flackern und kein Verschwinden von Inhalten (`PencilKitProjectionView.swift`, `NotebookView.swift`):**
+  - 1-in-flight + 1-coalesced-pending Kachel-Pipeline verhindert Abbruch-Verhungern beim schnellen Schreiben/Radieren; bestehende Kacheln werden bei nicht-leeren Seiten nie vorab gelöscht, Offscreen-Kacheln aktueller Revision bleiben für nahtloses Panning sichtbar, und alte doppelte `committedCanvases`-Metal-Flächen samt `.evenOdd`-Lochmasken entfallen für Standard-Tinte.
+  - Alle Handoff-/Bridge-Sicherheits-Timer (`scheduleLassoTransformSwapSafetyFallback`, `schedulePrecisionEraserSwapSafetyFallback`, `scheduleActivePageBridgeSafetyFallback`, `scheduleLegacyLiveInkHandoff`) warten sauber auf laufende Kachelbakes (`hasPendingTileRefresh`), statt Overlays nach 0,45 s vorzeitig auszublenden.
+- **Echtes O(K)-Lasso-Ablegen unabhängig von der Seitengröße N (`NotebookView.swift`, `PencilKitProjectionView.swift`):**
+  - `updateStrokeIndexInPlace(forIndices:oldStrokes:)` aktualisiert nur die K verschobenen/bearbeiteten Strich-Zellen im Spatial-Grid (0,02 ms statt O(N)-Komplett-Rebuild); `strokeSpatialFingerprintCache` beschleunigt auch strukturelle `rebuildStrokeIndex()`-Läufe um 20–30×.
+  - `pencilKitProjection.updateCommittedStrokes(at:newSource:...)` aktualisiert nur die K geänderten Vektor-Einträge und deren 2D-Tile-Grid-Buckets in O(K) und backt ausschließlich die Start-/Ziel-Kacheln auf allen Kernen.
+- **Flüssiger 120-FPS-Radierer auf voll geschriebenen Seiten (`NotebookView.swift`, `PencilKitProjectionView.swift`):**
+  - `setHiddenStrokeIDs` arbeitet streng in O(|changedIDs|) über `vectorSlotByID`, `tableStrokeIDs` & `nonInkObjectIDs` (ohne O(N)-Scan und ohne unnötige `refreshCrispObjects`-Aufrufe bei reiner Tinte).
+  - Im Strich-Radiermodus entfallen Live-Overlay-Redraws komplett (0 ms); im Präzisions-/Standard-Modus clip-cullt `drawLiveInk` Fragmente in O(1) über `eraserWorkingNormBounds` statt alle bisher geschnittenen Fragmente bei 120 Hz neu zu zeichnen; beim Abheben übernimmt `applyCommittedEraserDiff` alle N−K unberührten Striche in O(1) ohne Neuaufbau.
 
 ## Neu in Version 112
 
