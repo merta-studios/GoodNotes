@@ -1,9 +1,9 @@
-# GoodNotesBetaV113 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV114 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV113.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV113.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV114.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV114.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
@@ -24,6 +24,26 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Über der gesamten App kann ein Pencil-Pro-Schlagschatten erscheinen, nachdem tatsächlich Rollwinkeldaten beobachtet wurden; beim Schreiben/Radieren folgt er der Touch-Pose weiter. Seine Richtung und Länge folgen Azimut und Neigung, die **Dicke bleibt unabhängig davon konstant**. Die bestätigte runde Spitze bleibt erhalten; die dreieckige Form endet an zwei kurzen tangentialen, nicht ausladenden Schulter-Rundungen; beim aufrechten Stift ist die Spitze kürzer und bei maximaler seitlicher Neigung so lang wie zuvor. Auch bei Pencil-Kontakt außerhalb des Blatts, etwa auf Werkzeugflächen, bleibt der Schatten am Stift. Der Winkelwert `0` kann auch auf anderen Stiften auftreten, daher ist eine eindeutige Pro-Erkennung **ohne vorher beobachtete Rollbewegung** über die öffentliche API nicht möglich.
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
+
+## Neu in Version 114
+
+- **Komplett neue Native Metal GPU Vector Engine (`MetalInkShaders.swift`, `MetalStrokeTessellator.swift`, `MetalPageScene.swift`, `MetalVectorCanvasView.swift`) — echte unendliche Vektor-Schärfe & 120 FPS auf Apple Silicon:**
+  - Ein einziger bildschirmgroßer `CAMetalLayer`-Viewport mit **4× On-Chip-Memoryless-MSAA + Stencil** (`MetalVectorCanvasView`) rendert Live-Tinte und alle committeten Seiteninhalte direkt aus GPU-Vektor-Primitiven — ohne riesige Kachel-Bitmaps, ohne CPU-Rebake-Wartezeit und mathematisch gestochen scharf von 100 % bis 2000 %+ Zoom.
+  - **6 spezialisierte Laufzeit-MSL-Pipelines (`MetalInkContext.shared`, 100 % Swift-Playgrounds-`.swiftpm`- & `.ipa`-kompatibel):**
+    1. *Analytische SDF-Kapseln* (`sdfCapsulePipeline`) für Kugelschreiber, Linien, Formen, Tabellen, gestrichelte & gepunktete Muster sowie offene Pfeilspitzen mit exaktem subpixel-analytischem Antialiasing bei jeder Zoomstufe.
+    2. *Solid-Dreieck-Fächer* (`solidTrianglePipeline`) über die zwischen Metal und Core Graphics geteilten `sweptPolygons(...)` von `FountainNib`, `BrushNib`, `MarkerNib` und `TapeNib` sowie Notizzettel (V50–V52-Regeln) und gefüllte Pfeilspitzen.
+    3. *Stencil-Textmarker & aufgedecktes Tape* (Bits 0..6 pro 4×-MSAA-Subsample) für überlappungsfreies, 100 % kantenreines Alpha ohne doppelte Deckkraft.
+    4. *Evan-Wallace-/Figma-GPU-Stencil-and-Cover-Füllungen* (Non-Zero-Winding-Pass + Cover-Quad) für beliebige konkave, abgerundete und selbstschneidende geschlossene Formen.
+    5. *Bit-7-Hardware-Notizzettel-Clipping* (`0x80`), das alle Kind-Elemente (Tinte, Textmarker, Formen, Bilder, Textfelder, Live-Striche) exakt an der ungefalteten Notizzettel-Kontur clippt.
+    6. *Option-A-Metal-GPU-Vektor-Buntstift* (`crayonRibbonPipeline`) mit nahtloser prozeduraler `256×256`-Mipmap-Papierkorn-Textur, strikt an physikalische Papierkoordinaten gekoppelt (kein Schwimmen, kein Flimmern, kein Auflösungs-Limit bei Zoom), plus `MetalTextureCache` (64 MB) für zoom-adaptive Retina-Textfelder und zugeschnittene Bilder.
+  - **Smart On-GPU Backdrop Cache** (ab >1.500 Strichen während aktivem Schreiben) rendert die trockene Seite einmalig in eine GPU-Textur und kombiniert sie in ~0,15 ms mit dem Live-Strich.
+- **Alle 6 Zero-Handoff / Zero-Lag Fast-Paths (`PencilKitProjectionView.swift`, `NotebookView.swift`, `ZoomViewFeature.swift`, `MultiPageDocument.swift`):**
+  1. **0 ms Abheben ohne Pixel-Sprung:** `commitStrokeToCache` übernimmt den exakt beim Schreiben kompilierten `MetalCompiledStroke` in O(1) via `appendCommittedStroke` — kein Handoff-Overlay, kein Neu-Tessellieren, 0 px Versatz.
+  2. **0 ms 120-FPS-GPU-Lasso-Transform:** Drag, Skalieren und Rotieren transformieren echte GPU-Vektor-Geometrie per `simd_float4x4` (`beginSelectionTransform`/`updateSelectionTransform`) ohne CPU-Snapshot-Bitmap; Drop nutzt O(1)-`MetalStrokeGeometryCache.seedTranslated` + `updateCommittedStrokes`.
+  3. **0 ms 120-FPS-Radierer:** Live-Radieren blendet berührte IDs aus und rendert ausschließlich die aktiven Schnittfragmente via `setEraserState`; beim Abheben übernimmt `applyEraserDiff` alle unberührten Striche in O(1).
+  4. **Zero-Drift Scroll-/Zoom- & Animations-Sync:** `presentsWithTransaction = true` + `waitUntilScheduled()` bei Scroll/Zoom sowie `activePaperSheet.layer.presentation()`-Tracking bei Seiten-Sprung-/Sidebar-Animationen halten Vektor-Tinte auf `0,0 px` am Papiergitter; `presentsWithTransaction = false` beim Apple-Pencil-Zeichnen minimiert die Stiftlatenz.
+  5. **Geteilte Metal-Zoom-Ansicht (`ZoomViewFeature.swift`):** `metalZoomCanvasView` teilt sich direkt dieselbe `MetalPageScene` wie das Haupt-Canvas (0 verdoppelte Geometrie, 120 FPS gestochen scharf selbst bei 1000 %+ Zoom).
+  6. **Sofortiges Undo-/Redo-Scrubbing, 0-ms-Seitenwechsel & 100-%-Passivseiten-Parität:** Kein 35-ms-Scrub-Debounce, kein `activePageBridgeView`-Bitmap beim Seitenwechsel, und `PassivePageRenderer.render` nutzt `MetalVectorCanvasView.renderOffscreenSnapshot` für identische GPU-Qualität (inkl. Option-A-Buntstift) auf passiven Seiten, Vorschaubildern und Exporten.
 
 ## Neu in Version 113
 

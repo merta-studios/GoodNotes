@@ -115,10 +115,22 @@ enum BrushNib {
     }
 
     static func sweptPath(points: [CGPoint], widths: [CGFloat]) -> CGPath {
+        let polygons = sweptPolygons(points: points, widths: widths)
         let path = CGMutablePath()
-        guard !points.isEmpty, points.count == widths.count else { return path }
+        guard let firstOutline = polygons.first else { return path }
+        for polygon in polygons {
+            MarkerNib.appendOrientedPolygon(polygon, matching: firstOutline, to: path)
+        }
+        return path
+    }
+
+    /// V114: Returns the exact convex polygons forming this brush stroke,
+    /// shared 1:1 between Metal GPU triangle-fan tessellation and Core Graphics paths.
+    static func sweptPolygons(points: [CGPoint], widths: [CGFloat]) -> [[CGPoint]] {
+        guard !points.isEmpty, points.count == widths.count else { return [] }
+        var polygons: [[CGPoint]] = []
+        polygons.reserveCapacity(points.count + 2)
         var previous: [CGPoint] = []
-        var firstOutline: [CGPoint]?
         var firstCap: [CGPoint]?
         var lastCap: [CGPoint]?
         for i in points.indices {
@@ -132,21 +144,14 @@ enum BrushNib {
             }
             let hull = previous.isEmpty ? disc : MarkerNib.hull(previous + disc)
             if previous.isEmpty {
-                firstOutline = hull
                 firstCap = disc
             }
             lastCap = disc
-            if let first = hull.first {
-                path.move(to: first)
-                for vertex in hull.dropFirst() { path.addLine(to: vertex) }
-                path.closeSubpath()
-            }
+            if hull.count >= 3 { polygons.append(hull) }
             previous = disc
         }
-        if let firstOutline, let firstCap, let lastCap {
-            MarkerNib.appendOrientedPolygon(firstCap, matching: firstOutline, to: path)
-            MarkerNib.appendOrientedPolygon(lastCap, matching: firstOutline, to: path)
-        }
-        return path
+        if let firstCap, firstCap.count >= 3 { polygons.append(firstCap) }
+        if let lastCap, lastCap.count >= 3 { polygons.append(lastCap) }
+        return polygons
     }
 }

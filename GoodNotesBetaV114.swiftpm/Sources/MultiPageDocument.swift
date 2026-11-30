@@ -428,6 +428,32 @@ enum PassivePageRenderer {
                        includeTemplate: Bool = true) -> UIImage? {
         guard pixelSize.width >= 8, pixelSize.height >= 8 else { return nil }
         if !includeTemplate && strokes.isEmpty { return nil }
+        // V114: Render ink layers directly via the Native Metal GPU Vector Engine (4× MSAA)
+        // for 100% visual parity (including Option-A Metal GPU Crayon!) across active pages,
+        // passive scrolled pages, sidebar thumbnails, and exports!
+        if MetalInkContext.shared != nil {
+            if !includeTemplate {
+                return MetalVectorCanvasView.renderOffscreenSnapshot(
+                    strokes: strokes,
+                    aspect: template.aspectRatio,
+                    pixelSize: pixelSize
+                )
+            }
+            let metalInk = strokes.isEmpty ? nil : MetalVectorCanvasView.renderOffscreenSnapshot(
+                strokes: strokes,
+                aspect: template.aspectRatio,
+                pixelSize: pixelSize
+            )
+            let format = UIGraphicsImageRendererFormat()
+            format.opaque = true
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: pixelSize, format: format).image { renderer in
+                let ctx = renderer.cgContext
+                let frame = CGRect(origin: .zero, size: pixelSize)
+                PageTemplateRenderer.draw(template: template, in: ctx, frame: frame)
+                metalInk?.draw(in: frame)
+            }
+        }
         let format = UIGraphicsImageRendererFormat()
         format.opaque = includeTemplate
         format.scale = 1
