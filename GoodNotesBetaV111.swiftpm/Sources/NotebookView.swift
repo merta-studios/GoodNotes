@@ -26054,4 +26054,3 @@ private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewControll
 
 /// Screen-space live ink rendered by NotebookView's original Core Graphics
 /// renderer. It is never converted to PencilKit until Pencil lift.
- lift.
