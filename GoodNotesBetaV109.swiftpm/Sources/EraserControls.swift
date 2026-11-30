@@ -651,6 +651,31 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
                                  y: layer.position.y + new.y - old.y)
         layer.anchorPoint = anchor
     }
+
+    /// V109 (#1): Safely positions the bubble to match `targetFrame` regardless of whether
+    /// `pinAnimationToPointer()` shifted `layer.anchorPoint` away from `(0.5, 0.5)`.
+    /// Setting `center = (target.midX, target.midY)` while `anchorPoint.y == 0` shifted
+    /// popovers downward by half their height — using `layer.anchorPoint` eliminates all drift.
+    func setAnchorSafeFrame(_ targetFrame: CGRect) {
+        let size = targetFrame.size
+        bounds = CGRect(origin: .zero, size: size)
+        let anchor = layer.anchorPoint
+        center = CGPoint(
+            x: targetFrame.minX + size.width * anchor.x,
+            y: targetFrame.minY + size.height * anchor.y)
+    }
+
+    /// V109 (#1): Resets `layer.anchorPoint` cleanly back to `(0.5, 0.5)` while preserving visual frame.
+    func resetAnchorToCenter() {
+        let anchor = CGPoint(x: 0.5, y: 0.5)
+        guard layer.anchorPoint != anchor else { return }
+        let old = CGPoint(x: bounds.width * layer.anchorPoint.x,
+                          y: bounds.height * layer.anchorPoint.y)
+        let new = CGPoint(x: bounds.width * anchor.x, y: bounds.height * anchor.y)
+        layer.position = CGPoint(x: layer.position.x + new.x - old.x,
+                                 y: layer.position.y + new.y - old.y)
+        layer.anchorPoint = anchor
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
         if isBottomSheet {

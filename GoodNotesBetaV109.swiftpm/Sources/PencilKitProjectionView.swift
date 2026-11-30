@@ -602,6 +602,12 @@ final class PencilKitProjectionView: UIView {
         }
         isHidden = false
         syncActivePageAspect(pageFrame.height / pageFrame.width)
+        // V109 (#4): Guarantee `committedCanvases` are never left masked out if high-res tile
+        // containers were hidden or evicted during rapid zoom/page-switch transitions.
+        if highResolutionTileContainers.allSatisfy(\.isHidden) || zoomTiles.isEmpty {
+            updateCommittedCanvasMasks(coveredRects: [])
+        }
+        syncCommittedCanvasVisibility()
         let refSize = instanceReferenceSize
         pageScale = pageFrame.width / refSize.width
         if hostedPageSize == .zero {
@@ -1126,10 +1132,12 @@ final class PencilKitProjectionView: UIView {
             for (key, tile) in zoomTiles where !required.contains(key) {
                 tile.views.forEach { $0.isHidden = true }
             }
-            updateCommittedCanvasMasks(coveredRects: coveredRects)
+            let actualCovered = visiblePopulatedTileRects()
+            updateCommittedCanvasMasks(coveredRects: actualCovered)
             for container in highResolutionTileContainers {
-                container.isHidden = coveredRects.isEmpty
+                container.isHidden = actualCovered.isEmpty
             }
+            syncCommittedCanvasVisibility()
             onCommittedTilesSwapped?()
             CATransaction.commit()
             return
@@ -1338,9 +1346,13 @@ final class PencilKitProjectionView: UIView {
                 for (key, tile) in self.zoomTiles where !required.contains(key) {
                     tile.views.forEach { $0.isHidden = true }
                 }
-                self.updateCommittedCanvasMasks(coveredRects: coveredRects)
+                // V109 (#4): Only mask out `committedCanvases` under tiles that are ACTUALLY
+                // mounted, visible, and populated — never leave committed ink masked behind
+                // missing, evicted, or hidden tiles after rapid zooming/page navigation.
+                let actualCovered = self.visiblePopulatedTileRects()
+                self.updateCommittedCanvasMasks(coveredRects: actualCovered)
                 for container in self.highResolutionTileContainers {
-                    container.isHidden = coveredRects.isEmpty
+                    container.isHidden = actualCovered.isEmpty
                 }
                 self.syncCommittedCanvasVisibility()
                 // V88 (#3, #6, #7): Do NOT call refreshCrispObjects() after every
@@ -1355,13 +1367,36 @@ final class PencilKitProjectionView: UIView {
     }
 
     private func trimZoomTiles(keeping required: Set<ZoomTileKey>, budget: Int) {
+        var removedAny = false
         while zoomTileMemoryBytes > budget {
             guard let oldest = zoomTiles.keys.filter({ !required.contains($0) }).min(by: {
                 (zoomTiles[$0]?.lastUse ?? 0) < (zoomTiles[$1]?.lastUse ?? 0)
             }), let removed = zoomTiles.removeValue(forKey: oldest) else { break }
             removed.views.forEach { $0.removeFromSuperview() }
             zoomTileMemoryBytes = max(0, zoomTileMemoryBytes - removed.estimatedBytes)
+            removedAny = true
         }
+        if removedAny {
+            let actualCovered = visiblePopulatedTileRects()
+            updateCommittedCanvasMasks(coveredRects: actualCovered)
+            for container in highResolutionTileContainers {
+                container.isHidden = actualCovered.isEmpty
+            }
+        }
+    }
+
+    /// V109 (#4): Returns ONLY the `coreRect`s of tiles that are currently attached to a
+    /// superview and visible — guaranteeing `committedCanvases` is NEVER masked out over
+    /// an unbaked, hidden, or evicted tile region.
+    private func visiblePopulatedTileRects() -> [CGRect] {
+        var rects: [CGRect] = []
+        rects.reserveCapacity(zoomTiles.count)
+        for tile in zoomTiles.values {
+            if tile.views.contains(where: { !$0.isHidden && $0.superview != nil }) {
+                rects.append(tile.coreRect)
+            }
+        }
+        return rects
     }
 
     private func updateCommittedCanvasMasks(coveredRects: [CGRect]) {
@@ -2564,6 +2599,24 @@ final class PencilKitProjectionView: UIView {
             altitude: start.altitude + (end.altitude - start.altitude) * CGFloat(t))
     }
 
+    private static let stableCreationDate = Date(timeIntervalSinceReferenceDate: 0)
+
+    /// V109 (#8): Deterministic 32-bit seed derived from `stroke.id` so PencilKit's native
+    /// `.crayon` grain stays 100% locked across every live 120 FPS frame and matches the
+    /// committed stroke pixel-for-pixel without flickering.
+    private static func deterministicRandomSeed(for id: UUID) -> UInt32 {
+        let u = id.uuid
+        let w0 = UInt32(u.0) | (UInt32(u.1) << 8) | (UInt32(u.2) << 16) | (UInt32(u.3) << 24)
+        let w1 = UInt32(u.4) | (UInt32(u.5) << 8) | (UInt32(u.6) << 16) | (UInt32(u.7) << 24)
+        let w2 = UInt32(u.8) | (UInt32(u.9) << 8) | (UInt32(u.10) << 16) | (UInt32(u.11) << 24)
+        let w3 = UInt32(u.12) | (UInt32(u.13) << 8) | (UInt32(u.14) << 16) | (UInt32(u.15) << 24)
+        let r1 = (w1 << 7) | (w1 >> 25)
+        let r2 = (w2 << 13) | (w2 >> 19)
+        let r3 = (w3 << 19) | (w3 >> 13)
+        let mixed = w0 ^ r1 ^ r2 ^ r3
+        return mixed == 0 ? 0x9E37_79B9 : mixed
+    }
+
     private static func makePath(_ points: [PKStrokePoint]) -> PKStrokePath? {
         guard !points.isEmpty else { return nil }
         var controlPoints = points
@@ -2577,13 +2630,17 @@ final class PencilKitProjectionView: UIView {
                 azimuth: only.azimuth,
                 altitude: only.altitude))
         }
-        return PKStrokePath(controlPoints: controlPoints, creationDate: Date())
+        return PKStrokePath(controlPoints: controlPoints, creationDate: stableCreationDate)
     }
 
     private static func makeStroke(ink: PKInk, path: PKStrokePath,
                                    transform: CGAffineTransform,
-                                   mask: UIBezierPath? = nil) -> PKStroke? {
-        PKStroke(ink: ink, path: path, transform: transform, mask: mask)
+                                   mask: UIBezierPath? = nil,
+                                   randomSeed: UInt32? = nil) -> PKStroke? {
+        if let randomSeed {
+            return PKStroke(ink: ink, path: path, transform: transform, mask: mask, randomSeed: randomSeed)
+        }
+        return PKStroke(ink: ink, path: path, transform: transform, mask: mask)
     }
 
     private static func location(for sample: StrokeSample,
@@ -2657,7 +2714,8 @@ final class PencilKitProjectionView: UIView {
         guard let path = makePath(controlPoints) else { return [] }
         let ink = PKInk(.crayon, color: PenPalette.color(appearance.color))
         guard let pkStroke = makeStroke(ink: ink, path: path,
-                                        transform: strokeTransform, mask: nil) else {
+                                        transform: strokeTransform, mask: nil,
+                                        randomSeed: deterministicRandomSeed(for: stroke.id)) else {
             return []
         }
         return [pkStroke]

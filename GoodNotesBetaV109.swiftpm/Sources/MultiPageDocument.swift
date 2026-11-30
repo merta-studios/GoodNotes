@@ -219,6 +219,10 @@ final class PageRenderCache {
         return q
     }()
     private var inFlightOperations: [Int: Operation] = [:]
+    /// V109 (#4): Tracks active in-flight `(pageIndex, revision, bucketWidth)` keys and coalesced
+    /// completions so 120 Hz scroll/zoom updates NEVER cancel & restart identical passive renders.
+    private var inFlightKeys: [Int: CacheKey] = [:]
+    private var inFlightCompletions: [Int: [(UIImage?) -> Void]] = [:]
     private var memoryObserver: NSObjectProtocol?
 
     init(maxEntries: Int = 20) {
@@ -297,6 +301,8 @@ final class PageRenderCache {
     func cancelRender(forPage pageIndex: Int) {
         inFlightOperations[pageIndex]?.cancel()
         inFlightOperations.removeValue(forKey: pageIndex)
+        inFlightKeys.removeValue(forKey: pageIndex)
+        inFlightCompletions.removeValue(forKey: pageIndex)
     }
 
     func invalidateAll() {
@@ -306,6 +312,8 @@ final class PageRenderCache {
     func purgeAll() {
         renderQueue.cancelAllOperations()
         inFlightOperations.removeAll()
+        inFlightKeys.removeAll()
+        inFlightCompletions.removeAll()
         entries.removeAll()
         lruOrder.removeAll()
     }
@@ -322,7 +330,16 @@ final class PageRenderCache {
             completion(hit)
             return
         }
+        // V109 (#4): If this exact `(pageIndex, revision, bucketWidth)` is already rendering,
+        // coalesce the completion callback instead of canceling and restarting the render loop!
+        if inFlightKeys[pageIndex] == key,
+           let existing = inFlightOperations[pageIndex], !existing.isCancelled {
+            inFlightCompletions[pageIndex, default: []].append(completion)
+            return
+        }
         inFlightOperations[pageIndex]?.cancel()
+        inFlightKeys[pageIndex] = key
+        inFlightCompletions[pageIndex] = [completion]
         let op = BlockOperation()
         op.addExecutionBlock { [weak op, weak self] in
             guard let op, !op.isCancelled else { return }
@@ -335,13 +352,20 @@ final class PageRenderCache {
             guard !op.isCancelled else { return }
             DispatchQueue.main.async {
                 guard let self, !op.isCancelled else { return }
+                let callbacks: [(UIImage?) -> Void]
                 if self.inFlightOperations[pageIndex] === op {
                     self.inFlightOperations.removeValue(forKey: pageIndex)
+                    self.inFlightKeys.removeValue(forKey: pageIndex)
+                    callbacks = self.inFlightCompletions.removeValue(forKey: pageIndex) ?? []
+                } else {
+                    callbacks = []
                 }
                 if let rendered {
                     self.store(rendered, pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth)
                 }
-                completion(rendered)
+                for cb in callbacks {
+                    cb(rendered)
+                }
             }
         }
         inFlightOperations[pageIndex] = op
@@ -647,14 +671,120 @@ enum PassivePageRenderer {
         let samples = stroke.samples
         guard !samples.isEmpty else { return }
 
+        let allPoints = samples.map {
+            CGPoint(x: frame.minX + CGFloat($0.x) * frame.width,
+                    y: frame.minY + CGFloat($0.y) * frame.height)
+        }
+
+        // V109 (#2, #3): Closed precision-clipped fragments (fill + outline).
+        if stroke.isClosedFragment, allPoints.count >= 3 {
+            let outlinePath = CGMutablePath()
+            outlinePath.move(to: allPoints[0])
+            for pt in allPoints.dropFirst() { outlinePath.addLine(to: pt) }
+            outlinePath.closeSubpath()
+            if appearance.fillOpacity > 0.001 {
+                ctx.saveGState()
+                ctx.addPath(outlinePath)
+                ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                ctx.fillPath()
+                ctx.restoreGState()
+            }
+            if !appearance.hideOutline {
+                ctx.setStrokeColor(color.cgColor)
+                ctx.setLineWidth(width)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                if appearance.pattern == .dashed {
+                    ctx.setLineDash(phase: 0, lengths: [max(4, width * 3.0), max(3, width * 2.2)])
+                } else if appearance.pattern == .dotted {
+                    ctx.setLineDash(phase: 0, lengths: [0.01, max(3.5, width * 2.3)])
+                }
+                ctx.addPath(outlinePath)
+                ctx.strokePath()
+            }
+            return
+        }
+
+        // V109 (#2, #3): Full-fidelity Tape nib ribbon (subtle drop shadow + reveal state).
+        if stroke.tool == .tape {
+            let tapeHeight = max(8.0 * (frame.width / 720.0), width)
+            let kept = StrokePointDecimator.indices(allPoints, minDistance: max(0.8, tapeHeight * 0.14))
+            let positions = kept.map { allPoints[$0] }
+            let rolls: [CGFloat]
+            if positions.count == 2, let a = positions.first, let b = positions.last,
+               hypot(b.x - a.x, b.y - a.y) > 0.5 {
+                let angle = atan2(b.y - a.y, b.x - a.x)
+                rolls = [angle, angle]
+            } else {
+                rolls = TapeNib.stabilizedRolls(kept.map { i in
+                    appearance.reactToRotation ? -CGFloat(samples[i].roll) : 0
+                })
+            }
+            let ribbon = TapeNib.sweptPath(points: positions, height: tapeHeight, rolls: rolls)
+            if !stroke.tapeRevealed {
+                let sOffset = max(0.8, frame.width / 420.0)
+                ctx.saveGState()
+                ctx.translateBy(x: sOffset, y: sOffset * 1.1)
+                ctx.addPath(ribbon)
+                ctx.setFillColor(UIColor.black.withAlphaComponent(0.14).cgColor)
+                ctx.fillPath()
+                ctx.restoreGState()
+            }
+            let tapeColor = stroke.tapeRevealed ? color.withAlphaComponent(0.22) : color
+            ctx.setFillColor(tapeColor.cgColor)
+            ctx.addPath(ribbon)
+            ctx.fillPath()
+            return
+        }
+
+        // V109 (#2, #3): Full-fidelity Rounded Highlighter (`MarkerNib`) with single uniform opacity.
+        if stroke.tool == .highlighter && appearance.kind == "rounded" {
+            let markerAlpha = CGFloat(max(0.05, 0.35 * appearance.markerOpacity))
+            let kept = StrokePointDecimator.indices(allPoints, minDistance: max(0.5, width * 0.12))
+            let positions = kept.map { allPoints[$0] }
+            let rolls: [CGFloat]
+            if stroke.shape?.kind == .line, let first = positions.first, let last = positions.last {
+                let dir = atan2(last.y - first.y, last.x - first.x)
+                rolls = Array(repeating: dir + .pi / 2, count: positions.count)
+            } else {
+                rolls = kept.map { i in
+                    (appearance.reactToRotation ? -CGFloat(samples[i].roll) : 0) + .pi / 2
+                }
+            }
+            ctx.setFillColor(color.withAlphaComponent(markerAlpha).cgColor)
+            ctx.addPath(MarkerNib.sweptPath(points: positions, inkWidth: width, rolls: rolls))
+            ctx.fillPath()
+            return
+        }
+
+        // V109 (#2, #3): Full-fidelity variable-width Fountain Pen (`FountainNib`) on passive pages,
+        // Zoom View live strokes, and blue auto-advance preview!
+        if stroke.tool == .fineliner && appearance.kind == "fountain" && stroke.shape == nil {
+            let forces = FountainNib.resolvedForces(
+                samples: samples,
+                speedPressure: appearance.speedPressure,
+                speedEffect: appearance.speedEffect)
+            let rolls = samples.map { -CGFloat($0.roll) }
+            ctx.setFillColor(color.cgColor)
+            ctx.addPath(FountainNib.sweptPath(
+                points: allPoints,
+                forces: forces,
+                rolls: rolls,
+                baseWidth: width,
+                pressure: appearance.pressure,
+                rounding: appearance.rounding,
+                sharpness: appearance.sharpness,
+                rotates: appearance.fountainRotation,
+                taperStart: true,
+                taperEnd: true))
+            ctx.fillPath()
+            return
+        }
+
         // Render variable-width Brush strokes with full pressure & speed-effect fidelity
         if stroke.tool == .fineliner && appearance.kind == "brush" && stroke.shape == nil {
-            let fullPoints = samples.map {
-                CGPoint(x: frame.minX + CGFloat($0.x) * frame.width,
-                        y: frame.minY + CGFloat($0.y) * frame.height)
-            }
             let widths = BrushNib.strokeWidths(
-                points: fullPoints,
+                points: allPoints,
                 samples: samples,
                 baseWidth: width,
                 pageWidth: frame.width,
@@ -663,7 +793,7 @@ enum PassivePageRenderer {
                 speedEffect: appearance.speedEffect)
             if !widths.isEmpty {
                 ctx.setFillColor(color.cgColor)
-                ctx.addPath(BrushNib.sweptPath(points: fullPoints, widths: widths))
+                ctx.addPath(BrushNib.sweptPath(points: allPoints, widths: widths))
                 ctx.fillPath()
                 return
             }

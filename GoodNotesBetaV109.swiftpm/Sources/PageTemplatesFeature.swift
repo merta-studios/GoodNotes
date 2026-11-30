@@ -134,9 +134,10 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
     case threeColumn
     case todo
     case meetingNotes
-    // Fach & Kreativ (4)
+    // Fach & Kreativ (5)
     case millimeter
     case isometric
+    case hexagonal
     case music
     case storyboard
     // Custom / Imported
@@ -146,8 +147,24 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         [
             .blank, .dotted, .squared, .squaredLarge, .lined, .linedWide,
             .cornell, .twoColumn, .threeColumn, .todo, .meetingNotes,
-            .millimeter, .isometric, .music, .storyboard
+            .millimeter, .isometric, .hexagonal, .music, .storyboard
         ]
+    }
+
+    /// V109 (#7): Templates supporting the `"Ohne Rand"` borderless switch.
+    var supportsBorderlessOption: Bool {
+        switch self {
+        case .squared, .squaredLarge, .lined, .linedWide, .millimeter:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// V109 (#7): All built-in ruled/grid/patterned templates except `"Leer"` & imported images
+    /// support the `"Dicke der Linien"` slider (`0.1` – `2.0`).
+    var supportsLineThicknessOption: Bool {
+        self != .blank && self != .importedImage
     }
 
     var title: String {
@@ -159,12 +176,13 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         case .lined: return "Liniert"
         case .linedWide: return "Liniert Breit"
         case .cornell: return "Cornell"
-        case .twoColumn: return "Zweispaltig"
+        case .twoColumn: return "Vokabelblatt"
         case .threeColumn: return "Dreispaltig"
         case .todo: return "To-Do"
         case .meetingNotes: return "Besprechung"
-        case .millimeter: return "Millimeter"
+        case .millimeter: return "Millimeterpapier"
         case .isometric: return "Isometrisch"
+        case .hexagonal: return "Hexagonalpapier"
         case .music: return "Notenblatt"
         case .storyboard: return "Storyboard"
         case .importedImage: return "Importiert"
@@ -215,6 +233,55 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
     var customColorHex: String?
     /// V106 (#18): Optional custom display title for user-imported templates.
     var customTitle: String?
+    /// V109 (#7): `"Ohne Rand"` toggle for Kariert / Kariert Groß / Liniert / Liniert Breit / Millimeterpapier.
+    var borderless: Bool = false
+    /// V109 (#7): `"Dicke der Linien"` multiplier (`0.1` – `2.0`, default `1.0`).
+    var lineWidthMultiplier: Double = 1.0
+
+    enum CodingKeys: String, CodingKey {
+        case paperSize, widthMillimeters, heightMillimeters, orientation, pattern, paperColor
+        case importedImageID, customColorHex, customTitle, borderless, lineWidthMultiplier
+    }
+
+    init(paperSize: PagePaperSize,
+         widthMillimeters: Double,
+         heightMillimeters: Double,
+         orientation: PageOrientation,
+         pattern: PageTemplatePattern,
+         paperColor: PagePaperColor,
+         importedImageID: UUID? = nil,
+         customColorHex: String? = nil,
+         customTitle: String? = nil,
+         borderless: Bool = false,
+         lineWidthMultiplier: Double = 1.0) {
+        self.paperSize = paperSize
+        self.widthMillimeters = widthMillimeters
+        self.heightMillimeters = heightMillimeters
+        self.orientation = orientation
+        self.pattern = pattern
+        self.paperColor = paperColor
+        self.importedImageID = importedImageID
+        self.customColorHex = customColorHex
+        self.customTitle = customTitle
+        self.borderless = borderless
+        self.lineWidthMultiplier = max(0.1, min(2.0, lineWidthMultiplier))
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        paperSize = try c.decode(PagePaperSize.self, forKey: .paperSize)
+        widthMillimeters = try c.decode(Double.self, forKey: .widthMillimeters)
+        heightMillimeters = try c.decode(Double.self, forKey: .heightMillimeters)
+        orientation = try c.decode(PageOrientation.self, forKey: .orientation)
+        pattern = try c.decode(PageTemplatePattern.self, forKey: .pattern)
+        paperColor = try c.decode(PagePaperColor.self, forKey: .paperColor)
+        importedImageID = try c.decodeIfPresent(UUID.self, forKey: .importedImageID)
+        customColorHex = try c.decodeIfPresent(String.self, forKey: .customColorHex)
+        customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        borderless = try c.decodeIfPresent(Bool.self, forKey: .borderless) ?? false
+        let mult = try c.decodeIfPresent(Double.self, forKey: .lineWidthMultiplier) ?? 1.0
+        lineWidthMultiplier = max(0.1, min(2.0, mult))
+    }
 
     static let defaultBlankA5 = PageTemplateDescriptor(
         paperSize: .a5,
@@ -225,7 +292,9 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
         paperColor: .white,
         importedImageID: nil,
         customColorHex: nil,
-        customTitle: nil)
+        customTitle: nil,
+        borderless: false,
+        lineWidthMultiplier: 1.0)
 
     static func standard(size: PagePaperSize,
                          orientation: PageOrientation? = nil,
@@ -233,7 +302,9 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
                          paperColor: PagePaperColor = .white,
                          customWidthMM: Double? = nil,
                          customHeightMM: Double? = nil,
-                         customColorHex: String? = nil) -> PageTemplateDescriptor {
+                         customColorHex: String? = nil,
+                         borderless: Bool = false,
+                         lineWidthMultiplier: Double = 1.0) -> PageTemplateDescriptor {
         let orient = orientation ?? size.defaultOrientation
         let dims: (width: Double, height: Double)
         if size == .custom, let cw = customWidthMM, let ch = customHeightMM, cw >= 20, ch >= 20 {
@@ -250,7 +321,9 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
             paperColor: paperColor,
             importedImageID: nil,
             customColorHex: paperColor == .custom ? customColorHex : nil,
-            customTitle: nil)
+            customTitle: nil,
+            borderless: pattern.supportsBorderlessOption ? borderless : false,
+            lineWidthMultiplier: pattern.supportsLineThicknessOption ? max(0.1, min(2.0, lineWidthMultiplier)) : 1.0)
     }
 
     static func importedImage(from image: UIImage) -> PageTemplateDescriptor {
@@ -386,6 +459,8 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
                pattern == other.pattern &&
                paperColor == other.paperColor &&
                customColorHex == other.customColorHex &&
+               borderless == other.borderless &&
+               abs(lineWidthMultiplier - other.lineWidthMultiplier) < 0.04 &&
                abs(widthMillimeters - other.widthMillimeters) < 1.0 &&
                abs(heightMillimeters - other.heightMillimeters) < 1.0
     }
@@ -491,6 +566,8 @@ struct TemplateLibraryItem: Codable, Equatable, Hashable {
     var customImageID: UUID?
     var customWidthMM: Double?
     var customHeightMM: Double?
+    /// V109 (#7): Dominant background color hex extracted from an imported template image.
+    var dominantColorHex: String?
 
     var isCustomImported: Bool {
         pattern == .importedImage && customImageID != nil
@@ -503,7 +580,8 @@ struct TemplateLibraryItem: Codable, Equatable, Hashable {
             pattern: pattern,
             customImageID: nil,
             customWidthMM: nil,
-            customHeightMM: nil)
+            customHeightMM: nil,
+            dominantColorHex: nil)
     }
 
     func descriptor(size: PagePaperSize,
@@ -511,7 +589,9 @@ struct TemplateLibraryItem: Codable, Equatable, Hashable {
                     paperColor: PagePaperColor,
                     customWidthMM: Double,
                     customHeightMM: Double,
-                    customColorHex: String?) -> PageTemplateDescriptor {
+                    customColorHex: String?,
+                    borderless: Bool = false,
+                    lineWidthMultiplier: Double = 1.0) -> PageTemplateDescriptor {
         if let imgID = customImageID, pattern == .importedImage {
             let w = self.customWidthMM ?? customWidthMM
             let h = self.customHeightMM ?? customHeightMM
@@ -522,10 +602,12 @@ struct TemplateLibraryItem: Codable, Equatable, Hashable {
                 heightMillimeters: max(20, h),
                 orientation: orient,
                 pattern: .importedImage,
-                paperColor: .white,
+                paperColor: dominantColorHex != nil ? .custom : .white,
                 importedImageID: imgID,
-                customColorHex: nil,
-                customTitle: title)
+                customColorHex: dominantColorHex,
+                customTitle: title,
+                borderless: false,
+                lineWidthMultiplier: 1.0)
         }
         return PageTemplateDescriptor.standard(
             size: size,
@@ -534,7 +616,9 @@ struct TemplateLibraryItem: Codable, Equatable, Hashable {
             paperColor: paperColor,
             customWidthMM: customWidthMM,
             customHeightMM: customHeightMM,
-            customColorHex: customColorHex)
+            customColorHex: customColorHex,
+            borderless: borderless,
+            lineWidthMultiplier: lineWidthMultiplier)
     }
 }
 
@@ -572,6 +656,7 @@ struct TemplateCategory: Codable, Equatable, Hashable {
                 items: [
                     .builtIn(.millimeter),
                     .builtIn(.isometric),
+                    .builtIn(.hexagonal),
                     .builtIn(.music),
                     .builtIn(.storyboard)
                 ])
@@ -623,6 +708,29 @@ final class PageTemplateStore {
            let decoded = try? JSONDecoder().decode([TemplateCategory].self, from: data),
            !decoded.isEmpty {
             categories = decoded
+            // V109 (#6): Non-destructively refresh built-in display titles ("Vokabelblatt",
+            // "Millimeterpapier") and ensure new built-in "Hexagonalpapier" appears in "Fach & Kreativ".
+            var migrated = false
+            for cIdx in categories.indices {
+                for iIdx in categories[cIdx].items.indices {
+                    let item = categories[cIdx].items[iIdx]
+                    if !item.isCustomImported && item.title != item.pattern.title {
+                        categories[cIdx].items[iIdx].title = item.pattern.title
+                        migrated = true
+                    }
+                }
+            }
+            let hasHex = categories.contains { cat in
+                cat.items.contains { $0.pattern == .hexagonal }
+            }
+            if !hasHex {
+                if let creativeIdx = categories.firstIndex(where: { $0.id == "cat-creative" }) {
+                    let insertPos = min(2, categories[creativeIdx].items.count)
+                    categories[creativeIdx].items.insert(.builtIn(.hexagonal), at: insertPos)
+                    migrated = true
+                }
+            }
+            if migrated { saveCategories() }
         } else {
             categories = TemplateCategory.defaultCategories()
         }
@@ -779,18 +887,21 @@ final class PageTemplateStore {
     func addCustomTemplate(image: UIImage,
                            title: String,
                            physicalMM: CGSize? = nil,
+                           dominantColorHex: String? = nil,
                            toCategory categoryID: String?) -> TemplateLibraryItem {
         let desc = PageTemplateDescriptor.importedImage(image: image, physicalMillimeters: physicalMM)
         let imgID = desc.importedImageID ?? UUID()
         PageTemplateImageCache.shared.store(image, for: imgID, persistToDisk: true)
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDomHex = dominantColorHex ?? PaperHexColor.hexString(from: PageTemplateRenderer.dominantColor(of: image))
         let item = TemplateLibraryItem(
             id: "custom-\(imgID.uuidString)",
             title: clean.isEmpty ? "Eigene Vorlage" : clean,
             pattern: .importedImage,
             customImageID: imgID,
             customWidthMM: desc.widthMillimeters,
-            customHeightMM: desc.heightMillimeters)
+            customHeightMM: desc.heightMillimeters,
+            dominantColorHex: resolvedDomHex)
         if let cid = categoryID, let cIdx = categories.firstIndex(where: { $0.id == cid }) {
             categories[cIdx].items.append(item)
         } else if !categories.isEmpty {
@@ -874,6 +985,64 @@ final class PageTemplateStore {
 // MARK: - Crisp Hairline Vector + Imported-Image Page Template Renderer (V106 #18)
 
 enum PageTemplateRenderer {
+    /// V109 (#7): Extracts the dominant paper/background color from an imported template image
+    /// via fast quantized histogram sampling over a 36×36 downsampled RGBA buffer.
+    static func dominantColor(of image: UIImage) -> UIColor {
+        guard let cg = image.cgImage else { return .white }
+        let side = 36
+        var pixels = [UInt8](repeating: 255, count: side * side * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return .white
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        // Quantize to 5-bit channels (32 levels/channel) and pick the highest-frequency bucket
+        // (slightly weighting edge pixels where paper background dominates over printed grids).
+        struct Bucket {
+            var weight: Int = 0
+            var rSum: Int = 0
+            var gSum: Int = 0
+            var bSum: Int = 0
+        }
+        var buckets: [Int: Bucket] = [:]
+        for y in 0..<side {
+            for x in 0..<side {
+                let offset = (y * side + x) * 4
+                let a = Int(pixels[offset + 3])
+                guard a > 32 else { continue }
+                let r = Int(pixels[offset])
+                let g = Int(pixels[offset + 1])
+                let b = Int(pixels[offset + 2])
+                let key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
+                let isBorder = (x < 4 || x >= side - 4 || y < 4 || y >= side - 4)
+                let w = isBorder ? 2 : 1
+                var entry = buckets[key] ?? Bucket()
+                entry.weight += w
+                entry.rSum += r * w
+                entry.gSum += g * w
+                entry.bSum += b * w
+                buckets[key] = entry
+            }
+        }
+        guard let winner = buckets.values.max(by: { $0.weight < $1.weight }), winner.weight > 0 else {
+            return .white
+        }
+        let rf = CGFloat(winner.rSum) / CGFloat(winner.weight * 255)
+        let gf = CGFloat(winner.gSum) / CGFloat(winner.weight * 255)
+        let bf = CGFloat(winner.bSum) / CGFloat(winner.weight * 255)
+        return UIColor(red: rf, green: gf, blue: bf, alpha: 1.0)
+    }
+
     static func draw(template: PageTemplateDescriptor, in ctx: CGContext, frame: CGRect) {
         guard frame.width > 1, frame.height > 1 else { return }
         ctx.saveGState()
@@ -900,15 +1069,19 @@ enum PageTemplateRenderer {
         let ptsPerMMX = frame.width / CGFloat(widthMM)
         let ptsPerMMY = frame.height / CGFloat(heightMM)
         let ptsPerMM = (ptsPerMMX + ptsPerMMY) * 0.5
-        // V106 (#18): Crisp, razor-thin realistic paper hairlines across both full pages & card previews!
+        // V106 (#18) / V109 (#7): Uniform `"Dicke der Linien"` multiplier (0.1 – 2.0, default 1.0)
+        // applied across all lines and dots on every surface!
+        let thicknessScale = CGFloat(max(0.1, min(2.0, template.lineWidthMultiplier)))
         let isTinyPreview = frame.width < 150
-        let hair = isTinyPreview
+        let baseHair = isTinyPreview
             ? max(0.32, min(0.55, ptsPerMM * 0.14))
             : max(0.42, min(0.95, ptsPerMM * 0.145))
+        let hair = max(0.12, baseHair * thicknessScale)
         let baseLine = template.resolvedLineUIColor
         let lineColor = baseLine.cgColor
         let softLineColor = baseLine.withAlphaComponent(baseLine.cgColor.alpha * 0.55).cgColor
-        let accentColor = template.resolvedAccentLineUIColor.cgColor
+        // V109 (#6): Every Lernen & Schreiben accent line uses the exact same normal gray (`lineColor`).
+        let subtleDividerColor = lineColor
 
         ctx.setShouldAntialias(true)
         ctx.setAllowsAntialiasing(true)
@@ -919,69 +1092,93 @@ enum PageTemplateRenderer {
             break
 
         case .dotted:
+            // V109 (#6): Push dots close to the edges (no large page margin) while centering cleanly.
             let stepMM: CGFloat = 5.0
-            let marginMM: CGFloat = 6.0
-            let r = isTinyPreview
+            let minEdgeMM: CGFloat = 1.8
+            let cols = max(1, Int(floor((CGFloat(widthMM) - minEdgeMM * 2) / stepMM)))
+            let rows = max(1, Int(floor((CGFloat(heightMM) - minEdgeMM * 2) / stepMM)))
+            let spanW = CGFloat(cols) * stepMM
+            let spanH = CGFloat(rows) * stepMM
+            let originXMM = (CGFloat(widthMM) - spanW) * 0.5
+            let originYMM = (CGFloat(heightMM) - spanH) * 0.5
+            let baseRadius = isTinyPreview
                 ? max(0.38, min(0.65, ptsPerMM * 0.18))
                 : max(0.50, min(1.05, ptsPerMM * 0.19))
+            let r = max(0.16, baseRadius * thicknessScale)
             ctx.setFillColor(baseLine.withAlphaComponent(min(0.62, baseLine.cgColor.alpha * 1.25)).cgColor)
-            var yMM = marginMM
-            while yMM <= CGFloat(heightMM) - marginMM + 0.01 {
-                var xMM = marginMM
-                let py = frame.minY + yMM * ptsPerMMY
-                while xMM <= CGFloat(widthMM) - marginMM + 0.01 {
-                    let px = frame.minX + xMM * ptsPerMMX
+            for row in 0...rows {
+                let py = frame.minY + (originYMM + CGFloat(row) * stepMM) * ptsPerMMY
+                for col in 0...cols {
+                    let px = frame.minX + (originXMM + CGFloat(col) * stepMM) * ptsPerMMX
                     ctx.fillEllipse(in: CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2))
-                    xMM += stepMM
                 }
-                yMM += stepMM
             }
 
         case .squared, .squaredLarge:
             let stepMM: CGFloat = template.pattern == .squared ? 5.0 : 7.0
-            let marginMM: CGFloat = 5.0
             ctx.setStrokeColor(lineColor)
             ctx.setLineWidth(hair)
-            let startX = frame.minX + marginMM * ptsPerMMX
-            let endX = frame.maxX - marginMM * ptsPerMMX
-            let startY = frame.minY + marginMM * ptsPerMMY
-            let endY = frame.maxY - marginMM * ptsPerMMY
-            var xMM = marginMM
-            while xMM <= CGFloat(widthMM) - marginMM + 0.01 {
-                let px = frame.minX + xMM * ptsPerMMX
-                ctx.move(to: CGPoint(x: px, y: startY))
-                ctx.addLine(to: CGPoint(x: px, y: endY))
-                xMM += stepMM
+            if template.borderless {
+                // V109 (#7): "Ohne Rand" ON -> start directly at top-left (0, 0), clipping right/bottom.
+                var xMM: CGFloat = 0
+                while xMM <= CGFloat(widthMM) + 0.01 {
+                    let px = frame.minX + xMM * ptsPerMMX
+                    ctx.move(to: CGPoint(x: px, y: frame.minY))
+                    ctx.addLine(to: CGPoint(x: px, y: frame.maxY))
+                    xMM += stepMM
+                }
+                var yMM: CGFloat = 0
+                while yMM <= CGFloat(heightMM) + 0.01 {
+                    let py = frame.minY + yMM * ptsPerMMY
+                    ctx.move(to: CGPoint(x: frame.minX, y: py))
+                    ctx.addLine(to: CGPoint(x: frame.maxX, y: py))
+                    yMM += stepMM
+                }
+            } else {
+                // V109 (#6): Center whole grid squares symmetrically with ~1.5-square margin on all edges
+                // (never any clipped half-squares on the right or bottom!).
+                let targetMarginMM = stepMM * 1.5
+                let cols = max(1, Int(floor((CGFloat(widthMM) - 2 * targetMarginMM) / stepMM)))
+                let rows = max(1, Int(floor((CGFloat(heightMM) - 2 * targetMarginMM) / stepMM)))
+                let gridWMM = CGFloat(cols) * stepMM
+                let gridHMM = CGFloat(rows) * stepMM
+                let originXMM = (CGFloat(widthMM) - gridWMM) * 0.5
+                let originYMM = (CGFloat(heightMM) - gridHMM) * 0.5
+                let startX = frame.minX + originXMM * ptsPerMMX
+                let endX = frame.minX + (originXMM + gridWMM) * ptsPerMMX
+                let startY = frame.minY + originYMM * ptsPerMMY
+                let endY = frame.minY + (originYMM + gridHMM) * ptsPerMMY
+                for col in 0...cols {
+                    let px = frame.minX + (originXMM + CGFloat(col) * stepMM) * ptsPerMMX
+                    ctx.move(to: CGPoint(x: px, y: startY))
+                    ctx.addLine(to: CGPoint(x: px, y: endY))
+                }
+                for row in 0...rows {
+                    let py = frame.minY + (originYMM + CGFloat(row) * stepMM) * ptsPerMMY
+                    ctx.move(to: CGPoint(x: startX, y: py))
+                    ctx.addLine(to: CGPoint(x: endX, y: py))
+                }
             }
-            var yMM = marginMM
-            while yMM <= CGFloat(heightMM) - marginMM + 0.01 {
+            ctx.strokePath()
+
+        case .lined, .linedWide:
+            // V109 (#6): Red left margin line removed; V109 (#7): "Ohne Rand" spans full left-to-right
+            // width while preserving the top header space before the first ruled line.
+            let stepMM: CGFloat = template.pattern == .lined ? 7.0 : 9.0
+            let topMarginMM: CGFloat = min(20.0, CGFloat(heightMM) * 0.11)
+            let sideMarginMM: CGFloat = template.borderless ? 0.0 : min(10.0, CGFloat(widthMM) * 0.07)
+            let bottomMarginMM: CGFloat = template.borderless ? 0.0 : 8.0
+            let startX = frame.minX + sideMarginMM * ptsPerMMX
+            let endX = frame.maxX - sideMarginMM * ptsPerMMX
+            ctx.setStrokeColor(lineColor)
+            ctx.setLineWidth(hair)
+            var yMM = topMarginMM
+            while yMM <= CGFloat(heightMM) - bottomMarginMM + 0.01 {
                 let py = frame.minY + yMM * ptsPerMMY
                 ctx.move(to: CGPoint(x: startX, y: py))
                 ctx.addLine(to: CGPoint(x: endX, y: py))
                 yMM += stepMM
             }
-            ctx.strokePath()
-
-        case .lined, .linedWide:
-            let stepMM: CGFloat = template.pattern == .lined ? 7.0 : 9.0
-            let topMarginMM: CGFloat = min(20.0, CGFloat(heightMM) * 0.11)
-            let sideMarginMM: CGFloat = min(10.0, CGFloat(widthMM) * 0.07)
-            ctx.setStrokeColor(lineColor)
-            ctx.setLineWidth(hair)
-            var yMM = topMarginMM
-            while yMM <= CGFloat(heightMM) - 8.0 {
-                let py = frame.minY + yMM * ptsPerMMY
-                ctx.move(to: CGPoint(x: frame.minX + sideMarginMM * ptsPerMMX, y: py))
-                ctx.addLine(to: CGPoint(x: frame.maxX - sideMarginMM * ptsPerMMX, y: py))
-                yMM += stepMM
-            }
-            ctx.strokePath()
-            // Subtle classic left notebook margin line
-            let marginX = frame.minX + min(22.0, CGFloat(widthMM) * 0.14) * ptsPerMMX
-            ctx.setStrokeColor(accentColor)
-            ctx.setLineWidth(max(0.4, hair * 1.15))
-            ctx.move(to: CGPoint(x: marginX, y: frame.minY))
-            ctx.addLine(to: CGPoint(x: marginX, y: frame.maxY))
             ctx.strokePath()
 
         case .cornell:
@@ -1005,8 +1202,9 @@ enum PageTemplateRenderer {
                 sy += stepPts
             }
             ctx.strokePath()
-            ctx.setStrokeColor(accentColor)
-            ctx.setLineWidth(max(0.55, hair * 1.45))
+            // V109 (#6): Normal gray divider lines (no red lines in Lernen & Schreiben).
+            ctx.setStrokeColor(subtleDividerColor)
+            ctx.setLineWidth(max(0.18, hair * 1.45))
             ctx.move(to: CGPoint(x: frame.minX + sidePad, y: headerY))
             ctx.addLine(to: CGPoint(x: frame.maxX - sidePad, y: headerY))
             ctx.move(to: CGPoint(x: frame.minX + sidePad, y: summaryY))
@@ -1016,6 +1214,7 @@ enum PageTemplateRenderer {
             ctx.strokePath()
 
         case .twoColumn:
+            // V109 (#6): "Vokabelblatt" — normal gray center divider line.
             let sidePad = frame.width * 0.06
             let topPad = frame.height * 0.10
             let bottomPad = frame.height * 0.06
@@ -1034,9 +1233,8 @@ enum PageTemplateRenderer {
                 y += stepPts
             }
             ctx.strokePath()
-            // Subtle center vertical hairline
-            ctx.setStrokeColor(accentColor)
-            ctx.setLineWidth(max(0.45, hair * 1.2))
+            ctx.setStrokeColor(subtleDividerColor)
+            ctx.setLineWidth(max(0.16, hair * 1.2))
             ctx.move(to: CGPoint(x: frame.midX, y: frame.minY + topPad * 0.72))
             ctx.addLine(to: CGPoint(x: frame.midX, y: frame.maxY - bottomPad))
             ctx.strokePath()
@@ -1057,8 +1255,8 @@ enum PageTemplateRenderer {
                 y += stepPts
             }
             ctx.strokePath()
-            ctx.setStrokeColor(accentColor)
-            ctx.setLineWidth(max(0.5, hair * 1.35))
+            ctx.setStrokeColor(subtleDividerColor)
+            ctx.setLineWidth(max(0.18, hair * 1.35))
             ctx.move(to: CGPoint(x: frame.minX + sidePad, y: headerY))
             ctx.addLine(to: CGPoint(x: frame.maxX - sidePad, y: headerY))
             for col in 1...2 {
@@ -1073,10 +1271,9 @@ enum PageTemplateRenderer {
             let topMarginMM: CGFloat = min(20.0, CGFloat(heightMM) * 0.11)
             let leftMarginMM: CGFloat = min(11.0, CGFloat(widthMM) * 0.08)
             let boxSize = max(2.6, 4.0 * ptsPerMM)
-            // Header divider rule
             let headerY = frame.minY + max(8, (topMarginMM - 5.5) * ptsPerMMY)
-            ctx.setStrokeColor(accentColor)
-            ctx.setLineWidth(max(0.5, hair * 1.35))
+            ctx.setStrokeColor(subtleDividerColor)
+            ctx.setLineWidth(max(0.18, hair * 1.35))
             ctx.move(to: CGPoint(x: frame.minX + leftMarginMM * ptsPerMMX, y: headerY))
             ctx.addLine(to: CGPoint(x: frame.maxX - leftMarginMM * ptsPerMMX, y: headerY))
             ctx.strokePath()
@@ -1102,16 +1299,14 @@ enum PageTemplateRenderer {
             let headerBottom = frame.minY + frame.height * 0.165
             let splitX = frame.minX + frame.width * 0.64
             let bottomY = frame.maxY - frame.height * 0.06
-            // Header box + accent split line
-            ctx.setStrokeColor(accentColor)
-            ctx.setLineWidth(max(0.55, hair * 1.35))
+            ctx.setStrokeColor(subtleDividerColor)
+            ctx.setLineWidth(max(0.18, hair * 1.35))
             let headerRect = CGRect(x: frame.minX + pad, y: headerTop,
                                     width: frame.width - pad * 2, height: headerBottom - headerTop)
             ctx.addPath(UIBezierPath(roundedRect: headerRect, cornerRadius: max(2, 2.5 * ptsPerMM)).cgPath)
             ctx.move(to: CGPoint(x: splitX, y: headerBottom + max(3, 3 * ptsPerMMY)))
             ctx.addLine(to: CGPoint(x: splitX, y: bottomY))
             ctx.strokePath()
-            // Left ruled notes + right action checkboxes
             let stepPts = max(3.5, 7.5 * ptsPerMMY)
             let boxSize = max(2.2, 3.3 * ptsPerMM)
             ctx.setStrokeColor(lineColor)
@@ -1130,83 +1325,130 @@ enum PageTemplateRenderer {
             ctx.strokePath()
 
         case .millimeter:
-            let marginMM: CGFloat = 6.0
-            let startX = frame.minX + marginMM * ptsPerMMX
-            let endX = frame.maxX - marginMM * ptsPerMMX
-            let startY = frame.minY + marginMM * ptsPerMMY
-            let endY = frame.maxY - marginMM * ptsPerMMY
+            // V109 (#6, #7): "Millimeterpapier" — centered whole 10mm major squares with ~1.5-unit
+            // margin when `borderless == false`, OR edge-to-edge starting at (0, 0) when `borderless == true`.
             let show1mm = ptsPerMM >= 2.2
             let fineStep: CGFloat = show1mm ? 1.0 : (isTinyPreview ? 5.0 : 2.5)
+            let majorStep: CGFloat = 10.0
+
+            let originXMM: CGFloat
+            let originYMM: CGFloat
+            let spanWMM: CGFloat
+            let spanHMM: CGFloat
+            if template.borderless {
+                originXMM = 0
+                originYMM = 0
+                spanWMM = CGFloat(widthMM)
+                spanHMM = CGFloat(heightMM)
+            } else {
+                let targetMarginMM = min(majorStep * 1.5, min(CGFloat(widthMM), CGFloat(heightMM)) * 0.14)
+                let cols = max(1, Int(floor((CGFloat(widthMM) - 2 * targetMarginMM) / majorStep)))
+                let rows = max(1, Int(floor((CGFloat(heightMM) - 2 * targetMarginMM) / majorStep)))
+                spanWMM = CGFloat(cols) * majorStep
+                spanHMM = CGFloat(rows) * majorStep
+                originXMM = (CGFloat(widthMM) - spanWMM) * 0.5
+                originYMM = (CGFloat(heightMM) - spanHMM) * 0.5
+            }
+
+            let startX = frame.minX + originXMM * ptsPerMMX
+            let endX = frame.minX + (originXMM + spanWMM) * ptsPerMMX
+            let startY = frame.minY + originYMM * ptsPerMMY
+            let endY = frame.minY + (originYMM + spanHMM) * ptsPerMMY
+
             ctx.setStrokeColor(softLineColor)
-            ctx.setLineWidth(max(0.24, hair * 0.55))
-            var xMM = marginMM
-            while xMM <= CGFloat(widthMM) - marginMM + 0.01 {
-                let px = frame.minX + xMM * ptsPerMMX
+            ctx.setLineWidth(max(0.10, hair * 0.55))
+            var dxMM: CGFloat = 0
+            while dxMM <= spanWMM + 0.01 {
+                let px = frame.minX + (originXMM + dxMM) * ptsPerMMX
                 ctx.move(to: CGPoint(x: px, y: startY))
                 ctx.addLine(to: CGPoint(x: px, y: endY))
-                xMM += fineStep
+                dxMM += fineStep
             }
-            var yMM = marginMM
-            while yMM <= CGFloat(heightMM) - marginMM + 0.01 {
-                let py = frame.minY + yMM * ptsPerMMY
+            var dyMM: CGFloat = 0
+            while dyMM <= spanHMM + 0.01 {
+                let py = frame.minY + (originYMM + dyMM) * ptsPerMMY
                 ctx.move(to: CGPoint(x: startX, y: py))
                 ctx.addLine(to: CGPoint(x: endX, y: py))
-                yMM += fineStep
+                dyMM += fineStep
             }
             ctx.strokePath()
+
             // Major 10mm grid
             ctx.setStrokeColor(lineColor)
-            ctx.setLineWidth(max(0.48, hair * 1.15))
-            xMM = marginMM
-            while xMM <= CGFloat(widthMM) - marginMM + 0.01 {
-                let px = frame.minX + xMM * ptsPerMMX
+            ctx.setLineWidth(max(0.16, hair * 1.15))
+            dxMM = 0
+            while dxMM <= spanWMM + 0.01 {
+                let px = frame.minX + (originXMM + dxMM) * ptsPerMMX
                 ctx.move(to: CGPoint(x: px, y: startY))
                 ctx.addLine(to: CGPoint(x: px, y: endY))
-                xMM += 10.0
+                dxMM += majorStep
             }
-            yMM = marginMM
-            while yMM <= CGFloat(heightMM) - marginMM + 0.01 {
-                let py = frame.minY + yMM * ptsPerMMY
+            dyMM = 0
+            while dyMM <= spanHMM + 0.01 {
+                let py = frame.minY + (originYMM + dyMM) * ptsPerMMY
                 ctx.move(to: CGPoint(x: startX, y: py))
                 ctx.addLine(to: CGPoint(x: endX, y: py))
-                yMM += 10.0
+                dyMM += majorStep
             }
             ctx.strokePath()
 
         case .isometric:
-            let marginMM: CGFloat = 6.0
-            let innerRect = CGRect(
-                x: frame.minX + marginMM * ptsPerMMX,
-                y: frame.minY + marginMM * ptsPerMMY,
-                width: max(4, frame.width - marginMM * 2 * ptsPerMMX),
-                height: max(4, frame.height - marginMM * 2 * ptsPerMMY))
-            ctx.saveGState()
-            ctx.clip(to: innerRect)
+            // V109 (#6): Edge-to-edge directly from the page border (no margin).
             let sideMM: CGFloat = isTinyPreview ? 10.0 : 7.0
             let dx = max(3.5, sideMM * ptsPerMMX * 0.8660254) // cos(30°)
             let dy = max(2.0, sideMM * ptsPerMMY)
             ctx.setStrokeColor(lineColor)
-            ctx.setLineWidth(max(0.30, hair * 0.88))
-            // Vertical lines
-            var x = innerRect.minX
-            while x <= innerRect.maxX + 0.5 {
-                ctx.move(to: CGPoint(x: x, y: innerRect.minY))
-                ctx.addLine(to: CGPoint(x: x, y: innerRect.maxY))
+            ctx.setLineWidth(max(0.12, hair * 0.88))
+            var x = frame.minX
+            while x <= frame.maxX + 0.5 {
+                ctx.move(to: CGPoint(x: x, y: frame.minY))
+                ctx.addLine(to: CGPoint(x: x, y: frame.maxY))
                 x += dx
             }
-            // +30° & -30° diagonals
-            let slope = 0.57735027 // tan(30°)
-            let spanY = innerRect.width * slope
-            var startY = innerRect.minY - spanY
-            while startY <= innerRect.maxY + spanY {
-                ctx.move(to: CGPoint(x: innerRect.minX, y: startY))
-                ctx.addLine(to: CGPoint(x: innerRect.maxX, y: startY + spanY))
-                ctx.move(to: CGPoint(x: innerRect.minX, y: startY))
-                ctx.addLine(to: CGPoint(x: innerRect.maxX, y: startY - spanY))
+            let slope: CGFloat = 0.57735027 // tan(30°)
+            let spanY = frame.width * slope
+            var startY = frame.minY - spanY
+            while startY <= frame.maxY + spanY {
+                ctx.move(to: CGPoint(x: frame.minX, y: startY))
+                ctx.addLine(to: CGPoint(x: frame.maxX, y: startY + spanY))
+                ctx.move(to: CGPoint(x: frame.minX, y: startY))
+                ctx.addLine(to: CGPoint(x: frame.maxX, y: startY - spanY))
                 startY += dy
             }
             ctx.strokePath()
-            ctx.restoreGState()
+
+        case .hexagonal:
+            // V109 (#6): Regular flat-top hexagon tessellation starting directly at the edge (no margin).
+            let radiusMM: CGFloat = isTinyPreview ? 6.5 : 4.5
+            let rx = max(2.8, radiusMM * ptsPerMMX)
+            let ry = max(2.8, radiusMM * ptsPerMMY)
+            let sqrt3: CGFloat = 1.7320508
+            let colStep = rx * 1.5
+            let rowStep = ry * sqrt3
+            ctx.setStrokeColor(lineColor)
+            ctx.setLineWidth(max(0.12, hair * 0.90))
+            ctx.setLineJoin(.miter)
+
+            let cols = Int(ceil(frame.width / colStep)) + 2
+            let rows = Int(ceil(frame.height / rowStep)) + 2
+            for col in -1...cols {
+                let cx = frame.minX + CGFloat(col) * colStep
+                let yOffset: CGFloat = (col & 1) == 0 ? 0 : rowStep * 0.5
+                for row in -1...rows {
+                    let cy = frame.minY + CGFloat(row) * rowStep + yOffset
+                    // Draw 3 unique edges per hex cell (top-right, bottom-right, bottom) to avoid
+                    // double-stroking shared interior edges and keep every hairline razor uniform!
+                    let v0 = CGPoint(x: cx + rx, y: cy)
+                    let v1 = CGPoint(x: cx + rx * 0.5, y: cy + ry * sqrt3 * 0.5)
+                    let v2 = CGPoint(x: cx - rx * 0.5, y: cy + ry * sqrt3 * 0.5)
+                    let v5 = CGPoint(x: cx + rx * 0.5, y: cy - ry * sqrt3 * 0.5)
+                    ctx.move(to: v5)
+                    ctx.addLine(to: v0)
+                    ctx.addLine(to: v1)
+                    ctx.addLine(to: v2)
+                }
+            }
+            ctx.strokePath()
 
         case .music:
             let sidePad = frame.width * 0.08
@@ -1214,7 +1456,7 @@ enum PageTemplateRenderer {
             let lineGap = max(1.3, 2.1 * ptsPerMMY)
             let staveGap = lineGap * 9.5
             ctx.setStrokeColor(lineColor)
-            ctx.setLineWidth(max(0.35, hair * 0.90))
+            ctx.setLineWidth(max(0.14, hair * 0.90))
             var baseY = frame.minY + topPad
             while baseY + lineGap * 4 <= frame.maxY - frame.height * 0.06 {
                 for l in 0..<5 {
@@ -1222,7 +1464,6 @@ enum PageTemplateRenderer {
                     ctx.move(to: CGPoint(x: frame.minX + sidePad, y: py))
                     ctx.addLine(to: CGPoint(x: frame.maxX - sidePad, y: py))
                 }
-                // Crisp start & end vertical barlines
                 ctx.move(to: CGPoint(x: frame.minX + sidePad, y: baseY))
                 ctx.addLine(to: CGPoint(x: frame.minX + sidePad, y: baseY + lineGap * 4))
                 ctx.move(to: CGPoint(x: frame.maxX - sidePad, y: baseY))
@@ -1243,14 +1484,13 @@ enum PageTemplateRenderer {
             let boxH = min(cellH * 0.66, cellW * (9.0 / 16.0))
             let cornerR = max(1.5, 1.8 * ptsPerMM)
             ctx.setStrokeColor(lineColor)
-            ctx.setLineWidth(max(0.45, hair * 1.15))
+            ctx.setLineWidth(max(0.16, hair * 1.15))
             for r in 0..<rows {
                 for c in 0..<cols {
                     let cx = frame.minX + padX + CGFloat(c) * (cellW + gapX)
                     let cy = frame.minY + padY + CGFloat(r) * (cellH + gapY)
                     let box = CGRect(x: cx, y: cy, width: cellW, height: boxH)
                     ctx.addPath(UIBezierPath(roundedRect: box, cornerRadius: cornerR).cgPath)
-                    // Two caption lines underneath each frame
                     let captionGap = max(2.5, (cellH - boxH) * 0.42)
                     for lineIdx in 1...2 {
                         let ly = box.maxY + captionGap * CGFloat(lineIdx)
