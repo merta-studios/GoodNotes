@@ -612,7 +612,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func toggleSelectAllTapped() {
-        onInteraction?(selectAllGlassButton, false)
+        onInteraction?(selectAllGlassButton, selectAllGlassButton.wasPressedByPencil)
         let allSelected = !pageSummaries.isEmpty && selectedPageIndices.count >= pageSummaries.count
         if allSelected {
             selectedPageIndices.removeAll()
@@ -957,54 +957,47 @@ private final class GreenSidebarPillButton: UIButton {
 
 // MARK: - Wide Liquid Glass "Alle auswählen" / "Alle abwählen" Pill Button
 
-private final class GlassSelectAllPillButton: UIControl {
-    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-    private let titleLabel = UILabel()
+private final class GlassSelectAllPillButton: UIButton {
+    var wasPressedByPencil = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.14
-        layer.shadowRadius = 8
-        layer.shadowOffset = CGSize(width: 0, height: 2)
-
-        blurView.isUserInteractionEnabled = false
-        blurView.clipsToBounds = true
-        blurView.layer.borderWidth = 0.8
-        blurView.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
-        addSubview(blurView)
-
-        titleLabel.text = "Alle auswählen"
-        titleLabel.font = AppTheme.futuraDemi(14)
-        titleLabel.textColor = AppTheme.ink
-        titleLabel.textAlignment = .center
-        titleLabel.isUserInteractionEnabled = false
-        addSubview(titleLabel)
+        applyGlassTitle("Alle auswählen")
+        isPointerInteractionEnabled = true
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
     func setTitleText(_ text: String) {
-        titleLabel.text = text
+        applyGlassTitle(text)
     }
 
-    override var isHighlighted: Bool {
-        didSet {
-            UIView.animate(withDuration: 0.12) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity
-                self.alpha = self.isHighlighted ? 0.84 : 1.0
-            }
+    private func applyGlassTitle(_ text: String) {
+        var attr = AttributedString(text)
+        attr.font = AppTheme.futuraDemi(14)
+        #if compiler(>=6.0)
+        if #available(iOS 26.0, *) {
+            var glass = UIButton.Configuration.glass()
+            glass.attributedTitle = attr
+            glass.cornerStyle = .capsule
+            glass.baseForegroundColor = AppTheme.ink
+            glass.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+            configuration = glass
+            return
         }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let r = bounds.height * 0.5
-        blurView.frame = bounds
-        blurView.layer.cornerRadius = r
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: r).cgPath
-        titleLabel.frame = bounds.insetBy(dx: 12, dy: 0)
+        #endif
+        var legacy = UIButton.Configuration.tinted()
+        legacy.attributedTitle = attr
+        legacy.cornerStyle = .capsule
+        legacy.baseBackgroundColor = AppTheme.modeRest
+        legacy.baseForegroundColor = AppTheme.ink
+        legacy.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+        configuration = legacy
     }
 }
 
@@ -1124,6 +1117,7 @@ private final class SidebarPageCardView: UIView {
 
         // Bottom-centered green circular checkbox (same component as MoreTemplates Edit mode)
         selectBadge.browseSelectedStyle = false
+        selectBadge.respectsExternalHidden = true
         selectBadge.isUserInteractionEnabled = false
         selectBadge.isHidden = true
         addSubview(selectBadge)

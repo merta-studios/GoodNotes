@@ -2857,9 +2857,11 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
 
 final class SettingsModalOverlayView: UIView {
     var onDismiss: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
 
     private let backdropView = UIView()
     private let panel = UIView()
+    private let panelClip = UIView()
     private let headerBar = UIView()
     private let closeButton = GlassCloseButton(frame: .zero)
     private let titleLabel = UILabel()
@@ -2874,27 +2876,33 @@ final class SettingsModalOverlayView: UIView {
 
         backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.36)
         backdropView.isUserInteractionEnabled = true
-        let dismissTap = UITapGestureRecognizer(target: self, action: #selector(dismissTapped))
+        let dismissTap = UITapGestureRecognizer(target: self, action: #selector(backdropTapped))
         backdropView.addGestureRecognizer(dismissTap)
         addSubview(backdropView)
 
-        panel.backgroundColor = AppTheme.surface
+        panel.backgroundColor = .clear
         panel.layer.cornerRadius = 24
-        panel.layer.borderWidth = 0.8
-        panel.layer.borderColor = AppTheme.border.cgColor
         panel.layer.shadowColor = UIColor.black.cgColor
         panel.layer.shadowOpacity = 0.24
         panel.layer.shadowRadius = 28
         panel.layer.shadowOffset = CGSize(width: 0, height: 14)
-        panel.clipsToBounds = true
+        panel.clipsToBounds = false
         addSubview(panel)
 
+        panelClip.backgroundColor = AppTheme.surface
+        panelClip.layer.cornerRadius = 24
+        panelClip.layer.cornerCurve = .continuous
+        panelClip.layer.borderWidth = 0.8
+        panelClip.layer.borderColor = AppTheme.border.cgColor
+        panelClip.clipsToBounds = true
+        panel.addSubview(panelClip)
+
         headerBar.backgroundColor = AppTheme.surface
-        panel.addSubview(headerBar)
+        panelClip.addSubview(headerBar)
 
         closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
         closeButton.accessibilityLabel = "Einstellungen schließen"
-        closeButton.addTarget(self, action: #selector(dismissTapped), for: .touchUpInside)
+        closeButton.addTarget(self, action: #selector(closeButtonTapped), for: .touchUpInside)
         headerBar.addSubview(closeButton)
 
         titleLabel.text = "Einstellungen"
@@ -2904,7 +2912,7 @@ final class SettingsModalOverlayView: UIView {
         headerBar.addSubview(titleLabel)
 
         headerDivider.backgroundColor = AppTheme.border
-        panel.addSubview(headerDivider)
+        panelClip.addSubview(headerDivider)
 
         if let raw = UIImage(named: "G15SettingsGreen", in: .module, compatibleWith: nil) {
             placeholderIcon.image = raw.withRenderingMode(.alwaysOriginal)
@@ -2916,14 +2924,21 @@ final class SettingsModalOverlayView: UIView {
         }
         placeholderIcon.contentMode = .scaleAspectFit
         placeholderIcon.alpha = 0.72
-        panel.addSubview(placeholderIcon)
+        panelClip.addSubview(placeholderIcon)
 
         placeholderLabel.text = "Weitere Einstellungen folgen bald."
         placeholderLabel.font = AppTheme.futuraMedium(15)
         placeholderLabel.textColor = AppTheme.muted
         placeholderLabel.textAlignment = .center
         placeholderLabel.numberOfLines = 0
-        panel.addSubview(placeholderLabel)
+        panelClip.addSubview(placeholderLabel)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.panelClip.backgroundColor = AppTheme.surface
+            self.panelClip.layer.borderColor = AppTheme.border.cgColor
+            self.headerBar.backgroundColor = AppTheme.surface
+            self.headerDivider.backgroundColor = AppTheme.border
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -2940,6 +2955,8 @@ final class SettingsModalOverlayView: UIView {
             y: round((bounds.height - clampedSide) * 0.5),
             width: clampedSide,
             height: clampedSide)
+        panelClip.frame = panel.bounds
+        panel.layer.shadowPath = UIBezierPath(roundedRect: panel.bounds, cornerRadius: 24).cgPath
 
         let headerH: CGFloat = 58
         headerBar.frame = CGRect(x: 0, y: 0, width: clampedSide, height: headerH)
@@ -2972,11 +2989,17 @@ final class SettingsModalOverlayView: UIView {
             self.panel.alpha = 0
             self.panel.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
         } completion: { _ in
+            self.removeFromSuperview()
             completion()
         }
     }
 
-    @objc private func dismissTapped() {
+    @objc private func closeButtonTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        onDismiss?()
+    }
+
+    @objc private func backdropTapped() {
         onDismiss?()
     }
 }

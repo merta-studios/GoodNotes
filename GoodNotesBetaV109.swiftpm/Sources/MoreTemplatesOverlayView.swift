@@ -13,6 +13,9 @@ final class SelectionCircleBadge: UIControl {
     var browseSelectedStyle: Bool = false {
         didSet { updateAppearance(animated: false) }
     }
+    /// V109 (#12): When `true`, `updateAppearance` never overwrites `self.isHidden` (used by
+    /// `PagesSidebarView` so Dark Mode trait updates cannot reveal checkboxes outside Multi-Select!).
+    var respectsExternalHidden: Bool = false
 
     private let circleView = UIView()
     private let checkImageView = UIImageView()
@@ -69,7 +72,9 @@ final class SelectionCircleBadge: UIControl {
                 self.circleView.layer.shadowOffset = CGSize(width: 0, height: 2.5)
                 self.checkImageView.alpha = 1
             } else {
-                self.isHidden = false
+                if !self.respectsExternalHidden {
+                    self.isHidden = false
+                }
                 if self.isChecked {
                     self.circleView.backgroundColor = accentGreen
                     self.circleView.layer.borderWidth = 1.6
