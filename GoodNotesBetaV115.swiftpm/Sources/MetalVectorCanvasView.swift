@@ -32,12 +32,14 @@ final class MetalVectorCanvasView: UIView {
     private var msaaStencilTexture: MTLTexture?
     private var cachedDrawableSize: CGSize = .zero
 
-    /// Smart On-GPU Backdrop Cache (activated only during live drawing on very heavy pages >1500 strokes).
+    /// V115 Smart On-GPU Backdrop Cache (activated at >=16 strokes for live writing AND lasso drag;
+    /// kept warm across consecutive strokes and automatically freed after 2s idle).
     private var backdropTexture: MTLTexture?
     private var backdropValid: Bool = false
     private var backdropSceneVersion: UInt64 = 0
     private var backdropPageFrame: CGRect = .zero
     private var backdropDrawableSize: CGSize = .zero
+    private var backdropIdleReleaseWorkItem: DispatchWorkItem?
 
     /// Shared GPU vector scene rendered by this viewport.
     var scene: MetalPageScene? {
@@ -68,6 +70,7 @@ final class MetalVectorCanvasView: UIView {
     }
 
     deinit {
+        backdropIdleReleaseWorkItem?.cancel()
         displayLink?.invalidate()
     }
 
@@ -87,7 +90,9 @@ final class MetalVectorCanvasView: UIView {
 
         if let ctx {
             metalLayer.device = ctx.device
-            arenas = (0..<3).map { _ in MetalDynamicArena(device: ctx.device, initialBytes: 512 * 1024) }
+            // V115: Committed & selected geometry live in persistent GPU chunks, so dynamic streaming
+            // arenas stay lightweight (256 KB per triple-buffer slot) for live/stencil/note work only.
+            arenas = (0..<3).map { _ in MetalDynamicArena(device: ctx.device, initialBytes: 256 * 1024) }
         }
     }
 
@@ -163,10 +168,29 @@ final class MetalVectorCanvasView: UIView {
         let useMSAA = ctx.sampleCount > 1
         if useMSAA && msaaColorTexture == nil { return }
 
-        metalLayer.presentsWithTransaction = syncWithTransaction
-        guard let drawable = metalLayer.nextDrawable() else { return }
+        // V115: ALWAYS acquire the triple-buffer semaphore BEFORE nextDrawable() (WWDC Metal best practice)
+        // so we never starve CAMetalLayer's drawable pool or force ProMotion down to 60 Hz!
+        if syncWithTransaction {
+            guard inFlightSemaphore.wait(timeout: .now() + .milliseconds(16)) == .success else {
+                pendingDisplayLinkRender = true
+                ensureDisplayLinkRunning()
+                return
+            }
+        } else {
+            guard inFlightSemaphore.wait(timeout: .now()) == .success else {
+                // GPU already has 3 frames in flight -> never stall the main thread or touch queue.
+                pendingDisplayLinkRender = true
+                ensureDisplayLinkRunning()
+                return
+            }
+        }
 
-        _ = inFlightSemaphore.wait(timeout: .now() + .milliseconds(50))
+        metalLayer.presentsWithTransaction = syncWithTransaction
+        guard let drawable = metalLayer.nextDrawable() else {
+            inFlightSemaphore.signal()
+            return
+        }
+
         let slot = arenaSlot
         arenaSlot = (arenaSlot + 1) % arenas.count
         let arena = arenas[slot]
@@ -246,9 +270,10 @@ final class MetalVectorCanvasView: UIView {
             height: max(1, scissorMaxY - scissorY)
         )
 
-        // Smart On-GPU Backdrop Cache (only during live drawing on very heavy pages >1500 strokes).
+        // V115 Smart On-GPU Backdrop Cache (>=16 strokes for live writing AND lasso drag).
         let useBackdrop = scene.canUseLiveBackdropCache && !syncWithTransaction
         if useBackdrop {
+            cancelBackdropIdleRelease()
             let needsRebuild = !backdropValid ||
                 backdropTexture == nil ||
                 backdropSceneVersion != scene.sceneVersion ||
@@ -297,8 +322,9 @@ final class MetalVectorCanvasView: UIView {
                     }
                 }
             }
-        } else if !scene.hasActiveLiveStroke && backdropTexture != nil {
-            releaseBackdropCache()
+        } else if backdropTexture != nil && !scene.hasActiveLiveStroke && !scene.hasActiveSelectionTransform {
+            // Keep texture allocation warm across rapid consecutive handwriting strokes; release after 2s idle.
+            scheduleBackdropIdleRelease()
         }
 
         // Main On-Screen 4× MSAA Render Pass -> Resolves directly into drawable.texture!
@@ -379,7 +405,7 @@ final class MetalVectorCanvasView: UIView {
         if displayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(onDisplayLinkTick))
             if #available(iOS 15.0, *) {
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             }
             link.add(to: .main, forMode: .common)
             displayLink = link
@@ -466,7 +492,27 @@ final class MetalVectorCanvasView: UIView {
         backdropValid = false
     }
 
+    private func cancelBackdropIdleRelease() {
+        backdropIdleReleaseWorkItem?.cancel()
+        backdropIdleReleaseWorkItem = nil
+    }
+
+    private func scheduleBackdropIdleRelease() {
+        guard backdropIdleReleaseWorkItem == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.backdropIdleReleaseWorkItem = nil
+            if let s = self.scene, (s.hasActiveLiveStroke || s.hasActiveSelectionTransform) {
+                return
+            }
+            self.releaseBackdropCache()
+        }
+        backdropIdleReleaseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+    }
+
     func releaseBackdropCache() {
+        cancelBackdropIdleRelease()
         backdropTexture = nil
         backdropValid = false
     }
