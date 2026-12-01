@@ -111,7 +111,10 @@ enum FountainNib {
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
         let minor: CGFloat = 1 - 0.62 * oval // Round to flat calligraphic ellipse, body AND caps.
-        let minEndTaper: CGFloat = max(0.18, 1.0 - tip * 0.80)
+        // V116 (#6): Shorter, shallower tip taper. Previously a sharp tip (100 %)
+        // started at 18 % width and stayed thin for a long run-in, which made the
+        // hover look wrong and the first millimeters of ink far too thin.
+        let minEndTaper: CGFloat = max(0.52, 1.0 - tip * 0.42)
 
         if points.count == 1 {
             let initialTaper: CGFloat = taperStart ? minEndTaper : 1.0
@@ -136,7 +139,7 @@ enum FountainNib {
                                                  points[i].y - points[i - 1].y))
         }
         let total = length[length.count - 1]
-        let nominalCapLength = max(2.0, baseWidth * (0.55 + tip * 1.45))
+        let nominalCapLength = max(1.6, baseWidth * (0.40 + tip * 0.85))
         let effectiveCapLength = taperEnd
             ? min(nominalCapLength, max(1.5, total * 0.35))
             : nominalCapLength

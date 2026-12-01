@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct GoodNotesBetaV115App: App {
+struct GoodNotesBetaV116App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
@@ -21,6 +21,8 @@ private final class NotebookHostViewController: UIViewController {
     override func loadView() {
         notebookView.hostViewController = self
         view = notebookView
+        // V116 (#13): temporary demo-only console output (see DevConsoleTheater.swift).
+        DevConsoleTheater.startSession()
     }
 
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }

@@ -111,6 +111,26 @@ enum BrushNib {
             previousWidth = width
             widths.append(width)
         }
+        // V116 (#6): Cap the very first samples at the HOVER size so a firm
+        // touch-down at max sensitivity/thickness no longer pops in thicker than
+        // the previewed nib. Ramp grows quadratically over ~1.6 nib widths and
+        // lives here so Core Graphics & Metal stay 1:1 identical.
+        if widths.count > 1 {
+            let hoverWidth = max(0.05, baseWidth * widthFactor(pressure: 0, sensitivity: sensitivity))
+            var arc: [CGFloat] = [0]
+            arc.reserveCapacity(widths.count)
+            for i in 1..<points.count {
+                arc.append(arc[i - 1] + hypot(points[i].x - points[i - 1].x,
+                                              points[i].y - points[i - 1].y))
+            }
+            let rampLen = max(2.0, min(baseWidth * 1.6, (arc.last ?? 0) * 0.42))
+            for i in widths.indices where arc[i] < rampLen {
+                let p = max(0, min(1, arc[i] / rampLen))
+                let eased = p * p * (3 - 2 * p)
+                let allowed = hoverWidth + (max(widths[i], hoverWidth) - hoverWidth) * eased
+                widths[i] = max(0.05, min(widths[i], allowed))
+            }
+        }
         return widths
     }
 
@@ -126,8 +146,12 @@ enum BrushNib {
 
     /// V114: Returns the exact convex polygons forming this brush stroke,
     /// shared 1:1 between Metal GPU triangle-fan tessellation and Core Graphics paths.
+    /// V116: Start/end taper (like FountainNib) so the first sample never pops
+    /// thick at max pressure/thickness; hover stamp and stroke start match.
     static func sweptPolygons(points: [CGPoint], widths: [CGFloat]) -> [[CGPoint]] {
         guard !points.isEmpty, points.count == widths.count else { return [] }
+        // V116: The start/end width profile already lives in `strokeWidths`
+        // (shared with Metal `buildBrushRibbon`), so no second taper here.
         var polygons: [[CGPoint]] = []
         polygons.reserveCapacity(points.count + 2)
         var previous: [CGPoint] = []

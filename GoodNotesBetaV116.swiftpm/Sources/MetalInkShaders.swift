@@ -726,16 +726,19 @@ final class MetalInkContext {
         float strength = clamp(in.strength, 0.0f, 1.0f);
         float tilt = clamp(in.tilt, 0.0f, 1.0f);
 
-        // Light press leaves airy paper valleys visible; heavy press fills valleys with rich wax.
-        float waxFill = mix(0.24f, 0.96f, pow(strength, 0.78f)) * (1.0f - 0.26f * tilt);
-        float effectiveDensity = waxFill * mix(0.32f, 1.0f, edgeProfile);
+        // V116 (#4): Denser, more evenly distributed wax. The previous curve left
+        // large paper valleys untouched so lines looked like torn tape with a few
+        // leftover pigment spots. Now light presses still show tooth, but mid and
+        // firm presses fill almost every valley with a continuous mid-tone.
+        float waxFill = mix(0.52f, 1.0f, pow(strength, 0.62f)) * (1.0f - 0.18f * tilt);
+        float effectiveDensity = waxFill * mix(0.62f, 1.0f, edgeProfile);
         float threshold = 1.0f - effectiveDensity;
-        float pigment = smoothstep(threshold - 0.22f, threshold + 0.16f, tooth);
+        float pigment = smoothstep(threshold - 0.30f, threshold + 0.12f, tooth);
 
         // Secondary rich core density on firm presses (matches real colored-pencil wax buildup).
-        float coreBoost = smoothstep(0.42f, 1.0f, strength) * edgeProfile * 0.42f;
-        float coverage = clamp(pigment * (0.48f + 0.52f * strength) + coreBoost * tooth, 0.0f, 0.96f);
-        coverage *= (1.0f - smoothstep(0.84f, 1.0f, absAcross));
+        float coreBoost = smoothstep(0.30f, 1.0f, strength) * edgeProfile * 0.50f;
+        float coverage = clamp(pigment * (0.72f + 0.28f * strength) + coreBoost * tooth, 0.0f, 0.97f);
+        coverage *= (1.0f - smoothstep(0.90f, 1.0f, absAcross));
 
         float a = in.color.a * coverage;
         if (a <= 0.004f) {

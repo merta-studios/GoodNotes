@@ -167,6 +167,41 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         self != .blank && self != .importedImage
     }
 
+    /// V116 (#7): Templates whose line/grid spacing is generated automatically and can
+    /// therefore expose the `"Automatische Zeilenhöhe"` switch in Zoom-View settings.
+    /// Custom/imported, blank, isometric, hexagonal, music and blank-sheet patterns stay
+    /// unsupported (switch dimmed & off, spacing must be set manually).
+    var supportsAutomaticLineHeight: Bool {
+        switch self {
+        case .dotted, .squared, .squaredLarge, .lined, .linedWide, .cornell,
+             .twoColumn, .threeColumn, .todo, .meetingNotes, .millimeter, .storyboard:
+            return true
+        case .blank, .importedImage, .isometric, .hexagonal, .music:
+            return false
+        }
+    }
+
+    /// V116 (#7): Automatic vertical line spacing (in millimeters) for templates whose grid
+    /// is generated automatically. `nil` means the template has no automatic line height, so
+    /// the Zoom View switch stays dimmed/off and the user sets the spacing manually.
+    var automaticLineStepMillimeters: CGFloat? {
+        switch self {
+        case .dotted: return 5.0
+        case .squared: return 5.0
+        case .squaredLarge: return 7.0
+        case .lined: return 7.0
+        case .linedWide: return 9.0
+        case .cornell: return 7.0
+        case .twoColumn: return 7.0
+        case .threeColumn: return 7.0
+        case .todo: return 9.0
+        case .meetingNotes: return 9.0
+        case .millimeter: return 1.5
+        case .storyboard: return 9.0
+        case .blank, .importedImage, .isometric, .hexagonal, .music: return nil
+        }
+    }
+
     var title: String {
         switch self {
         case .blank: return "Leer"
@@ -233,8 +268,10 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
     var customColorHex: String?
     /// V106 (#18): Optional custom display title for user-imported templates.
     var customTitle: String?
-    /// V109 (#7): `"Ohne Rand"` toggle for Kariert / Kariert Groß / Liniert / Liniert Breit / Millimeterpapier.
-    var borderless: Bool = false
+    /// V109 (#7) / V116 (#8): Inverted sense — `"Mit Rand"` toggle. `borderless == true`
+    /// is the DEFAULT for every compatible template, so sheets start without a margin
+    /// until the user explicitly switches "Mit Rand" on.
+    var borderless: Bool = true
     /// V109 (#7): `"Dicke der Linien"` multiplier (`0.1` – `2.0`, default `1.0`).
     var lineWidthMultiplier: Double = 1.0
 
@@ -252,7 +289,7 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
          importedImageID: UUID? = nil,
          customColorHex: String? = nil,
          customTitle: String? = nil,
-         borderless: Bool = false,
+         borderless: Bool = true,
          lineWidthMultiplier: Double = 1.0) {
         self.paperSize = paperSize
         self.widthMillimeters = widthMillimeters
@@ -278,7 +315,7 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
         importedImageID = try c.decodeIfPresent(UUID.self, forKey: .importedImageID)
         customColorHex = try c.decodeIfPresent(String.self, forKey: .customColorHex)
         customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
-        borderless = try c.decodeIfPresent(Bool.self, forKey: .borderless) ?? false
+        borderless = try c.decodeIfPresent(Bool.self, forKey: .borderless) ?? true
         let mult = try c.decodeIfPresent(Double.self, forKey: .lineWidthMultiplier) ?? 1.0
         lineWidthMultiplier = max(0.1, min(2.0, mult))
     }
@@ -293,7 +330,7 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
         importedImageID: nil,
         customColorHex: nil,
         customTitle: nil,
-        borderless: false,
+        borderless: true,
         lineWidthMultiplier: 1.0)
 
     static func standard(size: PagePaperSize,
@@ -303,7 +340,7 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
                          customWidthMM: Double? = nil,
                          customHeightMM: Double? = nil,
                          customColorHex: String? = nil,
-                         borderless: Bool = false,
+                         borderless: Bool = true,
                          lineWidthMultiplier: Double = 1.0) -> PageTemplateDescriptor {
         let orient = orientation ?? size.defaultOrientation
         let dims: (width: Double, height: Double)

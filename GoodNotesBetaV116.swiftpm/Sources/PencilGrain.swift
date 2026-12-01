@@ -62,7 +62,9 @@ enum PencilGrain {
         let minorRadius = max(0.55, baseRadius * uprightScale * (1.0 + 0.38 * tilt))
         let majorRadius = max(minorRadius, baseRadius * uprightScale * (1.0 + 3.8 * tilt * tilt))
         // V89: Stronger, clearly visible floor even at zero/light touch (~0.26 -> ~0.96).
-        let uprightAlpha = 0.26 + 0.70 * pow(strength, 0.72)
+        // V116 (#4): Higher floor & flatter ramp keep light passes visible, so the
+        // grain pattern stays continuous rather than breaking into isolated spots.
+        let uprightAlpha = 0.36 + 0.60 * pow(strength, 0.62)
         let alpha = min(0.96, max(0.18, uprightAlpha * (1.0 - 0.30 * tilt)))
         let toothFill = max(0, min(1, (0.24 + 0.76 * strength) * (1.0 - 0.16 * tilt)))
         let level = min(densityLevelCount - 1,
@@ -173,15 +175,17 @@ enum PencilGrain {
             // Broad continuous tonal ramp across paper heightfield so every
             // pressure level shows rich shaded mid-tones (light gray -> deep tone)
             // mixed smoothly with crisp paper grain and subtle bright paper pores.
-            let threshold = 0.44 - 0.36 * pow(t, 0.82)
+            // V116: Denser wax coverage (lower threshold, higher mid-tone floor)
+            // so lines no longer look like torn tape with sparse particles.
+            let threshold = 0.36 - 0.30 * pow(t, 0.82)
             let softness = 0.44 + 0.14 * t
             var bytes = [UInt8](repeating: 255, count: size * size)
             for idx in 0..<(size * size) {
                 let tooth = field[idx]
                 let ramp = max(0.0, min(1.0, (tooth - threshold) / softness))
                 let tonal = pow(ramp, 0.85)
-                let fiberMod = 0.65 + 0.35 * fiber[idx]
-                let coverage = max(0.0, min(1.0, tonal * (0.62 + 0.38 * t) * fiberMod))
+                let fiberMod = 0.72 + 0.28 * fiber[idx]
+                let coverage = max(0.0, min(1.0, tonal * (0.74 + 0.26 * t) * fiberMod))
                 bytes[idx] = UInt8(255 - Int((coverage * 255.0).rounded()))
             }
             if let image = makeImageMask(width: size, height: size, bytes: bytes, interpolate: true) {
@@ -265,7 +269,9 @@ enum PencilGrain {
                           tiltEnabled: Bool = true) -> CGFloat {
         let metrics = stampMetrics(diameter: diameter, altitude: altitude, force: 0.5,
                                    pressureEnabled: false, tiltEnabled: tiltEnabled)
-        return max(1.1, metrics.minorRadius * 0.52)
+        // V116 (#4): Denser stamp spacing (was 0.52) so consecutive dabs overlap
+        // enough to read as one continuous wax line instead of separate particles.
+        return max(0.9, metrics.minorRadius * 0.40)
     }
 
     /// Thread-safe full-stroke colored-pencil renderer shared by live canvas,

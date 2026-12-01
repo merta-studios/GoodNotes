@@ -317,6 +317,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastZoomEraseRefreshTime: TimeInterval = 0
     private var zoomSliceRequestToken: UInt64 = 0
     private var hasInitializedZoomPanelHeights = false
+    /// V116 (#7): Session-only — first Zoom View activation jumps to max magnification,
+    /// later activations restore the user's zoom (never written to app data).
+    private var hasZoomViewBeenActivated = false
+    private var zoomAreaSettleLink: CADisplayLink?
+    /// V116 (#7): Unrestricted (un-rubber-banded) box origin during an active finger gesture,
+    /// so the softened display value is never fed back into the gesture (same as the canvas).
+    private var zoomAreaGestureRect: CGRect?
+    /// V116 (#7): Legal end position the release spring settles onto.
+    private var zoomAreaSettleTarget: CGRect?
     private weak var fingerTapRecognizer: UITapGestureRecognizer?
     /// V103 (#12/#13): Full-screen dimmed blocking backdrop behind bottom slide-in sheets.
     private let sheetBackdropView = UIView()
@@ -3630,6 +3639,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         squeezeRing.onMoveDragEnded = { [weak self] windowPoint in
             guard let self else { return }
             self.isSqueezeMoveDragging = false
+            // V116 (#7): A Blitz-Move drag in Zoom View Mode also elastically springs the
+            // Zoom Box back to its legal position once the finger lifts.
+            if self.isZoomViewActive, self.zoomAreaGestureRect != nil {
+                self.endZoomAreaGesture()
+            }
             self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
             let ptInSelf = self.convert(windowPoint, from: nil)
             self.squeezeRing.setActiveOuterBar(.blitz, animated: false)
@@ -3646,6 +3660,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         squeezeRing.onMoveDragCancelled = { [weak self] in
             guard let self else { return }
             self.isSqueezeMoveDragging = false
+            if self.isZoomViewActive, self.zoomAreaGestureRect != nil {
+                self.endZoomAreaGesture()
+            }
             self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
             UIView.animate(withDuration: 0.15, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -6170,7 +6187,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func updateSelectionOverlay() {
         updateFingerScrollViewTouchPolicy()
-        selectionOverlay.paper = pageFrame
+        selectionOverlay.paper = presentationAwarePageFrame()
         // V105 (#13) / V106 (#7): Provide unobstructed visible canvas rect so slid green table
         // divider dots sit cleanly below top bars and away from screen bezels!
         selectionOverlay.visibleViewport = effectiveTableVisibleViewport
@@ -10779,7 +10796,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.moreTemplatesOverlay = nil
             PageTemplateStore.shared.recordUsed(descriptor)
             if changeCurrentPage {
-                self.applyTemplateToActivePage(descriptor)
+                // V116 (#11): Changing the paper size of a page that already has content
+                // re-lays-out everything, so confirm once and then scale like a sticky note.
+                let old = self.page.template
+                let sizeChanged = abs(old.effectiveWidthMM - descriptor.effectiveWidthMM) > 0.5 ||
+                    abs(old.effectiveHeightMM - descriptor.effectiveHeightMM) > 0.5
+                if sizeChanged && !self.page.strokes.isEmpty {
+                    let alert = UIAlertController(
+                        title: "Seitengröße ändern?",
+                        message: "Inhalte könnten danach nicht mehr wie gewünscht angeordnet sein. Alles wird proportional von oben links mitskaliert.",
+                        preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel) { _ in
+                        self.moreTemplatesOverlay = nil
+                    })
+                    alert.addAction(UIAlertAction(title: "Weiter", style: .default) { _ in
+                        self.applyTemplateToActivePage(descriptor, scaleExistingContent: true)
+                    })
+                    (self.hostViewController ?? self.window?.rootViewController)?.present(alert, animated: true)
+                } else {
+                    self.applyTemplateToActivePage(descriptor, scaleExistingContent: sizeChanged)
+                }
             } else {
                 self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: insertPosition)
             }
@@ -10821,8 +10857,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func applyTemplateToActivePage(_ descriptor: PageTemplateDescriptor) {
+    /// V116 (#11): Template change. When the paper size changes, existing content is
+    /// scaled uniformly and stays anchored to the page's top-left corner — exactly like
+    /// resizing a sticky note. Normalized positions are preserved, so the ratio to the
+    /// left/top edge never changes; pen widths scale with the sheet.
+    private func applyTemplateToActivePage(_ descriptor: PageTemplateDescriptor,
+                                          scaleExistingContent: Bool = false) {
         guard pages.indices.contains(activePageIndex) else { return }
+        let oldTemplate = pages[activePageIndex].template
+        if scaleExistingContent {
+            let oldW = max(10, oldTemplate.effectiveWidthMM)
+            let oldH = max(10, oldTemplate.effectiveHeightMM)
+            let newW = max(10, descriptor.effectiveWidthMM)
+            let newH = max(10, descriptor.effectiveHeightMM)
+            let uniform = min(newW / oldW, newH / oldH)
+            if abs(uniform - 1) > 0.002 {
+                pages[activePageIndex].strokes = pages[activePageIndex].strokes.map { stroke in
+                    var scaled = stroke
+                    scaled.appearance.widthMM = max(0.1, min(30, stroke.appearance.widthMM * uniform))
+                    // Text/image/table geometry is normalized: keep it anchored top-left.
+                    if stroke.isText, var data = stroke.textData {
+                        data.formatting.fontSize = max(6, Int((Double(data.formatting.fontSize) * Double(uniform)).rounded()))
+                        scaled.textData = data
+                    }
+                    return scaled
+                }
+            }
+        }
         pages[activePageIndex].template = descriptor
         pageRevisions[activePageIndex] &+= 1
         documentTemplateVersion &+= 1
@@ -11336,6 +11397,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 sidebarPresentedAsSheet = true
                 pagesSidebar.isSheetPresentation = true
                 pagesSidebar.isWindowPresentation = false
+                // V116 (#9): Forced bottom sheet => presentation cannot change.
+                pagesSidebar.setControlsLocked(true)
                 pagesSidebar.isHidden = false
                 if pagesSidebar.superview !== sidebarSheetBubble.contentView {
                     pagesSidebar.removeFromSuperview()
@@ -11368,6 +11431,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else {
                 sidebarPresentedAsSheet = false
                 sidebarSheetBubble.isHidden = true
+                pagesSidebar.setControlsLocked(false)
                 pagesSidebar.isSheetPresentation = false
                 pagesSidebar.isWindowPresentation = false
                 pagesSidebar.isHidden = false
@@ -11400,6 +11464,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.sidebarSheetBubble.isHidden = true
                 self.sidebarSheetBubble.transform = .identity
                 self.pagesSidebar.isHidden = true
+                self.pagesSidebar.setControlsLocked(false)
                 self.pagesSidebar.isSheetPresentation = false
                 if self.pagesSidebar.superview !== self {
                     self.pagesSidebar.removeFromSuperview()
@@ -14683,13 +14748,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateVisiblePassivePages(forceRefresh: true)
             isAnimatingPageJump = true
             if isMetalEngineActive {
-                startMetalPresentationTracking(duration: 0.48)
+                startMetalPresentationTracking(duration: 0.60)
             }
+            // V116 (#10): Softer, longer page glide with critical damping and a longer
+            // Core Animation presentation tracking window — multi-page jumps now ease out
+            // instead of stopping hard at the end of the scroll.
             UIView.animate(
-                withDuration: 0.42,
+                withDuration: 0.52,
                 delay: 0,
-                usingSpringWithDamping: 0.88,
-                initialSpringVelocity: 0.12,
+                usingSpringWithDamping: 1.0,
+                initialSpringVelocity: 0.06,
                 options: [.allowUserInteraction, .beginFromCurrentState]
             ) {
                 self.syncingFingerScrollView = true
@@ -15321,10 +15389,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // bounce-back inset settle finishes so the selection never lags or detaches!
             settlingFingerScrollInsets = true
             if isMetalEngineActive {
-                startMetalPresentationTracking(duration: 0.34)
+                startMetalPresentationTracking(duration: 0.42)
             }
-            UIView.animate(withDuration: 0.28, delay: 0,
-                           usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
+            // V116 (#1, #10): Slightly longer, critically damped settle so the elastic
+            // return reads as a glide rather than a snap-back.
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
                            options: [.allowUserInteraction, .beginFromCurrentState]) {
                 self.fingerScrollView.contentOffset = targetOffset
                 self.adoptFingerScrollViewState(self.fingerScrollView,
@@ -15362,7 +15432,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pan = CGPoint(x: docScreenFrame.midX - canvasRect.midX,
                       y: docScreenFrame.midY - canvasRect.midY)
         syncingFingerScrollView = false
-        let activeScreenFrame = pageFrame
+        // V116 (#1): Lasso outlines/handles follow the elastically animating sheet.
+        let activeScreenFrame = presentationAwarePageFrame()
         let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle
         if isMetalEngineActive {
             syncMetalCanvasGeometry(syncWithTransaction: true)
@@ -16361,8 +16432,53 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             metalCanvasView.frame = bounds
         }
         metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
-        let sheetFrame = currentMetalPageScreenFrame(usePresentation: false)
+        // V116 (#1): While a rubber-band release / page jump / inset settle animation is
+        // running, Core Animation animates the scroll content while our layout model already
+        // holds the final values. Following the PRESENTATION geometry keeps the Metal ink
+        // exactly on the sliding paper instead of jumping to the destination first.
+        let sheetFrame = currentMetalPageScreenFrame(usePresentation: isSettlingKinematics)
         metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
+    }
+
+    /// V116 (#1): True while Core Animation animates the canvas (elastic release bounce,
+    /// inset settle, page jump, zoom spring). During these frames all overlays must follow
+    /// the PRESENTATION geometry — otherwise ink snaps to the destination while the paper
+    /// still glides/springs, which is exactly the "content jumps, then slides back" bug.
+    private var isSettlingKinematics: Bool {
+        if settlingFingerScrollInsets || isAnimatingPageJump ||
+            metalPresTrackEndTime > CACurrentMediaTime() { return true }
+        // Detect UIKit-owned animations (rubber-band bounce back, zoom bounce) so we never
+        // rely on timing heuristics. Keys are only present while Core Animation interpolates.
+        if fingerScrollView.layer.animation(forKey: "bounds") != nil ||
+            fingerScrollView.layer.animation(forKey: "bounds.origin") != nil ||
+            fingerScrollView.layer.animation(forKey: "position") != nil { return true }
+        let contentLayer = fingerScrollContent.layer
+        if contentLayer.animation(forKey: "bounds") != nil ||
+            contentLayer.animation(forKey: "bounds.size") != nil ||
+            contentLayer.animation(forKey: "transform") != nil ||
+            contentLayer.animation(forKey: "position") != nil { return true }
+        return false
+    }
+
+    /// V116 (#1): Presentation-accurate active page rect so Lasso outlines, handles and
+    /// hover geometry glide elastically with the sheet instead of snapping ahead.
+    private func presentationAwarePageFrame() -> CGRect {
+        guard isSettlingKinematics,
+              fingerScrollContent.bounds.width > 1,
+              let scrollPres = fingerScrollView.layer.presentation(),
+              let contentPres = fingerScrollContent.layer.presentation(),
+              let selfPres = layer.presentation() else { return pageFrame }
+        let rectInScroll = contentPres.convert(contentPres.bounds, to: scrollPres)
+        let docRect = scrollPres.convert(rectInScroll, to: selfPres)
+        let docWidth = documentLayout.contentSize.width
+        guard docRect.width > 1, docRect.height > 1, docWidth > 1,
+              docRect.minX.isFinite, docRect.minY.isFinite else { return pageFrame }
+        let presZoom = docRect.width / docWidth
+        let local = documentLayout.localRect(forPage: activePageIndex)
+        return CGRect(x: docRect.minX + local.minX * presZoom,
+                      y: docRect.minY + local.minY * presZoom,
+                      width: local.width * presZoom,
+                      height: local.height * presZoom)
     }
 
     private func startMetalPresentationTracking(duration: TimeInterval) {
@@ -16429,11 +16545,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let preview = formsPreviewStroke {
                 liveItems.append((stroke: preview, alpha: 1.0, cacheAsPrimary: false))
             }
-            var rawStroke = stroke
-            if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
-                rawStroke.samples.append(contentsOf: predictedGhostSamples)
+            // V116 (#12): never stack raw 25% ink beneath the 50% recognized shape —
+            // the overlap used to composite to ~62% and read as a darker "double alpha".
+            if previewShape == nil {
+                var rawStroke = stroke
+                if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
+                    rawStroke.samples.append(contentsOf: predictedGhostSamples)
+                }
+                liveItems.append((stroke: rawStroke, alpha: 0.25, cacheAsPrimary: false))
             }
-            liveItems.append((stroke: rawStroke, alpha: 0.25, cacheAsPrimary: false))
             if let shape = previewShape {
                 var shaped = stroke
                 shaped.setShape(shape)
@@ -16639,13 +16759,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let stroke = legacyLiveStroke, layer == nil || inkLayer(for: stroke) == layer {
             if activePencil != nil, stroke.tool == .drawShape {
-                // V88 (#14): Draw Shape shows raw live ink + prediction at 25%
-                // opacity, and recognized preview shape at 50% opacity.
-                renderInk(stroke, in: context, frame: frame, preview: false,
-                          opacity: 0.25, stage: .liveCanvas)
-                if let ghost = predictedGhostInk {
-                    renderInk(ghost, in: context, frame: frame, preview: false,
-                              opacity: 0.25, stage: .predictedGhost)
+                // V88 (#14) + V116 (#12): Draw Shape shows raw live ink + prediction
+                // at 25% opacity until a shape is recognized, then ONLY the 50% shape
+                // so the two layers cannot composite into a darker double alpha.
+                if previewShape == nil {
+                    renderInk(stroke, in: context, frame: frame, preview: false,
+                              opacity: 0.25, stage: .liveCanvas)
+                    if let ghost = predictedGhostInk {
+                        renderInk(ghost, in: context, frame: frame, preview: false,
+                                  opacity: 0.25, stage: .predictedGhost)
+                    }
                 }
                 if let shape = previewShape {
                     var preview = stroke
@@ -17415,8 +17538,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     guard inkLayer(for: current) == layerIndex else { continue }
                     if writing, index == page.strokes.count - 1,
                        tool == .drawShape {
-                        renderInk(current, in: ctx, frame: frame, preview: false,
-                                  opacity: 0.25, stage: .liveCanvas)
+                        if previewShape == nil {
+                            renderInk(current, in: ctx, frame: frame, preview: false,
+                                      opacity: 0.25, stage: .liveCanvas)
+                        }
                         if let shape = previewShape {
                             var preview = current
                             preview.setShape(shape)
@@ -18352,8 +18477,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                        activePencil != nil, let shape = previewShape {
                         var preview = stroke
                         preview.setShape(shape)
-                        renderInk(stroke, in: ctx, frame: frame, preview: false,
-                                  stage: diagnosticStage)
                         renderInk(preview, in: ctx, frame: frame, preview: true,
                                   stage: diagnosticStage)
                     } else {
@@ -22334,12 +22457,17 @@ private final class ToolPreviewOverlay: UIView {
         case .lasso: return
         case .fineliner, .highlighter, .pencil, .tape, .drawShape:
             if tool == .pencil {
+                // V116 (#4): The hover dab must look like the real line. It now uses the
+                // same mid force used for a normal press AND the same page-locked grain
+                // tiling (`pageFrame`) as committed ink, so particle size, phase and
+                // density match instead of showing an unrelated sparse stamp.
                 ctx.setFillColor(inkColor.cgColor)
                 PencilGrain.draw(in: ctx, at: location, diameter: inkDiameter,
-                    altitude: pencilAltitude, azimuth: pencilAzimuth, force: 0.34,
+                    altitude: pencilAltitude, azimuth: pencilAzimuth, force: 0.55,
                     seed: grainSeed, particleScale: grainZoom,
                     densityScale: CGFloat(renderQuality.pencilGrainScale),
-                    pressureEnabled: true, tiltEnabled: true)
+                    pressureEnabled: true, tiltEnabled: true,
+                    pageFrame: fullPage.width > 1 ? fullPage : nil)
                 break
             }
             ctx.setFillColor(inkColor.withAlphaComponent(tool == .highlighter ? 0.5 : 0.9).cgColor)
@@ -22348,14 +22476,14 @@ private final class ToolPreviewOverlay: UIView {
                                               height: max(8, inkDiameter), rolls: [nibRoll]))
                 ctx.fillPath()
             } else if fountainNib {
-                // Hover is one real nib impression, not an artificial short
-                // stroke with two tapered caps. The same one-sample geometry
-                // is used for an actual Pencil tap.
+                // V116 (#6): Hover shows the SAME body width the stroke fills out
+                // to while writing. Previously the sharpness-driven tip taper made
+                // the preview drastically thinner than real ink.
                 let nib = FountainNib.sweptPath(points: [location],
-                    forces: [fountainForce], rolls: [fountainRoll],
+                    forces: [max(fountainForce, 0.45)], rolls: [fountainRoll],
                     baseWidth: inkDiameter, pressure: fountainPressure,
                     rounding: fountainRounding, sharpness: fountainSharpness,
-                    rotates: true)
+                    rotates: true, taperStart: false, taperEnd: false)
                 ctx.addPath(nib)
                 ctx.fillPath()
             } else if markerRectangular {
@@ -24855,6 +24983,27 @@ extension NotebookView: UITextViewDelegate {
     // MARK: - V104 (#16) & V105 (#10): Zoom View Mode ("Zoom Ansicht Modus")
 
     /// Document-normalized page rects (x & y in units of `documentLayout.contentSize.width`).
+    /// V116 (#7): The page that occupies the largest share of the Zoom View rectangle —
+    /// the ONLY page the two return lines are drawn on.
+    private var zoomReturnLinePageDocRect: CGRect {
+        let rects = zoomPageDocRects
+        guard !rects.isEmpty else {
+            return CGRect(x: 0, y: 0, width: 1, height: InkGeometry.pageAspect)
+        }
+        let r = zoomViewState.zoomRectDoc
+        var best = rects[0]
+        var bestOverlap: CGFloat = -1
+        for pageRect in rects {
+            let inter = pageRect.intersection(r)
+            let area = inter.isNull ? 0 : inter.width * inter.height
+            if area > bestOverlap {
+                bestOverlap = area
+                best = pageRect
+            }
+        }
+        return best
+    }
+
     private var zoomPageDocRects: [CGRect] {
         let layout = documentLayout
         let docW = max(1, layout.contentSize.width)
@@ -24868,6 +25017,16 @@ extension NotebookView: UITextViewDelegate {
     private var zoomPageGapNorm: CGFloat {
         let docW = max(1, documentLayout.contentSize.width)
         return documentLayout.pageGap / docW
+    }
+
+    /// V116 (#7): Template-owned automatic line spacing normalized to document width,
+    /// or `nil` when the current template has no automatic spacing.
+    private var zoomAutomaticLineStepNorm: CGFloat? {
+        let pattern = pages.indices.contains(activePageIndex)
+            ? pages[activePageIndex].template.pattern : page.template.pattern
+        guard let stepMM = pattern.automaticLineStepMillimeters else { return nil }
+        let widthMM = max(10, zoomDocWidthMM)
+        return (stepMM * CGFloat(max(0.1, min(2.0, page.template.lineWidthMultiplier)))) / widthMM
     }
 
     private var zoomDocHeightNorm: CGFloat {
@@ -25010,7 +25169,14 @@ extension NotebookView: UITextViewDelegate {
             self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
         }
         zoomOverviewOverlay.onZoomBoxEnd = { [weak self] in
-            self?.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+            guard let self else { return }
+            // V116 (#7): Dragging the green box in the overview uses the same elastic model,
+            // so releasing it must spring back the same way the Zoom Area does.
+            if self.zoomAreaGestureRect != nil {
+                self.endZoomAreaGesture()
+            } else {
+                self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+            }
         }
         zoomOverviewOverlay.onDragMarginLineX = { [weak self] screenX in
             guard let self, self.isZoomViewActive else { return }
@@ -25018,6 +25184,28 @@ extension NotebookView: UITextViewDelegate {
             guard doc.width > 1 else { return }
             let normX = (screenX - doc.minX) / doc.width
             self.zoomViewState.marginXDoc = normX
+            // V116 (#7): Remember the line's offset from the page's left edge so it can
+            // follow across mixed page widths exactly as far from the left.
+            let pageRect = self.activeZoomPageDocRect
+            if pageRect.width > 0.001 {
+                self.zoomViewState.marginPageOffset =
+                    max(0, min(1, (normX - pageRect.minX) / pageRect.width))
+            }
+            let boundsX = self.zoomDocBoundsX
+            self.zoomViewState.clampMarginLine(docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+            self.syncZoomOverviewOverlay()
+        }
+        zoomOverviewOverlay.onDragRightMarginLineX = { [weak self] screenX in
+            guard let self, self.isZoomViewActive else { return }
+            let doc = self.documentFrame
+            guard doc.width > 1 else { return }
+            let normX = (screenX - doc.minX) / doc.width
+            self.zoomViewState.rightMarginXDoc = normX
+            let pageRect = self.activeZoomPageDocRect
+            if pageRect.width > 0.001 {
+                self.zoomViewState.rightMarginPageOffset =
+                    max(0, min(1, (pageRect.maxX - normX) / pageRect.width))
+            }
             let boundsX = self.zoomDocBoundsX
             self.zoomViewState.clampMarginLine(docMinX: boundsX.minX, docMaxX: boundsX.maxX)
             self.syncZoomOverviewOverlay()
@@ -25102,7 +25290,8 @@ extension NotebookView: UITextViewDelegate {
             self.zoomViewState.advanceNewLine(docHeightNorm: self.zoomDocHeightNorm,
                                               aspect: self.zoomAreaAspect,
                                               docMinX: boundsX.minX, docMaxX: boundsX.maxX,
-                                              docWidthMM: self.zoomDocWidthMM)
+                                              docWidthMM: self.zoomDocWidthMM,
+                                              automaticStep: self.zoomAutomaticLineStepNorm)
             self.zoomViewPanel.setBluePreview(visible: false, image: nil, animated: true)
             self.syncZoomOverviewOverlay()
             self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
@@ -25122,20 +25311,27 @@ extension NotebookView: UITextViewDelegate {
                 return
             }
             self.dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
+            let activePattern = self.pages.indices.contains(self.activePageIndex)
+                ? self.pages[self.activePageIndex].template.pattern : .blank
             let panel = ZoomMorePopoverViewController(
                 lineHeightCM: self.zoomViewState.returnLineHeightCM,
-                autoAdvanceEnabled: self.zoomViewState.autoAdvanceEnabled)
+                autoAdvanceEnabled: self.zoomViewState.autoAdvanceEnabled,
+                autoLineHeightEnabled: self.zoomViewState.autoLineHeightEnabled,
+                lineHeightTemplateSupported: activePattern.supportsAutomaticLineHeight)
             panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
             panel.onResetMarginLine = { [weak self] in
                 guard let self else { return }
-                self.zoomViewState.marginXDoc = self.activeZoomPageDocRect.minX
+                // V116 (#7): Reset BOTH lines — left at the page's left edge, right at its end.
+                let pageRect = self.activeZoomPageDocRect
+                self.zoomViewState.marginPageOffset = 0
+                self.zoomViewState.rightMarginPageOffset = 0
+                self.zoomViewState.marginXDoc = pageRect.minX
+                self.zoomViewState.rightMarginXDoc = pageRect.maxX
                 self.syncZoomOverviewOverlay()
             }
-            panel.onRecenterZoom = { [weak self] in
+            panel.onAutoLineHeightToggled = { [weak self] enabled in
                 guard let self else { return }
-                self.centerZoomRectOnCurrentOverview()
-                self.syncZoomOverviewOverlay()
-                self.refreshZoomViewSlice(immediate: true)
+                self.zoomViewState.autoLineHeightEnabled = enabled
             }
             panel.onLineHeightChanged = { [weak self] cm in
                 self?.zoomViewState.returnLineHeightCM = cm
@@ -25191,7 +25387,13 @@ extension NotebookView: UITextViewDelegate {
             self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
         }
         zoomViewPanel.onZoomAreaGestureEnded = { [weak self] in
-            self?.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+            guard let self else { return }
+            // V116 (#7): Release springs back elastically, exactly like the normal canvas.
+            if self.zoomAreaGestureRect != nil {
+                self.endZoomAreaGesture()
+            } else {
+                self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+            }
         }
         zoomViewPanel.onPencilBeganInZoomArea = { [weak self] touch, locInZoom, inBluePreview in
             self?.beginZoomAreaPencilTouch(touch, locInZoom: locInZoom, inBluePreview: inBluePreview)
@@ -25279,7 +25481,11 @@ extension NotebookView: UITextViewDelegate {
                 insertSubview(pagesSidebar, belowSubview: barContainer)
             }
             layoutZoomViewOverlays()
-            centerZoomRectOnCurrentOverview()
+            // V116 (#7): The very first activation in an app session starts at near-maximum
+            // magnification (the zoom itself is NOT persisted). Re-activating during the same
+            // session keeps whatever zoom the user left behind.
+            centerZoomRectOnCurrentOverview(preferMaximumZoom: !hasZoomViewBeenActivated)
+            hasZoomViewBeenActivated = true
             syncZoomOverviewOverlay()
             refreshZoomViewSlice(immediate: true)
 
@@ -25303,6 +25509,10 @@ extension NotebookView: UITextViewDelegate {
             }
         } else {
             dismissZoomAutoAdvancePreview()
+            // V116 (#7): A running elastic settle must not keep mutating the box after the
+            // Zoom View has been closed.
+            stopZoomAreaSettle()
+            zoomAreaGestureRect = nil
             zoomSliceWorkItem?.cancel()
             zoomSliceWorkItem = nil
             zoomHandoffClearWork?.cancel()
@@ -25400,10 +25610,15 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
-    private func centerZoomRectOnCurrentOverview() {
+    private func centerZoomRectOnCurrentOverview(preferMaximumZoom: Bool = false,
+                                                 keepWidth: Bool = false) {
         let aspect = zoomAreaAspect
         let activeRect = activeZoomPageDocRect
-        let boxW: CGFloat = min(activeRect.width * 0.68, 0.44)
+        // V116 (#7): 0.32 ≈ the deepest allowed magnification (30 % of the sheet).
+        let boxW: CGFloat = keepWidth
+            ? zoomViewState.zoomRectDoc.width
+            : (preferMaximumZoom ? min(activeRect.width * 0.32, 0.44)
+                                 : min(activeRect.width * 0.68, 0.44))
         let boxH = boxW / aspect
         let doc = documentFrame
         let overviewBottom = isZoomViewActive ? zoomViewPanel.frame.minY : canvasRect.maxY
@@ -25514,7 +25729,12 @@ extension NotebookView: UITextViewDelegate {
             y: doc.minY + r.minY * doc.width,
             width: r.width * doc.width,
             height: r.height * doc.width)
+        // V116 (#7): The return lines only span the page the Zoom View is mostly on, so
+        // they never run through neighbouring pages in a stacked multi-page document.
+        let linePage = zoomReturnLinePageDocRect
+        zoomViewState.applyReturnLineOffsets(toPage: linePage)
         let marginX = doc.minX + zoomViewState.marginXDoc * doc.width
+        let rightMarginX = doc.minX + zoomViewState.rightMarginXDoc * doc.width
         let overviewViewport = CGRect(
             x: activeSidebarWidth,
             y: canvasRect.minY,
@@ -25523,28 +25743,102 @@ extension NotebookView: UITextViewDelegate {
         zoomOverviewOverlay.updateGeometry(
             greenBox: greenBox,
             marginX: marginX,
-            docMinY: doc.minY,
-            docMaxY: doc.maxY,
-            overviewViewport: overviewViewport)
+            docMinY: doc.minY + linePage.minY * doc.width,
+            docMaxY: doc.minY + linePage.maxY * doc.width,
+            overviewViewport: overviewViewport,
+            rightMarginX: rightMarginX)
         let boundsX = zoomDocBoundsX
         zoomViewPanel.updateNavigationAvailability(
             canLeft: zoomViewState.canShiftLeft(docMinX: boundsX.minX),
             canRight: zoomViewState.canShiftRight(docMaxX: boundsX.maxX))
     }
 
+    // MARK: - V116 (#7): Elastic pan/zoom inside the Zoom Area
+    // (`zoomAreaGestureRect` / `zoomAreaSettleTarget` are stored on the class itself —
+    // this MARK lives in an extension, where stored properties are not allowed.)
+
     private func panZoomAreaByScreenDelta(_ delta: CGPoint) {
         guard isZoomViewActive else { return }
         let area = zoomViewPanel.zoomArea.bounds
         guard area.width > 1, area.height > 1 else { return }
-        let dxDoc = -delta.x / area.width * zoomViewState.zoomRectDoc.width
-        let dyDoc = -delta.y / area.height * zoomViewState.zoomRectDoc.height
-        zoomViewState.zoomRectDoc.origin.x += dxDoc
-        zoomViewState.zoomRectDoc.origin.y += dyDoc
+        let boundsX = zoomDocBoundsX
+        var raw = zoomAreaGestureRect ?? zoomViewState.zoomRectDoc
+        stopZoomAreaSettle()
+        let dxDoc = -delta.x / area.width * raw.width
+        let dyDoc = -delta.y / area.height * raw.height
+        raw.origin.x += dxDoc
+        raw.origin.y += dyDoc
+        // Bound the raw gesture position so long over-drags cannot accumulate absurd offsets.
+        let overX = raw.width * ZoomViewState.edgeOverhangFraction
+        let overY = raw.height * ZoomViewState.edgeOverhangFraction
+        raw.origin.x = min(max(raw.minX, boundsX.minX - overX - raw.width * 0.6),
+                           boundsX.maxX - raw.width + overX + raw.width * 0.6)
+        raw.origin.y = min(max(raw.minY, -overY - raw.height * 0.6),
+                           zoomDocHeightNorm - raw.height + overY + raw.height * 0.6)
+        zoomAreaGestureRect = raw
         zoomLineRightmostDocX = nil
         dismissZoomAutoAdvancePreview()
+        // Display the elastically resisted box; the clamps stay the settle target.
+        zoomViewState.zoomRectDoc = zoomViewState.rubberBanded(raw,
+                                                              docMinX: boundsX.minX,
+                                                              docMaxX: boundsX.maxX,
+                                                              docHeightNorm: zoomDocHeightNorm)
+        syncZoomOverviewOverlay()
+        syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
+    }
+
+    /// Springs the elastically over-pulled box back to its nearest legal position.
+    private func endZoomAreaGesture() {
+        zoomAreaGestureRect = nil
         let boundsX = zoomDocBoundsX
-        zoomViewState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
-                            docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+        var target = zoomViewState.zoomRectDoc
+        let overX = target.width * ZoomViewState.edgeOverhangFraction
+        let overY = target.height * ZoomViewState.edgeOverhangFraction
+        let minX = boundsX.minX - overX
+        let maxX = boundsX.maxX - target.width + overX
+        let minY = -overY
+        let maxY = zoomDocHeightNorm - target.height + overY
+        target.origin = CGPoint(x: min(max(minX, target.minX), max(minX, maxX)),
+                                y: min(max(minY, target.minY), max(minY, maxY)))
+        zoomAreaSettleTarget = target
+        let needsSettle = abs(target.minX - zoomViewState.zoomRectDoc.minX) > 0.25 ||
+            abs(target.minY - zoomViewState.zoomRectDoc.minY) > 0.25
+        guard needsSettle else {
+            zoomAreaSettleTarget = nil
+            syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+            return
+        }
+        zoomAreaSettleLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(stepZoomAreaSettle))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        }
+        link.add(to: .main, forMode: .common)
+        zoomAreaSettleLink = link
+    }
+
+    /// Stops the release spring. The in-gesture raw rect is deliberately NOT cleared here —
+    /// `panZoomAreaByScreenDelta` calls this on every move and must keep accumulating from
+    /// the unrestricted raw value.
+    private func stopZoomAreaSettle() {
+        zoomAreaSettleLink?.invalidate()
+        zoomAreaSettleLink = nil
+        zoomAreaSettleTarget = nil
+    }
+
+    @objc private func stepZoomAreaSettle() {
+        guard let target = zoomAreaSettleTarget else { stopZoomAreaSettle(); return }
+        let r = zoomViewState.zoomRectDoc
+        let next = CGRect(x: r.minX + (target.minX - r.minX) * 0.18,
+                          y: r.minY + (target.minY - r.minY) * 0.18,
+                          width: target.width, height: target.height)
+        zoomViewState.zoomRectDoc = next
+        if abs(target.minX - next.minX) < 0.002 && abs(target.minY - next.minY) < 0.002 {
+            zoomViewState.zoomRectDoc = target
+            zoomAreaSettleTarget = nil
+            stopZoomAreaSettle()
+            syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+        }
         syncZoomOverviewOverlay()
         syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
     }
@@ -25887,12 +26181,16 @@ extension NotebookView: UITextViewDelegate {
             docHeightNorm: zoomDocHeightNorm,
             docMinX: boundsX.minX,
             docMaxX: boundsX.maxX,
-            docWidthMM: zoomDocWidthMM)
+            docWidthMM: zoomDocWidthMM,
+            automaticStep: zoomAutomaticLineStepNorm)
         guard active else {
             dismissZoomAutoAdvancePreview()
             return
         }
         let slideDir: CGPoint
+        // V116 (#7): The blue box may only animate to its new place by the EXACT screen
+        // delta of the document shift (never from a far-away start position).
+        var panDelta = CGPoint.zero
         if wasActive {
             let dx = zoomViewState.autoAdvanceTargetXDoc - oldTargetX
             let dy = zoomViewState.autoAdvanceTargetYDoc - oldTargetY
@@ -25903,13 +26201,24 @@ extension NotebookView: UITextViewDelegate {
             } else {
                 slideDir = .zero
             }
+            let areaW = zoomViewPanel.zoomArea.bounds.width
+            let boxW = max(0.0001, zoomViewState.zoomRectDoc.width)
+            panDelta = CGPoint(x: -dx / boxW * areaW * 0.35,
+                               y: 0)
+            if abs(dy) > 0.005 {
+                let areaH = zoomViewPanel.zoomArea.bounds.height
+                let boxH = max(0.0001, zoomViewState.zoomRectDoc.height)
+                panDelta.y = -dy / boxH * areaH
+            }
         } else {
             slideDir = .zero
         }
-        renderZoomBluePreviewImage(animated: true, slideDirection: slideDir)
+        renderZoomBluePreviewImage(animated: true, slideDirection: slideDir,
+                                   panDeltaPoints: panDelta)
     }
 
-    private func renderZoomBluePreviewImage(animated: Bool = true, slideDirection: CGPoint = .zero) {
+    private func renderZoomBluePreviewImage(animated: Bool = true, slideDirection: CGPoint = .zero,
+                                            panDeltaPoints: CGPoint = .zero) {
         guard isZoomViewActive, zoomViewState.autoAdvancePreviewActive else { return }
         let areaSize = zoomViewPanel.zoomArea.bounds.size
         guard areaSize.width >= 12, areaSize.height >= 12 else { return }
@@ -25919,7 +26228,8 @@ extension NotebookView: UITextViewDelegate {
         // vector quality into the Blue Auto-Advance box so preview text/lines stay razor-sharp!
         let quickImg = renderZoomSliceFromBakedPages(docRect: previewDoc, outputSize: previewSize)
         zoomViewPanel.setBluePreview(visible: true, image: quickImg,
-                                     animated: animated, slideDirection: slideDirection)
+                                     animated: animated, slideDirection: slideDirection,
+                                     panDeltaPoints: panDeltaPoints)
 
         zoomBluePreviewRenderToken &+= 1
         let token = zoomBluePreviewRenderToken
