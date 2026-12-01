@@ -783,6 +783,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         configureSettingsDropdownRow(sizeRowButton, position: .top)
         configureSettingsDropdownRow(orientationRowButton, position: .middle)
         configureSettingsDropdownRow(colorRowButton, position: .bottom)
+        // V116 (#8): Größe & Ausrichtung open their own small windows (grid / two choices)
+        // instead of long system menus; Papierfarbe keeps its menu but shows the selected
+        // colour as a circle before the label.
+        sizeRowButton.showsMenuAsPrimaryAction = false
+        sizeRowButton.addTarget(self, action: #selector(openSizeWindow), for: .touchUpInside)
+        orientationRowButton.showsMenuAsPrimaryAction = false
+        orientationRowButton.addTarget(self, action: #selector(openOrientationWindow), for: .touchUpInside)
         for row in [sizeRowButton, orientationRowButton, colorRowButton] {
             row.usesFullPillCorners = false
             row.customCornerRadius = 23
@@ -797,12 +804,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         borderlessRowView.clipsToBounds = true
         heroGraySection.addSubview(borderlessRowView)
 
-        borderlessLabel.text = "Ohne Rand"
+        // V116 (#8): Inverted meaning — the switch now says "Mit Rand" and is OFF by
+        // default, so every compatible template starts borderless.
+        borderlessLabel.text = "Mit Rand"
         borderlessLabel.font = AppTheme.futuraMedium(14.5)
         borderlessLabel.textColor = AppTheme.ink
         borderlessRowView.addSubview(borderlessLabel)
 
-        borderlessSwitch.isOn = selectedBorderless
+        borderlessSwitch.isOn = borderlessSwitchState
         borderlessSwitch.addTarget(self, action: #selector(borderlessSwitchChanged), for: .valueChanged)
         borderlessRowView.addSubview(borderlessSwitch)
 
@@ -813,7 +822,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         lineThicknessRowButton.customCornerRadius = 23
         lineThicknessRowButton.clipsToBounds = true
         lineThicknessRowButton.showsMenuAsPrimaryAction = false
-        lineThicknessRowButton.addTarget(self, action: #selector(toggleLineThicknessSlider), for: .touchUpInside)
+        lineThicknessRowButton.addTarget(self, action: #selector(openThicknessWindow), for: .touchUpInside)
         heroGraySection.addSubview(lineThicknessRowButton)
 
         lineThicknessSliderContainer.backgroundColor = AppTheme.surface
@@ -1349,15 +1358,118 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         return UIMenu(title: "Ausrichtung", children: actions)
     }
 
+    /// V116 (#8): `selectedBorderless` stores "no margin"; the "Mit Rand" switch is its inverse.
+    private var borderlessSwitchState: Bool { !selectedBorderless }
+
+    // MARK: - V116 (#8): Nested Größe / Ausrichtung / Dicke windows
+
+    private var activeSettingsWindow: TemplateSettingsWindow?
+
+    private func presentSettingsWindow(_ window: TemplateSettingsWindow) {
+        dismissSettingsWindow(animated: false)
+        activeSettingsWindow = window
+        window.onClose = { [weak self] in self?.activeSettingsWindow = nil }
+        window.present(in: self)
+    }
+
+    private func dismissSettingsWindow(animated: Bool) {
+        guard let window = activeSettingsWindow else { return }
+        activeSettingsWindow = nil
+        window.onClose = nil
+        window.dismiss(animated: animated)
+    }
+
+    @objc private func openSizeWindow() {
+        guard !showsNoSettingsState else { return }
+        let window = TemplateSizeWindow(selected: selectedSize,
+                                        orientation: selectedOrientation,
+                                        customWidthMM: customWidthMM,
+                                        customHeightMM: customHeightMM)
+        window.onSelect = { [weak self] size, width, height, orientation in
+            guard let self else { return }
+            self.selectedSize = size
+            self.selectedOrientation = orientation
+            self.customWidthMM = width
+            self.customHeightMM = height
+            if size == .widescreen { self.selectedOrientation = .landscape }
+            self.refreshHeroAndSettings()
+            self.refreshAllCategoryPreviews()
+            self.setNeedsLayout()
+        }
+        window.onCustomEdited = { [weak self] width, height in
+            guard let self else { return }
+            self.selectedSize = .custom
+            self.customWidthMM = width
+            self.customHeightMM = height
+            self.refreshHeroAndSettings()
+            self.refreshAllCategoryPreviews()
+            self.setNeedsLayout()
+        }
+        presentSettingsWindow(window)
+    }
+
+    @objc private func openOrientationWindow() {
+        guard !showsNoSettingsState else { return }
+        let window = TemplateOrientationWindow(selected: selectedOrientation)
+        window.onSelect = { [weak self] orient in
+            guard let self else { return }
+            self.selectedOrientation = orient
+            if self.selectedSize == .custom {
+                let lo = min(self.customWidthMM, self.customHeightMM)
+                let hi = max(self.customWidthMM, self.customHeightMM)
+                self.customWidthMM = (orient == .portrait) ? lo : hi
+                self.customHeightMM = (orient == .portrait) ? hi : lo
+            } else {
+                let d = self.selectedSize.dimensions(for: orient)
+                self.customWidthMM = d.width
+                self.customHeightMM = d.height
+            }
+            self.refreshHeroAndSettings()
+            self.refreshAllCategoryPreviews()
+            self.setNeedsLayout()
+        }
+        presentSettingsWindow(window)
+    }
+
+    @objc private func openThicknessWindow() {
+        guard showsLineThicknessSetting else { return }
+        var preview = templateFromSelection()
+        preview.lineWidthMultiplier = selectedLineWidthMultiplier
+        let window = TemplateThicknessWindow(value: selectedLineWidthMultiplier, template: preview)
+        window.onValueChanged = { [weak self] value in
+            guard let self else { return }
+            self.selectedLineWidthMultiplier = value
+            self.refreshHeroAndSettings(animated: false)
+            self.refreshAllCategoryPreviews()
+        }
+        presentSettingsWindow(window)
+    }
+
+    /// Builds the descriptor of the currently selected template (without committing it).
+    private func templateFromSelection() -> PageTemplateDescriptor {
+        let pattern = selectedItem.pattern
+        return PageTemplateDescriptor.standard(
+            size: selectedSize,
+            orientation: selectedOrientation,
+            pattern: pattern,
+            paperColor: selectedColor,
+            customWidthMM: customWidthMM,
+            customHeightMM: customHeightMM,
+            customColorHex: customColorHex,
+            borderless: selectedBorderless,
+            lineWidthMultiplier: selectedLineWidthMultiplier)
+    }
+
     @objc private func borderlessSwitchChanged() {
-        selectedBorderless = borderlessSwitch.isOn
+        selectedBorderless = !borderlessSwitch.isOn
         refreshHeroAndSettings(animated: false)
         refreshAllCategoryPreviews()
     }
 
+    /// V116 (#8): The inline slider was replaced by its own small window; kept as a
+    /// no-op entry point so old targets stay harmless.
     @objc private func toggleLineThicknessSlider() {
-        guard showsLineThicknessSetting else { return }
-        isLineThicknessSliderExpanded.toggle()
+        openThicknessWindow()
         refreshHeroAndSettings(animated: true)
     }
 
@@ -1403,10 +1515,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let showBorderless = !isCustomItem && selectedItem.pattern.supportsBorderlessOption
         let showThickness = !isCustomItem && selectedItem.pattern.supportsLineThicknessOption
         let showCustomSize = !isCustomItem && selectedSize == .custom
-        if !showThickness {
-            isLineThicknessSliderExpanded = false
-        }
-        let showSlider = showThickness && isLineThicknessSliderExpanded
+        // V116 (#8): thickness now opens its own window; no inline slider row anymore.
+        isLineThicknessSliderExpanded = false
+        let showSlider = false
 
         let layoutChanged = (showsNoSettingsState != isCustomItem) ||
             (showsBorderlessSetting != showBorderless) ||
@@ -1429,6 +1540,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
             let colorDisplay: String = (selectedColor == .custom ? "Eigene" : selectedColor.title)
             colorRowButton.setDetailValue(colorDisplay, color: AppTheme.muted)
+            // V116 (#8): Selected paper colour as a circle before the option text.
+            let swatchColor = selectedColor == .custom
+                ? (PaperHexColor.color(fromHex: customColorHex) ?? .white)
+                : selectedColor.backgroundColor
+            colorRowButton.setLeadingSwatch(swatchColor)
             colorRowButton.isEnabled = true
             colorRowButton.menu = buildColorMenu()
 
@@ -1439,8 +1555,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             lineThicknessRowButton.layer.maskedCorners = (showThickness && !showSlider) ? bottomCorners : []
             lineThicknessSliderContainer.layer.maskedCorners = bottomCorners
 
-            if borderlessSwitch.isOn != selectedBorderless {
-                borderlessSwitch.isOn = selectedBorderless
+            if borderlessSwitch.isOn != borderlessSwitchState {
+                borderlessSwitch.isOn = borderlessSwitchState
             }
             if !lineThicknessSlider.isTracking {
                 lineThicknessSlider.value = Float(selectedLineWidthMultiplier)

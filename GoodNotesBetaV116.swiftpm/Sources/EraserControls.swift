@@ -131,6 +131,24 @@ final class RoundedActionButton: AccessoryButton {
     var usesFullPillCorners = true { didSet { setNeedsLayout() } }
     var customCornerRadius: CGFloat = 22 { didSet { setNeedsLayout() } }
 
+    /// V116 (#8): Shows the selected paper colour as a small circle directly before the
+    /// option text (used by "Papierfarbe").
+    func setLeadingSwatch(_ color: UIColor?) {
+        if let color {
+            let dot = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { ctx in
+                let rect = CGRect(x: 1.5, y: 1.5, width: 15, height: 15)
+                ctx.cgContext.setFillColor(color.cgColor)
+                ctx.cgContext.fillEllipse(in: rect)
+                ctx.cgContext.setStrokeColor(UIColor.label.withAlphaComponent(0.25).cgColor)
+                ctx.cgContext.setLineWidth(1)
+                ctx.cgContext.strokeEllipse(in: rect)
+            }.withRenderingMode(.alwaysOriginal)
+            setLeadingIcon(dot)
+        } else {
+            setLeadingIcon(nil)
+        }
+    }
+
     func setLabel(_ title: String, destructive: Bool = false) {
         titleText.text = title
         titleText.textColor = destructive ? .systemRed : AppTheme.ink
@@ -541,11 +559,10 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         if sheetDragStartedInHeader {
             return vel.y > -40
         }
-        // In the body: allow simultaneous recognition with scrollable content so pulling down
-        // from top (`contentOffset.y <= 0.5`) seamlessly transitions into dragging the sheet!
-        if let sv = sheetTrackedScroll {
-            return sv.contentOffset.y <= 1.0 || vel.y > 0
-        }
+        // V116 (#9): Body drags inside a scrollable sheet NEVER dismiss it anymore. Previously
+        // any small downward movement at scroll top translated the whole sheet, so working
+        // inside the sheet (card taps, arranging, small drags) kept pushing it down.
+        if sheetTrackedScroll != nil { return false }
         return vel.y > -20
     }
 
@@ -553,9 +570,9 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === sheetDismissPan, isBottomSheet else { return false }
         if sheetDragStartedInHeader { return false }
-        if let scroll = otherGestureRecognizer.view as? UIScrollView, scroll.isDescendant(of: self) {
-            return true
-        }
+        // V116 (#9): Body scrolling stays owned by the inner scroll view — the sheet is
+        // only draggable from its header grabber, so in-sheet interaction can never
+        // slide the panel down.
         return false
     }
 
@@ -565,8 +582,8 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         let vy = pan.velocity(in: superview ?? self).y
         switch pan.state {
         case .began:
-            sheetDragEngaged = sheetDragStartedInHeader || sheetTrackedScroll == nil ||
-                (sheetTrackedScroll?.contentOffset.y ?? 0) <= 1.0
+            // V116 (#9): Only the header grabber dismisses a sheet — body content never does.
+            sheetDragEngaged = sheetDragStartedInHeader || sheetTrackedScroll == nil
             sheetDragStartTranslationY = rawY
             if sheetDragEngaged, let sv = sheetTrackedScroll {
                 sv.bounces = false
@@ -574,19 +591,8 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
             }
         case .changed:
             if !sheetDragEngaged {
-                if let sv = sheetTrackedScroll {
-                    if sv.contentOffset.y <= 1.0 && vy > 0 {
-                        sheetDragEngaged = true
-                        sheetDragStartTranslationY = rawY
-                        sv.contentOffset.y = 0
-                        sv.bounces = false
-                    } else {
-                        return
-                    }
-                } else {
-                    sheetDragEngaged = true
-                    sheetDragStartTranslationY = rawY
-                }
+                // V116 (#9): A body drag never converts into a sheet dismissal.
+                return
             }
             let dy = rawY - sheetDragStartTranslationY
             if let sv = sheetTrackedScroll, dy >= 0 {

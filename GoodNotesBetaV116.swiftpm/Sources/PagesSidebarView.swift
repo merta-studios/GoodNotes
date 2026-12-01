@@ -65,6 +65,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     weak var hostViewController: UIViewController?
 
     /// True when hosted inside a compact bottom slide-in sheet.
+    /// V116 (#9): Dims & disables "Darstellung" while the sidebar is a forced bottom sheet.
+    func setControlsLocked(_ locked: Bool) {
+        guard sidebarControlsLocked != locked else { return }
+        sidebarControlsLocked = locked
+        displayButton.isEnabled = !locked
+        displayButton.isUserInteractionEnabled = !locked
+        displayButton.alpha = locked ? 0.38 : 1
+        displayButton.suppressMenu = locked
+    }
+
     var isSheetPresentation = false {
         didSet {
             updatePresentationChrome()
@@ -129,6 +139,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     private let controlsRow = UIView()
     private let filterButton = GreenSidebarPillButton(title: "Alle Seiten", showsArrow: true)
     private let displayButton = GreenSidebarPillButton(title: "Darstellung", showsArrow: true)
+    /// V116 (#9): Inside a forced bottom slide-in sheet the presentation cannot be
+    /// changed, so "Darstellung" is dimmed & non-interactive.
+    private var sidebarControlsLocked = false
     private let selectButton = GreenSidebarPillButton(title: "Auswählen", showsArrow: false)
 
     // Multi-Select Header & Placeholder Action Bar
@@ -512,10 +525,20 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             card.onRequestDelete = { [weak self] delIdx in
                 self?.confirmAndDeletePage(at: delIdx)
             }
+            card.onRequestDuplicate = { [weak self] dupIdx in
+                self?.requestDuplicatePage(at: dupIdx)
+            }
             gridScrollView.addSubview(card)
             cardViews.append(card)
         }
         refreshAllCards()
+    }
+
+    /// V116 (#9): Duplicate directly from the card menu, then slide to the copy just
+    /// like a freshly added page (the host performs the actual duplication + jump).
+    private func requestDuplicatePage(at index: Int) {
+        guard pageSummaries.indices.contains(index) else { return }
+        onDuplicatePage?(index)
     }
 
     private func refreshAllCards() {
@@ -899,6 +922,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                     self.dragCurrentIndex = nil
                     self.gridScrollView.isScrollEnabled = true
                     if let o = origin, let f = finalIdx, o != f {
+                        // V116 (#9): Firm haptic confirmation once the page drop settles.
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         self.onMovePage?(o, f)
                     } else {
                         self.refreshAllCards()
@@ -1144,6 +1169,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 private final class GreenSidebarPillButton: UIButton {
     var wasPressedByPencil = false
     private var isPencilHovered = false
+    /// V116 (#9): When locked (forced bottom-sheet sidebar) the pill must not open its menu.
+    var suppressMenu = false {
+        didSet { showsMenuAsPrimaryAction = !suppressMenu && menu != nil }
+    }
 
     private static let darkGreenRest = UIColor { trait in
         trait.userInterfaceStyle == .dark
@@ -1386,6 +1415,8 @@ private final class SidebarPageCardView: UIView {
     var pageIndex: Int = 0
     var onTap: ((Int) -> Void)?
     var onRequestDelete: ((Int) -> Void)?
+    /// V116 (#9): Duplicate this page right below itself, then slide to the copy.
+    var onRequestDuplicate: ((Int) -> Void)?
 
     var isActivePage: Bool = false {
         didSet { updateBorderState(animated: false) }
@@ -1404,6 +1435,7 @@ private final class SidebarPageCardView: UIView {
     private var isCardHovered: Bool = false
     private var isCardPressed: Bool = false
     private var isChevronHovered: Bool = false
+    private var isChevronPressed: Bool = false
 
     /// Outer dark-green border container with 4.5 pt breathing gap around the sharp page preview.
     private let activeBorderView = UIView()
@@ -1451,13 +1483,22 @@ private final class SidebarPageCardView: UIView {
         pageNumberLabel.isUserInteractionEnabled = false
         addSubview(pageNumberLabel)
 
-        let chevronCfg = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+        // V116 (#9): Thin, chrome-free down arrow — no background tile, no press/hover
+        // animation; it only turns blue on hover & touch (see `refreshChevronAppearance`).
+        let chevronCfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .light)
         menuChevronButton.setImage(UIImage(systemName: "chevron.down", withConfiguration: chevronCfg), for: .normal)
         menuChevronButton.tintColor = AppTheme.muted
-        menuChevronButton.layer.cornerRadius = 11
+        menuChevronButton.backgroundColor = .clear
+        menuChevronButton.layer.cornerRadius = 0
+        menuChevronButton.adjustsImageWhenHighlighted = false
+        menuChevronButton.showsTouchWhenHighlighted = false
+        menuChevronButton.setImage(menuChevronButton.image(for: .normal)?.withRenderingMode(.alwaysTemplate),
+                                   for: .highlighted)
         menuChevronButton.showsMenuAsPrimaryAction = true
         menuChevronButton.accessibilityLabel = "Seitenoptionen"
         menuChevronButton.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleChevronHover(_:))))
+        menuChevronButton.addTarget(self, action: #selector(chevronTouchDown), for: .touchDown)
+        menuChevronButton.addTarget(self, action: #selector(chevronTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         addSubview(menuChevronButton)
 
         // Bottom-centered larger green circular checkbox (higher inside the paper preview, V110 #6)
@@ -1540,12 +1581,8 @@ private final class SidebarPageCardView: UIView {
         let hovered = (gesture.state == .began || gesture.state == .changed)
         guard hovered != isChevronHovered else { return }
         isChevronHovered = hovered
-        UIView.animate(withDuration: 0.16, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.menuChevronButton.backgroundColor = hovered ? AppTheme.hover : .clear
-            self.menuChevronButton.transform = hovered
-                ? CGAffineTransform(scaleX: 1.08, y: 1.08) : .identity
-        }
+        // V116 (#9): Instant, animation-free blue tint only.
+        refreshChevronAppearance()
     }
 
     private func updateCardInteractionAppearance() {
@@ -1628,6 +1665,13 @@ private final class SidebarPageCardView: UIView {
         updateBorderState(animated: animated)
     }
 
+    /// V116 (#9): Arrow stays chrome-free; it only tints blue while hovered or pressed.
+    private func refreshChevronAppearance() {
+        let active = isChevronHovered || isChevronPressed
+        menuChevronButton.tintColor = active ? .systemBlue : AppTheme.muted
+        menuChevronButton.backgroundColor = .clear
+    }
+
     private func rebuildMenu() {
         let trashIcon: UIImage?
         if let raw = UIImage(named: "B01Delete", in: .module, compatibleWith: nil) {
@@ -1645,7 +1689,30 @@ private final class SidebarPageCardView: UIView {
             guard let self else { return }
             self.onRequestDelete?(self.pageIndex)
         }
-        menuChevronButton.menu = UIMenu(children: [deleteAction])
+        // V116 (#9): "Duplizieren" with the exact Lasso-Bar duplicate icon.
+        let duplicateIcon: UIImage?
+        if let raw = UIImage(named: "B01Duplicate", in: .module, compatibleWith: nil) {
+            duplicateIcon = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: 18, height: 18))
+            }.withRenderingMode(.alwaysOriginal)
+        } else {
+            duplicateIcon = UIImage(systemName: "plus.square.on.square")
+        }
+        let duplicateAction = UIAction(title: "Duplizieren", image: duplicateIcon) { [weak self] _ in
+            guard let self else { return }
+            self.onRequestDuplicate?(self.pageIndex)
+        }
+        menuChevronButton.menu = UIMenu(children: [duplicateAction, deleteAction])
+    }
+
+    @objc private func chevronTouchDown() {
+        isChevronPressed = true
+        refreshChevronAppearance()
+    }
+
+    @objc private func chevronTouchUp() {
+        isChevronPressed = false
+        refreshChevronAppearance()
     }
 
     @objc private func cardTapped() {
