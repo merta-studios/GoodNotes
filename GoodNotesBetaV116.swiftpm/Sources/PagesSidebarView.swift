@@ -1490,8 +1490,9 @@ private final class SidebarPageCardView: UIView {
         menuChevronButton.tintColor = AppTheme.muted
         menuChevronButton.backgroundColor = .clear
         menuChevronButton.layer.cornerRadius = 0
-        menuChevronButton.adjustsImageWhenHighlighted = false
-        menuChevronButton.showsTouchWhenHighlighted = false
+        // V116: `adjustsImageWhenHighlighted` / `showsTouchWhenHighlighted` are iOS-15
+        // deprecations that are ignored with a `UIButtonConfiguration` — the explicit
+        // `configurationUpdateHandler` below owns the highlight state instead.
         menuChevronButton.setImage(menuChevronButton.image(for: .normal)?.withRenderingMode(.alwaysTemplate),
                                    for: .highlighted)
         menuChevronButton.showsMenuAsPrimaryAction = true

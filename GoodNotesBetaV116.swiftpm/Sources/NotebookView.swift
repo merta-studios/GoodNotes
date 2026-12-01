@@ -321,6 +321,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// later activations restore the user's zoom (never written to app data).
     private var hasZoomViewBeenActivated = false
     private var zoomAreaSettleLink: CADisplayLink?
+    /// V116 (#7): Unrestricted (un-rubber-banded) box origin during an active finger gesture,
+    /// so the softened display value is never fed back into the gesture (same as the canvas).
+    private var zoomAreaGestureRect: CGRect?
+    /// V116 (#7): Legal end position the release spring settles onto.
+    private var zoomAreaSettleTarget: CGRect?
     private weak var fingerTapRecognizer: UITapGestureRecognizer?
     /// V103 (#12/#13): Full-screen dimmed blocking backdrop behind bottom slide-in sheets.
     private let sheetBackdropView = UIView()
@@ -25749,11 +25754,8 @@ extension NotebookView: UITextViewDelegate {
     }
 
     // MARK: - V116 (#7): Elastic pan/zoom inside the Zoom Area
-
-    /// Unrestricted (un-rubber-banded) box origin during an active finger gesture, so the
-    /// softened display value is never fed back into the gesture (same model as the canvas).
-    private var zoomAreaGestureRect: CGRect?
-    private var zoomAreaSettleTarget: CGRect?
+    // (`zoomAreaGestureRect` / `zoomAreaSettleTarget` are stored on the class itself —
+    // this MARK lives in an extension, where stored properties are not allowed.)
 
     private func panZoomAreaByScreenDelta(_ delta: CGPoint) {
         guard isZoomViewActive else { return }
