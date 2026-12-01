@@ -92,6 +92,27 @@ struct DocumentPagesLayout {
         return bestIndex
     }
 
+    /// V118: Widest page currently inside `[minY, maxY]` — the rule that decides how far the user
+    /// may zoom out. Only the pages REALLY on screen count (no prefetch), because the zoom limit
+    /// has to follow what the eye sees, not a page that happens to be near.
+    ///
+    /// Returns nil when no page intersects the band (caller falls back to the active page).
+    func widestVisiblePageSize(minY: CGFloat, maxY: CGFloat) -> CGSize? {
+        guard !pageSizes.isEmpty else { return nil }
+        let range = visiblePageRange(minY: minY, maxY: maxY, prefetch: 0)
+        var widest: CGSize?
+        for idx in range {
+            let r = localRect(forPage: idx)
+            // Vertical overlap is what "im Sichtbereich sichtbar" means; the gap alone never
+            // qualifies a page, so an off-screen neighbour can never shrink the zoom-out limit.
+            guard r.maxY > minY + 1, r.minY < maxY - 1 else { continue }
+            if widest == nil || r.width > (widest?.width ?? 0) {
+                widest = r.size
+            }
+        }
+        return widest
+    }
+
     /// V107 (#7): Returns the horizontal `[minX, maxX]` envelope in `fingerScrollContent` coordinates
     /// across ALL pages currently intersecting `[minY, maxY]` (falling back to the nearest page).
     /// Used so narrow pages above/below wide pages NEVER leave the user stranded in empty gray space!
