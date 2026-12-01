@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static contract & delimiter-balance verification for GoodNotesBetaV117."""
+"""Static contract & delimiter-balance verification for GoodNotesBetaV118."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APP_DIR = ROOT / "GoodNotesBetaV117.swiftpm"
+APP_DIR = ROOT / "GoodNotesBetaV118.swiftpm"
 SRC_DIR = APP_DIR / "Sources"
 
 
@@ -141,8 +141,8 @@ def check_swift_delimiters(path: pathlib.Path) -> None:
 
 def main() -> int:
     # 1. Version & App checks
-    assert read(ROOT / "VERSION").strip() == "117", "VERSION must be 117"
-    assert APP_DIR.is_dir(), "GoodNotesBetaV117.swiftpm must exist"
+    assert read(ROOT / "VERSION").strip() == "118", "VERSION must be 118"
+    assert APP_DIR.is_dir(), "GoodNotesBetaV118.swiftpm must exist"
 
     shaders_src = read(SRC_DIR / "MetalInkShaders.swift")
     tess_src = read(SRC_DIR / "MetalStrokeTessellator.swift")
@@ -197,8 +197,8 @@ def main() -> int:
         "private static func ellipseSupportOffset(",
         "private static func appendEllipseWedgeJoin(",
         "taperStart: true, taperEnd: true, rgba8: rgba",
-        "if sagitta < 0.14",
-        "min(5, max(2, Int(ceil(sqrt(sagitta / 0.16)))))",
+        "if sagitta < 0.06",
+        "min(8, max(2, Int(ceil(sqrt(sagitta / 0.07)))))",
     ]:
         assert needle in tess_src, f"Missing V115 analytical ribbon / subdivision contract: {needle}"
 
@@ -291,7 +291,7 @@ def main() -> int:
     sidebar_src = read(SRC_DIR / "PagesSidebarView.swift")
     templates_src = read(SRC_DIR / "PageTemplatesFeature.swift")
     more_src = read(SRC_DIR / "MoreTemplatesOverlayView.swift")
-    app_src = read(SRC_DIR / "GoodNotesBetaV117App.swift")
+    app_src = read(SRC_DIR / "GoodNotesBetaV118App.swift")
 
     # #1 Elastic rubber-band parity for page + Lasso outlines
     for needle in [
@@ -389,7 +389,7 @@ def main() -> int:
         "refreshChevronAppearance()",
         "UIImpactFeedbackGenerator(style: .light).impactOccurred()",
     ]:
-        assert needle in sidebar_src, f"Missing V116 sidebar contract: {needle}"
+        assert needle in sidebar_src, f"Missing V117 sidebar contract: {needle}"
     assert "V116 (#9): Body drags inside a scrollable sheet NEVER dismiss it" in read(
         SRC_DIR / "EraserControls.swift"
     )
@@ -397,9 +397,10 @@ def main() -> int:
     # #10 Smoother multi-page transitions
     assert "usingSpringWithDamping: 1.0," in nb_src and "initialSpringVelocity: 0.06" in nb_src
 
-    # #11 V117: template-change confirmation happens INSIDE the template window
+    # V118: the paper-size confirmation is a native UIAlertController again
     assert "shouldConfirmResize" in more_src
-    assert "presentResizeConfirmationInline" in more_src
+    assert "presentResizeConfirmationAlert" in more_src
+    assert "UIAlertController(" in more_src
     assert "scaleExistingContent: Bool = false" in nb_src
 
     # #12 Draw Shape live outline has no double-alpha circles
@@ -432,8 +433,9 @@ def main() -> int:
         assert needle in nb_src, f"Missing V117 text editing contract: {needle}"
 
     # #3 Tape shadow: caps are never appended to the swept polygon strip
-    assert "_ = firstCap" in read(SRC_DIR / "TapeNib.swift") or "firstCap" not in read(
-        SRC_DIR / "TapeNib.swift")
+    tape_src = read(SRC_DIR / "TapeNib.swift")
+    assert "static func sweptSections(" in tape_src, "tape shadow needs the cap-free quad strip"
+    assert "firstCap" in tape_src
 
     # #4 Elastic overscroll / zoom bounce presentation tracking
     assert "isZoomBouncing" in nb_src
@@ -449,14 +451,14 @@ def main() -> int:
         "static func inkFlowFactor(force: CGFloat)",
         "static func insertMidPoint(",
         "static func insertMidValue(",
-        "dense.count < 9000",
+        "dense.count < 16000",
     ]:
         assert needle in fountain_src or needle in tess_src, (
             f"Missing V117 brush/fountain contract: {needle}"
         )
     assert "FountainNib.nibAngle(" in tess_src, "Metal ribbon must use the shared nib angle"
     assert "FountainNib.inkFlowFactor(" in tess_src, "Metal ribbon must use the ink-flow factor"
-    assert "if turnDot < 0.995" in tess_src, "V117 must fill the outer arc on tight turns"
+    assert "if turnDot < 0.995" in tess_src, "brush ribbon must fill the outer arc on tight turns"
 
     # #6 Draw Shape shows BOTH translucent outlines again
     assert "Draw Shape keeps BOTH translucent outlines" in nb_src
@@ -472,13 +474,14 @@ def main() -> int:
         assert needle in templates_src, f"Missing V117 paper limit contract: {needle}"
     assert "private var effectiveMinimumZoom: CGFloat" in nb_src
     assert "fingerScrollView.minimumZoomScale = effectiveMinimumZoom" in nb_src
-    assert "slot.isHidden = true" in nb_src and "only now — with the correct paper" in nb_src
+    assert "only now — correct frame, correct paper, correct template" in nb_src
+    assert "let slotChangedPage = slot.pageIndex != idx" in nb_src
 
     # #9/#10/#11 Colored pencil ends + tighter particles, pen stabilisation, double underline
     assert "let rimAcross: Float = 0.90" in tess_src
     assert "smoothstep(0.84f, 1.0f, absAcross)" in shaders_src
     assert "finalized: Bool = false" in nb_src
-    assert "let settleLimit = finalized ? count : max(2, count - radius)" in nb_src
+    assert "let settleLimit = finalized ? count : max(2, count - 3 * radius - 4)" in nb_src
     assert "func applyDoubleUnderlineSnapIfDetected(" in nb_src
     assert "private func insertionIndex(in entry: CategorySectionEntry, atX x: CGFloat) -> Int" in more_src
 
@@ -490,7 +493,7 @@ def main() -> int:
     # #9 Sidebar: bookmark button, custom menu, end tile, screen-centred toasts
     for needle in [
         "var isBookmarked: Bool = false",
-        "var onToggleBookmark: ((Int) -> Void)?",
+        "var onToggleBookmark: ((Int, Bool) -> Void)?",
         "func showCustomPageMenu(for index: Int, from source: UIView)",
         "private let endTileButton = UIButton(type: .custom)",
         "private func refreshVisiblePageIndices()",
@@ -503,23 +506,46 @@ def main() -> int:
     assert "restrictsSheetDismissToGrabber" in eraser_src
 
     # #10 Speech-bubble sub windows + unfilled format previews
-    assert "func present(in host: UIView, anchoredTo source: UIView?)" in settings_src
-    assert "anchorSource" in settings_src
-    assert "V117 (#10): Format previews are UNFILLED black rectangles" in settings_src
+    assert "func present(in host: UIView)" in settings_src
+    assert "bubbleTail" not in settings_src
+    assert "V118 fix: the size previews are real paper tiles again" in settings_src
 
     # #12 Millimetre paper margin
     assert "V117 (#12): millimetre paper looked" in templates_src
 
-    # 9. Check balanced Swift delimiters across every Swift source in GoodNotesBetaV117.swiftpm
+    # 10. V118 contracts
+    assert "hoverCrayonForce" in nb_src, "crayon hover preview must mirror the drawn stroke"
+    assert "let fountainHoverForce: CGFloat = 0.28" in nb_src
+    assert "let brushHoverForce: CGFloat = 0.24" in nb_src
+    assert "let minor: CGFloat = 1 - 0.45 * oval" in fountain_src
+    assert "let minorRatio: CGFloat = 1 - 0.45 * oval" in tess_src
+    assert "let settleStart = max(1, count - 2 * radius - 2)" in nb_src
+    assert "0.92" in nb_src and "effectiveMinimumZoom" in nb_src
+    assert "func requiredContentHeight() -> CGFloat" in templates_src
+    assert "onBubbleSizeChange" in templates_src and "onBubbleSizeChange?()" in templates_src
+    assert "nudgeZoomBoxOntoRightEdgeIfNeeded" in nb_src
+    assert "leadingSwatchIsTrailing = true" in more_src or "leadingSwatchIsTrailing" in eraser_src
+    assert "func presentResizeConfirmationAlert(" in more_src
+    assert "func commitConfirmedDescriptor(" in more_src
+    assert "inlineConfirmOverlay" not in more_src
+    assert "positionCard" in settings_src
+    assert "func pasteClipboardImageIntoPage()" in nb_src
+    assert "let noun = fromMenu ? \"Favorit\" : \"Lesezeichen\"" in nb_src
+    assert "let addPanelOpen = (self.penPanel is AddPagePopoverViewController)" in nb_src
+    assert "func snappedLeg(_ leg: (CGPoint, CGPoint)) -> (CGPoint, CGPoint)" in nb_src
+    # presentation settle must carry the selection over the whole bounce
+    assert "selectionOverlay.paper = presFrame" in nb_src
+
+    # 9. Check balanced Swift delimiters across every Swift source in GoodNotesBetaV118.swiftpm
     swift_files = sorted(SRC_DIR.glob("*.swift"))
     assert len(swift_files) >= 34, f"Expected >=34 Swift sources, found {len(swift_files)}"
     for sf in swift_files:
         check_swift_delimiters(sf)
 
     print(
-        f"GoodNotesBetaV117 verification passed "
+        f"GoodNotesBetaV118 verification passed "
         f"({len(swift_files)} Swift files balanced, all V115 Zero-Copy GPU & 120 FPS contracts intact, "
-        f"all V116 polish contracts intact)."
+        f"all V116/V117 contracts and the new V118 fixes)."
     )
     return 0
 

@@ -1756,7 +1756,8 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         super.init(nibName: nil, bundle: nil)
         // V107 (#10): Larger popover window so title, Liquid Glass close button, and
         // PenPalette-height 50pt grouped rows have comfortable breathing room!
-        preferredContentSize = CGSize(width: 384, height: 568)
+        // V118: height is recomputed from the real rows in `viewDidLayoutSubviews`.
+        preferredContentSize = CGSize(width: 384, height: 620)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(currentTemplate:)") }
@@ -1902,10 +1903,29 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         row.alpha = available ? 1 : 0.42
     }
 
+    /// V118 fix: the popover height was a hard-coded 568 pt, so the extra "Zwischenablage" row
+    /// that V117 added was clipped at the bottom. The height is derived from the real content.
+    private func requiredContentHeight() -> CGFloat {
+        let pad: CGFloat = 16
+        let recLabelY: CGFloat = (forcedInsertPosition != nil ? 52 + 14 : 58 + 36 + 14)
+        let cardsH: CGFloat = 148
+        let listY = recLabelY + 20 + cardsH + 12
+        let rowsH = CGFloat(actionRows.count) * 50
+        return listY + rowsH + pad
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
         let pad: CGFloat = 16
+        // V118 fix: the popover height was hard-coded to 568 pt, so the "Zwischenablage" row that
+        // V117 added was cut off. It now grows to fit every visible row — but NEVER shrinks below
+        // the size it was presented with, otherwise the first layout pass fights the bubble.
+        let needed = requiredContentHeight()
+        if needed > preferredContentSize.height + 0.5 {
+            preferredContentSize = CGSize(width: preferredContentSize.width, height: needed)
+            onBubbleSizeChange?()
+        }
 
         closeButton.frame = CGRect(x: w - 52, y: 10, width: 40, height: 40)
         titleLabel.frame = CGRect(x: 56, y: 16, width: max(120, w - 112), height: 28)

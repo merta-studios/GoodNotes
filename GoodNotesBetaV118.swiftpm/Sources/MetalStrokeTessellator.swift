@@ -951,6 +951,7 @@ enum MetalStrokeTessellator {
                 tapeRolls = TapeNib.stabilizedRolls(rolls)
             }
             let polygons = TapeNib.sweptPolygons(points: tapePoints, height: max(8, width), rolls: tapeRolls)
+            let sections = TapeNib.sweptSections(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             var shadowTris: [MetalSolidVertex] = []
             var solidTris: [MetalSolidVertex] = []
             var stencilTris: [MetalSolidVertex] = []
@@ -964,7 +965,7 @@ enum MetalStrokeTessellator {
                 // V116: Shadow as ONE non-overlapping ribbon (quad strip + end caps)
                 // so overlapping translucent hull fans no longer show oval steps.
                 // Fill stays opaque hull fans (overlap invisible at alpha 1).
-                appendTapeRibbonTriangles(outlines: polygons, offset: shadowOff,
+                appendTapeRibbonTriangles(sections: sections, offset: shadowOff,
                                           rgba8: shadowRGBA, to: &shadowTris)
                 for poly in polygons {
                     appendConvexFan(poly, rgba8: fillRGBA, to: &solidTris)
@@ -1552,18 +1553,22 @@ enum MetalStrokeTessellator {
             let p1 = CGPoint(x: b.x + t1x, y: b.y + t1y)
             let p2 = CGPoint(x: c.x - t2x, y: c.y - t2y)
 
-            // V115: Balanced Catmull-Rom tolerance (0.14 ref-pt sagitta -> ~3x fewer GPU capsules
-            // while remaining subpixel-smooth even at 800%+ zoom with 4x MSAA).
+            // V117 (#): 0.14/0.16 was too coarse for the ANALYTICAL nib ribbons: a brush/fountain
+            // section is only up to ~30 pt wide but the ribbon quads are built from consecutive
+            // normal directions, so a coarse chord turns a smooth curve into a fan of narrow
+            // triangles and the anti-aliased seams between them read as "free spaces" / stripes
+            // through the stroke. 0.06/0.07 keeps the sagitta far below a pixel while still
+            // staying far below the 9000-sample guard for a full-width page stroke.
             let midX = 0.125 * b.x + 0.375 * p1.x + 0.375 * p2.x + 0.125 * c.x
             let midY = 0.125 * b.y + 0.375 * p1.y + 0.375 * p2.y + 0.125 * c.y
             let chordMidX = 0.5 * (b.x + c.x)
             let chordMidY = 0.5 * (b.y + c.y)
             let sagitta = hypot(midX - chordMidX, midY - chordMidY)
             let steps: Int
-            if sagitta < 0.14 {
+            if sagitta < 0.06 {
                 steps = 1
             } else {
-                steps = min(5, max(2, Int(ceil(sqrt(sagitta / 0.16)))))
+                steps = min(8, max(2, Int(ceil(sqrt(sagitta / 0.07)))))
             }
             if steps == 1 {
                 out.append(c)
@@ -1691,115 +1696,52 @@ enum MetalStrokeTessellator {
         }
     }
 
-    /// V117: Non-overlapping tape ribbon (quad strip between consecutive 24-gon outlines
-    /// with MITERED end caps) so the translucent shadow never double-blends.
+    /// V117 (#, tape shadow): Non-overlapping tape ribbon — a plain quad strip between the
+    /// ORDERED 24-point cross-sections of the tape plus two end caps.
     ///
-    /// The ribbon is angle-walked: every outline edge is assigned a contiguous angle so the
-    /// matching edges of two neighbouring sections share the same direction. Straight
-    /// sections therefore strip cleanly across the tape width instead of fanning from the
-    /// centre ring vertex — the old fans left translucent triangles at the start and end
-    /// point that read as a shadow "connection" between both tape ends.
+    /// Two hard bugs lived here before:
+    /// 1. The strip was fed `TapeNib.sweptPolygons`, whose first entry is the 24-point start ring
+    ///    while every following entry is a 24-or-26-point CONVEX HULL. The `a.count == ringCount`
+    ///    guard therefore rejected every single section and the ribbon emitted no triangles at
+    ///    all — the tape shadow disappeared completely.
+    /// 2. Hulls overlap heavily, so even a "matching" strip double-blends the translucent shadow
+    ///    into dark oval steps.
+    /// Both are gone: the strip now runs along `TapeNib.sweptSections` (exactly one ring per
+    /// sample) and the caps are ONE fan each instead of overlapping hulls.
     private static func appendTapeRibbonTriangles(
-        outlines: [[CGPoint]],
+        sections: [[CGPoint]],
         offset: SIMD2<Float>,
         rgba8: UInt32,
         to out: inout [MetalSolidVertex]
     ) {
-        guard let firstOutline = outlines.first else { return }
-        guard outlines.count > 1, firstOutline.count >= 3 else {
-            for poly in outlines { appendConvexFan(poly, rgba8: rgba8, offset: offset, to: &out) }
-            return
-        }
+        guard let firstRing = sections.first, firstRing.count >= 3 else { return }
         func vert(_ p: CGPoint) -> MetalSolidVertex {
             MetalSolidVertex(position: SIMD2<Float>(Float(p.x), Float(p.y)) + offset, rgba8: rgba8)
         }
-        let ringCount = firstOutline.count
-        var quads: [MetalSolidVertex] = []
-        quads.reserveCapacity(outlines.count * ringCount * 6)
-        for s in 0..<(outlines.count - 1) {
-            let a = outlines[s], b = outlines[s + 1]
+        if sections.count == 1 {
+            appendConvexFan(firstRing, rgba8: rgba8, offset: offset, to: &out)
+            return
+        }
+        let ringCount = firstRing.count
+        out.reserveCapacity(out.count + sections.count * ringCount * 6)
+        for s in 0..<(sections.count - 1) {
+            let a = sections[s]
+            let b = sections[s + 1]
             guard a.count == ringCount, b.count == ringCount else { continue }
-            let centre = centroid(a)
-            let centreB = centroid(b)
             for k in 0..<ringCount {
                 let k2 = (k + 1) % ringCount
                 let a0 = a[k], a1 = a[k2], b0 = b[k], b1 = b[k2]
-                // Skip degenerate (zero-length) quads on either section.
+                // Degenerate edge on either ring: nothing to cover, skip the quad.
                 if hypot(a1.x - a0.x, a1.y - a0.y) < 0.01 { continue }
                 if hypot(b1.x - b0.x, b1.y - b0.y) < 0.01 { continue }
-                let a0v = vert(a0), a1v = vert(a1), b0v = vert(b0), b1v = vert(b1)
-                quads.append(a0v); quads.append(b0v); quads.append(a1v)
-                quads.append(a1v); quads.append(b0v); quads.append(b1v)
-                _ = centre; _ = centreB
+                out.append(vert(a0)); out.append(vert(b0)); out.append(vert(a1))
+                out.append(vert(a1)); out.append(vert(b0)); out.append(vert(b1))
             }
         }
-        out.append(contentsOf: quads)
-        // Mitered end caps: fill ONLY the end cross-section of the tape (between the ring
-        // outline and the straight line connecting both flat sides) — no full-disc fan, so the
-        // translucent shadow cannot accumulate into a dark oval at the tape's ends.
-        for (outline, neighbour, atStart) in [(outlines[0], outlines[1], true),
-                                              (outlines[outlines.count - 1],
-                                               outlines[outlines.count - 2], false)] {
-            guard outline.count == ringCount, neighbour.count == ringCount else { continue }
-            let dir = tapeAxisDirection(from: atStart ? outline : neighbour,
-                                        to: atStart ? neighbour : outline)
-            guard abs(dir.x) > 0.0001 || abs(dir.y) > 0.0001 else { continue }
-            let widthAxis = CGPoint(x: -dir.y, y: dir.x)
-            var minProj = CGFloat.greatestFiniteMagnitude
-            var maxProj = -CGFloat.greatestFiniteMagnitude
-            for p in outline {
-                let proj = p.x * widthAxis.x + p.y * widthAxis.y
-                minProj = min(minProj, proj)
-                maxProj = max(maxProj, proj)
-            }
-            guard maxProj - minProj > 0.5 else { continue }
-            // Two flat corner points of the end cross-section, projected back onto the exact
-            // outline vertices so the cap meets the strip seams without a gap.
-            let lo = outline.min(by: { ($0.x * widthAxis.x + $0.y * widthAxis.y) <
-                                       ($1.x * widthAxis.x + $1.y * widthAxis.y) })!
-            let hi = outline.max(by: { ($0.x * widthAxis.x + $0.y * widthAxis.y) <
-                                       ($1.x * widthAxis.x + $1.y * widthAxis.y) })!
-            var cap: [MetalSolidVertex] = []
-            let loV = vert(lo), hiV = vert(hi)
-            // Ring vertices lying on the flat side (between lo and hi across the width) are
-            // included so the cap follows the true polygon end instead of a straight rectangle.
-            for k in 0..<ringCount {
-                let p = outline[k]
-                let proj = p.x * widthAxis.x + p.y * widthAxis.y
-                if proj <= minProj + 0.5 || proj >= maxProj - 0.5 { cap.append(vert(p)) }
-            }
-            if cap.count >= 3 {
-                let capCentre = centroid(outline.filter { p in
-                    let proj = p.x * widthAxis.x + p.y * widthAxis.y
-                    return proj <= minProj + 0.5 || proj >= maxProj - 0.5
-                })
-                let cv = vert(capCentre)
-                for i in cap.indices {
-                    out.append(cv)
-                    out.append(cap[i])
-                    out.append(cap[(i + 1) % cap.count])
-                }
-            } else {
-                out.append(loV); out.append(hiV); out.append(vert(centroid(outline)))
-            }
-        }
-    }
-
-    private static func centroid(_ points: [CGPoint]) -> CGPoint {
-        guard !points.isEmpty else { return .zero }
-        var sx: CGFloat = 0, sy: CGFloat = 0
-        for p in points { sx += p.x; sy += p.y }
-        return CGPoint(x: sx / CGFloat(points.count), y: sy / CGFloat(points.count))
-    }
-
-    /// Dominant travel direction between two consecutive tape sections (start→end).
-    private static func tapeAxisDirection(from a: [CGPoint], to b: [CGPoint]) -> CGPoint {
-        guard !a.isEmpty, !b.isEmpty else { return .zero }
-        let ca = centroid(a), cb = centroid(b)
-        let dx = cb.x - ca.x, dy = cb.y - ca.y
-        let len = hypot(dx, dy)
-        guard len > 0.0001 else { return .zero }
-        return CGPoint(x: dx / len, y: dy / len)
+        // End caps: one fan over the exact first/last ring, no overlap with the strip interior
+        // (the strip only covers the area BETWEEN neighbouring rings).
+        appendConvexFan(firstRing, rgba8: rgba8, offset: offset, to: &out)
+        appendConvexFan(sections[sections.count - 1], rgba8: rgba8, offset: offset, to: &out)
     }
 
     private static func buildOptionalShapeFillFan(
@@ -2029,11 +1971,22 @@ enum MetalStrokeTessellator {
         rgba8: UInt32, to out: inout [MetalSolidVertex]
     ) {
         let dot = max(-1.0, min(1.0, fromNormal.x * toNormal.x + fromNormal.y * toNormal.y))
-        if dot > 0.996 { return }
+        // V117 (#): Was `dot > 0.996`, which skipped the join for every turn below ~5°. On a wide
+        // brush/fountain stroke that leaves an UNCOVERED wedge on the outer side of the corner of
+        // up to ~1.3 pt — visible as a fine bright line running through the stroke. Only a truly
+        // collinear pair (or an exactly opposite one, which the caps handle) may skip the join.
+        if dot > 0.99995 { return }
+        if dot < -0.99995 {
+            // Exactly opposite: the two wedges cannot form a triangle strip. Cover the half
+            // discs between them so a 180° reversal never leaves an open gap either side.
+            appendEllipseCap(center: center, major: major, minor: minor,
+                             cosA: cosA, sinA: sinA, steps: 14, rgba8: rgba8, to: &out)
+            return
+        }
         let angle = acos(dot)
         let cross = fromNormal.x * toNormal.y - fromNormal.y * toNormal.x
         let signedAngle = cross >= 0 ? angle : -angle
-        let steps = max(1, min(4, Int(ceil(angle / 0.55))))
+        let steps = max(1, min(6, Int(ceil(angle / 0.35))))
         let a0 = atan2(fromNormal.y, fromNormal.x)
         let cVert = MetalSolidVertex(position: SIMD2<Float>(Float(center.x), Float(center.y)), rgba8: rgba8)
         let firstOff = ellipseSupportOffset(normal: fromNormal, major: major, minor: minor, cosA: cosA, sinA: sinA)
@@ -2083,7 +2036,7 @@ enum MetalStrokeTessellator {
         // 4000-sample bail-out — before, long brush/fountain strokes silently fell back to the
         // coarse input samples, which is what produced the visible half-millimetre gaps.
         let dense = subdivideCatmullRom(points)
-        guard dense.count > points.count, dense.count < 9000 else { return (points, forces, rolls) }
+        guard dense.count > points.count, dense.count < 16000 else { return (points, forces, rolls) }
         var dForces: [CGFloat] = []
         var dRolls: [CGFloat] = []
         dForces.reserveCapacity(dense.count)
@@ -2118,7 +2071,7 @@ enum MetalStrokeTessellator {
         }
         let points = seededPoints, widths = seededWidths
         let dense = subdivideCatmullRom(points)
-        guard dense.count > points.count, dense.count < 9000 else { return (points, widths) }
+        guard dense.count > points.count, dense.count < 16000 else { return (points, widths) }
         var dWidths: [CGFloat] = []
         dWidths.reserveCapacity(dense.count)
         var seg = 0
@@ -2152,7 +2105,8 @@ enum MetalStrokeTessellator {
         }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
-        let minorRatio: CGFloat = 1 - 0.62 * oval
+        // V118: identical to `FountainNib` (0.55 … 1.0) — see the note there.
+        let minorRatio: CGFloat = 1 - 0.45 * oval
         // V116 (#6): Matches `FountainNib` exactly (shallower/longer-lost tip taper).
         let minEndTaper: CGFloat = max(0.52, 1.0 - tip * 0.42)
 

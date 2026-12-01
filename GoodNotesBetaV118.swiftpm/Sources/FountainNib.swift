@@ -134,7 +134,10 @@ enum FountainNib {
               points.count == rolls.count else { return [] }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
-        let minor: CGFloat = 1 - 0.62 * oval // Round to flat calligraphic ellipse, body AND caps.
+        // V118 fix: the "flat calligraphic" ratio went all the way to 0.38, making older presets
+        // razor thin and full of see-through gaps. Real italic nibs stay in the 0.55…1.0 band,
+        // so the body always reads as one solid ribbon.
+        let minor: CGFloat = 1 - 0.45 * oval
         // V116 (#6): Shorter, shallower tip taper. Previously a sharp tip (100 %)
         // started at 18 % width and stayed thin for a long run-in, which made the
         // hover look wrong and the first millimeters of ink far too thin.

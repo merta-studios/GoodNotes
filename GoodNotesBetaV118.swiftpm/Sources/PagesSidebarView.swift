@@ -58,8 +58,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     var onAddPageAtEnd: (() -> Void)?
     var onAddPageRelative: ((Int, PageInsertPosition) -> Void)?
     var onDuplicatePage: ((Int) -> Void)?
-    /// V117 (#9): Toggle the per-page bookmark from the card's top-right button.
-    var onToggleBookmark: ((Int) -> Void)?
+    /// V118: Toggle the page bookmark. `fromMenu == true` means the "…" menu row ("Favorit")
+    /// was used, `false` the card's own bookmark button ("Lesezeichen") — the two surfaces use
+    /// the app's different wording, so the host needs to know which one fired.
+    var onToggleBookmark: ((Int, Bool) -> Void)?
     /// V117 (#9): The dashed "add page" end tile opens the page-add menu.
     var onRequestAddPageMenu: ((UIView, Int) -> Void)?
     var onRotatePage: ((Int, PageRotationDirection) -> Void)?
@@ -103,7 +105,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         var title: String {
             switch self {
             case .allPages: return "Alle Seiten"
-            case .bookmarksOnly: return "Nur Lesezeichen"
+            case .bookmarksOnly: return "Lesezeichen"
             }
         }
     }
@@ -358,7 +360,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         updateModeVisibility()
         setNeedsLayout()
         layoutIfNeeded()
-        centerPageCard(at: mostVisiblePageIndex, animated: false)
+        centerPage(at: mostVisiblePageIndex, animated: false)
     }
 
     func update(pages: [NotebookPage], revisions: [UInt64], activeIndex: Int, scrollToActive: Bool = false) {
@@ -381,9 +383,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         refreshVisiblePageIndices()
 
         if draggingCard == nil {
+            // V117 (#9): remember which page was in view BEFORE the grid is rebuilt so a view
+            // or filter change keeps that page centred instead of scrolling back to the top.
+            let anchorPage = pendingCenterPageIndex ?? currentlyCentredPageIndex()
             if countChanged || cardViews.count != pages.count ||
                 cardViews.count != visiblePageIndices.count {
                 rebuildCards()
+                if let anchorPage {
+                    layoutIfNeeded()
+                    centerPage(at: anchorPage, animated: false)
+                }
             } else {
                 refreshAllCards()
             }
@@ -392,10 +401,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             if let centerIdx = pendingCenterPageIndex {
                 pendingCenterPageIndex = nil
                 layoutIfNeeded()
-                centerPageCard(at: centerIdx, animated: false)
+                centerPage(at: centerIdx, animated: false)
             } else if scrollToActive {
                 layoutIfNeeded()
-                centerPageCard(at: clampedActive, animated: false)
+                centerPage(at: clampedActive, animated: false)
             }
         }
     }
@@ -406,10 +415,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         refreshAllCards()
     }
 
-    /// Centres the card of PAGE `index` (mapped to its slot, so it also works while the
-    /// "Nur Lesezeichen" filter hides pages).
+    /// Centres the card of PAGE `pageIndex` — mapped through `visiblePageIndices` so it also
+    /// works while the "Lesezeichen" filter hides pages.
+    func centerPage(at pageIndex: Int, animated: Bool) {
+        guard let slot = visiblePageIndices.firstIndex(of: pageIndex) else { return }
+        centerPageCard(at: slot, animated: animated)
+    }
+
+    /// Centres the card in the given SLOT (`cardViews` / `cardFramesCache` index).
     func centerPageCard(at index: Int, animated: Bool) {
-        let slot = visiblePageIndices.firstIndex(of: index) ?? index
+        let slot = index
         guard cardViews.indices.contains(slot),
               cardFramesCache.indices.contains(slot),
               gridScrollView.bounds.height > 1 else { return }
@@ -426,25 +441,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     private func updatePresentationChrome() {
         rightDivider.isHidden = isSheetPresentation || isWindowPresentation
         layer.shadowOpacity = (isSheetPresentation || isWindowPresentation) ? 0 : 0.08
-        // V117 (#9): Windowed mode staggers the "Darstellung" pill in a beat after the other
-        // two, so the header does not pop all at once.
-        if isWindowPresentation && !sidebarControlsLocked {
-            if !displayButtonAppearScheduled {
-                displayButtonAppearScheduled = true
-                displayButton.alpha = 0
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-                    guard let self, !self.sidebarControlsLocked else { return }
-                    UIView.animate(withDuration: 0.24, delay: 0,
-                                   options: [.beginFromCurrentState, .allowUserInteraction]) {
-                        self.displayButton.alpha = 1
-                    }
-                    self.displayButtonAppearScheduled = false
-                }
-            }
-        } else {
-            displayButtonAppearScheduled = false
-            if !sidebarControlsLocked { displayButton.alpha = 1 }
-        }
+        // V117 (#9) fix: the staggered fade-in made "Darstellung" show up visibly late in the
+        // windowed sidebar — it is now simply there with the other two pills. There is no
+        // scheduling state to get stuck in any more either.
+        displayButtonAppearScheduled = false
+        displayButton.alpha = sidebarControlsLocked ? 0.38 : 1
     }
     private var displayButtonAppearScheduled = false
 
@@ -490,10 +491,12 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                 PagesDisplayMode.persisted = mode
                 self.displayButton.menu = self.buildDisplayMenu()
                 self.onDisplayModeChanged?(mode)
+                // V117 (#9): keep the page the user was looking at exactly where it was.
+                let anchor = self.currentlyCentredPageIndex() ?? self.activePageIndex
                 self.refreshAllCards()
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
-                self.centerPageCard(at: self.activePageIndex, animated: false)
+                self.centerPage(at: anchor, animated: false)
             }
         }
         return UIMenu(children: actions)
@@ -541,10 +544,15 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             emptyStateLabel.isHidden = true
         }
 
-        for (i, card) in cardViews.enumerated() {
+        // V117 (#9) fix: cards are SLOTS — `i` is a position in `cardViews`, never a page index.
+        // Using it raw marked the wrong pages active/selected as soon as the bookmark filter
+        // (or any other subset) showed fewer cards than pages.
+        for (slot, card) in cardViews.enumerated() {
+            guard visiblePageIndices.indices.contains(slot) else { continue }
+            let pageIndex = visiblePageIndices[slot]
             card.setMultiSelectMode(selecting, animated: false)
-            card.isMultiSelected = selectedPageIndices.contains(i)
-            card.isActivePage = (i == activePageIndex)
+            card.isMultiSelected = selectedPageIndices.contains(pageIndex)
+            card.isActivePage = (pageIndex == activePageIndex)
         }
         updateSelectAllButtonTitle()
     }
@@ -583,32 +591,21 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                 self?.requestDuplicatePage(at: dupIdx)
             }
             card.onRequestPageMenu = { [weak self] idx, source in
-                self?.showCustomPageMenu(for: idx, from: source)
+                self?.toggleCustomPageMenu(for: idx, from: source)
             }
-            card.onToggleBookmark = { [weak self] idx in
-                guard let self else { return }
-                self.onToggleBookmark?(idx)
-                // Optimistically flip the local state so the icon responds immediately.
-                if self.pageSummaries.indices.contains(idx) {
-                    let summary = self.pageSummaries[idx]
-                    self.pageSummaries[idx] = PageSummary(
-                        index: summary.index, revision: summary.revision,
-                        template: summary.template, strokes: summary.strokes,
-                        isBookmarked: !summary.isBookmarked)
-                    if self.filterMode == .bookmarksOnly {
-                        self.rebuildCards()
-                        self.setNeedsLayout()
-                        self.layoutIfNeeded()
-                    } else {
-                        self.refreshAllCards()
-                    }
-                }
+            card.onToggleBookmark = { [weak self] idx, fromMenu in
+                // V118 fix: do NOT flip our own copy here. The host toggles the page and calls
+                // `update(pages:revisions:activeIndex:)` synchronously, which is the single
+                // source of truth. Flipping locally afterwards made every second tap show the
+                // OLD state again ("clicking alternately re-enables it").
+                self?.onToggleBookmark?(idx, fromMenu)
             }
             gridScrollView.addSubview(card)
             cardViews.append(card)
         }
         gridScrollView.addSubview(endTileButton)
         refreshAllCards()
+        layoutGridCards()
     }
 
     /// V116 (#9): Duplicate directly from the card menu, then slide to the copy just
@@ -682,6 +679,20 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - V117 (#9): Custom page options menu (never Apple's system menu)
 
+    /// V117 (#9): Fires for taps anywhere EXCEPT the rectangular `ignoreRect` (the chevron that
+    /// opened the menu). Using a plain recogniser here made the chevron close and instantly
+    /// re-open the menu on the same tap.
+    final class SidebarOutsideTapRecognizer: UITapGestureRecognizer {
+        var ignoreRect: CGRect = .null
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesBegan(touches, with: event)
+            guard let touch = touches.first, let view else { return }
+            if !ignoreRect.isNull, ignoreRect.contains(touch.location(in: view)) {
+                state = .failed
+            }
+        }
+    }
+
     private var customPageMenu: UIView?
     private var customPageMenuPageIndex: Int?
 
@@ -697,15 +708,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                 ? "B01BookmarkRemoveRed" : "B01BookmarkGreen",
              false,
              { [weak self] in
-                 guard let self else { return }
-                 self.onToggleBookmark?(index)
-                 if self.pageSummaries.indices.contains(index) {
-                     let s = self.pageSummaries[index]
-                     self.pageSummaries[index] = PageSummary(
-                        index: s.index, revision: s.revision, template: s.template,
-                        strokes: s.strokes, isBookmarked: !s.isBookmarked)
-                     self.refreshAllCards()
-                 }
+                  self?.dismissCustomPageMenu()
+                  self?.onToggleBookmark?(index, true)
              }),
             ("In den Papierkorb", "B01Delete", true, { [weak self] in
                 self?.confirmAndDeletePage(at: index)
@@ -763,13 +767,34 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             menu.alpha = 1
             menu.transform = .identity
         }
-        let dismissTap = UITapGestureRecognizer(target: self, action: #selector(dismissCustomPageMenu))
+        // V117 (#9): Dismissing must NOT be a blanket tap recogniser on the host — that also
+        // fired for the chevron itself, so one tap closed and immediately re-opened the menu
+        // ("it always opens again instead of closing"). The recogniser now ignores taps on the
+        // menu and on the chevron that opened it, and cancels instead of re-opening.
+        let dismissTap = SidebarOutsideTapRecognizer(
+            target: self, action: #selector(customMenuTapOutside(_:)))
         dismissTap.cancelsTouchesInView = false
+        dismissTap.ignoreRect = sourceRect.insetBy(dx: -10, dy: -10)
         host.addGestureRecognizer(dismissTap)
         customMenuDismissTap = dismissTap
     }
 
-    private var customMenuDismissTap: UITapGestureRecognizer?
+    private var customMenuDismissTap: SidebarOutsideTapRecognizer?
+
+    /// V117 (#9): Tap outside closes the menu. Taps on the chevron itself are ignored by the
+    /// recogniser, so the chevron can act as a pure toggle instead of close-then-reopen.
+    @objc private func customMenuTapOutside(_ gesture: UITapGestureRecognizer) {
+        dismissCustomPageMenu()
+    }
+
+    /// Toggles the custom menu for one card — second tap on the same chevron closes it.
+    fileprivate func toggleCustomPageMenu(for index: Int, from source: UIView) {
+        if customPageMenu != nil && customPageMenuPageIndex == index {
+            dismissCustomPageMenu()
+        } else {
+            showCustomPageMenu(for: index, from: source)
+        }
+    }
 
     @objc private func dismissCustomPageMenu() {
         if let tap = customMenuDismissTap { superview?.removeGestureRecognizer(tap) }
@@ -832,19 +857,20 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             } else {
                 selectedPageIndices.insert(index)
             }
-            if cardViews.indices.contains(index) {
-                cardViews[index].isMultiSelected = selectedPageIndices.contains(index)
+            if let slot = slot(forPage: index), cardViews.indices.contains(slot) {
+                cardViews[slot].isMultiSelected = selectedPageIndices.contains(index)
             }
             updateSelectAllButtonTitle()
             UISelectionFeedbackGenerator().selectionChanged()
             return
         }
         activePageIndex = index
-        for (i, card) in cardViews.enumerated() {
-            card.isActivePage = (i == index)
+        for (slot, card) in cardViews.enumerated() {
+            guard visiblePageIndices.indices.contains(slot) else { continue }
+            card.isActivePage = (visiblePageIndices[slot] == index)
         }
-        if cardViews.indices.contains(index) {
-            onInteraction?(cardViews[index], false)
+        if let slot = slot(forPage: index), cardViews.indices.contains(slot) {
+            onInteraction?(cardViews[slot], false)
         }
         onSelectPage?(index)
     }
@@ -998,9 +1024,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             }
         }
 
-        for (i, card) in cardViews.enumerated() {
+        for (slot, card) in cardViews.enumerated() {
+            guard visiblePageIndices.indices.contains(slot) else { continue }
             card.isMultiSelected = false
-            card.isActivePage = (i == activePageIndex)
+            card.isActivePage = (visiblePageIndices[slot] == activePageIndex)
             card.setMultiSelectMode(selecting, animated: true)
         }
 
@@ -1064,8 +1091,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         } else {
             selectedPageIndices = Set(pageSummaries.indices)
         }
-        for (i, card) in cardViews.enumerated() {
-            card.isMultiSelected = selectedPageIndices.contains(i)
+        for (slot, card) in cardViews.enumerated() {
+            guard visiblePageIndices.indices.contains(slot) else { continue }
+            card.isMultiSelected = selectedPageIndices.contains(visiblePageIndices[slot])
         }
         updateSelectAllButtonTitle()
         UISelectionFeedbackGenerator().selectionChanged()
@@ -1130,8 +1158,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
         case .ended:
             stopDragAutoScroll()
-            let origin = dragOriginIndex
-            let finalIdx = dragCurrentIndex
+            // Both are SLOTS -> convert to PAGE indices before telling the host to move a page.
+            let origin = dragOriginIndex.flatMap {
+                visiblePageIndices.indices.contains($0) ? visiblePageIndices[$0] : nil }
+            let finalIdx = dragCurrentIndex.flatMap {
+                visiblePageIndices.indices.contains($0) ? visiblePageIndices[$0] : nil }
             if let card = draggingCard, let ghost = dragGhostView {
                 let targetFrame = card.convert(card.bounds, to: self)
                 UIView.animate(withDuration: 0.26, delay: 0,
@@ -1170,25 +1201,36 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func updateDragReorderTarget(forGhostCenterInSelf centerInSelf: CGPoint) {
-        guard let currentIdx = dragCurrentIndex,
-              cardFramesCache.count == cardViews.count else { return }
+        guard let currentSlot = dragCurrentIndex,
+              cardFramesCache.count == cardViews.count,
+              visiblePageIndices.indices.contains(currentSlot) else { return }
+        // V117 (#9): `dragCurrentIndex` is a SLOT; everything below reorders PAGE indices, so map
+        // through `visiblePageIndices`. The old code mixed both and reordered the wrong pages
+        // (and moved pages over themselves) as soon as the bookmark filter was active.
+        let currentIdx = visiblePageIndices[currentSlot]
         let ptInScroll = convert(centerInSelf, to: gridScrollView)
 
-        var bestIdx = currentIdx
+        var bestSlot = currentSlot
         var bestDist = CGFloat.greatestFiniteMagnitude
         for (i, slotRect) in cardFramesCache.enumerated() {
             let d = hypot(ptInScroll.x - slotRect.midX, ptInScroll.y - slotRect.midY)
             if d < bestDist {
                 bestDist = d
-                bestIdx = i
+                bestSlot = i
             }
         }
-        guard bestIdx != currentIdx else { return }
+        guard bestSlot != currentSlot,
+              visiblePageIndices.indices.contains(bestSlot) else { return }
+        let bestIdx = visiblePageIndices[bestSlot]
 
-        let movedCard = cardViews.remove(at: currentIdx)
-        cardViews.insert(movedCard, at: bestIdx)
-        let movedSummary = pageSummaries.remove(at: currentIdx)
-        pageSummaries.insert(movedSummary, at: bestIdx)
+        let movedCard = cardViews.remove(at: currentSlot)
+        cardViews.insert(movedCard, at: bestSlot)
+        let movedVisible = visiblePageIndices.remove(at: currentSlot)
+        visiblePageIndices.insert(movedVisible, at: bestSlot)
+        for (i, c) in cardViews.enumerated() where visiblePageIndices.indices.contains(i) {
+            c.pageIndex = visiblePageIndices[i]
+            c.updatePageNumberOnly(visiblePageIndices[i] + 1)
+        }
         if activePageIndex == currentIdx {
             activePageIndex = bestIdx
         } else if currentIdx < activePageIndex && bestIdx >= activePageIndex {
@@ -1196,11 +1238,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         } else if currentIdx > activePageIndex && bestIdx <= activePageIndex {
             activePageIndex += 1
         }
-        for (i, c) in cardViews.enumerated() {
-            c.pageIndex = i
-            c.updatePageNumberOnly(i + 1)
-        }
-        dragCurrentIndex = bestIdx
+        dragCurrentIndex = bestSlot
+        // V117 (#9): tactile feedback for EVERY slot change while dragging — "Seiten anordnen"
+        // used to be completely silent until the drop.
         UISelectionFeedbackGenerator().selectionChanged()
 
         UIView.animate(withDuration: 0.24, delay: 0,
@@ -1296,12 +1336,26 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                                              width: closeSide, height: closeSide))
         applyRestingRect(sectionSegmented, CGRect(x: pad, y: segY, width: normalRowW, height: segH))
 
+        // V118 fix: the three green pills are SLIM, left-aligned and sit side by side — before
+        // they were stretched across the full row width, so they never looked "links" at all.
         let gap: CGFloat = 7
         applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
-        let btnW = (normalRowW - gap * 2) / 3.0
-        applyRestingRect(filterButton, CGRect(x: 0, y: 0, width: btnW, height: controlsH))
-        applyRestingRect(displayButton, CGRect(x: btnW + gap, y: 0, width: btnW, height: controlsH))
-        applyRestingRect(selectButton, CGRect(x: (btnW + gap) * 2, y: 0, width: btnW, height: controlsH))
+        let pillH = controlsH
+        var pillX: CGFloat = 0
+        var pillWidths: [CGFloat] = []
+        for button in [filterButton, displayButton, selectButton] {
+            let fit = button.sizeThatFits(CGSize(width: normalRowW, height: pillH))
+            pillWidths.append(max(56, ceil(fit.width) + 4))
+        }
+        let totalPillW = pillWidths.reduce(0, +) + gap * 2
+        if totalPillW > normalRowW {
+            let scale = normalRowW / totalPillW
+            pillWidths = pillWidths.map { floor($0 * scale) }
+        }
+        for (i, button) in [filterButton, displayButton, selectButton].enumerated() {
+            applyRestingRect(button, CGRect(x: pillX, y: 0, width: pillWidths[i], height: pillH))
+            pillX += pillWidths[i] + gap
+        }
 
         let doneX = w - pad - closeSide
         let pillMaxW = max(136, min(220, doneX - pad - 12))
@@ -1310,6 +1364,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         let multiBarY = topPad + closeSide + 12
         let multiBarH: CGFloat = 54
         applyRestingRect(multiSelectActionsScroll, CGRect(x: 0, y: multiBarY, width: w, height: multiBarH))
+        // V118: same left alignment as the pills — the action bar starts at the sidebar's pad.
         let itemW: CGFloat = max(72, (w - pad * 2 - 24) / CGFloat(max(1, multiSelectActionButtons.count)))
         var ax = pad
         for btn in multiSelectActionButtons {
@@ -1359,6 +1414,18 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     private var lastGridHeight: CGFloat = 0
 
     /// Slot index of the card nearest the vertical middle of the visible grid.
+    /// Slot of a PAGE inside `cardViews`, or nil when the filter hides it.
+    private func slot(forPage pageIndex: Int) -> Int? {
+        visiblePageIndices.firstIndex(of: pageIndex)
+    }
+
+    /// Page index of the card nearest the vertical middle of the visible grid.
+    private func currentlyCentredPageIndex() -> Int? {
+        guard let slot = currentlyCentredSlot(),
+              visiblePageIndices.indices.contains(slot) else { return nil }
+        return visiblePageIndices[slot]
+    }
+
     private func currentlyCentredSlot() -> Int? {
         guard !cardFramesCache.isEmpty, gridScrollView.bounds.height > 1 else { return nil }
         let midY = gridScrollView.contentOffset.y + gridScrollView.bounds.height * 0.5
@@ -1374,7 +1441,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         let w = gridScrollView.bounds.width
         guard w > 1 else { return }
 
-        let cols = isWindowPresentation ? 4 : displayMode.columnCount
+        // V118 fix: the windowed sidebar used 4 columns, which shrank every page tile to a
+        // postage stamp and broke the shared "same ratio on every page" look. It now uses the
+        // same column count as the slide-in sheet.
+        let cols = displayMode.columnCount
         let sidePad: CGFloat = isWindowPresentation ? 24 : (cols == 3 ? 10 : 14)
         let colGap: CGFloat = isWindowPresentation ? 20 : (cols == 3 ? 8 : 12)
         let rowGap: CGFloat = isWindowPresentation ? 22 : (cols == 3 ? 12 : 16)
@@ -1393,20 +1463,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         let innerW = max(36, cellW - 10)
         let tileThumbH = round(innerW * tileAspect) + 10
 
+        // V118 fix: EVERY row uses the same tile height. Letting each row size itself from the
+        // tallest page in it made the grid jump between row heights and the cards look like they
+        // had different ratios. A single uniform slot keeps all previews the same size and puts
+        // the bookmark button in the same relative spot on every card.
+        let uniformThumbH = round(innerW * tileAspect) + 10
         var y = topPad
         var rowStart = 0
         while rowStart < cardViews.count {
             let rowEnd = min(cardViews.count, rowStart + cols)
-            var maxThumbH: CGFloat = 0
-            for idx in rowStart..<rowEnd {
-                let pageIndex = visiblePageIndices.indices.contains(idx) ? visiblePageIndices[idx] : idx
-                let aspect = pageSummaries.indices.contains(pageIndex)
-                    ? pageSummaries[pageIndex].template.aspectRatio : 1.414
-                let clampedAspect = max(0.55, min(1.85, aspect))
-                let thumbH = round(innerW * clampedAspect) + 10
-                maxThumbH = max(maxThumbH, thumbH)
-            }
-            let rowH = maxThumbH + footerH
+            let rowH = max(uniformThumbH, 90) + footerH
             for idx in rowStart..<rowEnd {
                 let col = idx - rowStart
                 let cx = sidePad + CGFloat(col) * (cellW + colGap)
@@ -1418,15 +1484,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             rowStart = rowEnd
         }
 
-        // End tile: same row as the last page when there is space, otherwise a new row.
-        let lastRowUsed = cardViews.count % cols
-        let tileCol = cardViews.isEmpty ? 0 : lastRowUsed
-        let tileY: CGFloat
-        if cardViews.isEmpty || tileCol == 0 {
-            tileY = y
-        } else {
-            tileY = max(topPad, y - rowGap)
-        }
+        // V117 (#9) fix: the "+" tile always starts its OWN row. Packing it into the last page
+        // row used `cardViews.count % cols`, so after a filter change it landed in a cell that
+        // was already occupied — that is what made it look shifted / doubled up next to a page.
+        let tileCol = 0
+        let tileY = y
         let tileH = max(tileThumbH, 90) + footerH
         let tileX = sidePad + CGFloat(tileCol) * (cellW + colGap)
         endTileButton.frame = CGRect(x: tileX, y: tileY, width: cellW, height: tileH)
@@ -1712,6 +1774,8 @@ private final class SidebarPageCardView: UIView {
 
     private var isBookmarkedPage = false
     private var showsBookmarkButton = true
+    /// V117 (#9): side length in the current layout, used by the press animation.
+    private var bookmarkRatioSide: CGFloat = 30
     private let bookmarkButton = UIButton(type: .custom)
 
     var isActivePage: Bool = false {
@@ -1806,6 +1870,9 @@ private final class SidebarPageCardView: UIView {
         bookmarkButton.backgroundColor = .clear
         bookmarkButton.accessibilityLabel = "Lesezeichen"
         bookmarkButton.addTarget(self, action: #selector(bookmarkTapped), for: .touchUpInside)
+        bookmarkButton.addTarget(self, action: #selector(bookmarkTouchDown), for: .touchDown)
+        bookmarkButton.addTarget(self, action: #selector(bookmarkTouchUp),
+                                 for: [.touchUpInside, .touchUpOutside, .touchCancel])
         addSubview(bookmarkButton)
 
         // Bottom-centered larger green circular checkbox (higher inside the paper preview, V110 #6)
@@ -2042,7 +2109,24 @@ private final class SidebarPageCardView: UIView {
     var paperBackgroundColor: UIColor = .white
 
     @objc private func bookmarkTapped() {
-        onToggleBookmark?(pageIndex)
+        // V118: this is the card's bookmark button -> "Lesezeichen" wording in the host.
+        onToggleBookmark?(pageIndex, false)
+    }
+
+    /// V117 (#9): the bookmark button shrinks on touch-down and springs back on release,
+    /// exactly like the other sidebar buttons.
+    @objc private func bookmarkTouchDown() {
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.bookmarkButton.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+        }
+    }
+
+    @objc private func bookmarkTouchUp() {
+        UIView.animate(withDuration: 0.26, delay: 0,
+                       usingSpringWithDamping: 0.55, initialSpringVelocity: 0.7,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.bookmarkButton.transform = .identity
+        }
     }
 
     @objc private func chevronTapped() {
@@ -2096,9 +2180,12 @@ private final class SidebarPageCardView: UIView {
         thumbnailImageView.frame = shadowContainer.bounds
         shadowContainer.layer.shadowPath = UIBezierPath(rect: shadowContainer.bounds).cgPath
 
-        // V117 (#9): bookmark button sits just inside the paper, top-right.
-        let bookmarkSide: CGFloat = max(18, min(24, thumbRect.width * 0.22))
-        bookmarkButton.frame = CGRect(x: thumbRect.maxX - bookmarkSide - 3,
+        // V118 fix: the bookmark button belongs on the LEFT edge (the user's reading order puts
+        // it first) and it is one size step larger. It scales with the card, so it keeps the same
+        // ratio on every paper size instead of collapsing to 18 pt on small cards.
+        let bookmarkSide: CGFloat = max(30, min(40, thumbRect.width * 0.30))
+        bookmarkRatioSide = bookmarkSide
+        bookmarkButton.frame = CGRect(x: thumbRect.minX + 3,
                                       y: thumbRect.minY + 3,
                                       width: bookmarkSide, height: bookmarkSide)
 
