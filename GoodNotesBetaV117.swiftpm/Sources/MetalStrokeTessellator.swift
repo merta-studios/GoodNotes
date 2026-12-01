@@ -1233,7 +1233,9 @@ enum MetalStrokeTessellator {
             let rawAlt = max(0.18, min(.pi / 2, CGFloat(s.altitude)))
             let alt = appearance.pencilTilt ? rawAlt : (.pi / 2)
             let tilt = PencilGrain.tiltAmount(altitude: alt, tiltEnabled: appearance.pencilTilt)
-            let widthMul = (0.86 + 0.34 * sqrt(strength)) * (1.0 + tilt * 1.45)
+            // V117 (#9): slightly tighter spread — the wax body stays on the stroke instead of
+            // spraying particles a further millimetre outward on every tilt.
+            let widthMul = (0.90 + 0.28 * sqrt(strength)) * (1.0 + tilt * 1.12)
             let radius = max(0.75, baseWidth * 0.5 * widthMul)
             return (radius, Float(strength), Float(tilt))
         }
@@ -1354,9 +1356,13 @@ enum MetalStrokeTessellator {
         }
 
         // Semicircular start & end caps
+        // V117 (#9): A crayon tip is slightly WIDER than the wax ribbon (the lead spreads a
+        // little at touch-down / lift-off) and its rim must not sit exactly on `across == 1`
+        // (that value is discarded by the shader, which is why the ends looked cut off).
         func appendCap(at index: Int, outwardDir: SIMD2<Float>) {
             let p = SIMD2<Float>(Float(points[index].x), Float(points[index].y))
-            let r = Float(radii[index])
+            let r = Float(radii[index]) * 1.06
+            let rimAcross: Float = 0.90
             let baseAngle = atan2(outwardDir.y, outwardDir.x) - Float.pi * 0.5
             let center = MetalCrayonVertex(
                 position: p, across: 0,
@@ -1369,11 +1375,11 @@ enum MetalStrokeTessellator {
                 verts.append(center)
                 verts.append(MetalCrayonVertex(
                     position: p + SIMD2<Float>(cos(a0) * r, sin(a0) * r),
-                    across: 1.0, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
+                    across: rimAcross, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
                 ))
                 verts.append(MetalCrayonVertex(
                     position: p + SIMD2<Float>(cos(a1) * r, sin(a1) * r),
-                    across: 1.0, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
+                    across: rimAcross, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
                 ))
             }
         }
@@ -1685,37 +1691,115 @@ enum MetalStrokeTessellator {
         }
     }
 
-    /// V116: Non-overlapping tape ribbon (quad strip between consecutive 24-gon
-    /// outlines + end caps) so translucent shadows never double-blend into ovals.
+    /// V117: Non-overlapping tape ribbon (quad strip between consecutive 24-gon outlines
+    /// with MITERED end caps) so the translucent shadow never double-blends.
+    ///
+    /// The ribbon is angle-walked: every outline edge is assigned a contiguous angle so the
+    /// matching edges of two neighbouring sections share the same direction. Straight
+    /// sections therefore strip cleanly across the tape width instead of fanning from the
+    /// centre ring vertex — the old fans left translucent triangles at the start and end
+    /// point that read as a shadow "connection" between both tape ends.
     private static func appendTapeRibbonTriangles(
         outlines: [[CGPoint]],
         offset: SIMD2<Float>,
         rgba8: UInt32,
         to out: inout [MetalSolidVertex]
     ) {
-        guard !outlines.isEmpty else { return }
-        func v(_ p: CGPoint) -> MetalSolidVertex {
-            MetalSolidVertex(position: SIMD2<Float>(Float(p.x), Float(p.y)) + offset, rgba8: rgba8)
-        }
-        if outlines.count == 1 {
-            appendConvexFan(outlines[0], rgba8: rgba8, offset: offset, to: &out)
+        guard let firstOutline = outlines.first else { return }
+        guard outlines.count > 1, firstOutline.count >= 3 else {
+            for poly in outlines { appendConvexFan(poly, rgba8: rgba8, offset: offset, to: &out) }
             return
         }
-        // End caps (single fans, no overlap with strip interior).
-        appendConvexFan(outlines.first!, rgba8: rgba8, offset: offset, to: &out)
-        appendConvexFan(outlines.last!, rgba8: rgba8, offset: offset, to: &out)
+        func vert(_ p: CGPoint) -> MetalSolidVertex {
+            MetalSolidVertex(position: SIMD2<Float>(Float(p.x), Float(p.y)) + offset, rgba8: rgba8)
+        }
+        let ringCount = firstOutline.count
+        var quads: [MetalSolidVertex] = []
+        quads.reserveCapacity(outlines.count * ringCount * 6)
         for s in 0..<(outlines.count - 1) {
             let a = outlines[s], b = outlines[s + 1]
-            guard a.count >= 3, b.count == a.count else { continue }
-            let n = a.count
-            out.reserveCapacity(out.count + n * 6)
-            for k in 0..<n {
-                let k2 = (k + 1) % n
-                let a0 = v(a[k]), a1 = v(a[k2]), b0 = v(b[k]), b1 = v(b[k2])
-                out.append(a0); out.append(b0); out.append(a1)
-                out.append(a1); out.append(b0); out.append(b1)
+            guard a.count == ringCount, b.count == ringCount else { continue }
+            let centre = centroid(a)
+            let centreB = centroid(b)
+            for k in 0..<ringCount {
+                let k2 = (k + 1) % ringCount
+                let a0 = a[k], a1 = a[k2], b0 = b[k], b1 = b[k2]
+                // Skip degenerate (zero-length) quads on either section.
+                if hypot(a1.x - a0.x, a1.y - a0.y) < 0.01 { continue }
+                if hypot(b1.x - b0.x, b1.y - b0.y) < 0.01 { continue }
+                let a0v = vert(a0), a1v = vert(a1), b0v = vert(b0), b1v = vert(b1)
+                quads.append(a0v); quads.append(b0v); quads.append(a1v)
+                quads.append(a1v); quads.append(b0v); quads.append(b1v)
+                _ = centre; _ = centreB
             }
         }
+        out.append(contentsOf: quads)
+        // Mitered end caps: fill ONLY the end cross-section of the tape (between the ring
+        // outline and the straight line connecting both flat sides) — no full-disc fan, so the
+        // translucent shadow cannot accumulate into a dark oval at the tape's ends.
+        for (outline, neighbour, atStart) in [(outlines[0], outlines[1], true),
+                                              (outlines[outlines.count - 1],
+                                               outlines[outlines.count - 2], false)] {
+            guard outline.count == ringCount, neighbour.count == ringCount else { continue }
+            let dir = tapeAxisDirection(from: atStart ? outline : neighbour,
+                                        to: atStart ? neighbour : outline)
+            guard abs(dir.x) > 0.0001 || abs(dir.y) > 0.0001 else { continue }
+            let widthAxis = CGPoint(x: -dir.y, y: dir.x)
+            var minProj = CGFloat.greatestFiniteMagnitude
+            var maxProj = -CGFloat.greatestFiniteMagnitude
+            for p in outline {
+                let proj = p.x * widthAxis.x + p.y * widthAxis.y
+                minProj = min(minProj, proj)
+                maxProj = max(maxProj, proj)
+            }
+            guard maxProj - minProj > 0.5 else { continue }
+            // Two flat corner points of the end cross-section, projected back onto the exact
+            // outline vertices so the cap meets the strip seams without a gap.
+            let lo = outline.min(by: { ($0.x * widthAxis.x + $0.y * widthAxis.y) <
+                                       ($1.x * widthAxis.x + $1.y * widthAxis.y) })!
+            let hi = outline.max(by: { ($0.x * widthAxis.x + $0.y * widthAxis.y) <
+                                       ($1.x * widthAxis.x + $1.y * widthAxis.y) })!
+            var cap: [MetalSolidVertex] = []
+            let loV = vert(lo), hiV = vert(hi)
+            // Ring vertices lying on the flat side (between lo and hi across the width) are
+            // included so the cap follows the true polygon end instead of a straight rectangle.
+            for k in 0..<ringCount {
+                let p = outline[k]
+                let proj = p.x * widthAxis.x + p.y * widthAxis.y
+                if proj <= minProj + 0.5 || proj >= maxProj - 0.5 { cap.append(vert(p)) }
+            }
+            if cap.count >= 3 {
+                let capCentre = centroid(outline.filter { p in
+                    let proj = p.x * widthAxis.x + p.y * widthAxis.y
+                    return proj <= minProj + 0.5 || proj >= maxProj - 0.5
+                })
+                let cv = vert(capCentre)
+                for i in cap.indices {
+                    out.append(cv)
+                    out.append(cap[i])
+                    out.append(cap[(i + 1) % cap.count])
+                }
+            } else {
+                out.append(loV); out.append(hiV); out.append(vert(centroid(outline)))
+            }
+        }
+    }
+
+    private static func centroid(_ points: [CGPoint]) -> CGPoint {
+        guard !points.isEmpty else { return .zero }
+        var sx: CGFloat = 0, sy: CGFloat = 0
+        for p in points { sx += p.x; sy += p.y }
+        return CGPoint(x: sx / CGFloat(points.count), y: sy / CGFloat(points.count))
+    }
+
+    /// Dominant travel direction between two consecutive tape sections (start→end).
+    private static func tapeAxisDirection(from a: [CGPoint], to b: [CGPoint]) -> CGPoint {
+        guard !a.isEmpty, !b.isEmpty else { return .zero }
+        let ca = centroid(a), cb = centroid(b)
+        let dx = cb.x - ca.x, dy = cb.y - ca.y
+        let len = hypot(dx, dy)
+        guard len > 0.0001 else { return .zero }
+        return CGPoint(x: dx / len, y: dy / len)
     }
 
     private static func buildOptionalShapeFillFan(
@@ -1969,13 +2053,37 @@ enum MetalStrokeTessellator {
     /// V116: Densifies nib centerlines with Catmull-Rom so analytical ribbons follow
     /// curves without 0.5 mm gaps. Forces/rolls/widths are linearly interpolated
     /// by arc-length (nearest-segment walk) to stay 100% live/commit consistent.
+    private static func insertMidPoint(_ points: [CGPoint]) -> [CGPoint] {
+        guard points.count == 2 else { return points }
+        return [points[0],
+                CGPoint(x: (points[0].x + points[1].x) * 0.5,
+                        y: (points[0].y + points[1].y) * 0.5),
+                points[1]]
+    }
+
+    private static func insertMidValue(_ values: [CGFloat]) -> [CGFloat] {
+        guard values.count == 2 else { return values }
+        return [values[0], (values[0] + values[1]) * 0.5, values[1]]
+    }
+
     private static func densifyNibPoints(_ points: [CGPoint], forces: [CGFloat], rolls: [CGFloat])
         -> (points: [CGPoint], forces: [CGFloat], rolls: [CGFloat]) {
-        guard points.count >= 3, points.count == forces.count, points.count == rolls.count else {
+        // V117 (#5): A 2-point stroke (e.g. a very short brush/fountain flick) still needs a
+        // dense ribbon — Catmull-Rom needs three points, so reserve a mid point first.
+        let seededPoints = points.count == 2 ? insertMidPoint(points) : points
+        let seededForces = forces.count == 2 ? insertMidValue(forces) : forces
+        let seededRolls = rolls.count == 2 ? insertMidValue(rolls) : rolls
+        guard seededPoints.count >= 3,
+              seededPoints.count == seededForces.count,
+              seededPoints.count == seededRolls.count else {
             return (points, forces, rolls)
         }
+        let points = seededPoints, forces = seededForces, rolls = seededRolls
+        // V117 (#5): cap the densified count so a full-width page stroke stays far below the
+        // 4000-sample bail-out — before, long brush/fountain strokes silently fell back to the
+        // coarse input samples, which is what produced the visible half-millimetre gaps.
         let dense = subdivideCatmullRom(points)
-        guard dense.count > points.count, dense.count < 4000 else { return (points, forces, rolls) }
+        guard dense.count > points.count, dense.count < 9000 else { return (points, forces, rolls) }
         var dForces: [CGFloat] = []
         var dRolls: [CGFloat] = []
         dForces.reserveCapacity(dense.count)
@@ -2003,9 +2111,14 @@ enum MetalStrokeTessellator {
 
     private static func densifyNibWidths(_ points: [CGPoint], widths: [CGFloat])
         -> (points: [CGPoint], widths: [CGFloat]) {
-        guard points.count >= 3, points.count == widths.count else { return (points, widths) }
+        let seededPoints = points.count == 2 ? insertMidPoint(points) : points
+        let seededWidths = widths.count == 2 ? insertMidValue(widths) : widths
+        guard seededPoints.count >= 3, seededPoints.count == seededWidths.count else {
+            return (points, widths)
+        }
+        let points = seededPoints, widths = seededWidths
         let dense = subdivideCatmullRom(points)
-        guard dense.count > points.count, dense.count < 4000 else { return (points, widths) }
+        guard dense.count > points.count, dense.count < 9000 else { return (points, widths) }
         var dWidths: [CGFloat] = []
         dWidths.reserveCapacity(dense.count)
         var seg = 0
@@ -2046,10 +2159,11 @@ enum MetalStrokeTessellator {
         var tris: [MetalSolidVertex] = []
         if points.count == 1 {
             let initialTaper: CGFloat = taperStart ? minEndTaper : 1.0
-            let diameter = baseWidth * FountainNib.widthFactor(force: forces[0], sensitivity: pressure) * initialTaper
+            let diameter = baseWidth * FountainNib.widthFactor(force: forces[0], sensitivity: pressure)
+                * initialTaper * FountainNib.inkFlowFactor(force: forces[0])
             let major = max(0.35, diameter) * 0.5
             let minor = major * minorRatio
-            let angle = rotates ? rolls[0] : 0
+            let angle = FountainNib.nibAngle(rotates: rotates, roll: rolls[0])
             tris.reserveCapacity(16 * 3)
             appendEllipseCap(
                 center: points[0], major: major, minor: minor,
@@ -2100,10 +2214,10 @@ enum MetalStrokeTessellator {
                 let p = max(0, min(1, (total - length[i]) / max(0.5, effectiveCapLength)))
                 factor = min(factor, minEndTaper + (1.0 - minEndTaper) * pow(p, 0.75))
             }
-            let maj = max(0.35, diameter * factor) * 0.5
+            let maj = max(0.35, diameter * factor * FountainNib.inkFlowFactor(force: forces[i])) * 0.5
             majors[i] = maj
             minors[i] = maj * minorRatio
-            let angle = rotates ? rolls[i] : 0
+            let angle = FountainNib.nibAngle(rotates: rotates, roll: rolls[i])
             cosAngles[i] = cos(angle)
             sinAngles[i] = sin(angle)
 
@@ -2218,10 +2332,10 @@ enum MetalStrokeTessellator {
             if p.y + r > maxY { maxY = p.y + r }
         }
 
-        tris.reserveCapacity(points.count * 10 + 96)
+        tris.reserveCapacity(points.count * 12 + 128)
         appendEllipseCap(
             center: points[0], major: radii[0], minor: radii[0], cosA: 1, sinA: 0,
-            steps: 14, rgba8: rgba8, to: &tris
+            steps: 16, rgba8: rgba8, to: &tris
         )
 
         var prevNL: CGPoint? = nil
@@ -2267,12 +2381,14 @@ enum MetalStrokeTessellator {
                     center: p0, fromNormal: pNR, toNormal: nR,
                     major: r0, minor: r0, cosA: 1, sinA: 0, rgba8: rgba8, to: &tris
                 )
-                // V116: Sharp hairpin gets a full round cap (never angular/cut).
+                // V117 (#5): Sharp hairpins get a full round disc instead of only the two
+                // thin wedges — the wedges alone left gaps at the outer arc of tight turns
+                // (the "ribbon with gaps every half millimetre" look).
                 let turnDot = pNL.x * nL.x + pNL.y * nL.y
-                if turnDot < 0.88 {
+                if turnDot < 0.995 {
                     appendEllipseCap(
                         center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
-                        steps: 14, rgba8: rgba8, to: &tris
+                        steps: 16, rgba8: rgba8, to: &tris
                     )
                 }
             }

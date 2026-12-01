@@ -692,29 +692,36 @@ struct NotebookPage: Codable {
     var heightMillimeters: Double = 210
     var template: PageTemplateDescriptor = .defaultBlankA5
     var strokes: [InkStroke] = []
+    /// V117 (#9): Per-page bookmark ("Zu Favoriten hinzufügen"). Persisted with the page and
+    /// toggled either from the sidebar card's top-right button or the "…" menu.
+    var isBookmarked: Bool = false
 
     private enum CodingKeys: String, CodingKey {
-        case id, widthMillimeters, heightMillimeters, template, strokes
+        case id, widthMillimeters, heightMillimeters, template, strokes, isBookmarked
     }
 
     init(id: UUID = UUID(),
          widthMillimeters: Double = 148,
          heightMillimeters: Double = 210,
          template: PageTemplateDescriptor = .defaultBlankA5,
-         strokes: [InkStroke] = []) {
+         strokes: [InkStroke] = [],
+         isBookmarked: Bool = false) {
         self.id = id
         self.widthMillimeters = widthMillimeters
         self.heightMillimeters = heightMillimeters
         self.template = template
         self.strokes = strokes
+        self.isBookmarked = isBookmarked
     }
 
-    init(id: UUID = UUID(), strokes: [InkStroke], template: PageTemplateDescriptor) {
+    init(id: UUID = UUID(), strokes: [InkStroke], template: PageTemplateDescriptor,
+         isBookmarked: Bool = false) {
         self.id = id
         self.widthMillimeters = template.widthMillimeters
         self.heightMillimeters = template.heightMillimeters
         self.template = template
         self.strokes = strokes
+        self.isBookmarked = isBookmarked
     }
 
     init(from decoder: Decoder) throws {
@@ -724,14 +731,17 @@ struct NotebookPage: Codable {
         heightMillimeters = (try? c.decodeIfPresent(Double.self, forKey: .heightMillimeters)) ?? 210
         template = (try? c.decodeIfPresent(PageTemplateDescriptor.self, forKey: .template)) ?? .defaultBlankA5
         strokes = (try? c.decodeIfPresent([InkStroke].self, forKey: .strokes)) ?? []
+        isBookmarked = (try? c.decodeIfPresent(Bool.self, forKey: .isBookmarked)) ?? false
     }
 
-    static func make(from template: PageTemplateDescriptor) -> NotebookPage {
+    static func make(from template: PageTemplateDescriptor,
+                     isBookmarked: Bool = false) -> NotebookPage {
         NotebookPage(
             widthMillimeters: template.widthMillimeters,
             heightMillimeters: template.heightMillimeters,
             template: template,
-            strokes: [])
+            strokes: [],
+            isBookmarked: isBookmarked)
     }
 }
 

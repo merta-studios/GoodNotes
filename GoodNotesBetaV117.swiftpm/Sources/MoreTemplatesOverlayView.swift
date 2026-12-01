@@ -361,6 +361,11 @@ final class TemplateCardButton: AccessoryButton {
 final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPickerViewControllerDelegate {
     var onConfirm: ((PageTemplateDescriptor) -> Void)?
     var onDismiss: (() -> Void)?
+    /// V117 (#11): The host decides whether a size change needs an in-window confirmation
+    /// (page already has content). Returning `true` keeps this window open.
+    var shouldConfirmResize: ((PageTemplateDescriptor) -> Bool)?
+    private var inlineConfirmOverlay: UIView?
+    private var pendingInlineDescriptor: PageTemplateDescriptor?
     /// Called when the user requests importing a custom template from Photos or Files.
     /// Parameters: `(source: AddPageImportSource, categoryID: String)`
     var onRequestImportTemplate: ((AddPageImportSource, String) -> Void)?
@@ -609,7 +614,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                             categoryID: String) {
         let naturalMM: CGSize
         if let suggestedSizeMM, suggestedSizeMM.width >= 20, suggestedSizeMM.height >= 20 {
-            naturalMM = suggestedSizeMM
+            // V117 (#7): imported templates obey the same 7x7 … 50x50 cm limits as images.
+            let limited = PagePaperSize.limitedMillimeters(width: Double(suggestedSizeMM.width),
+                                                           height: Double(suggestedSizeMM.height))
+            naturalMM = CGSize(width: limited.width, height: limited.height)
         } else {
             let desc = PageTemplateDescriptor.importedImage(from: image)
             naturalMM = CGSize(width: desc.widthMillimeters, height: desc.heightMillimeters)
@@ -1293,8 +1301,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let origHi = Double(max(draft.naturalSizeMM.width, draft.naturalSizeMM.height))
         let origW = draft.orientation == .landscape ? origHi : origLo
         let origH = draft.orientation == .landscape ? origLo : origHi
+        // V117 (#7): When the limits had to scale the import, the standard option is no
+        // longer called "Originalgröße" but says what actually happened.
+        let limitScale = PagePaperSize.limitedMillimeters(
+            width: Double(draft.naturalSizeMM.width),
+            height: Double(draft.naturalSizeMM.height)).scaleDescription
         actions.append(UIAction(
-            title: "Originalgröße",
+            title: limitScale ?? "Originalgröße",
             subtitle: PageTemplateDescriptor.formatCentimeters(widthMM: origW, heightMM: origH),
             state: draft.selectedSize == nil ? .on : .off
         ) { [weak self] _ in
@@ -1365,11 +1378,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private var activeSettingsWindow: TemplateSettingsWindow?
 
-    private func presentSettingsWindow(_ window: TemplateSettingsWindow) {
+    /// V117 (#10): the small windows open as speech bubbles attached to the tapped row.
+    private func presentSettingsWindow(_ window: TemplateSettingsWindow,
+                                       anchoredTo source: UIView? = nil) {
         dismissSettingsWindow(animated: false)
         activeSettingsWindow = window
         window.onClose = { [weak self] in self?.activeSettingsWindow = nil }
-        window.present(in: self)
+        window.present(in: self, anchoredTo: source)
     }
 
     private func dismissSettingsWindow(animated: Bool) {
@@ -1405,7 +1420,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.refreshAllCategoryPreviews()
             self.setNeedsLayout()
         }
-        presentSettingsWindow(window)
+        presentSettingsWindow(window, anchoredTo: sizeRowButton)
     }
 
     @objc private func openOrientationWindow() {
@@ -1428,7 +1443,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.refreshAllCategoryPreviews()
             self.setNeedsLayout()
         }
-        presentSettingsWindow(window)
+        presentSettingsWindow(window, anchoredTo: orientationRowButton)
     }
 
     @objc private func openThicknessWindow() {
@@ -1442,7 +1457,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.refreshHeroAndSettings(animated: false)
             self.refreshAllCategoryPreviews()
         }
-        presentSettingsWindow(window)
+        presentSettingsWindow(window, anchoredTo: lineThicknessRowButton)
     }
 
     /// Builds the descriptor of the currently selected template (without committing it).
@@ -1675,7 +1690,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         if let preset = draft.selectedSize {
             sizeText = preset == .custom ? "\(preset.title) (\(cmStr))" : "\(preset.title) · \(cmStr)"
         } else {
-            sizeText = "Originalgröße · \(cmStr)"
+            // V117 (#7): name the standard option after what really happened to the size.
+            let limitScale = PagePaperSize.limitedMillimeters(
+                width: Double(draft.naturalSizeMM.width),
+                height: Double(draft.naturalSizeMM.height)).scaleDescription
+            sizeText = "\(limitScale ?? "Originalgröße") · \(cmStr)"
         }
         importSizeButton.setDetailValue(sizeText, color: AppTheme.muted)
         importSizeButton.menu = buildImportSizeMenu()
@@ -2107,11 +2126,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperDropIndicatorView.isHidden = true
         guard let destEntry else { return }
 
-        // Compute target slot index using slot geometry (cardW + gap) for flicker-free hysteresis.
-        let sidePad: CGFloat = 22
-        let slotStride: CGFloat = 112 + 12
+        // V117 (#10): Insert BETWEEN templates. The slot is derived from the real card
+        // midpoints (0 = before the first card, count = after the last one) instead of a
+        // fixed grid, so a template can be dropped into every gap of the target category —
+        // it no longer "jumps" straight to the end or into the neighbour's slot.
         let ptInScroll = panel.convert(dropPt, to: destEntry.cardsScroll)
-        let rawSlot = Int(floor((ptInScroll.x - sidePad + slotStride * 0.5) / slotStride))
+        let rawSlot = insertionIndex(in: destEntry, atX: ptInScroll.x)
+        showDropIndicator(for: destEntry, atSlot: rawSlot)
 
         let currentCatID = source.categoryID
         guard let srcEntry = categoryEntries.first(where: { $0.categoryID == currentCatID }),
@@ -2120,7 +2141,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
 
         if destEntry.categoryID == currentCatID {
-            let clampedDest = max(0, min(max(0, destEntry.cards.count - 1), rawSlot))
+            // Allow index == count so a card can be placed after the last one.
+            let clampedDest = max(0, min(destEntry.cards.count - 1, rawSlot > srcIdx ? rawSlot - 1 : rawSlot))
             guard clampedDest != srcIdx else { return }
             let movedCard = destEntry.cards.remove(at: srcIdx)
             destEntry.cards.insert(movedCard, at: clampedDest)
@@ -2161,6 +2183,38 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 self.layoutCardsHorizontally(in: destEntry)
             }
         }
+    }
+
+    /// V117 (#10): Slot index (0 ... count) for a horizontal drag position inside a category.
+    private func insertionIndex(in entry: CategorySectionEntry, atX x: CGFloat) -> Int {
+        var index = entry.cards.count
+        for (i, card) in entry.cards.enumerated() where card !== draggingPaperSource?.card {
+            if x < card.frame.midX {
+                index = i
+                break
+            }
+        }
+        return max(0, min(entry.cards.count, index))
+    }
+
+    /// V117 (#10): A slim dark-green insertion bar marks exactly WHERE the template will land,
+    /// so dropping between two cards is obvious instead of a surprise.
+    private func showDropIndicator(for entry: CategorySectionEntry, atSlot slot: Int) {
+        if paperDropIndicatorView.superview !== entry.cardsScroll {
+            paperDropIndicatorView.removeFromSuperview()
+            entry.cardsScroll.addSubview(paperDropIndicatorView)
+        }
+        paperDropIndicatorView.backgroundColor = UIColor(red: 0.11, green: 0.38, blue: 0.21, alpha: 1)
+        let stride: CGFloat = 112 + 12
+        let sidePad: CGFloat = 22
+        var x = sidePad + CGFloat(slot) * stride - 7
+        if let last = entry.cards.last {
+            x = min(x, last.frame.maxX + 7)
+        }
+        paperDropIndicatorView.frame = CGRect(x: x, y: 6, width: 3,
+                                              height: max(20, entry.cardsScroll.bounds.height - 12))
+        paperDropIndicatorView.isHidden = false
+        entry.cardsScroll.bringSubviewToFront(paperDropIndicatorView)
     }
 
     private func startPaperDragAutoScrollIfNeeded() {
@@ -2317,6 +2371,21 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         closeButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
         confirmButton.frame = CGRect(x: panelW - 14 - btnSide, y: btnY, width: btnSide, height: btnSide)
 
+        // V117 (#11): the in-window confirmation card lives above the whole panel.
+        if let card = inlineConfirmOverlay {
+            let cardW = min(panelW - 60, 460)
+            let cardH: CGFloat = 214
+            let panelCentre = panel.frame
+            card.frame = CGRect(x: panelCentre.midX - cardW / 2,
+                                y: panelCentre.midY - cardH / 2,
+                                width: cardW, height: cardH)
+            let inPad: CGFloat = 22
+            card.viewWithTag(11702)?.frame = CGRect(x: inPad, y: 20, width: cardW - inPad * 2, height: 24)
+            card.viewWithTag(11703)?.frame = CGRect(x: inPad, y: 50, width: cardW - inPad * 2, height: 76)
+            let btnW = (cardW - inPad * 3) / 2
+            card.viewWithTag(11704)?.frame = CGRect(x: inPad, y: cardH - 66, width: btnW, height: 46)
+            card.viewWithTag(11705)?.frame = CGRect(x: inPad * 2 + btnW, y: cardH - 66, width: btnW, height: 46)
+        }
         editDoneButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
         let delFitW = ceil(deleteSelectedButton.sizeThatFits(CGSize(width: 170, height: btnSide)).width)
         let delW = max(104, min(156, delFitW + 6))
@@ -2777,6 +2846,91 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     @objc private func confirmTapped() {
         let desc = currentDescriptor
+        // V117 (#11): When the paper SIZE of a page with content changes, the confirmation
+        // appears INSIDE this window — the window never closes and re-opens.
+        if let shouldConfirm = shouldConfirmResize?(desc), shouldConfirm {
+            presentResizeConfirmationInline(for: desc)
+            return
+        }
+        PageTemplateStore.shared.recordUsed(desc)
+        dismissAnimated { [weak self] in
+            self?.onConfirm?(desc)
+            self?.onDismiss?()
+        }
+    }
+
+    /// V117 (#11): Window-internal confirmation card (not a system alert).
+    private func presentResizeConfirmationInline(for desc: PageTemplateDescriptor) {
+        inlineConfirmOverlay?.removeFromSuperview()
+        let card = UIView()
+        card.backgroundColor = AppTheme.surface
+        card.layer.cornerRadius = 16
+        card.layer.cornerCurve = .continuous
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.20
+        card.layer.shadowRadius = 18
+        card.layer.shadowOffset = CGSize(width: 0, height: 8)
+        addSubview(card)
+        inlineConfirmOverlay = card
+
+        let title = UILabel()
+        title.text = "Seitengröße ändern?"
+        title.font = AppTheme.futuraDemi(16)
+        title.textColor = AppTheme.ink
+        title.textAlignment = .center
+        title.tag = 11702
+        card.addSubview(title)
+
+        let body = UILabel()
+        body.text = "Inhalte könnten danach nicht mehr wie gewünscht angeordnet sein. Alles wird proportional von oben links mitskaliert."
+        body.font = AppTheme.futuraMedium(13)
+        body.textColor = AppTheme.muted
+        body.textAlignment = .center
+        body.numberOfLines = 0
+        body.tag = 11703
+        card.addSubview(body)
+
+        let cancel = RoundedActionButton(title: "Abbrechen", showsChevron: false)
+        cancel.tag = 11704
+        cancel.addTarget(self, action: #selector(inlineResizeCancelled), for: .touchUpInside)
+        card.addSubview(cancel)
+
+        let proceed = RoundedActionButton(title: "Weiter", showsChevron: false)
+        proceed.tag = 11705
+        proceed.addTarget(self, action: #selector(inlineResizeConfirmed(_:)), for: .touchUpInside)
+        card.addSubview(proceed)
+
+        card.tag = 11701
+        card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        card.alpha = 0
+        UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.86,
+                       initialSpringVelocity: 0.2,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            card.transform = .identity
+            card.alpha = 1
+        }
+        pendingInlineDescriptor = desc
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    @objc private func inlineResizeCancelled() {
+        pendingInlineDescriptor = nil
+        guard let card = inlineConfirmOverlay else { return }
+        UIView.animate(withDuration: 0.18, animations: {
+            card.alpha = 0
+            card.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        }) { _ in
+            card.removeFromSuperview()
+        }
+        inlineConfirmOverlay = nil
+    }
+
+    @objc private func inlineResizeConfirmed(_ sender: UIButton) {
+        guard let desc = pendingInlineDescriptor else { return }
+        pendingInlineDescriptor = nil
+        inlineConfirmOverlay?.removeFromSuperview()
+        inlineConfirmOverlay = nil
         PageTemplateStore.shared.recordUsed(desc)
         dismissAnimated { [weak self] in
             self?.onConfirm?(desc)
@@ -2937,17 +3091,21 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func customDimensionEdited() {
         func parseCM(_ text: String?) -> Double? {
             guard let t = text?.replacingOccurrences(of: ",", with: "."),
-                  let v = Double(t), v >= 2.0, v <= 60.0 else { return nil }
+                  let v = Double(t), v > 0 else { return nil }
             return v * 10.0
         }
         var changed = false
         if let w = parseCM(customWidthField.text) { customWidthMM = w; changed = true }
         if let h = parseCM(customHeightField.text) { customHeightMM = h; changed = true }
-        if changed {
-            selectedOrientation = customWidthMM > customHeightMM ? .landscape : .portrait
-            refreshHeroAndSettings()
-            refreshAllCategoryPreviews()
-        }
+        guard changed else { return }
+        // V117 (#7): clamp custom paper into 7x7 … 50x50 cm (proportional, never crash).
+        let limited = PagePaperSize.limitedMillimeters(width: customWidthMM, height: customHeightMM)
+        customWidthMM = limited.width
+        customHeightMM = limited.height
+        selectedSize = .custom
+        selectedOrientation = customWidthMM > customHeightMM ? .landscape : .portrait
+        refreshHeroAndSettings()
+        refreshAllCategoryPreviews()
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {

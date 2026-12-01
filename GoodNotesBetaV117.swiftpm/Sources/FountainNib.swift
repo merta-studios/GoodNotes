@@ -7,6 +7,30 @@ enum FountainNib {
     /// Canonical reference page width (points) used for zoom-invariant velocity calculations.
     static let referencePageWidth: CGFloat = 768
 
+    /// V117 (#5/#8): A fountain nib is NOT axis-aligned. The polished italic nib sits at a
+    /// natural ~45° angle, so diagonals run broad and the opposite diagonal runs hair-thin —
+    /// exactly what makes real fountain-pen handwriting look alive. Only an Apple Pencil roll
+    /// (when "Rotation" is enabled) may override it, and even then the result is smoothed into
+    /// the fixed rest angle instead of snapping around with every sample.
+    static let restNibAngle: CGFloat = -.pi / 4
+
+    /// Final nib angle for one sample: a fixed, slightly blurred rest angle plus the (damped)
+    /// pencil roll. Shared 1:1 with the Metal ribbon so live ink and committed ink never differ.
+    static func nibAngle(rotates: Bool, roll: CGFloat) -> CGFloat {
+        guard rotates else { return restNibAngle }
+        // Damped blend: 65 % roll + 35 % rest angle keeps the writing readable instead of
+        // flickering between two extremes as the barrel turns.
+        return restNibAngle * 0.35 + roll * 0.65
+    }
+
+    /// V117 (#5): Capillary "ink swell" — a real fountain pen pools slightly more ink where the
+    /// tip lingers (slow movement, high force) and starves on fast slashes. Values stay inside
+    /// ±9 % so the user's width setting is untouched.
+    static func inkFlowFactor(force: CGFloat) -> CGFloat {
+        let f = max(0, min(1, force))
+        return 1 + (f - 0.5) * 0.18
+    }
+
     static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {
         // Make the full sensitivity range visible: even the lightest setting
         // has a real response, while maximum sensitivity gives Pencil force a
@@ -118,9 +142,10 @@ enum FountainNib {
 
         if points.count == 1 {
             let initialTaper: CGFloat = taperStart ? minEndTaper : 1.0
-            let diameter = baseWidth * widthFactor(force: forces[0], sensitivity: pressure) * initialTaper
+            let diameter = baseWidth * widthFactor(force: forces[0], sensitivity: pressure)
+                * initialTaper * inkFlowFactor(force: forces[0])
             let radius = max(0.35, diameter) / 2
-            let angle = rotates ? rolls[0] : 0
+            let angle = nibAngle(rotates: rotates, roll: rolls[0])
             let c = cos(angle), s = sin(angle)
             var poly: [CGPoint] = []
             poly.reserveCapacity(24)
@@ -177,8 +202,8 @@ enum FountainNib {
             } else {
                 taper = 1
             }
-            let major = max(0.35, diameter * taper) / 2
-            let angle = rotates ? rolls[i] : 0
+            let major = max(0.35, diameter * taper * inkFlowFactor(force: forces[i])) / 2
+            let angle = nibAngle(rotates: rotates, roll: rolls[i])
             let c = cos(angle), s = sin(angle)
             var current: [CGPoint] = []
             current.reserveCapacity(24)

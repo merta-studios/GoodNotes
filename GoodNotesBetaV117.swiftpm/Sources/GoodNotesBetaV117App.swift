@@ -2,12 +2,14 @@ import SwiftUI
 import UIKit
 
 @main
-struct GoodNotesBetaV116App: App {
+struct GoodNotesBetaV117App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
+                // V117: the system status bar (clock, battery, connectivity) must stay VISIBLE —
+                // Bar 1 draws its own darker backdrop behind it. Hiding it left Bar 1 empty in
+                // the installed .ipa even though the layout reserved `resolvedStatusInset()`.
                 .ignoresSafeArea()
-                .statusBarHidden()
         }
     }
 }
@@ -26,7 +28,9 @@ private final class NotebookHostViewController: UIViewController {
     }
 
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
-    override var prefersStatusBarHidden: Bool { true }
+    // V117: never hide the system status bar — it has to stay visible above Bar 1.
+    override var prefersStatusBarHidden: Bool { false }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 }
 
 private struct NotebookSurface: UIViewControllerRepresentable {

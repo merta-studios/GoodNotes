@@ -50,6 +50,38 @@ enum PagePaperSize: String, Codable, CaseIterable, Hashable {
         self == .widescreen ? .landscape : .portrait
     }
 
+    /// V117 (#7): Hard paper limits for EVERY custom/imported sheet.
+    /// Anything below 7x7 cm or above 50x50 cm is scaled proportionally instead of crashing.
+    static let minimumMillimeters: Double = 70
+    static let maximumMillimeters: Double = 500
+
+    /// Fits an arbitrary (width, height) pair in millimetres into the allowed range while
+    /// keeping the exact aspect ratio (only the longer side is driven into the limit).
+    static func limitedMillimeters(width: Double, height: Double)
+        -> (width: Double, height: Double, scaleDescription: String?) {
+        let w = max(1, width), h = max(1, height)
+        let longest = max(w, h), shortest = min(w, h)
+        guard longest > maximumMillimeters || shortest < minimumMillimeters else {
+            return (w, h, nil)
+        }
+        var scale: Double = 1
+        if longest > maximumMillimeters {
+            scale = maximumMillimeters / longest
+            if max(w, h) * scale < minimumMillimeters {
+                scale = minimumMillimeters / shortest
+            }
+        } else {
+            scale = minimumMillimeters / shortest
+            if max(w, h) * scale > maximumMillimeters {
+                scale = maximumMillimeters / longest
+            }
+        }
+        let scaledW = min(maximumMillimeters, max(minimumMillimeters, w * scale))
+        let scaledH = min(maximumMillimeters, max(minimumMillimeters, h * scale))
+        let label = scale < 1 ? "Runterskaliert" : "Hochskaliert"
+        return (scaledW, scaledH, label)
+    }
+
     func dimensions(for orientation: PageOrientation) -> (width: Double, height: Double) {
         let base = portraitMillimeters
         switch orientation {
@@ -345,7 +377,9 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
         let orient = orientation ?? size.defaultOrientation
         let dims: (width: Double, height: Double)
         if size == .custom, let cw = customWidthMM, let ch = customHeightMM, cw >= 20, ch >= 20 {
-            dims = (cw, ch)
+            // V117 (#7): custom sheets are proportionally fitted into 7x7 ... 50x50 cm.
+            let limited = PagePaperSize.limitedMillimeters(width: cw, height: ch)
+            dims = (limited.width, limited.height)
         } else {
             dims = size.dimensions(for: orient)
         }
@@ -377,30 +411,28 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
     static func importedImage(image: UIImage,
                               physicalMillimeters: CGSize? = nil,
                               existingID: UUID? = nil,
-                              customTitle: String? = nil) -> PageTemplateDescriptor {
+                              customTitle: String? = nil,
+                              resizeLabel: (inout String?) -> Void = { _ in })
+        -> PageTemplateDescriptor {
         let id = existingID ?? UUID()
         PageTemplateImageCache.shared.store(image, for: id)
-        let mmW: Double
-        let mmH: Double
+        var mmW: Double
+        var mmH: Double
         if let physicalMillimeters, physicalMillimeters.width > 1, physicalMillimeters.height > 1 {
             mmW = Double(physicalMillimeters.width)
             mmH = Double(physicalMillimeters.height)
         } else {
             let pxW = max(1, Double(image.size.width * image.scale))
             let pxH = max(1, Double(image.size.height * image.scale))
-            var rawW = pxW * 25.4 / 144.0
-            var rawH = pxH * 25.4 / 144.0
-            let maxSide = max(rawW, rawH)
-            if maxSide > 600 {
-                let s = 600.0 / maxSide
-                rawW *= s; rawH *= s
-            } else if maxSide < 35 {
-                let s = 35.0 / maxSide
-                rawW *= s; rawH *= s
-            }
-            mmW = max(20, rawW)
-            mmH = max(20, rawH)
+            mmW = pxW * 25.4 / 144.0
+            mmH = pxH * 25.4 / 144.0
         }
+        // V117 (#7): every imported sheet is proportionally fitted into 7x7 … 50x50 cm.
+        let limited = PagePaperSize.limitedMillimeters(width: mmW, height: mmH)
+        mmW = limited.width
+        mmH = limited.height
+        var captured: String?
+        resizeLabel(&captured)
         let orient: PageOrientation = mmW > mmH ? .landscape : .portrait
         return PageTemplateDescriptor(
             paperSize: .custom,
@@ -414,8 +446,17 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
             customTitle: customTitle)
     }
 
-    var effectiveWidthMM: Double { max(20.0, widthMillimeters) }
-    var effectiveHeightMM: Double { max(20.0, heightMillimeters) }
+    // V117 (#7): the hard paper range is 7x7 ... 50x50 cm everywhere.
+    /// V117 (#7): Same import as above but reports whether the size had to be scaled.
+    static func importedImageWithLimits(image: UIImage)
+        -> (descriptor: PageTemplateDescriptor, resizeLabel: String?) {
+        var label: String?
+        let descriptor = importedImage(image: image, resizeLabel: { label = $0 })
+        return (descriptor, label)
+    }
+
+    var effectiveWidthMM: Double { max(PagePaperSize.minimumMillimeters, min(PagePaperSize.maximumMillimeters, widthMillimeters)) }
+    var effectiveHeightMM: Double { max(PagePaperSize.minimumMillimeters, min(PagePaperSize.maximumMillimeters, heightMillimeters)) }
 
     var resolvedPaperUIColor: UIColor {
         if paperColor == .custom, let c = PaperHexColor.color(fromHex: customColorHex) {
@@ -1378,9 +1419,12 @@ enum PageTemplateRenderer {
                 spanWMM = CGFloat(widthMM)
                 spanHMM = CGFloat(heightMM)
             } else {
-                let targetMarginMM = min(majorStep * 1.5, min(CGFloat(widthMM), CGFloat(heightMM)) * 0.14)
-                let cols = max(1, Int(floor((CGFloat(widthMM) - 2 * targetMarginMM) / majorStep)))
-                let rows = max(1, Int(floor((CGFloat(heightMM) - 2 * targetMarginMM) / majorStep)))
+                // V117 (#12): millimetre paper looked as if it had been printed with a huge
+                // white border. The grid now reaches as close to the sheet edge as the paper
+                // physically allows: only the remainder of a whole 10 mm square is left over
+                // (max 10 mm per side), centred, instead of an extra 15 mm frame.
+                let cols = max(1, Int((CGFloat(widthMM) / majorStep).rounded(.down)))
+                let rows = max(1, Int((CGFloat(heightMM) / majorStep).rounded(.down)))
                 spanWMM = CGFloat(cols) * majorStep
                 spanHMM = CGFloat(rows) * majorStep
                 originXMM = (CGFloat(widthMM) - spanWMM) * 0.5
@@ -1671,11 +1715,22 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     var onInsertTemplate: ((PageTemplateDescriptor, PageInsertPosition) -> Void)?
     var onOpenMoreTemplates: ((PageInsertPosition) -> Void)?
     var onImportSource: ((AddPageImportSource, PageInsertPosition) -> Void)?
+    /// V117 (#9): "Zwischenablage" — the pasted image becomes the new page.
+    var onPasteClipboardImage: ((UIImage, PageInsertPosition) -> Void)?
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onActivation: ((UIView, Bool) -> Void)?
 
     private let currentTemplate: PageTemplateDescriptor
+    /// V117 (#9): When opened from the sidebar's end tile the insert position is fixed to the
+    /// last page, so the three-position swipe pages are hidden entirely.
+    var forcedInsertPosition: PageInsertPosition? {
+        didSet {
+            guard let forced = forcedInsertPosition else { return }
+            selectedPosition = forced
+            if isViewLoaded { positionSegmented.isHidden = true; positionSegmented.isUserInteractionEnabled = false }
+        }
+    }
     private var selectedPosition: PageInsertPosition = PageTemplateStore.shared.insertPosition
     private var recommendedCards: [PageTemplateStore.RecommendationCard] = []
 
@@ -1693,6 +1748,7 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
 
     // V106 (#13 & #17): Uniform PenPalette-style grouped RoundedActionButton rows + B03 icons
     private var actionRows: [RoundedActionButton] = []
+    private weak var clipboardRow: RoundedActionButton?
     private var actionDividers: [UIView] = []
 
     init(currentTemplate: PageTemplateDescriptor) {
@@ -1723,6 +1779,9 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
 
         positionSegmented.selectedSegmentIndex = selectedPosition.rawValue
         positionSegmented.addTarget(self, action: #selector(segmentChanged(_:)), for: .valueChanged)
+        // V117 (#9): no swipe pages when the position is fixed.
+        positionSegmented.isHidden = forcedInsertPosition != nil
+        positionSegmented.isUserInteractionEnabled = forcedInsertPosition == nil
         view.addSubview(positionSegmented)
 
         recommendedTitleLabel.text = "Empfohlen"
@@ -1786,7 +1845,15 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
                 ?? UIImage(systemName: "square.and.arrow.down",
                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
                     .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal),
-             false, #selector(importFileTapped(_:)))
+             false, #selector(importFileTapped(_:))),
+            // V117 (#9): pasting an image straight onto a new page — same paste glyph as the
+            // Lasso bar, dimmed until the clipboard really holds a usable image.
+            ("Zwischenablage",
+             Self.scaledAsset("B01Paste", size: 22)
+                ?? UIImage(systemName: "doc.on.clipboard",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
+                    .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal),
+             false, #selector(pasteFromClipboardTapped(_:)))
         ]
 
         for (i, def) in rowDefs.enumerated() {
@@ -1804,6 +1871,12 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
                 row.layer.maskedCorners = []
             }
             row.addTarget(self, action: def.action, for: .touchUpInside)
+            // V117 (#9): the clipboard row stays dimmed (and inert) without a valid image.
+            if def.title == "Zwischenablage" {
+                clipboardRow = row
+                row.isEnabled = UIPasteboard.general.hasImages
+                row.alpha = row.isEnabled ? 1 : 0.42
+            }
             view.addSubview(row)
             actionRows.append(row)
             if i + 1 < rowDefs.count {
@@ -1814,6 +1887,19 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
                 actionDividers.append(div)
             }
         }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshClipboardRowState()
+    }
+
+    /// V117 (#9): dim/inert as long as there is no valid image on the clipboard.
+    private func refreshClipboardRowState() {
+        guard let row = clipboardRow else { return }
+        let available = UIPasteboard.general.hasImages && UIPasteboard.general.image != nil
+        row.isEnabled = available
+        row.alpha = available ? 1 : 0.42
     }
 
     override func viewDidLayoutSubviews() {
@@ -1828,7 +1914,8 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         let segH: CGFloat = 36
         positionSegmented.frame = CGRect(x: pad, y: segY, width: w - pad * 2, height: segH)
 
-        let recLabelY = segY + segH + 14
+        // V117 (#9): without the position pages the content starts right under the title.
+        let recLabelY = (forcedInsertPosition != nil ? 52 + 14 : segY + segH + 14)
         recommendedTitleLabel.frame = CGRect(x: pad + 2, y: recLabelY, width: w - pad * 2, height: 18)
 
         let cardsY = recLabelY + 20
@@ -1897,6 +1984,13 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         let pos = selectedPosition
         onBubbleDismiss?()
         onImportSource?(.takePhoto, pos)
+    }
+
+    /// V117 (#9): pastes the clipboard image as the content of the new page.
+    @objc private func pasteFromClipboardTapped(_ sender: RoundedActionButton) {
+        guard UIPasteboard.general.hasImages,
+              let image = UIPasteboard.general.image else { return }
+        onPasteClipboardImage?(image, selectedPosition)
     }
 
     @objc private func importFileTapped(_ sender: RoundedActionButton) {

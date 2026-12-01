@@ -133,13 +133,15 @@ final class RoundedActionButton: AccessoryButton {
 
     /// V116 (#8): Shows the selected paper colour as a small circle directly before the
     /// option text (used by "Papierfarbe").
+    /// V117 (#10): The paper-colour circle belongs at the very LEFT edge of the row, far away
+    /// from the label text — matching the "colour dot next to nothing" look of the design.
     func setLeadingSwatch(_ color: UIColor?) {
         if let color {
             let dot = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { ctx in
                 let rect = CGRect(x: 1.5, y: 1.5, width: 15, height: 15)
                 ctx.cgContext.setFillColor(color.cgColor)
                 ctx.cgContext.fillEllipse(in: rect)
-                ctx.cgContext.setStrokeColor(UIColor.label.withAlphaComponent(0.25).cgColor)
+                ctx.cgContext.setStrokeColor(UIColor.black.withAlphaComponent(0.18).cgColor)
                 ctx.cgContext.setLineWidth(1)
                 ctx.cgContext.strokeEllipse(in: rect)
             }.withRenderingMode(.alwaysOriginal)
@@ -229,6 +231,8 @@ final class RoundedActionButton: AccessoryButton {
         let leftX: CGFloat
         if hasLeadingIcon {
             let iconSize: CGFloat = 22
+            // V117 (#10): a colour swatch sits at the far LEFT of the row, next to nothing —
+            // never squeezed against the option text.
             leadingIcon.frame = CGRect(x: 16, y: (bounds.height - iconSize) * 0.5,
                                        width: iconSize, height: iconSize)
             leftX = leadingIcon.frame.maxX + 12
@@ -475,6 +479,10 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
     /// V104 (#7): True while the user is actively dragging a bottom sheet vertically so parent
     /// `layoutSubviews()` never resets `.frame` / `.transform` mid-drag!
     var isInteractivelyDraggingSheet: Bool { sheetDragEngaged }
+    /// V117 (#9): Large in-sheet UIs (the forced pages sidebar) may become a bottom sheet, but
+    /// then ONLY the grabber strip may pull it down. Interacting with cards, buttons or the
+    /// header itself must never move the sheet.
+    var restrictsSheetDismissToGrabber = false
     private let shape = CAShapeLayer()
     private let sheetGrabber = UIView()
     private lazy var sheetDismissPan = UIPanGestureRecognizer(target: self, action: #selector(handleSheetDismissPan(_:)))
@@ -553,6 +561,13 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
                 if v is UIControl && !(v is UIButton) { return false }
                 cursor = v.superview
             }
+        }
+        if restrictsSheetDismissToGrabber {
+            // V117 (#9): only the grabber strip starts a dismissal; anything else is content.
+            sheetDragStartedInHeader = (loc.y <= 26)
+            if !sheetDragStartedInHeader { return false }
+            sheetTrackedScroll = nil
+            return vel.y > 0
         }
         sheetDragStartedInHeader = (loc.y <= 64)
         sheetTrackedScroll = sheetDragStartedInHeader ? nil : innermostScrollView(from: hit)
