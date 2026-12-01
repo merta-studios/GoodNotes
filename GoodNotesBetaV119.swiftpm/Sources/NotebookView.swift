@@ -549,6 +549,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V118: smooth glide when the dynamic zoom-out limit grows (widest page left the screen).
     private var fingerInsetSettleRetry: Timer?
     private var fingerInsetSettleRetryCount: Int = 0
+    /// V119: Wunsch des zuletzt angeforderten Settles (animiert oder nicht) — der Nachlauf
+    /// nach der nativen Bewegung soll ihn nicht in eine Animation umdeuten.
+    private var fingerInsetSettleWantsAnimation = true
     private var zoomGlideLink: CADisplayLink?
     private var zoomGlideStart: TimeInterval = 0
     private var zoomGlideDuration: TimeInterval = 0.30
@@ -15478,92 +15481,155 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// V119: Es läuft nur noch EINE Animation — die native des ScrollViews.
+    ///
+    /// Bis V118 haben wir gewartet, bis UIKit seine Spring beendet hatte, und danach unsere
+    /// eigene `UIView.animate` auf `contentOffset` gestartet. Sichtbar waren damit zwei
+    /// Bewegungen: das native Zurückrutschen und danach unseres. Genau das ist jetzt weg.
+    ///
+    /// Neu: Solange die ScrollView sich bewegt, tun wir **nichts**. Erst im Ruhezustand wird
+    /// `contentInset` gesetzt; muss der Offset danach noch korrigiert werden, übernimmt diese
+    /// eine Bewegung UIScrollView selbst (`setContentOffset(_:animated: true)`). Damit gibt es
+    /// nie eine zweite Animation über der ersten.
     private func settleFingerScrollViewInsets(animated: Bool) {
         guard pageSize.width > 0, canvasRect.width > 0 else { return }
-        guard !fingerScrollView.isTracking, !fingerScrollView.isDragging,
-              !fingerScrollView.isDecelerating, !fingerScrollView.isZooming,
-              !fingerScrollView.isZoomBouncing else {
+        if nativeScrollMotionIsRunning || settlingFingerScrollInsets {
+            // Die native Bewegung hat immer Vorrang: kein Inset-Wechsel, kein Offset-Eingriff,
+            // solange sie läuft. Wir merken uns nur, dass danach noch etwas zu tun ist.
             needsFingerInsetSettle = true
+            fingerInsetSettleWantsAnimation = fingerInsetSettleWantsAnimation || animated
+            scheduleFingerInsetSettleRetryIfNeeded()
             return
         }
+        fingerInsetSettleWantsAnimation = animated
         needsFingerInsetSettle = false
+        fingerInsetSettleRetry?.invalidate()
+        fingerInsetSettleRetry = nil
+        fingerInsetSettleRetryCount = 0
+
         let currentZoom = min(max(dynamicMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let currentOffset = fingerScrollView.contentOffset
         let targetInsets = restingFingerScrollViewInsets(for: currentZoom,
                                                          verticalOffset: currentOffset.y)
-        let clampedTarget = clampedFingerOffset(currentOffset, for: targetInsets,
-                                                zoomScale: currentZoom)
-        // V118 FIX (double settle): right after a pinch/pan release UIScrollView still runs its
-        // OWN spring. Starting our inset animation towards a target that UIKit is about to move
-        // away from produced exactly the reported "glides smoothly back, then jumps and slides
-        // again". Only start the settle when the scroll view has truly come to rest.
-        let springIsRunning = fingerScrollView.layer.animation(forKey: "bounds") != nil ||
-            fingerScrollView.layer.animation(forKey: "bounds.origin") != nil ||
-            fingerScrollView.layer.animation(forKey: "position") != nil ||
-            fingerScrollContent.layer.animation(forKey: "bounds") != nil ||
-            fingerScrollContent.layer.animation(forKey: "bounds.size") != nil ||
-            fingerScrollContent.layer.animation(forKey: "position") != nil ||
-            !fingerScrollView.contentOffset.x.isFinite || !fingerScrollView.contentOffset.y.isFinite
-        // Our OWN settle animation is still running -> it is already heading to its target.
-        // Never start a second one on top of it (that was the visible double glide).
-        if springIsRunning && settlingFingerScrollInsets { return }
-        if springIsRunning && fingerInsetSettleRetryCount < 40 {
-            needsFingerInsetSettle = true
-            // Check again shortly instead of fighting the running spring. Bounded: after ~2 s the
-            // settle is forced so a stuck animation can never block the resting state forever.
-            fingerInsetSettleRetry?.invalidate()
-            fingerInsetSettleRetryCount += 1
-            let retry = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in
-                guard let self else { return }
-                self.fingerInsetSettleRetry = nil
-                self.settleFingerScrollViewInsets(animated: true)
-            }
-            fingerInsetSettleRetry = retry
-            return
-        }
-        fingerInsetSettleRetryCount = 0
-        let targetOffset = clampedTarget
+        let targetOffset = clampedFingerOffset(currentOffset, for: targetInsets,
+                                               zoomScale: currentZoom)
         let insetsChanged = fingerScrollView.contentInset != targetInsets
-        let offsetNeedsSpring = hypot(targetOffset.x - currentOffset.x,
+        let offsetNeedsSettle = hypot(targetOffset.x - currentOffset.x,
                                       targetOffset.y - currentOffset.y) > 0.5
-        guard insetsChanged || offsetNeedsSpring else {
+        guard insetsChanged || offsetNeedsSettle else {
+            settlingFingerScrollInsets = false
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             return
         }
+
         syncingFingerScrollView = true
         fingerScrollView.contentInset = targetInsets
-        if animated && offsetNeedsSpring {
-            fingerScrollView.contentOffset = currentOffset
-            syncingFingerScrollView = false
-            // V91 (#38): Keep selection restoration deferred until the 0.28s
-            // bounce-back inset settle finishes so the selection never lags or detaches!
-            settlingFingerScrollInsets = true
-            if isMetalEngineActive {
-                startMetalPresentationTracking(duration: 0.42)
-            }
-            // V116 (#1, #10): Slightly longer, critically damped settle so the elastic
-            // return reads as a glide rather than a snap-back.
-            UIView.animate(withDuration: 0.34, delay: 0,
-                           usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
-                           options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.fingerScrollView.contentOffset = targetOffset
-                self.adoptFingerScrollViewState(self.fingerScrollView,
-                                                allowsHighResolutionRefresh: false)
-            } completion: { [weak self] _ in
-                guard let self else { return }
-                self.settlingFingerScrollInsets = false
-                self.adoptFingerScrollViewState(self.fingerScrollView,
-                                                allowsHighResolutionRefresh: true)
-                self.restoreSelectionAfterNavigationIfSettled()
-                self.activateCenteredVisiblePageIfIdle()
-            }
-        } else {
+        syncingFingerScrollView = false
+        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+
+        guard animated && offsetNeedsSettle else {
+            syncingFingerScrollView = true
             fingerScrollView.contentOffset = targetOffset
             syncingFingerScrollView = false
             settlingFingerScrollInsets = false
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             restoreSelectionAfterNavigationIfSettled()
+            activateCenteredVisiblePageIfIdle()
+            return
         }
+
+        let correction = hypot(targetOffset.x - currentOffset.x, targetOffset.y - currentOffset.y)
+        guard correction > 6 else {
+            // Der native Rücksprung hat die Seite bereits richtig abgelegt. Eine Korrektur von
+            // wenigen Punkten würde man nur als Zucken sehen — also gar nicht animieren.
+            syncingFingerScrollView = true
+            fingerScrollView.contentOffset = targetOffset
+            syncingFingerScrollView = false
+            settlingFingerScrollInsets = false
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+            restoreSelectionAfterNavigationIfSettled()
+            activateCenteredVisiblePageIfIdle()
+            return
+        }
+
+        // Es läuft genau EINE Animation — die des ScrollViews selbst. Kein `UIView.animate`
+        // mehr, also keine zweite Bewegung über einer laufenden nativen Spring.
+        settlingFingerScrollInsets = true
+        if isMetalEngineActive {
+            startMetalPresentationTracking(duration: 0.42)
+        }
+        fingerScrollView.setContentOffset(targetOffset, animated: true)
+        scheduleFingerInsetSettleRetryIfNeeded()
+    }
+
+    /// V119: Wahre, solange irgendeine native Bewegung läuft — Geste, Deceleration, Pinch,
+    /// Bounce oder die eigene `setContentOffset(animated:)`-Fahrt.
+    private var nativeScrollMotionIsRunning: Bool {
+        if fingerScrollView.isTracking || fingerScrollView.isDragging ||
+           fingerScrollView.isDecelerating || fingerScrollView.isZooming ||
+           fingerScrollView.isZoomBouncing {
+            return true
+        }
+        if !fingerScrollView.contentOffset.x.isFinite || !fingerScrollView.contentOffset.y.isFinite {
+            return true
+        }
+        for key in ["bounds", "bounds.origin", "bounds.size", "position"] {
+            if fingerScrollView.layer.animation(forKey: key) != nil { return true }
+            if fingerScrollContent.layer.animation(forKey: key) != nil { return true }
+        }
+        return false
+    }
+
+    /// V119: Begrenzter Nachlauf, falls UIKit kein Delegate-Callback schickt. Nach ~2 s wird
+    /// der Ruhezustand erzwungen, damit eine hängende Animation nie blockierend wirkt.
+    private func scheduleFingerInsetSettleRetryIfNeeded() {
+        guard fingerInsetSettleRetry == nil else { return }
+        if fingerInsetSettleRetryCount >= 40 {
+            // Notausstieg: eine hängende Layer-Animation darf den Ruhezustand nie blockieren.
+            settlingFingerScrollInsets = false
+            fingerInsetSettleRetryCount = 0
+            settleFingerScrollViewInsets(animated: false)
+            return
+        }
+        fingerInsetSettleRetryCount += 1
+        let retry = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.fingerInsetSettleRetry = nil
+            self.settleFingerScrollViewInsets(animated: self.fingerInsetSettleWantsAnimation)
+        }
+        fingerInsetSettleRetry = retry
+    }
+
+    /// V119: Ende der nativen Scroll-Animation (auch unserer `setContentOffset(animated: true)`).
+    /// Hier endet die Bewegung endgültig — danach wird nur noch einmal exakt nachgeklemmt.
+    private func finishFingerInsetSettleAnimation() {
+        guard settlingFingerScrollInsets else { return }
+        settlingFingerScrollInsets = false
+        fingerInsetSettleRetry?.invalidate()
+        fingerInsetSettleRetry = nil
+        fingerInsetSettleRetryCount = 0
+        syncingFingerScrollView = true
+        let currentZoom = min(max(dynamicMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let insets = restingFingerScrollViewInsets(for: currentZoom,
+                                                   verticalOffset: fingerScrollView.contentOffset.y)
+        fingerScrollView.contentInset = insets
+        fingerScrollView.contentOffset = clampedFingerOffset(fingerScrollView.contentOffset,
+                                                             for: insets, zoomScale: currentZoom)
+        syncingFingerScrollView = false
+        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+        restoreSelectionAfterNavigationIfSettled()
+        activateCenteredVisiblePageIfIdle()
+        if isZoomViewActive { syncZoomOverviewOverlay() }
+    }
+
+    /// V119: Eine neue Geste beendet unsere eingeleitete Scroll-Animation sofort und ohne
+    /// Nachwirkung — der Finger hat immer Vorrang, es läuft nie eine zweite Bewegung weiter.
+    private func cancelFingerInsetSettleAnimation() {
+        fingerInsetSettleRetry?.invalidate()
+        fingerInsetSettleRetry = nil
+        fingerInsetSettleRetryCount = 0
+        fingerInsetSettleWantsAnimation = true
+        settlingFingerScrollInsets = false
     }
 
     private func adoptFingerScrollViewState(_ scrollView: UIScrollView,
@@ -15637,6 +15703,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         guard scrollView === fingerScrollView else { return }
+        cancelFingerInsetSettleAnimation()
         idleHighResFocusTimer?.invalidate()
         idleHighResFocusTimer = nil
         fingerHoldTimer?.invalidate()
@@ -15654,6 +15721,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         guard scrollView === fingerScrollView else { return }
+        cancelFingerInsetSettleAnimation()
         idleHighResFocusTimer?.invalidate()
         idleHighResFocusTimer = nil
         fingerHoldTimer?.invalidate()
@@ -15729,6 +15797,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // narrower page so the user is never stranded out in gray void!
         if !syncingFingerScrollView, pages.count > 1,
            !scrollView.isZooming, !scrollView.isZoomBouncing,
+           // V119: Never nudge X while the native settle animation is still running — that
+           // would fight UIKit's own curve (the visible second slide-back).
+           !settlingFingerScrollInsets,
            pageSize.width > 0, canvasRect.width > 0 {
             let curZoom = max(dynamicMinimumZoom, scrollView.zoomScale)
             let hRange = horizontalOffsetRange(forVerticalOffset: scrollView.contentOffset.y,
@@ -15880,6 +15951,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateVisiblePassivePages(forceRefresh: false)
         scheduleIdleHighResFocusSync(delay: 0.06)
         if isZoomViewActive { syncZoomOverviewOverlay() }
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        guard scrollView === fingerScrollView else { return }
+        // V119: Genau EINE Animation pro Rücksprung — die des ScrollViews. Hier ist sie zu Ende.
+        finishFingerInsetSettleAnimation()
+        updateVisiblePassivePages(forceRefresh: false)
+        scheduleIdleHighResFocusSync(delay: 0.06)
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?,
