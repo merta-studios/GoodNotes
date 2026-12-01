@@ -544,6 +544,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var metalZoomAlternateRevision: UInt64 = 0
     private var metalPresTrackDisplayLink: CADisplayLink?
     private var metalPresTrackEndTime: CFTimeInterval = 0
+    /// V119: hard cap so a pathological animation can never keep the follower alive forever.
+    private var metalPresTrackStartTime: CFTimeInterval = 0
     private var isMetalEngineActive: Bool { MetalInkContext.shared != nil }
     private let selectionOverlay = SelectionOverlay(frame: .zero)
     private let selectionBar = SelectionActionBar(frame: .zero)
@@ -6410,7 +6412,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else { pathBox = selected }
         var box = selectionOverlay.screen(pathBox)
         if let tableStroke = selectedTableStroke, let td = tableStroke.tableData, selectionResize {
-            box = TableGeometry.resizeBoxGeometry(for: td, pageFrame: pageFrame).boxRect
+            // V119: table handles must sit on the presentation sheet like every other overlay.
+            box = TableGeometry.resizeBoxGeometry(for: td,
+                                                  pageFrame: presentationAwarePageFrame()).boxRect
         }
         let handleClearance: CGFloat = selectionDirectShape != nil ? 12 : (selectionResize ? 10 : 0)
         let rawTop = box.minY - handleClearance
@@ -15593,6 +15597,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
+        // V119: keep a presentation follower alive for the WHOLE settle (rubber band, zoom
+        // bounce, inset spring), not just for a guessed duration. NEVER while a finger/pencil is
+        // still driving the canvas — there the existing per-frame path already owns rendering and
+        // an extra synchronous render would only eat pinch headroom.
+        if !scrollView.isTracking, !scrollView.isDragging, !scrollView.isZooming,
+           scrollView.isZoomBouncing || isCoreAnimationSettling || isOverscrollOutOfRange {
+            startMetalPresentationTracking(duration: 0.30)
+        }
         // V110 (#1): Proactively focus whichever page dominates the viewport while scrolling
         // so the sidebar indicator, active template, and PencilKit canvas stay immediately ready!
         if !syncingFingerScrollView, pages.count > 1,
@@ -15603,6 +15615,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            !scrollView.isZooming,
            !scrollView.isZoomBouncing,
            !isAnimatingPageJump,
+           // V119 FIX: during an over-scroll / over-zoom release the presentation layer keeps
+           // moving after the model settled, so `mostVisiblePageIndex()` briefly reported the
+           // neighbouring page. Switching there repointed `activePaperSheet`, the Metal scene and
+           // the Lasso at a different page for a few frames — the visible "jumps to a wrong
+           // position and flickers" on the way out of the rubber band. Only a settled scroll may
+           // take over the active page.
+           !isSettlingKinematics,
            pageSize.height > 0, canvasRect.height > 0 {
             let dominant = mostVisiblePageIndex()
             if dominant != activePageIndex {
@@ -16408,6 +16427,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // MARK: - V114 Native Metal GPU Vector Engine Helpers
 
     private func currentMetalPageScreenFrame(usePresentation: Bool = false) -> CGRect {
+        // V119 FIX: derive the ink frame from the SAME presentation document rect that drives the
+        // Lasso overlay / handles / hover. Before, the ink used a `presentation().convert(...)`
+        // chain across the animating scroll view while the overlays used the document rect, so the
+        // two could disagree by a whole frame — ink stayed on the paper while the selection
+        // flickered to a wrong spot (and vice versa). One math, one rigid sheet.
+        if usePresentation, let docRect = presentationDocumentFrame() {
+            let docWidth = documentLayout.contentSize.width
+            if docWidth > 1 {
+                let presZoom = docRect.width / docWidth
+                let local = documentLayout.localRect(forPage: activePageIndex)
+                let r = CGRect(x: docRect.minX + local.minX * presZoom,
+                               y: docRect.minY + local.minY * presZoom,
+                               width: local.width * presZoom,
+                               height: local.height * presZoom)
+                if r.width.isFinite, r.height.isFinite, r.width > 1, r.height > 1 {
+                    return r
+                }
+            }
+        }
         if usePresentation,
            let sheetPres = activePaperSheet.layer.presentation(),
            let selfPres = layer.presentation() {
@@ -16440,6 +16478,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
     }
 
+    /// V119 FIX (over-zoom / over-pan past the limit): while the sheet is pinched or dragged
+    /// BEYOND its limits, UIScrollView keeps `zoomScale` / `contentOffset` outside the legal
+    /// range and springs back afterwards. In that window the model values already hold the
+    /// clamped target, so anything reading the model jumped ahead while the paper was still
+    /// elastic. Probing the out-of-range state directly makes ink, Lasso, handles, hover and
+    /// laser follow the real on-screen paper instead of guessing with timers.
+    private var isOverscrollOutOfRange: Bool {
+        let z = fingerScrollView.zoomScale
+        if z.isFinite, z > 0 {
+            if z < fingerScrollView.minimumZoomScale - 0.0005 { return true }
+            if z > fingerScrollView.maximumZoomScale + 0.0005 { return true }
+        }
+        let offset = fingerScrollView.contentOffset
+        let inset = fingerScrollView.contentInset
+        if offset.y.isFinite, offset.x.isFinite {
+            if offset.y < -inset.top - 0.5 { return true }
+            let maxY = fingerScrollView.contentSize.height + inset.bottom - fingerScrollView.bounds.height
+            if maxY.isFinite, maxY > -inset.top, offset.y > maxY + 0.5 { return true }
+            if offset.x < -inset.left - 0.5 { return true }
+            let maxX = fingerScrollView.contentSize.width + inset.right - fingerScrollView.bounds.width
+            if maxX.isFinite, maxX > -inset.left, offset.x > maxX + 0.5 { return true }
+        }
+        return false
+    }
+
     /// V116 (#1): True while Core Animation animates the canvas (elastic release bounce,
     /// inset settle, page jump, zoom spring). During these frames all overlays must follow
     /// the PRESENTATION geometry — otherwise ink snaps to the destination while the paper
@@ -16447,6 +16510,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isSettlingKinematics: Bool {
         if settlingFingerScrollInsets || isAnimatingPageJump ||
             metalPresTrackEndTime > CACurrentMediaTime() { return true }
+        return isCoreAnimationSettling
+    }
+
+    /// V119: The subset of `isSettlingKinematics` that does NOT include our own presentation
+    /// tracking deadline. Using the full property inside the tracking tick would be
+    /// self-fulfilling (tracking deadline > now -> "still settling" -> extend deadline -> ...),
+    /// which would keep a 120 Hz synchronous render alive for the whole hard cap after every
+    /// gesture. Overlays still use the inclusive version; only the follower asks this one.
+    private var isCoreAnimationSettling: Bool {
+        if settlingFingerScrollInsets || isAnimatingPageJump { return true }
+        if isOverscrollOutOfRange || fingerScrollView.isZoomBouncing { return true }
         // Detect UIKit-owned animations (rubber-band bounce back, zoom bounce) so we never
         // rely on timing heuristics. Keys are only present while Core Animation interpolates.
         if fingerScrollView.layer.animation(forKey: "bounds") != nil ||
@@ -16460,19 +16534,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return false
     }
 
-    /// V116 (#1): Presentation-accurate active page rect so Lasso outlines, handles and
+    /// V116 (#1) / V119: Presentation-accurate active page rect so Lasso outlines, handles and
     /// hover geometry glide elastically with the sheet instead of snapping ahead.
+    ///
+    /// V119 FIX: this used to bail out to the MODEL `pageFrame` unless `isSettlingKinematics`
+    /// happened to be true. During an over-zoom / over-pan release the model already holds the
+    /// clamped destination while Core Animation still glides the paper, so the Lasso outline,
+    /// resize handles, rotation knob, hover circle and laser were drawn at the wrong place and
+    /// then snapped back — exactly the "content does not follow the page and flickers to wrong
+    /// positions" report. The presentation layers are the source of truth whenever they exist:
+    /// outside an animation they simply equal the model values.
     private func presentationAwarePageFrame() -> CGRect {
-        guard isSettlingKinematics,
-              fingerScrollContent.bounds.width > 1,
-              let scrollPres = fingerScrollView.layer.presentation(),
-              let contentPres = fingerScrollContent.layer.presentation(),
-              let selfPres = layer.presentation() else { return pageFrame }
-        let rectInScroll = contentPres.convert(contentPres.bounds, to: scrollPres)
-        let docRect = scrollPres.convert(rectInScroll, to: selfPres)
+        guard fingerScrollContent.bounds.width > 1,
+              let docRect = presentationDocumentFrame() else { return pageFrame }
         let docWidth = documentLayout.contentSize.width
-        guard docRect.width > 1, docRect.height > 1, docWidth > 1,
-              docRect.minX.isFinite, docRect.minY.isFinite else { return pageFrame }
+        guard docRect.width > 1, docRect.height > 1, docWidth > 1 else { return pageFrame }
         let presZoom = docRect.width / docWidth
         let local = documentLayout.localRect(forPage: activePageIndex)
         return CGRect(x: docRect.minX + local.minX * presZoom,
@@ -16481,9 +16557,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       height: local.height * presZoom)
     }
 
+    /// V119: Screen rect of the whole document stack taken from the PRESENTATION layers, so it is
+    /// also correct inside UIKit-owned animations (rubber-band, zoom bounce, inset settle).
+    private func presentationDocumentFrame() -> CGRect? {
+        let scrollLayer = fingerScrollView.layer.presentation() ?? fingerScrollView.layer
+        let contentLayer = fingerScrollContent.layer.presentation() ?? fingerScrollContent.layer
+        let selfLayer = layer.presentation() ?? layer
+        guard contentLayer.bounds.width > 1, contentLayer.bounds.height > 1 else { return nil }
+        // `bounds` (not `frame`): the zooming view carries a transform, so its frame is only the
+        // axis-aligned bounding box while `bounds` + `convert` is the true scaled sheet size.
+        let rectInScroll = contentLayer.convert(contentLayer.bounds, to: scrollLayer)
+        let docRect = scrollLayer.convert(rectInScroll, to: selfLayer)
+        guard docRect.width > 1, docRect.height > 1,
+              docRect.minX.isFinite, docRect.minY.isFinite,
+              docRect.maxX.isFinite, docRect.maxY.isFinite else { return nil }
+        return docRect
+    }
+
     private func startMetalPresentationTracking(duration: TimeInterval) {
         guard isMetalEngineActive else { return }
-        metalPresTrackEndTime = max(metalPresTrackEndTime, CACurrentMediaTime() + duration)
+        let now = CACurrentMediaTime()
+        if metalPresTrackDisplayLink == nil { metalPresTrackStartTime = now }
+        metalPresTrackEndTime = max(metalPresTrackEndTime, now + duration)
         if metalPresTrackDisplayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(onMetalPresTrackTick))
             if #available(iOS 15.0, *) {
@@ -16501,13 +16596,48 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             metalCanvasView.frame = bounds
         }
         metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
+        // Everything on screen is driven by the SAME presentation frame, so ink, Lasso contour,
+        // handles, hover cursor, laser and ruler move as one rigid sheet.
         let presFrame = currentMetalPageScreenFrame(usePresentation: true)
         metalCanvasView.updatePageScreenFrame(presFrame, syncWithTransaction: true)
+        let presPaper = presentationAwarePageFrame()
+        if presPaper.width > 1, presPaper.height > 1 {
+            selectionOverlay.paper = presPaper
+            selectionOverlay.visibleViewport = effectiveTableVisibleViewport
+            if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
+            laserOverlay.paper = presPaper
+            laserOverlay.contentRect = presPaper.intersection(canvasRect)
+            if isRulerVisible { syncRulerOverlayGeometry() }
+            if !selectedIDs.isEmpty, !selectionHiddenForNavigation {
+                layoutSelectionControls()
+            }
+            if hoverActive { updateHoverCursor(updateLaser: false) }
+        }
+        // V119 FIX: the follower used to stop at a fixed deadline, but UIKit's rubber-band and
+        // zoom-bounce animations have no fixed length and keep presenting for several frames
+        // after the model settled. Ending early froze the ink/selection and then snapped it to the
+        // final geometry. While the canvas is still settling, the follower simply keeps running.
+        let hardCapExceeded = metalPresTrackStartTime > 0 && (now - metalPresTrackStartTime) > 3.0
+        if !hardCapExceeded, isCoreAnimationSettling {
+            metalPresTrackEndTime = max(metalPresTrackEndTime, now + 0.10)
+            return
+        }
         if now >= metalPresTrackEndTime {
             metalPresTrackDisplayLink?.isPaused = true
             metalPresTrackDisplayLink?.invalidate()
             metalPresTrackDisplayLink = nil
+            // Land exactly on the final model geometry (never leave the last interpolated frame).
             syncMetalCanvasGeometry(syncWithTransaction: true)
+            let settled = pageFrame
+            selectionOverlay.paper = settled
+            if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
+            laserOverlay.paper = settled
+            laserOverlay.contentRect = settled.intersection(canvasRect)
+            if isRulerVisible { syncRulerOverlayGeometry() }
+            if !selectedIDs.isEmpty, !selectionHiddenForNavigation { layoutSelectionControls() }
+            // The passive neighbours are laid out from the model, which is correct now that the
+            // settle is over — but their last interpolation could have left a stale frame behind.
+            updateVisiblePassivePages(forceRefresh: false)
         }
     }
 
@@ -20942,8 +21072,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func updateLaserVisibleRegion() {
-        laserOverlay.paper = pageFrame
-        laserOverlay.contentRect = pageFrame.intersection(canvasRect)
+        // V119: the laser marks live in host coordinates while the paper is animated by Core
+        // Animation, so they must follow the PRESENTATION rect (identical to the model when idle).
+        let paperRect = presentationAwarePageFrame()
+        laserOverlay.paper = paperRect
+        laserOverlay.contentRect = paperRect.intersection(canvasRect)
         laserOverlay.exclusionRects = laserOcclusionRects()
     }
 
@@ -21622,19 +21755,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
         if showPreview {
             previewOverlay.location = previewPosition
+            // V119: the hover ring belongs to the sheet, so it uses the same presentation rect as
+            // ink and Lasso (identical to the model values while nothing is animating).
+            let hoverPaper = presentationAwarePageFrame()
             if inZoomArea {
                 previewOverlay.paper = zoomAreaRectInSelf
                 previewOverlay.fullPage = zoomAreaRectInSelf
             } else {
-                previewOverlay.paper = pageFrame.intersection(canvasRect)
-                previewOverlay.fullPage = pageFrame
+                previewOverlay.paper = hoverPaper.intersection(canvasRect)
+                previewOverlay.fullPage = hoverPaper
             }
             if formsHoverDot {
                 previewOverlay.tool = .fineliner
                 previewOverlay.fountainNib = false
                 previewOverlay.brushNib = false
                 previewOverlay.markerRectangular = false
-                previewOverlay.inkDiameter = max(1.0, pageFrame.width * CGFloat(formsPrefs.widthMM) / 148.0)
+                previewOverlay.inkDiameter = max(1.0, hoverPaper.width * CGFloat(formsPrefs.widthMM) / 148.0)
                 previewOverlay.inkColor = PenPalette.color(formsPrefs.colorHex)
                 previewOverlay.eraserOverdrawTables = []
                 previewOverlay.isTouching = false
@@ -24969,11 +25105,12 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func syncRulerOverlayGeometry() {
+        let paperRect = presentationAwarePageFrame()
         rulerOverlay.frame = bounds
         rulerOverlay.visibleCanvasRect = canvasRect
-        if pageFrame.width > 1 {
+        if paperRect.width > 1 {
             // A5 paper physical width = 14.8 cm!
-            rulerOverlay.pointsPerCm = max(4.0, pageFrame.width / 14.8)
+            rulerOverlay.pointsPerCm = max(4.0, paperRect.width / 14.8)
         }
         if isRulerVisible && !rulerOverlay.isRotating {
             rulerOverlay.originInHost = rulerOverlay.clampedOrigin(rulerOverlay.originInHost)
