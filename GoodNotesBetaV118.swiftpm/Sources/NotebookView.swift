@@ -546,6 +546,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var metalPresTrackEndTime: CFTimeInterval = 0
     /// V119: hard cap so a pathological animation can never keep the follower alive forever.
     private var metalPresTrackStartTime: CFTimeInterval = 0
+    /// V118: smooth glide when the dynamic zoom-out limit grows (widest page left the screen).
+    private var fingerInsetSettleRetry: Timer?
+    private var fingerInsetSettleRetryCount: Int = 0
+    private var zoomGlideLink: CADisplayLink?
+    private var zoomGlideStart: TimeInterval = 0
+    private var zoomGlideDuration: TimeInterval = 0.30
+    private var zoomGlideFromZoom: CGFloat = 1
+    private var zoomGlideToZoom: CGFloat = 1
+    private var zoomGlideAnchorMidX: CGFloat = 0
+    private var zoomGlideFromY: CGFloat = 0
     private var isMetalEngineActive: Bool { MetalInkContext.shared != nil }
     private let selectionOverlay = SelectionOverlay(frame: .zero)
     private let selectionBar = SelectionActionBar(frame: .zero)
@@ -1182,6 +1192,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pinchStartZoom: CGFloat = 1
     private var pinchStartScale: CGFloat = 1
     private var pinchStartDistance: CGFloat = 0
+    /// V118: How far the user may zoom OUT, derived from the pages that are ACTUALLY on screen.
+    ///
+    /// Rule: take the WIDEST page currently inside the visible band (it could be three small pages
+    /// stacked plus two more above/below) and fit it — with real margin on all four sides — into
+    /// the canvas. That guarantees "the whole sheet, centred, with air above and below" at minimum
+    /// zoom for whatever combination is on screen. When the widest page scrolls away, the limit
+    /// grows with the remaining pages and the canvas GLIDES there (`adaptZoomToVisibleFitLimit`)
+    /// instead of snapping back out.
+    private var dynamicMinimumZoom: CGFloat {
+        let layout = documentLayout
+        guard layout.pageCount > 0, canvasRect.width > 1, canvasRect.height > 1 else { return 0.02 }
+        // Visible band in document-local units, taken from the live scroll view so it stays exact
+        // during a bounce as well.
+        let z = max(0.02, fingerScrollView.zoomScale)
+        let topLocal = fingerScrollView.contentOffset.y / z
+        let bottomLocal = (fingerScrollView.contentOffset.y + fingerScrollView.bounds.height) / z
+        let widest = layout.widestVisiblePageSize(minY: topLocal, maxY: bottomLocal)
+            ?? layout.localRect(forPage: activePageIndex).size
+        guard widest.width > 1, widest.height > 1 else { return 0.02 }
+        // Real breathing room, not a symbolic epsilon: at least 26 pt and 4.5 % per side, so the
+        // sheet never touches a screen edge at minimum zoom.
+        let marginW = max(26, canvasRect.width * 0.045)
+        let marginH = max(26, canvasRect.height * 0.045)
+        let fitW = (canvasRect.width - marginW * 2) / widest.width
+        let fitH = (canvasRect.height - marginH * 2) / widest.height
+        let fit = min(fitW, fitH)
+        guard fit.isFinite, fit > 0 else { return 0.02 }
+        // Never above 1 (100 % stays the largest "fits nicely" state), never absurdly small.
+        return max(0.02, min(1, fit))
+    }
+
     // At maximum zoom only 30 % of the sheet width remains visible. Derive it
     // from the real viewport instead of assuming the page fills the canvas.
     private var effectiveMaximumZoom: CGFloat {
@@ -2185,7 +2226,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.alwaysBounceHorizontal = true
         fingerScrollView.alwaysBounceVertical = true
         fingerScrollView.decelerationRate = .normal
-        fingerScrollView.minimumZoomScale = 1
+        fingerScrollView.minimumZoomScale = dynamicMinimumZoom
         fingerScrollView.scrollsToTop = false // V105 (#2): Tapping Bar 1 / status bar must NEVER scroll page to top!
         fingerScrollView.delegate = self
         fingerScrollView.panGestureRecognizer.allowedTouchTypes =
@@ -2437,6 +2478,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     deinit {
         NotificationCenter.default.removeObserver(self)
         metalPresTrackDisplayLink?.invalidate()
+        zoomGlideLink?.invalidate()
         inkTileBakeLink?.invalidate()
         diagnosticDisplayLink?.invalidate()
         spring?.invalidate()
@@ -14740,7 +14782,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         if scrollToVisible && pageSize.width > 0 && canvasRect.height > 0 {
-            let curZoom = max(1, fingerScrollView.zoomScale)
+            let curZoom = max(dynamicMinimumZoom, fingerScrollView.zoomScale)
             let localRect = documentLayout.localRect(forPage: clamped)
             let targetCenterY = localRect.midY * curZoom
             let rawOffsetY = targetCenterY - canvasRect.height * 0.5
@@ -14792,7 +14834,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !selectedIDs.isEmpty { clearSelection() }
 
         let oldOffset = fingerScrollView.contentOffset
-        let oldZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let oldZoom = min(max(dynamicMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let oldActiveLocalY = (basePageWidth > 0 && pages.indices.contains(activePageIndex))
             ? documentLayout.localRect(forPage: activePageIndex).minY
             : 0
@@ -15000,6 +15042,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
 
+        // V118: the zoom-out limit follows what is actually on screen, so it is refreshed
+        // whenever the set of visible pages changes (scroll, zoom, page add/remove).
+        adaptZoomToVisibleFitLimit()
         let doc = documentFrame
         let invZoom = 1 / max(0.01, zoom)
         let visMinY = (canvasRect.minY - doc.minY) * invZoom
@@ -15143,7 +15188,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Reconfigure UIScrollView geometry only when canvasRect, pageSize, pageCount, or template
         // genuinely changes (launch, rotation, split view, add page, template change), never mid-gesture.
         syncingFingerScrollView = true
-        let currentZoom = min(max(1, zoom), effectiveMaximumZoom)
+        let currentZoom = min(max(dynamicMinimumZoom, zoom), effectiveMaximumZoom)
         let contentSizeChanged = lastFingerContentSize != docSize ||
             fingerScrollContent.bounds.size != docSize ||
             lastDocumentPageCount != pages.count ||
@@ -15176,7 +15221,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     fingerScrollView.clipsToBounds = false
                 }
                 fingerScrollView.frame = canvasRect
-                fingerScrollView.minimumZoomScale = 1
+                fingerScrollView.minimumZoomScale = dynamicMinimumZoom
                 fingerScrollView.maximumZoomScale = effectiveMaximumZoom
                 fingerScrollView.contentInset = insets
                 fingerScrollView.contentOffset = preservedOffset
@@ -15204,7 +15249,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         fingerScrollView.frame = canvasRect
-        fingerScrollView.minimumZoomScale = 1
+        fingerScrollView.minimumZoomScale = dynamicMinimumZoom
         fingerScrollView.maximumZoomScale = effectiveMaximumZoom
         if contentSizeChanged {
             let activeLocal = layout.localRect(forPage: activePageIndex)
@@ -15362,6 +15407,77 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// V118: Keeps `minimumZoomScale` in sync with the pages that are really on screen and, when
+    /// the limit changes because the widest page scrolled away, GLIDES the current zoom to the new
+    /// limit instead of snapping (classic Apple behaviour).
+    ///
+    /// Called from the passive-page sync, i.e. on every scroll/zoom frame that changes visibility.
+    private func adaptZoomToVisibleFitLimit() {
+        guard pageSize.width > 0, canvasRect.width > 1, canvasRect.height > 1 else { return }
+        // A glide in flight owns BOTH the limit and the zoom. Recomputing the target from the
+        // half-glided geometry would feed the animation its own output.
+        guard zoomGlideLink == nil else { return }
+        let target = dynamicMinimumZoom
+        let current = fingerScrollView.minimumZoomScale
+        // `minimumZoomScale` is not animatable on its own, so ease it with a short lerp per call
+        // (this runs on every scroll/zoom frame) so the scroll view's clamping never disagrees
+        // with what is on screen.
+        if abs(target - current) > 0.0004 {
+            let step = (target - current) * 0.22
+            let next = abs(step) < 0.0004 ? target : current + step
+            fingerScrollView.minimumZoomScale = min(1, max(0.02, next))
+        }
+        // Only EVER change the zoom when the scroll view is idle: never fight a pinch or a bounce.
+        guard !fingerScrollView.isTracking, !fingerScrollView.isDragging,
+              !fingerScrollView.isZooming, !fingerScrollView.isZoomBouncing,
+              !isAnimatingPageJump, !syncingFingerScrollView else { return }
+        let floorZoom = min(1, max(0.02, target))
+        guard fingerScrollView.zoomScale < floorZoom - 0.002 else { return }
+        // The visiband got wider -> the old zoom is no longer legal. Glide there (no jump) and
+        // keep the document centred horizontally so the sheet stays "schön in der Mitte".
+        let startZoom = fingerScrollView.zoomScale
+        let anchorContentMidX = (fingerScrollView.contentOffset.x + canvasRect.width * 0.5) / max(0.01, startZoom)
+        let startOffsetY = fingerScrollView.contentOffset.y
+        zoomGlideLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(stepZoomGlide))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        }
+        zoomGlideStart = CACurrentMediaTime()
+        zoomGlideFromZoom = startZoom
+        zoomGlideToZoom = floorZoom
+        zoomGlideAnchorMidX = anchorContentMidX
+        zoomGlideFromY = startOffsetY
+        zoomGlideDuration = 0.30
+        link.add(to: .main, forMode: .common)
+        zoomGlideLink = link
+    }
+
+    @objc private func stepZoomGlide() {
+        guard let link = zoomGlideLink else { return }
+        let progress = min(1, max(0, (CACurrentMediaTime() - zoomGlideStart) / max(0.001, zoomGlideDuration)))
+        // Smoothstep: soft start, soft landing, no overshoot.
+        let eased = progress * progress * (3 - 2 * progress)
+        let z = zoomGlideFromZoom + (zoomGlideToZoom - zoomGlideFromZoom) * eased
+        syncingFingerScrollView = true
+        fingerScrollView.minimumZoomScale = min(1, max(0.02, zoomGlideToZoom))
+        fingerScrollView.zoomScale = z
+        let insets = restingFingerScrollViewInsets(for: z, verticalOffset: zoomGlideFromY)
+        fingerScrollView.contentInset = insets
+        let desiredX = zoomGlideAnchorMidX * z - canvasRect.width * 0.5
+        let desired = CGPoint(x: desiredX, y: zoomGlideFromY)
+        fingerScrollView.contentOffset = clampedFingerOffset(desired, for: insets, zoomScale: z)
+        syncingFingerScrollView = false
+        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+        if isMetalEngineActive { startMetalPresentationTracking(duration: 0.20) }
+        if progress >= 1 {
+            link.invalidate()
+            zoomGlideLink = nil
+            settleFingerScrollViewInsets(animated: false)
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+        }
+    }
+
     private func settleFingerScrollViewInsets(animated: Bool) {
         guard pageSize.width > 0, canvasRect.width > 0 else { return }
         guard !fingerScrollView.isTracking, !fingerScrollView.isDragging,
@@ -15371,12 +15487,42 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         needsFingerInsetSettle = false
-        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(dynamicMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let currentOffset = fingerScrollView.contentOffset
         let targetInsets = restingFingerScrollViewInsets(for: currentZoom,
                                                          verticalOffset: currentOffset.y)
-        let targetOffset = clampedFingerOffset(currentOffset, for: targetInsets,
-                                               zoomScale: currentZoom)
+        let clampedTarget = clampedFingerOffset(currentOffset, for: targetInsets,
+                                                zoomScale: currentZoom)
+        // V118 FIX (double settle): right after a pinch/pan release UIScrollView still runs its
+        // OWN spring. Starting our inset animation towards a target that UIKit is about to move
+        // away from produced exactly the reported "glides smoothly back, then jumps and slides
+        // again". Only start the settle when the scroll view has truly come to rest.
+        let springIsRunning = fingerScrollView.layer.animation(forKey: "bounds") != nil ||
+            fingerScrollView.layer.animation(forKey: "bounds.origin") != nil ||
+            fingerScrollView.layer.animation(forKey: "position") != nil ||
+            fingerScrollContent.layer.animation(forKey: "bounds") != nil ||
+            fingerScrollContent.layer.animation(forKey: "bounds.size") != nil ||
+            fingerScrollContent.layer.animation(forKey: "position") != nil ||
+            !fingerScrollView.contentOffset.x.isFinite || !fingerScrollView.contentOffset.y.isFinite
+        // Our OWN settle animation is still running -> it is already heading to its target.
+        // Never start a second one on top of it (that was the visible double glide).
+        if springIsRunning && settlingFingerScrollInsets { return }
+        if springIsRunning && fingerInsetSettleRetryCount < 40 {
+            needsFingerInsetSettle = true
+            // Check again shortly instead of fighting the running spring. Bounded: after ~2 s the
+            // settle is forced so a stuck animation can never block the resting state forever.
+            fingerInsetSettleRetry?.invalidate()
+            fingerInsetSettleRetryCount += 1
+            let retry = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.fingerInsetSettleRetry = nil
+                self.settleFingerScrollViewInsets(animated: true)
+            }
+            fingerInsetSettleRetry = retry
+            return
+        }
+        fingerInsetSettleRetryCount = 0
+        let targetOffset = clampedTarget
         let insetsChanged = fingerScrollView.contentInset != targetInsets
         let offsetNeedsSpring = hypot(targetOffset.x - currentOffset.x,
                                       targetOffset.y - currentOffset.y) > 0.5
@@ -15584,7 +15730,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !syncingFingerScrollView, pages.count > 1,
            !scrollView.isZooming, !scrollView.isZoomBouncing,
            pageSize.width > 0, canvasRect.width > 0 {
-            let curZoom = max(1, scrollView.zoomScale)
+            let curZoom = max(dynamicMinimumZoom, scrollView.zoomScale)
             let hRange = horizontalOffsetRange(forVerticalOffset: scrollView.contentOffset.y,
                                                zoomScale: curZoom)
             let curX = scrollView.contentOffset.x
@@ -15615,6 +15761,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            !scrollView.isZooming,
            !scrollView.isZoomBouncing,
            !isAnimatingPageJump,
+           !settlingFingerScrollInsets,
            // V119 FIX: during an over-scroll / over-zoom release the presentation layer keeps
            // moving after the model settled, so `mostVisiblePageIndex()` briefly reported the
            // neighbouring page. Switching there repointed `activePaperSheet`, the Metal scene and
@@ -16560,18 +16707,40 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V119: Screen rect of the whole document stack taken from the PRESENTATION layers, so it is
     /// also correct inside UIKit-owned animations (rubber-band, zoom bounce, inset settle).
     private func presentationDocumentFrame() -> CGRect? {
+        // V118 (latency): the whole document is a plain, unrotated, unscaled child of the scroll
+        // view, so its on-screen rect is simply
+        //     canvas origin - presentation contentOffset, scaled by presentation zoomScale.
+        // Reading those two scalars straight off the animating scroll-view layer is a single
+        // CALayer property fetch — no `convert` chains, no extra frame of lag, and it is exactly
+        // the geometry Core Animation is showing in this very frame.
         let scrollLayer = fingerScrollView.layer.presentation() ?? fingerScrollView.layer
-        let contentLayer = fingerScrollContent.layer.presentation() ?? fingerScrollContent.layer
-        let selfLayer = layer.presentation() ?? layer
-        guard contentLayer.bounds.width > 1, contentLayer.bounds.height > 1 else { return nil }
-        // `bounds` (not `frame`): the zooming view carries a transform, so its frame is only the
-        // axis-aligned bounding box while `bounds` + `convert` is the true scaled sheet size.
-        let rectInScroll = contentLayer.convert(contentLayer.bounds, to: scrollLayer)
-        let docRect = scrollLayer.convert(rectInScroll, to: selfLayer)
-        guard docRect.width > 1, docRect.height > 1,
-              docRect.minX.isFinite, docRect.minY.isFinite,
-              docRect.maxX.isFinite, docRect.maxY.isFinite else { return nil }
-        return docRect
+        let docWidth = documentLayout.contentSize.width
+        let docHeight = documentLayout.contentSize.height
+        guard docWidth > 1, docHeight > 1 else { return nil }
+        // The ZOOMING sublayer carries the animated transform; read its scale from the matrix
+        // (no KVC on `transform`, no `convert` chain, no extra frame of lag).
+        let zoomLayer = fingerScrollContent.layer.presentation() ?? fingerScrollContent.layer
+        let t = zoomLayer.transform
+        let matrixScale = CGFloat((t.m11 * t.m11 + t.m12 * t.m12).squareRoot())
+        let zoomedScale: CGFloat = (matrixScale.isFinite && matrixScale > 0.0001)
+            ? matrixScale
+            : fingerScrollView.zoomScale
+        guard zoomedScale.isFinite, zoomedScale > 0.0001 else { return nil }
+        // `contentOffset` is already in zoomed coordinates, and the document stack is a plain
+        // child whose frame origin is (0,0): screen origin = canvas origin - contentOffset.
+        // Whenever the sheet is smaller than the canvas, UIScrollView parks the offset at
+        // -contentInset (which the inset math keeps symmetric), so this centres itself.
+        let offset = scrollLayer.bounds.origin
+        guard offset.x.isFinite, offset.y.isFinite else { return nil }
+        let originX = canvasRect.minX - offset.x
+        let originY = canvasRect.minY - offset.y
+        let rect = CGRect(x: originX, y: originY,
+                          width: docWidth * zoomedScale,
+                          height: docHeight * zoomedScale)
+        guard rect.width > 1, rect.height > 1,
+              rect.minX.isFinite, rect.minY.isFinite,
+              rect.maxX.isFinite, rect.maxY.isFinite else { return nil }
+        return rect
     }
 
     private func startMetalPresentationTracking(duration: TimeInterval) {
@@ -16596,12 +16765,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             metalCanvasView.frame = bounds
         }
         metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
-        // Everything on screen is driven by the SAME presentation frame, so ink, Lasso contour,
-        // handles, hover cursor, laser and ruler move as one rigid sheet.
-        let presFrame = currentMetalPageScreenFrame(usePresentation: true)
-        metalCanvasView.updatePageScreenFrame(presFrame, syncWithTransaction: true)
+        // V118 (latency): ONE presentation sample for ink and every overlay, so they can never be
+        // out of phase with each other.
         let presPaper = presentationAwarePageFrame()
         if presPaper.width > 1, presPaper.height > 1 {
+            metalCanvasView.updatePageScreenFrame(presPaper, syncWithTransaction: false)
             selectionOverlay.paper = presPaper
             selectionOverlay.visibleViewport = effectiveTableVisibleViewport
             if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
@@ -16613,10 +16781,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if hoverActive { updateHoverCursor(updateLaser: false) }
         }
-        // V119 FIX: the follower used to stop at a fixed deadline, but UIKit's rubber-band and
-        // zoom-bounce animations have no fixed length and keep presenting for several frames
-        // after the model settled. Ending early froze the ink/selection and then snapped it to the
-        // final geometry. While the canvas is still settling, the follower simply keeps running.
+        // V118 FIX (visible lag): this loop used to encode and PRESENT a full Metal frame
+        // synchronously via `presentsWithTransaction` on every 120 Hz tick, on the main thread.
+        // That blocked the run loop and made the follow read as "delayed". During the settle the
+        // view is already re-rendered asynchronously on the next vsync (coalesced to one frame),
+        // which is all a moving camera needs. The synchronous transactional present happens once,
+        // at the very end, so the last frame is perfectly locked to Core Animation.
+        metalCanvasView.requestRender(syncWithTransaction: false)
         let hardCapExceeded = metalPresTrackStartTime > 0 && (now - metalPresTrackStartTime) > 3.0
         if !hardCapExceeded, isCoreAnimationSettling {
             metalPresTrackEndTime = max(metalPresTrackEndTime, now + 0.10)
@@ -16635,8 +16806,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             laserOverlay.contentRect = settled.intersection(canvasRect)
             if isRulerVisible { syncRulerOverlayGeometry() }
             if !selectedIDs.isEmpty, !selectionHiddenForNavigation { layoutSelectionControls() }
-            // The passive neighbours are laid out from the model, which is correct now that the
-            // settle is over — but their last interpolation could have left a stale frame behind.
             updateVisiblePassivePages(forceRefresh: false)
         }
     }
@@ -20167,53 +20336,70 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func stabilizeCurrentStroke(amount: Int) {
         // V112: Mutate `pages[activeIdx].strokes[last].samples` directly in-place instead of
-        // routing through computed `page { get; set }` (eliminates up to 52 full `[InkStroke]`
+        // routing through computed `page { get set }` (eliminates up to 52 full `[InkStroke]`
         // copy-on-write array copies per Pencil sample = ~12,480 copies/sec on busy pages!).
+        //
+        // V118 FIX ("segments are not made nicely with each other, live and after lifting"):
+        // the smoothed value of a sample used to change on EVERY new Pencil sample, because the
+        // loop window, the window edge fade and the double-pass blur all depended on the CURRENT
+        // sample count. A segment therefore got re-smoothed again and again, which produced small
+        // kinks and wobble between neighbouring segments, and the tap-up tail moved one last time.
+        // The filter is now a FIXED cubic B-spline weight stencil applied to the raw samples:
+        // position of sample i depends only on its neighbours, never on how long the stroke is.
+        // Live rendering, the committed geometry and the final tap-up pass are therefore
+        // bit-identical — one continuous, smooth curve with no visible segment joins.
         let activeIdx = activePageIndex
         guard pages.indices.contains(activeIdx),
               let last = pages[activeIdx].strokes.indices.last,
               liveRawSamples.count == pages[activeIdx].strokes[last].samples.count,
               liveRawSamples.count >= 4 else { return }
         let count = liveRawSamples.count
-        let effective = amount * 2
         let radius = stabilizationRadius(for: amount)
         guard radius > 0 else { return }
-        let firstWeight = min(0.96, Double(effective) / 100 * 0.85)
-        let secondWeight = min(0.92, 0.10 + Double(effective) * 0.004)
-        // Bounded tail: O(radius²) per Pencil sample, not O(total stroke²).
-        // Keep the first sample and the newest point fixed at all times.
-        let first = max(0, count - 3 * radius - 4)
-        stabilizeScratch.removeAll(keepingCapacity: true)
-        stabilizeScratch.reserveCapacity(count - first)
-        stabilizeScratch.append(contentsOf: liveRawSamples[first..<count])
-        if count > 2 {
-            for index in max(1, first)..<(count - 1) {
-                let before = liveRawSamples[index - 1]
-                let after = liveRawSamples[index + 1]
-                stabilizeScratch[index - first].x +=
-                    ((before.x + after.x) / 2 - liveRawSamples[index].x) * firstWeight
-                stabilizeScratch[index - first].y +=
-                    ((before.y + after.y) / 2 - liveRawSamples[index].y) * firstWeight
-            }
-        }
-        for index in max(1, count - 2 * radius - 2)..<(count - 1) {
-            let left = max(first, index - radius)
-            let right = min(count - 1, index + radius)
-            var sumX = 0.0, sumY = 0.0, total = 0.0
-            for neighbor in left...right {
-                let weight = Double(radius + 1 - abs(index - neighbor))
-                sumX += stabilizeScratch[neighbor - first].x * weight
-                sumY += stabilizeScratch[neighbor - first].y * weight
-                total += weight
-            }
-            let edge = min(1.0, Double(min(index, count - 1 - index)) / Double(radius))
-            let blend = secondWeight * edge
-            let base = stabilizeScratch[index - first]
-            pages[activeIdx].strokes[last].samples[index].x = base.x + (sumX / total - base.x) * blend
-            pages[activeIdx].strokes[last].samples[index].y = base.y + (sumY / total - base.y) * blend
+        let effective = Double(min(200, amount * 2)) / 100.0
+        // One scalar mixes the B-spline towards the raw polyline: 0 = raw, 1 = fully smoothed.
+        let strength = min(0.94, 0.28 + 0.62 * effective)
+        // Only the last `3 * radius + 2` samples can still change; everything before is final.
+        let first = max(0, count - 3 * radius - 2)
+        let lastIndex = count - 1
+        // Cubic B-spline stencil. Weight distribution over the 1-neighbourhood (1,4,1)/6 keeps
+        // the curve C² — no corners at segment boundaries like the old box/moving-average mix.
+        let step = max(1, radius / 2)
+        for index in max(1, first)..<max(1, lastIndex) {
+            // Fixed 1-4-1 kernel: identical for every sample, independent of stroke length.
+            let w0 = 1.0 / 6.0, w1 = 4.0 / 6.0
+            let central = liveRawSamples[index]
+            // `minusStep` may sit BEFORE the modifiable window — that is fine and intended: the
+            // RAW sample never changes, so the result stays deterministic.
+            let plusStep = liveRawSamples[min(lastIndex, index + step)]
+            let minusStep = liveRawSamples[max(0, index - step)]
+            let smoothX = central.x * w1 + (plusStep.x + minusStep.x) * w0
+            let smoothY = central.y * w1 + (plusStep.y + minusStep.y) * w0
+            // Only a short fade at the very END of the stroke, so the last visible segment joins
+            // the still-raw pencil tip without a step. No fade at the left window edge: those
+            // samples are already final and must not be touched again.
+            let fromEnd = Double(lastIndex - index)
+            let taper = min(1.0, fromEnd / Double(max(1, step)))
+            let blend = strength * (0.35 + 0.65 * taper)
+            pages[activeIdx].strokes[last].samples[index].x = central.x + (smoothX - central.x) * blend
+            pages[activeIdx].strokes[last].samples[index].y = central.y + (smoothY - central.y) * blend
         }
         pageRevisions[activeIdx] &+= 1
         pencilKitModelRevision &+= 1
+    }
+
+    /// V118: Final stabilisation pass at pencil-lift. Uses the SAME fixed stencil as the live
+    /// path, so nothing moves or re-bends after the user lets go — only the last few samples that
+    /// were still inside the live window receive their final value.
+    private func finalizeStrokeStabilization() {
+        let activeIdx = activePageIndex
+        guard pages.indices.contains(activeIdx),
+              let last = pages[activeIdx].strokes.indices.last,
+              liveRawSamples.count >= 4,
+              pages[activeIdx].strokes[last].samples.count == liveRawSamples.count else { return }
+        let amount = Int(effectiveStabilization(for: pages[activeIdx].strokes[last]))
+        guard amount > 0 else { return }
+        stabilizeCurrentStroke(amount: amount)
     }
 
     private var effectiveDrawPageWidth: CGFloat {
@@ -20868,7 +21054,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     // mid-pinch so the pinch anchor stays locked to the exact spot under both fingers!
                     let currentZoom = max(0.25, fingerScrollView.zoomScale)
                     let targetZoom = min(effectiveMaximumZoom,
-                                         max(1.0, pinchStartZoom * distance / max(1, pinchStartDistance)))
+                                         max(dynamicMinimumZoom,
+                                             pinchStartZoom * distance / max(1, pinchStartDistance)))
                     let prevContentX = (previous.x - canvasRect.minX) + fingerScrollView.contentOffset.x
                     let prevContentY = (previous.y - canvasRect.minY) + fingerScrollView.contentOffset.y
                     let pageX = prevContentX / currentZoom
@@ -21220,6 +21407,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let stalePrediction = clearPredictedGhost()
                 invalidateInk(stalePrediction)
                 pencilKitProjection.invalidateLiveInk(stalePrediction)
+                // V118: one LAST stabilisation pass over the whole stroke with the final sample
+                // count. Because the filter is now count-independent this only rewrites the short
+                // tail; the visible geometry is already identical to the live preview.
+                if tool != .eraser, !cancelled {
+                    finalizeStrokeStabilization()
+                }
                 heldShape = nil
                 strokeStartSnap = nil
                 lastSnapAnchor = nil
@@ -21411,12 +21604,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let resistance: CGFloat = 0.34
             return effectiveMaximumZoom + resistance * excess / (resistance + excess)
         }
-        guard requested < 1 else { return requested }
-        // Same diminishing resistance as dragging past a page boundary: the
-        // whole sheet can compress a little, but cannot be zoomed out freely.
-        let excess = 1 - requested
+        // V118: the "fits on screen" limit is dynamic (widest page in view), so the rubber band
+        // has to bounce against THAT floor — otherwise drawing a sheet small enough to fit would
+        // hard-stop instead of easing back.
+        let floorZoom = dynamicMinimumZoom
+        guard requested < floorZoom else { return requested }
+        let excess = floorZoom - requested
         let resistance: CGFloat = 0.12
-        return 1 - resistance * excess / (resistance + excess)
+        return floorZoom - resistance * excess / (resistance + excess)
     }
 
     private func rubberBand(_ point: CGPoint) -> CGPoint {
@@ -21456,7 +21651,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func startSpring() {
         guard fingerScrollView.superview == nil else { return }
-        let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
+        let targetZoom = min(effectiveMaximumZoom, max(dynamicMinimumZoom, zoom))
         springFreezePanTarget = abs(targetZoom - zoom) > 0.0003
         if springFreezePanTarget {
             // Keep the point under the fingers fixed while the zoom settles.
@@ -21512,7 +21707,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             dt = min(1.0 / 30.0, max(1.0 / 240.0, elapsed))
         }
         springLastTimestamp = now
-        let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
+        let targetZoom = min(effectiveMaximumZoom, max(dynamicMinimumZoom, zoom))
         zoom += (targetZoom - zoom) * 0.12
         let target: CGPoint
         if springFreezePanTarget, let anchored = anchoredPan(at: zoom) {
@@ -25820,7 +26015,7 @@ extension NotebookView: UITextViewDelegate {
 
         guard abs(dx) >= 1.5 || abs(dy) >= 1.5 else { return }
 
-        let curZoom = max(1, fingerScrollView.zoomScale)
+        let curZoom = max(dynamicMinimumZoom, fingerScrollView.zoomScale)
         let rawTarget = CGPoint(
             x: fingerScrollView.contentOffset.x + dx,
             y: fingerScrollView.contentOffset.y + dy)
@@ -27133,7 +27328,7 @@ extension NotebookView: UITextViewDelegate {
             overlap = (touchesBottom && dockedWidth && clipped.height > 20) ? clipped.height : 0
         }
         activeKeyboardHeight = overlap
-        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(dynamicMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let updatedInsets = restingFingerScrollViewInsets(for: currentZoom)
         syncingFingerScrollView = true
         fingerScrollView.contentInset = updatedInsets
@@ -27181,7 +27376,7 @@ extension NotebookView: UITextViewDelegate {
         let shiftY = min(rawShiftY, maxShiftKeepingTopVisible)
         guard shiftY > 0.5 else { return }
 
-        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(dynamicMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let insets = restingFingerScrollViewInsets(for: currentZoom)
         syncingFingerScrollView = true
         fingerScrollView.contentInset = insets
