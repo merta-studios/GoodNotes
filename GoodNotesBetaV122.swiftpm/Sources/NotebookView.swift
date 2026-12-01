@@ -15306,43 +15306,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func baseFingerScrollViewInsets() -> UIEdgeInsets {
-        let layout = documentLayout
-        let docSize = layout.contentSize
-        let x = max(0, (canvasRect.width - docSize.width) / 2)
-        // V106 (#14): Anchor multi-page top/bottom centering pads to first/last page height
-        // rather than active `pageSize.height` so insets NEVER jump when switching mixed page sizes!
-        let firstH = layout.localRect(forPage: 0).height
-        let lastH = layout.localRect(forPage: max(0, pages.count - 1)).height
-        let topY = pages.count > 1 ? max(24, (canvasRect.height - firstH) / 2)
-                                   : max(0, (canvasRect.height - docSize.height) / 2)
-        let botY = pages.count > 1 ? max(24, (canvasRect.height - lastH) / 2)
-                                   : max(0, (canvasRect.height - docSize.height) / 2)
-        return UIEdgeInsets(top: topY, left: x, bottom: botY, right: x)
-    }
-
-    /// Extra edge travel granted smoothly as the user zooms in so page margins
-    /// can be slid comfortably toward the middle of the screen to start new
-    /// lines without writing right against the iPad bezel. At 100 % zoom the
-    /// sheet remains centered with zero extra drift.
-    private func edgeOverscrollInset(scaled: CGFloat, viewport: CGFloat,
-                                     zoomScale: CGFloat, fraction: CGFloat) -> CGFloat {
-        let centerInset = max(0, (viewport - scaled) / 2)
-        guard zoomScale > 1.02 else { return centerInset }
-        let progress = min(1, max(0, (zoomScale - 1.02) / 0.65))
-        let smooth = progress * progress * (3 - 2 * progress)
-        let comfortMargin = viewport * fraction * smooth
-        return max(centerInset, comfortMargin)
-    }
-
-    private func zoomingFingerScrollViewInsets() -> UIEdgeInsets {
-        let base = baseFingerScrollViewInsets()
-        let x = max(base.left, canvasRect.width * 0.42)
-        let y = max(base.top, canvasRect.height * 0.38)
-        let b = max(base.bottom, canvasRect.height * 0.38)
-        return UIEdgeInsets(top: y, left: x, bottom: b, right: x)
-    }
-
     /// V107 (#7): Computes exact horizontal `contentOffset.x` bounds for the pages ACTUALLY
     /// visible at `offsetY` — preventing scrolling onto a narrow page from stranding the user
     /// out in gray void left over from a wider page above/below!
@@ -15370,7 +15333,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// fully into view with air above and below. Nothing here depends on the scroll position, so
     /// scrolling never changes the inset and UIScrollView never re-clamps the offset.
     ///
-    /// The previous version mixed `edgeOverscrollInset` (a zoom-dependent comfort margin) and a
+    /// The previous version mixed a zoom-dependent comfort margin ("edge overscroll") and a
     /// per-position horizontal span into the inset. Both moved while scrolling — that is what made
     /// panning and zooming feel broken.
     private func restingFingerScrollViewInsets(for zoomScale: CGFloat,
@@ -15411,6 +15374,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             fingers.removeAll()
             fingerDown.removeAll()
         }
+    }
+
+    /// V121: True while UIScrollView owns the motion — a gesture, its deceleration, a pinch, the
+    /// zoom bounce, or a programmatic `setContentOffset(animated:)` page jump.
+    ///
+    /// Its only job is to keep us out of the way: while this is true, the settle must not touch
+    /// `contentInset` or `contentOffset`, because that is what produced the second slide-back on
+    /// top of UIKit's own spring. The layer-animation keys are checked as well, because
+    /// `isTracking`/`isDecelerating` are already `false` while the release spring is still running.
+    private var nativeScrollMotionIsRunning: Bool {
+        if fingerScrollView.isTracking || fingerScrollView.isDragging ||
+           fingerScrollView.isDecelerating || fingerScrollView.isZooming ||
+           fingerScrollView.isZoomBouncing || isAnimatingPageJump {
+            return true
+        }
+        let offset = fingerScrollView.contentOffset
+        guard offset.x.isFinite, offset.y.isFinite else { return true }
+        for key in ["bounds", "bounds.origin", "bounds.size", "position", "transform"] {
+            if fingerScrollView.layer.animation(forKey: key) != nil { return true }
+            if fingerScrollContent.layer.animation(forKey: key) != nil { return true }
+        }
+        return false
     }
 
     /// V121: Settling after a gesture is now genuinely trivial.
