@@ -738,9 +738,7 @@ final class MetalInkContext {
         // Secondary rich core density on firm presses (matches real colored-pencil wax buildup).
         float coreBoost = smoothstep(0.30f, 1.0f, strength) * edgeProfile * 0.50f;
         float coverage = clamp(pigment * (0.72f + 0.28f * strength) + coreBoost * tooth, 0.0f, 0.97f);
-        // V117 (#9): a slightly earlier, softer edge falloff keeps stray wax particles ON the
-        // stroke instead of scattering them past the last few percent of the lead width.
-        coverage *= (1.0f - smoothstep(0.84f, 1.0f, absAcross));
+        coverage *= (1.0f - smoothstep(0.90f, 1.0f, absAcross));
 
         float a = in.color.a * coverage;
         if (a <= 0.004f) {

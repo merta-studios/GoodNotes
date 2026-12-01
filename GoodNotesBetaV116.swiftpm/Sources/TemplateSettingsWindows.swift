@@ -25,7 +25,6 @@ class TemplateSettingsWindow: UIView {
         cardHeight = height
         super.init(frame: .zero)
 
-        // V117 (#10): anchored bubbles do not dim the window (they are not modal).
         backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.28)
         backdrop.alpha = 0
         addSubview(backdrop)
@@ -72,8 +71,14 @@ class TemplateSettingsWindow: UIView {
         frame = host.bounds
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.addSubview(self)
-        positionCard(animated: false)
-        layoutCardContents()
+        card.frame = CGRect(x: (bounds.width - cardWidth) / 2,
+                            y: (bounds.height - cardHeight) / 2,
+                            width: cardWidth, height: cardHeight)
+        titleLabel.frame = CGRect(x: 16, y: 8, width: max(60, cardWidth - 78), height: 34)
+        closeButton.frame = CGRect(x: cardWidth - 56, y: 4, width: 44, height: 44)
+        contentView.frame = CGRect(x: 0, y: 48, width: cardWidth,
+                                   height: cardHeight - 48)
+        layoutContent()
         backdrop.alpha = 0
         card.alpha = 0
         card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
@@ -88,25 +93,6 @@ class TemplateSettingsWindow: UIView {
 
     /// Override to lay out the subclass content inside `contentView.bounds`.
     func layoutContent() {}
-
-    /// Places the card in the centre of the host — the nested Größe/Ausrichtung/Liniendicke
-    /// windows are ordinary centred cards ("Fenster wie sie immer waren"), NOT speech bubbles.
-    /// V118 fix: restores the V116 presentation; the anchored bubble never matched the rest of
-    /// the app's window chrome.
-    private func positionCard(animated: Bool) {
-        card.frame = CGRect(x: (bounds.width - cardWidth) / 2,
-                            y: (bounds.height - cardHeight) / 2,
-                            width: cardWidth, height: cardHeight)
-        layoutCardContents()
-    }
-
-    private func layoutCardContents() {
-        titleLabel.frame = CGRect(x: 16, y: 8, width: max(60, cardWidth - 78), height: 34)
-        closeButton.frame = CGRect(x: cardWidth - 56, y: 4, width: 44, height: 44)
-        contentView.frame = CGRect(x: 0, y: 48, width: cardWidth,
-                                   height: cardHeight - 48)
-        layoutContent()
-    }
 
     func dismiss(animated: Bool) {
         let finish = { [weak self] in
@@ -229,16 +215,9 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
 
 extension TemplateSizeWindow: UITextFieldDelegate {
     func textFieldDidEndEditing(_ textField: UITextField) {
-        let rawWidth = (Double((widthField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
-        let rawHeight = (Double((heightField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
-        guard rawWidth >= 1, rawHeight >= 1 else { return }
-        // V117 (#7): custom paper is limited to 7x7 … 50x50 cm; anything outside is scaled
-        // proportionally (instead of crashing the app) and the fields show the real value.
-        let limited = PagePaperSize.limitedMillimeters(width: rawWidth, height: rawHeight)
-        let width = limited.width
-        let height = limited.height
-        widthField.text = String(format: "%.1f", width / 10.0)
-        heightField.text = String(format: "%.1f", height / 10.0)
+        let width = (Double((widthField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
+        let height = (Double((heightField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
+        guard width >= 20, height >= 20 else { return }
         customWidthMM = width
         customHeightMM = height
         selected = .custom
@@ -291,8 +270,6 @@ final class TemplateAspectCell: UIControl {
             rw = rh / max(0.01, aspect)
         }
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
-        // V118 fix: the size previews are real paper tiles again (white sheet, subtle hint
-        // lines, green accent when selected) — the bare unfilled outlines looked broken.
         let path = UIBezierPath(roundedRect: box, cornerRadius: 3)
         if isSelectedPreset {
             AppTheme.penSelection.withAlphaComponent(0.22).setFill()
@@ -307,6 +284,7 @@ final class TemplateAspectCell: UIControl {
         }
         ctx.addPath(path.cgPath)
         ctx.strokePath()
+        // A couple of hint lines so the tile reads as paper at a glance.
         ctx.setStrokeColor((isSelectedPreset ? AppTheme.penSelection : AppTheme.border)
             .withAlphaComponent(0.55).cgColor)
         ctx.setLineWidth(0.8)
@@ -402,7 +380,6 @@ final class TemplateOrientationCell: UIControl {
             rh = rw * aspect
         }
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
-        // V118 fix: orientation previews are white paper sheets again.
         let path = UIBezierPath(roundedRect: box, cornerRadius: 4)
         UIColor.white.setFill()
         path.fill()

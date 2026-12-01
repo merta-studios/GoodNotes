@@ -7,30 +7,6 @@ enum FountainNib {
     /// Canonical reference page width (points) used for zoom-invariant velocity calculations.
     static let referencePageWidth: CGFloat = 768
 
-    /// V117 (#5/#8): A fountain nib is NOT axis-aligned. The polished italic nib sits at a
-    /// natural ~45° angle, so diagonals run broad and the opposite diagonal runs hair-thin —
-    /// exactly what makes real fountain-pen handwriting look alive. Only an Apple Pencil roll
-    /// (when "Rotation" is enabled) may override it, and even then the result is smoothed into
-    /// the fixed rest angle instead of snapping around with every sample.
-    static let restNibAngle: CGFloat = -.pi / 4
-
-    /// Final nib angle for one sample: a fixed, slightly blurred rest angle plus the (damped)
-    /// pencil roll. Shared 1:1 with the Metal ribbon so live ink and committed ink never differ.
-    static func nibAngle(rotates: Bool, roll: CGFloat) -> CGFloat {
-        guard rotates else { return restNibAngle }
-        // Damped blend: 65 % roll + 35 % rest angle keeps the writing readable instead of
-        // flickering between two extremes as the barrel turns.
-        return restNibAngle * 0.35 + roll * 0.65
-    }
-
-    /// V117 (#5): Capillary "ink swell" — a real fountain pen pools slightly more ink where the
-    /// tip lingers (slow movement, high force) and starves on fast slashes. Values stay inside
-    /// ±9 % so the user's width setting is untouched.
-    static func inkFlowFactor(force: CGFloat) -> CGFloat {
-        let f = max(0, min(1, force))
-        return 1 + (f - 0.5) * 0.18
-    }
-
     static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {
         // Make the full sensitivity range visible: even the lightest setting
         // has a real response, while maximum sensitivity gives Pencil force a
@@ -134,10 +110,7 @@ enum FountainNib {
               points.count == rolls.count else { return [] }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
-        // V118 fix: the "flat calligraphic" ratio went all the way to 0.38, making older presets
-        // razor thin and full of see-through gaps. Real italic nibs stay in the 0.55…1.0 band,
-        // so the body always reads as one solid ribbon.
-        let minor: CGFloat = 1 - 0.45 * oval
+        let minor: CGFloat = 1 - 0.62 * oval // Round to flat calligraphic ellipse, body AND caps.
         // V116 (#6): Shorter, shallower tip taper. Previously a sharp tip (100 %)
         // started at 18 % width and stayed thin for a long run-in, which made the
         // hover look wrong and the first millimeters of ink far too thin.
@@ -145,10 +118,9 @@ enum FountainNib {
 
         if points.count == 1 {
             let initialTaper: CGFloat = taperStart ? minEndTaper : 1.0
-            let diameter = baseWidth * widthFactor(force: forces[0], sensitivity: pressure)
-                * initialTaper * inkFlowFactor(force: forces[0])
+            let diameter = baseWidth * widthFactor(force: forces[0], sensitivity: pressure) * initialTaper
             let radius = max(0.35, diameter) / 2
-            let angle = nibAngle(rotates: rotates, roll: rolls[0])
+            let angle = rotates ? rolls[0] : 0
             let c = cos(angle), s = sin(angle)
             var poly: [CGPoint] = []
             poly.reserveCapacity(24)
@@ -205,8 +177,8 @@ enum FountainNib {
             } else {
                 taper = 1
             }
-            let major = max(0.35, diameter * taper * inkFlowFactor(force: forces[i])) / 2
-            let angle = nibAngle(rotates: rotates, roll: rolls[i])
+            let major = max(0.35, diameter * taper) / 2
+            let angle = rotates ? rolls[i] : 0
             let c = cos(angle), s = sin(angle)
             var current: [CGPoint] = []
             current.reserveCapacity(24)

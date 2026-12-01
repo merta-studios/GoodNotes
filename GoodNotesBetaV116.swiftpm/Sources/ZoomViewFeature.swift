@@ -129,11 +129,8 @@ struct ZoomViewState {
         }
     }
 
-    /// V117 (#21): Effective right paper edge for every clamp — the right return line when it
-    /// sits inside the sheet, otherwise the real page end (and never left of the left line).
-    func effectiveDocMaxX(docMaxX: CGFloat, docMinX: CGFloat = 0.0) -> CGFloat {
-        let lowest = min(docMaxX, max(docMinX + 0.02, marginXDoc + 0.02))
-        return max(lowest, min(docMaxX, rightMarginXDoc))
+    func effectiveDocMaxX(docMaxX: CGFloat) -> CGFloat {
+        min(docMaxX, max(rightMarginXDoc, docMaxX - 0.0001))
     }
 
     func canShiftLeft(docMinX: CGFloat = 0.0) -> Bool {
@@ -342,22 +339,15 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         marginLineLayer.fillColor = UIColor.clear.cgColor
         layer.addSublayer(marginLineLayer)
 
-        // V117 (#21): The right return line is a 1:1 twin of the left one — same colour,
-        // width, dash pattern and grabber. Before it was dashed while the left one was solid,
-        // which made it look like a different (and non-working) control.
-        rightMarginLineLayer.strokeColor = marginLineLayer.strokeColor
-        rightMarginLineLayer.lineWidth = marginLineLayer.lineWidth
+        // V116 (#7): Right-hand return line (mirrored purpose).
+        rightMarginLineLayer.strokeColor = Self.darkGreen.withAlphaComponent(0.92).cgColor
+        rightMarginLineLayer.lineWidth = 2.5
         rightMarginLineLayer.fillColor = UIColor.clear.cgColor
-        rightMarginLineLayer.lineDashPattern = marginLineLayer.lineDashPattern
-        rightMarginLineLayer.lineCap = marginLineLayer.lineCap
-        rightMarginLineLayer.lineJoin = marginLineLayer.lineJoin
+        rightMarginLineLayer.lineDashPattern = [5, 3]
         layer.addSublayer(rightMarginLineLayer)
 
-        // V118 fix: the box is GREEN like every other app accent. It kept its old blue tint
-        // because `Self.darkGreen` was only used for the lines while the box kept `systemBlue`
-        // semantics elsewhere.
-        boxLayer.strokeColor = ZoomViewPanelView.previewAccent.cgColor
-        boxLayer.fillColor = ZoomViewPanelView.previewAccent.withAlphaComponent(0.16).cgColor
+        boxLayer.strokeColor = Self.darkGreen.cgColor
+        boxLayer.fillColor = Self.darkGreen.withAlphaComponent(0.16).cgColor
         boxLayer.lineWidth = 2.8
         boxLayer.lineJoin = .round
         layer.addSublayer(boxLayer)
@@ -389,13 +379,6 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         rightMarginHandleView.layer.shadowOffset = CGSize(width: 0, height: 1)
         rightMarginHandleView.isUserInteractionEnabled = false
         addSubview(rightMarginHandleView)
-
-        // V117 (#21): The right grabber shows the same icon as the left one.
-        let rightIconView = UIImageView(image: marginHandleIconView.image)
-        rightIconView.contentMode = .scaleAspectFit
-        rightIconView.isUserInteractionEnabled = false
-        rightIconView.tag = 117
-        rightMarginHandleView.addSubview(rightIconView)
 
         let bothTouchTypes: [NSNumber] = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
@@ -461,9 +444,6 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         rightMarginHandleView.frame = CGRect(x: resolvedRight - 13,
                                              y: marginHandleCenter.y - 13,
                                              width: 26, height: 26)
-        if let rightIcon = rightMarginHandleView.viewWithTag(117) {
-            rightIcon.frame = rightMarginHandleView.bounds.insetBy(dx: 4, dy: 4)
-        }
 
         boxLayer.path = UIBezierPath(roundedRect: greenBox, cornerRadius: 4).cgPath
         marginHandleView.frame = CGRect(x: marginHandleCenter.x - 13,
@@ -683,9 +663,6 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     private let lowerGrabber = UIView()
 
     // Auto-advance left-35% blue preview box
-    /// V117 (#21): The auto-advance preview box now uses the app's GREEN accent instead of
-    /// blue (the app style is green); the variable names keep their historic "blue" wording.
-    static let previewAccent = UIColor(red: 0.16, green: 0.60, blue: 0.33, alpha: 1)
     private let bluePreviewContainer = UIView()
     private let bluePreviewImageView = UIImageView()
     private let blueTintOverlay = UIView()
@@ -803,7 +780,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         bluePreviewContainer.isHidden = true
         bluePreviewContainer.clipsToBounds = true
         bluePreviewContainer.layer.borderWidth = 2.2
-        bluePreviewContainer.layer.borderColor = Self.previewAccent.cgColor
+        bluePreviewContainer.layer.borderColor = UIColor.systemBlue.cgColor
         bluePreviewContainer.isUserInteractionEnabled = true
         zoomArea.addSubview(bluePreviewContainer)
 
@@ -811,16 +788,16 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         bluePreviewImageView.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(bluePreviewImageView)
 
-        blueTintOverlay.backgroundColor = Self.previewAccent.withAlphaComponent(0.16)
+        blueTintOverlay.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.16)
         blueTintOverlay.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(blueTintOverlay)
 
         let closePreviewCfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
         bluePreviewCloseButton.setImage(UIImage(systemName: "xmark", withConfiguration: closePreviewCfg), for: .normal)
         bluePreviewCloseButton.tintColor = .white
-        bluePreviewCloseButton.restingColor = Self.previewAccent.withAlphaComponent(0.88)
-        bluePreviewCloseButton.hoverSurfaceColor = Self.previewAccent
-        bluePreviewCloseButton.pressedSurfaceColor = Self.previewAccent.withAlphaComponent(0.70)
+        bluePreviewCloseButton.restingColor = UIColor.systemBlue.withAlphaComponent(0.88)
+        bluePreviewCloseButton.hoverSurfaceColor = UIColor.systemBlue
+        bluePreviewCloseButton.pressedSurfaceColor = UIColor.systemBlue.withAlphaComponent(0.70)
         bluePreviewCloseButton.layer.cornerRadius = 12
         bluePreviewCloseButton.animatePressScale = true
         bluePreviewCloseButton.accessibilityLabel = "Vorschau schließen"
