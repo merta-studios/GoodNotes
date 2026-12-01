@@ -237,8 +237,17 @@ final class MetalVectorCanvasView: UIView {
                 enc.endEncoding()
             }
             if syncWithTransaction {
+                // V125 (delay): `waitUntilScheduled()` blocks the main thread until the GPU has
+                // picked up the buffer. Inside `scrollViewDidScroll` that stall happens on every
+                // single frame of the gesture, which is precisely the "contents lag behind the
+                // paper" sensation — the paper is moved by Core Animation while the main thread
+                // is parked waiting for Metal.
+                //
+                // `presentsWithTransaction = true` is what pins ink and paper to the same frame,
+                // and it works without the wait: the drawable is presented when the transaction
+                // commits. The wait only makes our own thread arrive later. Removing it keeps the
+                // lock-step and gives the gesture its time back.
                 cmdBuf.commit()
-                cmdBuf.waitUntilScheduled()
                 drawable.present()
             } else {
                 cmdBuf.present(drawable)
@@ -384,8 +393,10 @@ final class MetalVectorCanvasView: UIView {
         }
 
         if syncWithTransaction {
+            // V125 (delay): see the note in the empty-scene path above — the wait stalls the main
+            // thread on every scroll frame. `presentsWithTransaction` alone keeps ink and paper in
+            // the same frame.
             cmdBuf.commit()
-            cmdBuf.waitUntilScheduled()
             drawable.present()
         } else {
             cmdBuf.present(drawable)
