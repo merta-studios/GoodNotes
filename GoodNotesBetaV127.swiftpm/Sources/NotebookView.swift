@@ -15621,7 +15621,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let activeScreenFrame = presentationAwarePageFrame()
         let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle
         if isMetalEngineActive {
-            syncMetalCanvasGeometry(syncWithTransaction: true)
+            // V127: ONE renderer per frame.
+            //
+            // `syncMetalCanvasGeometry(syncWithTransaction: true)` commits and presents a drawable
+            // right here, inside the scroll callback. The presentation follower — running on the
+            // display link whenever a gesture is active — presents the SAME drawable one tick
+            // later. Two presents of one triple-buffered layer per frame means the second one
+            // waits for a free buffer, so the visible frame is always one buffer behind: the
+            // contents trail the paper.
+            //
+            // So while a gesture or a settle is running, adopt only updates the geometry and
+            // leaves the present to the follower (which samples the paper's real position).
+            if metalPresTrackDisplayLink != nil {
+                syncMetalCanvasGeometry(syncWithTransaction: false)
+            } else {
+                syncMetalCanvasGeometry(syncWithTransaction: true)
+            }
         }
         if pencilKitProjection.superview != nil {
             pencilKitProjection.setPageFrame(activeScreenFrame, viewport: canvasRect,
@@ -15813,7 +15828,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // position the paper actually has on screen right now, and keeps everything glued to it
         // for the duration of the drag. It stops on its own shortly after the scroll settles.
         if scrollView.isDragging || scrollView.isDecelerating {
-            startMetalPresentationTracking(duration: 0.12)
+            // V127: 0.35 s is comfortably longer than the gap between two scroll callbacks, so the
+            // follower never drops out mid-gesture — a lapse of even one frame shows up as a hitch.
+            startMetalPresentationTracking(duration: 0.35)
         }
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
@@ -15850,6 +15867,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastMultiTouchZoomScale = scrollView.zoomScale
         }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
+        // V127: a pinch moves the paper in the SAME way a drag does, and here the offset is written
+        // by UIKit on every frame. The follower keeps ink/Lasso/text on the paper the compositor
+        // actually shows, for zoom exactly as for pan.
+        if scrollView.isZooming || scrollView.isZoomBouncing {
+            startMetalPresentationTracking(duration: 0.12)
+        }
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
 
