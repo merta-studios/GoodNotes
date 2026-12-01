@@ -1180,21 +1180,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pinchStartZoom: CGFloat = 1
     private var pinchStartScale: CGFloat = 1
     private var pinchStartDistance: CGFloat = 0
-    /// V117 (#7): Zoom-OUT limit. Large imports (up to A3) must fit comfortably inside the
-    /// canvas — before, `minimumZoomScale` was hard-clamped to 1x, so a big sheet could never
-    /// be seen whole. The 12 % overshoot keeps the familiar "a little air around the sheet"
-    /// feeling without ever letting the sheet vanish.
-    private var effectiveMinimumZoom: CGFloat {
-        let docSize = documentLayout.contentSize
-        guard docSize.width > 1, docSize.height > 1,
-              canvasRect.width > 1, canvasRect.height > 1 else { return 1 }
-        // V118 fix: the fit factor was 0.88, so an A3 sheet could never be shown in one piece
-        // on an iPad — the whole point of the minimum zoom. Fit with a real margin now (0.92)
-        // and let it go well below 1 so ANY imported paper size can be framed comfortably.
-        let fit = min(canvasRect.width / docSize.width,
-                      canvasRect.height / docSize.height) * 0.92
-        return max(0.02, min(1, fit))
-    }
     // At maximum zoom only 30 % of the sheet width remains visible. Derive it
     // from the real viewport instead of assuming the page fills the canvas.
     private var effectiveMaximumZoom: CGFloat {
@@ -1254,10 +1239,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var hasSeenPencilHover = false
     private var observedPencilRoll = false
     private var currentNibRoll: CGFloat = 0
-    // V118 fix: these used to be hard 0, but the stroke itself starts from a resting contact
-    // force — a zero-force preview is far thinner/lighter than the first real sample.
-    private let fountainHoverForce: CGFloat = 0.28
-    private let brushHoverForce: CGFloat = 0.24
+    private let fountainHoverForce: CGFloat = 0
+    private let brushHoverForce: CGFloat = 0
     private var previewTargetVisible = false
     private var shadowTargetVisible = false
     private var hoverExpiry: Timer?
@@ -1662,9 +1645,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         arrowheadSheetBubble.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
         addSubview(arrowheadSheetBubble)
         sidebarSheetBubble.isBottomSheet = true
-        // V117 (#9): the sidebar sheet may only be pulled down by its grabber — never by
-        // tapping or dragging the cards, header buttons or the grid inside it.
-        sidebarSheetBubble.restrictsSheetDismissToGrabber = true
         sidebarSheetBubble.isHidden = true
         sidebarSheetBubble.onSheetDismiss = { [weak self] in self?.setSidebarOpen(false, animated: true) }
         sidebarSheetBubble.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
@@ -2203,7 +2183,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.alwaysBounceHorizontal = true
         fingerScrollView.alwaysBounceVertical = true
         fingerScrollView.decelerationRate = .normal
-        fingerScrollView.minimumZoomScale = effectiveMinimumZoom
+        fingerScrollView.minimumZoomScale = 1
         fingerScrollView.scrollsToTop = false // V105 (#2): Tapping Bar 1 / status bar must NEVER scroll page to top!
         fingerScrollView.delegate = self
         fingerScrollView.panGestureRecognizer.allowedTouchTypes =
@@ -3166,12 +3146,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIAction(title: "Dateien",
                      image: scaledMenuAsset("B03FileGreen", fallbackSymbol: "folder")) { [weak self] _ in
                 self?.openFilesImagePicker()
-            },
-            // V118: the "Zwischenablage" option also lives in the Images "+" menu, so a copied
-            // image can be inserted as an object without going through the page menu.
-            UIAction(title: "Zwischenablage",
-                     image: scaledMenuAsset("B01Paste", fallbackSymbol: "doc.on.clipboard")) { [weak self] _ in
-                self?.pasteClipboardImageIntoPage()
             }
         ]
         #if canImport(ImagePlayground)
@@ -3734,9 +3708,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pagesSidebar.onSelectPage = { [weak self] index in
             guard let self else { return }
             self.switchActivePage(to: index, scrollToVisible: true)
-            // V118 fix: tapping a page inside the centred "Seiten" WINDOW keeps that window open;
-            // only the forced slide-in sheet closes itself after a selection.
-            if self.sidebarPresentedAsSheet {
+            if self.sidebarPresentedAsSheet || self.sidebarPresentedAsWindow {
                 self.setSidebarOpen(false, animated: true)
             }
         }
@@ -3752,38 +3724,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.insertNewPages([NotebookPage(strokes: [], template: tpl)], at: position)
         }
         pagesSidebar.onDuplicatePage = { [weak self] index in
-            guard let self else { return }
-            self.duplicatePage(at: index)
-            // V117 (#9): centred black toast with a checkmark.
-            self.showNotice("✓  Dupliziert")
-        }
-        // V118: per-page bookmark toggle from the card's bookmark button or the "…" menu row.
-        // The wording follows the surface the user touched — "Lesezeichen" on the card,
-        // "Favorit" inside the menu — instead of leaking one vocabulary into both places.
-        pagesSidebar.onToggleBookmark = { [weak self] index, fromMenu in
-            guard let self, self.pages.indices.contains(index) else { return }
-            let nowBookmarked = !self.pages[index].isBookmarked
-            self.pages[index].isBookmarked = nowBookmarked
-            self.pageRevisions[index] &+= 1
-            self.pagesSidebar.update(pages: self.pages, revisions: self.pageRevisions,
-                                     activeIndex: self.activePageIndex)
-            let noun = fromMenu ? "Favorit" : "Lesezeichen"
-            if nowBookmarked {
-                self.showNotice("✓  \(noun) hinzugefügt")
-            } else {
-                self.showNotice("✓  \(noun) entfernt")
-            }
-        }
-        pagesSidebar.onRequestAddPageMenu = { [weak self] source, index in
-            guard let self else { return }
-            // V118 fix: a second tap on the SAME source (the dashed "+" end tile or a card's
-            // arrow) closes the "Seite hinzufügen" window again instead of re-presenting it.
-            let addPanelOpen = (self.penPanel is AddPagePopoverViewController)
-            if addPanelOpen, self.penSource === source {
-                self.closePenPanel(animated: true)
-                return
-            }
-            self.presentAddPageMenu(from: source, relativeTo: index)
+            self?.duplicatePage(at: index)
         }
         pagesSidebar.onRotatePage = { [weak self] index, direction in
             guard let self, self.pages.indices.contains(index) else { return }
@@ -6418,12 +6359,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // space above vs below the selection (also respecting the software keyboard
         // in `.textEdit`) and clamp width so horizontal scrolling takes over cleanly.
         let safeTop = canvasRect.minY + (compactStickyActive ? barHeight : 0) + 8
-        // V117 (#1): While a text box is being edited the Selection Bar may overlay the
-        // keyboard so parts of the text can be recoloured WITHOUT losing the keyboard
-        // (before, any interaction here dismissed it).
-        let keyboardClearance: CGFloat = (editingTextStrokeID != nil || textSelectionMode == .textEdit)
-            ? 8 : activeKeyboardHeight
-        let safeBottom = bounds.height - max(safeAreaInsets.bottom, keyboardClearance) - 8
+        let safeBottom = bounds.height - max(safeAreaInsets.bottom, activeKeyboardHeight) - 8
         let safeLeft = workspaceLeft + 8
         let safeRight = bounds.maxX - 8
         let safeWidth = max(120, safeRight - safeLeft)
@@ -8894,37 +8830,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !pencil { legacyFeedback.selectionChanged(); legacyFeedback.prepare() }
     }
 
-    /// V117 (#12): True when the system clipboard holds something we can turn into an object.
-    private func systemPasteboardHasPasteableContent() -> Bool {
-        let board = UIPasteboard.general
-        return board.hasImages || board.hasStrings
-    }
-
-    /// V117 (#12): Long-press → "Einsetzen" now also works for real clipboard content.
-    /// - Images become an image object with a fitting (aspect-correct, page-relative) size.
-    /// - Text becomes a text box that uses the LAST used text settings.
-    private func clipboardObjectsFromSystemPasteboard() -> [InkStroke] {
-        let board = UIPasteboard.general
-        let anchor = CGPoint(x: 0.5, y: 0.45)
-        if board.hasImages, let image = board.image {
-            let registered = ImageAssetStore.shared.register(image)
-            let stroke = ImageGeometry.make(assetID: registered.id,
-                                            pixelSize: registered.pixelSize,
-                                            anchorNormalized: anchor,
-                                            pageFrame: pageFrame,
-                                            canvasRect: canvasRect)
-            return [stroke]
-        }
-        if board.hasStrings, let text = board.string, !text.isEmpty {
-            // Text becomes a real text box built with the LAST used text settings.
-            let rect = CGRect(x: 0.08, y: 0.10, width: 0.84, height: 0.24)
-            let data = TextBoxData(text: text,
-                                   formatting: TextToolPreferences.shared.formatting)
-            return [TextBoxGeometry.make(rect: rect, data: data)]
-        }
-        return []
-    }
-
     private func performSelectionAction(_ action: SelectionAction, feedback: Bool = true) {
         guard !selectedIDs.isEmpty || action == .paste else { return }
         let before = page.strokes
@@ -9051,8 +8956,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V105 (#21): "In Linien umwandeln" is ALWAYS shown with Edit-Points icon, enabled ONLY for Tables!
             let canConvertTableToLines = !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isTable)
             let canRecolorEnabled = hasSelection && canRecolor
-            // V117 (#12): also offer "Einsetzen" for real clipboard images/text.
-            let canPaste = !clipboard.isEmpty || systemPasteboardHasPasteableContent()
+            let canPaste = !clipboard.isEmpty
             // V98 (#13): "Objekt erstellen" is ALWAYS shown in the Lasso `…` menu, enabled only
             // in Normal Lasso or Resize selection mode with at least one compatible element.
             let canCreateObject = hasSelection &&
@@ -9167,16 +9071,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if action == .duplicate && !selectionBar.allowsDuplicate { return }
             let originals: [InkStroke]
             if action == .paste {
-                // V117 (#12): If the in-app clipboard is empty but the system clipboard holds
-                // text or an image, synthesize the matching object here (text box with the last
-                // text settings / image at fitting size).
-                if clipboard.isEmpty {
-                    let synthesized = clipboardObjectsFromSystemPasteboard()
-                    clipboard = synthesized
-                    clipboardCenter = SelectionGeometry.bounds(of: synthesized).map {
-                        CGPoint(x: $0.midX, y: $0.midY)
-                    } ?? .zero
-                }
                 originals = clipboard
             } else {
                 let baseSelected = selectedStrokes
@@ -10313,30 +10207,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         commitSelectionMutation(before)
     }
 
-    /// V117 (#9): Every black toast is centred on the SCREEN — not on the workspace, which is
-    /// narrower whenever a sidebar or dock is visible. The window rect is converted into our own
-    /// coordinate space so the pill always sits optically in the middle of the display.
-    private func screenCentredNoticeRect(width pillW: CGFloat, height pillH: CGFloat = 46) -> CGRect {
-        let target: CGRect
-        if let window = self.window {
-            target = convert(window.bounds, from: window)
-        } else if let superview {
-            target = superview.bounds
-        } else {
-            target = bounds
-        }
-        return CGRect(x: target.midX - pillW / 2,
-                      y: target.midY - pillH / 2,
-                      width: pillW, height: pillH)
-    }
-
     private func showNotice(_ text: String) {
         copyNotice.text = text
         let noticeFont: UIFont = copyNotice.font ?? AppTheme.futuraDemi(18)
         let textW: CGFloat = (text as NSString).size(withAttributes: [.font: noticeFont]).width
         let maxW: CGFloat = bounds.width - 32
         let pillW: CGFloat = max(144, min(maxW, ceil(textW) + 40))
-        copyNotice.frame = screenCentredNoticeRect(width: pillW)
+        copyNotice.frame = CGRect(x: bounds.midX - pillW / 2, y: bounds.midY - 23,
+                                  width: pillW, height: 46)
         bringSubviewToFront(copyNotice)
         bringSubviewToFront(hoverOverlay)
         copyNotice.isHidden = false
@@ -10489,29 +10367,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         systemImageImportDelivered = false
         closePreparedPanel(restoreTool: false)
         return root
-    }
-
-    /// V118: inserts the clipboard image at the centre of the page exactly like an imported
-    /// photo (same sizing rules, same selection afterwards).
-    private func pasteClipboardImageIntoPage() {
-        guard UIPasteboard.general.hasImages else {
-            showNotice("Keine Zwischenablage")
-            return
-        }
-        let objects = clipboardObjectsFromSystemPasteboard()
-        guard !objects.isEmpty else {
-            showNotice("Keine Zwischenablage")
-            return
-        }
-        // Reuse the normal paste pipeline: it centres the objects on `pastePoint`, keeps the
-        // image's aspect ratio and selects the result like any other inserted object.
-        clipboard = objects
-        clipboardCenter = SelectionGeometry.bounds(of: objects).map {
-            CGPoint(x: $0.midX, y: $0.midY)
-        } ?? .zero
-        pastePoint = clipboardCenter
-        select(.lasso)
-        performSelectionAction(.paste, feedback: false)
     }
 
     private func openSystemPhotoPicker() {
@@ -10694,8 +10549,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let rest = UIMenu(options: .displayInline, children: [
                 item(.copy, "Kopieren", "doc.on.doc"),
                 item(.duplicate, "Duplizieren", "square.on.square"),
-                item(.paste, "Einsetzen", "doc.on.clipboard",
-                     disabled: clipboard.isEmpty && !systemPasteboardHasPasteableContent()),
+                item(.paste, "Einsetzen", "doc.on.clipboard", disabled: clipboard.isEmpty),
                 item(.screenshot, "Bildschirmfoto", "camera.viewfinder"),
                 item(.delete, "Löschen", "trash", destructive: true)])
             var menuChildren: [UIMenuElement] = []
@@ -10709,10 +10563,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
         if !selectedIDs.isEmpty { return selectionActionsMenu() }
         let paste = UIAction(title: "Einsetzen", image: UIImage(systemName: "doc.on.clipboard"),
-                             attributes: (clipboard.isEmpty && !systemPasteboardHasPasteableContent())
-                                ? [.disabled] : []) { [weak self] _ in
-            guard let self, !self.clipboard.isEmpty || self.systemPasteboardHasPasteableContent()
-            else { return }
+                             attributes: clipboard.isEmpty ? [.disabled] : []) { [weak self] _ in
+            guard let self, !self.clipboard.isEmpty else { return }
             self.pasteMenuVisible = false
             self.select(.lasso)
             self.performSelectionAction(.paste)
@@ -10926,53 +10778,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onImportSource = { [weak self] source, position in
             self?.startPageImport(source: source, position: position)
         }
-        panel.onPasteClipboardImage = { [weak self] image, position in
-            self?.insertPage(fromClipboardImage: image, at: position)
-        }
-        // V118: the panel now computes its own height from the visible rows; relayout when it grows.
-        panel.onBubbleSizeChange = { [weak self] in self?.layoutPenPanel(animated: true) }
         showPenPanel(panel, from: bar2Right[0], forSelection: false, forBar2Anchor: true)
-    }
-
-    /// V117 (#9): "Zwischenablage" — the pasted image becomes a new page. Its physical size
-    /// follows the image's own aspect ratio and is fitted into the allowed paper range.
-    private func insertPage(fromClipboardImage image: UIImage,
-                            at position: PageInsertPosition) {
-        PageTemplateStore.shared.recordUsed(.defaultBlankA5)
-        let imported = PageTemplateDescriptor.importedImageWithLimits(image: image)
-        insertNewPages([NotebookPage(strokes: [], template: imported.descriptor)], at: position)
-        if let label = imported.resizeLabel {
-            showNotice("✓  Eingefügt · \(label)")
-        } else {
-            showNotice("✓  Eingefügt")
-        }
-    }
-
-    /// V117 (#9): The dashed end tile in the pages sidebar opens the normal
-    /// "Seite hinzufügen" sheet — same content as the Bar-2 button, without the
-    /// three-position swipe pages (pages are always appended at the end here).
-    private func presentAddPageMenu(from source: UIView, relativeTo index: Int) {
-        dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
-        hideSqueezeRing()
-        let panel = AddPagePopoverViewController(currentTemplate: page.template)
-        panel.forcedInsertPosition = .lastPage
-        panel.onActivation = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
-        panel.onInsertTemplate = { [weak self] descriptor, position in
-            guard let self else { return }
-            PageTemplateStore.shared.recordUsed(descriptor)
-            self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: position)
-        }
-        panel.onOpenMoreTemplates = { [weak self] position in
-            self?.presentMoreTemplatesOverlay(changeCurrentPage: false, insertPosition: position)
-        }
-        panel.onImportSource = { [weak self] src, position in
-            self?.startPageImport(source: src, position: position)
-        }
-        panel.onPasteClipboardImage = { [weak self] image, position in
-            self?.insertPage(fromClipboardImage: image, at: position)
-        }
-        panel.onBubbleSizeChange = { [weak self] in self?.layoutPenPanel(animated: true) }
-        showPenPanel(panel, from: source, forSelection: false, forBar2Anchor: false)
     }
 
     private func presentMoreTemplatesOverlay(changeCurrentPage: Bool,
@@ -10985,23 +10791,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onRequestImportTemplate = { [weak self] source, categoryID in
             self?.startCustomTemplateImport(source: source, categoryID: categoryID)
         }
-        // V118: the confirmation is a native UIAlertController again (Apple's own dialog).
-        overlay.shouldConfirmResize = { [weak self] descriptor in
-            guard let self, changeCurrentPage else { return false }
-            let old = self.page.template
-            let sizeChanged = abs(old.effectiveWidthMM - descriptor.effectiveWidthMM) > 0.5 ||
-                abs(old.effectiveHeightMM - descriptor.effectiveHeightMM) > 0.5
-            return sizeChanged && !self.page.strokes.isEmpty
-        }
         overlay.onConfirm = { [weak self] descriptor in
             guard let self else { return }
             self.moreTemplatesOverlay = nil
             PageTemplateStore.shared.recordUsed(descriptor)
             if changeCurrentPage {
+                // V116 (#11): Changing the paper size of a page that already has content
+                // re-lays-out everything, so confirm once and then scale like a sticky note.
                 let old = self.page.template
                 let sizeChanged = abs(old.effectiveWidthMM - descriptor.effectiveWidthMM) > 0.5 ||
                     abs(old.effectiveHeightMM - descriptor.effectiveHeightMM) > 0.5
-                self.applyTemplateToActivePage(descriptor, scaleExistingContent: sizeChanged)
+                if sizeChanged && !self.page.strokes.isEmpty {
+                    let alert = UIAlertController(
+                        title: "Seitengröße ändern?",
+                        message: "Inhalte könnten danach nicht mehr wie gewünscht angeordnet sein. Alles wird proportional von oben links mitskaliert.",
+                        preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel) { _ in
+                        self.moreTemplatesOverlay = nil
+                    })
+                    alert.addAction(UIAlertAction(title: "Weiter", style: .default) { _ in
+                        self.applyTemplateToActivePage(descriptor, scaleExistingContent: true)
+                    })
+                    (self.hostViewController ?? self.window?.rootViewController)?.present(alert, animated: true)
+                } else {
+                    self.applyTemplateToActivePage(descriptor, scaleExistingContent: sizeChanged)
+                }
             } else {
                 self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: insertPosition)
             }
@@ -11123,8 +10937,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if index != activePageIndex {
             switchActivePage(to: index, scrollToVisible: false)
         }
-        insertNewPages([NotebookPage(strokes: clonedStrokes, template: source.template,
-                                     isBookmarked: source.isBookmarked)], at: .afterCurrent)
+        insertNewPages([NotebookPage(strokes: clonedStrokes, template: source.template)], at: .afterCurrent)
     }
 
     /// V108 (#12) / V109 (#12): Undoably deletes page at `index` (when at least 2 pages exist),
@@ -11349,11 +11162,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                           height: min(440, max(260, bounds.height * 0.56)))
         let sheet = bottomSheetFrame(preferredSize: pref)
         sidebarSheetBubble.frame = sheet
-        // V118 fix: the sidebar was laid out 18 pt shorter than the sheet body and then scrolled
-        // inside it — that is what made the sheet feel like it slipped away while working in it.
-        // It now gets the FULL body height, and the sheet's dismiss gesture only listens to the
-        // grabber strip (see `restrictsSheetDismissToGrabber`).
-        let bodyH = max(1, sheet.height - 8)
+        let bodyH = max(1, sheet.height - 18)
         sidebarSheetBubble.contentView.contentSize = CGSize(width: sheet.width, height: bodyH)
         sidebarSheetBubble.contentView.isScrollEnabled = false
         pagesSidebar.frame = CGRect(x: 0, y: 0, width: sheet.width, height: bodyH)
@@ -12496,12 +12305,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pointerReserve: CGFloat = side ? 0 : 12
         let bottomBreath: CGFloat = (panel is SelectionListViewController) ? 0 : 4
         let desiredHeight = panel.preferredContentSize.height + pointerReserve + bottomBreath
-        // V117 (#9): Popovers opened from the Lasso Bar (or any in-canvas source) may extend
-        // OVER the top bars instead of being squeezed into the canvas below them. They keep
-        // their full natural height and never need internal scrolling.
-        let minY = (penSelectionOnly || penAnchorPointInSelf != nil)
-            ? 4
-            : max(12, safeAreaInsets.top + 5)
+        let minY = (penSelectionOnly || penBar2Anchor || penAnchorPointInSelf != nil) ? max(canvasRect.minY + 4, safeAreaInsets.top + 5) :
+            max(12, safeAreaInsets.top + 5)
         let effectiveKB: CGFloat = (editingTextStrokeID != nil || textEditorView.isFirstResponder) ? activeKeyboardHeight : 0
         let bottomLimit = bounds.height - max(safeAreaInsets.bottom, effectiveKB) - 12
         let pointer: AccessoryBubble.PointerEdge
@@ -13633,10 +13438,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                          radius: radius).cgPath
         lowerShape.path = outwardBarPath(width: bounds.width, height: secondBarHeight,
                                          radius: radius).cgPath
-        // V97 (#13) / V117 (#9): In windowed mode the three traffic lights sit top-left. They are
-        // thinner (28 pt) and left-aligned, so the Home button only needs a small, tight offset
-        // instead of the old generous 84 pt gap that wasted the whole header.
-        let homeX: CGFloat = hasTopLeftWindowControls() ? 50 : 15
+        // V97 (#13): Shift Home button cleanly to the right of Apple's top-left iPad window controls
+        // whenever running in windowed / Stage Manager / iPadOS 26 window mode.
+        let homeX: CGFloat = hasTopLeftWindowControls() ? 84 : 15
         let homeY: CGFloat = max(4, upperHeight - 36)
         homeButton.frame = CGRect(x: homeX, y: homeY, width: 32, height: 32)
         // V105 (#24): Place small round gray reveal button at exact Home top-left spot!
@@ -14078,11 +13882,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !sheetBackdropView.isHidden {
             sheetBackdropView.frame = bounds
         }
-        // V117 (#9): keep the toast centred on the SCREEN during every relayout.
-        if !copyNotice.isHidden {
-            let noticeW = max(144, copyNotice.frame.width)
-            copyNotice.frame = screenCentredNoticeRect(width: noticeW)
-        }
+        let noticeW = max(144, copyNotice.frame.width)
+        copyNotice.frame = CGRect(x: workspaceMidX - noticeW / 2, y: bounds.midY - 23,
+                                  width: noticeW, height: 46)
         layoutTableOverflowBanner()
         // V106 (#12): Extend paper & scroll view all the way to y = 0 when top bars are hidden
         // so ZERO long gray bar appears at the system status bar!
@@ -14934,7 +14736,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         if scrollToVisible && pageSize.width > 0 && canvasRect.height > 0 {
-            let curZoom = max(effectiveMinimumZoom, fingerScrollView.zoomScale)
+            let curZoom = max(1, fingerScrollView.zoomScale)
             let localRect = documentLayout.localRect(forPage: clamped)
             let targetCenterY = localRect.midY * curZoom
             let rawOffsetY = targetCenterY - canvasRect.height * 0.5
@@ -14986,7 +14788,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !selectedIDs.isEmpty { clearSelection() }
 
         let oldOffset = fingerScrollView.contentOffset
-        let oldZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let oldZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let oldActiveLocalY = (basePageWidth > 0 && pages.indices.contains(activePageIndex))
             ? documentLayout.localRect(forPage: activePageIndex).minY
             : 0
@@ -15224,10 +15026,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 slot = recycledPassiveSlots.popLast() ?? PassivePageSlotView(frame: .zero)
                 // V107 (#3): Wipe stale bitmap & request token BEFORE showing/positioning!
                 slot.prepareForReuse()
-                // V117 (#7): stay hidden until THIS page's template + paper colour are applied —
-                // otherwise a recycled slot flashes the blank A5 default for one frame (the
-                // "small page briefly shows AB while the big page is empty" flicker).
-                slot.isHidden = true
+                slot.isHidden = false
                 if slot.superview !== fingerScrollContent {
                     fingerScrollContent.insertSubview(slot, belowSubview: activePaperSheet)
                 }
@@ -15240,15 +15039,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let strokes = targetPage.strokes
             let template = targetPage.template
             slot.backgroundColor = template.resolvedPaperUIColor
-            // V109 (#4): Only clear the stale bitmap if the slot was reassigned to a DIFFERENT
-            // page; if the same page merely bumped revision or is upgrading its resolution
-            // bucket, keep the previous bitmap visible until the fresh render arrives (zero
-            // disappearing pages!). V118 fix: this has to run BEFORE any new image is requested,
-            // otherwise a late render of the previous page can be written into a slot that
-            // already belongs to the new one — the "old page flashes on the new sheet and vice
-            // versa" flicker between a normal and a huge imported page.
-            let slotChangedPage = slot.pageIndex != idx
-            if slotChangedPage {
+
+            // V109 (#4): Only clear stale bitmap if the slot was reassigned to a DIFFERENT page;
+            // if the same page merely bumped revision or is upgrading resolution bucket, keep the
+            // previous bitmap visible until the fresh render arrives (zero disappearing pages!).
+            if slot.pageIndex != idx {
                 slot.imageView.image = nil
                 slot.renderedRevision = 0
                 slot.renderedBucketWidth = 0
@@ -15257,7 +15052,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else if slot.renderedRevision != rev {
                 slot.renderedBucketWidth = 0
             }
-            slot.pageIndex = idx
 
             let targetRect = layout.localRect(forPage: idx)
             if slot.frame != targetRect {
@@ -15279,14 +15073,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 slot.templateView.frame = slot.bounds
                 CATransaction.commit()
             }
-            // V117 (#7) / V118: only now — correct frame, correct paper, correct template — the
-            // passive page becomes visible, so no stale A5 sheet can flash for a frame.
-            if slot.isHidden {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                slot.isHidden = false
-                CATransaction.commit()
-            }
+
             if strokes.isEmpty {
                 // Template is rendered live via `slot.templateView` — 0 bytes ink bitmap needed!
                 slot.pageIndex = idx
@@ -15352,7 +15139,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Reconfigure UIScrollView geometry only when canvasRect, pageSize, pageCount, or template
         // genuinely changes (launch, rotation, split view, add page, template change), never mid-gesture.
         syncingFingerScrollView = true
-        let currentZoom = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
+        let currentZoom = min(max(1, zoom), effectiveMaximumZoom)
         let contentSizeChanged = lastFingerContentSize != docSize ||
             fingerScrollContent.bounds.size != docSize ||
             lastDocumentPageCount != pages.count ||
@@ -15385,7 +15172,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     fingerScrollView.clipsToBounds = false
                 }
                 fingerScrollView.frame = canvasRect
-                fingerScrollView.minimumZoomScale = effectiveMinimumZoom
+                fingerScrollView.minimumZoomScale = 1
                 fingerScrollView.maximumZoomScale = effectiveMaximumZoom
                 fingerScrollView.contentInset = insets
                 fingerScrollView.contentOffset = preservedOffset
@@ -15413,7 +15200,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         fingerScrollView.frame = canvasRect
-        fingerScrollView.minimumZoomScale = effectiveMinimumZoom
+        fingerScrollView.minimumZoomScale = 1
         fingerScrollView.maximumZoomScale = effectiveMaximumZoom
         if contentSizeChanged {
             let activeLocal = layout.localRect(forPage: activePageIndex)
@@ -15553,17 +15340,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                      zoomScale: CGFloat) -> CGPoint {
         let docSize = documentLayout.contentSize
         let scaledHeight = docSize.height * zoomScale
-        // V117 (#7): When the whole document is smaller than the viewport (zoomed far out),
-        // centre it vertically instead of pinning it to the top edge.
-        if scaledHeight + insets.top + insets.bottom <= canvasRect.height {
-            let centredY = -(insets.top) + (canvasRect.height - insets.top - insets.bottom - scaledHeight) / 2
-            let minY = -insets.top
-            let maxY = max(minY, scaledHeight + insets.bottom - canvasRect.height)
-            let clampedCentred = min(maxY, max(minY, centredY))
-            let hRange = horizontalOffsetRange(forVerticalOffset: clampedCentred, zoomScale: zoomScale)
-            return CGPoint(x: min(hRange.maxX, max(hRange.minX, offset.x)),
-                           y: clampedCentred)
-        }
         let minY = -insets.top
         let maxY = max(minY, scaledHeight + insets.bottom - canvasRect.height)
         let clampedY = min(maxY, max(minY, offset.y))
@@ -15591,7 +15367,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         needsFingerInsetSettle = false
-        let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let currentOffset = fingerScrollView.contentOffset
         let targetInsets = restingFingerScrollViewInsets(for: currentZoom,
                                                          verticalOffset: currentOffset.y)
@@ -15746,7 +15522,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let pinch = scrollView.pinchGestureRecognizer, pinch.numberOfTouches >= 2 {
             let loc = pinch.location(in: self)
             let screenPt = CGPoint(x: loc.x - canvasRect.minX, y: loc.y - canvasRect.minY)
-            let z = max(effectiveMinimumZoom, scrollView.zoomScale)
+            let z = max(0.25, scrollView.zoomScale)
             zoomAnchorDocPoint = CGPoint(
                 x: (scrollView.contentOffset.x + screenPt.x) / z,
                 y: (scrollView.contentOffset.y + screenPt.y) / z)
@@ -15804,7 +15580,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !syncingFingerScrollView, pages.count > 1,
            !scrollView.isZooming, !scrollView.isZoomBouncing,
            pageSize.width > 0, canvasRect.width > 0 {
-            let curZoom = max(effectiveMinimumZoom, scrollView.zoomScale)
+            let curZoom = max(1, scrollView.zoomScale)
             let hRange = horizontalOffsetRange(forVerticalOffset: scrollView.contentOffset.y,
                                                zoomScale: curZoom)
             let curX = scrollView.contentOffset.x
@@ -15817,14 +15593,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
-        // V117 (#4): UIKit's own over-zoom / over-scroll bounce animates the presentation layer
-        // AFTER the model values already stopped changing. Keep the Metal ink (and every Lasso
-        // overlay) glued to the visible paper for as long as that animation runs — otherwise the
-        // content snaps to the destination first and only the paper springs back.
-        if scrollView === fingerScrollView, !userActivelyScrolling,
-           scrollView.isZoomBouncing || isSettlingKinematics {
-            startMetalPresentationTracking(duration: 0.30)
-        }
         // V110 (#1): Proactively focus whichever page dominates the viewport while scrolling
         // so the sidebar indicator, active template, and PencilKit canvas stay immediately ready!
         if !syncingFingerScrollView, pages.count > 1,
@@ -15835,12 +15603,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            !scrollView.isZooming,
            !scrollView.isZoomBouncing,
            !isAnimatingPageJump,
-           // V118 fix: during an overscroll/rubber-band release the presentation layer keeps
-           // moving after the model settled, so `mostVisiblePageIndex()` briefly reported the
-           // neighbouring page — that is what made the canvas *and* the sidebar indicator jump
-           // one page forward and back on every hard scroll. Only a settled scroll may switch
-           // the active page.
-           !isSettlingKinematics,
            pageSize.height > 0, canvasRect.height > 0 {
             let dominant = mostVisiblePageIndex()
             if dominant != activePageIndex {
@@ -15860,7 +15622,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            (pinch.state == .began || pinch.state == .changed) {
             let loc = pinch.location(in: self)
             let screenPt = CGPoint(x: loc.x - canvasRect.minX, y: loc.y - canvasRect.minY)
-            let z = max(effectiveMinimumZoom, scrollView.zoomScale)
+            let z = max(0.25, scrollView.zoomScale)
             if zoomAnchorDocPoint == nil || zoomAnchorTouchCount != pinch.numberOfTouches {
                 zoomAnchorDocPoint = CGPoint(
                     x: (scrollView.contentOffset.x + screenPt.x) / z,
@@ -15946,9 +15708,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         guard scrollView === fingerScrollView else { return }
         pruneInactiveFingerTouches()
-        if isMetalEngineActive, scrollView.isZoomBouncing || scrollView.isDecelerating {
-            startMetalPresentationTracking(duration: 0.45)
-        }
         settleFingerScrollViewInsets(animated: true)
         restoreSelectionAfterNavigationIfSettled()
         activateCenteredVisiblePageIfIdle()
@@ -15961,9 +15720,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                  atScale scale: CGFloat) {
         guard scrollView === fingerScrollView else { return }
         needsFingerInsetSettle = true
-        // V117 (#4): The over-zoom bounce is a Core Animation run on the scroll view; follow its
-        // presentation geometry so ink never jumps back before the paper does.
-        if isMetalEngineActive { startMetalPresentationTracking(duration: 0.55) }
         pruneInactiveFingerTouches()
 
         // V109 (#5): Cancel any active single-finger pan carryover triggered when one pinch finger
@@ -16691,10 +16447,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isSettlingKinematics: Bool {
         if settlingFingerScrollInsets || isAnimatingPageJump ||
             metalPresTrackEndTime > CACurrentMediaTime() { return true }
-        // V117 (#4): UIScrollView's own over-zoom / over-scroll bounce is animated on the
-        // SCROLL VIEW's presentation layer, not on its model layer — so also follow it while
-        // the scroll view reports a bounce/deceleration that is settling.
-        if fingerScrollView.isZoomBouncing { return true }
         // Detect UIKit-owned animations (rubber-band bounce back, zoom bounce) so we never
         // rely on timing heuristics. Keys are only present while Core Animation interpolates.
         if fingerScrollView.layer.animation(forKey: "bounds") != nil ||
@@ -16751,30 +16503,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
         let presFrame = currentMetalPageScreenFrame(usePresentation: true)
         metalCanvasView.updatePageScreenFrame(presFrame, syncWithTransaction: true)
-        // V118 fix: this loop used to move ONLY the Metal ink. Every other overlay (Lasso
-        // contour, resize handles, rotation knob, hover cursor, laser, ruler) kept its final
-        // geometry, so during an over-zoom / over-scroll release the paper glided back while the
-        // selection looked like it had already snapped — "the content springs back, then slides".
-        // Everything presentation-driven is re-anchored to the same frame here.
-        if !selectedIDs.isEmpty || lassoPoints.count >= 2 {
-            selectionOverlay.paper = presFrame
-            selectionOverlay.setNeedsDisplay()
-            if !selectionHiddenForNavigation { layoutSelectionControls() }
-        }
-        if isZoomViewActive {
-            // The Zoom View deck is a second Metal canvas on the same scene; its frame is kept
-            // by `layoutSubviews` and it only needs to be re-rendered to follow the settle.
-            zoomViewPanel.metalZoomCanvasView.requestRender(syncWithTransaction: true)
-        }
         if now >= metalPresTrackEndTime {
             metalPresTrackDisplayLink?.isPaused = true
             metalPresTrackDisplayLink?.invalidate()
             metalPresTrackDisplayLink = nil
             syncMetalCanvasGeometry(syncWithTransaction: true)
-            if !selectedIDs.isEmpty || lassoPoints.count >= 2 {
-                selectionOverlay.paper = presentationAwarePageFrame()
-                selectionOverlay.setNeedsDisplay()
-            }
         }
     }
 
@@ -16812,14 +16545,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let preview = formsPreviewStroke {
                 liveItems.append((stroke: preview, alpha: 1.0, cacheAsPrimary: false))
             }
-            // V117 (#6): Draw Shape keeps BOTH translucent outlines — the raw pencil path at
-            // 25 % and the recognized preview shape at 50 % — exactly as before V116, so the
-            // user can see the original stroke and the snapped shape at the same time.
-            var rawStroke = stroke
-            if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
-                rawStroke.samples.append(contentsOf: predictedGhostSamples)
+            // V116 (#12): never stack raw 25% ink beneath the 50% recognized shape —
+            // the overlap used to composite to ~62% and read as a darker "double alpha".
+            if previewShape == nil {
+                var rawStroke = stroke
+                if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
+                    rawStroke.samples.append(contentsOf: predictedGhostSamples)
+                }
+                liveItems.append((stroke: rawStroke, alpha: 0.25, cacheAsPrimary: false))
             }
-            liveItems.append((stroke: rawStroke, alpha: 0.25, cacheAsPrimary: false))
             if let shape = previewShape {
                 var shaped = stroke
                 shaped.setShape(shape)
@@ -17025,14 +16759,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let stroke = legacyLiveStroke, layer == nil || inkLayer(for: stroke) == layer {
             if activePencil != nil, stroke.tool == .drawShape {
-                // V88 (#14) / V117 (#6): Draw Shape shows the raw live ink + prediction at
-                // 25 % AND the recognized preview shape at 50 % — both translucent outlines
-                // stay visible simultaneously.
-                renderInk(stroke, in: context, frame: frame, preview: false,
-                          opacity: 0.25, stage: .liveCanvas)
-                if let ghost = predictedGhostInk {
-                    renderInk(ghost, in: context, frame: frame, preview: false,
-                              opacity: 0.25, stage: .predictedGhost)
+                // V88 (#14) + V116 (#12): Draw Shape shows raw live ink + prediction
+                // at 25% opacity until a shape is recognized, then ONLY the 50% shape
+                // so the two layers cannot composite into a darker double alpha.
+                if previewShape == nil {
+                    renderInk(stroke, in: context, frame: frame, preview: false,
+                              opacity: 0.25, stage: .liveCanvas)
+                    if let ghost = predictedGhostInk {
+                        renderInk(ghost, in: context, frame: frame, preview: false,
+                                  opacity: 0.25, stage: .predictedGhost)
+                    }
                 }
                 if let shape = previewShape {
                     var preview = stroke
@@ -17802,9 +17538,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     guard inkLayer(for: current) == layerIndex else { continue }
                     if writing, index == page.strokes.count - 1,
                        tool == .drawShape {
-                        // V117 (#6): raw stroke at 25 % + preview shape at 50 %.
-                        renderInk(current, in: ctx, frame: frame, preview: false,
-                                  opacity: 0.25, stage: .liveCanvas)
+                        if previewShape == nil {
+                            renderInk(current, in: ctx, frame: frame, preview: false,
+                                      opacity: 0.25, stage: .liveCanvas)
+                        }
                         if let shape = previewShape {
                             var preview = current
                             preview.setShape(shape)
@@ -18740,8 +18477,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                        activePencil != nil, let shape = previewShape {
                         var preview = stroke
                         preview.setShape(shape)
-                        renderInk(stroke, in: ctx, frame: frame, preview: false,
-                                  opacity: 0.25, stage: diagnosticStage)
                         renderInk(preview, in: ctx, frame: frame, preview: true,
                                   stage: diagnosticStage)
                     } else {
@@ -20300,10 +20035,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return min(24, 12 + (effective - 100) * 12 / 100)
     }
 
-    /// V117 (#10): `finalized == false` while the Pencil is still down — only samples whose
-    /// smoothing window is COMPLETE are written back. `finalized == true` at lift-off commits the
-    /// remaining tail (with a continuously shrinking blend, so the tip itself never moves).
-    private func stabilizeCurrentStroke(amount: Int, finalized: Bool = false) {
+    private func stabilizeCurrentStroke(amount: Int) {
         // V112: Mutate `pages[activeIdx].strokes[last].samples` directly in-place instead of
         // routing through computed `page { get; set }` (eliminates up to 52 full `[InkStroke]`
         // copy-on-write array copies per Pencil sample = ~12,480 copies/sec on busy pages!).
@@ -20334,25 +20066,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     ((before.y + after.y) / 2 - liveRawSamples[index].y) * firstWeight
             }
         }
-        // V117 (#10): The old loop always ran up to `count - 1` with a window clipped at the
-        // stroke tip. Every new Pencil sample therefore changed already-drawn tail positions —
-        // the line visibly shifted and then "jump-corrected", and after lift-off the last
-        // segment never got corrected at all. Now the live pass stops at the last index whose
-        // window is fully available; the lift-off pass fills in the rest.
-        // V118 fix: the live pass may only touch indices whose FULL window already exists AND
-        // which are far enough from the tip that no later sample can move them. The previous
-        // limit (`count - radius`) still rewrote the last few drawn points on every new sample,
-        // which is exactly why the line felt like it wobbled and then "jumped" back into place.
-        let settleLimit = finalized ? count : max(2, count - 3 * radius - 4)
-        // V118 fix: a return here must NOT skip the revision bump — the caller already appended
-        // the new sample, so bailing out silently would leave the canvas one sample behind.
-        let settleStart = max(1, count - 2 * radius - 2)
-        guard settleLimit > settleStart else {
-            pageRevisions[activeIdx] &+= 1
-            pencilKitModelRevision &+= 1
-            return
-        }
-        for index in settleStart..<settleLimit {
+        for index in max(1, count - 2 * radius - 2)..<(count - 1) {
             let left = max(first, index - radius)
             let right = min(count - 1, index + radius)
             var sumX = 0.0, sumY = 0.0, total = 0.0
@@ -20423,18 +20137,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     shape = nil
                 }
             } else {
-                // V117 (#11): two parallel underlines must stay two lines instead of being
-                // collapsed into one closed polygon by the generic recognizer.
-                if self.applyDoubleUnderlineSnapIfDetected(index: index, pageWidth: activeDrawW) {
-                    let dirty = self.dirtyRect(for: self.page.strokes[index], frame: self.pageFrame)
-                    self.invalidateInk(dirty)
-                    self.prepareLiveInkFrame()
-                    if self.isMetalEngineActive { self.syncMetalInteractiveStateAndRender() }
-                    self.pencilKitProjection.invalidateLiveInk(dirty)
-                    let location = self.hoverOverlay.location
-                    self.emitCanvasSnapFeedback(at: location, pathCompleted: true, isPencil: true)
-                    return
-                }
                 let polygon = ShapeChains.contour(samples.map(\.point),
                                                   pageWidth: activeDrawW)
                 let fitted = ShapeRecognition.recognize(samples, pageWidth: activeDrawW)
@@ -20498,199 +20200,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let location = self.hoverOverlay.location
             self.emitCanvasSnapFeedback(at: location, pathCompleted: true, isPencil: true)
         }
-    }
-
-    /// V117 (#11): A "double underline" (pen runs out along one line, back along a second
-    /// parallel line) was previously collapsed by the generic recognizer into ONE closed
-    /// polygon. This detector recognizes the gesture and keeps two clean, snapped straight
-    /// lines instead — 90°-snapped when close, and merged with an existing anchor point when
-    /// one of the ends lands on it.
-    private func applyDoubleUnderlineSnapIfDetected(index: Int, pageWidth: CGFloat) -> Bool {
-        guard pages.indices.contains(activePageIndex),
-              pages[activePageIndex].strokes.indices.contains(index),
-              pageWidth > 1 else { return false }
-        let stroke = pages[activePageIndex].strokes[index]
-        let samples = stroke.samples
-        guard samples.count >= 12 else { return false }
-        let aspect = InkGeometry.pageAspect
-
-        var pts: [CGPoint] = []
-        pts.reserveCapacity(samples.count)
-        var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
-        var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
-        var totalLength: CGFloat = 0
-        for sample in samples {
-            let p = CGPoint(x: CGFloat(sample.x) * pageWidth,
-                            y: CGFloat(sample.y) * pageWidth * aspect)
-            pts.append(p)
-            minX = min(minX, p.x); maxX = max(maxX, p.x)
-            minY = min(minY, p.y); maxY = max(maxY, p.y)
-            if pts.count > 1 {
-                totalLength += hypot(p.x - pts[pts.count - 2].x, p.y - pts[pts.count - 2].y)
-            }
-        }
-        let span = maxX - minX
-        let height = maxY - minY
-        guard span >= 24, height >= 3, height <= span * 0.45 else { return false }
-        guard totalLength >= span * 1.55 else { return false } // out AND back
-
-        // Locate the single reversal of travel direction.
-        func unit(_ a: CGPoint, _ b: CGPoint) -> CGPoint? {
-            let dx = b.x - a.x, dy = b.y - a.y
-            let len = hypot(dx, dy)
-            guard len > 0.0001 else { return nil }
-            return CGPoint(x: dx / len, y: dy / len)
-        }
-        var turnIndex: Int?
-        var previous: CGPoint?
-        var travelled: CGFloat = 0
-        for i in 1..<pts.count {
-            travelled += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
-            guard travelled > 6, let d = unit(pts[i - 1], pts[i]) else { continue }
-            if let prev = previous, prev.x * d.x + prev.y * d.y < -0.35 {
-                turnIndex = i
-                break
-            }
-            previous = d
-        }
-        guard let turn = turnIndex, turn >= 3, pts.count - turn >= 3 else { return false }
-        let firstLeg = Array(pts[0..<turn])
-        let secondLeg = Array(pts[turn..<pts.count])
-        guard let a0 = firstLeg.first, let a1 = firstLeg.last,
-              let b0 = secondLeg.first, let b1 = secondLeg.last else { return false }
-
-        func bearing(_ p: CGPoint, _ q: CGPoint) -> CGFloat {
-            var deg = atan2(q.y - p.y, q.x - p.x) * 180 / .pi
-            if deg < 0 { deg += 180 }
-            return deg
-        }
-        let angleA = bearing(a0, a1)
-        let angleB = bearing(b0, b1)
-        var difference = abs(angleA - angleB)
-        if difference > 90 { difference = 180 - difference }
-        guard difference <= 9 else { return false }               // genuinely parallel
-        let lengthA = hypot(a1.x - a0.x, a1.y - a0.y)
-        let lengthB = hypot(b1.x - b0.x, b1.y - b0.y)
-        guard min(lengthA, lengthB) >= span * 0.55 else { return false }
-        let midA = CGPoint(x: (a0.x + a1.x) * 0.5, y: (a0.y + a1.y) * 0.5)
-        let midB = CGPoint(x: (b0.x + b1.x) * 0.5, y: (b0.y + b1.y) * 0.5)
-        let separation = hypot(midA.x - midB.x, midA.y - midB.y)
-        guard separation >= 2, separation <= max(6, span * 0.30) else { return false }
-
-        // 90° snap, applied only when the pair is already close to cardinally aligned.
-        var target = (angleA + angleB) * 0.5
-        let nearestCardinal = (target / 90).rounded() * 90
-        if abs(target - nearestCardinal) <= 12 { target = nearestCardinal }
-        let radians = target * .pi / 180
-        let axis = CGPoint(x: cos(radians), y: sin(radians))
-
-        func fitted(_ leg: [CGPoint]) -> (CGPoint, CGPoint)? {
-            guard let first = leg.first, let last = leg.last, leg.count >= 2 else { return nil }
-            let mid = CGPoint(x: (first.x + last.x) * 0.5, y: (first.y + last.y) * 0.5)
-            // Perpendicular offset of the leg's own midpoint along the shared axis.
-            let offset = (mid.x - first.x) * -axis.y + (mid.y - first.y) * axis.x
-            let origin = CGPoint(x: first.x - axis.y * offset, y: first.y + axis.x * offset)
-            func scalar(_ p: CGPoint) -> CGFloat {
-                (p.x - origin.x) * axis.x + (p.y - origin.y) * axis.y
-            }
-            let s0 = scalar(first), s1 = scalar(last)
-            let lo = min(s0, s1), hi = max(s0, s1)
-            guard hi - lo >= 4 else { return nil }
-            return (CGPoint(x: origin.x + axis.x * lo, y: origin.y + axis.y * lo),
-                    CGPoint(x: origin.x + axis.x * hi, y: origin.y + axis.y * hi))
-        }
-        guard let lineA = fitted(firstLeg), let lineB = fitted(secondLeg) else { return false }
-
-        // Merge an end onto an existing anchor when it lands close to one (point snap).
-        let alignEnabled = penSettings.options(.shape).alignShapes
-        let anchors: [CGPoint] = alignEnabled
-            ? page.strokes.enumerated().flatMap { offset, stroke -> [CGPoint] in
-                guard offset != index else { return [] }
-                guard stroke.tool == .drawShape || stroke.tool == .fineliner,
-                      let shape = stroke.shape, shape.kind.supportsShapeSnapping else { return [] }
-                return shape.anchors()
-            } : []
-        func snap(_ p: CGPoint) -> CGPoint {
-            let reach = 15 / max(1, pageWidth)
-            var best = p
-            var bestDistance = reach
-            for anchor in anchors {
-                let d = hypot(anchor.x - p.x, (anchor.y - p.y) * aspect)
-                if d < bestDistance { bestDistance = d; best = anchor }
-            }
-            return best
-        }
-        // V118 fix: the anchor snap used to move BOTH legs freely, so with a 90°/point snap the
-        // two parallel lines could land on top of each other and render as ONE thick stroke.
-        // Snapped endpoints now slide only ALONG the shared axis; their perpendicular distance
-        // (the visible gap of the double underline) is preserved exactly.
-        let perpAxis = CGPoint(x: -axis.y, y: axis.x)
-        func snappedLeg(_ leg: (CGPoint, CGPoint)) -> (CGPoint, CGPoint) {
-            func keepGap(_ snapped: CGPoint, _ original: CGPoint) -> CGPoint {
-                let gap = (original.x - snapped.x) * perpAxis.x + (original.y - snapped.y) * perpAxis.y
-                return CGPoint(x: snapped.x + perpAxis.x * gap, y: snapped.y + perpAxis.y * gap)
-            }
-            return (keepGap(snap(leg.0), leg.0), keepGap(snap(leg.1), leg.1))
-        }
-        let legA = snappedLeg(lineA)
-        let legB = snappedLeg(lineB)
-        // Belt and braces: if the two legs still end up closer than a visible gap, keep the
-        // unsnapped fit for both so the double underline never merges.
-        let gapA = CGPoint(x: (legA.0.x + legA.1.x) * 0.5, y: (legA.0.y + legA.1.y) * 0.5)
-        let gapB = CGPoint(x: (legB.0.x + legB.1.x) * 0.5, y: (legB.0.y + legB.1.y) * 0.5)
-        let snappedSeparation = hypot(gapA.x - gapB.x, gapA.y - gapB.y)
-        let minGap = max(2.0, min(separation * 0.5, 6.0))
-        let finalA = snappedSeparation >= minGap ? legA : lineA
-        let finalB = snappedSeparation >= minGap ? legB : lineB
-
-        // Rebuild the samples: leg A forwards, then leg B backwards (matching the gesture).
-        var rebuilt: [StrokeSample] = []
-        rebuilt.reserveCapacity(samples.count)
-        let reversedA = hypot(a0.x - finalA.0.x, a0.y - finalA.0.y) >
-            hypot(a0.x - finalA.1.x, a0.y - finalA.1.y)
-        let sweepA = reversedA ? (finalA.1, finalA.0) : (finalA.0, finalA.1)
-        let reversedB = hypot(b0.x - finalB.0.x, b0.y - finalB.0.y) >
-            hypot(b0.x - finalB.1.x, b0.y - finalB.1.y)
-        let sweepB = reversedB ? (finalB.1, finalB.0) : (finalB.0, finalB.1)
-        let perLeg = max(4, samples.count / 2)
-        for step in 0...perLeg {
-            let t = CGFloat(step) / CGFloat(perLeg)
-            let p = CGPoint(x: sweepA.0.x + (sweepA.1.x - sweepA.0.x) * t,
-                            y: sweepA.0.y + (sweepA.1.y - sweepA.0.y) * t)
-            let template = samples[min(samples.count - 1, step * samples.count / max(1, perLeg * 2))]
-            var sample = template
-            sample.x = Double(p.x / pageWidth)
-            sample.y = Double(p.y / (pageWidth * aspect))
-            rebuilt.append(sample)
-        }
-        for step in 0...perLeg {
-            let t = CGFloat(step) / CGFloat(perLeg)
-            let p = CGPoint(x: sweepB.0.x + (sweepB.1.x - sweepB.0.x) * t,
-                            y: sweepB.0.y + (sweepB.1.y - sweepB.0.y) * t)
-            // V117 fix: split into typed sub-expressions — the nested min/max arithmetic
-            // alone made the Swift type checker exceed its time budget.
-            let stride: Int = samples.count / max(1, perLeg * 2)
-            let offset: Int = step * stride
-            let rawIndex: Int = samples.count / 2 + offset
-            let lastIndex: Int = samples.count - 1
-            let template: StrokeSample = samples[min(lastIndex, rawIndex)]
-            var sample = template
-            sample.x = Double(p.x / pageWidth)
-            sample.y = Double(p.y / (pageWidth * aspect))
-            rebuilt.append(sample)
-        }
-        guard rebuilt.count >= 8 else { return false }
-        pages[activePageIndex].strokes[index].samples = rebuilt
-        // No shape: two genuine freehand lines, nothing gets closed into one polygon.
-        if pages[activePageIndex].strokes[index].appearance.hideOutline {
-            pages[activePageIndex].strokes[index].appearance.hideOutline = false
-        }
-        pages[activePageIndex].strokes[index].shape = nil
-        pages[activePageIndex].strokes[index].isClosedFragment = false
-        pages[activePageIndex].strokes[index].wasShapeFragment = false
-        pageRevisions[activePageIndex] &+= 1
-        pencilKitModelRevision &+= 1
-        return true
     }
 
     private func schedulePasteHold(_ touch: UITouch, point: CGPoint) {
@@ -21596,27 +21105,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     recordCompletedGesture()
                     angleSnapDirection = nil
                 }
-                // V117 (#10): commit the remaining stabilized tail before the raw buffer goes —
-                // this is what finally smooths the last millimetres after lift-off.
-                if !cancelled, tool != .eraser, tool != .lasso, tool != .tape,
-                   pages.indices.contains(activePageIndex),
-                   let lastStrokeIndex = pages[activePageIndex].strokes.indices.last {
-                    let finished = pages[activePageIndex].strokes[lastStrokeIndex]
-                    let amount = effectiveStabilization(for: finished)
-                    // Shape strokes (Draw Shape / Draw-and-Hold) already carry exact geometry —
-                    // smoothing their samples afterwards would detach the ink from the shape.
-                    if amount > 0, !finished.samples.isEmpty, finished.shape == nil {
-                        // The final pass rewrites the tail BEFORE the stroke is handed to the
-                        // commit/caches, so no stale tiles are baked.
-                        let liveIndex = activePageIndex
-                        stabilizeCurrentStroke(amount: amount, finalized: true)
-                        if pages.indices.contains(liveIndex),
-                           pages[liveIndex].strokes.indices.contains(lastStrokeIndex) {
-                            legacyLiveStroke = pages[liveIndex].strokes[lastStrokeIndex]
-                            pageRevisions[liveIndex] &+= 1
-                        }
-                    }
-                }
                 activePencil = nil
                 liveStrokeSpeedPtPerSec = 0
                 lastPencilSpeedPoint = nil
@@ -21790,13 +21278,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let resistance: CGFloat = 0.34
             return effectiveMaximumZoom + resistance * excess / (resistance + excess)
         }
-        let minZoom = effectiveMinimumZoom
-        guard requested < minZoom else { return requested }
-        // V117 (#7): Same diminishing resistance as dragging past a page boundary — the sheet
-        // compresses a little below the fit zoom, but never runs away.
-        let excess = minZoom - requested
+        guard requested < 1 else { return requested }
+        // Same diminishing resistance as dragging past a page boundary: the
+        // whole sheet can compress a little, but cannot be zoomed out freely.
+        let excess = 1 - requested
         let resistance: CGFloat = 0.12
-        return minZoom - resistance * excess / (resistance + excess)
+        return 1 - resistance * excess / (resistance + excess)
     }
 
     private func rubberBand(_ point: CGPoint) -> CGPoint {
@@ -21836,7 +21323,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func startSpring() {
         guard fingerScrollView.superview == nil else { return }
-        let targetZoom = min(effectiveMaximumZoom, max(effectiveMinimumZoom, zoom))
+        let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
         springFreezePanTarget = abs(targetZoom - zoom) > 0.0003
         if springFreezePanTarget {
             // Keep the point under the fingers fixed while the zoom settles.
@@ -21892,7 +21379,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             dt = min(1.0 / 30.0, max(1.0 / 240.0, elapsed))
         }
         springLastTimestamp = now
-        let targetZoom = min(effectiveMaximumZoom, max(effectiveMinimumZoom, zoom))
+        let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
         zoom += (targetZoom - zoom) * 0.12
         let target: CGPoint
         if springFreezePanTarget, let anchored = anchoredPan(at: zoom) {
@@ -22975,13 +22462,8 @@ private final class ToolPreviewOverlay: UIView {
                 // tiling (`pageFrame`) as committed ink, so particle size, phase and
                 // density match instead of showing an unrelated sparse stamp.
                 ctx.setFillColor(inkColor.cgColor)
-                // V118 fix: the dab used a fixed mid force while the real crayon ribbons are
-                // built from the LIVE force/tilt — the preview therefore looked far denser and
-                // wider than the line that followed. It now uses the same hover force and the
-                // same grain density scale as `compileCrayon`.
-                let hoverCrayonForce = max(0.18, min(1.0, brushForce > 0.001 ? brushForce : 0.24))
                 PencilGrain.draw(in: ctx, at: location, diameter: inkDiameter,
-                    altitude: pencilAltitude, azimuth: pencilAzimuth, force: hoverCrayonForce,
+                    altitude: pencilAltitude, azimuth: pencilAzimuth, force: 0.55,
                     seed: grainSeed, particleScale: grainZoom,
                     densityScale: CGFloat(renderQuality.pencilGrainScale),
                     pressureEnabled: true, tiltEnabled: true,
@@ -25608,10 +25090,7 @@ extension NotebookView: UITextViewDelegate {
             let fallback = activeZoomPageDocRect
             return (fallback.minX, max(fallback.minX + 0.1, fallback.maxX))
         }
-        // V117 (#21): The right return line really ends the writable sheet — panning, zoom and
-        // the Zoom Box clamps all stop there (before, one could comfortably write past it).
-        let capped = min(hi, max(lo + 0.1, zoomViewState.rightMarginXDoc))
-        return (lo, max(lo + 0.1, capped))
+        return (lo, max(lo + 0.1, hi))
     }
 
     /// V107 (#4): Index of the page occupying the center/largest overlap of the Zoom Area.
@@ -26204,7 +25683,7 @@ extension NotebookView: UITextViewDelegate {
 
         guard abs(dx) >= 1.5 || abs(dy) >= 1.5 else { return }
 
-        let curZoom = max(effectiveMinimumZoom, fingerScrollView.zoomScale)
+        let curZoom = max(1, fingerScrollView.zoomScale)
         let rawTarget = CGPoint(
             x: fingerScrollView.contentOffset.x + dx,
             y: fingerScrollView.contentOffset.y + dy)
@@ -26358,32 +25837,10 @@ extension NotebookView: UITextViewDelegate {
             zoomViewState.zoomRectDoc = target
             zoomAreaSettleTarget = nil
             stopZoomAreaSettle()
-            nudgeZoomBoxOntoRightEdgeIfNeeded()
             syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
         }
         syncZoomOverviewOverlay()
         syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
-    }
-
-    /// V117 (#24): When the Zoom Box is clamped against the RIGHT return line, sliding it in by
-    /// a small entry strip keeps the sheet's last centimetres writable — the user can still draw
-    /// right up to the green line instead of being stuck at the paper edge.
-    private func nudgeZoomBoxOntoRightEdgeIfNeeded() {
-        guard isZoomViewActive else { return }
-        let pageRect = activeZoomPageDocRect
-        // V118 fix: the box has to reach the real SHEET edge, not the (usually dragged-in) right
-        // return line. Capping it at the return line is what made "I still can't write to the
-        // paper edge" impossible to solve. The test was also inverted (`overshoot < 0.002`
-        // selected the already-moved box), so the nudge almost never ran.
-        let sheetMaxX = pageRect.maxX
-        let r = zoomViewState.zoomRectDoc
-        let maxOriginX = sheetMaxX - r.width
-        guard r.maxX < sheetMaxX - 0.002, maxOriginX > pageRect.minX else { return }
-        var moved = r
-        moved.origin.x = min(maxOriginX, max(pageRect.minX, moved.origin.x + r.width * 0.10))
-        guard abs(moved.origin.x - r.origin.x) > 0.001 else { return }
-        zoomViewState.zoomRectDoc = moved
-        syncZoomOverviewOverlay()
     }
 
     // MARK: - V107 (#4): Native High-Priority PencilKit Projection Inside Zoom Area
@@ -27539,7 +26996,7 @@ extension NotebookView: UITextViewDelegate {
             overlap = (touchesBottom && dockedWidth && clipped.height > 20) ? clipped.height : 0
         }
         activeKeyboardHeight = overlap
-        let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let updatedInsets = restingFingerScrollViewInsets(for: currentZoom)
         syncingFingerScrollView = true
         fingerScrollView.contentInset = updatedInsets
@@ -27555,29 +27012,8 @@ extension NotebookView: UITextViewDelegate {
         guard activeKeyboardHeight > 0 else { return }
         activeKeyboardHeight = 0
         settleFingerScrollViewInsets(animated: true)
-        // V117 (#1): Losing the keyboard is exactly the moment the live text session ends.
-        // The box must stay selected in "Textfeld bearbeiten" (width/rotation handles + text
-        // options) instead of falling back to a plain ink selection. Swift Playgrounds never
-        // shows a software keyboard, so this path is only reachable on a device / .ipa.
-        promoteLiveTextEditToBoxEditIfNeeded(
-            reason: notification.name == UIResponder.keyboardDidHideNotification
-                ? .keyboardDidHide : .keyboardWillHide)
         if !selectedIDs.isEmpty { layoutSelectionControls() }
         if penPanel != nil { layoutPenPanel(animated: true) }
-    }
-
-    private enum TextEditDismissReason { case keyboardWillHide, keyboardDidHide, responderLoss }
-
-    /// V117 (#1): Ends an open live text session (keyboard dismissed, hardware keyboard,
-    /// Scribble ending, …) and keeps the SAME box selected in "Textfeld bearbeiten" — never a
-    /// bare ink selection without the text options.
-    private func promoteLiveTextEditToBoxEditIfNeeded(reason: TextEditDismissReason) {
-        guard let id = editingTextStrokeID else { return }
-        commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
-        guard indexedStroke(withID: id) != nil else { return }
-        if textSelectionMode != .textBoxEdit {
-            enterTextBoxEdit(for: id)
-        }
     }
 
     /// Pans `fingerScrollView` vertically ONLY (never changing zoom!) so the active
@@ -27608,7 +27044,7 @@ extension NotebookView: UITextViewDelegate {
         let shiftY = min(rawShiftY, maxShiftKeepingTopVisible)
         guard shiftY > 0.5 else { return }
 
-        let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let insets = restingFingerScrollViewInsets(for: currentZoom)
         syncingFingerScrollView = true
         fingerScrollView.contentInset = insets
@@ -27633,88 +27069,6 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
-    /// V117 (#2): Keeps the CARET inside the writable viewport. Panning happens as late as
-    /// possible (only when the caret row actually leaves the visible area) and by the smallest
-    /// distance that brings it back — 24 pt of comfort margin, exactly like the Zoom View's
-    /// "minimal shift" behaviour. The keyboard edge, the top bars and the canvas edges are all
-    /// respected; zoom is NEVER touched here.
-    private func ensureTextCaretVisible(animated: Bool) {
-        guard editingTextStrokeID != nil,
-              !textEditorContainer.isHidden,
-              pageSize.width > 0, canvasRect.height > 0,
-              let window else { return }
-        let selected = textEditorView.selectedRange
-        let caretRange = NSRange(location: max(0, min((textEditorView.text as NSString).length,
-                                                      selected.location)), length: 0)
-        guard let caretStart = textEditorView.position(from: textEditorView.beginningOfDocument,
-                                                       offset: caretRange.location) else { return }
-        let caretRectLocal = textEditorView.caretRect(for: caretStart)
-        guard !caretRectLocal.isNull, !caretRectLocal.isEmpty,
-              caretRectLocal.origin.y.isFinite, caretRectLocal.size.height.isFinite else { return }
-        // Caret in self's coordinate space.
-        let caretInSelf = textEditorView.convert(caretRectLocal, to: self)
-        let caretInWindow = convert(caretInSelf, to: window)
-        let windowBounds = window.bounds
-        let caretInWindowSafe = caretInWindow.insetBy(dx: -6, dy: -6)
-
-        let keyboardTopInWindow: CGFloat = activeKeyboardHeight > 0
-            ? windowBounds.maxY - activeKeyboardHeight
-            : windowBounds.maxY - 12
-        let topLimitInWindow: CGFloat = convert(CGPoint(x: 0, y: canvasRect.minY + 18), to: window).y
-        let safeWindow = CGRect(x: 0, y: topLimitInWindow,
-                                width: windowBounds.width,
-                                height: max(40, keyboardTopInWindow - 18 - topLimitInWindow))
-
-        var shift = CGPoint.zero
-        if !safeWindow.contains(caretInWindowSafe) {
-            if caretInWindowSafe.maxY > safeWindow.maxY {
-                shift.y = caretInWindowSafe.maxY - safeWindow.maxY
-            } else if caretInWindowSafe.minY < safeWindow.minY {
-                shift.y = caretInWindowSafe.minY - safeWindow.minY
-            }
-            if caretInWindowSafe.maxX > safeWindow.maxX {
-                shift.x = caretInWindowSafe.maxX - safeWindow.maxX
-            } else if caretInWindowSafe.minX < safeWindow.minX {
-                shift.x = caretInWindowSafe.minX - safeWindow.minX
-            }
-        }
-        guard abs(shift.x) > 0.5 || abs(shift.y) > 0.5 else { return }
-        panCanvasByScreenShift(shift, animated: animated)
-    }
-
-    /// V117 (#2): Smallest-possible pan (`shift` is the screen amount the content has to move,
-    /// i.e. the caret's overflow), clamped by the normal finger-scroll limits.
-    private func panCanvasByScreenShift(_ shift: CGPoint, animated: Bool) {
-        guard pageSize.width > 0, canvasRect.width > 0 else { return }
-        let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
-        let insets = restingFingerScrollViewInsets(for: currentZoom)
-        syncingFingerScrollView = true
-        fingerScrollView.contentInset = insets
-        syncingFingerScrollView = false
-        let targetPan = CGPoint(x: pan.x - shift.x, y: pan.y - shift.y)
-        let desiredOffset = CGPoint(
-            x: pageSize.width * currentZoom / 2 - (canvasRect.width / 2 + targetPan.x),
-            y: pageSize.height * currentZoom / 2 - (canvasRect.height / 2 + targetPan.y))
-        let clamped = clampedFingerOffset(desiredOffset, for: insets, zoomScale: currentZoom)
-        guard abs(clamped.x - fingerScrollView.contentOffset.x) > 0.4 ||
-              abs(clamped.y - fingerScrollView.contentOffset.y) > 0.4 else { return }
-        if animated {
-            UIView.animate(withDuration: 0.18, delay: 0,
-                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-                self.fingerScrollView.contentOffset = clamped
-                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: false)
-            } completion: { [weak self] _ in
-                guard let self else { return }
-                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
-                self.layoutActiveTextEditor()
-            }
-        } else {
-            fingerScrollView.setContentOffset(clamped, animated: false)
-            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
-            layoutActiveTextEditor()
-        }
-    }
-
     // MARK: - UITextViewDelegate
 
     func textViewDidChange(_ textView: UITextView) {
@@ -27723,14 +27077,9 @@ extension NotebookView: UITextViewDelegate {
         layoutActiveTextEditor()
         selectionBar.setColors(selectedColorsForSelectionBar())
         ensureEditingTextBoxVisibleAboveKeyboard(animated: true)
-        // V117 (#2): A brand-new character may land outside the visible area — pan the paper
-        // by the smallest possible amount (like the Zoom View does) so the caret is visible.
-        ensureTextCaretVisible(animated: true)
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
-        guard textView === textEditorView else { return }
-        if textView.markedTextRange == nil { ensureTextCaretVisible(animated: true) }
         guard textView === textEditorView,
               textView.markedTextRange == nil,
               let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),

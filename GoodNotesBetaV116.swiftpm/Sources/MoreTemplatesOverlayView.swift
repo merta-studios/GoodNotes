@@ -361,9 +361,6 @@ final class TemplateCardButton: AccessoryButton {
 final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPickerViewControllerDelegate {
     var onConfirm: ((PageTemplateDescriptor) -> Void)?
     var onDismiss: (() -> Void)?
-    /// V117 (#11): The host decides whether a size change needs an in-window confirmation
-    /// (page already has content). Returning `true` keeps this window open.
-    var shouldConfirmResize: ((PageTemplateDescriptor) -> Bool)?
     /// Called when the user requests importing a custom template from Photos or Files.
     /// Parameters: `(source: AddPageImportSource, categoryID: String)`
     var onRequestImportTemplate: ((AddPageImportSource, String) -> Void)?
@@ -612,10 +609,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                             categoryID: String) {
         let naturalMM: CGSize
         if let suggestedSizeMM, suggestedSizeMM.width >= 20, suggestedSizeMM.height >= 20 {
-            // V117 (#7): imported templates obey the same 7x7 … 50x50 cm limits as images.
-            let limited = PagePaperSize.limitedMillimeters(width: Double(suggestedSizeMM.width),
-                                                           height: Double(suggestedSizeMM.height))
-            naturalMM = CGSize(width: limited.width, height: limited.height)
+            naturalMM = suggestedSizeMM
         } else {
             let desc = PageTemplateDescriptor.importedImage(from: image)
             naturalMM = CGSize(width: desc.widthMillimeters, height: desc.heightMillimeters)
@@ -1299,13 +1293,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let origHi = Double(max(draft.naturalSizeMM.width, draft.naturalSizeMM.height))
         let origW = draft.orientation == .landscape ? origHi : origLo
         let origH = draft.orientation == .landscape ? origLo : origHi
-        // V117 (#7): When the limits had to scale the import, the standard option is no
-        // longer called "Originalgröße" but says what actually happened.
-        let limitScale = PagePaperSize.limitedMillimeters(
-            width: Double(draft.naturalSizeMM.width),
-            height: Double(draft.naturalSizeMM.height)).scaleDescription
         actions.append(UIAction(
-            title: limitScale ?? "Originalgröße",
+            title: "Originalgröße",
             subtitle: PageTemplateDescriptor.formatCentimeters(widthMM: origW, heightMM: origH),
             state: draft.selectedSize == nil ? .on : .off
         ) { [weak self] _ in
@@ -1376,8 +1365,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private var activeSettingsWindow: TemplateSettingsWindow?
 
-    /// V118 fix: the small windows are centred cards again (V116 behaviour) instead of speech
-    /// bubbles hanging off a row — bubbles made them look different from every other window.
     private func presentSettingsWindow(_ window: TemplateSettingsWindow) {
         dismissSettingsWindow(animated: false)
         activeSettingsWindow = window
@@ -1557,7 +1544,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             let swatchColor = selectedColor == .custom
                 ? (PaperHexColor.color(fromHex: customColorHex) ?? .white)
                 : selectedColor.backgroundColor
-            colorRowButton.leadingSwatchIsTrailing = true
             colorRowButton.setLeadingSwatch(swatchColor)
             colorRowButton.isEnabled = true
             colorRowButton.menu = buildColorMenu()
@@ -1689,11 +1675,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         if let preset = draft.selectedSize {
             sizeText = preset == .custom ? "\(preset.title) (\(cmStr))" : "\(preset.title) · \(cmStr)"
         } else {
-            // V117 (#7): name the standard option after what really happened to the size.
-            let limitScale = PagePaperSize.limitedMillimeters(
-                width: Double(draft.naturalSizeMM.width),
-                height: Double(draft.naturalSizeMM.height)).scaleDescription
-            sizeText = "\(limitScale ?? "Originalgröße") · \(cmStr)"
+            sizeText = "Originalgröße · \(cmStr)"
         }
         importSizeButton.setDetailValue(sizeText, color: AppTheme.muted)
         importSizeButton.menu = buildImportSizeMenu()
@@ -2125,13 +2107,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperDropIndicatorView.isHidden = true
         guard let destEntry else { return }
 
-        // V117 (#10): Insert BETWEEN templates. The slot is derived from the real card
-        // midpoints (0 = before the first card, count = after the last one) instead of a
-        // fixed grid, so a template can be dropped into every gap of the target category —
-        // it no longer "jumps" straight to the end or into the neighbour's slot.
+        // Compute target slot index using slot geometry (cardW + gap) for flicker-free hysteresis.
+        let sidePad: CGFloat = 22
+        let slotStride: CGFloat = 112 + 12
         let ptInScroll = panel.convert(dropPt, to: destEntry.cardsScroll)
-        let rawSlot = insertionIndex(in: destEntry, atX: ptInScroll.x)
-        showDropIndicator(for: destEntry, atSlot: rawSlot)
+        let rawSlot = Int(floor((ptInScroll.x - sidePad + slotStride * 0.5) / slotStride))
 
         let currentCatID = source.categoryID
         guard let srcEntry = categoryEntries.first(where: { $0.categoryID == currentCatID }),
@@ -2140,8 +2120,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
 
         if destEntry.categoryID == currentCatID {
-            // Allow index == count so a card can be placed after the last one.
-            let clampedDest = max(0, min(destEntry.cards.count - 1, rawSlot > srcIdx ? rawSlot - 1 : rawSlot))
+            let clampedDest = max(0, min(max(0, destEntry.cards.count - 1), rawSlot))
             guard clampedDest != srcIdx else { return }
             let movedCard = destEntry.cards.remove(at: srcIdx)
             destEntry.cards.insert(movedCard, at: clampedDest)
@@ -2182,45 +2161,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 self.layoutCardsHorizontally(in: destEntry)
             }
         }
-    }
-
-    /// V117 (#10): Slot index (0 ... count) for a horizontal drag position inside a category.
-    ///
-    /// The slot comes from the FIXED resting geometry (`sidePad + i * (cardW + cardGap)`) rather
-    /// than from live `card.frame`s. While a drag is running the cards are repeatedly re-laid out
-    /// and the dragged card itself sits at an arbitrary slot, so reading the live frames made the
-    /// target jump around on every move (the card "landed somewhere" instead of between two
-    /// templates).
-    private func insertionIndex(in entry: CategorySectionEntry, atX x: CGFloat) -> Int {
-        let sidePad: CGFloat = 22
-        let cardW: CGFloat = 112
-        let cardGap: CGFloat = 12
-        let count = draggingPaperSource?.categoryID == entry.categoryID
-            ? max(0, entry.cards.count - 1) : entry.cards.count
-        guard count > 0 else { return 0 }
-        for i in 0..<count {
-            let centre = sidePad + CGFloat(i) * (cardW + cardGap) + cardW * 0.5
-            if x < centre { return i }
-        }
-        return count
-    }
-
-    /// V117 (#10): A slim dark-green insertion bar marks exactly WHERE the template will land,
-    /// so dropping between two cards is obvious instead of a surprise.
-    private func showDropIndicator(for entry: CategorySectionEntry, atSlot slot: Int) {
-        if paperDropIndicatorView.superview !== entry.cardsScroll {
-            paperDropIndicatorView.removeFromSuperview()
-            entry.cardsScroll.addSubview(paperDropIndicatorView)
-        }
-        paperDropIndicatorView.backgroundColor = UIColor(red: 0.11, green: 0.38, blue: 0.21, alpha: 1)
-        let stride: CGFloat = 112 + 12
-        let sidePad: CGFloat = 22
-        // Gap position: before slot 0 sits at the left pad, otherwise between two cards.
-        let x = sidePad + CGFloat(slot) * stride - 7
-        paperDropIndicatorView.frame = CGRect(x: max(2, x), y: 6, width: 3,
-                                              height: max(20, entry.cardsScroll.bounds.height - 12))
-        paperDropIndicatorView.isHidden = false
-        entry.cardsScroll.bringSubviewToFront(paperDropIndicatorView)
     }
 
     private func startPaperDragAutoScrollIfNeeded() {
@@ -2837,40 +2777,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     @objc private func confirmTapped() {
         let desc = currentDescriptor
-        // V118 fix: the paper-size confirmation is a SYSTEM ALERT again (it briefly was an
-        // in-window card). It is the platform-standard "this changes your content" dialog.
-        if let shouldConfirm = shouldConfirmResize?(desc), shouldConfirm {
-            presentResizeConfirmationAlert(for: desc)
-            return
-        }
-        commitConfirmedDescriptor(desc)
-    }
-
-    private func commitConfirmedDescriptor(_ desc: PageTemplateDescriptor) {
         PageTemplateStore.shared.recordUsed(desc)
         dismissAnimated { [weak self] in
             self?.onConfirm?(desc)
             self?.onDismiss?()
         }
-    }
-
-    /// Native `UIAlertController` confirmation for a paper-size change with existing content.
-    private func presentResizeConfirmationAlert(for desc: PageTemplateDescriptor) {
-        let alert = UIAlertController(
-            title: "Seitengröße ändern?",
-            message: "Inhalte könnten danach nicht mehr wie gewünscht angeordnet sein. "
-                + "Alles wird proportional von oben links mitskaliert.",
-            preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Weiter", style: .default) { [weak self] _ in
-            guard let self else { return }
-            self.commitConfirmedDescriptor(desc)
-        })
-        // Present from the top-most presenter so the alert is not added to a window that is
-        // already being dismissed.
-        var presenter: UIViewController? = window?.rootViewController
-        while let next = presenter?.presentedViewController { presenter = next }
-        presenter?.present(alert, animated: true)
     }
 
     @objc private func enterEditModeTapped() {
@@ -3026,21 +2937,17 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func customDimensionEdited() {
         func parseCM(_ text: String?) -> Double? {
             guard let t = text?.replacingOccurrences(of: ",", with: "."),
-                  let v = Double(t), v > 0 else { return nil }
+                  let v = Double(t), v >= 2.0, v <= 60.0 else { return nil }
             return v * 10.0
         }
         var changed = false
         if let w = parseCM(customWidthField.text) { customWidthMM = w; changed = true }
         if let h = parseCM(customHeightField.text) { customHeightMM = h; changed = true }
-        guard changed else { return }
-        // V117 (#7): clamp custom paper into 7x7 … 50x50 cm (proportional, never crash).
-        let limited = PagePaperSize.limitedMillimeters(width: customWidthMM, height: customHeightMM)
-        customWidthMM = limited.width
-        customHeightMM = limited.height
-        selectedSize = .custom
-        selectedOrientation = customWidthMM > customHeightMM ? .landscape : .portrait
-        refreshHeroAndSettings()
-        refreshAllCategoryPreviews()
+        if changed {
+            selectedOrientation = customWidthMM > customHeightMM ? .landscape : .portrait
+            refreshHeroAndSettings()
+            refreshAllCategoryPreviews()
+        }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
