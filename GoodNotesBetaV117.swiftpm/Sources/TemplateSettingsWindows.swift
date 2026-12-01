@@ -11,6 +11,12 @@ import UIKit
 class TemplateSettingsWindow: UIView {
     var onClose: (() -> Void)?
 
+    /// V117 (#10): Anchored "speech bubble" presentation. When a source view is supplied the
+    /// card is placed directly above (or below, when there is no room) that option row and gets
+    /// a little pointer triangle — it no longer floats in the middle of the screen.
+    private weak var anchorSource: UIView?
+    private let bubbleTail = CAShapeLayer()
+
     private let backdrop = UIView()
     private let card = UIView()
     private let titleLabel = UILabel()
@@ -25,7 +31,8 @@ class TemplateSettingsWindow: UIView {
         cardHeight = height
         super.init(frame: .zero)
 
-        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        // V117 (#10): anchored bubbles do not dim the window (they are not modal).
+        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.10)
         backdrop.alpha = 0
         addSubview(backdrop)
 
@@ -67,18 +74,18 @@ class TemplateSettingsWindow: UIView {
         if !card.frame.contains(point) { dismiss(animated: true) }
     }
 
+    /// Presents the window as a speech bubble attached to `source`.
+    func present(in host: UIView, anchoredTo source: UIView?) {
+        anchorSource = source
+        present(in: host)
+    }
+
     func present(in host: UIView) {
         frame = host.bounds
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.addSubview(self)
-        card.frame = CGRect(x: (bounds.width - cardWidth) / 2,
-                            y: (bounds.height - cardHeight) / 2,
-                            width: cardWidth, height: cardHeight)
-        titleLabel.frame = CGRect(x: 16, y: 8, width: max(60, cardWidth - 78), height: 34)
-        closeButton.frame = CGRect(x: cardWidth - 56, y: 4, width: 44, height: 44)
-        contentView.frame = CGRect(x: 0, y: 48, width: cardWidth,
-                                   height: cardHeight - 48)
-        layoutContent()
+        positionCard(animated: false)
+        layoutCardContents()
         backdrop.alpha = 0
         card.alpha = 0
         card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
@@ -93,6 +100,67 @@ class TemplateSettingsWindow: UIView {
 
     /// Override to lay out the subclass content inside `contentView.bounds`.
     func layoutContent() {}
+
+    /// Places the card as close to the anchor as possible and draws the bubble tail.
+    private func positionCard(animated: Bool) {
+        guard let source = anchorSource, let host = superview else {
+            card.frame = CGRect(x: (bounds.width - cardWidth) / 2,
+                                y: (bounds.height - cardHeight) / 2,
+                                width: cardWidth, height: cardHeight)
+            bubbleTail.path = nil
+            layoutContent()
+            return
+        }
+        let anchor = host.convert(source.bounds, from: source)
+        let gap: CGFloat = 12
+        let sidePad: CGFloat = 16
+        var x = anchor.midX - cardWidth / 2
+        x = min(max(sidePad, x), bounds.width - cardWidth - sidePad)
+        // Prefer above the row, fall back to below it, then to the vertical centre.
+        var y = anchor.minY - gap - cardHeight
+        var tailOnTop = false
+        if y < 12 {
+            let below = anchor.maxY + gap
+            if below + cardHeight <= bounds.height - 12 {
+                y = below
+                tailOnTop = true
+            } else {
+                y = max(12, min(bounds.height - cardHeight - 12,
+                                (bounds.height - cardHeight) / 2))
+            }
+        }
+        card.frame = CGRect(x: x, y: y, width: cardWidth, height: cardHeight)
+        layoutCardContents()
+
+        // Tail points from the card towards the anchor row.
+        let tailX = min(card.frame.maxX - 30, max(card.frame.minX + 30, anchor.midX))
+        let path = UIBezierPath()
+        let tipY = tailOnTop ? card.frame.minY - 9 : card.frame.maxY + 9
+        let baseY = tailOnTop ? card.frame.minY + 1 : card.frame.maxY - 1
+        path.move(to: CGPoint(x: tailX - 9, y: baseY))
+        path.addLine(to: CGPoint(x: tailX, y: tipY))
+        path.addLine(to: CGPoint(x: tailX + 9, y: baseY))
+        path.close()
+        bubbleTail.removeFromSuperlayer()
+        bubbleTail.path = path.cgPath
+        bubbleTail.fillColor = AppTheme.surface.cgColor
+        bubbleTail.strokeColor = UIColor.clear.cgColor
+        layer.addSublayer(bubbleTail)
+        if animated {
+            card.alpha = 0
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState]) {
+                self.card.alpha = 1
+            }
+        }
+    }
+
+    private func layoutCardContents() {
+        titleLabel.frame = CGRect(x: 16, y: 8, width: max(60, cardWidth - 78), height: 34)
+        closeButton.frame = CGRect(x: cardWidth - 56, y: 4, width: 44, height: 44)
+        contentView.frame = CGRect(x: 0, y: 48, width: cardWidth,
+                                   height: cardHeight - 48)
+        layoutContent()
+    }
 
     func dismiss(animated: Bool) {
         let finish = { [weak self] in
@@ -215,9 +283,16 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
 
 extension TemplateSizeWindow: UITextFieldDelegate {
     func textFieldDidEndEditing(_ textField: UITextField) {
-        let width = (Double((widthField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
-        let height = (Double((heightField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
-        guard width >= 20, height >= 20 else { return }
+        let rawWidth = (Double((widthField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
+        let rawHeight = (Double((heightField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
+        guard rawWidth >= 1, rawHeight >= 1 else { return }
+        // V117 (#7): custom paper is limited to 7x7 … 50x50 cm; anything outside is scaled
+        // proportionally (instead of crashing the app) and the fields show the real value.
+        let limited = PagePaperSize.limitedMillimeters(width: rawWidth, height: rawHeight)
+        let width = limited.width
+        let height = limited.height
+        widthField.text = String(format: "%.1f", width / 10.0)
+        heightField.text = String(format: "%.1f", height / 10.0)
         customWidthMM = width
         customHeightMM = height
         selected = .custom
@@ -270,34 +345,20 @@ final class TemplateAspectCell: UIControl {
             rw = rh / max(0.01, aspect)
         }
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
-        let path = UIBezierPath(roundedRect: box, cornerRadius: 3)
+        // V117 (#10): Format previews are UNFILLED black rectangles that only communicate the
+        // aspect ratio — no fake paper, no hint lines, no white "sheet".
+        let path = UIBezierPath(rect: box)
         if isSelectedPreset {
-            AppTheme.penSelection.withAlphaComponent(0.22).setFill()
+            AppTheme.penSelection.withAlphaComponent(0.10).setFill()
             path.fill()
-            AppTheme.penSelection.setStroke()
-            ctx.setLineWidth(2)
+            UIColor.black.setStroke()
+            ctx.setLineWidth(1.8)
         } else {
-            UIColor.white.setFill()
-            path.fill()
-            AppTheme.border.setStroke()
-            ctx.setLineWidth(1)
+            UIColor.black.setStroke()
+            ctx.setLineWidth(1.0)
         }
         ctx.addPath(path.cgPath)
         ctx.strokePath()
-        // A couple of hint lines so the tile reads as paper at a glance.
-        ctx.setStrokeColor((isSelectedPreset ? AppTheme.penSelection : AppTheme.border)
-            .withAlphaComponent(0.55).cgColor)
-        ctx.setLineWidth(0.8)
-        let inset = box.insetBy(dx: max(2, rw * 0.18), dy: max(2, rh * 0.16))
-        if inset.width > 3, inset.height > 3 {
-            let lines = 3
-            for i in 0..<lines {
-                let y = inset.minY + inset.height * CGFloat(i + 1) / CGFloat(lines + 1)
-                ctx.move(to: CGPoint(x: inset.minX, y: y))
-                ctx.addLine(to: CGPoint(x: inset.maxX, y: y))
-            }
-            ctx.strokePath()
-        }
     }
 }
 
@@ -380,11 +441,14 @@ final class TemplateOrientationCell: UIControl {
             rh = rw * aspect
         }
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
-        let path = UIBezierPath(roundedRect: box, cornerRadius: 4)
-        UIColor.white.setFill()
-        path.fill()
-        (isSelectedCell ? AppTheme.penSelection : AppTheme.border).setStroke()
-        ctx.setLineWidth(isSelectedCell ? 2.4 : 1.1)
+        // V117 (#10): unfilled black aspect rectangle (selection = thicker black line).
+        let path = UIBezierPath(rect: box)
+        if isSelectedCell {
+            AppTheme.penSelection.withAlphaComponent(0.10).setFill()
+            path.fill()
+        }
+        UIColor.black.setStroke()
+        ctx.setLineWidth(isSelectedCell ? 2.2 : 1.0)
         ctx.addPath(path.cgPath)
         ctx.strokePath()
     }

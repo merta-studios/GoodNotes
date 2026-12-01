@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static contract & delimiter-balance verification for GoodNotesBetaV116."""
+"""Static contract & delimiter-balance verification for GoodNotesBetaV117."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APP_DIR = ROOT / "GoodNotesBetaV116.swiftpm"
+APP_DIR = ROOT / "GoodNotesBetaV117.swiftpm"
 SRC_DIR = APP_DIR / "Sources"
 
 
@@ -141,8 +141,8 @@ def check_swift_delimiters(path: pathlib.Path) -> None:
 
 def main() -> int:
     # 1. Version & App checks
-    assert read(ROOT / "VERSION").strip() == "116", "VERSION must be 116"
-    assert APP_DIR.is_dir(), "GoodNotesBetaV116.swiftpm must exist"
+    assert read(ROOT / "VERSION").strip() == "117", "VERSION must be 117"
+    assert APP_DIR.is_dir(), "GoodNotesBetaV117.swiftpm must exist"
 
     shaders_src = read(SRC_DIR / "MetalInkShaders.swift")
     tess_src = read(SRC_DIR / "MetalStrokeTessellator.swift")
@@ -291,7 +291,7 @@ def main() -> int:
     sidebar_src = read(SRC_DIR / "PagesSidebarView.swift")
     templates_src = read(SRC_DIR / "PageTemplatesFeature.swift")
     more_src = read(SRC_DIR / "MoreTemplatesOverlayView.swift")
-    app_src = read(SRC_DIR / "GoodNotesBetaV116App.swift")
+    app_src = read(SRC_DIR / "GoodNotesBetaV117App.swift")
 
     # #1 Elastic rubber-band parity for page + Lasso outlines
     for needle in [
@@ -385,7 +385,6 @@ def main() -> int:
     # #9 Pages sidebar
     for needle in [
         "var onRequestDuplicate: ((Int) -> Void)?",
-        'title: "Duplizieren"',
         "func setControlsLocked(",
         "refreshChevronAppearance()",
         "UIImpactFeedbackGenerator(style: .light).impactOccurred()",
@@ -398,8 +397,9 @@ def main() -> int:
     # #10 Smoother multi-page transitions
     assert "usingSpringWithDamping: 1.0," in nb_src and "initialSpringVelocity: 0.06" in nb_src
 
-    # #11 Template change confirmation + proportional scaling
-    assert "Seitengröße ändern?" in nb_src
+    # #11 V117: template-change confirmation happens INSIDE the template window
+    assert "shouldConfirmResize" in more_src
+    assert "presentResizeConfirmationInline" in more_src
     assert "scaleExistingContent: Bool = false" in nb_src
 
     # #12 Draw Shape live outline has no double-alpha circles
@@ -411,14 +411,113 @@ def main() -> int:
     assert "startSession()" in dev_src
     assert "DevConsoleTheater.startSession()" in app_src
 
-    # 9. Check balanced Swift delimiters across every Swift source in GoodNotesBetaV116.swiftpm
+    # 10. V117 (#1..#15) contracts
+    zoom_feature_src = zoom_src
+    settings_src = read(SRC_DIR / "TemplateSettingsWindows.swift")
+    eraser_src = read(SRC_DIR / "EraserControls.swift")
+    stroke_src = read(SRC_DIR / "Stroke.swift")
+
+    # #1 System status bar is visible again
+    assert ".statusBarHidden()" not in app_src, "V117 must show the system status bar"
+    assert "prefersStatusBarHidden" in app_src or "preferredStatusBarStyle" in app_src
+
+    # #2 Text editing: promote to box edit + caret panning
+    for needle in [
+        "promoteLiveTextEditToBoxEditIfNeeded",
+        "enum TextEditDismissReason",
+        "func ensureTextCaretVisible(",
+        "func panCanvasByScreenShift(",
+        "keyboardClearance",
+    ]:
+        assert needle in nb_src, f"Missing V117 text editing contract: {needle}"
+
+    # #3 Tape shadow: caps are never appended to the swept polygon strip
+    assert "_ = firstCap" in read(SRC_DIR / "TapeNib.swift") or "firstCap" not in read(
+        SRC_DIR / "TapeNib.swift")
+
+    # #4 Elastic overscroll / zoom bounce presentation tracking
+    assert "isZoomBouncing" in nb_src
+    for needle in ["startMetalPresentationTracking(duration: 0.30)",
+                   "startMetalPresentationTracking(duration: 0.45)",
+                   "startMetalPresentationTracking(duration: 0.55)"]:
+        assert needle in nb_src, f"Missing V117 elastic tracking contract: {needle}"
+
+    # #5/#8 Brush & fountain seams + the rebuilt fountain nib
+    for needle in [
+        "static let restNibAngle: CGFloat",
+        "static func nibAngle(rotates: Bool, roll: CGFloat)",
+        "static func inkFlowFactor(force: CGFloat)",
+        "static func insertMidPoint(",
+        "static func insertMidValue(",
+        "dense.count < 9000",
+    ]:
+        assert needle in fountain_src or needle in tess_src, (
+            f"Missing V117 brush/fountain contract: {needle}"
+        )
+    assert "FountainNib.nibAngle(" in tess_src, "Metal ribbon must use the shared nib angle"
+    assert "FountainNib.inkFlowFactor(" in tess_src, "Metal ribbon must use the ink-flow factor"
+    assert "if turnDot < 0.995" in tess_src, "V117 must fill the outer arc on tight turns"
+
+    # #6 Draw Shape shows BOTH translucent outlines again
+    assert "Draw Shape keeps BOTH translucent outlines" in nb_src
+
+    # #7 Paper size limits 7..50 cm + fit zoom-out + flicker-free passive pages
+    for needle in [
+        "static let minimumMillimeters: Double = 70",
+        "static let maximumMillimeters: Double = 500",
+        "static func limitedMillimeters(width: Double, height: Double)",
+        "Runterskaliert",
+        "Hochskaliert",
+    ]:
+        assert needle in templates_src, f"Missing V117 paper limit contract: {needle}"
+    assert "private var effectiveMinimumZoom: CGFloat" in nb_src
+    assert "fingerScrollView.minimumZoomScale = effectiveMinimumZoom" in nb_src
+    assert "slot.isHidden = true" in nb_src and "only now — with the correct paper" in nb_src
+
+    # #9/#10/#11 Colored pencil ends + tighter particles, pen stabilisation, double underline
+    assert "let rimAcross: Float = 0.90" in tess_src
+    assert "smoothstep(0.84f, 1.0f, absAcross)" in shaders_src
+    assert "finalized: Bool = false" in nb_src
+    assert "let settleLimit = finalized ? count : max(2, count - radius)" in nb_src
+    assert "func applyDoubleUnderlineSnapIfDetected(" in nb_src
+    assert "private func insertionIndex(in entry: CategorySectionEntry, atX x: CGFloat) -> Int" in more_src
+
+    # #12 Zwischenablage + fitting paste
+    assert ('("Zwischenablage"' in templates_src)
+    assert "onPasteClipboardImage" in templates_src
+    assert "clipboardObjectsFromSystemPasteboard" in nb_src
+
+    # #9 Sidebar: bookmark button, custom menu, end tile, screen-centred toasts
+    for needle in [
+        "var isBookmarked: Bool = false",
+        "var onToggleBookmark: ((Int) -> Void)?",
+        "func showCustomPageMenu(for index: Int, from source: UIView)",
+        "private let endTileButton = UIButton(type: .custom)",
+        "private func refreshVisiblePageIndices()",
+    ]:
+        assert needle in sidebar_src or needle in stroke_src, (
+            f"Missing V117 sidebar contract: {needle}"
+        )
+    assert "B01BookmarkFilledBlack" in sidebar_src and "B01BookmarkRemoveRed" in sidebar_src
+    assert "func screenCentredNoticeRect(" in nb_src
+    assert "restrictsSheetDismissToGrabber" in eraser_src
+
+    # #10 Speech-bubble sub windows + unfilled format previews
+    assert "func present(in host: UIView, anchoredTo source: UIView?)" in settings_src
+    assert "anchorSource" in settings_src
+    assert "V117 (#10): Format previews are UNFILLED black rectangles" in settings_src
+
+    # #12 Millimetre paper margin
+    assert "V117 (#12): millimetre paper looked" in templates_src
+
+    # 9. Check balanced Swift delimiters across every Swift source in GoodNotesBetaV117.swiftpm
     swift_files = sorted(SRC_DIR.glob("*.swift"))
     assert len(swift_files) >= 34, f"Expected >=34 Swift sources, found {len(swift_files)}"
     for sf in swift_files:
         check_swift_delimiters(sf)
 
     print(
-        f"GoodNotesBetaV116 verification passed "
+        f"GoodNotesBetaV117 verification passed "
         f"({len(swift_files)} Swift files balanced, all V115 Zero-Copy GPU & 120 FPS contracts intact, "
         f"all V116 polish contracts intact)."
     )

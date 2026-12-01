@@ -87,8 +87,14 @@ enum TapeNib {
             if polygon.count >= 3 { polygons.append(polygon) }
             previous = current
         }
-        if let firstCap, firstCap.count >= 3 { polygons.append(firstCap) }
-        if let lastCap, lastCap.count >= 3 { polygons.append(lastCap) }
+        // V117: The end caps are DELIBERATELY not appended to `polygons` any more.
+        // Consumers build a quad strip between CONSECUTIVE polygons; with the caps at the
+        // array's end the last strip section connected the tape's END back to its START,
+        // which drew a translucent shadow bridge between both ends. `polygons.first`
+        // already contains the full first outline and `polygons.last` the full last one,
+        // so the ends stay closed without a separate cap entry.
+        _ = firstCap
+        _ = lastCap
         return polygons
     }
 }
