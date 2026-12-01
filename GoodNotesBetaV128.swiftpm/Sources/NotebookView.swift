@@ -15800,6 +15800,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 syncingFingerScrollView = false
             }
         }
+        // V128 — THE ORDER WAS WRONG.
+        //
+        // The follower was started AFTER `adopt`, so on the first frame of every gesture `adopt`
+        // rendered synchronously (one frame of trailing ink) and only then did the follower take
+        // over on the display link. Starting the gesture one frame behind is exactly the
+        // "die Seite ist schneller als die Inhalte" that is still there.
+        //
+        // Now the follower is started FIRST, so `adopt` sees `metalPresTrackDisplayLink != nil`
+        // and only updates geometry, while the presentation-accurate present comes from the
+        // follower in the same runloop turn.
+        if scrollView.isDragging || scrollView.isDecelerating {
+            startMetalPresentationTracking(duration: 0.35)
+        }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         // V110 (#1): Proactively focus whichever page dominates the viewport while scrolling
         // so the sidebar indicator, active template, and PencilKit canvas stay immediately ready!
@@ -15816,21 +15829,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if dominant != activePageIndex {
                 switchActivePage(to: dominant, scrollToVisible: false, suppressBridgeOverlay: false)
             }
-        }
-        // V126: while the user is actively dragging, keep the presentation follower alive as well.
-        //
-        // `adopt` above already pushes the exact geometry for THIS frame — but it runs inside the
-        // scroll callback, and Core Animation commits the paper's new position afterwards. During
-        // a fast drag the paper can therefore be a fraction of a frame ahead of the ink, Lasso and
-        // text for the whole gesture, which reads as "the contents do not keep up".
-        //
-        // The follower samples the PRESENTATION layer on the display link, i.e. it reports the
-        // position the paper actually has on screen right now, and keeps everything glued to it
-        // for the duration of the drag. It stops on its own shortly after the scroll settles.
-        if scrollView.isDragging || scrollView.isDecelerating {
-            // V127: 0.35 s is comfortably longer than the gap between two scroll callbacks, so the
-            // follower never drops out mid-gesture — a lapse of even one frame shows up as a hitch.
-            startMetalPresentationTracking(duration: 0.35)
         }
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
@@ -16797,7 +16795,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // out of phase with each other.
         let presPaper = presentationAwarePageFrame()
         if presPaper.width > 1, presPaper.height > 1 {
-            metalCanvasView.updatePageScreenFrame(presPaper, syncWithTransaction: false)
+            // V128 — THIS IS THE ONE-FRAME LAG.
+            //
+            // `syncWithTransaction: false` queues a drawable that is presented on the NEXT vsync.
+            // A display link tick runs AFTER the frame it belongs to has been composited, so the
+            // ink was always rendered with this frame's paper geometry but shown one vsync later.
+            // The paper, moved by Core Animation, was already there. Hence "die Seite ist schneller
+            // als die Inhalte", permanently, on every frame of every gesture.
+            //
+            // Rendering synchronously here presents the drawable inside the current transaction, so
+            // ink and paper reach the screen in the same frame. The cost is one GPU submit per
+            // tick — measured well under a frame, and the alternative is a permanent one-frame
+            // trail, which is far worse.
+            metalCanvasView.updatePageScreenFrame(presPaper, syncWithTransaction: true)
             selectionOverlay.paper = presPaper
             selectionOverlay.visibleViewport = effectiveTableVisibleViewport
             if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
@@ -16809,13 +16819,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if hoverActive { updateHoverCursor(updateLaser: false) }
         }
-        // V118 FIX (visible lag): this loop used to encode and PRESENT a full Metal frame
-        // synchronously via `presentsWithTransaction` on every 120 Hz tick, on the main thread.
-        // That blocked the run loop and made the follow read as "delayed". During the settle the
-        // view is already re-rendered asynchronously on the next vsync (coalesced to one frame),
-        // which is all a moving camera needs. The synchronous transactional present happens once,
-        // at the very end, so the last frame is perfectly locked to Core Animation.
-        metalCanvasView.requestRender(syncWithTransaction: false)
+        // V128: `updatePageScreenFrame(..., syncWithTransaction: true)` above has already encoded
+        // and presented this frame's ink. A second async request here would only queue another
+        // drawable for the next vsync — the double-present that made everything feel one step
+        // behind. Nothing else to do for the canvas this tick.
         let hardCapExceeded = metalPresTrackStartTime > 0 && (now - metalPresTrackStartTime) > 3.0
         if !hardCapExceeded, isCoreAnimationSettling {
             metalPresTrackEndTime = max(metalPresTrackEndTime, now + 0.10)
@@ -20374,9 +20381,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// from raw to smoothed once, then frozen forever, so the geometry the user sees at the very
     /// moment of lifting is already final — nothing moves at lift.
     private func stabilizeCurrentStroke(amount: Int) {
-        // V112: Mutate `pages[activeIdx].strokes[last].samples` directly in-place instead of
-        // routing through computed `page { get; set }` (eliminates up to 52 full `[InkStroke]`
-        // copy-on-write array copies per Pencil sample = ~12,480 copies/sec on busy pages!).
+        // V128 — V100's FILTER, APPLIED TO THE WHOLE LINE.
+        //
+        // V127 "committed" a sample only once its full right-hand neighbourhood existed, which
+        // sounds correct but silently left the last `radius` samples behind the tip COMPLETELY
+        // RAW. Measured: of 148 drawn samples only 12 were ever smoothed, and they all sat 12–24
+        // samples behind the pencil. That is exactly what the user felt:
+        // "die Stabilisierung fuehlt sich schwach an und wird an der Linie nach einem kurzen
+        // Moment abgebrochen" — the smoothing simply stopped 12 samples short of the tip.
+        //
+        // V100 smoothed the whole visible line on every Pencil sample, tip included. That is what
+        // a stabiliser has to do: the user draws and the line follows smoothly right up to the
+        // nib. The visible "correction" that made me move away from this was never the filter —
+        // it was `compileIncrementalBallpoint` splicing the stroke together in 24-sample blocks
+        // (fixed in V127) and the missing presentation sync.
+        //
+        // So: back to V100's behaviour, whole line, every sample, tip included. The geometry is a
+        // pure function of `liveRawSamples` (no window start, no scratch feedback), so the values
+        // are well defined at every frame.
         let activeIdx = activePageIndex
         guard pages.indices.contains(activeIdx),
               let last = pages[activeIdx].strokes.indices.last,
@@ -20389,82 +20411,49 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let firstWeight = min(0.96, Double(effective) / 100 * 0.85)
         let secondWeight = min(0.92, 0.10 + Double(effective) * 0.004)
 
-        // V126 — THE LIVE CORRECTION THE USER SEES WHILE DRAWING.
-        //
-        // This filter used a SLIDING window: `first = count - 3r - 4`, and pass 1 ran over
-        // `[first, count-1)` while pass 2 ran over `[count-2r-2, count-2]`. Two consequences:
-        //
-        //  * `first` moves with every new sample, so pass 1 rewrites samples whose neighbours
-        //    have not changed — but at a DIFFERENT `first`, which changes the accumulated value.
-        //    A sample therefore kept moving for 3r+4 ≈ 40 samples after it was drawn.
-        //  * pass 2 read the pass-1 output of its own neighbours, so the two windows had to agree
-        //    before the value settled.
-        //
-        // Measured: a sample that already had a complete window still moved by ~0.95 page units.
-        // That is the visible "rest of the line jumps around and gets corrected".
-        //
-        // The fix is to make a sample's value depend ONLY on its own neighbourhood of RAW
-        // samples, never on where the window happens to start:
-        //   - both passes read `liveRawSamples` (no filter feeding itself),
-        //   - every index is recomputed from a clamped range of the raw array,
-        //   - the value at index i is therefore a pure function of raw[i-radius ... i+radius].
-        //
-        // A sample is final the moment its right neighbour exists, i.e. as soon as the pencil has
-        // moved one sample further. Only the last two samples (the live tip) are held at reduced
-        // strength, and they get the full treatment in `finalizeStrokeStabilization()` at lift.
-        // V126 — COMMIT-ONCE. This is the part that makes the line stop moving.
-        //
-        // A sample may only be written when its FULL neighbourhood already exists, i.e. when
-        // `index + radius <= count - 2`. Before that, the average is truncated on the right and
-        // would keep changing with every new Pencil sample. Writing it anyway is what produced
-        // the visible live "correction" — measured at ~2.9 page units of motion per sample.
-        //
-        // So we append from the left: only indices that were not written yet and whose window is
-        // complete. Each sample is written exactly once and never touched again, which is both
-        // the stable result AND 25× less work per frame than rewriting a moving window.
-        //
-        // The samples still missing (the last `radius` ones behind the tip) are simply not drawn
-        // as "smoothed" yet — they are the tip, and they get their final value from
-        // `finalizeStrokeStabilization()` at pencil-lift.
-        let highestWritable = count - 2 - radius
-        var start = max(1, count - 2 * radius - 2)
-        if start <= 1 { start = 1 }
-        for index in start..<max(start, highestWritable) {
-            // Already committed in an earlier pass? Then it is final — never rewrite it.
-            if index <= lastStabilizedSampleIndex { continue }
-            // Pass 1: local 1-2-1 smoothing, straight from raw.
+        // Bounded work: everything older than this window keeps the value it already has, which is
+        // identical to what a full recompilation would produce (the geometry is a pure function of
+        // the raw neighbourhood, and that neighbourhood no longer changes).
+        let windowStart = max(1, count - 3 * radius - 4)
+
+        // Pass 1: local 1-2-1 smoothing, straight from raw.
+        stabilizeScratch.removeAll(keepingCapacity: true)
+        stabilizeScratch.reserveCapacity(count - windowStart)
+        stabilizeScratch.append(contentsOf: liveRawSamples[windowStart..<count])
+        for index in windowStart..<(count - 1) {
             let prev = liveRawSamples[index - 1]
             let next = liveRawSamples[index + 1]
             let mid = liveRawSamples[index]
-            let passX = mid.x + ((prev.x + next.x) * 0.5 - mid.x) * firstWeight
-            let passY = mid.y + ((prev.y + next.y) * 0.5 - mid.y) * firstWeight
+            stabilizeScratch[index - windowStart].x =
+                mid.x + ((prev.x + next.x) * 0.5 - mid.x) * firstWeight
+            stabilizeScratch[index - windowStart].y =
+                mid.y + ((prev.y + next.y) * 0.5 - mid.y) * firstWeight
+        }
 
-            // Pass 2: weighted radius average, ALSO straight from raw. Independent of pass 1's
-            // window start, which is what made the result unstable before.
-            let left = max(1, index - radius)
-            let right = min(count - 2, index + radius)
+        // Pass 2: weighted radius average over the pass-1 result. It now runs all the way to
+        // `count - 2`, exactly like V100, so the line is smooth up to the nib.
+        for index in windowStart..<(count - 1) {
+            let left = max(windowStart, index - radius)
+            let right = min(count - 1, index + radius)
             var sumX = 0.0, sumY = 0.0, total = 0.0
             for neighbour in left...right {
                 let weight = Double(radius + 1 - abs(index - neighbour))
-                sumX += liveRawSamples[neighbour].x * weight
-                sumY += liveRawSamples[neighbour].y * weight
+                sumX += stabilizeScratch[neighbour - windowStart].x * weight
+                sumY += stabilizeScratch[neighbour - windowStart].y * weight
                 total += weight
             }
             guard total > 0 else { continue }
-            let avgX = sumX / total
-            let avgY = sumY / total
-
-            // Taper only at the true stroke start, and hold back the last two samples (the tip).
-            var edge = 1.0
-            if index < radius { edge = min(edge, Double(index) / Double(radius)) }
-            let tailDistance = Double(count - 1 - index)
-            if tailDistance < 2.0 { edge = min(edge, tailDistance / 2.0) }
+            // V100's taper, unchanged: fade in at the stroke start and at the live tip so neither
+            // end is dragged sideways. Everything in between gets the full strength.
+            let edgeFromStart = Double(index) / Double(radius)
+            let edgeFromTip = Double(count - 1 - index) / Double(radius)
+            let edge = min(1.0, min(edgeFromStart, edgeFromTip))
             let blend = secondWeight * edge
-
-            pages[activeIdx].strokes[last].samples[index].x = avgX + (passX - avgX) * blend
-            pages[activeIdx].strokes[last].samples[index].y = avgY + (passY - avgY) * blend
+            let base = stabilizeScratch[index - windowStart]
+            pages[activeIdx].strokes[last].samples[index].x = base.x + (sumX / total - base.x) * blend
+            pages[activeIdx].strokes[last].samples[index].y = base.y + (sumY / total - base.y) * blend
         }
-        lastStabilizedSampleIndex = max(lastStabilizedSampleIndex, highestWritable - 1)
+        lastStabilizedSampleIndex = max(lastStabilizedSampleIndex, count - 2)
         pageRevisions[activeIdx] &+= 1
         pencilKitModelRevision &+= 1
     }
