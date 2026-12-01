@@ -20554,8 +20554,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let t = CGFloat(step) / CGFloat(perLeg)
             let p = CGPoint(x: sweepB.0.x + (sweepB.1.x - sweepB.0.x) * t,
                             y: sweepB.0.y + (sweepB.1.y - sweepB.0.y) * t)
-            let template = samples[min(samples.count - 1,
-                                       samples.count / 2 + step * samples.count / max(1, perLeg * 2))]
+            // V117 fix: split into typed sub-expressions — the nested min/max arithmetic
+            // alone made the Swift type checker exceed its time budget.
+            let stride: Int = samples.count / max(1, perLeg * 2)
+            let offset: Int = step * stride
+            let rawIndex: Int = samples.count / 2 + offset
+            let lastIndex: Int = samples.count - 1
+            let template: StrokeSample = samples[min(lastIndex, rawIndex)]
             var sample = template
             sample.x = Double(p.x / pageWidth)
             sample.y = Double(p.y / (pageWidth * aspect))
