@@ -364,8 +364,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     /// V117 (#11): The host decides whether a size change needs an in-window confirmation
     /// (page already has content). Returning `true` keeps this window open.
     var shouldConfirmResize: ((PageTemplateDescriptor) -> Bool)?
-    private var inlineConfirmOverlay: UIView?
-    private var pendingInlineDescriptor: PageTemplateDescriptor?
     /// Called when the user requests importing a custom template from Photos or Files.
     /// Parameters: `(source: AddPageImportSource, categoryID: String)`
     var onRequestImportTemplate: ((AddPageImportSource, String) -> Void)?
@@ -1378,13 +1376,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private var activeSettingsWindow: TemplateSettingsWindow?
 
-    /// V117 (#10): the small windows open as speech bubbles attached to the tapped row.
-    private func presentSettingsWindow(_ window: TemplateSettingsWindow,
-                                       anchoredTo source: UIView? = nil) {
+    /// V118 fix: the small windows are centred cards again (V116 behaviour) instead of speech
+    /// bubbles hanging off a row — bubbles made them look different from every other window.
+    private func presentSettingsWindow(_ window: TemplateSettingsWindow) {
         dismissSettingsWindow(animated: false)
         activeSettingsWindow = window
         window.onClose = { [weak self] in self?.activeSettingsWindow = nil }
-        window.present(in: self, anchoredTo: source)
+        window.present(in: self)
     }
 
     private func dismissSettingsWindow(animated: Bool) {
@@ -1420,7 +1418,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.refreshAllCategoryPreviews()
             self.setNeedsLayout()
         }
-        presentSettingsWindow(window, anchoredTo: sizeRowButton)
+        presentSettingsWindow(window)
     }
 
     @objc private func openOrientationWindow() {
@@ -1443,7 +1441,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.refreshAllCategoryPreviews()
             self.setNeedsLayout()
         }
-        presentSettingsWindow(window, anchoredTo: orientationRowButton)
+        presentSettingsWindow(window)
     }
 
     @objc private func openThicknessWindow() {
@@ -1457,7 +1455,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.refreshHeroAndSettings(animated: false)
             self.refreshAllCategoryPreviews()
         }
-        presentSettingsWindow(window, anchoredTo: lineThicknessRowButton)
+        presentSettingsWindow(window)
     }
 
     /// Builds the descriptor of the currently selected template (without committing it).
@@ -1559,6 +1557,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             let swatchColor = selectedColor == .custom
                 ? (PaperHexColor.color(fromHex: customColorHex) ?? .white)
                 : selectedColor.backgroundColor
+            colorRowButton.leadingSwatchIsTrailing = true
             colorRowButton.setLeadingSwatch(swatchColor)
             colorRowButton.isEnabled = true
             colorRowButton.menu = buildColorMenu()
@@ -2186,15 +2185,24 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     /// V117 (#10): Slot index (0 ... count) for a horizontal drag position inside a category.
+    ///
+    /// The slot comes from the FIXED resting geometry (`sidePad + i * (cardW + cardGap)`) rather
+    /// than from live `card.frame`s. While a drag is running the cards are repeatedly re-laid out
+    /// and the dragged card itself sits at an arbitrary slot, so reading the live frames made the
+    /// target jump around on every move (the card "landed somewhere" instead of between two
+    /// templates).
     private func insertionIndex(in entry: CategorySectionEntry, atX x: CGFloat) -> Int {
-        var index = entry.cards.count
-        for (i, card) in entry.cards.enumerated() where card !== draggingPaperSource?.card {
-            if x < card.frame.midX {
-                index = i
-                break
-            }
+        let sidePad: CGFloat = 22
+        let cardW: CGFloat = 112
+        let cardGap: CGFloat = 12
+        let count = draggingPaperSource?.categoryID == entry.categoryID
+            ? max(0, entry.cards.count - 1) : entry.cards.count
+        guard count > 0 else { return 0 }
+        for i in 0..<count {
+            let centre = sidePad + CGFloat(i) * (cardW + cardGap) + cardW * 0.5
+            if x < centre { return i }
         }
-        return max(0, min(entry.cards.count, index))
+        return count
     }
 
     /// V117 (#10): A slim dark-green insertion bar marks exactly WHERE the template will land,
@@ -2207,11 +2215,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperDropIndicatorView.backgroundColor = UIColor(red: 0.11, green: 0.38, blue: 0.21, alpha: 1)
         let stride: CGFloat = 112 + 12
         let sidePad: CGFloat = 22
-        var x = sidePad + CGFloat(slot) * stride - 7
-        if let last = entry.cards.last {
-            x = min(x, last.frame.maxX + 7)
-        }
-        paperDropIndicatorView.frame = CGRect(x: x, y: 6, width: 3,
+        // Gap position: before slot 0 sits at the left pad, otherwise between two cards.
+        let x = sidePad + CGFloat(slot) * stride - 7
+        paperDropIndicatorView.frame = CGRect(x: max(2, x), y: 6, width: 3,
                                               height: max(20, entry.cardsScroll.bounds.height - 12))
         paperDropIndicatorView.isHidden = false
         entry.cardsScroll.bringSubviewToFront(paperDropIndicatorView)
@@ -2371,21 +2377,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         closeButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
         confirmButton.frame = CGRect(x: panelW - 14 - btnSide, y: btnY, width: btnSide, height: btnSide)
 
-        // V117 (#11): the in-window confirmation card lives above the whole panel.
-        if let card = inlineConfirmOverlay {
-            let cardW = min(panelW - 60, 460)
-            let cardH: CGFloat = 214
-            let panelCentre = panel.frame
-            card.frame = CGRect(x: panelCentre.midX - cardW / 2,
-                                y: panelCentre.midY - cardH / 2,
-                                width: cardW, height: cardH)
-            let inPad: CGFloat = 22
-            card.viewWithTag(11702)?.frame = CGRect(x: inPad, y: 20, width: cardW - inPad * 2, height: 24)
-            card.viewWithTag(11703)?.frame = CGRect(x: inPad, y: 50, width: cardW - inPad * 2, height: 76)
-            let btnW = (cardW - inPad * 3) / 2
-            card.viewWithTag(11704)?.frame = CGRect(x: inPad, y: cardH - 66, width: btnW, height: 46)
-            card.viewWithTag(11705)?.frame = CGRect(x: inPad * 2 + btnW, y: cardH - 66, width: btnW, height: 46)
-        }
         editDoneButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
         let delFitW = ceil(deleteSelectedButton.sizeThatFits(CGSize(width: 170, height: btnSide)).width)
         let delW = max(104, min(156, delFitW + 6))
@@ -2846,12 +2837,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     @objc private func confirmTapped() {
         let desc = currentDescriptor
-        // V117 (#11): When the paper SIZE of a page with content changes, the confirmation
-        // appears INSIDE this window — the window never closes and re-opens.
+        // V118 fix: the paper-size confirmation is a SYSTEM ALERT again (it briefly was an
+        // in-window card). It is the platform-standard "this changes your content" dialog.
         if let shouldConfirm = shouldConfirmResize?(desc), shouldConfirm {
-            presentResizeConfirmationInline(for: desc)
+            presentResizeConfirmationAlert(for: desc)
             return
         }
+        commitConfirmedDescriptor(desc)
+    }
+
+    private func commitConfirmedDescriptor(_ desc: PageTemplateDescriptor) {
         PageTemplateStore.shared.recordUsed(desc)
         dismissAnimated { [weak self] in
             self?.onConfirm?(desc)
@@ -2859,83 +2854,23 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
-    /// V117 (#11): Window-internal confirmation card (not a system alert).
-    private func presentResizeConfirmationInline(for desc: PageTemplateDescriptor) {
-        inlineConfirmOverlay?.removeFromSuperview()
-        let card = UIView()
-        card.backgroundColor = AppTheme.surface
-        card.layer.cornerRadius = 16
-        card.layer.cornerCurve = .continuous
-        card.layer.shadowColor = UIColor.black.cgColor
-        card.layer.shadowOpacity = 0.20
-        card.layer.shadowRadius = 18
-        card.layer.shadowOffset = CGSize(width: 0, height: 8)
-        addSubview(card)
-        inlineConfirmOverlay = card
-
-        let title = UILabel()
-        title.text = "Seitengröße ändern?"
-        title.font = AppTheme.futuraDemi(16)
-        title.textColor = AppTheme.ink
-        title.textAlignment = .center
-        title.tag = 11702
-        card.addSubview(title)
-
-        let body = UILabel()
-        body.text = "Inhalte könnten danach nicht mehr wie gewünscht angeordnet sein. Alles wird proportional von oben links mitskaliert."
-        body.font = AppTheme.futuraMedium(13)
-        body.textColor = AppTheme.muted
-        body.textAlignment = .center
-        body.numberOfLines = 0
-        body.tag = 11703
-        card.addSubview(body)
-
-        let cancel = RoundedActionButton(title: "Abbrechen", showsChevron: false)
-        cancel.tag = 11704
-        cancel.addTarget(self, action: #selector(inlineResizeCancelled), for: .touchUpInside)
-        card.addSubview(cancel)
-
-        let proceed = RoundedActionButton(title: "Weiter", showsChevron: false)
-        proceed.tag = 11705
-        proceed.addTarget(self, action: #selector(inlineResizeConfirmed(_:)), for: .touchUpInside)
-        card.addSubview(proceed)
-
-        card.tag = 11701
-        card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        card.alpha = 0
-        UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.86,
-                       initialSpringVelocity: 0.2,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            card.transform = .identity
-            card.alpha = 1
-        }
-        pendingInlineDescriptor = desc
-        setNeedsLayout()
-        layoutIfNeeded()
-    }
-
-    @objc private func inlineResizeCancelled() {
-        pendingInlineDescriptor = nil
-        guard let card = inlineConfirmOverlay else { return }
-        UIView.animate(withDuration: 0.18, animations: {
-            card.alpha = 0
-            card.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        }) { _ in
-            card.removeFromSuperview()
-        }
-        inlineConfirmOverlay = nil
-    }
-
-    @objc private func inlineResizeConfirmed(_ sender: UIButton) {
-        guard let desc = pendingInlineDescriptor else { return }
-        pendingInlineDescriptor = nil
-        inlineConfirmOverlay?.removeFromSuperview()
-        inlineConfirmOverlay = nil
-        PageTemplateStore.shared.recordUsed(desc)
-        dismissAnimated { [weak self] in
-            self?.onConfirm?(desc)
-            self?.onDismiss?()
-        }
+    /// Native `UIAlertController` confirmation for a paper-size change with existing content.
+    private func presentResizeConfirmationAlert(for desc: PageTemplateDescriptor) {
+        let alert = UIAlertController(
+            title: "Seitengröße ändern?",
+            message: "Inhalte könnten danach nicht mehr wie gewünscht angeordnet sein. "
+                + "Alles wird proportional von oben links mitskaliert.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Weiter", style: .default) { [weak self] _ in
+            guard let self else { return }
+            self.commitConfirmedDescriptor(desc)
+        })
+        // Present from the top-most presenter so the alert is not added to a window that is
+        // already being dismissed.
+        var presenter: UIViewController? = window?.rootViewController
+        while let next = presenter?.presentedViewController { presenter = next }
+        presenter?.present(alert, animated: true)
     }
 
     @objc private func enterEditModeTapped() {

@@ -353,8 +353,11 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         rightMarginLineLayer.lineJoin = marginLineLayer.lineJoin
         layer.addSublayer(rightMarginLineLayer)
 
-        boxLayer.strokeColor = Self.darkGreen.cgColor
-        boxLayer.fillColor = Self.darkGreen.withAlphaComponent(0.16).cgColor
+        // V118 fix: the box is GREEN like every other app accent. It kept its old blue tint
+        // because `Self.darkGreen` was only used for the lines while the box kept `systemBlue`
+        // semantics elsewhere.
+        boxLayer.strokeColor = ZoomViewPanelView.previewAccent.cgColor
+        boxLayer.fillColor = ZoomViewPanelView.previewAccent.withAlphaComponent(0.16).cgColor
         boxLayer.lineWidth = 2.8
         boxLayer.lineJoin = .round
         layer.addSublayer(boxLayer)

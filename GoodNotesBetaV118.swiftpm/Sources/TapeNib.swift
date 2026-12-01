@@ -66,12 +66,34 @@ enum TapeNib {
 
     /// V114: Returns the exact convex polygons forming this tape stroke,
     /// shared 1:1 between Metal GPU tessellation and Core Graphics paths.
+    ///
+    /// V117 (#): The two trailing entries are the START and END caps — consumers that build a
+    /// quad strip must use `sweptSections` instead, because the caps would make the strip jump
+    /// back from the tape's end to its start (the old translucent "shadow bridge").
     static func sweptPolygons(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> [[CGPoint]] {
-        guard !points.isEmpty else { return [] }
+        let core = sweptCore(points: points, height: height, rolls: rolls)
+        var polygons = core.sections
+        if let firstCap = core.firstCap, firstCap.count >= 3 { polygons.append(firstCap) }
+        if let lastCap = core.lastCap, lastCap.count >= 3 { polygons.append(lastCap) }
+        return polygons
+    }
+
+    /// V117 (#): The ORDERED cross-sections of the tape only — every entry is exactly one
+    /// 24-point ring, and consecutive entries are neighbours along the stroke. This is the only
+    /// sequence that can be stripped into a non-overlapping ribbon (a translucent shadow drawn
+    /// from the hulls double-blends into dark ovals and, once the caps are appended, draws a
+    /// band straight back from the end to the start).
+    static func sweptSections(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> [[CGPoint]] {
+        sweptCore(points: points, height: height, rolls: rolls).sections
+    }
+
+    private static func sweptCore(points: [CGPoint], height: CGFloat, rolls: [CGFloat])
+        -> (sections: [[CGPoint]], firstCap: [CGPoint]?, lastCap: [CGPoint]?) {
+        guard !points.isEmpty else { return ([], nil, nil) }
         let minDistance = max(1.5, height * 0.12)
         let keptIndices = StrokePointDecimator.indices(points, minDistance: minDistance)
-        var polygons: [[CGPoint]] = []
-        polygons.reserveCapacity(keptIndices.count + 2)
+        var sections: [[CGPoint]] = []
+        sections.reserveCapacity(keptIndices.count)
         var previous: [CGPoint] = []
         var firstCap: [CGPoint]?
         var lastCap: [CGPoint]?
@@ -84,17 +106,9 @@ enum TapeNib {
                 firstCap = current
             }
             lastCap = current
-            if polygon.count >= 3 { polygons.append(polygon) }
+            if polygon.count >= 3 { sections.append(polygon) }
             previous = current
         }
-        // V117: The end caps are DELIBERATELY not appended to `polygons` any more.
-        // Consumers build a quad strip between CONSECUTIVE polygons; with the caps at the
-        // array's end the last strip section connected the tape's END back to its START,
-        // which drew a translucent shadow bridge between both ends. `polygons.first`
-        // already contains the full first outline and `polygons.last` the full last one,
-        // so the ends stay closed without a separate cap entry.
-        _ = firstCap
-        _ = lastCap
-        return polygons
+        return (sections, firstCap, lastCap)
     }
 }

@@ -131,10 +131,12 @@ final class RoundedActionButton: AccessoryButton {
     var usesFullPillCorners = true { didSet { setNeedsLayout() } }
     var customCornerRadius: CGFloat = 22 { didSet { setNeedsLayout() } }
 
-    /// V116 (#8): Shows the selected paper colour as a small circle directly before the
-    /// option text (used by "Papierfarbe").
-    /// V117 (#10): The paper-colour circle belongs at the very LEFT edge of the row, far away
-    /// from the label text — matching the "colour dot next to nothing" look of the design.
+    /// Adds a colour dot to a settings row.
+    ///
+    /// V118 fix: the dot follows the OTHER visible text of the row (the value at the right, e.g.
+    /// "Creme") and sits immediately LEFT of it — NOT at the far left edge, next to the option
+    /// title. `layoutSubviews` positions it there.
+    var leadingSwatchIsTrailing = false
     func setLeadingSwatch(_ color: UIColor?) {
         if let color {
             let dot = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { ctx in
@@ -228,17 +230,7 @@ final class RoundedActionButton: AccessoryButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = usesFullPillCorners ? (bounds.height / 2) : customCornerRadius
-        let leftX: CGFloat
-        if hasLeadingIcon {
-            let iconSize: CGFloat = 22
-            // V117 (#10): a colour swatch sits at the far LEFT of the row, next to nothing —
-            // never squeezed against the option text.
-            leadingIcon.frame = CGRect(x: 16, y: (bounds.height - iconSize) * 0.5,
-                                       width: iconSize, height: iconSize)
-            leftX = leadingIcon.frame.maxX + 12
-        } else {
-            leftX = 17
-        }
+        let leftX: CGFloat = 17
         var rightEdge = bounds.width - 17
         if showsArrow {
             arrow.frame = CGRect(x: bounds.width - 32, y: (bounds.height - 16) * 0.5,
@@ -257,6 +249,21 @@ final class RoundedActionButton: AccessoryButton {
             titleText.frame = CGRect(x: leftX, y: 0,
                                      width: max(20, rightEdge - leftX),
                                      height: bounds.height)
+        }
+        if hasLeadingIcon {
+            let iconSize: CGFloat = 22
+            if leadingSwatchIsTrailing && hasDetailValue {
+                // V118: the paper-colour dot sits directly LEFT of the value text ("Creme").
+                leadingIcon.frame = CGRect(x: max(leftX, detailText.frame.minX - iconSize - 8),
+                                           y: (bounds.height - iconSize) * 0.5,
+                                           width: iconSize, height: iconSize)
+            } else {
+                leadingIcon.frame = CGRect(x: leftX, y: (bounds.height - iconSize) * 0.5,
+                                           width: iconSize, height: iconSize)
+                titleText.frame.origin.x = leadingIcon.frame.maxX + 8
+                titleText.frame.size.width = max(20, (hasDetailValue
+                    ? detailText.frame.minX - 8 : rightEdge) - titleText.frame.minX)
+            }
         }
     }
 }
