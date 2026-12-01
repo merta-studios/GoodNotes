@@ -100,17 +100,26 @@ struct DocumentPagesLayout {
     func widestVisiblePageSize(minY: CGFloat, maxY: CGFloat) -> CGSize? {
         guard !pageSizes.isEmpty else { return nil }
         let range = visiblePageRange(minY: minY, maxY: maxY, prefetch: 0)
+        // V120: A page must be GENUINELY on screen, not just grazing an edge with a few points.
+        // Taking the 1-point overlap as "visible" meant that slowly scrolling a wide sheet off
+        // flipped the zoom-out limit the instant its last pixel touched the viewport — and back
+        // again one frame later. That flip-flop was the visible "constant jumping".
+        let bandHeight = max(1, maxY - minY)
+        let minOverlap = max(120, bandHeight * 0.18)
         var widest: CGSize?
         for idx in range {
             let r = localRect(forPage: idx)
-            // Vertical overlap is what "im Sichtbereich sichtbar" means; the gap alone never
-            // qualifies a page, so an off-screen neighbour can never shrink the zoom-out limit.
-            guard r.maxY > minY + 1, r.minY < maxY - 1 else { continue }
+            let overlap = min(maxY, r.maxY) - max(minY, r.minY)
+            guard overlap >= minOverlap else { continue }
             if widest == nil || r.width > (widest?.width ?? 0) {
                 widest = r.size
             }
         }
-        return widest
+        // Nothing qualifies (e.g. exactly between two pages): fall back to the nearest page so
+        // the limit never collapses to nil mid-scroll.
+        guard widest == nil else { return widest }
+        let near = localRect(forPage: pageIndex(containingLocalY: (minY + maxY) * 0.5))
+        return near.size
     }
 
     /// V107 (#7): Returns the horizontal `[minX, maxX]` envelope in `fingerScrollContent` coordinates
