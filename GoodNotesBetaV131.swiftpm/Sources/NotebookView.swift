@@ -2448,9 +2448,105 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         bringSubviewToFront(hoverOverlay)
         applyTheme()
+        installLatencyProbe()
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    // MARK: - V131 TEMPORARY LATENCY PROBE (remove once the delay is solved)
+
+    /// Shows, live on screen, exactly what happens to ink and paper during a gesture.
+    ///
+    /// Reason this exists: every attempt so far guessed at the cause. Three numbers settle it.
+    ///   1. GAP - how far the ink frame and the paper rectangle are apart, right now, in points.
+    ///      If this is ~0 while the user sees the contents lag, the problem is NOT geometric.
+    ///   2. RENDER - how many times the Metal canvas actually re-rendered in the last second.
+    ///      If this is far below the display rate, frames are being skipped, not just delayed.
+    ///   3. PATH - which of the two movement paths is currently driving (`scroll` vs `pan`).
+    ///      `invalidateInk` does nothing when the Metal engine is active, so the two paths
+    ///      cannot be treated as one.
+    private var latencyProbe: UILabel?
+    private var probeRenderTimes: [CFTimeInterval] = []
+    private var probeSkipCount = 0
+    private var probeScrollCount = 0
+    private var probePanCount = 0
+    private var probeLastFrameNumber = 0
+    private var probeDisplayLink: CADisplayLink?
+
+    func installLatencyProbe() {
+        guard latencyProbe == nil else { return }
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .white
+        label.backgroundColor = UIColor(red: 0, green: 0, blue: 0, alpha: 0.62)
+        label.layer.cornerRadius = 6
+        label.layer.masksToBounds = true
+        label.textAlignment = .left
+        label.isUserInteractionEnabled = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+        ])
+        latencyProbe = label
+        metalCanvasView.onProbeRender = { [weak self] in self?.probeNoteRender() }
+        metalCanvasView.onProbeSkip = { [weak self] in self?.probeNoteSkip() }
+        let link = CADisplayLink(target: self, selector: #selector(probeTick))
+        link.add(to: .main, forMode: .common)
+        probeDisplayLink = link
+    }
+
+    /// Called from the Metal canvas path every time a frame is really rendered.
+    func probeNoteRender() {
+        probeRenderTimes.append(CACurrentMediaTime())
+    }
+
+    /// Called when the canvas wanted to render but the drawable pool was busy and it skipped.
+    func probeNoteSkip() {
+        probeSkipCount += 1
+    }
+
+    func probeNoteScrollCallback() { probeScrollCount += 1 }
+    func probeNotePanUpdate() { probePanCount += 1 }
+
+    @objc private func probeTick() {
+        guard let label = latencyProbe else { return }
+        let now = CACurrentMediaTime()
+        probeRenderTimes.removeAll { now - $0 > 1.0 }
+
+        // 1. The gap between where the ink was drawn and where the paper actually is.
+        let ink = metalCanvasView.pageScreenFrame
+        let paper = currentMetalPageScreenFrame(usePresentation: false)
+        let gaps = hypot(ink.minX - paper.minX, ink.minY - paper.minY)
+
+        var facing = 0.0
+        if let presScroll = fingerScrollView.layer.presentation(),
+           let presContent = fingerScrollContent.layer.presentation(),
+           let presSheet = activePaperSheet.layer.presentation(),
+           let presSelf = layer.presentation() {
+            let inScroll = presContent.convert(presSheet.frame, to: presScroll)
+            let onScreen = presScroll.convert(inScroll, to: presSelf)
+            facing = hypot(onScreen.minX - ink.minX, onScreen.minY - ink.minY)
+        }
+
+        let rate = probeRenderTimes.count
+        let lines = [
+            "V131 LATENZ-SONDE",
+            String(format: "Lücke Modell:  %.2f pt", gaps),
+            String(format: "Lücke sichtbar: %.2f pt", facing),
+            "Renders/s:      \(rate)",
+            "Übersprungen:   \(probeSkipCount)",
+            "Scroll-CB/s:    \(probeScrollCount)",
+            "Pan-Updates/s:  \(probePanCount)",
+            "Pfad:           \(probePanCount > probeScrollCount ? "PAN/ZOOM" : "SCROLL")",
+        ]
+        label.text = lines.joined(separator: "\n")
+        probeSkipCount = 0
+        probeScrollCount = 0
+        probePanCount = 0
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -15748,6 +15844,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === fingerScrollView { probeNoteScrollCallback() }
         let userActivelyScrolling = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
         if scrollView === compactStickyScroll {
             if userActivelyScrolling {
@@ -16657,6 +16754,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return pageFrame
     }
 
+    /// V131: the geometry the ink is drawn from.
+    ///
+    /// While Core Animation is interpolating (settle, bounce, page jump) the presentation layer IS
+    /// the on-screen truth and is used directly. Otherwise the position is computed from `pan` and
+    /// `zoom` — the same two values that move the paper — instead of being read back out of the
+    /// sheet. Reading it back made the alignment loop circular and hid any real offset.
+    private func sheetFrameForInk() -> CGRect {
+        if isCoreAnimationSettling {
+            return currentMetalPageScreenFrame(usePresentation: true)
+        }
+        return pageFrame
+    }
+
     private func syncMetalCanvasGeometry(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
         if metalCanvasView.frame != bounds {
@@ -16669,7 +16779,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // exactly on the sliding paper instead of jumping to the destination first.
         // V120: presentation geometry ONLY while Core Animation interpolates. Outside an
         // animation `presentation()` returns the last rendered frame = one frame of lag.
-        let sheetFrame = currentMetalPageScreenFrame(usePresentation: isCoreAnimationSettling)
+        let sheetFrame = sheetFrameForInk()
         metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
         // V130 — THE PAPER FOLLOWS THE INK, NOT THE OTHER WAY ROUND.
         //
@@ -16704,6 +16814,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Never fight a Core Animation animation: it IS the on-screen truth.
         guard !isCoreAnimationSettling else { return }
         guard !settlingFingerScrollInsets, !isAnimatingPageJump else { return }
+        // V131: this is a verification, not a correction.
+        //
+        // `currentMetalPageScreenFrame()` derives the ink frame FROM `activePaperSheet`, so writing
+        // the sheet from that value was a closed loop that could never move anything. The ink frame
+        // now comes from `pageFrame` (`pan`/`zoom`), which is independent of the sheet — so the two
+        // are genuinely comparable and the probe can report the real difference.
+        //
         // `inkFrame` is in THIS view's coordinates, `activePaperSheet.frame` is relative to
         // `fingerScrollContent` (which carries the zoom transform), so the rect has to be
         // converted before it can be compared or assigned.
@@ -16849,6 +16966,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // tick — measured well under a frame, and the alternative is a permanent one-frame
             // trail, which is far worse.
             metalCanvasView.updatePageScreenFrame(presPaper, syncWithTransaction: true)
+            probeNoteRender()
             selectionOverlay.paper = presPaper
             selectionOverlay.visibleViewport = effectiveTableVisibleViewport
             if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
@@ -20666,10 +20784,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gesturePan = CGPoint(x: center.x - canvasRect.midX - pageX * zoom,
                                  y: center.y - canvasRect.midY - pageY * zoom)
             pan = rubberBand(gesturePan)
+            probeNotePanUpdate()
             recognizerPinchCenter = center
             panVelocity = .zero
             updateLaserVisibleRegion()
-            invalidateInk(bounds)
+            // V131 — THE MISSING RENDER.
+            //
+            // `invalidateInk` only bumps `pendingInkRect`; when the Metal engine is active its
+            // `setNeedsDisplay` branch is never reached, so nothing renders here at all. The paper
+            // moved (it is a layer property), the ink did not — it waited for whatever next called
+            // `renderMetalCanvases`. That is the lag during pinch and during the spring, and it is
+            // a different path from the finger-drag, which is why it survived every fix aimed at
+            // the scroll callback.
+            if isMetalEngineActive {
+                syncMetalCanvasGeometry(syncWithTransaction: true)
+            } else {
+                invalidateInk(bounds)
+            }
             if hoverActive { updateHoverCursor(updateLaser: false) }
             updateSelectionOverlay()
         case .ended, .cancelled, .failed:

@@ -55,6 +55,9 @@ final class MetalVectorCanvasView: UIView {
 
     /// Optional extra clip rect in this view's point space (e.g. Zoom View aperture).
     var extraClipRect: CGRect? = nil
+    /// V131 temporary probe hooks (wired by NotebookView; nil has no effect).
+    var onProbeRender: (() -> Void)?
+    var onProbeSkip: (() -> Void)?
 
     private var pendingDisplayLinkRender: Bool = false
     private var displayLink: CADisplayLink?
@@ -178,12 +181,14 @@ final class MetalVectorCanvasView: UIView {
             // are in flight we simply skip THIS frame and let the display link draw the next one.
             // Skipping a frame is invisible; stalling the main thread is not.
             guard inFlightSemaphore.wait(timeout: .now()) == .success else {
+                onProbeSkip?()
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
                 return
             }
         } else {
             guard inFlightSemaphore.wait(timeout: .now()) == .success else {
+                onProbeSkip?()
                 // GPU already has 3 frames in flight -> never stall the main thread or touch queue.
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
@@ -257,6 +262,7 @@ final class MetalVectorCanvasView: UIView {
                 cmdBuf.present(drawable)
                 cmdBuf.commit()
             }
+            onProbeRender?()
             return
         }
 
@@ -406,6 +412,7 @@ final class MetalVectorCanvasView: UIView {
             cmdBuf.present(drawable)
             cmdBuf.commit()
         }
+        onProbeRender?()
     }
 
     private func encodeFullscreenTextureBlit(
