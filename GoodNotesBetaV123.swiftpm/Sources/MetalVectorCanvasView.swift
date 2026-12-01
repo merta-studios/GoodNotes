@@ -171,7 +171,13 @@ final class MetalVectorCanvasView: UIView {
         // V115: ALWAYS acquire the triple-buffer semaphore BEFORE nextDrawable() (WWDC Metal best practice)
         // so we never starve CAMetalLayer's drawable pool or force ProMotion down to 60 Hz!
         if syncWithTransaction {
-            guard inFlightSemaphore.wait(timeout: .now() + .milliseconds(16)) == .success else {
+            // V123 (LAG): This used to block the main thread for up to 16 ms waiting for a
+            // drawable. Inside a scroll/zoom callback that is a whole frame of latency bought
+            // with a stall — on ProMotion it drops the gesture to 60 Hz and every dropped frame
+            // reads as rubber. The semaphore only guards the triple-buffer pool, so if all three
+            // are in flight we simply skip THIS frame and let the display link draw the next one.
+            // Skipping a frame is invisible; stalling the main thread is not.
+            guard inFlightSemaphore.wait(timeout: .now()) == .success else {
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
                 return
