@@ -552,6 +552,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var fingerInsetSettleRetry: Timer?
     // V124: V116's inset settle spring latches this (guards page switching + projection).
     private var settlingFingerScrollInsets = false
+    /// V125: Cheap key for "which pages are in view at what resolution". Lets the scroll path
+    /// skip the passive-page rebuild while nothing relevant changed — that rebuild does slot
+    /// layout and bitmap work, and running it on every scroll frame is what made panning and
+    /// zooming feel one beat behind the paper.
+    private var lastVisibleBandKey: Int = -1
     // V123: our own page-jump animation (see `startCanvasOffsetAnimation`).
     private var canvasOffsetAnimation: CADisplayLink?
     private var canvasOffsetAnimationFrom: CGPoint = .zero
@@ -15083,6 +15088,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V104 (#14) / V107 (#3): Virtualizes passive pages + background-only page shadows; wipes
     /// recycled slot bitmaps BEFORE repositioning so fast scrolling down NEVER flashes old pages!
+    /// V125: Key describing which pages are currently in view, plus a coarse zoom bucket.
+    ///
+    /// Deliberately does NOT include the scroll position itself: passive slots live inside
+    /// `fingerScrollContent`, they are moved by the scroll view automatically. Only the SET of
+    /// pages has to change (and their bitmap resolution at a new zoom level). Keying on the
+    /// offset would defeat the cache entirely.
+    private func visibleBandKey() -> Int {
+        let doc = documentFrame
+        let invZoom = 1 / max(0.01, zoom)
+        let visMinY = (canvasRect.minY - doc.minY) * invZoom
+        let visMaxY = (canvasRect.maxY - doc.minY) * invZoom
+        let first = documentLayout.pageIndex(containingLocalY: visMinY)
+        let last = documentLayout.pageIndex(containingLocalY: visMaxY)
+        // Coarse zoom bucket so a real zoom change still rebuilds the bitmaps.
+        let zoomBucket = Int((zoom * 200).rounded())
+        return (first &* 4096 &+ last) &* 8192 &+ (zoomBucket & 8191)
+    }
+
     private func updateVisiblePassivePages(forceRefresh: Bool = false) {
         guard pageSize.width > 0, pageSize.height > 0, canvasRect.height > 0 else { return }
         if pages.count <= 1 {
@@ -15096,7 +15119,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 passivePageSlots.removeAll()
             }
             syncPageShadowBackdrops(visibleRange: 0...0)
+            lastVisibleBandKey = -1
             return
+        }
+        // V125: nothing relevant changed -> the existing slots are already correct AND already
+        // positioned (they are children of the scrolling content, not of the screen).
+        if !forceRefresh {
+            let key = visibleBandKey()
+            if key == lastVisibleBandKey { return }
+            lastVisibleBandKey = key
         }
 
         // V120: the zoom-out floor follows what is on screen, but it is only WRITTEN at rest.
@@ -15525,9 +15556,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V91 (#38): Keep selection restoration deferred until the 0.28s
             // bounce-back inset settle finishes so the selection never lags or detaches!
             settlingFingerScrollInsets = true
-            if isMetalEngineActive {
-                startMetalPresentationTracking(duration: 0.42)
-            }
+            // V125 (delay): no parallel presentation follower here. The animation block below
+            // calls `adoptFingerScrollViewState` on every frame of the spring, and adopt already
+            // presents the Metal frame inside that same transaction. Starting the follower as well
+            // meant two renderers per frame — the visible delay while the sheet settles.
+            // (Deliberately no `startMetalPresentationTracking` here: see comment above.)
             // V116 (#1, #10): Slightly longer, critically damped settle so the elastic
             // return reads as a glide rather than a snap-back.
             UIView.animate(withDuration: 0.34, delay: 0,
@@ -15888,16 +15921,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             panRec.isEnabled = false
             panRec.isEnabled = true
         }
-        if let savedOffset = lastMultiTouchZoomOffset,
-           let savedScale = lastMultiTouchZoomScale,
-           abs(savedScale - scale) < 0.08,
-           hypot(scrollView.contentOffset.x - savedOffset.x,
-                 scrollView.contentOffset.y - savedOffset.y) > 6.0 {
-            syncingFingerScrollView = true
-            scrollView.setContentOffset(savedOffset, animated: false)
-            syncingFingerScrollView = false
-            adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
-        }
+        // V125 ("das Zurückspringen ist wieder da").
+        //
+        // This block was V116's answer to "one pinch finger lifts slightly before the other and
+        // leaves a residual one-finger scroll". It compares the live offset with a snapshot taken
+        // at pinch start and, if they differ by more than 6 pt, HARD-SETS the offset back to the
+        // snapshot with `animated: false`.
+        //
+        // It runs immediately BEFORE the settle spring below — so the sequence the user sees is:
+        // pinch ends, sheet starts to land, offset is teleported backwards, spring then animates
+        // from the teleported position. That is exactly "it slides back shortly before it should
+        // land smoothly". The residual scroll is already cancelled by the pan-recognizer reset a
+        // few lines above (`isEnabled = false / true`), which is the correct tool for it.
         zoomAnchorDocPoint = nil
         zoomAnchorTouchCount = 0
         lastMultiTouchZoomOffset = nil
@@ -20319,7 +20354,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     ((before.y + after.y) / 2 - liveRawSamples[index].y) * firstWeight
             }
         }
-        for index in max(1, count - 2 * radius - 2)..<(count - 1) {
+        for index in max(1, first)..<(count - 1) {
             let left = max(first, index - radius)
             let right = min(count - 1, index + radius)
             var sumX = 0.0, sumY = 0.0, total = 0.0
@@ -20329,7 +20364,41 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 sumY += stabilizeScratch[neighbor - first].y * weight
                 total += weight
             }
-            let edge = min(1.0, Double(min(index, count - 1 - index)) / Double(radius))
+            // V125 — WHY THE STROKE LOOKED SEGMENTED WHILE DRAWING.
+            //
+            // V116 tapered the blend toward the tip with
+            //     edge = min(1, distanceFromTip / radius)
+            // and only recomputed the window [count-2r-2, count-2]. Two consequences, both
+            // exactly what the user described:
+            //
+            //  1. LIVE: the last ~25 samples (2r+1) were rewritten on EVERY incoming Pencil
+            //     sample, each at a different partial strength. So a band of already-drawn ink
+            //     behind the tip kept being re-combined and corrected, and new artifacts
+            //     appeared in it — "die Segmente werden unsauber kombiniert, dann korrigiert,
+            //     aber dafür kommen neue". 2r+1 = 25 samples is about one grid square, which is
+            //     why it reads as "every third little box".
+            //
+            //  2. AT LIFT: samples that never left the window kept their partial blend
+            //     (edge 0.08 at distance 1, 0.17 at 2, …). The stroke was therefore smoothed
+            //     with a strength that varied wildly along its last few dozen samples — the
+            //     "letztes Paar nicht sauber korrigiert".
+            //
+            // Neither is needed. The taper exists to avoid a visible corner at the very start
+            // of a stroke; there is no reason to taper toward the TIP, because the newest point
+            // is simply the pencil position and is not drawn beyond. So: taper only at the true
+            // stroke start, use the full strength everywhere else, and let the window slide
+            // forward — a sample's value at the moment it leaves the window is now identical to
+            // the value it keeps, so nothing behind the tip changes any more.
+            var edge = 1.0
+            if index < radius {
+                // Keep the stroke's first point pinned so a fast start does not round it off.
+                edge = min(edge, Double(index) / Double(radius))
+            }
+            let tailDistance = Double(count - 1 - index)
+            if tailDistance < 2.0 {
+                // Never fight the pencil itself: the last two samples are the live tip.
+                edge = min(edge, tailDistance / 2.0)
+            }
             let blend = secondWeight * edge
             let base = stabilizeScratch[index - first]
             pages[activeIdx].strokes[last].samples[index].x = base.x + (sumX / total - base.x) * blend
@@ -20339,11 +20408,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pencilKitModelRevision &+= 1
     }
 
-    /// V121: At pencil-lift the live filter has already converged — the last sample is never
-    /// touched while drawing, so there is nothing left to recompute and nothing moves. This only
-    /// clears the per-stroke bookkeeping.
+    /// V125: Re-run the full-strength filter once at pencil-lift so the last samples get the
+    /// same treatment as everything before them.
+    ///
+    /// While drawing, the last two samples are deliberately held back (they are the live pencil
+    /// tip). At lift they are no longer the tip, so the two samples that never received full
+    /// smoothing are exactly the "letztes Paar nicht sauber korrigiert" the user sees. Running
+    /// one more pass here is invisible: the window is trailing, the stroke does not grow any
+    /// more, so this is the final geometry and nothing moves afterwards.
     private func finalizeStrokeStabilization() {
         stabilizedSampleCount = 0
+        let activeIdx = activePageIndex
+        guard pages.indices.contains(activeIdx),
+              let last = pages[activeIdx].strokes.indices.last,
+              liveRawSamples.count == pages[activeIdx].strokes[last].samples.count,
+              liveRawSamples.count >= 4 else { return }
+        let amount = effectiveStabilization(for: pages[activeIdx].strokes[last])
+        guard amount > 0 else { return }
+        stabilizeCurrentStroke(amount: amount)
     }
 
     private var effectiveDrawPageWidth: CGFloat {
