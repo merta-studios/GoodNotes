@@ -1492,6 +1492,16 @@ private final class GreenSidebarPillButton: UIButton {
 
     required init?(coder: NSCoder) { fatalError("Use init(title:showsArrow:)") }
 
+    /// Updates the visible label without rebuilding the button (used by the
+    /// "Alle Seiten" / "Nur Lesezeichen" filter switch).
+    func setTitleText(_ text: String) {
+        guard var cfg = configuration else { return }
+        var titleAttr = AttributedString(text)
+        titleAttr.font = AppTheme.futuraDemi(11.5)
+        cfg.attributedTitle = titleAttr
+        configuration = cfg
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         super.touchesBegan(touches, with: event)
@@ -1794,7 +1804,6 @@ private final class SidebarPageCardView: UIView {
         // is bookmarked, outline when not — WHITE on dark paper, BLACK on light paper (chosen by
         // the actual background at that spot, never by dark mode!).
         bookmarkButton.backgroundColor = .clear
-        bookmarkButton.adjustsImageWhenHighlighted = false
         bookmarkButton.accessibilityLabel = "Lesezeichen"
         bookmarkButton.addTarget(self, action: #selector(bookmarkTapped), for: .touchUpInside)
         addSubview(bookmarkButton)
@@ -1826,13 +1835,18 @@ private final class SidebarPageCardView: UIView {
                    isActive: Bool,
                    isMultiSelect: Bool,
                    isSelected: Bool,
-                   canDelete: Bool) {
+                   canDelete: Bool,
+                   isBookmarked: Bool,
+                   showsBookmarkButton: Bool) {
         self.aspectRatio = max(0.35, min(2.4, aspectRatio))
         self.canDelete = canDelete
         pageNumberLabel.text = "\(pageNumber)"
         isActivePage = isActive
         isMultiSelectMode = isMultiSelect
         isMultiSelected = isSelected
+        isBookmarkedPage = isBookmarked
+        self.showsBookmarkButton = showsBookmarkButton
+        refreshBookmarkButton()
         rebuildMenu()
         setNeedsLayout()
     }

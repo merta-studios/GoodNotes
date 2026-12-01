@@ -28,7 +28,7 @@ enum FountainNib {
     /// ±9 % so the user's width setting is untouched.
     static func inkFlowFactor(force: CGFloat) -> CGFloat {
         let f = max(0, min(1, force))
-        1 + (f - 0.5) * 0.18
+        return 1 + (f - 0.5) * 0.18
     }
 
     static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {

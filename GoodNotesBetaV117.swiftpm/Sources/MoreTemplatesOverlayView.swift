@@ -2375,7 +2375,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         if let card = inlineConfirmOverlay {
             let cardW = min(panelW - 60, 460)
             let cardH: CGFloat = 214
-            card.frame = CGRect(x: panel.midX - cardW / 2, y: panel.midY - cardH / 2,
+            let panelCentre = panel.frame
+            card.frame = CGRect(x: panelCentre.midX - cardW / 2,
+                                y: panelCentre.midY - cardH / 2,
                                 width: cardW, height: cardH)
             let inPad: CGFloat = 22
             card.viewWithTag(11702)?.frame = CGRect(x: inPad, y: 20, width: cardW - inPad * 2, height: 24)
