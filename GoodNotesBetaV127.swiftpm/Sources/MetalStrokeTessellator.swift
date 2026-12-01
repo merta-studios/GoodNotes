@@ -2339,14 +2339,26 @@ final class MetalLiveStrokeCompiler {
             return comp
         }
 
-        // Incremental O(1) tail fast-path for long freehand Ballpoint strokes (>36 samples).
-        let isIncrementalBallpoint = stroke.tool == .fineliner &&
-            stroke.appearance.kind == "ballpoint" &&
-            stroke.appearance.pattern == .solid &&
-            stroke.shape == nil &&
-            !stroke.isNote && !stroke.isImage && !stroke.isText && !stroke.isTable &&
-            !stroke.isClosedFragment && !stroke.wasShapeFragment &&
-            stroke.samples.count > 36
+        // V127 — THIS WAS THE "SEGMENTS THAT ARE NOT JOINED PROPERLY".
+        //
+        // This fast path froze the already-drawn prefix in blocks of 24 samples and then spliced
+        // the newly compiled tail onto it: it searched for the closest capsule of the frozen
+        // prefix and "bridged the micro-gap" by hard-assigning `firstTail.p0 = anchor`.
+        //
+        // Three defects, all visible while drawing:
+        //  1. The prefix was compiled from a TRUNCATED sample array, so the Catmull-Rom tangent at
+        //     the freeze boundary is not the tangent the full stroke has there. Every 24 samples
+        //     the direction therefore changes slightly — a visible kink, i.e. a segment seam.
+        //  2. The splice APPENDED the tail instead of replacing the overlapping region, so the
+        //     last few capsules exist twice: once from the frozen prefix, once from the tail.
+        //     Where they disagree the ink doubles up (darker, thicker) — "unsauber kombiniert".
+        //  3. It only ran for ballpoint, which is exactly the pen used for handwriting, so the
+        //     effect appeared on normal writing and not on the other tools.
+        //
+        // A stroke is cheap to tessellate in full (~0.3 ms for a very long one) and it is the only
+        // way the geometry is a single continuous curve. So the incremental splice is gone; every
+        // frame compiles the stroke from scratch.
+        let isIncrementalBallpoint = false
 
         if isIncrementalBallpoint {
             if let inc = compileIncrementalBallpoint(stroke, aspect: aspect) {
