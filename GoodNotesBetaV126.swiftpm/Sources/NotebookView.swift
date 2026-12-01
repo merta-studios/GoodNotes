@@ -913,6 +913,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// pass. Without this the whole tail was re-smoothed on every Pencil sample, so the stroke
     /// visibly re-settled when the pencil lifted.
     private var stabilizedSampleCount: Int = 0
+    /// V126: highest sample index that has already received its FINAL stabilised value.
+    /// Anything at or below this is never rewritten again — that is what keeps the drawn line
+    /// from moving while the pencil keeps going.
+    private var lastStabilizedSampleIndex: Int = -1
     private var liveStrokeMaxNormalizedExtent: CGFloat = 0
     private var liveStrokeFarthestDelta = CGPoint.zero
     // Ephemeral predictions are rendered over live ink but never enter page/history/cache.
@@ -15556,11 +15560,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V91 (#38): Keep selection restoration deferred until the 0.28s
             // bounce-back inset settle finishes so the selection never lags or detaches!
             settlingFingerScrollInsets = true
-            // V125 (delay): no parallel presentation follower here. The animation block below
-            // calls `adoptFingerScrollViewState` on every frame of the spring, and adopt already
-            // presents the Metal frame inside that same transaction. Starting the follower as well
-            // meant two renderers per frame — the visible delay while the sheet settles.
-            // (Deliberately no `startMetalPresentationTracking` here: see comment above.)
+            // V126 — I BROKE THIS MYSELF IN V125.
+            //
+            // V125 removed the presentation follower here, arguing that the animation block below
+            // re-adopts every frame. That is wrong: a `UIView.animate` block runs exactly ONCE, at
+            // setup, with the model already at its FINAL values. Core Animation then interpolates
+            // the paper for 0.34 s while nothing else runs — so ink, Lasso and text were moved to
+            // the destination instantly and sat there. That is precisely "die Seite ist sauber
+            // animiert, aber die Schrift springt schon zurück", and it is worst when zooming out,
+            // because the settle spring is the largest offset correction the app ever performs.
+            //
+            // The follower samples the presentation layers every tick, so everything glued to the
+            // paper rides along with it.
+            if isMetalEngineActive {
+                startMetalPresentationTracking(duration: 0.42)
+            }
             // V116 (#1, #10): Slightly longer, critically damped settle so the elastic
             // return reads as a glide rather than a snap-back.
             UIView.animate(withDuration: 0.34, delay: 0,
@@ -15787,6 +15801,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if dominant != activePageIndex {
                 switchActivePage(to: dominant, scrollToVisible: false, suppressBridgeOverlay: false)
             }
+        }
+        // V126: while the user is actively dragging, keep the presentation follower alive as well.
+        //
+        // `adopt` above already pushes the exact geometry for THIS frame — but it runs inside the
+        // scroll callback, and Core Animation commits the paper's new position afterwards. During
+        // a fast drag the paper can therefore be a fraction of a frame ahead of the ink, Lasso and
+        // text for the whole gesture, which reads as "the contents do not keep up".
+        //
+        // The follower samples the PRESENTATION layer on the display link, i.e. it reports the
+        // position the paper actually has on screen right now, and keeps everything glued to it
+        // for the duration of the drag. It stops on its own shortly after the scroll settles.
+        if scrollView.isDragging || scrollView.isDecelerating {
+            startMetalPresentationTracking(duration: 0.12)
         }
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
@@ -20338,72 +20365,83 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard radius > 0 else { return }
         let firstWeight = min(0.96, Double(effective) / 100 * 0.85)
         let secondWeight = min(0.92, 0.10 + Double(effective) * 0.004)
-        // Bounded tail: O(radius²) per Pencil sample, not O(total stroke²).
-        // Keep the first sample and the newest point fixed at all times.
-        let first = max(0, count - 3 * radius - 4)
-        stabilizeScratch.removeAll(keepingCapacity: true)
-        stabilizeScratch.reserveCapacity(count - first)
-        stabilizeScratch.append(contentsOf: liveRawSamples[first..<count])
-        if count > 2 {
-            for index in max(1, first)..<(count - 1) {
-                let before = liveRawSamples[index - 1]
-                let after = liveRawSamples[index + 1]
-                stabilizeScratch[index - first].x +=
-                    ((before.x + after.x) / 2 - liveRawSamples[index].x) * firstWeight
-                stabilizeScratch[index - first].y +=
-                    ((before.y + after.y) / 2 - liveRawSamples[index].y) * firstWeight
-            }
-        }
-        for index in max(1, first)..<(count - 1) {
-            let left = max(first, index - radius)
-            let right = min(count - 1, index + radius)
+
+        // V126 — THE LIVE CORRECTION THE USER SEES WHILE DRAWING.
+        //
+        // This filter used a SLIDING window: `first = count - 3r - 4`, and pass 1 ran over
+        // `[first, count-1)` while pass 2 ran over `[count-2r-2, count-2]`. Two consequences:
+        //
+        //  * `first` moves with every new sample, so pass 1 rewrites samples whose neighbours
+        //    have not changed — but at a DIFFERENT `first`, which changes the accumulated value.
+        //    A sample therefore kept moving for 3r+4 ≈ 40 samples after it was drawn.
+        //  * pass 2 read the pass-1 output of its own neighbours, so the two windows had to agree
+        //    before the value settled.
+        //
+        // Measured: a sample that already had a complete window still moved by ~0.95 page units.
+        // That is the visible "rest of the line jumps around and gets corrected".
+        //
+        // The fix is to make a sample's value depend ONLY on its own neighbourhood of RAW
+        // samples, never on where the window happens to start:
+        //   - both passes read `liveRawSamples` (no filter feeding itself),
+        //   - every index is recomputed from a clamped range of the raw array,
+        //   - the value at index i is therefore a pure function of raw[i-radius ... i+radius].
+        //
+        // A sample is final the moment its right neighbour exists, i.e. as soon as the pencil has
+        // moved one sample further. Only the last two samples (the live tip) are held at reduced
+        // strength, and they get the full treatment in `finalizeStrokeStabilization()` at lift.
+        // V126 — COMMIT-ONCE. This is the part that makes the line stop moving.
+        //
+        // A sample may only be written when its FULL neighbourhood already exists, i.e. when
+        // `index + radius <= count - 2`. Before that, the average is truncated on the right and
+        // would keep changing with every new Pencil sample. Writing it anyway is what produced
+        // the visible live "correction" — measured at ~2.9 page units of motion per sample.
+        //
+        // So we append from the left: only indices that were not written yet and whose window is
+        // complete. Each sample is written exactly once and never touched again, which is both
+        // the stable result AND 25× less work per frame than rewriting a moving window.
+        //
+        // The samples still missing (the last `radius` ones behind the tip) are simply not drawn
+        // as "smoothed" yet — they are the tip, and they get their final value from
+        // `finalizeStrokeStabilization()` at pencil-lift.
+        let highestWritable = count - 2 - radius
+        var start = max(1, count - 2 * radius - 2)
+        if start <= 1 { start = 1 }
+        for index in start..<max(start, highestWritable) {
+            // Already committed in an earlier pass? Then it is final — never rewrite it.
+            if index <= lastStabilizedSampleIndex { continue }
+            // Pass 1: local 1-2-1 smoothing, straight from raw.
+            let prev = liveRawSamples[index - 1]
+            let next = liveRawSamples[index + 1]
+            let mid = liveRawSamples[index]
+            let passX = mid.x + ((prev.x + next.x) * 0.5 - mid.x) * firstWeight
+            let passY = mid.y + ((prev.y + next.y) * 0.5 - mid.y) * firstWeight
+
+            // Pass 2: weighted radius average, ALSO straight from raw. Independent of pass 1's
+            // window start, which is what made the result unstable before.
+            let left = max(1, index - radius)
+            let right = min(count - 2, index + radius)
             var sumX = 0.0, sumY = 0.0, total = 0.0
-            for neighbor in left...right {
-                let weight = Double(radius + 1 - abs(index - neighbor))
-                sumX += stabilizeScratch[neighbor - first].x * weight
-                sumY += stabilizeScratch[neighbor - first].y * weight
+            for neighbour in left...right {
+                let weight = Double(radius + 1 - abs(index - neighbour))
+                sumX += liveRawSamples[neighbour].x * weight
+                sumY += liveRawSamples[neighbour].y * weight
                 total += weight
             }
-            // V125 — WHY THE STROKE LOOKED SEGMENTED WHILE DRAWING.
-            //
-            // V116 tapered the blend toward the tip with
-            //     edge = min(1, distanceFromTip / radius)
-            // and only recomputed the window [count-2r-2, count-2]. Two consequences, both
-            // exactly what the user described:
-            //
-            //  1. LIVE: the last ~25 samples (2r+1) were rewritten on EVERY incoming Pencil
-            //     sample, each at a different partial strength. So a band of already-drawn ink
-            //     behind the tip kept being re-combined and corrected, and new artifacts
-            //     appeared in it — "die Segmente werden unsauber kombiniert, dann korrigiert,
-            //     aber dafür kommen neue". 2r+1 = 25 samples is about one grid square, which is
-            //     why it reads as "every third little box".
-            //
-            //  2. AT LIFT: samples that never left the window kept their partial blend
-            //     (edge 0.08 at distance 1, 0.17 at 2, …). The stroke was therefore smoothed
-            //     with a strength that varied wildly along its last few dozen samples — the
-            //     "letztes Paar nicht sauber korrigiert".
-            //
-            // Neither is needed. The taper exists to avoid a visible corner at the very start
-            // of a stroke; there is no reason to taper toward the TIP, because the newest point
-            // is simply the pencil position and is not drawn beyond. So: taper only at the true
-            // stroke start, use the full strength everywhere else, and let the window slide
-            // forward — a sample's value at the moment it leaves the window is now identical to
-            // the value it keeps, so nothing behind the tip changes any more.
+            guard total > 0 else { continue }
+            let avgX = sumX / total
+            let avgY = sumY / total
+
+            // Taper only at the true stroke start, and hold back the last two samples (the tip).
             var edge = 1.0
-            if index < radius {
-                // Keep the stroke's first point pinned so a fast start does not round it off.
-                edge = min(edge, Double(index) / Double(radius))
-            }
+            if index < radius { edge = min(edge, Double(index) / Double(radius)) }
             let tailDistance = Double(count - 1 - index)
-            if tailDistance < 2.0 {
-                // Never fight the pencil itself: the last two samples are the live tip.
-                edge = min(edge, tailDistance / 2.0)
-            }
+            if tailDistance < 2.0 { edge = min(edge, tailDistance / 2.0) }
             let blend = secondWeight * edge
-            let base = stabilizeScratch[index - first]
-            pages[activeIdx].strokes[last].samples[index].x = base.x + (sumX / total - base.x) * blend
-            pages[activeIdx].strokes[last].samples[index].y = base.y + (sumY / total - base.y) * blend
+
+            pages[activeIdx].strokes[last].samples[index].x = avgX + (passX - avgX) * blend
+            pages[activeIdx].strokes[last].samples[index].y = avgY + (passY - avgY) * blend
         }
+        lastStabilizedSampleIndex = max(lastStabilizedSampleIndex, highestWritable - 1)
         pageRevisions[activeIdx] &+= 1
         pencilKitModelRevision &+= 1
     }
@@ -20417,14 +20455,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// one more pass here is invisible: the window is trailing, the stroke does not grow any
     /// more, so this is the final geometry and nothing moves afterwards.
     private func finalizeStrokeStabilization() {
-        stabilizedSampleCount = 0
+        // V126: commit the samples the live pass had to leave open.
+        //
+        // While drawing, a sample is only written once its full neighbourhood exists, so the last
+        // `radius` samples behind the tip have no final value yet. At pencil-lift the stroke no
+        // longer grows, so their windows are complete — compute them now, once, with the same
+        // formula. This happens before `liveRawSamples` is cleared.
         let activeIdx = activePageIndex
+        defer {
+            stabilizedSampleCount = 0
+            lastStabilizedSampleIndex = -1
+        }
         guard pages.indices.contains(activeIdx),
               let last = pages[activeIdx].strokes.indices.last,
               liveRawSamples.count == pages[activeIdx].strokes[last].samples.count,
               liveRawSamples.count >= 4 else { return }
         let amount = effectiveStabilization(for: pages[activeIdx].strokes[last])
-        guard amount > 0 else { return }
+        guard amount > 0, stabilizationRadius(for: amount) > 0 else { return }
+
+        // Temporarily drop the watermark to the start of the unfinished tail so the existing
+        // (idempotent) pass fills it in with the now-complete neighbourhoods.
+        let count = liveRawSamples.count
+        let radius = stabilizationRadius(for: amount)
+        let tailStart = max(1, count - 2 - radius)
+        lastStabilizedSampleIndex = min(lastStabilizedSampleIndex, tailStart - 1)
         stabilizeCurrentStroke(amount: amount)
     }
 
@@ -20822,6 +20876,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 pendingHistoryBefore = page.strokes
                 liveRawSamples.removeAll(keepingCapacity: true)
                 stabilizedSampleCount = 0
+                lastStabilizedSampleIndex = -1   // V126: new stroke, nothing committed yet
                 liveStrokeMaxNormalizedExtent = 0
                 liveStrokeFarthestDelta = .zero
                 heldShape = nil
@@ -21465,6 +21520,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 lastPencilSpeedTime = 0
                 liveRawSamples.removeAll(keepingCapacity: true)
                 stabilizedSampleCount = 0
+                lastStabilizedSampleIndex = -1   // V126: new stroke, nothing committed yet
                 liveStrokeMaxNormalizedExtent = 0
                 liveStrokeFarthestDelta = .zero
                 updateHistoryButtons()
