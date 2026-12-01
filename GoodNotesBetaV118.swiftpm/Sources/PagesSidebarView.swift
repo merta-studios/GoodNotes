@@ -1767,8 +1767,10 @@ private final class SidebarPageCardView: UIView {
     var onRequestDelete: ((Int) -> Void)?
     /// V116 (#9): Duplicate this page right below itself, then slide to the copy.
     var onRequestDuplicate: ((Int) -> Void)?
-    /// V117 (#9): Toggle the bookmark from the button at the card's top-right corner.
-    var onToggleBookmark: ((Int) -> Void)?
+    /// V118: Toggle the bookmark from the card's own button. The second argument tells the
+    /// host which surface fired (`true` = the "…" menu row, `false` = the card button) so the
+    /// toast wording stays "Favorit" vs. "Lesezeichen".
+    var onToggleBookmark: ((Int, Bool) -> Void)?
     /// V117 (#9): The down arrow opens OUR custom menu (never Apple's system menu).
     var onRequestPageMenu: ((Int, UIView) -> Void)?
 
