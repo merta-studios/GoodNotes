@@ -16671,6 +16671,57 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // animation `presentation()` returns the last rendered frame = one frame of lag.
         let sheetFrame = currentMetalPageScreenFrame(usePresentation: isCoreAnimationSettling)
         metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
+        // V130 — THE PAPER FOLLOWS THE INK, NOT THE OTHER WAY ROUND.
+        //
+        // Ink and paper are driven by the same two numbers (`pan`, `zoom`), but they do not travel
+        // through the same mechanism: the paper is a finished bitmap that Core Animation repositions
+        // for free, while the ink is re-rendered through the Metal pipeline on every frame.
+        // So the paper is always already on screen while the ink for the same instant is still
+        // being encoded — and because both are committed in the same CATransaction, the ink lands
+        // one frame later. That single frame is the entire "contents lag behind the page".
+        //
+        // Coupling the INK to the PAPER's real position would push the delay into the ink and keep
+        // it (the ink would be drawn where the paper *was*). Coupling the PAPER to the ink's
+        // position removes it: after the ink is encoded from `sheetFrame`, the paper is placed
+        // exactly where the ink was drawn. One number, one CATransaction, no second timing.
+        //
+        // The paper costs nothing to move (it is a bitmap), so this adds no work at all.
+        alignPaperSheet(to: sheetFrame)
+    }
+
+    /// V130: puts the paper exactly where the ink for this frame was drawn.
+    ///
+    /// Only acts while a gesture is actually moving the canvas. During the settle, the page jump
+    /// and the rubber-band release, Core Animation drives an implicit animation whose value is the
+    /// real on-screen truth — overriding that would break the animation, so the paper is left
+    /// alone there and keeps following its own (already smooth) animation.
+    private func alignPaperSheet(to inkFrame: CGRect) {
+        guard inkFrame.width > 1, inkFrame.height > 1 else { return }
+        guard isMetalEngineActive else { return }
+        guard activePaperSheet.superview === fingerScrollContent else { return }
+        // Never touch the paper while our own layout is rewiring it (page switch, zoom rebase).
+        guard !syncingFingerScrollView else { return }
+        // Never fight a Core Animation animation: it IS the on-screen truth.
+        guard !isCoreAnimationSettling else { return }
+        guard !settlingFingerScrollInsets, !isAnimatingPageJump else { return }
+        // `inkFrame` is in THIS view's coordinates, `activePaperSheet.frame` is relative to
+        // `fingerScrollContent` (which carries the zoom transform), so the rect has to be
+        // converted before it can be compared or assigned.
+        let desired = fingerScrollContent.convert(inkFrame, from: self)
+        guard desired.width > 1, desired.height > 1,
+              desired.minX.isFinite, desired.minY.isFinite else { return }
+        let current = activePaperSheet.frame
+        // Already aligned within a subpixel — do not touch the layer (no needless invalidation).
+        if abs(current.minX - desired.minX) < 0.01,
+           abs(current.minY - desired.minY) < 0.01,
+           abs(current.width - desired.width) < 0.01,
+           abs(current.height - desired.height) < 0.01 {
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        activePaperSheet.frame = desired
+        CATransaction.commit()
     }
 
     /// V119 FIX (over-zoom / over-pan past the limit): while the sheet is pinched or dragged
@@ -20354,9 +20405,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// 100% new reaches 2× strength (radius 24).
     private func stabilizationRadius(for amount: Int) -> Int {
         guard amount > 0 else { return 0 }
-        let effective = amount * 2
-        if effective <= 100 { return min(12, 3 + effective / 10) }
-        return min(24, 12 + (effective - 100) * 12 / 100)
+        // V130 — LINEAR RESPONSE, no curve and no knee.
+        //
+        // The old mapping doubled the slider value and then squeezed it through two ranges
+        // (`3 + e/10` capped at 12, then `12 + ...` up to 24). Measured consequences:
+        //   * 45 % and 50 % produced the SAME radius (12) — the slider moved, the code did not.
+        //   * Above ~50 % the radius grew past the size of a handwritten letter, so the weighted
+        //     average spanned across the letter and straightened it. The stroke drifted further
+        //     from what the user meant to write the higher the setting went.
+        // The user's report matches exactly: "von 0 bis 50 % merke ich gar keinen Unterschied, und
+        // 50 % fühlt sich gegen 100 % wie 10-mal schwächer an".
+        //
+        // Now: 100 % is EXACTLY the previous full strength (radius 24), 0 % is off, and every
+        // percent in between moves the radius by exactly 24/100.
+        let clamped = min(100, max(0, amount))
+        return Int((Double(clamped) * 24.0 / 100.0).rounded())
     }
 
     /// V120: Stabilisation writes each sample EXACTLY ONCE.
@@ -20380,11 +20443,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               liveRawSamples.count == pages[activeIdx].strokes[last].samples.count,
               liveRawSamples.count >= 4 else { return }
         let count = liveRawSamples.count
-        let effective = amount * 2
         let radius = stabilizationRadius(for: amount)
         guard radius > 0 else { return }
-        let firstWeight = min(0.96, Double(effective) / 100 * 0.85)
-        let secondWeight = min(0.92, 0.10 + Double(effective) * 0.004)
+        // V130 — the weights scale STRAIGHT with the slider too.
+        //
+        // They used to have a floor and a cap (`0.10 + e*0.004` capped at 0.92, `e/100*0.85` capped
+        // at 0.96). The floor meant that even the tiniest setting already blended 10 % of the
+        // neighbourhood, and the cap meant the top of the range stopped growing while the radius
+        // kept climbing. Both are gone: at 100 % the values are the previous full strength
+        // (0.96 / 0.90), and they fall linearly to zero.
+        let t = min(1.0, max(0.0, Double(amount) / 100.0))
+        let firstWeight = 0.96 * t
+        let secondWeight = 0.90 * t
         // Bounded tail: O(radius²) per Pencil sample, not O(total stroke²).
         // Keep the first sample and the newest point fixed at all times.
         let first = max(0, count - 3 * radius - 4)
