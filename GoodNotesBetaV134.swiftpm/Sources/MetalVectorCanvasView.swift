@@ -126,15 +126,6 @@ final class MetalVectorCanvasView: UIView {
         }
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // The fallback sublayer and the backing layer must always cover the same area.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if metalSubLayer.frame != bounds { metalSubLayer.frame = bounds }
-        CATransaction.commit()
-    }
-
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if let screen = window?.screen {
@@ -156,6 +147,12 @@ final class MetalVectorCanvasView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // V132: the fallback Metal sublayer must always cover exactly the same area as the
+        // backing layer that carries the finished surface.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if metalSubLayer.frame != bounds { metalSubLayer.frame = bounds }
+        CATransaction.commit()
         updateDrawableSizeIfNeeded()
     }
 

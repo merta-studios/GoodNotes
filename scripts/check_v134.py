@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static contract & delimiter-balance verification for GoodNotesBetaV133."""
+"""Static contract & delimiter-balance verification for GoodNotesBetaV134."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APP_DIR = ROOT / "GoodNotesBetaV133.swiftpm"
+APP_DIR = ROOT / "GoodNotesBetaV134.swiftpm"
 SRC_DIR = APP_DIR / "Sources"
 
 
@@ -142,7 +142,7 @@ def check_swift_delimiters(path: pathlib.Path) -> None:
 def main() -> int:
     # 1. Version & App checks
     assert read(ROOT / "VERSION").strip() == "116", "VERSION must be 116"
-    assert APP_DIR.is_dir(), "GoodNotesBetaV133.swiftpm must exist"
+    assert APP_DIR.is_dir(), "GoodNotesBetaV134.swiftpm must exist"
 
     shaders_src = read(SRC_DIR / "MetalInkShaders.swift")
     tess_src = read(SRC_DIR / "MetalStrokeTessellator.swift")
@@ -291,7 +291,7 @@ def main() -> int:
     sidebar_src = read(SRC_DIR / "PagesSidebarView.swift")
     templates_src = read(SRC_DIR / "PageTemplatesFeature.swift")
     more_src = read(SRC_DIR / "MoreTemplatesOverlayView.swift")
-    app_src = read(SRC_DIR / "GoodNotesBetaV133App.swift")
+    app_src = read(SRC_DIR / "GoodNotesBetaV134App.swift")
 
     # #1 Elastic rubber-band parity for page + Lasso outlines
     for needle in [
@@ -411,14 +411,14 @@ def main() -> int:
     assert "startSession()" in dev_src
     assert "DevConsoleTheater.startSession()" in app_src
 
-    # 9. Check balanced Swift delimiters across every Swift source in GoodNotesBetaV133.swiftpm
+    # 9. Check balanced Swift delimiters across every Swift source in GoodNotesBetaV134.swiftpm
     swift_files = sorted(SRC_DIR.glob("*.swift"))
     assert len(swift_files) >= 34, f"Expected >=34 Swift sources, found {len(swift_files)}"
     for sf in swift_files:
         check_swift_delimiters(sf)
 
     print(
-        f"GoodNotesBetaV133 verification passed "
+        f"GoodNotesBetaV134 verification passed "
         f"({len(swift_files)} Swift files balanced, all V115 Zero-Copy GPU & 120 FPS contracts intact, "
         f"all V116 polish contracts intact)."
     )
