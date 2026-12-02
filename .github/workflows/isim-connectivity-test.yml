@@ -222,7 +222,7 @@ jobs:
           echo "APP=$APP"
           if [ -n "$APP" ]; then
             ISIM_SKIP_LAUNCH_SCREEN=1 isim run "$APP" --device ipadpro13 --os 18 --headless \
-              --script "wait 3; shot /tmp/probe-results/launch.png; dump views /tmp/probe-results/launch-dump.txt; drag 500 700 500 100 0.8; wait 3; drag 500 300 500 1100 0.8; wait 3; pinch 500 700 0.45 1.2; wait 4; shot /tmp/probe-results/after-gestures.png; dump views /tmp/probe-results/after-gestures.txt; quit" \
+              --script "wait 3; shot /tmp/probe-results/launch.png; dump views /tmp/probe-results/launch-dump.txt; drag 500 700 500 100 0.8; wait 3; drag 500 300 500 1100 0.8; wait 7; pinch 500 700 0.45 1.2; wait 7; shot /tmp/probe-results/after-gestures.png; dump views /tmp/probe-results/after-gestures.txt; quit" \
               2>&1 | tee /tmp/probe-results/run.log
           else
             echo "No app built" | tee /tmp/probe-results/run.log
