@@ -27,62 +27,62 @@ isim build: asset symbols: 1 colors, 277 images -> GeneratedAssetSymbols.swift (
 51 |     public init(from decoder: Decoder) throws {
 52 |         var c = try decoder.unkeyedContainer()
 
-/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:28772:84: warning: conformance of 'ImagePlaygroundBridge' to protocol 'Delegate' crosses into main actor-isolated code and can cause data races; this is an error in the Swift 6 language mode [#ConformanceIsolation]
-28770 | @MainActor
-28771 | @available(iOS 18.2, *)
-28772 | private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewController.Delegate {
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:28775:84: warning: conformance of 'ImagePlaygroundBridge' to protocol 'Delegate' crosses into main actor-isolated code and can cause data races; this is an error in the Swift 6 language mode [#ConformanceIsolation]
+28773 | @MainActor
+28774 | @available(iOS 18.2, *)
+28775 | private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewController.Delegate {
       |                     |                                                              |- warning: conformance of 'ImagePlaygroundBridge' to protocol 'Delegate' crosses into main actor-isolated code and can cause data races; this is an error in the Swift 6 language mode [#ConformanceIsolation]
       |                     |                                                              |- note: isolate this conformance to the main actor with '@MainActor'
       |                     |                                                              `- note: turn data races into runtime errors with '@preconcurrency'
       |                     `- note: mark all declarations used in the conformance 'nonisolated'
-28773 |     private let onCreate: (URL) -> Void
-28774 |     private let onCancel: () -> Void
+28776 |     private let onCreate: (URL) -> Void
+28777 |     private let onCancel: () -> Void
       :
-28779 |     }
-28780 | 
-28781 |     func imagePlaygroundViewController(_ imagePlaygroundViewController: ImagePlaygroundViewController,
+28782 |     }
+28783 | 
+28784 |     func imagePlaygroundViewController(_ imagePlaygroundViewController: ImagePlaygroundViewController,
       |          `- note: main actor-isolated instance method 'imagePlaygroundViewController(_:didCreateImageAt:)' cannot satisfy nonisolated requirement
-28782 |                                        didCreateImageAt imageURL: URL) {
-28783 |         imagePlaygroundViewController.dismiss(animated: true) { [onCreate] in
+28785 |                                        didCreateImageAt imageURL: URL) {
+28786 |         imagePlaygroundViewController.dismiss(animated: true) { [onCreate] in
       :
-28786 |     }
-28787 | 
-28788 |     func imagePlaygroundViewControllerDidCancel(_ imagePlaygroundViewController: ImagePlaygroundViewController) {
+28789 |     }
+28790 | 
+28791 |     func imagePlaygroundViewControllerDidCancel(_ imagePlaygroundViewController: ImagePlaygroundViewController) {
       |          `- note: main actor-isolated instance method 'imagePlaygroundViewControllerDidCancel' cannot satisfy nonisolated requirement
-28789 |         imagePlaygroundViewController.dismiss(animated: true) { [onCancel] in
-28790 |             onCancel()
+28792 |         imagePlaygroundViewController.dismiss(animated: true) { [onCancel] in
+28793 |             onCancel()
 
-/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24415:31: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
-24413 |             provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
-24414 |                 DispatchQueue.main.async {
-24415 |                     guard let self, let img = object as? UIImage else { return }
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24418:31: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24416 |             provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+24417 |                 DispatchQueue.main.async {
+24418 |                     guard let self, let img = object as? UIImage else { return }
       |                               `- warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
-24416 |                     // V107 (#11): Transition More Templates modal into the dedicated
-24417 |                     // "Vorlage importieren" preview + title + size editor!
+24419 |                     // V107 (#11): Transition More Templates modal into the dedicated
+24420 |                     // "Vorlage importieren" preview + title + size editor!
 
-/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24440:31: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
-24438 |             provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
-24439 |                 DispatchQueue.main.async {
-24440 |                     guard let self else { return }
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24443:31: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24441 |             provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+24442 |                 DispatchQueue.main.async {
+24443 |                     guard let self else { return }
       |                               `- warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
-24441 |                     guard let img = object as? UIImage else {
-24442 |                         self.showNotice("Bild konnte nicht geladen werden")
+24444 |                     guard let img = object as? UIImage else {
+24445 |                         self.showNotice("Bild konnte nicht geladen werden")
 
-/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24469:27: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
-24467 |         provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
-24468 |             DispatchQueue.main.async {
-24469 |                 guard let self else { return }
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24472:27: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24470 |         provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+24471 |             DispatchQueue.main.async {
+24472 |                 guard let self else { return }
       |                           `- warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
-24470 |                 if let image = object as? UIImage {
-24471 |                     self.insertCanvasImage(image, atScreenPoint: anchorScreen)
+24473 |                 if let image = object as? UIImage {
+24474 |                     self.insertCanvasImage(image, atScreenPoint: anchorScreen)
 
-/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24697:21: warning: result of call to 'loadObjects(ofClass:completion:)' is unused [#no-usage]
-24695 |         guard containsPage(dropPoint) else { return }
-24696 |         if session.canLoadObjects(ofClass: UIImage.self) {
-24697 |             session.loadObjects(ofClass: UIImage.self) { [weak self] items in
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24700:21: warning: result of call to 'loadObjects(ofClass:completion:)' is unused [#no-usage]
+24698 |         guard containsPage(dropPoint) else { return }
+24699 |         if session.canLoadObjects(ofClass: UIImage.self) {
+24700 |             session.loadObjects(ofClass: UIImage.self) { [weak self] items in
       |                     `- warning: result of call to 'loadObjects(ofClass:completion:)' is unused [#no-usage]
-24698 |                 guard let self else { return }
-24699 |                 let images = items.compactMap { $0 as? UIImage }
+24701 |                 guard let self else { return }
+24702 |                 let images = items.compactMap { $0 as? UIImage }
 
 /tmp/probe/GoodNotesProbe/GoodNotesProbe/SelectionScreenshotViewController.swift:220:38: warning: result of call to 'creationRequestForAsset(from:)' is unused [#no-usage]
 218 |             }

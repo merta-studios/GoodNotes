@@ -1,0 +1,796 @@
+UIWindow (0 0; 1032 x 1376)
+  _TtC7SwiftUI12_SUIHostView (0 0; 1032 x 1376)
+    _TtC7SwiftUI16_PassthroughView (0 0; 1032 x 1376)
+      _TtC14GoodNotesProbe12NotebookView (0 0; 1032 x 1376)
+        _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A019PaperMotionHostView (0 0; 1032 x 1376)
+        _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A022FingerCanvasScrollView (0 111; 1032 x 1265) text=offset -29, content 850.648 x 1207, inset bottom 29, indicators hidden
+          UIView (0 0; 850.648 x 1207)
+            UIView (0 0; 850.648 x 1207)
+              _TtC14GoodNotesProbe22PageShadowBackdropView (0 0; 850.648 x 1207)
+            UIView (0 0; 850.648 x 1207)
+              _TtC14GoodNotesProbe26PageTemplateBackgroundView (0 0; 850.648 x 1207)
+              _TtC14GoodNotesProbe23PencilKitProjectionView (0 0; 0 x 0) hidden
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 720 x 1021.62) hidden
+                UIImageView (0 0; 0 x 0) hidden
+                UIView (0 0; 720 x 1021.62) hidden
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717920LiveInkContainerView (0 0; 0 x 0) hidden
+                  _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 0 x 0)
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717922TableVectorOverlayView (0 0; 720 x 1021.62)
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 720 x 1021.62)
+                UIView (0 0; 720 x 1021.62) hidden
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717920LiveInkContainerView (0 0; 0 x 0) hidden
+                  _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 0 x 0)
+                PKCanvasView (0 0; 0 x 0) hidden text=offset 0, content 720 x 1021.62, inset bottom 0, indicators hidden
+                  _PKCanvasContentView (0 0; 720 x 1021.62)
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 720 x 1021.62) hidden
+                UIImageView (0 0; 0 x 0) hidden
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717920LiveInkContainerView (0 0; 0 x 0) hidden
+                  _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 0 x 0)
+              UIImageView (0 0; 850.648 x 1207) hidden
+              UIImageView (0 0; 0 x 0) hidden
+              UIView (0 0; 850.648 x 1207)
+                UIImageView (0 0; 0 x 0) hidden
+        UIView (0 111; 1032 x 1265)
+          _TtC14GoodNotesProbe21MetalVectorCanvasView (-361.2 -442.75; 1754.4 x 2150.5)
+        _TtC14GoodNotesProbe16SelectionOverlay (0 0; 1032 x 1376) hidden
+        _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A018TextEditorHostView (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A016NotebookTextView (0 0; 0 x 0) text="" offset 0, content 15
+        _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A018ToolPreviewOverlay (0 0; 1032 x 1376) alpha<1
+        _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A012LaserOverlay (0 0; 1032 x 1376) hidden
+        _TtC14GoodNotesProbe16RulerOverlayView (0 0; 1032 x 1376) hidden alpha<1
+        _TtC14GoodNotesProbe23ZoomOverviewOverlayView (0 0; 0 x 0) hidden alpha<1
+          UIView (0 0; 0 x 0)
+            UIImageView (0 0; 0 x 0)
+          UIView (0 0; 0 x 0)
+        _TtC14GoodNotesProbe17ZoomViewPanelView (0 0; 0 x 0) hidden alpha<1
+          UIView (0 0; 0 x 38)
+            UIView (0 0; 0 x 0.8)
+            UIView (-23 16.5; 46 x 5)
+            _TtC14GoodNotesProbe15AccessoryButton (8 4; 30 x 30)
+            _TtC14GoodNotesProbe15AccessoryButton (43 4; 30 x 30)
+            _TtC14GoodNotesProbe15AccessoryButton (78 4; 30 x 30)
+            _TtC14GoodNotesProbe15AccessoryButton (113 4; 30 x 30)
+            _TtC14GoodNotesProbe15AccessoryButton (148 4; 30 x 30)
+          UIView (0 38; 0 x 220)
+            UIView (0 0; 0 x 220)
+              UIImageView (0 0; 0 x 220)
+              _TtC14GoodNotesProbe26PageTemplateBackgroundView (0 0; 0 x 0)
+              _TtC14GoodNotesProbe23PencilKitProjectionView (0 0; 0 x 0) hidden
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 720 x 1021.62) hidden
+                UIImageView (0 0; 0 x 0) hidden
+                UIView (0 0; 720 x 1021.62) hidden
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717920LiveInkContainerView (0 0; 0 x 0) hidden
+                  _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 0 x 0)
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717922TableVectorOverlayView (0 0; 720 x 1021.62)
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 720 x 1021.62)
+                UIView (0 0; 720 x 1021.62) hidden
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717920LiveInkContainerView (0 0; 0 x 0) hidden
+                  _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 0 x 0)
+                PKCanvasView (0 0; 0 x 0) hidden text=offset 0, content 720 x 1021.62, inset bottom 0, indicators hidden
+                  _PKCanvasContentView (0 0; 720 x 1021.62)
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 720 x 1021.62) hidden
+                UIImageView (0 0; 0 x 0) hidden
+                _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717920LiveInkContainerView (0 0; 0 x 0) hidden
+                  _TtC14GoodNotesProbeP33_EBDC54D3A329745B5DB7687E7ADC717921ProjectionOverlayView (0 0; 0 x 0)
+              _TtC14GoodNotesProbe21MetalVectorCanvasView (0 0; 0 x 220)
+            _TtC14GoodNotesProbe25ZoomLiveStrokeOverlayView (0 0; 0 x 220) hidden
+            UIView (0 0; 0 x 0) hidden
+              UIImageView (0 0; 0 x 0)
+              UIView (0 0; 0 x 0)
+              _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0)
+            UIView (0 0; 0 x 220) hidden
+              UIView (-110 68.5; 220 x 83)
+                UILabel (16 12; 188 x 59) text=Wähle ein anderes Tool. Draw Shape ist hier nicht geeignet.
+          UIView (0 258; 0 x 32)
+            UIView (0 0; 0 x 0.8)
+            UIView (-23 13.5; 46 x 5)
+          UIView (0 290; 0 x 0)
+        _TtC14GoodNotesProbe18SelectionActionBar (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbe16ButtonScrollView (0 0; 0 x 0) text=offset 0, content 265 x 0, inset bottom 0, indicators hidden
+            UIView (47 9; 1 x 22)
+            _TtC14GoodNotesProbe15AccessoryButton (7 2; 36 x 36)
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (50 2; 36 x 36)
+            _TtC14GoodNotesProbe15AccessoryButton (93 2; 36 x 36)
+            _TtC14GoodNotesProbe15AccessoryButton (136 2; 36 x 36)
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15AccessoryButton (179 2; 36 x 36)
+            _TtC14GoodNotesProbe19TransientMenuButton (222 2; 36 x 36)
+          _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden text=Entsperren
+        _TtC14GoodNotesProbe20CompactStickyBarView (0 111; 120 x 73) hidden
+          _TtC14GoodNotesProbe16ButtonScrollView (0 0; 120 x 50) text=offset 0, content 668 x 50, inset bottom 0, indicators hidden
+            UIView (114 11; 1 x 28)
+        _TtC14GoodNotesProbe16PagesSidebarView (-335 111; 335 x 1265) hidden
+          UILabel (14 14; 261 x 38) text=Seiten
+          _TtC14GoodNotesProbe16GlassCloseButton (283 14; 38 x 38)
+          UISegmentedControl (14 62; 307 x 34) text=segment 0
+            UIView (2 2; 149.5 x 30)
+          UIView (14 106; 307 x 34)
+            _TtC14GoodNotesProbeP33_12066AC6CB570408CBFFE77081D360A622GreenSidebarPillButton (0 0; 97.6667 x 34) text=Alle Seiten
+            _TtC14GoodNotesProbeP33_12066AC6CB570408CBFFE77081D360A622GreenSidebarPillButton (104.667 0; 97.6667 x 34) text=Darstellung
+            _TtC14GoodNotesProbeP33_12066AC6CB570408CBFFE77081D360A622GreenSidebarPillButton (209.333 0; 97.6667 x 34) text=Auswählen
+          _TtC14GoodNotesProbeP33_12066AC6CB570408CBFFE77081D360A624GlassSelectAllPillButton (14 14; 220 x 38) hidden alpha<1 text=Alle auswählen
+          _TtC14GoodNotesProbe16GlassCloseButton (283 14; 38 x 38) hidden alpha<1
+          _TtC14GoodNotesProbe16ButtonScrollView (0 64; 335 x 54) hidden alpha<1 text=offset 0, content 340 x 54, inset bottom 0, indicators hidden
+            _TtC14GoodNotesProbeP33_12066AC6CB570408CBFFE77081D360A634MultiSelectPlaceholderActionButton (14 0; 72 x 54)
+              UIImageView (25 6; 22 x 22)
+              UILabel (2 31; 68 x 16) text=Aktion 1
+            _TtC14GoodNotesProbeP33_12066AC6CB570408CBFFE77081D360A634MultiSelectPlaceholderActionButton (94 0; 72 x 54)
+              UIImageView (25 6; 22 x 22)
+              UILabel (2 31; 68 x 16) text=Aktion 2
+            _TtC14GoodNotesProbeP33_12066AC6CB570408CBFFE77081D360A634MultiSelectPlaceholderActionButton (174 0; 72 x 54)
+              UIImageView (25 6; 22 x 22)
+              UILabel (2 31; 68 x 16) text=Aktion 3
+            _TtC14GoodNotesProbeP33_12066AC6CB570408CBFFE77081D360A634MultiSelectPlaceholderActionButton (254 0; 72 x 54)
+              UIImageView (25 6; 22 x 22)
+              UILabel (2 31; 68 x 16) text=Aktion 4
+          UIView (0 150; 335 x 0.6)
+          UIView (334.4 0; 0.6 x 1265)
+          UIView (0 150.6; 335 x 1114.4)
+            UIView (0 0; 335 x 1114.4)
+              _TtC14GoodNotesProbe16ButtonScrollView (0 0; 335 x 1114.4) text=offset -0, content 335 x 1114.4, inset bottom 20
+              UILabel (22 533.2; 291 x 48) hidden
+            UIView (0 0; 335 x 1114.4) hidden
+              UILabel (22 533.2; 291 x 48) text=Keine Gliederung vorhanden.
+        _TtC14GoodNotesProbe12TimerBarView (1048 172; 255 x 50) hidden alpha<1
+          _TtC14GoodNotesProbeP33_91926F53E5533F990DFD5115665192CF20TimerBarActionButton (6 6; 38 x 38)
+            UIImageView (5.5 5.5; 27 x 27)
+            UILabel (0 0; 0 x 0) hidden
+            UILabel (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbeP33_91926F53E5533F990DFD5115665192CF21RollingTimeDigitsView (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbeP33_91926F53E5533F990DFD5115665192CF20TimerBarActionButton (49 6; 76 x 38)
+            UIImageView (0 0; 0 x 0) hidden
+            UILabel (6 0; 64 x 38) text=+1 Min.
+            UILabel (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbeP33_91926F53E5533F990DFD5115665192CF21RollingTimeDigitsView (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbeP33_91926F53E5533F990DFD5115665192CF20TimerBarActionButton (130 6; 76 x 38)
+            UIImageView (0 0; 0 x 0) hidden
+            UILabel (0 0; 0 x 0) hidden
+            UILabel (5 2.5; 66 x 11.5) text=Timer
+            _TtC14GoodNotesProbeP33_91926F53E5533F990DFD5115665192CF21RollingTimeDigitsView (4 14; 68 x 22)
+              UILabel (10.5 0; 10.5 x 22) text=0
+              UILabel (21 0; 10.5 x 22) text=0
+              UILabel (31.5 0; 5 x 22) text=:
+              UILabel (36.5 0; 10.5 x 22) text=3
+              UILabel (47 0; 10.5 x 22) text=0
+          _TtC14GoodNotesProbeP33_91926F53E5533F990DFD5115665192CF20TimerBarActionButton (211 6; 38 x 38)
+            UIImageView (7 7; 24 x 24)
+            UILabel (0 0; 0 x 0) hidden
+            UILabel (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbeP33_91926F53E5533F990DFD5115665192CF21RollingTimeDigitsView (0 0; 0 x 0) hidden
+        _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A020TouchBlockingBarView (248.5 114; 535 x 50)
+          _TtC14GoodNotesProbe16ButtonScrollView (0 0; 535 x 50) text=offset 0, content 535 x 50, inset bottom 0, indicators hidden
+            UIView (0 0; 535 x 50) hidden
+              _TtC14GoodNotesProbe16EraserSizeButton (0 0; 0 x 0) hidden
+              _TtC14GoodNotesProbe16EraserSizeButton (0 0; 0 x 0) hidden
+              _TtC14GoodNotesProbe16EraserSizeButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe16EraserModeButton (0 0; 0 x 0) hidden
+              UIImageView (5 3; 32 x -6)
+              UILabel (41 0; 1 x 0) text=Standard
+              UIImageView (-22 -7.5; 16 x 15)
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe11PenDockView (0 0; 535 x 50)
+              UIView (0 0; 0 x 0) alpha<1
+              UIView (7 6; 53 x 38)
+              _TtC14GoodNotesProbe16FittedIconButton (7 6; 53 x 38)
+                UIImageView (3.5 4; 30 x 30)
+                UIImageView (35 16; 12 x 7)
+              _TtC14GoodNotesProbe16FittedIconButton (65 6; 38 x 38)
+                UIImageView (4 4; 30 x 30)
+              _TtC14GoodNotesProbe16FittedIconButton (108 6; 38 x 38)
+                UIImageView (4 4; 30 x 30)
+              _TtC14GoodNotesProbe16FittedIconButton (151 6; 38 x 38)
+                UIImageView (4 4; 30 x 30)
+              _TtC14GoodNotesProbe16FittedIconButton (194 6; 38 x 38)
+                UIImageView (4 4; 30 x 30)
+              UIView (238 7; 1 x 36)
+              _TtC14GoodNotesProbe15AccessoryButton (248 7; 36 x 36)
+              _TtC14GoodNotesProbe15AccessoryButton (289 7; 36 x 36)
+              _TtC14GoodNotesProbe15AccessoryButton (330 7; 36 x 36)
+              _TtC14GoodNotesProbe15ColorScrollView (376 3; 153 x 44) text=offset 0, content 148 x 40, inset bottom 0
+                _TtC14GoodNotesProbe15PenSwatchButton (0 5; 34 x 34)
+                  UIView (7 7; 20 x 20)
+                    UIImageView (6 7; 8 x 6)
+                _TtC14GoodNotesProbe15PenSwatchButton (37 5; 34 x 34)
+                  UIView (7 7; 20 x 20)
+                _TtC14GoodNotesProbe15PenSwatchButton (74 5; 34 x 34)
+                  UIView (7 7; 20 x 20)
+                _TtC14GoodNotesProbe15PenSwatchButton (111 5; 34 x 34)
+                  UIView (7 7; 20 x 20)
+                    UIImageView (5 5; 10 x 10)
+            _TtC14GoodNotesProbe13NoteColorDock (0 0; 535 x 50) hidden
+              _TtC14GoodNotesProbe15PenSwatchButton (71 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (109 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (147 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (185 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (223 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (261 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (299 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (337 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (375 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              _TtC14GoodNotesProbe15PenSwatchButton (429 7.5; 35 x 35)
+                UIView (7 7; 20 x 20)
+              UIView (418 11; 1 x 28)
+            _TtC14GoodNotesProbe12TextDockView (0 0; 0 x 0) hidden
+              _TtC14GoodNotesProbe15PenSwatchButton (0 0; 34 x 34)
+                UIView (7 7; 20 x 20)
+                  UIImageView (6 7; 8 x 6)
+              _TtC14GoodNotesProbeP33_F3D651B7680A3592980A2C0B4C10BB2B22TextDropdownPillButton (0 0; 0 x 0)
+                UIImageView (0 0; 0 x 0)
+                UILabel (0 0; 0 x 0) text=Helvetica
+                UIImageView (0 0; 0 x 0)
+              _TtC14GoodNotesProbeP33_F3D651B7680A3592980A2C0B4C10BB2B22TextDropdownPillButton (0 0; 0 x 0)
+                UIImageView (0 0; 0 x 0)
+                UILabel (0 0; 0 x 0) text=25 pt
+                UIImageView (0 0; 0 x 0)
+              _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0)
+                UIImageView (0 0; 0 x 0)
+              _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0)
+                UIImageView (0 0; 0 x 0)
+              _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0)
+                UIImageView (0 0; 0 x 0)
+              _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0)
+                _TtC14GoodNotesProbe22TextBoxStyleSwatchView (0 0; 0 x 0)
+              _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0)
+                UIImageView (0 0; 0 x 0)
+              UIView (0 0; 0 x 0)
+              UIView (0 0; 0 x 0)
+            _TtC14GoodNotesProbe13FormsDockView (0 0; 535 x 50) hidden
+              UIView (203.5 7; 1 x 36)
+              UIView (0 0; 0 x 0) alpha<1
+              UIView (76.5 6; 38 x 38)
+              _TtC14GoodNotesProbe16FittedIconButton (76.5 6; 38 x 38)
+                UIImageView (5.5 5.5; 27 x 27)
+              _TtC14GoodNotesProbe16FittedIconButton (118.5 6; 38 x 38)
+                UIImageView (5.5 5.5; 27 x 27)
+              _TtC14GoodNotesProbe16FittedIconButton (160.5 6; 38 x 38)
+                UIImageView (5.5 5.5; 27 x 27)
+              _TtC14GoodNotesProbe16FittedIconButton (209.5 6; 38 x 38)
+                UIImageView (5.5 5.5; 27 x 27)
+              _TtC14GoodNotesProbe16FittedIconButton (251.5 6; 38 x 38)
+                UIImageView (5.5 5.5; 27 x 27)
+              _TtC14GoodNotesProbe16FittedIconButton (293.5 6; 38 x 38)
+                UIImageView (5.5 5.5; 27 x 27)
+              _TtC14GoodNotesProbe16FittedIconButton (335.5 6; 38 x 38)
+                UIImageView (5.5 5.5; 27 x 27)
+              UIView (378.5 7; 1 x 36)
+              _TtC14GoodNotesProbe15AccessoryButton (384.5 7; 36 x 36)
+                UIImageView (6 6; 24 x 24)
+              _TtC14GoodNotesProbe15PenSwatchButton (424.5 8; 34 x 34)
+                UIView (7 7; 20 x 20)
+                  UIImageView (6 7; 8 x 6)
+          UIImageView (7 7; 521 x 36) hidden
+        _TtC14GoodNotesProbe16BarContainerView (0 0; 1032 x 134)
+          UIView (0 65; 1032 x 69)
+            _TtC14GoodNotesProbe16ButtonScrollView (0 0; 1032 x 46) text=offset 0, content 1032 x 46, inset bottom 0, indicators hidden
+              UIView (190 9; 1 x 28) hidden
+              UIView (808 9; 1 x 28) hidden
+              UIView (14 3; 40 x 40) alpha<1
+              UIView (271 3; 40 x 40)
+              _TtC14GoodNotesProbe17PreparedBarButton (13 2; 42 x 42)
+                UIView (0 0; 42 x 42) alpha<1
+                UIView (0 0; 42 x 42) alpha<1
+                UIImageView (6 6; 30 x 30)
+              _TtC14GoodNotesProbe17PreparedBarButton (56 4; 42 x 38)
+                UIView (0 0; 42 x 38) alpha<1
+                UIView (0 -2; 42 x 42) alpha<1
+                UIImageView (6 4; 30 x 30)
+              _TtC14GoodNotesProbe17PreparedBarButton (99 4; 42 x 38)
+                UIView (0 0; 42 x 38) alpha<1
+                UIView (0 -2; 42 x 42) alpha<1
+                UIImageView (6 4; 30 x 30)
+              _TtC14GoodNotesProbe17PreparedBarButton (142 4; 42 x 38)
+                UIView (0 0; 42 x 38) alpha<1
+                UIView (0 -2; 42 x 42) alpha<1
+                UIImageView (6 4; 30 x 30)
+                UILabel (0 0; 0 x 0) alpha<1 text=Nur lesen
+              _TtC14GoodNotesProbe17PreparedBarButton (890 2; 42 x 42)
+                UIView (0 0; 42 x 42) alpha<1
+                UIView (0 0; 42 x 42) alpha<1
+                UIImageView (6 6; 30 x 30)
+              UIView (891 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbe17PreparedBarButton (933 2; 42 x 42)
+                UIView (0 0; 42 x 42) alpha<1
+                UIView (0 0; 42 x 42) alpha<1
+                UIImageView (6 6; 30 x 30)
+              UIView (934 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbe17PreparedBarButton (976 2; 42 x 42)
+                UIView (0 0; 42 x 42) alpha<1
+                UIView (0 0; 42 x 42) alpha<1
+                UIImageView (6 6; 30 x 30)
+              UIView (977 3; 40 x 40) alpha<1
+              UIView (266.5 9; 1 x 28)
+              UIView (223 3; 40 x 40) alpha<1
+              UIView (271 3; 40 x 40) alpha<1
+              UIView (316 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (222 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+                UIImageView (24 15; 12 x 12) hidden alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (270 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (315 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (361 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (360 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (406 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (405 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (451 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (450 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (496 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (495 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (541 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (540 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (586 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (585 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+                UIImageView (22 15; 12 x 12) hidden alpha<1
+              UIView (724 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (723 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (629.5 9; 1 x 28)
+              UIView (634 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (633 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (634 3; 40 x 40) alpha<1
+              UIView (679 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (678 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (679 3; 40 x 40) alpha<1
+              UIView (769 3; 40 x 40) alpha<1
+              _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A010ToolButton (768 2; 42 x 42)
+                UIImageView (6.5 6.5; 29 x 29)
+              UIView (769 3; 40 x 40) alpha<1
+          UIView (0 0; 1032 x 88)
+            _TtC14GoodNotesProbe17PreparedBarButton (15 29; 32 x 32)
+              UIView (1 1; 30 x 30) alpha<1
+              UIView (1 1; 30 x 30) alpha<1
+              UIImageView (5 5; 22 x 22)
+            UIView (53 31; 232 x 34)
+              UILabel (23 0; 92 x 34) text=Betadokument
+              UIImageView (120 12; 11 x 11)
+              UIImageView (199 11; 12 x 12)
+        UIView (0 0; 0 x 0) hidden alpha<1
+        _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A014HistoryBarView (12 114; 100 x 50)
+          _TtC14GoodNotesProbe16UndoTimelineView (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A013HistoryButton (4 4; 44 x 42)
+            UIImageView (8 7; 28 x 28) alpha<1
+          _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A013HistoryButton (52 4; 44 x 42)
+            UIImageView (8 7; 28 x 28) alpha<1
+        _TtC14GoodNotesProbe15AccessoryBubble (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbe16BubbleScrollView (0 0; 0 x 0) text=offset 0, content 0 x 0, inset bottom 0
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UIView (0 0; 0 x 0) alpha<1
+            UILabel (0 0; 0 x 0)
+            _TtC14GoodNotesProbe16GlassCloseButton (0 0; 0 x 0)
+            _TtC14GoodNotesProbe15GlassBackButton (0 0; 0 x 0)
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) text=Punkt
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0) text=Linie
+            _TtC14GoodNotesProbe16EraserModeChoice (0 0; 0 x 0)
+              UIImageView (-29 12; 58 x 58)
+              UILabel (4 -32; -8 x 25) text=Standard
+            _TtC14GoodNotesProbe16EraserModeChoice (0 0; 0 x 0)
+              UIImageView (-29 12; 58 x 58)
+              UILabel (4 -32; -8 x 25) text=Präzision
+            _TtC14GoodNotesProbe16EraserModeChoice (0 0; 0 x 0)
+              UIImageView (-29 12; 58 x 58)
+              UILabel (4 -32; -8 x 25) text=Strich
+            UILabel (0 0; 0 x 0)
+            UILabel (0 0; 0 x 0) text=Filter
+            UILabel (0 0; 0 x 0) text=Stift
+            UILabel (0 0; 0 x 0) text=Schalte alles aus, was vom Radierer ignoriert werden soll!
+            UILabel (0 0; 0 x 0) text=Automatisch abwählen
+            UIView (0 0; 0 x 0)
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            _TtC14GoodNotesProbe19RoundedActionButton (0 0; 0 x 0)
+              UIImageView (0 0; 0 x 0) hidden
+              UILabel (17 0; 20 x 0) text=Seite leeren
+              UILabel (0 0; 0 x 0) hidden
+              UIImageView (0 0; 17 x 17) hidden
+            _TtC14GoodNotesProbe19RoundedActionButton (0 0; 0 x 0)
+              UIImageView (0 0; 0 x 0) hidden
+              UILabel (17 0; 20 x 0) text=Radierereinstellungen zurücksetzen
+              UILabel (0 0; 0 x 0) hidden
+              UIImageView (0 0; 17 x 17) hidden
+            _TtC14GoodNotesProbe15LassoModeChoice (0 0; 0 x 0)
+              UIImageView (-27.5 8; 55 x 55)
+              UILabel (4 -29; -8 x 24) text=Lasso
+            _TtC14GoodNotesProbe15LassoModeChoice (0 0; 0 x 0)
+              UIImageView (-27.5 8; 55 x 55)
+              UILabel (4 -29; -8 x 24) text=Box
+            UILabel (0 0; 0 x 0) text=In Auswahl inbegriffen:
+            UILabel (0 0; 0 x 0) text=Stift
+            UILabel (0 0; 0 x 0) text=Apple Pencil Pro Rotation beim Verschieben
+            UILabel (0 0; 0 x 0) text=Während dem Umkreisen den Kreis schon schließen
+            UILabel (0 0; 0 x 0) text=Farbe des Lassos
+            UILabel (0 0; 0 x 0) text=Diese Funktion kannst du nur benutzen, wenn du einen Apple Pencil Pro besitzt. Drehe deinen Stift um die eigene Achse, während du etwas ausgewählt hast, um die Auswahl gleichzeitig beim verschieben zu drehen!
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UIImageView (0 0; 0 x 0)
+            UIImageView (0 0; 0 x 0)
+            _TtC14GoodNotesProbe15AccessoryButton (0 0; 0 x 0)
+            _TtC14GoodNotesProbe19RoundedActionButton (0 0; 0 x 0)
+              UIImageView (0 0; 0 x 0) hidden
+              UILabel (17 0; 20 x 0) text=Erweiterte Einstellungen
+              UILabel (0 0; 0 x 0) hidden
+              UIImageView (-32 -8; 15 x 16)
+            _TtC14GoodNotesProbe19RoundedActionButton (0 0; 0 x 0)
+              UIImageView (0 0; 0 x 0) hidden
+              UILabel (17 0; 20 x 0) text=Lassoeinstellungen zurücksetzen
+              UILabel (0 0; 0 x 0) hidden
+              UIImageView (0 0; 17 x 17) hidden
+            UILabel (0 0; 0 x 0) text=Notizzettel
+            UIImageView (0 0; 0 x 0)
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UILabel (0 0; 0 x 0) text=Bilder
+            UIImageView (0 0; 0 x 0)
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UILabel (0 0; 0 x 0) text=Text
+            UIImageView (0 0; 0 x 0)
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UIImageView (0 0; 0 x 0)
+            UILabel (0 0; 0 x 0) text=Textmarker
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UIImageView (0 0; 0 x 0)
+            UILabel (0 0; 0 x 0) text=Textmarker
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UIImageView (0 0; 0 x 0)
+            UILabel (0 0; 0 x 0) text=Buntstift
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UIImageView (0 0; 0 x 0)
+            UILabel (0 0; 0 x 0) text=Buntstift
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UIImageView (0 0; 0 x 0)
+            UILabel (0 0; 0 x 0) text=Tape
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+            UIImageView (0 0; 0 x 0)
+            UILabel (0 0; 0 x 0) text=Tape
+            _TtC14GoodNotesProbe12PencilSwitch (0 0; 0 x 0)
+              UIView (inf inf; 0 x 0)
+              UIView (-6 -6; 12 x 12)
+          UIView (0 0; 0 x 0) hidden
+        _TtC14GoodNotesProbe15AccessoryBubble (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbe16BubbleScrollView (0 0; 0 x 0) text=offset 0, content 0 x 0, inset bottom 0
+            UILabel (0 0; 0 x 0)
+            _TtC14GoodNotesProbe16GlassCloseButton (0 0; 0 x 0)
+            _TtC14GoodNotesProbe15GlassBackButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15GlassIconButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe15GlassIconButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbe19ImagePickerGridView (0 0; 0 x 0) hidden
+              UICollectionView (0 0; 0 x 0) text=offset 0, content 0 x 42, inset bottom 0
+                _TtC14GoodNotesProbeP33_B3D60CA12448DA69810553690A27AA2D20PhotoLibraryTileCell (-12 6; 24 x 24)
+                  UIView (0 0; 24 x 24)
+                    UIImageView (inf inf; 0 x 0)
+              UIView (0 0; 0 x 0) hidden
+                UIImageView (0 0; 0 x 0)
+                UILabel (0 0; 0 x 0) text=Zugriff auf Fotos verweigert
+                UILabel (0 0; 0 x 0) text=Erlaube den Zugriff in den iPad-Einstellungen, um hier deine letzten Fotos zu sehen, oder wähle Bilder manuell aus.
+                UIButton (0 0; 0 x 0) text=Einstellungen öffnen
+                UIButton (0 0; 0 x 0) text=Aus Fotos auswählen
+            _TtC14GoodNotesProbe21ImageToolSettingsView (0 0; 0 x 0) hidden
+              UILabel (14 2; 120 x 22) text=Gesperrte Bilder
+              UILabel (14 28; 120 x 31) text=Gesperrte Bilder liegen im Hintergrund und lassen sich nicht auswählen.
+              UIScrollView (0 0; 0 x 0) text=offset 0, content 0 x 0, inset bottom 0
+              _TtC14GoodNotesProbeP33_B3D60CA12448DA69810553690A27AA2D23LockedImageUnlockButton (0 0; 0 x 0) hidden
+                UIImageView (6 -7; 14 x 14)
+                UILabel (25 0; 1 x 0) text=Alle entsperren
+              UIView (0 71; 0 x 0)
+                UIImageView (-21 12; 42 x 38)
+                UILabel (14 60; 120 x 22) text=Keine gesperrten Bilder
+                UILabel (22 90; 104 x 76) text=Wähle ein Bild mit dem Lasso und tippe im …-Menü auf „Sperren“.
+            _TtC14GoodNotesProbe18ObjectsBrowserView (0 0; 0 x 0) hidden
+              UIView (16 0; 0 x 0.5)
+              UIView (0 0.5; 0 x 1)
+                _TtC14GoodNotesProbeP33_D1C051D0D89663B51DCD92AF8978F7E423ObjectsCategoryPageView (0 0; 0 x 1)
+                  UILabel (16 10; 40 x 22) text=Zuletzt
+                  UIScrollView (0 38; 0 x 1) text=offset 0, content 0 x 0, inset bottom 0
+                  UILabel (24 74; 80 x 90) text=Noch keine zuletzt verwendeten Objekte.
+Tippe auf ein Objekt in einer Kategorie, um es einzufügen.
+              UIView (0 0; 0 x 64)
+                UIView (0 0; 0 x 0.5)
+                UIScrollView (0 1; 0 x 63) text=offset -0, content 214 x 63, inset bottom 0
+                  _TtC14GoodNotesProbeP33_D1C051D0D89663B51DCD92AF8978F7E418CategoryTileButton (0 8.5; 46 x 46)
+                    UIView (0 0; 46 x 46)
+                      UIImageView (7 7; 32 x 32)
+                  _TtC14GoodNotesProbeP33_D1C051D0D89663B51DCD92AF8978F7E418CategoryTileButton (56 8.5; 46 x 46)
+                    UIView (0 0; 46 x 46)
+                      UIImageView (7 7; 32 x 32)
+                  _TtC14GoodNotesProbeP33_D1C051D0D89663B51DCD92AF8978F7E418CategoryTileButton (112 8.5; 46 x 46)
+                    UIView (0 0; 46 x 46)
+                      UIImageView (7 7; 32 x 32)
+                  _TtC14GoodNotesProbeP33_D1C051D0D89663B51DCD92AF8978F7E418CategoryTileButton (168 8.5; 46 x 46)
+                    UIView (0 0; 46 x 46)
+                      UIImageView (7 7; 32 x 32)
+              UIView (16 -46; -32 x 36) hidden alpha<1
+                UIImageView (16 10.5; 15 x 15)
+                UILabel (37 0; 40 x 36) text=Zum Löschen hier ablegen
+            _TtC14GoodNotesProbe19ObjectsSettingsView (0 0; 0 x 0) hidden
+              UIView (16 0; 0 x 0.5)
+              UILabel (16 10; 40 x 18) text=Kategorien verwalten
+              UIScrollView (0 34; 0 x 8) text=offset 0, content 0 x 186, inset bottom 0
+                _TtC14GoodNotesProbeP33_D1C051D0D89663B51DCD92AF8978F7E423CategorySettingsRowView (14 4; 80 x 52)
+                  UIImageView (4 0; 32 x 52)
+                  UIView (36 9; 34 x 34)
+                    UIImageView (4 4; 26 x 26)
+                  UILabel (80 8; 40 x 19) text=Formen für Mind Maps
+                  UILabel (80 28; 40 x 15) text=20 / 50
+                  UIButton (2 9; 34 x 34)
+                    UIImageView (6 6; 22 x 22)
+                  UIButton (38 9; 34 x 34)
+                    UIImageView (7 7; 20 x 20)
+                _TtC14GoodNotesProbeP33_D1C051D0D89663B51DCD92AF8978F7E423CategorySettingsRowView (14 62; 80 x 52)
+                  UIImageView (4 0; 32 x 52)
+                  UIView (36 9; 34 x 34)
+                    UIImageView (4 4; 26 x 26)
+                  UILabel (80 8; 40 x 19) text=Zurück in die Schule
+                  UILabel (80 28; 40 x 15) text=12 / 50
+                  UIButton (2 9; 34 x 34)
+                    UIImageView (6 6; 22 x 22)
+                  UIButton (38 9; 34 x 34)
+                    UIImageView (7 7; 20 x 20)
+                _TtC14GoodNotesProbeP33_D1C051D0D89663B51DCD92AF8978F7E423CategorySettingsRowView (14 120; 80 x 52)
+                  UIImageView (4 0; 32 x 52)
+                  UIView (36 9; 34 x 34)
+                    UIImageView (4 4; 26 x 26)
+                  UILabel (80 8; 40 x 19) text=Alltags-Sticker
+                  UILabel (80 28; 40 x 15) text=27 / 50
+                  UIButton (2 9; 34 x 34)
+                    UIImageView (6 6; 22 x 22)
+                  UIButton (38 9; 34 x 34)
+                    UIImageView (7 7; 20 x 20)
+              UILabel (24 60; 80 x 50) hidden text=Keine Kategorien vorhanden.
+              UIView (16 44; 0 x 0.5)
+              _TtC14GoodNotesProbe19RoundedActionButton (14 56; 80 x 48)
+                UIImageView (0 0; 0 x 0) hidden
+                UILabel (17 0; 46 x 48) text=Kategorie Zuletzt zurücksetzen
+                UILabel (0 0; 0 x 0) hidden
+                UIImageView (0 0; 17 x 17) hidden
+              UIView (26 104; 56 x 1)
+              _TtC14GoodNotesProbe19RoundedActionButton (14 105; 80 x 48)
+                UIImageView (0 0; 0 x 0) hidden
+                UILabel (17 0; 46 x 48) text=Alle Kategorien zurücksetzen
+                UILabel (0 0; 0 x 0) hidden
+                UIImageView (0 0; 17 x 17) hidden
+          UIView (0 0; 0 x 0) hidden
+        _TtC14GoodNotesProbe14EmptyRadialBar (0 0; 0 x 0) hidden
+          UIView (0 0; 0 x 0) hidden alpha<1
+            _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF22SecondaryRadialArcView (0 0; 0 x 0)
+            _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF23RadialClipContainerView (0 0; 0 x 0)
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF22RadialMoveCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-12.5 -12.5; 25 x 25)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-13 -13; 26 x 26)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-13 -13; 26 x 26)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-13 -13; 26 x 26)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+            _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF33SecondaryRadialOutlineOverlayView (0 0; 0 x 0)
+          _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF30RadialPassThroughContainerView (0 0; 0 x 0)
+            _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF22RadialInnerSurfaceView (0 0; 0 x 0)
+            _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF23RadialClipContainerView (0 0; 0 x 0)
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-15.5 -15.5; 31 x 31)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+            _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF23RadialClipContainerView (0 0; 0 x 0)
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-12 -12; 24 x 24)
+                  UIView (-12.5 -12.5; 25 x 25) hidden
+                    UIImageView (5.5 5.5; 14 x 14) hidden
+              _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                  UIView (0 0; 0 x 0)
+                  UIImageView (-12.5 -12.5; 25 x 25) hidden
+                  UIView (-12 -12; 24 x 24)
+                    UIImageView (5.04 5.04; 13.92 x 13.92) hidden
+              _TtC14GoodNotesProbe16EraserSizeButton (0 0; 0 x 0) hidden
+              _TtC14GoodNotesProbe16EraserSizeButton (0 0; 0 x 0) hidden
+              _TtC14GoodNotesProbe16EraserSizeButton (0 0; 0 x 0) hidden
+            _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF18RadialCircleButton (0 0; 0 x 0)
+              UIView (0 0; 0 x 0)
+                UIView (0 0; 0 x 0)
+                UIImageView (-12 -12; 24 x 24)
+                UIView (-12.5 -12.5; 25 x 25) hidden
+                  UIImageView (5.5 5.5; 14 x 14) hidden
+            _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF23RadialShadowOverlayView (0 0; 0 x 0)
+          _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF22RadialHistoryScrubView (0 0; 0 x 0) hidden alpha<1
+          _TtC14GoodNotesProbeP33_20C2822B4881FD0E1E26187A802C1DCF21RadialUndoScrubButton (0 0; 0 x 0)
+            UIView (0 0; 0 x 0)
+              UIView (0 0; 0 x 0)
+              UIImageView (-11 -11; 22 x 22) alpha<1
+              UIView (-12.5 -12.5; 25 x 25) hidden alpha<1
+                UIImageView (5.5 5.5; 14 x 14) hidden
+        _TtC14GoodNotesProbe15AccessoryBubble (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbe16BubbleScrollView (0 12; 0 x -12) text=offset 0, content 0 x 0, inset bottom -12
+          UIView (0 0; 0 x 0) hidden
+        _TtC14GoodNotesProbe15AccessoryBubble (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbe16BubbleScrollView (0 18; 0 x 1) text=offset 0, content 0 x 0, inset bottom 0
+          UIView (-19 8; 38 x 5)
+        _TtC14GoodNotesProbe15AccessoryBubble (0 0; 0 x 0) hidden
+          _TtC14GoodNotesProbe16BubbleScrollView (0 18; 0 x 1) text=offset 0, content 0 x 0, inset bottom 0
+          UIView (-19 8; 38 x 5)
+        _TtC14GoodNotesProbe15AccessoryButton (15 29; 32 x 32) hidden alpha<1
+        UILabel (444 665; 144 x 46) hidden text=✓  Kopiert
+        UILabel (252 1300; 528 x 44) hidden alpha<1 text=Warnung: Einige Inhalte sind durch eine Tabelle hinter den Rand verrutscht!
+        _TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A018PencilHoverOverlay (0 0; 1032 x 1376) alpha<1
