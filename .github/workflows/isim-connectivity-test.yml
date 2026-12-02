@@ -75,11 +75,29 @@ jobs:
           import UIKit
           import Foundation
           import CoreGraphics
+          import QuartzCore
 
           extension PencilSwitch { convenience init() { self.init(frame: .zero) } }
           extension UIHoverGestureRecognizer { var rollAngle: CGFloat { 0 } }
-          extension UserDefaults { func data(forKey key: String) -> Data? { object(forKey: key) as? Data } }
           extension Bundle { static let module: Bundle = .main }
+
+          extension UserDefaults {
+              func data(forKey key: String) -> Data? { object(forKey: key) as? Data }
+              func stringArray(forKey key: String) -> [String]? { object(forKey: key) as? [String] }
+          }
+
+          extension CGContext {
+              func setShouldSubpixelPositionFonts(_ value: Bool) {}
+              func setShouldSubpixelQuantizeFonts(_ value: Bool) {}
+          }
+
+          extension CGRect {
+              func equalTo(_ other: CGRect) -> Bool { self == other }
+          }
+
+          extension UIView {
+              func action(for layer: CALayer, forKey key: String) -> CAAction? { nil }
+          }
 
           extension CGPoint: Codable {
               public init(from decoder: Decoder) throws {
@@ -92,7 +110,43 @@ jobs:
                   try c.encode(Double(x)); try c.encode(Double(y))
               }
           }
+          extension CGSize: Codable {
+              public init(from decoder: Decoder) throws {
+                  var c = try decoder.unkeyedContainer()
+                  self.init(width: CGFloat(try c.decode(Double.self)),
+                            height: CGFloat(try c.decode(Double.self)))
+              }
+              public func encode(to encoder: Encoder) throws {
+                  var c = encoder.unkeyedContainer()
+                  try c.encode(Double(width)); try c.encode(Double(height))
+              }
+          }
+          extension CGRect: Codable {
+              public init(from decoder: Decoder) throws {
+                  var c = try decoder.unkeyedContainer()
+                  self.init(x: CGFloat(try c.decode(Double.self)),
+                            y: CGFloat(try c.decode(Double.self)),
+                            width: CGFloat(try c.decode(Double.self)),
+                            height: CGFloat(try c.decode(Double.self)))
+              }
+              public func encode(to encoder: Encoder) throws {
+                  var c = encoder.unkeyedContainer()
+                  try c.encode(Double(origin.x)); try c.encode(Double(origin.y))
+                  try c.encode(Double(size.width)); try c.encode(Double(size.height))
+              }
+          }
           SWIFT
+          # Isim-only compatibility: its Vision result array is typed as
+          # [VNObservation], so provide the concrete recognized-text type.
+          python3 - <<'PY2'
+          from pathlib import Path
+          p = Path("HandwritingConvertOverlayView.swift")
+          s = p.read_text()
+          old = "                let observations = request.results ?? []\n"
+          new = "                let observations: [VNRecognizedTextObservation] = (request.results ?? []).compactMap { $0 as? VNRecognizedTextObservation }\n"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          PY2
           find "$APP_DIR" -maxdepth 2 -type f | head -20
 
       - name: Build app
