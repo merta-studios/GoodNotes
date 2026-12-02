@@ -161,7 +161,7 @@ Get:68 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libwebkit
 Get:69 http://azure.archive.ubuntu.com/ubuntu noble/universe amd64 llvm-runtime amd64 1:18.0-59~exp2 [5496 B]
 Get:70 http://azure.archive.ubuntu.com/ubuntu noble/universe amd64 llvm amd64 1:18.0-59~exp2 [4146 B]
 Preconfiguring packages ...
-Fetched 53.6 MB in 1s (52.7 MB/s)
+Fetched 53.6 MB in 2s (28.7 MB/s)
 (Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 217196 files and directories currently installed.)
 Preparing to unpack .../00-ca-certificates_20261130ubuntu0.24.04.1_all.deb ...
 Unpacking ca-certificates (20261130ubuntu0.24.04.1) over (20260816ubuntu0.24.04.2) ...
