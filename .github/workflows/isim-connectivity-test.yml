@@ -33,7 +33,17 @@ jobs:
             libfontconfig1 libfreetype6 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
             libxkbcommon0 libegl1 libgles2 libgl1 libx11-6 libxext6 libxrandr2 libxcursor1 \
             libxi6 libxss1 libxtst6 libxfixes3 libpulse0 libasound2t64 libdbus-1-3 libudev1 \
-            libgtk-4-1 libwebkitgtk-6.0-4 libpoppler-glib8 libsdl2-2.0-0 >/tmp/apt.log 2>&1 || { tail -100 /tmp/apt.log; exit 1; }
+            libgtk-4-1 libwebkitgtk-6.0-4 libpoppler-glib8 libsdl2-2.0-0 \
+            llvm >/tmp/apt.log 2>&1 || { tail -100 /tmp/apt.log; exit 1; }
+          # isim's build tool invokes llvm-nm by name. Ubuntu installs it
+          # as llvm-nm-18; expose a stable command name.
+          LLVM_NM=$(command -v llvm-nm || command -v llvm-nm-18 || true)
+          if [ -z "$LLVM_NM" ]; then
+            LLVM_NM=$(find /usr/bin /usr/lib/llvm-* -maxdepth 3 -name 'llvm-nm*' -type f 2>/dev/null | head -1)
+          fi
+          test -n "$LLVM_NM"
+          sudo ln -sf "$LLVM_NM" /usr/local/bin/llvm-nm
+          llvm-nm --version | head -1
 
       - name: Install isim
         run: |
