@@ -1,9 +1,9 @@
-# GoodNotesBetaV137 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV138 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV137.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV137.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV138.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV138.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
@@ -24,6 +24,16 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Über der gesamten App kann ein Pencil-Pro-Schlagschatten erscheinen, nachdem tatsächlich Rollwinkeldaten beobachtet wurden; beim Schreiben/Radieren folgt er der Touch-Pose weiter. Seine Richtung und Länge folgen Azimut und Neigung, die **Dicke bleibt unabhängig davon konstant**. Die bestätigte runde Spitze bleibt erhalten; die dreieckige Form endet an zwei kurzen tangentialen, nicht ausladenden Schulter-Rundungen; beim aufrechten Stift ist die Spitze kürzer und bei maximaler seitlicher Neigung so lang wie zuvor. Auch bei Pencil-Kontakt außerhalb des Blatts, etwa auf Werkzeugflächen, bleibt der Schatten am Stift. Der Winkelwert `0` kann auch auf anderen Stiften auftreten, daher ist eine eindeutige Pro-Erkennung **ohne vorher beobachtete Rollbewegung** über die öffentliche API nicht möglich.
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
+
+## Neu in Version 138
+
+- **Kein Neuzeichnen und kein Drawable-Wechsel mehr während der nativen Rückfederung:** Der Fehler in V137 war, dass die Metal-Tinte bei jedem Display-Link-Frame synchron neu gerendert und dabei der Compositing-Transform zurückgesetzt wurde. Dadurch sprangen die Inhalte in die Zielgeometrie bzw. blitzten für einen Frame an der Ruheposition oben links. V138 bewegt die bereits gerenderte Tinte während Gummiband und Zoom-Bounce ausschließlich per Affin-Transform mit der sichtbaren Seite. Erst nach dem Landen wird einmal atomar neu gerendert.
+- **Tatsächliche Papierseite als Geometriequelle:** Der Follower liest jetzt direkt die Presentation-Geometrie von `activePaperSheet`. Diese enthält bereits sämtliche Scroll- und Zoom-Transformationen. Die bisherige Rückrechnung über `contentOffset`/`zoomScale` konnte während des Bounce bereits Zielwerte liefern.
+- **Elastisches Release zuverlässig merken:** Ob die Geste tatsächlich über Pan- oder Zoomlimits hinausging, wird im letzten Fingerframe gespeichert. UIKit darf beim Loslassen bereits den geklemmten Zielzustand melden; der Release-Pfad verwendet trotzdem den gemerkten Overlimit-Zustand. Eine spätere legale Geste setzt den Merker zurück.
+- **Kein Inset-/Offset-Settle unter den Fingern:** Nach Multi-Touch wird keine programmgesteuerte Korrektur gestartet, solange noch ein Finger die Scroll-View besitzt. Erst die native Rückfederung bzw. das endgültige Loslassen entscheidet über den Abschluss.
+- **Ruhige Ende-Erkennung:** Der Follower beendet sich nicht mehr durch eine zufällige erste Übereinstimmung von Presentation und Modell, sondern erst nach beobachteter Bewegung und mehreren stabilen Frames. Der harte Cap bleibt als Sicherung bestehen.
+- **Bestätigte Pfade bleiben:** Normaler Finger-Pan/Pinch nutzt weiterhin V134-Compositing; der V136-Coordinator bleibt für App-eigene Bewegungen (Seitensprünge, Sidebar/Layout, Tastatur, Zoom-Box) bestehen. Kein IPA-Build.
+- **Statische Prüfung:** `python3 scripts/check_v138.py`, `check_version.py`, `check_geometry.py`, `check_performance.py`, `git diff --check`. **iPad-/Pencil-Test für V138 steht aus.**
 
 ## Neu in Version 137
 

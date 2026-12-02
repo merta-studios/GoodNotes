@@ -576,6 +576,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var nativePaperMotionSawActivity = false
     private var nativePaperMotionLastRect: CGRect = .zero
     private var nativePaperMotionStartTime: CFTimeInterval = 0
+    /// V138: Set while the fingers actually hold the paper beyond a legal
+    /// pan/zoom limit. At release UIKit may already report the clamped
+    /// destination in `contentOffset`/`zoomScale`, so the release path must
+    /// remember the elastic gesture instead of re-deriving it from those
+    /// destination values.
+    private var fingerGestureExceededLimits = false
     // V124: V116's inset settle spring latches this (guards page switching + projection).
     private var settlingFingerScrollInsets = false
     /// V125: Cheap key for "which pages are in view at what resolution". Lets the scroll path
@@ -15713,6 +15719,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let docScreenFrame = liveDocumentScreenFrame(from: scrollView)
         guard docScreenFrame.width > 0, docScreenFrame.height > 0,
               docScreenFrame.minX.isFinite, docScreenFrame.minY.isFinite else { return }
+        // V138: remember the elastic part of the live gesture. Once the
+        // fingers lift, UIKit may expose only the clamped destination, so the
+        // release path needs this fact from the last fingers-down frame.
+        if isFingerNavigationActive,
+           isOverscrollOutOfRange || scrollView.isZoomBouncing {
+            // Sticky for this gesture: UIKit may clamp zoomScale/contentOffset
+            // in the final fingers-down callback, so the release path must not
+            // lose the fact that the user actually crossed a limit.
+            fingerGestureExceededLimits = true
+        }
         // V137: while native CA motion (rubber band / zoom bounce) or an
         // app-driven coordinator animation owns the visible paper, scroll
         // callbacks carry the destination state. They must not push it into
@@ -15725,7 +15741,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Only freeze the model while Core Animation owns a release motion,
         // where the scroll values already describe the clamped destination.
         let nativeReleaseOwnsModel = !isFingerNavigationActive &&
-            (isOverscrollOutOfRange || scrollView.isZoomBouncing)
+            (isOverscrollOutOfRange || scrollView.isZoomBouncing ||
+             scrollView.zoomScale < scrollView.minimumZoomScale - 0.0005 ||
+             scrollView.zoomScale > scrollView.maximumZoomScale + 0.0005)
         if metalPresTrackDisplayLink == nil, !nativeReleaseOwnsModel {
             syncingFingerScrollView = true
             let docContentW = max(1, documentLayout.contentSize.width)
@@ -15817,6 +15835,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard scrollView === fingerScrollView else { return }
         // A new gesture always wins: any pending settle is simply forgotten.
         cancelPaperMotionForGesture()
+        fingerGestureExceededLimits = false
         fingerInsetSettleRetry?.invalidate()
         fingerInsetSettleRetry = nil
         fingerInsetSettleRetryCount = 0
@@ -15842,6 +15861,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard scrollView === fingerScrollView else { return }
         // A new gesture always wins: any pending settle is simply forgotten.
         cancelPaperMotionForGesture()
+        fingerGestureExceededLimits = false
         fingerInsetSettleRetry?.invalidate()
         fingerInsetSettleRetry = nil
         fingerInsetSettleRetryCount = 0
@@ -15945,8 +15965,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // navigation stays on V134's live affine-composited path.
         if !isFingerNavigationActive, !isAnimatingPageJump,
            !paperMotion.isAnimating,
-           (scrollView.isZoomBouncing || isOverscrollOutOfRange ||
-            isCoreAnimationSettling) {
+           (fingerGestureExceededLimits || scrollView.isZoomBouncing ||
+            isOverscrollOutOfRange || isCoreAnimationSettling) {
             startNativePaperMotionFollowing()
         }
         if isMetalEngineActive, !paperMotionOwnsConsumers {
@@ -15987,13 +16007,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // zooming (including elastic over-zoom).
         if !isFingerNavigationActive, !isAnimatingPageJump,
            !paperMotion.isAnimating,
-           (scrollView.isZoomBouncing || isCoreAnimationSettling) {
+           (fingerGestureExceededLimits || scrollView.isZoomBouncing ||
+            isCoreAnimationSettling) {
             startNativePaperMotionFollowing()
         }
         // V109 (#5): Keep the exact document point under the user's 2 fingers locked to the live
         // pinch centroid on every frame of zoom — completely eliminating UIKit's asymmetric-inset
         // upward drift when zooming in! Re-anchor smoothly if touch count changes (e.g. 2 <-> 3).
-        if !scrollView.isZoomBouncing,
+        let elasticZoom = scrollView.isZoomBouncing ||
+            scrollView.zoomScale < scrollView.minimumZoomScale - 0.0005 ||
+            scrollView.zoomScale > scrollView.maximumZoomScale + 0.0005
+        if !elasticZoom,
            let pinch = scrollView.pinchGestureRecognizer,
            pinch.numberOfTouches >= 2,
            (pinch.state == .began || pinch.state == .changed) {
@@ -16074,8 +16098,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // back — the visible content jump. Let the presentation follower
             // own the whole release instead.
             let nativeRelease = !isAnimatingPageJump && !paperMotion.isAnimating &&
-                (isOverscrollOutOfRange || scrollView.isZoomBouncing ||
-                 isCoreAnimationSettling)
+                (fingerGestureExceededLimits || isOverscrollOutOfRange ||
+                 scrollView.isZoomBouncing || isCoreAnimationSettling)
             if !isFingerNavigationActive {
                 if nativeRelease {
                     needsFingerInsetSettle = true
@@ -16086,7 +16110,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             pruneInactiveFingerTouches()
             activateCenteredVisiblePageIfIdle()
-            if !nativePaperMotionActive && !paperMotionOwnsConsumers {
+            if !isFingerNavigationActive,
+               !nativePaperMotionActive, !paperMotionOwnsConsumers {
                 settleFingerScrollViewInsets(animated: true)
             }
             restoreSelectionAfterNavigationIfSettled()
@@ -16109,8 +16134,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         guard scrollView === fingerScrollView else { return }
         let nativeRelease = !isAnimatingPageJump && !paperMotion.isAnimating &&
-            (isOverscrollOutOfRange || scrollView.isZoomBouncing ||
-             isCoreAnimationSettling)
+            (fingerGestureExceededLimits || isOverscrollOutOfRange ||
+             scrollView.isZoomBouncing || isCoreAnimationSettling)
         if nativeRelease {
             needsFingerInsetSettle = true
             startNativePaperMotionFollowing()
@@ -16118,7 +16143,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             finishMetalCompositingNavigation()
         }
         pruneInactiveFingerTouches()
-        if !nativePaperMotionActive && !paperMotionOwnsConsumers {
+        if !isFingerNavigationActive,
+           !nativePaperMotionActive, !paperMotionOwnsConsumers {
             settleFingerScrollViewInsets(animated: true)
         }
         restoreSelectionAfterNavigationIfSettled()
@@ -16153,8 +16179,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // mirror a guessed animation and never write the destination model.
         let nativeRelease = !isAnimatingPageJump && !paperMotion.isAnimating &&
             !isFingerNavigationActive &&
-            (scrollView.isZoomBouncing || isOverscrollOutOfRange ||
-             isCoreAnimationSettling)
+            (fingerGestureExceededLimits || scrollView.isZoomBouncing ||
+             isOverscrollOutOfRange || isCoreAnimationSettling)
         if nativeRelease {
             needsFingerInsetSettle = true
             startNativePaperMotionFollowing()
@@ -16321,8 +16347,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             nativePaperMotionSawActivity = false
             nativePaperMotionLastRect = .zero
         }
-        metalCompositingNavigation = false
+        // V138: keep the last rendered drawable and move it with an affine
+        // transform. No synchronous redraw, no drawable present and therefore
+        // no top-left flash or one-frame-late ink during the native bounce.
         startMetalPresentationTracking(duration: 0.5)
+        metalCompositingNavigation = true
         paperMotionOwnsConsumers = true
         guard !wasActive else { return }
         let rect = nativePresentationPageFrame()
@@ -16356,22 +16385,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             abs(rect.height - model.height) < 0.2
         let caActive = isCoreAnimationSettling || isOverscrollOutOfRange ||
             fingerScrollView.isZoomBouncing
-        if caActive || moved {
+        if caActive || moved || !atModel {
             nativePaperMotionSawActivity = true
         }
-        // V137: never finish while UIKit still reports elastic/CA activity.
-        // `atModel` only counts once the native motion has actually been
-        // observed, so a coincidental first-frame match cannot end the
-        // follower before the bounce has started.
-        let visuallySettled = !moved || (nativePaperMotionSawActivity && atModel)
+        // V137/V138: never finish while UIKit still reports elastic/CA
+        // activity. A first presentation sample can still equal the model
+        // before the bounce starts; only observed activity (or a genuinely
+        // static no-op release) may complete the follower.
+        let elapsed = now - nativePaperMotionStartTime
+        let visuallySettled = nativePaperMotionSawActivity
+            ? (!moved || atModel)
+            : (!moved && elapsed > 0.25)
         if !caActive && visuallySettled {
             nativePaperMotionStableFrames += 1
         } else {
             nativePaperMotionStableFrames = 0
         }
-        let elapsed = now - nativePaperMotionStartTime
         let hardCapExceeded = elapsed > 5.0
-        let settled = nativePaperMotionStableFrames >= 3 && elapsed > 0.12
+        let requiredStableFrames = nativePaperMotionSawActivity ? 3 : 8
+        let settled = nativePaperMotionStableFrames >= requiredStableFrames &&
+            elapsed > 0.12
         if settled || hardCapExceeded {
             finishNativePaperMotion()
         } else {
@@ -16388,10 +16421,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         stopMetalPresentationTracking()
         paperMotionOwnsConsumers = false
         metalCompositingNavigation = false
+        fingerGestureExceededLimits = false
         let finalFrame = livePageScreenFrame()
         if finalFrame.width > 1, finalFrame.height > 1,
            finalFrame.minX.isFinite, finalFrame.minY.isFinite {
             paperMotion.setCurrent(finalFrame, notify: false)
+            // V138: one atomic final render. The affine transform is reset in
+            // the same transaction that presents the freshly rendered frame.
+            if isMetalEngineActive {
+                renderMetalPageRectInSelf(finalFrame, syncWithTransaction: true)
+            }
+            if pencilKitProjection.superview != nil {
+                pencilKitProjection.setPageFrame(
+                    finalFrame, viewport: canvasRect,
+                    allowsHighResolutionRefresh: true)
+            }
         }
         adoptFingerScrollViewState(
             fingerScrollView, allowsHighResolutionRefresh: true)
@@ -16417,20 +16461,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               rect.width > 1, rect.height > 1,
               rect.minX.isFinite, rect.minY.isFinite else { return }
         if isMetalEngineActive {
-            // The native paper is being moved by Core Animation; render the
-            // vector ink into the exact same transaction. This is the only
-            // Metal path allowed while the coordinator owns the frame.
-            renderMetalPageRectInSelf(rect, syncWithTransaction: true)
+            // V138: transform-only. The page is moving in Core Animation; a
+            // synchronous redraw here would present a new drawable every tick
+            // and reset the compositing transform, which is exactly the V137
+            // jump/flicker. The final crisp render happens once, after landing.
+            compositeMetalCanvas(to: rect)
         }
-        if pencilKitProjection.superview != nil {
-            pencilKitProjection.setPageFrame(
-                rect, viewport: canvasRect,
-                allowsHighResolutionRefresh: false)
-            if !isMetalEngineActive && !desiredLiveOverlayLayers().isEmpty {
-                updateLiveOverlayTipRectForCurrentState()
-                pencilKitProjection.invalidateLiveInk()
-            }
-        }
+        // Non-Metal PencilKit content is a child of `activePaperSheet`, so it
+        // already moves/zooms atomically with the paper. Updating its screen
+        // frame during the bounce would only schedule tile work; it is synced
+        // once in `finishNativePaperMotion()`.
         updateLaserVisibleRegion()
         syncRulerOverlayGeometry()
         if !selectedIDs.isEmpty || lassoPoints.count >= 2 {
@@ -16480,6 +16520,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         nativePaperMotionActive = false
         nativePaperMotionStableFrames = 0
         nativePaperMotionSawActivity = false
+        fingerGestureExceededLimits = false
         stopMetalPresentationTracking()
         paperMotionOwnsConsumers = false
         paperMotionPageJump = false
@@ -17224,46 +17265,45 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
     }
 
-    /// V133: maps the last rendered page rect onto the live paper rect with one
-    /// affine transform. Core Animation applies it in the same transaction as the
-    /// paper movement, so there is no drawable present that could arrive a vsync
-    /// later. The transform is only refreshed; the GPU is not touched per frame.
-    private func updateMetalNavigationTransform() {
-        guard isMetalEngineActive, metalPresTrackDisplayLink == nil,
-              !paperMotionOwnsConsumers else { return }
+    /// V133/V138: Maps the already-rendered Metal canvas onto an arbitrary visible
+    /// page rectangle with one affine transform. This never touches the GPU,
+    /// never presents a drawable and never resets the transform, so it is the
+    /// only safe way to keep ink locked to the paper while UIKit/Core Animation
+    /// owns a rubber-band or zoom-bounce animation. Re-rendering here was the
+    /// V137 bug: every redraw reset the transform and could expose the previous
+    /// drawable at its resting top-left geometry for a frame.
+    private func compositeMetalCanvas(to live: CGRect) {
+        guard isMetalEngineActive else { return }
         layoutMetalCanvasHost()
         let base = metalCanvasView.pageScreenFrame
-        let live = livePageScreenFrame()
         guard base.width > 1, base.height > 1,
               live.width > 1, live.height > 1,
               base.minX.isFinite, base.minY.isFinite,
-              live.minX.isFinite, live.minY.isFinite else {
-            // V134: keep the last valid composited frame. The resting render
-            // at gesture end will establish fresh geometry atomically.
-            return
-        }
+              live.minX.isFinite, live.minY.isFinite else { return }
         let f = metalCanvasRestingFrame
         let origin = metalClipView.frame.origin
-        // V134 GEOMETRY FIX: `base` is in canvas-local coordinates, while
-        // `live` is in NotebookView coordinates. Convert the live rect into
-        // the canvas's *resting* coordinate space; otherwise the overscan
-        // origin (which is non-zero by design) is applied twice and the ink
-        // drifts toward the top-left as soon as the zoom differs from 1.
         let target = live.offsetBy(dx: -(origin.x + f.minX),
                                    dy: -(origin.y + f.minY))
         let sx = target.width / base.width
         let sy = target.height / base.height
-        // UIView transforms are about the bounds center. Both `base` and
-        // `target` are now canvas-local, so this affine maps exactly one onto
-        // the other:
-        //     c + S * (p - c) + t,  c = bounds.center
         let cx = f.width * 0.5
         let cy = f.height * 0.5
         let tx = target.minX - sx * base.minX + (sx - 1) * cx
         let ty = target.minY - sy * base.minY + (sy - 1) * cy
-        let transform = CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx, ty: ty)
-        setMetalCanvasTransform(transform)
+        setMetalCanvasTransform(
+            CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx, ty: ty))
+    }
 
+    private func updateMetalNavigationTransform() {
+        guard isMetalEngineActive, metalPresTrackDisplayLink == nil,
+              !paperMotionOwnsConsumers else { return }
+        let live = livePageScreenFrame()
+        compositeMetalCanvas(to: live)
+        guard metalCanvasView.pageScreenFrame.width > 1,
+              metalCanvasView.pageScreenFrame.height > 1 else { return }
+        let base = metalCanvasView.pageScreenFrame
+        let sx = live.width / base.width
+        let sy = live.height / base.height
         // V134: quality/coverage refreshes are allowed again, but only through
         // the atomic swap above. The previous implementation reset the
         // transform first and exposed the old drawable at the top-left; the
@@ -17423,6 +17463,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func nativePresentationPageFrame() -> CGRect {
         let fallback = paperMotion.hasValidFrame ? paperMotion.current :
             (isFingerNavigationActive ? livePageScreenFrame() : pageFrame)
+        // V138: the active paper sheet is the actual page view. Its
+        // presentation layer already contains every ancestor scroll/zoom
+        // transform, so reading it is exact and avoids reconstructing the
+        // page from contentOffset/zoomScale (which can be the destination
+        // during a bounce). This is the same direct source used by
+        // `currentMetalPageScreenFrame(usePresentation:)`.
+        if let selfPres = layer.presentation(),
+           let sheetPres = activePaperSheet.layer.presentation() {
+            let pageRect = sheetPres.convert(sheetPres.bounds, to: selfPres)
+            if pageRect.width > 1, pageRect.height > 1,
+               pageRect.minX.isFinite, pageRect.minY.isFinite {
+                return pageRect
+            }
+        }
         guard fingerScrollContent.bounds.width > 1,
               let scrollPres = fingerScrollView.layer.presentation(),
               let contentPres = fingerScrollContent.layer.presentation(),
