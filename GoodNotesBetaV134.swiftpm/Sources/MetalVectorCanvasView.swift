@@ -122,7 +122,13 @@ final class MetalVectorCanvasView: UIView {
     /// Updates the camera projection for the current scroll/zoom state.
     /// Pass `syncWithTransaction = true` from `scrollViewDidScroll` / `scrollViewDidZoom`
     /// so the GPU frame presents in lockstep with CoreAnimation (0 px drift!).
-    func updatePageScreenFrame(_ frameInSelf: CGRect, syncWithTransaction: Bool) {
+    /// Returns true only when a drawable was actually produced (or an async
+    /// render was queued). Callers use this to keep the old composited frame
+    /// visible instead of resetting the layer transform when the drawable pool
+    /// is momentarily unavailable.
+    @discardableResult
+    func updatePageScreenFrame(_ frameInSelf: CGRect, syncWithTransaction: Bool) -> Bool {
+        let previous = pageScreenFrame
         let changed = abs(frameInSelf.minX - pageScreenFrame.minX) > 0.01 ||
                       abs(frameInSelf.minY - pageScreenFrame.minY) > 0.01 ||
                       abs(frameInSelf.width - pageScreenFrame.width) > 0.01 ||
@@ -132,10 +138,17 @@ final class MetalVectorCanvasView: UIView {
             backdropValid = false
         }
         if syncWithTransaction {
-            renderNow(syncWithTransaction: true)
-        } else if changed {
+            let rendered = renderNow(syncWithTransaction: true)
+            if !rendered {
+                pageScreenFrame = previous
+                backdropValid = false
+            }
+            return rendered
+        }
+        if changed {
             requestRender(syncWithTransaction: false)
         }
+        return true
     }
 
     /// Schedules a GPU render on the next display vsync (coalesced to max 1 frame per 120 Hz tick).
@@ -152,21 +165,22 @@ final class MetalVectorCanvasView: UIView {
     /// - `syncWithTransaction == true`: blocks until GPU command buffer is scheduled and presents inside
     ///   the active `CATransaction` (zero scroll/zoom drift against `PageTemplateView`).
     /// - `syncWithTransaction == false`: non-blocking async present (minimum latency for Apple Pencil!).
-    func renderNow(syncWithTransaction: Bool) {
+    @discardableResult
+    func renderNow(syncWithTransaction: Bool) -> Bool {
         pendingDisplayLinkRender = false
-        guard !isHidden, alpha > 0.001, window != nil else { return }
-        guard let ctx, !arenas.isEmpty else { return }
-        guard bounds.width >= 1, bounds.height >= 1 else { return }
+        guard !isHidden, alpha > 0.001, window != nil else { return false }
+        guard let ctx, !arenas.isEmpty else { return false }
+        guard bounds.width >= 1, bounds.height >= 1 else { return false }
 
         updateDrawableSizeIfNeeded()
         let drawW = Int(metalLayer.drawableSize.width)
         let drawH = Int(metalLayer.drawableSize.height)
-        guard drawW > 0, drawH > 0 else { return }
+        guard drawW > 0, drawH > 0 else { return false }
 
         ensureMSAATargets(width: drawW, height: drawH, ctx: ctx)
-        guard let msaaStencil = msaaStencilTexture else { return }
+        guard let msaaStencil = msaaStencilTexture else { return false }
         let useMSAA = ctx.sampleCount > 1
-        if useMSAA && msaaColorTexture == nil { return }
+        if useMSAA && msaaColorTexture == nil { return false }
 
         // V115: ALWAYS acquire the triple-buffer semaphore BEFORE nextDrawable() (WWDC Metal best practice)
         // so we never starve CAMetalLayer's drawable pool or force ProMotion down to 60 Hz!
@@ -180,21 +194,21 @@ final class MetalVectorCanvasView: UIView {
             guard inFlightSemaphore.wait(timeout: .now()) == .success else {
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
-                return
+                return false
             }
         } else {
             guard inFlightSemaphore.wait(timeout: .now()) == .success else {
                 // GPU already has 3 frames in flight -> never stall the main thread or touch queue.
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
-                return
+                return false
             }
         }
 
         metalLayer.presentsWithTransaction = syncWithTransaction
         guard let drawable = metalLayer.nextDrawable() else {
             inFlightSemaphore.signal()
-            return
+            return false
         }
 
         let slot = arenaSlot
@@ -204,7 +218,7 @@ final class MetalVectorCanvasView: UIView {
 
         guard let cmdBuf = ctx.commandQueue.makeCommandBuffer() else {
             inFlightSemaphore.signal()
-            return
+            return false
         }
         let sem = inFlightSemaphore
         cmdBuf.addCompletedHandler { _ in
@@ -257,7 +271,7 @@ final class MetalVectorCanvasView: UIView {
                 cmdBuf.present(drawable)
                 cmdBuf.commit()
             }
-            return
+            return true
         }
 
         // Compute visible reference rect for O(N) AABB frustum culling!
@@ -406,6 +420,7 @@ final class MetalVectorCanvasView: UIView {
             cmdBuf.present(drawable)
             cmdBuf.commit()
         }
+        return true
     }
 
     private func encodeFullscreenTextureBlit(
