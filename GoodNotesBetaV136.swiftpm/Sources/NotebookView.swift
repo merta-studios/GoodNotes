@@ -553,16 +553,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let metalClipView = UIView()
     private var metalCanvasRestingFrame: CGRect = .zero
     private var metalCompositingNavigation = false
-    /// True only while UIKit/Core Animation owns a zoom bounce or inset/offset
-    /// settle. The visible paper is then the presentation layer; model
-    /// `zoom`/`pan` must not be overwritten with the destination values.
-    private var metalBounceNavigationActive = false
     private let metalOverscanFraction: CGFloat = 0.35
     private let metalRerenderZoomRatio: CGFloat = 1.30
+    /// V136: the single owner of visible-paper geometry while Core Animation
+    /// moves the native scroll view. All overlay/projection consumers read
+    /// this one coherent rectangle instead of polling destination values.
+    private let paperMotion = PaperMotionCoordinator()
+    /// True while `paperMotion` drives the consumers (CA-owned motion).
+    private var paperMotionOwnsConsumers = false
+    /// True for the duration of a programmatic page jump.
+    private var paperMotionPageJump = false
     /// V121: Only a timer is left — it exists purely as a safety net in case UIKit never sends a
     /// delegate callback. All the retry/wants-animation bookkeeping is gone with the settle that
     /// used to animate; settling now never produces visible motion.
     private var fingerInsetSettleRetry: Timer?
+    private var fingerInsetSettleRetryCount = 0
     // V124: V116's inset settle spring latches this (guards page switching + projection).
     private var settlingFingerScrollInsets = false
     /// V125: Cheap key for "which pages are in view at what resolution". Lets the scroll path
@@ -571,12 +576,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// zooming feel one beat behind the paper.
     private var lastVisibleBandKey: Int = -1
     // V123: our own page-jump animation (see `startCanvasOffsetAnimation`).
-    private var canvasOffsetAnimation: CADisplayLink?
-    private var canvasOffsetAnimationFrom: CGPoint = .zero
-    private var canvasOffsetAnimationTo: CGPoint = .zero
-    private var canvasOffsetAnimationStart: CFTimeInterval = 0
-    private var canvasOffsetAnimationDuration: CFTimeInterval = 0.34
-    private var canvasOffsetAnimationLastTick: CFTimeInterval = 0
     /// V120: the zoom-out floor currently WRITTEN into `minimumZoomScale`. Only changed at rest
     /// (and only ever lowered during a gesture), so a moving scroll view is never re-clamped
     /// underneath the user's fingers.
@@ -2321,6 +2320,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollContent.addSubview(activePaperSheet)
         fingerScrollView.addSubview(fingerScrollContent)
         insertSubview(fingerScrollView, at: 0)
+        // V136: invisible animation surface. It never draws or receives
+        // touches; it only lets Core Animation interpolate the visible paper
+        // rectangle in the same transaction as the native scroll view.
+        paperMotion.hostView.frame = bounds
+        insertSubview(paperMotion.hostView, at: 0)
+        paperMotion.onDisplay = { [weak self] rect in
+            self?.applyPaperMotionFrame(rect)
+        }
+        paperMotion.onFinish = { [weak self] in
+            self?.finishPaperMotionIfNeeded()
+        }
         if isMetalEngineActive {
             pencilKitProjection.metalScene = metalPageScene
             pencilKitProjection.onMetalSceneNeedsRender = { [weak self] sync in
@@ -11556,9 +11566,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         if animated {
-            if isMetalEngineActive {
-                startMetalPresentationTracking(duration: 0.34)
-            }
             UIView.animate(withDuration: 0.28, delay: 0,
                            usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -13465,6 +13472,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        paperMotion.setHostFrame(bounds)
         // V105 (#8): Expanding the window from compact -> regular while ANY bottom sheet is open
         // cleanly dismisses both the bottom sheet AND the dimmed backdrop!
         let nowBottomSheet = usesBottomSheetPopovers
@@ -14931,8 +14939,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V104 (#14): Returns the page index occupying the LARGEST visible area in the viewport.
     private func mostVisiblePageIndex() -> Int {
         guard pages.count > 1, pageSize.height > 0, canvasRect.height > 0 else { return activePageIndex }
-        let doc = documentFrame
-        let invZoom = 1 / max(0.01, zoom)
+        let doc = visibleDocumentScreenFrame
+        let docWidth = max(1, documentLayout.contentSize.width)
+        let visibleZoom = max(0.01, doc.width / docWidth)
+        let invZoom = 1 / visibleZoom
         let visMinY = (canvasRect.minY - doc.minY) * invZoom
         let visMaxY = (canvasRect.maxY - doc.minY) * invZoom
         return documentLayout.mostVisiblePageIndex(minY: visMinY, maxY: visMaxY)
@@ -15031,83 +15041,55 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// and it stops the moment the user touches the canvas so it can never fight a gesture.
     private func startCanvasOffsetAnimation(from: CGPoint, to: CGPoint,
                                             duration: TimeInterval) {
-        canvasOffsetAnimation?.invalidate()
-        canvasOffsetAnimation = nil
+        if paperMotionOwnsConsumers || paperMotion.isAnimating {
+            paperMotionOwnsConsumers = false
+            paperMotionPageJump = false
+            isAnimatingPageJump = false
+            settlingFingerScrollInsets = false
+            paperMotion.cancel()
+        }
         let distance = hypot(to.x - from.x, to.y - from.y)
         guard distance > 0.5 else {
             applyAnimatedCanvasOffset(to)
+            isAnimatingPageJump = false
+            paperMotionPageJump = false
+            paperMotion.setCurrent(livePageScreenFrame(), notify: false)
+            adoptFingerScrollViewState(
+                fingerScrollView, allowsHighResolutionRefresh: true)
             return
         }
-        let start = CACurrentMediaTime()
+        stopMetalPresentationTracking()
+        metalCompositingNavigation = false
+        paperMotion.cancel()
+        paperMotion.setCurrent(livePageScreenFrame(), notify: false)
         isAnimatingPageJump = true
-        let link = CADisplayLink(target: self, selector: #selector(stepCanvasOffsetAnimation(_:)))
-        if #available(iOS 15.0, *) {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-        }
-        canvasOffsetAnimation = link
-        canvasOffsetAnimationFrom = from
-        canvasOffsetAnimationTo = to
-        canvasOffsetAnimationStart = start
-        canvasOffsetAnimationDuration = max(0.08, duration)
-        link.add(to: .main, forMode: .common)
-    }
-
-    @objc private func stepCanvasOffsetAnimation(_ link: CADisplayLink) {
-        // Frame-cadence check: a CADisplayLink can fire faster than the compositor consumes
-        // frames, which would only queue work. Skip the tick if nothing has advanced.
-        let nowTick = CACurrentMediaTime()
-        if nowTick - canvasOffsetAnimationLastTick < 1.0 / 240.0 { return }
-        canvasOffsetAnimationLastTick = nowTick
-        // A gesture always wins: the moment the user grabs the canvas we stop dead.
-        guard !fingerScrollView.isTracking,
-              !fingerScrollView.isDragging,
-              !fingerScrollView.isZooming,
-              !fingerScrollView.isDecelerating else {
-            finishCanvasOffsetAnimation()
-            return
-        }
-        let elapsed = CACurrentMediaTime() - canvasOffsetAnimationStart
-        let t = min(1, max(0, elapsed / canvasOffsetAnimationDuration))
-        // Cubic ease-out: fast start, long soft landing — the curve iOS uses for paging.
-        let eased = 1 - pow(1 - t, 3)
-        let from = canvasOffsetAnimationFrom
-        let to = canvasOffsetAnimationTo
-        let point = CGPoint(x: from.x + (to.x - from.x) * eased,
-                            y: from.y + (to.y - from.y) * eased)
-        applyAnimatedCanvasOffset(point)
-        if t >= 1 { finishCanvasOffsetAnimation() }
+        paperMotionPageJump = true
+        paperMotionOwnsConsumers = true
+        let targetFrame = pageFrame(forScrollOffset: to,
+                                    zoomScale: fingerScrollView.zoomScale)
+        paperMotion.animate(to: targetFrame, duration: duration, beforeWrite: {
+            self.applyAnimatedCanvasOffset(to)
+        })
     }
 
     private func applyAnimatedCanvasOffset(_ point: CGPoint) {
         syncingFingerScrollView = true
         fingerScrollView.contentOffset = point
         syncingFingerScrollView = false
-        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
-    }
-
-    private func finishCanvasOffsetAnimation() {
-        canvasOffsetAnimation?.invalidate()
-        canvasOffsetAnimation = nil
-        isAnimatingPageJump = false
-        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
-        activateCenteredVisiblePageIfIdle()
-        syncZoomOverviewOverlayIfNeeded()
-    }
-
-    private func syncZoomOverviewOverlayIfNeeded() {
-        if isZoomViewActive { syncZoomOverviewOverlay() }
     }
 
     private func activateCenteredVisiblePageIfIdle() {
         // V107 (#9): Never switch focused page mid-pinch or while inset-settling is running!
-        guard !metalBounceNavigationActive,
-              pages.count > 1,
+        guard pages.count > 1,
               activePencil == nil,
               selectedIDs.isEmpty,
               editingTextStrokeID == nil,
               !isFingerNavigationActive,
               !fingerScrollView.isZooming,
               !fingerScrollView.isZoomBouncing,
+              !paperMotionOwnsConsumers,
+              metalPresTrackDisplayLink == nil,
+              !isOverscrollOutOfRange,
               !settlingFingerScrollInsets,
               !isAnimatingPageJump,
               pageSize.height > 0, canvasRect.height > 0 else { return }
@@ -15126,14 +15108,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// pages has to change (and their bitmap resolution at a new zoom level). Keying on the
     /// offset would defeat the cache entirely.
     private func visibleBandKey() -> Int {
-        let doc = documentFrame
-        let invZoom = 1 / max(0.01, zoom)
+        let doc = visibleDocumentScreenFrame
+        let docWidth = max(1, documentLayout.contentSize.width)
+        let visibleZoom = max(0.01, doc.width / docWidth)
+        let invZoom = 1 / visibleZoom
         let visMinY = (canvasRect.minY - doc.minY) * invZoom
         let visMaxY = (canvasRect.maxY - doc.minY) * invZoom
         let first = documentLayout.pageIndex(containingLocalY: visMinY)
         let last = documentLayout.pageIndex(containingLocalY: visMaxY)
         // Coarse zoom bucket so a real zoom change still rebuilds the bitmaps.
-        let zoomBucket = Int((zoom * 200).rounded())
+        let zoomBucket = Int((visibleZoom * 200).rounded())
         return (first &* 4096 &+ last) &* 8192 &+ (zoomBucket & 8191)
     }
 
@@ -15345,6 +15329,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                                    zoomScale: currentZoom)
                 targetOffset.x = (hRange.minX + hRange.maxX) * 0.5
             }
+            let preservedFrame = pageFrame(forScrollOffset: preservedOffset,
+                                           zoomScale: currentZoom)
+            let targetFrame = pageFrame(forScrollOffset: targetOffset,
+                                        zoomScale: currentZoom)
+            let needsMotion = hypot(targetOffset.x - preservedOffset.x,
+                                    targetOffset.y - preservedOffset.y) > 0.5
+            if !paperMotion.isAnimating {
+                paperMotion.setCurrent(preservedFrame, notify: false)
+            }
+            let canAnimate = needsMotion && hasNativeLayoutAnimation
+            if canAnimate {
+                stopMetalPresentationTracking()
+                metalCompositingNavigation = false
+                paperMotionOwnsConsumers = true
+            }
             UIView.performWithoutAnimation {
                 if shiftKind == .sidebar {
                     fingerScrollView.clipsToBounds = false
@@ -15359,9 +15358,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastFingerContentSize = docSize
             lastDocumentPageCount = pages.count
             lastSyncedTemplateVersion = documentTemplateVersion
-            // Animate ONLY `contentOffset` inside the active UIView.animate context (if any)!
-            if hypot(targetOffset.x - preservedOffset.x, targetOffset.y - preservedOffset.y) > 0.5 {
+            // Animate the native offset and the coherent paper rectangle in
+            // the same context. Consumers never see the destination value.
+            if canAnimate {
                 fingerScrollView.contentOffset = targetOffset
+                paperMotion.animateInCurrentContext(to: targetFrame)
+            } else {
+                if paperMotionOwnsConsumers {
+                    paperMotionOwnsConsumers = false
+                    paperMotion.cancel()
+                }
+                paperMotion.setCurrent(targetFrame, notify: false)
             }
             let finalDocOrigin = CGPoint(x: canvasRect.minX - targetOffset.x,
                                          y: canvasRect.minY - targetOffset.y)
@@ -15371,9 +15378,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gesturePan = pan
             syncingFingerScrollView = false
             updateVisiblePassivePages(forceRefresh: false)
-            if isMetalEngineActive {
-                syncMetalCanvasGeometry(syncWithTransaction: false)
-            }
             return
         }
 
@@ -15403,9 +15407,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             x: docSize.width * currentZoom / 2 - (canvasRect.width / 2 + pan.x),
             y: docSize.height * currentZoom / 2 - (canvasRect.height / 2 + pan.y))
         let insets = restingFingerScrollViewInsets(for: currentZoom, verticalOffset: desiredOffset.y)
-        fingerScrollView.contentInset = insets
-        fingerScrollView.contentOffset = clampedFingerOffset(desiredOffset, for: insets,
-                                                             zoomScale: currentZoom)
+        let targetOffset = clampedFingerOffset(desiredOffset, for: insets,
+                                               zoomScale: currentZoom)
+        let targetFrame = pageFrame(forScrollOffset: targetOffset,
+                                    zoomScale: currentZoom)
+        UIView.performWithoutAnimation {
+            fingerScrollView.contentInset = insets
+            fingerScrollView.contentOffset = targetOffset
+        }
         lastFingerCanvasRect = canvasRect
         lastFingerContentSize = docSize
         lastDocumentPageCount = pages.count
@@ -15413,10 +15422,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         syncingFingerScrollView = false
         updateVisiblePassivePages(forceRefresh: false)
         if contentSizeChanged {
+            if paperMotionOwnsConsumers {
+                paperMotionOwnsConsumers = false
+                paperMotion.cancel()
+            }
+            paperMotion.setCurrent(targetFrame, notify: false)
             adoptFingerScrollViewState(fingerScrollView,
                                        allowsHighResolutionRefresh: canBakeInkTilesWhileIdle)
-        } else if isMetalEngineActive {
-            syncMetalCanvasGeometry(syncWithTransaction: false)
+        } else {
+            // Window resize / rotation: follow the native layout animation if
+            // UIKit supplied one, otherwise commit exactly.
+            if paperMotion.hasValidFrame, paperMotion.isAnimating {
+                paperMotionOwnsConsumers = true
+                paperMotion.animateInCurrentContext(to: targetFrame)
+            } else if hasNativeLayoutAnimation {
+                stopMetalPresentationTracking()
+                metalCompositingNavigation = false
+                paperMotionOwnsConsumers = true
+                paperMotion.animateInCurrentContext(to: targetFrame)
+            } else {
+                if paperMotionOwnsConsumers {
+                    paperMotionOwnsConsumers = false
+                    paperMotion.cancel()
+                }
+                paperMotion.setCurrent(targetFrame, notify: false)
+                if isMetalEngineActive {
+                    syncMetalCanvasGeometry(syncWithTransaction: false)
+                }
+            }
         }
     }
 
@@ -15557,20 +15590,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// spring. Only two real cases remain: the keyboard height changed, or the sheet is genuinely
     /// outside its legal offset. Both are applied instantly inside one transaction with CA actions
     /// disabled, so no second motion is ever produced.
+    private func scheduleFingerInsetSettleRetry() {
+        guard fingerInsetSettleRetry == nil,
+              fingerInsetSettleRetryCount < 40 else { return }
+        fingerInsetSettleRetryCount += 1
+        fingerInsetSettleRetry = Timer.scheduledTimer(
+            withTimeInterval: 0.05, repeats: false
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.fingerInsetSettleRetry = nil
+            guard self.needsFingerInsetSettle else { return }
+            self.settleFingerScrollViewInsets(animated: true)
+        }
+    }
+
     private func settleFingerScrollViewInsets(animated: Bool) {
         guard pageSize.width > 0, canvasRect.width > 0 else { return }
         guard !nativeScrollMotionIsRunning,
-              !metalBounceNavigationActive else {
+              !fingerScrollView.isZoomBouncing,
+              !isOverscrollOutOfRange,
+              !paperMotionOwnsConsumers else {
             needsFingerInsetSettle = true
-            let directFinger = fingerScrollView.isTracking ||
-                fingerScrollView.isDragging || fingerScrollView.isDecelerating
-            if isMetalEngineActive, !directFinger {
-                metalBounceNavigationActive = true
-                startMetalPresentationTracking(duration: 0.55)
-            }
+            scheduleFingerInsetSettleRetry()
             return
         }
         needsFingerInsetSettle = false
+        fingerInsetSettleRetryCount = 0
         let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let currentOffset = fingerScrollView.contentOffset
         let targetInsets = restingFingerScrollViewInsets(for: currentZoom,
@@ -15584,52 +15629,43 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             return
         }
-        syncingFingerScrollView = true
-        fingerScrollView.contentInset = targetInsets
-        if animated && offsetNeedsSpring {
-            fingerScrollView.contentOffset = currentOffset
-            syncingFingerScrollView = false
-            // V91 (#38): Keep selection restoration deferred until the 0.28s
-            // bounce-back inset settle finishes so the selection never lags or detaches!
-            settlingFingerScrollInsets = true
-            // V126 — I BROKE THIS MYSELF IN V125.
-            //
-            // V125 removed the presentation follower here, arguing that the animation block below
-            // re-adopts every frame. That is wrong: a `UIView.animate` block runs exactly ONCE, at
-            // setup, with the model already at its FINAL values. Core Animation then interpolates
-            // the paper for 0.34 s while nothing else runs — so ink, Lasso and text were moved to
-            // the destination instantly and sat there. That is precisely "die Seite ist sauber
-            // animiert, aber die Schrift springt schon zurück", and it is worst when zooming out,
-            // because the settle spring is the largest offset correction the app ever performs.
-            //
-            // The follower samples the presentation layers every tick, so everything glued to the
-            // paper rides along with it.
-            if isMetalEngineActive {
-                startMetalPresentationTracking(duration: 0.42)
+        let targetFrame = pageFrame(forScrollOffset: targetOffset,
+                                    zoomScale: currentZoom)
+        guard animated && offsetNeedsSpring else {
+            // Inset and offset are committed together, with actions disabled,
+            // so UIKit cannot auto-animate the offset on its own schedule.
+            syncingFingerScrollView = true
+            UIView.performWithoutAnimation {
+                fingerScrollView.contentInset = targetInsets
+                fingerScrollView.contentOffset = targetOffset
             }
-            // V116 (#1, #10): Slightly longer, critically damped settle so the elastic
-            // return reads as a glide rather than a snap-back.
-            UIView.animate(withDuration: 0.34, delay: 0,
-                           usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
-                           options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.fingerScrollView.contentOffset = targetOffset
-                self.adoptFingerScrollViewState(self.fingerScrollView,
-                                                allowsHighResolutionRefresh: false)
-            } completion: { [weak self] _ in
-                guard let self else { return }
-                self.settlingFingerScrollInsets = false
-                self.adoptFingerScrollViewState(self.fingerScrollView,
-                                                allowsHighResolutionRefresh: true)
-                self.restoreSelectionAfterNavigationIfSettled()
-                self.activateCenteredVisiblePageIfIdle()
-            }
-        } else {
-            fingerScrollView.contentOffset = targetOffset
             syncingFingerScrollView = false
             settlingFingerScrollInsets = false
+            paperMotion.setCurrent(targetFrame, notify: false)
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             restoreSelectionAfterNavigationIfSettled()
+            return
         }
+
+        // V136: one motion owner. The native scroll view and the coherent
+        // paper rectangle are animated in the SAME UIView animation block;
+        // there is no second inset spring and no destination-value setup
+        // callback. Consumers follow the interpolated frame.
+        stopMetalPresentationTracking()
+        metalCompositingNavigation = false
+        paperMotion.cancel()
+        paperMotion.setCurrent(livePageScreenFrame(), notify: false)
+        paperMotionOwnsConsumers = true
+        settlingFingerScrollInsets = true
+        syncingFingerScrollView = true
+        UIView.performWithoutAnimation {
+            fingerScrollView.contentInset = targetInsets
+            fingerScrollView.contentOffset = currentOffset
+        }
+        syncingFingerScrollView = false
+        paperMotion.animate(to: targetFrame, duration: 0.34, beforeWrite: {
+            self.fingerScrollView.contentOffset = targetOffset
+        })
     }
 
 
@@ -15667,7 +15703,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let docScreenFrame = liveDocumentScreenFrame(from: scrollView)
         guard docScreenFrame.width > 0, docScreenFrame.height > 0,
               docScreenFrame.minX.isFinite, docScreenFrame.minY.isFinite else { return }
-        if !metalBounceNavigationActive {
+        // V136: while Core Animation owns the visible motion, scroll callbacks
+        // carry the destination state. They must not push it into ink/overlays;
+        // the coordinator publishes the interpolated frame instead.
+        if paperMotionOwnsConsumers { return }
+        if metalPresTrackDisplayLink == nil,
+           !isOverscrollOutOfRange, !scrollView.isZoomBouncing {
             syncingFingerScrollView = true
             let docContentW = max(1, documentLayout.contentSize.width)
             zoom = max(0.05, docScreenFrame.width / docContentW)
@@ -15676,15 +15717,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             syncingFingerScrollView = false
         }
         // V116 (#1): Lasso outlines/handles follow the elastically animating sheet.
+        // The coordinator returns earlier during CA-owned bounce/settle motion,
+        // so this preserves V134's presentation-following scroll rubber-band.
         let activeScreenFrame = presentationAwarePageFrame()
+        // Keep the coordinator's idle snapshot coherent for the ordinary
+        // finger path (which remains V134's affine-composited path).
+        if !paperMotion.isAnimating {
+            paperMotion.setCurrent(activeScreenFrame, notify: false)
+        }
         let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle
         if isMetalEngineActive {
-            if metalBounceNavigationActive {
-                if metalPresTrackDisplayLink == nil {
-                    startMetalPresentationTracking(duration: 0.20)
-                }
-                return
-            }
             // V133 — NATIVE COMPOSITING DURING FINGER NAVIGATION.
             //
             // The Metal canvas is a screen-space sibling of the scroll view. During
@@ -15756,8 +15798,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         guard scrollView === fingerScrollView else { return }
         // A new gesture always wins: any pending settle is simply forgotten.
+        cancelPaperMotionForGesture()
         fingerInsetSettleRetry?.invalidate()
         fingerInsetSettleRetry = nil
+        fingerInsetSettleRetryCount = 0
         needsFingerInsetSettle = false
         idleHighResFocusTimer?.invalidate()
         idleHighResFocusTimer = nil
@@ -15770,7 +15814,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lastPinchDistance = nil
         pinchStartDistance = 0
         fingerScrollDidMove = true
-        metalBounceNavigationActive = false
         stopMetalPresentationTracking()
         metalCompositingNavigation = true
         if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
@@ -15780,8 +15823,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         guard scrollView === fingerScrollView else { return }
         // A new gesture always wins: any pending settle is simply forgotten.
+        cancelPaperMotionForGesture()
         fingerInsetSettleRetry?.invalidate()
         fingerInsetSettleRetry = nil
+        fingerInsetSettleRetryCount = 0
         needsFingerInsetSettle = false
         idleHighResFocusTimer?.invalidate()
         idleHighResFocusTimer = nil
@@ -15810,7 +15855,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoomAnchorDocPoint = nil
             zoomAnchorTouchCount = 0
         }
-        metalBounceNavigationActive = false
         stopMetalPresentationTracking()
         metalCompositingNavigation = true
         if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
@@ -15874,22 +15918,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 syncingFingerScrollView = false
             }
         }
-        // V133: ordinary dragging is composited by transforming the existing
-        // Metal layer. The presentation follower is only needed for CA-owned
-        // motion: zoom bounce, or the rubber-band/inset settle after the finger
-        // has let go. It must not run while a finger actively owns the canvas.
-        if isMetalEngineActive {
-            if scrollView.isZoomBouncing {
-                metalBounceNavigationActive = true
-                startMetalPresentationTracking(duration: 0.20)
-            } else if isFingerNavigationActive {
-                metalBounceNavigationActive = false
+        // V136: zoom bounce is the one native motion that reports only the
+        // final state. Start the coherent paper animation before adopting the
+        // callback values, so ink/overlays never see the destination frame.
+        if scrollView.isZoomBouncing, scrollView === fingerScrollView {
+            startPaperMotionForZoomBounce()
+        }
+        // V134: ordinary dragging and rubber-band release remain natively
+        // composited; the coordinator only replaces the CA-owned bounce path.
+        if isMetalEngineActive, !paperMotionOwnsConsumers {
+            if isFingerNavigationActive {
                 if metalPresTrackDisplayLink != nil {
                     stopMetalPresentationTracking()
                     metalCompositingNavigation = true
                 }
             } else if isOverscrollOutOfRange || isCoreAnimationSettling {
-                metalBounceNavigationActive = true
                 startMetalPresentationTracking(duration: 0.20)
             }
         }
@@ -15901,7 +15944,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            activePencil == nil,
            selectedIDs.isEmpty,
            editingTextStrokeID == nil,
-           !metalBounceNavigationActive,
            !isFingerNavigationActive,
            !scrollView.isZooming,
            !scrollView.isZoomBouncing,
@@ -15917,10 +15959,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         guard scrollView === fingerScrollView else { return }
+        // V136: UIKit calls this once with the final zoom while Core Animation
+        // animates the paper back to its limit. Start the coherent motion first
+        // so no final-value write below can reach the consumers.
+        if scrollView.isZoomBouncing {
+            startPaperMotionForZoomBounce(retarget: true)
+        }
         // V109 (#5): Keep the exact document point under the user's 2 fingers locked to the live
         // pinch centroid on every frame of zoom — completely eliminating UIKit's asymmetric-inset
         // upward drift when zooming in! Re-anchor smoothly if touch count changes (e.g. 2 <-> 3).
-        if let pinch = scrollView.pinchGestureRecognizer,
+        if !scrollView.isZoomBouncing,
+           let pinch = scrollView.pinchGestureRecognizer,
            pinch.numberOfTouches >= 2,
            (pinch.state == .began || pinch.state == .changed) {
             let loc = pinch.location(in: self)
@@ -15946,16 +15995,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastMultiTouchZoomOffset = scrollView.contentOffset
             lastMultiTouchZoomScale = scrollView.zoomScale
         }
-        // V133: pinch zoom is composited too. The follower is only needed once
-        // UIKit starts the zoom-bounce animation.
-        //
-        // V135: isZoomBouncing is the reliable trigger even while isZooming is
-        // still true. The old additional !isFingerNavigationActive condition
-        // suppressed the follower during the whole bounce.
-        if isMetalEngineActive, scrollView.isZoomBouncing {
-            metalBounceNavigationActive = true
-            startMetalPresentationTracking(duration: 0.55)
-        }
+        // V133: ordinary pinch zoom remains affine-composited (V134 path).
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
@@ -15970,12 +16010,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard !self.fingerScrollView.isDragging,
                   !self.fingerScrollView.isDecelerating,
                   !self.fingerScrollView.isZooming,
-                  !self.fingerScrollView.isZoomBouncing else {
+                  !self.fingerScrollView.isZoomBouncing,
+                  !self.paperMotionOwnsConsumers,
+                  self.metalPresTrackDisplayLink == nil,
+                  !self.isOverscrollOutOfRange,
+                  !self.settlingFingerScrollInsets,
+                  !self.isAnimatingPageJump else {
                 self.scheduleIdleHighResFocusSync(delay: 0.12)
-                return
-            }
-            guard !self.metalBounceNavigationActive else {
-                self.scheduleIdleHighResFocusSync(delay: 0.08)
                 return
             }
             self.pruneInactiveFingerTouches()
@@ -16039,10 +16080,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         guard scrollView === fingerScrollView else { return }
+        // V136 page jumps are coordinator-driven (a plain contentOffset write
+        // inside its own UIView animation), so this callback no longer owns
+        // their completion. The coordinator finishes its own CA animations.
         finishMetalCompositingNavigation()
         // V121: This is also where a programmatic page jump lands, because it now runs through
         // UIScrollView's own animation instead of a hand-rolled `UIView.animate`.
-        isAnimatingPageJump = false
+        // V136: page jumps are driven by the coordinator, so this callback only
+        // services genuine UIScrollView animations.
         adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
         updateVisiblePassivePages(forceRefresh: false)
         activateCenteredVisiblePageIfIdle()
@@ -16053,10 +16098,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?,
                                  atScale scale: CGFloat) {
         guard scrollView === fingerScrollView else { return }
+        if scrollView.isZoomBouncing {
+            startPaperMotionForZoomBounce(retarget: true)
+        }
+        let zoomBounceOwnsMotion = scrollView.isZoomBouncing || isOverscrollOutOfRange ||
+            paperMotionOwnsConsumers
         needsFingerInsetSettle = true
-        if !scrollView.isZoomBouncing, !isOverscrollOutOfRange,
-           !isFingerNavigationActive {
+        if !zoomBounceOwnsMotion, !isFingerNavigationActive {
             finishMetalCompositingNavigation()
+        } else if !scrollView.isZoomBouncing, isOverscrollOutOfRange,
+                  isMetalEngineActive, !paperMotionOwnsConsumers {
+            // V134's rubber-band follower: no second coordinator here, and
+            // no destination model writes until the presentation has landed.
+            startMetalPresentationTracking(duration: 0.55)
         }
         pruneInactiveFingerTouches()
 
@@ -16085,23 +16139,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lastMultiTouchZoomOffset = nil
         lastMultiTouchZoomScale = nil
 
-        let stillElastic = scrollView.isZoomBouncing || isOverscrollOutOfRange
-        if stillElastic {
-            needsFingerInsetSettle = true
-            if isMetalEngineActive {
-                metalBounceNavigationActive = true
-                startMetalPresentationTracking(duration: 0.55)
-                let pres = presentationAwarePageFrame()
-                if pres.width > 1, pres.height > 1 {
-                    pencilKitProjection.setPageFrame(pres, viewport: canvasRect,
-                                                     allowsHighResolutionRefresh: false)
-                    renderMetalPageRectInSelf(pres, syncWithTransaction: true)
-                }
-            }
-            return
-        }
         if !scrollView.isDragging && !scrollView.isDecelerating {
-            settleFingerScrollViewInsets(animated: true)
+            if zoomBounceOwnsMotion {
+                // finishPaperMotionIfNeeded performs the settle after the
+                // native bounce and the coordinator's final model commit.
+                // For pure over-pan without a zoom bounce, the retry timer
+                // performs it once the V134 presentation follower has landed.
+                needsFingerInsetSettle = true
+                if !paperMotionOwnsConsumers {
+                    scheduleFingerInsetSettleRetry()
+                }
+            } else {
+                settleFingerScrollViewInsets(animated: true)
+            }
             restoreSelectionAfterNavigationIfSettled()
         }
         // V104 (#14) / V106 (#11): Immediately switch active focus to whichever page now occupies
@@ -16109,10 +16159,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // and re-verify once any inset-settle animation finishes!
         activateCenteredVisiblePageIfIdle()
         if pencilKitProjection.superview != nil {
-            pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
-                                             allowsHighResolutionRefresh: true)
+            pencilKitProjection.setPageFrame(
+                presentationAwarePageFrame(), viewport: canvasRect,
+                allowsHighResolutionRefresh: !paperMotionOwnsConsumers)
         }
-        updateVisiblePassivePages(forceRefresh: true)
+        if !paperMotionOwnsConsumers {
+            updateVisiblePassivePages(forceRefresh: true)
+        }
         scheduleIdleHighResFocusSync(delay: 0.12)
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
@@ -16122,7 +16175,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             syncMetalCanvasGeometry(syncWithTransaction: false)
         }
         guard pencilKitProjection.superview != nil else { return }
-        pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
+        pencilKitProjection.setPageFrame(presentationAwarePageFrame(), viewport: canvasRect,
             allowsHighResolutionRefresh: canBakeInkTilesWhileIdle)
         // The live overlay stays screen-resolved while its parent tracks the page.
         if legacyLiveStroke != nil { pencilKitProjection.invalidateLiveInk() }
@@ -16140,6 +16193,181 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private var pageFrame: CGRect {
         screenFrame(forPage: activePageIndex)
+    }
+
+    // MARK: - V136 unified visible-paper geometry
+
+    /// The active page rectangle derived from an arbitrary scroll offset/zoom.
+    /// This is the exact inverse of `syncFingerScrollViewGeometry`'s mapping.
+    private func pageFrame(forScrollOffset offset: CGPoint,
+                           zoomScale: CGFloat) -> CGRect {
+        let z = max(0.05, zoomScale)
+        let docSize = documentLayout.contentSize
+        let doc = CGRect(
+            x: canvasRect.minX - offset.x,
+            y: canvasRect.minY - offset.y,
+            width: docSize.width * z,
+            height: docSize.height * z)
+        let local = documentLayout.localRect(forPage: activePageIndex)
+        return CGRect(
+            x: doc.minX + local.minX * z,
+            y: doc.minY + local.minY * z,
+            width: local.width * z,
+            height: local.height * z)
+    }
+
+    /// The document rectangle currently visible on screen. During CA-owned
+    /// motion it is derived from the one animatable paper frame; otherwise it
+    /// is the model rectangle.
+    private var visibleDocumentScreenFrame: CGRect {
+        guard paperMotionOwnsConsumers || paperMotion.isAnimating,
+              paperMotion.hasValidFrame else { return documentFrame }
+        let local = documentLayout.localRect(forPage: activePageIndex)
+        guard local.width > 1, local.height > 1 else { return documentFrame }
+        let z = max(0.05, paperMotion.current.width / local.width)
+        let docSize = documentLayout.contentSize
+        return CGRect(
+            x: paperMotion.current.minX - local.minX * z,
+            y: paperMotion.current.minY - local.minY * z,
+            width: docSize.width * z,
+            height: docSize.height * z)
+    }
+
+    private func nativePaperAnimation() -> CAAnimation? {
+        let layers = [fingerScrollContent.layer, fingerScrollView.layer]
+        let preferred = ["bounds", "bounds.origin", "bounds.size", "position", "transform"]
+        for layer in layers {
+            for key in preferred {
+                if let animation = layer.animation(forKey: key) {
+                    return animation
+                }
+            }
+        }
+        for layer in layers {
+            for key in layer.animationKeys() ?? []
+            where key.contains("bounds") || key.contains("position") ||
+                  key.contains("transform") {
+                if let animation = layer.animation(forKey: key) {
+                    return animation
+                }
+            }
+        }
+        return nil
+    }
+
+    private var hasNativeLayoutAnimation: Bool {
+        if UIView.inheritedAnimationDuration > 0.001 { return true }
+        if CATransaction.animationTimingFunction() != nil { return true }
+        return false
+    }
+
+    /// Starts the single coherent motion used for zoom bounce. The target is
+    /// the final native scroll state; Core Animation interpolates paper and
+    /// every consumer together, so no destination-value jump or trailing
+    /// presentation poller is needed.
+    private func startPaperMotionForZoomBounce(retarget: Bool = false) {
+        let target = livePageScreenFrame()
+        guard target.width > 1, target.height > 1,
+              target.minX.isFinite, target.minY.isFinite else { return }
+        if paperMotionOwnsConsumers {
+            if !retarget { return }
+            let sameTarget = abs(target.minX - paperMotion.target.minX) < 0.5 &&
+                abs(target.minY - paperMotion.target.minY) < 0.5 &&
+                abs(target.width - paperMotion.target.width) < 0.5 &&
+                abs(target.height - paperMotion.target.height) < 0.5
+            if sameTarget { return }
+        }
+        let native = nativePaperAnimation()
+        stopMetalPresentationTracking()
+        metalCompositingNavigation = false
+        paperMotionOwnsConsumers = true
+        if let native {
+            paperMotion.animate(mirroring: native, to: target)
+        } else if hasNativeLayoutAnimation {
+            paperMotion.animateInCurrentContext(to: target)
+        } else {
+            // UIKit always animates the bounce; if its context is not
+            // reachable, still keep the consumers coherent instead of
+            // writing the final values.
+            paperMotion.animate(to: target, duration: 0.35)
+        }
+    }
+
+    /// The single per-frame consumer update during CA-owned motion.
+    private func applyPaperMotionFrame(_ rect: CGRect) {
+        guard paperMotionOwnsConsumers,
+              rect.width > 1, rect.height > 1,
+              rect.minX.isFinite, rect.minY.isFinite else { return }
+        if isMetalEngineActive {
+            // The native paper is being moved by Core Animation; render the
+            // vector ink into the exact same transaction. This is the only
+            // Metal path allowed while the coordinator owns the frame.
+            renderMetalPageRectInSelf(rect, syncWithTransaction: true)
+        }
+        if pencilKitProjection.superview != nil {
+            pencilKitProjection.setPageFrame(
+                rect, viewport: canvasRect,
+                allowsHighResolutionRefresh: false)
+            if !isMetalEngineActive && !desiredLiveOverlayLayers().isEmpty {
+                updateLiveOverlayTipRectForCurrentState()
+                pencilKitProjection.invalidateLiveInk()
+            }
+        }
+        updateLaserVisibleRegion()
+        syncRulerOverlayGeometry()
+        if !selectedIDs.isEmpty || lassoPoints.count >= 2 {
+            selectionOverlay.paper = rect
+            selectionOverlay.visibleViewport = effectiveTableVisibleViewport
+            if !selectionOverlay.isHidden {
+                selectionOverlay.setNeedsDisplay()
+            }
+            if !selectionHiddenForNavigation {
+                layoutSelectionControls()
+            }
+        }
+        if hoverActive { updateHoverCursor(updateLaser: false) }
+        if editingTextStrokeID != nil { layoutActiveTextEditor() }
+        if isZoomViewActive { syncZoomOverviewOverlay() }
+    }
+
+    /// Atomic model commit after the visible motion has landed.
+    private func finishPaperMotionIfNeeded() {
+        guard paperMotionOwnsConsumers else { return }
+        paperMotionOwnsConsumers = false
+        let wasPageJump = paperMotionPageJump
+        paperMotionPageJump = false
+        isAnimatingPageJump = false
+        settlingFingerScrollInsets = false
+        adoptFingerScrollViewState(
+            fingerScrollView, allowsHighResolutionRefresh: true)
+        updateVisiblePassivePages(forceRefresh: true)
+        updatePencilKitSurfaceGeometry()
+        if isZoomViewActive {
+            syncZoomOverviewOverlay()
+            syncZoomAreaProjection(
+                forceCommitted: false, allowsHighResolutionRefresh: true)
+        }
+        restoreSelectionAfterNavigationIfSettled()
+        activateCenteredVisiblePageIfIdle()
+        scheduleIdleHighResFocusSync(delay: wasPageJump ? 0.06 : 0.12)
+        if needsFingerInsetSettle {
+            needsFingerInsetSettle = false
+            settleFingerScrollViewInsets(animated: true)
+        }
+    }
+
+    private func cancelPaperMotionForGesture() {
+        guard paperMotionOwnsConsumers || paperMotion.isAnimating else { return }
+        paperMotionOwnsConsumers = false
+        paperMotionPageJump = false
+        isAnimatingPageJump = false
+        settlingFingerScrollInsets = false
+        fingerInsetSettleRetry?.invalidate()
+        fingerInsetSettleRetry = nil
+        fingerInsetSettleRetryCount = 0
+        paperMotion.cancel()
+        adoptFingerScrollViewState(
+            fingerScrollView, allowsHighResolutionRefresh: false)
     }
 
     private func smoothStroke(_ points: [CGPoint]) -> [CGPoint] {
@@ -16878,7 +17106,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// paper movement, so there is no drawable present that could arrive a vsync
     /// later. The transform is only refreshed; the GPU is not touched per frame.
     private func updateMetalNavigationTransform() {
-        guard isMetalEngineActive, metalPresTrackDisplayLink == nil else { return }
+        guard isMetalEngineActive, metalPresTrackDisplayLink == nil,
+              !paperMotionOwnsConsumers else { return }
         layoutMetalCanvasHost()
         let base = metalCanvasView.pageScreenFrame
         let live = livePageScreenFrame()
@@ -16930,17 +17159,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func finishMetalCompositingNavigation() {
         guard isMetalEngineActive, metalCompositingNavigation else { return }
         metalCompositingNavigation = false
+        guard !paperMotionOwnsConsumers else { return }
         renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
     }
 
     private func syncMetalCanvasGeometry(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
-        if metalBounceNavigationActive {
-            if metalPresTrackDisplayLink == nil {
-                startMetalPresentationTracking(duration: 0.20)
-            }
-            return
-        }
+        if paperMotionOwnsConsumers { return }
         if isFingerNavigationActive, metalPresTrackDisplayLink == nil {
             metalCompositingNavigation = true
             updateMetalNavigationTransform()
@@ -17051,27 +17276,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// positions" report. The presentation layers are the source of truth whenever they exist:
     /// outside an animation they simply equal the model values.
     private func presentationAwarePageFrame() -> CGRect {
+        // V136: during CA-owned motion the coordinator's animated rectangle is
+        // the single visible-paper truth for every consumer.
+        if paperMotionOwnsConsumers, paperMotion.hasValidFrame {
+            return paperMotion.current
+        }
         // V133: during a finger-owned drag/pinch/deceleration the live scroll state is the
         // on-screen truth and is already new inside the scroll callback. The presentation
         // layer still describes the previous committed frame, so using it here would put
         // every CPU overlay one step behind the paper.
-        if metalPresTrackDisplayLink != nil || metalBounceNavigationActive {
+        if metalPresTrackDisplayLink != nil {
             // The CA/bounce follower is the single source of truth this frame.
         } else if isFingerNavigationActive {
             return livePageScreenFrame()
         }
-        guard (metalBounceNavigationActive || isSettlingKinematics),
+        guard isSettlingKinematics,
               fingerScrollContent.bounds.width > 1,
+              let scrollPres = fingerScrollView.layer.presentation(),
+              let contentPres = fingerScrollContent.layer.presentation(),
               let selfPres = layer.presentation() else { return pageFrame }
-        if let sheetPres = activePaperSheet.layer.presentation() {
-            let r = sheetPres.convert(sheetPres.bounds, to: selfPres)
-            if r.width > 1, r.height > 1,
-               r.minX.isFinite, r.minY.isFinite {
-                return r
-            }
-        }
-        guard let scrollPres = fingerScrollView.layer.presentation(),
-              let contentPres = fingerScrollContent.layer.presentation() else { return pageFrame }
         let rectInScroll = contentPres.convert(contentPres.bounds, to: scrollPres)
         let docRect = scrollPres.convert(rectInScroll, to: selfPres)
         let docWidth = documentLayout.contentSize.width
@@ -17095,9 +17318,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func startMetalPresentationTracking(duration: TimeInterval) {
-        guard isMetalEngineActive else { return }
+        guard isMetalEngineActive, !paperMotionOwnsConsumers else { return }
         metalCompositingNavigation = false
-        metalBounceNavigationActive = true
         let now = CACurrentMediaTime()
         if metalPresTrackDisplayLink == nil { metalPresTrackStartTime = now }
         metalPresTrackEndTime = max(metalPresTrackEndTime, now + duration)
@@ -17113,10 +17335,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func onMetalPresTrackTick() {
-        let directFingerOwnsCanvas = fingerScrollView.isTracking ||
-            fingerScrollView.isDragging || fingerScrollView.isDecelerating
-        if directFingerOwnsCanvas {
-            metalBounceNavigationActive = false
+        if paperMotionOwnsConsumers {
+            stopMetalPresentationTracking()
+            return
+        }
+        if isFingerNavigationActive {
             stopMetalPresentationTracking()
             metalCompositingNavigation = true
             updateMetalNavigationTransform()
@@ -17164,22 +17387,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V133: the follower is for CA-owned motion only. Ordinary finger
         // navigation is composited by the affine transform, so keeping a 120 Hz
         // synchronous renderer alive for the whole gesture is unnecessary.
-        let caOwnsMotion = nativeScrollMotionIsRunning || settlingFingerScrollInsets
+        let caOwnsMotion = isCoreAnimationSettling || settlingFingerScrollInsets
         let hardCapExceeded = metalPresTrackStartTime > 0 && (now - metalPresTrackStartTime) > 30.0
         if !hardCapExceeded, caOwnsMotion {
             metalPresTrackEndTime = max(metalPresTrackEndTime, now + 0.10)
             return
         }
         if now >= metalPresTrackEndTime {
-            metalBounceNavigationActive = false
             metalPresTrackDisplayLink?.isPaused = true
             metalPresTrackDisplayLink?.invalidate()
             metalPresTrackDisplayLink = nil
             // Land exactly on the final model geometry (never leave the last interpolated frame).
             syncMetalCanvasGeometry(syncWithTransaction: true)
-            if needsFingerInsetSettle {
-                settleFingerScrollViewInsets(animated: true)
-            }
             let settled = pageFrame
             selectionOverlay.paper = settled
             if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
@@ -17188,12 +17407,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if isRulerVisible { syncRulerOverlayGeometry() }
             if !selectedIDs.isEmpty, !selectionHiddenForNavigation { layoutSelectionControls() }
             updateVisiblePassivePages(forceRefresh: false)
+            adoptFingerScrollViewState(
+                fingerScrollView, allowsHighResolutionRefresh: true)
+            if needsFingerInsetSettle {
+                settleFingerScrollViewInsets(animated: true)
+            }
         }
     }
 
     private func renderMetalCanvases(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
-        if metalBounceNavigationActive { return }
+        if paperMotionOwnsConsumers || metalPresTrackDisplayLink != nil { return }
         // V133: a scene-driven redraw must not drop the compositing transform
         // while the finger still owns the canvas — that would make the ink jump
         // back to its last rendered position for one frame.
@@ -22556,6 +22780,411 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 }
 
+// MARK: - V136: Unified paper motion
+//
+// UIScrollView/Core Animation owns the visible paper during zoom bounce,
+// rubber-band release, inset/offset correction, sidebar/window layout and
+// page jumps. The old implementation followed that motion with a display
+// link and/or wrote destination geometry into overlays, which made paper and
+// ink disagree for the duration of the animation.
+//
+// `PaperMotionLayer` exposes the visible paper rectangle as four animatable
+// CALayer properties. Core Animation interpolates them in the SAME animation
+// context as the native paper, and `display()` publishes one coherent frame
+// to every consumer (Metal, PencilKit, selection, laser, ruler, zoom view).
+// No display-link polling and no second inset/offset spring is involved.
+private protocol PaperMotionDisplayTarget: AnyObject, CAAnimationDelegate {
+    func paperMotionDisplay(_ rect: CGRect)
+    func paperMotionAnimationStarted(key: String)
+    func paperMotionAnimationStopped(key: String)
+    var paperMotionGeneration: UInt64 { get }
+    var paperMotionIsAnimating: Bool { get }
+}
+
+private final class PaperMotionLayer: CALayer {
+    @NSManaged var paperX: CGFloat
+    @NSManaged var paperY: CGFloat
+    @NSManaged var paperWidth: CGFloat
+    @NSManaged var paperHeight: CGFloat
+
+    weak var displayTarget: PaperMotionDisplayTarget?
+
+    static let keys = ["paperX", "paperY", "paperWidth", "paperHeight"]
+
+    override init() {
+        super.init()
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+        if let other = layer as? PaperMotionLayer {
+            paperX = other.paperX
+            paperY = other.paperY
+            paperWidth = other.paperWidth
+            paperHeight = other.paperHeight
+            displayTarget = other.displayTarget
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    override class func needsDisplay(forKey key: String) -> Bool {
+        if keys.contains(key) { return true }
+        return super.needsDisplay(forKey: key)
+    }
+
+    override class func defaultValue(forKey key: String) -> Any? {
+        if keys.contains(key) { return CGFloat(0) }
+        return super.defaultValue(forKey: key)
+    }
+
+    override func action(forKey event: String) -> CAAction? {
+        guard PaperMotionLayer.keys.contains(event) else {
+            return super.action(forKey: event)
+        }
+        // Adopt the animation UIKit/Core Animation is already using for the
+        // paper (bounds/position/transform). This is what keeps the consumers
+        // in the same transaction instead of a guessed duration.
+        // The layer is a UIView's backing layer, so ask the host view for
+        // the action UIKit would use for a normal animatable property in the
+        // CURRENT animation context. This is the supported bridge into
+        // scrollViewDidZoom's one-shot bounce callback.
+        let viewAction = (delegate as? UIView)?.action(for: self, forKey: "bounds") as? CAAnimation
+        let contextAction = viewAction ??
+            (super.action(forKey: event) as? CAAnimation) ??
+            (super.action(forKey: "bounds") as? CAAnimation) ??
+            (super.action(forKey: "position") as? CAAnimation) ??
+            (super.action(forKey: "opacity") as? CAAnimation)
+        var source = contextAction
+        if source == nil {
+            let inherited = UIView.inheritedAnimationDuration
+            let timing = CATransaction.animationTimingFunction()
+            guard inherited > 0.001 || timing != nil else { return nil }
+            let duration = inherited > 0.001
+                ? inherited : CATransaction.animationDuration()
+            let fallback = CABasicAnimation(keyPath: event)
+            fallback.duration = duration
+            fallback.timingFunction = timing
+            source = fallback
+        }
+        guard let animation = source?.copy() as? CABasicAnimation else { return nil }
+        animation.keyPath = event
+        animation.fromValue = (presentation() ?? self).value(forKey: event)
+        animation.toValue = nil
+        animation.isAdditive = false
+        animation.isCumulative = false
+        animation.delegate = displayTarget
+        if let token = displayTarget?.paperMotionGeneration {
+            animation.setValue(NSNumber(value: token),
+                               forKey: "paperMotionGeneration")
+        }
+        displayTarget?.paperMotionAnimationStarted(key: event)
+        return animation
+    }
+
+    override func display() {
+        super.display()
+        guard let target = displayTarget, target.paperMotionIsAnimating,
+              let presentation = presentation() else { return }
+        target.paperMotionDisplay(CGRect(
+            x: presentation.paperX,
+            y: presentation.paperY,
+            width: presentation.paperWidth,
+            height: presentation.paperHeight))
+    }
+}
+
+private final class PaperMotionHostView: UIView {
+    override class var layerClass: AnyClass { PaperMotionLayer.self }
+    var motionLayer: PaperMotionLayer { layer as! PaperMotionLayer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        motionLayer.contentsScale = UIScreen.main.scale
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+}
+
+private final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
+    let hostView = PaperMotionHostView(frame: .zero)
+    private var layer: PaperMotionLayer { hostView.motionLayer }
+
+    private(set) var current: CGRect = .zero
+    private(set) var target: CGRect = .zero
+    private(set) var hasValidFrame = false
+    private(set) var isAnimating = false
+
+    private var generation: UInt64 = 0
+    private var startedKeys = Set<String>()
+    private var pendingKeys = Set<String>()
+    private var completion: (() -> Void)?
+
+    var onDisplay: ((CGRect) -> Void)?
+    var onFinish: (() -> Void)?
+
+    override init() {
+        super.init()
+        layer.displayTarget = self
+    }
+
+    func setHostFrame(_ frame: CGRect) {
+        guard hostView.frame != frame else { return }
+        UIView.performWithoutAnimation {
+            hostView.frame = frame
+            layer.frame = hostView.bounds
+        }
+    }
+
+    func setCurrent(_ rect: CGRect, notify: Bool) {
+        guard rect.width.isFinite, rect.height.isFinite,
+              rect.minX.isFinite, rect.minY.isFinite,
+              rect.width > 0, rect.height > 0 else { return }
+        generation &+= 1
+        startedKeys.removeAll()
+        pendingKeys.removeAll()
+        completion = nil
+        isAnimating = false
+        current = rect
+        target = rect
+        hasValidFrame = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for key in PaperMotionLayer.keys {
+            layer.removeAnimation(forKey: key)
+        }
+        layer.paperX = rect.minX
+        layer.paperY = rect.minY
+        layer.paperWidth = rect.width
+        layer.paperHeight = rect.height
+        CATransaction.commit()
+        if notify { onDisplay?(rect) }
+    }
+
+    /// Sets the target inside the caller's current UIKit/CA animation context.
+    /// Used by `scrollViewDidZoom`, sidebar/window layout and other native
+    /// animations. If no action is produced, the target is committed on the
+    /// next main-loop turn instead of leaving consumers in limbo.
+    func animateInCurrentContext(to rect: CGRect, completion: (() -> Void)? = nil) {
+        guard beginAnimation(to: rect, completion: completion) else { return }
+        let token = generation
+        writeTarget(rect)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == token, self.isAnimating,
+                  self.startedKeys.isEmpty else { return }
+            self.finishAnimation()
+        }
+    }
+
+    /// Starts a self-contained animation for app-driven motion (page jumps,
+    /// zoom-box correction). When called from inside a UIKit animation block,
+    /// it joins that block instead of creating a competing animation.
+    func animate(to rect: CGRect, duration: TimeInterval,
+                     beforeWrite: (() -> Void)? = nil,
+                     completion: (() -> Void)? = nil) {
+        if UIView.inheritedAnimationDuration > 0.001 {
+            beforeWrite?()
+            animateInCurrentContext(to: rect, completion: completion)
+            return
+        }
+        guard beginAnimation(to: rect, completion: completion) else { return }
+        let token = generation
+        UIView.animate(
+            withDuration: max(0.08, duration),
+            delay: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]
+        ) {
+            beforeWrite?()
+            self.writeTarget(rect)
+        } completion: { [weak self] _ in
+            guard let self, self.generation == token else { return }
+            self.finishAnimation()
+        }
+    }
+
+    private func beginAnimation(to rect: CGRect, completion: (() -> Void)?) -> Bool {
+        guard rect.width.isFinite, rect.height.isFinite,
+              rect.minX.isFinite, rect.minY.isFinite,
+              rect.width > 0, rect.height > 0 else { return false }
+        if !hasValidFrame {
+            setCurrent(rect, notify: true)
+            completion?()
+            onFinish?()
+            return false
+        }
+        let changed = abs(rect.minX - current.minX) > 0.001 ||
+            abs(rect.minY - current.minY) > 0.001 ||
+            abs(rect.width - current.width) > 0.001 ||
+            abs(rect.height - current.height) > 0.001
+        guard changed else {
+            target = rect
+            completion?()
+            onFinish?()
+            return false
+        }
+        generation &+= 1
+        startedKeys.removeAll()
+        pendingKeys.removeAll()
+        self.completion = completion
+        isAnimating = true
+        target = rect
+        scheduleSafetyFinish(after: 1.5)
+        return true
+    }
+
+    /// Mirrors the exact CAAnimation UIKit attached to the native paper.
+    /// This is the preferred path for zoom bounce and rubber-band release:
+    /// duration, timing curve and spring parameters are UIKit's own, so the
+    /// consumers cannot drift or finish on a different frame.
+    func animate(mirroring source: CAAnimation, to rect: CGRect,
+                 completion: (() -> Void)? = nil) {
+        guard beginAnimation(to: rect, completion: completion) else { return }
+        let token = generation
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for key in PaperMotionLayer.keys {
+            let animation: CAAnimation
+            if let property = source as? CABasicAnimation,
+               let copy = property.copy() as? CABasicAnimation {
+                copy.keyPath = key
+                copy.fromValue = (layer.presentation() ?? layer).value(forKey: key)
+                copy.toValue = targetValue(for: key, in: rect)
+                copy.isAdditive = false
+                copy.isCumulative = false
+                animation = copy
+            } else {
+                let basic = CABasicAnimation(keyPath: key)
+                let duration = source.duration > 0 ? source.duration : 0.25
+                basic.duration = duration
+                basic.beginTime = source.beginTime > 0
+                    ? source.beginTime : CACurrentMediaTime()
+                basic.timeOffset = source.timeOffset
+                basic.repeatCount = source.repeatCount
+                basic.repeatDuration = source.repeatDuration
+                basic.autoreverses = source.autoreverses
+                basic.fillMode = source.fillMode
+                basic.timingFunction = source.timingFunction
+                basic.fromValue = (layer.presentation() ?? layer).value(forKey: key)
+                basic.toValue = targetValue(for: key, in: rect)
+                animation = basic
+            }
+            animation.delegate = self
+            animation.setValue(NSNumber(value: generation), forKey: "paperMotionGeneration")
+            startedKeys.insert(key)
+            pendingKeys.insert(key)
+            layer.add(animation, forKey: key)
+        }
+        writeTarget(rect)
+        CATransaction.commit()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == token, self.isAnimating,
+                  self.pendingKeys.isEmpty, !self.startedKeys.isEmpty else { return }
+            self.finishAnimation()
+        }
+    }
+
+    private func targetValue(for key: String, in rect: CGRect) -> CGFloat {
+        switch key {
+        case "paperX": return rect.minX
+        case "paperY": return rect.minY
+        case "paperWidth": return rect.width
+        case "paperHeight": return rect.height
+        default: return 0
+        }
+    }
+
+    private func writeTarget(_ rect: CGRect) {
+        layer.paperX = rect.minX
+        layer.paperY = rect.minY
+        layer.paperWidth = rect.width
+        layer.paperHeight = rect.height
+    }
+
+    func cancel() {
+        guard isAnimating else { return }
+        let visible = layer.presentation().map { presentation in
+            CGRect(x: presentation.paperX, y: presentation.paperY,
+                   width: presentation.paperWidth, height: presentation.paperHeight)
+        } ?? current
+        setCurrent(visible, notify: false)
+    }
+
+    private func finishAnimation() {
+        guard isAnimating else { return }
+        isAnimating = false
+        safetyGeneration &+= 1
+        current = target
+        hasValidFrame = true
+        startedKeys.removeAll()
+        pendingKeys.removeAll()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for key in PaperMotionLayer.keys {
+            layer.removeAnimation(forKey: key)
+        }
+        layer.paperX = target.minX
+        layer.paperY = target.minY
+        layer.paperWidth = target.width
+        layer.paperHeight = target.height
+        CATransaction.commit()
+        let done = completion
+        completion = nil
+        done?()
+        onFinish?()
+    }
+
+    private var safetyGeneration: UInt64 = 0
+
+    private func scheduleSafetyFinish(after delay: TimeInterval) {
+        safetyGeneration &+= 1
+        let token = safetyGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.2, delay)) { [weak self] in
+            guard let self, self.isAnimating,
+                  self.safetyGeneration == token else { return }
+            self.finishAnimation()
+        }
+    }
+
+    // MARK: PaperMotionDisplayTarget
+
+    var paperMotionGeneration: UInt64 { generation }
+    var paperMotionIsAnimating: Bool { isAnimating }
+
+    func paperMotionDisplay(_ rect: CGRect) {
+        guard rect.width > 0, rect.height > 0,
+              rect.minX.isFinite, rect.minY.isFinite else { return }
+        current = rect
+        hasValidFrame = true
+        onDisplay?(rect)
+    }
+
+    func paperMotionAnimationStarted(key: String) {
+        startedKeys.insert(key)
+        pendingKeys.insert(key)
+    }
+
+    func paperMotionAnimationStopped(key: String) {
+        pendingKeys.remove(key)
+        guard isAnimating, !startedKeys.isEmpty, pendingKeys.isEmpty else {
+            return
+        }
+        finishAnimation()
+    }
+
+    func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
+        guard flag, let key = (anim as? CAPropertyAnimation)?.keyPath else { return }
+        if let token = (anim.value(forKey: "paperMotionGeneration") as? NSNumber)?.uint64Value,
+           token != generation { return }
+        paperMotionAnimationStopped(key: key)
+    }
+}
 extension NotebookView: UIPencilInteractionDelegate {
     private func currentSqueezeTool() -> SqueezeTool {
         if let prepared = preparedTool {
@@ -22755,6 +23384,9 @@ extension NotebookView: UIPencilInteractionDelegate {
             y: fingerScrollView.contentOffset.y - delta.y * speedMultiplier)
         let clamped = clampedFingerOffset(desired, for: fingerScrollView.contentInset,
                                           zoomScale: currentZoom)
+        if paperMotionOwnsConsumers || paperMotion.isAnimating {
+            cancelPaperMotionForGesture()
+        }
         syncingFingerScrollView = true
         fingerScrollView.contentOffset = clamped
         syncingFingerScrollView = false
@@ -26380,7 +27012,7 @@ extension NotebookView: UITextViewDelegate {
               !fingerScrollView.isZooming,
               !fingerScrollView.isDecelerating,
               pageSize.width > 0, canvasRect.height > 0 else { return }
-        let doc = documentFrame
+        let doc = visibleDocumentScreenFrame
         guard doc.width > 1 else { return }
         let r = zoomViewState.zoomRectDoc
         let greenBox = CGRect(
@@ -26427,28 +27059,34 @@ extension NotebookView: UITextViewDelegate {
                     target.y - fingerScrollView.contentOffset.y) >= 1.0 else { return }
 
         if animated {
-            UIView.animate(
-                withDuration: 0.26,
-                delay: 0,
-                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
-            ) {
-                self.syncingFingerScrollView = true
+            stopMetalPresentationTracking()
+            metalCompositingNavigation = false
+            paperMotion.cancel()
+            paperMotion.setCurrent(livePageScreenFrame(), notify: false)
+            paperMotionOwnsConsumers = true
+            let targetFrame = pageFrame(forScrollOffset: target, zoomScale: curZoom)
+            self.syncingFingerScrollView = true
+            UIView.performWithoutAnimation {
                 self.fingerScrollView.contentInset = insets
-                self.fingerScrollView.contentOffset = target
-                self.syncingFingerScrollView = false
-                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: false)
-                self.syncZoomOverviewOverlay()
-            } completion: { [weak self] _ in
-                guard let self, self.isZoomViewActive else { return }
-                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
-                self.updateVisiblePassivePages(forceRefresh: false)
-                self.syncZoomOverviewOverlay()
             }
+            self.syncingFingerScrollView = false
+            paperMotion.animate(to: targetFrame, duration: 0.26, beforeWrite: {
+                self.fingerScrollView.contentOffset = target
+            })
         } else {
             syncingFingerScrollView = true
             fingerScrollView.contentInset = insets
             fingerScrollView.contentOffset = target
             syncingFingerScrollView = false
+            let targetFrame = pageFrame(forScrollOffset: target, zoomScale: curZoom)
+            if paperMotionOwnsConsumers || paperMotion.isAnimating {
+                paperMotionOwnsConsumers = false
+                fingerInsetSettleRetry?.invalidate()
+                fingerInsetSettleRetry = nil
+                fingerInsetSettleRetryCount = 0
+                paperMotion.cancel()
+            }
+            paperMotion.setCurrent(targetFrame, notify: false)
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             syncZoomOverviewOverlay()
         }
@@ -26456,7 +27094,7 @@ extension NotebookView: UITextViewDelegate {
 
     private func syncZoomOverviewOverlay() {
         guard isZoomViewActive else { return }
-        let doc = documentFrame
+        let doc = visibleDocumentScreenFrame
         let r = zoomViewState.zoomRectDoc
         let greenBox = CGRect(
             x: doc.minX + r.minX * doc.width,
@@ -27558,7 +28196,7 @@ extension NotebookView: UITextViewDelegate {
     private func layoutActiveTextEditor() {
         guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
               let data = page.strokes[idx].textData else { return }
-        let pf = pageFrame
+        let pf = presentationAwarePageFrame()
         let scale = max(0.25, pf.width / TextBoxGeometry.referenceWidth)
         let box = TextBoxGeometry.boxTransform(of: page.strokes[idx], in: pf)
 
@@ -27733,7 +28371,9 @@ extension NotebookView: UITextViewDelegate {
         let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let updatedInsets = restingFingerScrollViewInsets(for: currentZoom)
         syncingFingerScrollView = true
-        fingerScrollView.contentInset = updatedInsets
+        UIView.performWithoutAnimation {
+            fingerScrollView.contentInset = updatedInsets
+        }
         syncingFingerScrollView = false
         if editingTextStrokeID != nil && overlap > 0 {
             ensureEditingTextBoxVisibleAboveKeyboard(animated: true)
@@ -27762,7 +28402,8 @@ extension NotebookView: UITextViewDelegate {
         // V96 (#6): Measure directly from authoritative model geometry in `pageFrame`
         // (idempotent across repeated keyboard notifications and mid-animation states),
         // and clamp upward shift so zoomed-in tall boxes NEVER fly above `canvasRect.minY`.
-        let box = TextBoxGeometry.boxTransform(of: page.strokes[idx], in: pageFrame)
+        let box = TextBoxGeometry.boxTransform(
+            of: page.strokes[idx], in: presentationAwarePageFrame())
         let halfH = abs(cos(box.angle)) * box.height * 0.5 + abs(sin(box.angle)) * box.width * 0.5
         let boxMinY = box.center.y - halfH
         let boxMaxY = box.center.y + halfH
@@ -27780,8 +28421,20 @@ extension NotebookView: UITextViewDelegate {
 
         let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let insets = restingFingerScrollViewInsets(for: currentZoom)
+        if paperMotionOwnsConsumers || paperMotion.isAnimating {
+            paperMotionOwnsConsumers = false
+            paperMotionPageJump = false
+            isAnimatingPageJump = false
+            settlingFingerScrollInsets = false
+            fingerInsetSettleRetry?.invalidate()
+            fingerInsetSettleRetry = nil
+            fingerInsetSettleRetryCount = 0
+            paperMotion.cancel()
+        }
         syncingFingerScrollView = true
-        fingerScrollView.contentInset = insets
+        UIView.performWithoutAnimation {
+            fingerScrollView.contentInset = insets
+        }
         syncingFingerScrollView = false
         let targetPanY = pan.y - shiftY
         let desiredOffset = CGPoint(
