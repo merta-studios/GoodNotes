@@ -553,6 +553,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let metalClipView = UIView()
     private var metalCanvasRestingFrame: CGRect = .zero
     private var metalCompositingNavigation = false
+    /// True only while UIKit/Core Animation owns a zoom bounce or inset/offset
+    /// settle. The visible paper is then the presentation layer; model
+    /// `zoom`/`pan` must not be overwritten with the destination values.
+    private var metalBounceNavigationActive = false
     private let metalOverscanFraction: CGFloat = 0.35
     private let metalRerenderZoomRatio: CGFloat = 1.30
     /// V121: Only a timer is left — it exists purely as a safety net in case UIKit never sends a
@@ -15096,7 +15100,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func activateCenteredVisiblePageIfIdle() {
         // V107 (#9): Never switch focused page mid-pinch or while inset-settling is running!
-        guard pages.count > 1,
+        guard !metalBounceNavigationActive,
+              pages.count > 1,
               activePencil == nil,
               selectedIDs.isEmpty,
               editingTextStrokeID == nil,
@@ -15554,10 +15559,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// disabled, so no second motion is ever produced.
     private func settleFingerScrollViewInsets(animated: Bool) {
         guard pageSize.width > 0, canvasRect.width > 0 else { return }
-        guard !fingerScrollView.isTracking, !fingerScrollView.isDragging,
-              !fingerScrollView.isDecelerating, !fingerScrollView.isZooming,
-              !fingerScrollView.isZoomBouncing else {
+        guard !nativeScrollMotionIsRunning,
+              !metalBounceNavigationActive else {
             needsFingerInsetSettle = true
+            let directFinger = fingerScrollView.isTracking ||
+                fingerScrollView.isDragging || fingerScrollView.isDecelerating
+            if isMetalEngineActive, !directFinger {
+                metalBounceNavigationActive = true
+                startMetalPresentationTracking(duration: 0.55)
+            }
             return
         }
         needsFingerInsetSettle = false
@@ -15657,16 +15667,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let docScreenFrame = liveDocumentScreenFrame(from: scrollView)
         guard docScreenFrame.width > 0, docScreenFrame.height > 0,
               docScreenFrame.minX.isFinite, docScreenFrame.minY.isFinite else { return }
-        syncingFingerScrollView = true
-        let docContentW = max(1, documentLayout.contentSize.width)
-        zoom = max(0.05, docScreenFrame.width / docContentW)
-        pan = CGPoint(x: docScreenFrame.midX - canvasRect.midX,
-                      y: docScreenFrame.midY - canvasRect.midY)
-        syncingFingerScrollView = false
+        if !metalBounceNavigationActive {
+            syncingFingerScrollView = true
+            let docContentW = max(1, documentLayout.contentSize.width)
+            zoom = max(0.05, docScreenFrame.width / docContentW)
+            pan = CGPoint(x: docScreenFrame.midX - canvasRect.midX,
+                          y: docScreenFrame.midY - canvasRect.midY)
+            syncingFingerScrollView = false
+        }
         // V116 (#1): Lasso outlines/handles follow the elastically animating sheet.
         let activeScreenFrame = presentationAwarePageFrame()
         let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle
         if isMetalEngineActive {
+            if metalBounceNavigationActive {
+                if metalPresTrackDisplayLink == nil {
+                    startMetalPresentationTracking(duration: 0.20)
+                }
+                return
+            }
             // V133 — NATIVE COMPOSITING DURING FINGER NAVIGATION.
             //
             // The Metal canvas is a screen-space sibling of the scroll view. During
@@ -15752,6 +15770,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lastPinchDistance = nil
         pinchStartDistance = 0
         fingerScrollDidMove = true
+        metalBounceNavigationActive = false
         stopMetalPresentationTracking()
         metalCompositingNavigation = true
         if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
@@ -15791,6 +15810,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoomAnchorDocPoint = nil
             zoomAnchorTouchCount = 0
         }
+        metalBounceNavigationActive = false
         stopMetalPresentationTracking()
         metalCompositingNavigation = true
         if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
@@ -15859,12 +15879,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // motion: zoom bounce, or the rubber-band/inset settle after the finger
         // has let go. It must not run while a finger actively owns the canvas.
         if isMetalEngineActive {
-            if isFingerNavigationActive {
+            if scrollView.isZoomBouncing {
+                metalBounceNavigationActive = true
+                startMetalPresentationTracking(duration: 0.20)
+            } else if isFingerNavigationActive {
+                metalBounceNavigationActive = false
                 if metalPresTrackDisplayLink != nil {
                     stopMetalPresentationTracking()
                     metalCompositingNavigation = true
                 }
-            } else if scrollView.isZoomBouncing || isCoreAnimationSettling {
+            } else if isOverscrollOutOfRange || isCoreAnimationSettling {
+                metalBounceNavigationActive = true
                 startMetalPresentationTracking(duration: 0.20)
             }
         }
@@ -15876,6 +15901,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            activePencil == nil,
            selectedIDs.isEmpty,
            editingTextStrokeID == nil,
+           !metalBounceNavigationActive,
            !isFingerNavigationActive,
            !scrollView.isZooming,
            !scrollView.isZoomBouncing,
@@ -15922,15 +15948,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V133: pinch zoom is composited too. The follower is only needed once
         // UIKit starts the zoom-bounce animation.
-        adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
-        // V131 — ZOOM BOUNCE: UIScrollView calls `scrollViewDidZoom` only once with
-        // the final values while Core Animation animates the paper back to its
-        // limit. Keep the follower alive long enough for that spring; it already
-        // drives ink and overlays from the paper's presentation geometry.
-        if isMetalEngineActive, scrollView.isZoomBouncing,
-           !isFingerNavigationActive {
+        //
+        // V135: isZoomBouncing is the reliable trigger even while isZooming is
+        // still true. The old additional !isFingerNavigationActive condition
+        // suppressed the follower during the whole bounce.
+        if isMetalEngineActive, scrollView.isZoomBouncing {
+            metalBounceNavigationActive = true
             startMetalPresentationTracking(duration: 0.55)
         }
+        adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
 
@@ -15946,6 +15972,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                   !self.fingerScrollView.isZooming,
                   !self.fingerScrollView.isZoomBouncing else {
                 self.scheduleIdleHighResFocusSync(delay: 0.12)
+                return
+            }
+            guard !self.metalBounceNavigationActive else {
+                self.scheduleIdleHighResFocusSync(delay: 0.08)
                 return
             }
             self.pruneInactiveFingerTouches()
@@ -16024,7 +16054,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                  atScale scale: CGFloat) {
         guard scrollView === fingerScrollView else { return }
         needsFingerInsetSettle = true
-        if !scrollView.isZoomBouncing, !isFingerNavigationActive {
+        if !scrollView.isZoomBouncing, !isOverscrollOutOfRange,
+           !isFingerNavigationActive {
             finishMetalCompositingNavigation()
         }
         pruneInactiveFingerTouches()
@@ -16054,6 +16085,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lastMultiTouchZoomOffset = nil
         lastMultiTouchZoomScale = nil
 
+        let stillElastic = scrollView.isZoomBouncing || isOverscrollOutOfRange
+        if stillElastic {
+            needsFingerInsetSettle = true
+            if isMetalEngineActive {
+                metalBounceNavigationActive = true
+                startMetalPresentationTracking(duration: 0.55)
+                let pres = presentationAwarePageFrame()
+                if pres.width > 1, pres.height > 1 {
+                    pencilKitProjection.setPageFrame(pres, viewport: canvasRect,
+                                                     allowsHighResolutionRefresh: false)
+                    renderMetalPageRectInSelf(pres, syncWithTransaction: true)
+                }
+            }
+            return
+        }
         if !scrollView.isDragging && !scrollView.isDecelerating {
             settleFingerScrollViewInsets(animated: true)
             restoreSelectionAfterNavigationIfSettled()
@@ -16889,6 +16935,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func syncMetalCanvasGeometry(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
+        if metalBounceNavigationActive {
+            if metalPresTrackDisplayLink == nil {
+                startMetalPresentationTracking(duration: 0.20)
+            }
+            return
+        }
         if isFingerNavigationActive, metalPresTrackDisplayLink == nil {
             metalCompositingNavigation = true
             updateMetalNavigationTransform()
@@ -17003,16 +17055,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // on-screen truth and is already new inside the scroll callback. The presentation
         // layer still describes the previous committed frame, so using it here would put
         // every CPU overlay one step behind the paper.
-        if metalPresTrackDisplayLink != nil {
+        if metalPresTrackDisplayLink != nil || metalBounceNavigationActive {
             // The CA/bounce follower is the single source of truth this frame.
         } else if isFingerNavigationActive {
             return livePageScreenFrame()
         }
-        guard isSettlingKinematics,
+        guard (metalBounceNavigationActive || isSettlingKinematics),
               fingerScrollContent.bounds.width > 1,
-              let scrollPres = fingerScrollView.layer.presentation(),
-              let contentPres = fingerScrollContent.layer.presentation(),
               let selfPres = layer.presentation() else { return pageFrame }
+        if let sheetPres = activePaperSheet.layer.presentation() {
+            let r = sheetPres.convert(sheetPres.bounds, to: selfPres)
+            if r.width > 1, r.height > 1,
+               r.minX.isFinite, r.minY.isFinite {
+                return r
+            }
+        }
+        guard let scrollPres = fingerScrollView.layer.presentation(),
+              let contentPres = fingerScrollContent.layer.presentation() else { return pageFrame }
         let rectInScroll = contentPres.convert(contentPres.bounds, to: scrollPres)
         let docRect = scrollPres.convert(rectInScroll, to: selfPres)
         let docWidth = documentLayout.contentSize.width
@@ -17038,6 +17097,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func startMetalPresentationTracking(duration: TimeInterval) {
         guard isMetalEngineActive else { return }
         metalCompositingNavigation = false
+        metalBounceNavigationActive = true
         let now = CACurrentMediaTime()
         if metalPresTrackDisplayLink == nil { metalPresTrackStartTime = now }
         metalPresTrackEndTime = max(metalPresTrackEndTime, now + duration)
@@ -17053,7 +17113,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func onMetalPresTrackTick() {
-        if isFingerNavigationActive {
+        let directFingerOwnsCanvas = fingerScrollView.isTracking ||
+            fingerScrollView.isDragging || fingerScrollView.isDecelerating
+        if directFingerOwnsCanvas {
+            metalBounceNavigationActive = false
             stopMetalPresentationTracking()
             metalCompositingNavigation = true
             updateMetalNavigationTransform()
@@ -17101,18 +17164,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V133: the follower is for CA-owned motion only. Ordinary finger
         // navigation is composited by the affine transform, so keeping a 120 Hz
         // synchronous renderer alive for the whole gesture is unnecessary.
-        let caOwnsMotion = isCoreAnimationSettling || settlingFingerScrollInsets
+        let caOwnsMotion = nativeScrollMotionIsRunning || settlingFingerScrollInsets
         let hardCapExceeded = metalPresTrackStartTime > 0 && (now - metalPresTrackStartTime) > 30.0
         if !hardCapExceeded, caOwnsMotion {
             metalPresTrackEndTime = max(metalPresTrackEndTime, now + 0.10)
             return
         }
         if now >= metalPresTrackEndTime {
+            metalBounceNavigationActive = false
             metalPresTrackDisplayLink?.isPaused = true
             metalPresTrackDisplayLink?.invalidate()
             metalPresTrackDisplayLink = nil
             // Land exactly on the final model geometry (never leave the last interpolated frame).
             syncMetalCanvasGeometry(syncWithTransaction: true)
+            if needsFingerInsetSettle {
+                settleFingerScrollViewInsets(animated: true)
+            }
             let settled = pageFrame
             selectionOverlay.paper = settled
             if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
@@ -17126,6 +17193,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func renderMetalCanvases(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
+        if metalBounceNavigationActive { return }
         // V133: a scene-driven redraw must not drop the compositing transform
         // while the finger still owns the canvas — that would make the ink jump
         // back to its last rendered position for one frame.
