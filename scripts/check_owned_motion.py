@@ -45,6 +45,14 @@ for rawZoom in zoomValues {
     let restored = p.unRubberBandZoom(displayed)
     precondition(abs(rawZoom - restored) < 0.000001)
 }
+// Upper rubberband is proportional to maximum zoom, lower curve unchanged.
+p.effectiveMaximumZoom = 20
+let upper = p.rubberBandZoom(22)
+precondition(upper > 21 && upper < 22)
+precondition(abs(p.unRubberBandZoom(upper) - 22) < 0.000001)
+precondition(abs(p.rubberBandZoom(0.8) - (1 - 0.28 * 0.2 / 0.48)) < 0.000001)
+precondition(abs(p.rubberBandZoom(20.000001) - 20.000001) < 0.00000001)
+p.effectiveMaximumZoom = 4
 // A stationary centroid must keep the same document point, including when
 // zoom crosses the 1.02 boundary where the legal horizontal range changes.
 let center = CGPoint(x: 430, y: 600)

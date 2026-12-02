@@ -22,7 +22,7 @@ import Glibc
 typealias CGFloat = Double
 typealias CFTimeInterval = Double
 struct CGPoint { var x: Double = 0; var y: Double = 0; static let zero = CGPoint() }
-struct UIScrollView { var zoomScale: Double = 1; var contentOffset = CGPoint() }
+struct UIScrollView { var zoomScale: Double = 1; var maximumZoomScale: Double = 8; var contentOffset = CGPoint() }
 struct CADisplayLink { var timestamp: Double }
 class Harness {
  var ownedNavigationActive = true, isPencilCanvasLocked = false, externalDropActive = false
@@ -67,7 +67,21 @@ for i in 0..<1200 {
 }
 precondition(!z.ownedNavigationActive)
 precondition(abs(z.fingerScrollView.zoomScale - 4) < 0.00001)
-print("OK: Swift motion step settles pan and fixed-target over-zoom with mock viewport")
+// Compare the actual deceleration step at matched elapsed time, without hitting edges.
+func glide(_ hz: Int) -> (Double, Double) {
+    let g = Harness()
+    g.ownedVelocity = CGPoint(x: 100, y: 0)
+    g.ownedMotionLastTime = 1
+    for i in 1...hz / 2 {
+        g.stepOwnedMotion(CADisplayLink(timestamp: 1 + Double(i) / Double(hz)))
+    }
+    return (g.fingerScrollView.contentOffset.x, g.ownedVelocity.x)
+}
+let sixty = glide(60), oneTwenty = glide(120)
+precondition(abs(sixty.0 - oneTwenty.0) < 0.000001)
+precondition(abs(sixty.1 - oneTwenty.1) < 0.000001)
+precondition(sixty.0 < 25 && sixty.1 < 20)
+print("OK: Swift motion step settles pan and fixed-target over-zoom; 60/120 Hz glide agrees")
 '''
 with tempfile.TemporaryDirectory() as d:
     f = Path(d) / 'step.swift'
