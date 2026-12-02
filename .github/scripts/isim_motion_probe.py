@@ -9,6 +9,10 @@ def insert(anchor, addition):
     assert s.count(anchor) == 1, anchor
     s = s.replace(anchor, anchor + addition, 1)
 
+insert('    private func beginOwnedNavigation() {\n', '        v139Probe("owned-begin")\n')
+insert('    private func startOwnedMotion() {\n', '        v139Probe("owned-release")\n')
+insert('    @objc private func stepOwnedMotion(_ link: CADisplayLink) {\n', '        v139Probe("owned-frame")\n')
+insert('    private func stopOwnedMotion() {\n', '        v139Probe("owned-stop")\n')
 insert('    private func startNativePaperMotionFollowing() {\n', '        v139Probe("release-start")\n')
 insert('    private func tickNativePaperMotion() {\n', '        v139Probe("release-tick")\n')
 insert('    private func finishNativePaperMotion() {\n', '        v139Probe("release-finish")\n')
