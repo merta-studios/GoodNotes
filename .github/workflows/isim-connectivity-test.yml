@@ -1,6 +1,11 @@
 name: isim connectivity test
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - arena/b31c0311-goodnotes
+    paths:
+      - '.github/workflows/isim-connectivity-test.yml'
 permissions:
   contents: read
 jobs:
