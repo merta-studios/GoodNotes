@@ -2466,11 +2466,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 : "Protokoll gespeichert: Dateien App → GoodNotes")
             return
         }
+        // V138: all four positions, in this view's own space, plus the live finger.
+        //
+        // The previous version compared `metalCanvasView.pageScreenFrame` with the presentation
+        // geometry and wrote `hypot(minX, minY)` of each. Those are positions of the sheet inside
+        // the window, not a distance between ink and paper, so the columns could not be subtracted
+        // and the file answered nothing. Everything below is in `self`'s space for that reason.
         recorder.geometryProvider = { [weak self] in
-            guard let self else { return (.zero, nil) }
-            let model = self.metalCanvasView.pageScreenFrame
+            guard let self else { return nil }
+            let ink = self.metalCanvasView.pageScreenFrame
+            let paper = self.pageFrame
             let visible = self.currentMetalPageScreenFrame(usePresentation: true)
-            return (model, visible)
+            let overlay = self.selectionOverlay.paper
+            let finger = self.fingers.values.first
+            return LatencyRecorder.Geometry(ink: ink,
+                                            paper: paper,
+                                            paperVisible: visible,
+                                            overlay: overlay,
+                                            finger: finger)
+        }
+        // The source column comes from the live gesture state, not from the scroll callback.
+        // A pinch also fires `scrollViewDidScroll`, which is why V136 reported "0 pinch" for a
+        // recording that clearly contained zooming.
+        recorder.sourceProvider = { [weak self] in
+            guard let self else { return 0 }
+            if self.recognizerPinching || self.fingers.count > 1 { return 2 }
+            if self.spring != nil { return 3 }
+            if self.fingers.count == 1 { return 1 }
+            return 0
         }
         recorder.start()
         showLatencyToast("Aufzeichnung läuft — jetzt ziehen und zoomen")
@@ -15801,7 +15824,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if scrollView === fingerScrollView { LatencyRecorder.shared.sourceIsScroll = true }
         let userActivelyScrolling = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
         if scrollView === compactStickyScroll {
             if userActivelyScrolling {
@@ -20697,7 +20719,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gesturePan = CGPoint(x: center.x - canvasRect.midX - pageX * zoom,
                                  y: center.y - canvasRect.midY - pageY * zoom)
             pan = rubberBand(gesturePan)
-            LatencyRecorder.shared.sourceIsScroll = false
             recognizerPinchCenter = center
             panVelocity = .zero
             updateLaserVisibleRegion()
