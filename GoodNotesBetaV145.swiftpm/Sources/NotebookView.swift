@@ -326,6 +326,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var zoomAreaGestureRect: CGRect?
     /// V116 (#7): Legal end position the release spring settles onto.
     private var zoomAreaSettleTarget: CGRect?
+    private var zoomAreaSettleVelocity = CGPoint.zero
+    private var zoomAreaSettleWidthVelocity: CGFloat = 0
+    private var zoomAreaSettleLastTime: CFTimeInterval = 0
+    private var zoomAreaPinchAnchor = CGPoint(x: 0.5, y: 0.5)
+    private var zoomAreaReleaseVelocity = CGPoint.zero
     private weak var fingerTapRecognizer: UITapGestureRecognizer?
     /// V103 (#12/#13): Full-screen dimmed blocking backdrop behind bottom slide-in sheets.
     private let sheetBackdropView = UIView()
@@ -13991,7 +13996,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if arrowheadBarPopover != nil { positionArrowheadBar() }
         refreshFloatingIcon()
         selectionOverlay.frame = bounds
-        layoutMetalCanvasHost()
         syncRulerOverlayGeometry()
         screenshotOverlay?.frame = bounds
         imageCropOverlay?.frame = bounds
@@ -14082,6 +14086,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     fingerScrollView.convert(fingerScrollContent.frame, to: self).origin
                 pendingViewportShiftKind = (canvasLayoutTopBarsHidden != isTopBarsHidden) ? .topBars : .sidebar
             }
+            // Preserve the document point under the old viewport center when
+            // the base page size changes during live window resizing.
+            let oldBaseWidth = basePageWidth
+            let oldActivePage = activePaperSheet.frame
+            let oldZoom = max(0.05, fingerScrollView.zoomScale)
+            let oldCenter = CGPoint(
+                x: (fingerScrollView.contentOffset.x + canvasRect.width * 0.5) / oldZoom,
+                y: (fingerScrollView.contentOffset.y + canvasRect.height * 0.5) / oldZoom)
+            let preserveResizeCenter = sizeChanged && oldBaseWidth > 1 && canvasRect.width > 1
             canvasLayoutSize = bounds.size
             canvasLayoutStatusInset = statusInset
             canvasLayoutBottomInset = safeAreaInsets.bottom
@@ -14106,7 +14119,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             // V107 (#2 & #5): Do NOT run `pan = constrained(pan)` on sidebar / top-bar toggles —
             // `syncFingerScrollViewGeometry()` preserves exact screen-space origin without jumping!
-            if !chromeOnlyChanged && fingers.isEmpty {
+            if preserveResizeCenter {
+                let layout = documentLayout
+                let newPage = layout.localRect(forPage: activePageIndex)
+                pan = resizedViewportPan(oldCenter: oldCenter, oldPage: oldActivePage,
+                                         newPage: newPage, docSize: layout.contentSize, zoom: oldZoom)
+                gesturePan = pan
+            } else if !chromeOnlyChanged && fingers.isEmpty {
                 pan = constrained(pan)
                 gesturePan = pan
             }
@@ -14115,6 +14134,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateHoverCursor()
         }
         syncFingerScrollViewGeometry()
+        layoutMetalCanvasHost()
         updatePencilKitSurfaceGeometry()
         updateLaserVisibleRegion()
         updateSelectionOverlay()
@@ -15359,6 +15379,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    private func resizedViewportPan(oldCenter: CGPoint, oldPage: CGRect, newPage: CGRect,
+                                    docSize: CGSize, zoom: CGFloat) -> CGPoint {
+        let anchor = CGPoint(
+            x: newPage.minX + (oldCenter.x - oldPage.minX) * newPage.width / max(1, oldPage.width),
+            y: newPage.minY + (oldCenter.y - oldPage.minY) * newPage.height / max(1, oldPage.height))
+        return CGPoint(x: (docSize.width * 0.5 - anchor.x) * zoom,
+                       y: (docSize.height * 0.5 - anchor.y) * zoom)
+    }
+
     private func syncFingerScrollViewGeometry() {
         updateFingerScrollViewTouchPolicy()
         guard pageSize.width > 0, canvasRect.width > 0 else { return }
@@ -15420,7 +15449,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 fingerScrollView.frame = canvasRect
                 fingerScrollView.minimumZoomScale = 0.5
-                fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.28 + 0.1)
+                fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.34 + 0.1)
                 fingerScrollView.contentInset = insets
                 fingerScrollView.contentOffset = preservedOffset
             }
@@ -15428,6 +15457,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastFingerContentSize = docSize
             lastDocumentPageCount = pages.count
             lastSyncedTemplateVersion = documentTemplateVersion
+            // Rebase the existing ink onto the new viewport at the preserved
+            // paper frame before the coordinator starts moving it. The atomic
+            // drawable swap avoids exposing a stale resting-frame transform.
+            if canAnimate && isMetalEngineActive {
+                renderMetalPageRectInSelf(preservedFrame, syncWithTransaction: true)
+            }
             // Animate the native offset and the coherent paper rectangle in
             // the same context. Consumers never see the destination value.
             if canAnimate {
@@ -15438,6 +15473,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     paperMotionOwnsConsumers = false
                     paperMotion.cancel()
                 }
+                UIView.performWithoutAnimation { fingerScrollView.contentOffset = targetOffset }
                 paperMotion.setCurrent(targetFrame, notify: false)
             }
             let finalDocOrigin = CGPoint(x: canvasRect.minX - targetOffset.x,
@@ -15448,12 +15484,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gesturePan = pan
             syncingFingerScrollView = false
             updateVisiblePassivePages(forceRefresh: false)
+            if !canAnimate {
+                adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+            }
             return
         }
 
         fingerScrollView.frame = canvasRect
         fingerScrollView.minimumZoomScale = 0.5
-        fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.28 + 0.1)
+        fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.34 + 0.1)
         if contentSizeChanged {
             let activeLocal = layout.localRect(forPage: activePageIndex)
             pageSize = activeLocal.size
@@ -16037,7 +16076,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let rawZoom = ownedPinchStartZoom * gesture.scale
             let rawVelocity = gesture.velocity * ownedPinchStartZoom
             if gesture.state == .ended && (actualZoom < 1 || actualZoom > effectiveMaximumZoom) {
-                let resistance: CGFloat = actualZoom < 1 ? 0.28 : max(0.28, effectiveMaximumZoom * 0.28)
+                let resistance: CGFloat = actualZoom < 1 ? 0.28 : max(0.28, effectiveMaximumZoom * 0.34)
                 let boundary: CGFloat = actualZoom < 1 ? 1 : effectiveMaximumZoom
                 let excess = abs(rawZoom - boundary)
                 let derivative = resistance * resistance / ((resistance + excess) * (resistance + excess))
@@ -22785,7 +22824,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
         if requested > effectiveMaximumZoom {
             let excess = requested - effectiveMaximumZoom
-            let resistance = max(0.28, effectiveMaximumZoom * 0.28)
+            let resistance = max(0.28, effectiveMaximumZoom * 0.34)
             return effectiveMaximumZoom + resistance * excess / (resistance + excess)
         }
         guard requested < 1 else { return requested }
@@ -22800,7 +22839,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// this, starting a new pinch compresses the visible zoom a second time.
     private func unRubberBandZoom(_ displayed: CGFloat) -> CGFloat {
         if displayed > effectiveMaximumZoom {
-            let resistance = max(0.28, effectiveMaximumZoom * 0.28)
+            let resistance = max(0.28, effectiveMaximumZoom * 0.34)
             let excess = min(displayed - effectiveMaximumZoom, resistance * 0.999)
             return effectiveMaximumZoom + resistance * excess / (resistance - excess)
         }
@@ -27078,50 +27117,19 @@ extension NotebookView: UITextViewDelegate {
         }
 
         // Upper Overview Green Box & Return Margin Line callbacks
+        zoomOverviewOverlay.onZoomBoxBegin = { [weak self] in self?.beginZoomAreaGesture() }
         zoomOverviewOverlay.onDragZoomBoxDelta = { [weak self] delta in
             guard let self, self.isZoomViewActive else { return }
             let docW = max(1, self.documentFrame.width)
-            self.zoomViewState.zoomRectDoc.origin.x += delta.x / docW
-            self.zoomViewState.zoomRectDoc.origin.y += delta.y / docW
-            self.zoomLineRightmostDocX = nil
-            self.dismissZoomAutoAdvancePreview()
-            let boundsX = self.zoomDocBoundsX
-            self.zoomViewState.clamp(aspect: self.zoomAreaAspect,
-                                     docHeightNorm: self.zoomDocHeightNorm,
-                                     docMinX: boundsX.minX, docMaxX: boundsX.maxX)
-            self.syncZoomOverviewOverlay()
-            self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
+            self.moveZoomAreaDocument(dx: delta.x / docW, dy: delta.y / docW)
         }
-        zoomOverviewOverlay.onPinchZoomBoxScale = { [weak self] relScale in
-            guard let self, self.isZoomViewActive, relScale > 0.05 else { return }
-            // Pinching outward (relScale > 1) enlarges the green box (shows more area).
-            let cx = self.zoomViewState.zoomRectDoc.midX
-            let cy = self.zoomViewState.zoomRectDoc.midY
-            let newW = self.zoomViewState.zoomRectDoc.width * relScale
-            let newH = newW / self.zoomAreaAspect
-            self.zoomViewState.zoomRectDoc = CGRect(
-                x: cx - newW * 0.5,
-                y: cy - newH * 0.5,
-                width: newW,
-                height: newH)
-            self.zoomLineRightmostDocX = nil
-            self.dismissZoomAutoAdvancePreview()
-            let boundsX = self.zoomDocBoundsX
-            self.zoomViewState.clamp(aspect: self.zoomAreaAspect,
-                                     docHeightNorm: self.zoomDocHeightNorm,
-                                     docMinX: boundsX.minX, docMaxX: boundsX.maxX)
-            self.syncZoomOverviewOverlay()
-            self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
+        zoomOverviewOverlay.onPinchZoomBoxScale = { [weak self] scale in
+            guard let self, self.isZoomViewActive, scale > 0.05 else { return }
+            self.pinchZoomArea(scale: 1 / scale, anchor: CGPoint(x: 0.5, y: 0.5))
         }
         zoomOverviewOverlay.onZoomBoxEnd = { [weak self] in
             guard let self else { return }
-            // V116 (#7): Dragging the green box in the overview uses the same elastic model,
-            // so releasing it must spring back the same way the Zoom Area does.
-            if self.zoomAreaGestureRect != nil {
-                self.endZoomAreaGesture()
-            } else {
-                self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
-            }
+            self.endZoomAreaGesture()
         }
         zoomOverviewOverlay.onDragMarginLineX = { [weak self] screenX in
             guard let self, self.isZoomViewActive else { return }
@@ -27295,6 +27303,7 @@ extension NotebookView: UITextViewDelegate {
             self.interactionFeedback(btn, pencil: wasPencil)
             self.dismissZoomAutoAdvancePreview()
         }
+        zoomViewPanel.onZoomAreaGestureBegan = { [weak self] in self?.beginZoomAreaGesture() }
         zoomViewPanel.onZoomAreaPanDelta = { [weak self] delta in
             self?.panZoomAreaByScreenDelta(delta)
         }
@@ -27302,43 +27311,18 @@ extension NotebookView: UITextViewDelegate {
             guard let self, self.isZoomViewActive, relScale > 0.05 else { return }
             let area = self.zoomViewPanel.zoomArea.bounds
             guard area.width > 1, area.height > 1 else { return }
-            let fx = max(0, min(1, anchor.x / area.width))
-            let fy = max(0, min(1, anchor.y / area.height))
-            let old = self.zoomViewState.zoomRectDoc
-            let docAnchorX = old.minX + fx * old.width
-            let docAnchorY = old.minY + fy * old.height
-            let boundsX = self.zoomDocBoundsX
-            let docH = self.zoomDocHeightNorm
-            let aspect = max(0.25, self.zoomAreaAspect)
-            // V109 (#3): Clamp `newW` BEFORE solving `origin = docAnchor - f * newSize`
-            // so reaching min/max zoom bounds never drifts the focal point!
-            let maxWByWidth = max(0.15, boundsX.maxX - boundsX.minX)
-            let maxWByHeight = max(0.15, docH * aspect)
-            let maxW = min(maxWByWidth, maxWByHeight)
-            let minW = min(maxW, CGFloat(0.12))
-            let clampedW = max(minW, min(maxW, old.width / relScale))
-            let clampedH = clampedW / aspect
-            self.zoomViewState.zoomRectDoc = CGRect(
-                x: docAnchorX - fx * clampedW,
-                y: docAnchorY - fy * clampedH,
-                width: clampedW,
-                height: clampedH)
-            self.zoomLineRightmostDocX = nil
-            self.dismissZoomAutoAdvancePreview()
-            self.zoomViewState.clamp(aspect: aspect,
-                                     docHeightNorm: docH,
-                                     docMinX: boundsX.minX, docMaxX: boundsX.maxX)
-            self.syncZoomOverviewOverlay()
-            self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
+            self.pinchZoomArea(scale: relScale,
+                anchor: CGPoint(x: max(0, min(1, anchor.x / area.width)),
+                                y: max(0, min(1, anchor.y / area.height))))
         }
-        zoomViewPanel.onZoomAreaGestureEnded = { [weak self] in
+        zoomViewPanel.onZoomAreaGestureEnded = { [weak self] velocity in
             guard let self else { return }
-            // V116 (#7): Release springs back elastically, exactly like the normal canvas.
-            if self.zoomAreaGestureRect != nil {
-                self.endZoomAreaGesture()
-            } else {
-                self.syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
-            }
+            let area = self.zoomViewPanel.zoomArea.bounds
+            let rect = self.zoomViewState.zoomRectDoc
+            self.zoomAreaReleaseVelocity = CGPoint(
+                x: -velocity.x / max(1, area.width) * rect.width,
+                y: -velocity.y / max(1, area.height) * rect.height)
+            self.endZoomAreaGesture()
         }
         zoomViewPanel.onPencilBeganInZoomArea = { [weak self] touch, locInZoom, inBluePreview in
             self?.beginZoomAreaPencilTouch(touch, locInZoom: locInZoom, inBluePreview: inBluePreview)
@@ -27708,90 +27692,215 @@ extension NotebookView: UITextViewDelegate {
     // (`zoomAreaGestureRect` / `zoomAreaSettleTarget` are stored on the class itself —
     // this MARK lives in an extension, where stored properties are not allowed.)
 
-    private func panZoomAreaByScreenDelta(_ delta: CGPoint) {
+    private func zoomAreaWidthLimits() -> (min: CGFloat, max: CGFloat) {
+        let span = max(0.2, zoomDocBoundsX.maxX - zoomDocBoundsX.minX)
+        let maxWidth = min(ZoomViewState.maxBoxWidthNorm * span, span,
+                           max(ZoomViewState.minBoxWidthNorm, zoomDocHeightNorm * max(0.25, zoomAreaAspect)))
+        return (min(ZoomViewState.minBoxWidthNorm, maxWidth), maxWidth)
+    }
+
+    // The zoom ratio is inverse box width. Use the same rubber-band curves as
+    // the page and retain the uncompressed state until the gesture ends.
+    private func displayedZoomAreaRect(_ raw: CGRect) -> CGRect {
+        let limits = zoomAreaWidthLimits()
+        let minScale = 1 / limits.max, maxScale = 1 / limits.min
+        let scale = 1 / max(0.00001, raw.width)
+        let displayedScale: CGFloat
+        if scale > maxScale {
+            let d = maxScale * 0.34, x = scale - maxScale
+            displayedScale = maxScale + d * x / (d + x)
+        } else if scale < minScale {
+            let d = minScale * 0.28, x = minScale - scale
+            displayedScale = minScale - d * x / (d + x)
+        } else { displayedScale = scale }
+        let w = 1 / displayedScale
+        let h = w / max(0.25, zoomAreaAspect)
+        let anchor = zoomAreaPinchAnchor
+        let rect = CGRect(x: raw.minX + anchor.x * (raw.width - w),
+                          y: raw.minY + anchor.y * (raw.height - h), width: w, height: h)
+        let bx = zoomDocBoundsX
+        return zoomViewState.rubberBanded(rect, docMinX: bx.minX, docMaxX: bx.maxX,
+                                          docHeightNorm: zoomDocHeightNorm)
+    }
+
+    // Rebase an interrupted spring or changed pinch centroid without applying
+    // resistance a second time to the already displayed rectangle.
+    private func rawZoomAreaRect(from displayed: CGRect, anchor: CGPoint) -> CGRect {
+        let bx = zoomDocBoundsX
+        let overX = displayed.width * ZoomViewState.edgeOverhangFraction
+        let overY = displayed.height * ZoomViewState.edgeOverhangFraction
+        func inverse(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat, _ dimension: CGFloat) -> CGFloat {
+            let edge = value < low ? low : (value > high ? high : value)
+            let excess = value - edge
+            let d = max(0.000001, dimension * 0.55)
+            let magnitude = min(abs(excess), d * 0.999)
+            return edge + (excess < 0 ? -1 : 1) * magnitude * d / (0.38 * (d - magnitude))
+        }
+        let minX = bx.minX - overX, maxX = bx.maxX - displayed.width + overX
+        let minY = -overY, maxY = zoomDocHeightNorm - displayed.height + overY
+        let x = inverse(displayed.minX, min(minX, maxX), max(minX, maxX), displayed.width)
+        let y = inverse(displayed.minY, min(minY, maxY), max(minY, maxY), displayed.height)
+        let limits = zoomAreaWidthLimits()
+        let minScale = 1 / limits.max, maxScale = 1 / limits.min
+        let scale = 1 / max(0.00001, displayed.width)
+        var rawScale = scale
+        if scale > maxScale {
+            let d = maxScale * 0.34, x = min(scale - maxScale, d * 0.999)
+            rawScale = maxScale + d * x / (d - x)
+        } else if scale < minScale {
+            let d = minScale * 0.28, x = min(minScale - scale, d * 0.999)
+            rawScale = minScale - d * x / (d - x)
+        }
+        let w = 1 / max(0.00001, rawScale)
+        let h = w / max(0.25, zoomAreaAspect)
+        return CGRect(x: x - anchor.x * (w - displayed.width),
+                      y: y - anchor.y * (h - displayed.height), width: w, height: h)
+    }
+
+    private func beginZoomAreaGesture() {
         guard isZoomViewActive else { return }
-        let area = zoomViewPanel.zoomArea.bounds
-        guard area.width > 1, area.height > 1 else { return }
-        let boundsX = zoomDocBoundsX
-        var raw = zoomAreaGestureRect ?? zoomViewState.zoomRectDoc
+        let raw = rawZoomAreaRect(from: zoomViewState.zoomRectDoc, anchor: zoomAreaPinchAnchor)
         stopZoomAreaSettle()
-        let dxDoc = -delta.x / area.width * raw.width
-        let dyDoc = -delta.y / area.height * raw.height
-        raw.origin.x += dxDoc
-        raw.origin.y += dyDoc
-        // Bound the raw gesture position so long over-drags cannot accumulate absurd offsets.
-        let overX = raw.width * ZoomViewState.edgeOverhangFraction
-        let overY = raw.height * ZoomViewState.edgeOverhangFraction
-        raw.origin.x = min(max(raw.minX, boundsX.minX - overX - raw.width * 0.6),
-                           boundsX.maxX - raw.width + overX + raw.width * 0.6)
-        raw.origin.y = min(max(raw.minY, -overY - raw.height * 0.6),
-                           zoomDocHeightNorm - raw.height + overY + raw.height * 0.6)
+        zoomAreaGestureRect = raw
+    }
+
+    private func publishZoomAreaGesture(_ raw: CGRect) {
         zoomAreaGestureRect = raw
         zoomLineRightmostDocX = nil
         dismissZoomAutoAdvancePreview()
-        // Display the elastically resisted box; the clamps stay the settle target.
-        zoomViewState.zoomRectDoc = zoomViewState.rubberBanded(raw,
-                                                              docMinX: boundsX.minX,
-                                                              docMaxX: boundsX.maxX,
-                                                              docHeightNorm: zoomDocHeightNorm)
+        zoomViewState.zoomRectDoc = displayedZoomAreaRect(raw)
         syncZoomOverviewOverlay()
         syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
     }
 
-    /// Springs the elastically over-pulled box back to its nearest legal position.
+    private func moveZoomAreaDocument(dx: CGFloat, dy: CGFloat) {
+        var raw = zoomAreaGestureRect ?? rawZoomAreaRect(from: zoomViewState.zoomRectDoc, anchor: zoomAreaPinchAnchor)
+        stopZoomAreaSettle()
+        raw.origin.x += dx
+        raw.origin.y += dy
+        publishZoomAreaGesture(raw)
+    }
+
+    private func panZoomAreaByScreenDelta(_ delta: CGPoint) {
+        guard isZoomViewActive else { return }
+        let area = zoomViewPanel.zoomArea.bounds
+        guard area.width > 1, area.height > 1 else { return }
+        let rect = zoomAreaGestureRect ?? zoomViewState.zoomRectDoc
+        moveZoomAreaDocument(dx: -delta.x / area.width * rect.width,
+                             dy: -delta.y / area.height * rect.height)
+    }
+
+    private func pinchZoomArea(scale: CGFloat, anchor: CGPoint) {
+        var raw = rawZoomAreaRect(from: zoomViewState.zoomRectDoc, anchor: anchor)
+        stopZoomAreaSettle()
+        zoomAreaPinchAnchor = anchor
+        let old = raw
+        let limits = zoomAreaWidthLimits()
+        // Finite raw state without clipping any displayed elastic range.
+        let w = min(limits.max * 8, max(limits.min * 0.08, old.width / scale))
+        let h = w / max(0.25, zoomAreaAspect)
+        raw = CGRect(x: old.minX + anchor.x * (old.width - w),
+                     y: old.minY + anchor.y * (old.height - h), width: w, height: h)
+        publishZoomAreaGesture(raw)
+    }
+
     private func endZoomAreaGesture() {
+        guard let raw = zoomAreaGestureRect else { return }
         zoomAreaGestureRect = nil
-        let boundsX = zoomDocBoundsX
-        var target = zoomViewState.zoomRectDoc
-        let overX = target.width * ZoomViewState.edgeOverhangFraction
-        let overY = target.height * ZoomViewState.edgeOverhangFraction
-        let minX = boundsX.minX - overX
-        let maxX = boundsX.maxX - target.width + overX
-        let minY = -overY
-        let maxY = zoomDocHeightNorm - target.height + overY
-        target.origin = CGPoint(x: min(max(minX, target.minX), max(minX, maxX)),
-                                y: min(max(minY, target.minY), max(minY, maxY)))
-        zoomAreaSettleTarget = target
-        let needsSettle = abs(target.minX - zoomViewState.zoomRectDoc.minX) > 0.25 ||
-            abs(target.minY - zoomViewState.zoomRectDoc.minY) > 0.25
-        guard needsSettle else {
-            zoomAreaSettleTarget = nil
-            syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
-            return
+        let rect = zoomViewState.zoomRectDoc
+        let limits = zoomAreaWidthLimits()
+        let width = min(limits.max, max(limits.min, rect.width))
+        let height = width / max(0.25, zoomAreaAspect)
+        let anchor = zoomAreaPinchAnchor
+        var targetState = zoomViewState
+        targetState.zoomRectDoc = CGRect(x: rect.minX + anchor.x * (rect.width - width),
+                                        y: rect.minY + anchor.y * (rect.height - height),
+                                        width: width, height: height)
+        let bx = zoomDocBoundsX
+        targetState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
+                          docMinX: bx.minX, docMaxX: bx.maxX)
+        zoomAreaSettleTarget = targetState.zoomRectDoc
+        func resistedVelocity(_ v: CGFloat, rawValue: CGFloat, lower: CGFloat,
+                              upper: CGFloat, dimension: CGFloat) -> CGFloat {
+            let edge = min(max(rawValue, lower), upper)
+            let excess = abs(rawValue - edge)
+            guard excess > 0.000001 else { return v }
+            let denominator = 1 + 0.38 * excess / max(0.000001, dimension * 0.55)
+            return v * 0.38 / (denominator * denominator)
         }
+        let overX = rect.width * ZoomViewState.edgeOverhangFraction
+        let overY = rect.height * ZoomViewState.edgeOverhangFraction
+        let minX = bx.minX - overX, maxX = bx.maxX - rect.width + overX
+        let minY = -overY, maxY = zoomDocHeightNorm - rect.height + overY
+        zoomAreaSettleVelocity = CGPoint(
+            x: resistedVelocity(zoomAreaReleaseVelocity.x, rawValue: raw.minX,
+                                lower: min(minX, maxX), upper: max(minX, maxX), dimension: rect.width),
+            y: resistedVelocity(zoomAreaReleaseVelocity.y, rawValue: raw.minY,
+                                lower: min(minY, maxY), upper: max(minY, maxY), dimension: rect.height))
+        zoomAreaReleaseVelocity = .zero
+        zoomAreaSettleWidthVelocity = 0
+        zoomAreaSettleLastTime = 0
         zoomAreaSettleLink?.invalidate()
-        let link = CADisplayLink(target: self, selector: #selector(stepZoomAreaSettle))
+        let link = CADisplayLink(target: self, selector: #selector(stepZoomAreaSettle(_:)))
         if #available(iOS 15.0, *) {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         }
         link.add(to: .main, forMode: .common)
         zoomAreaSettleLink = link
     }
 
-    /// Stops the release spring. The in-gesture raw rect is deliberately NOT cleared here —
-    /// `panZoomAreaByScreenDelta` calls this on every move and must keep accumulating from
-    /// the unrestricted raw value.
     private func stopZoomAreaSettle() {
         zoomAreaSettleLink?.invalidate()
         zoomAreaSettleLink = nil
         zoomAreaSettleTarget = nil
+        zoomAreaSettleLastTime = 0
+        zoomAreaReleaseVelocity = .zero
     }
 
-    @objc private func stepZoomAreaSettle() {
+    @objc private func stepZoomAreaSettle(_ link: CADisplayLink) {
         guard let target = zoomAreaSettleTarget else { stopZoomAreaSettle(); return }
-        let r = zoomViewState.zoomRectDoc
-        let next = CGRect(x: r.minX + (target.minX - r.minX) * 0.18,
-                          y: r.minY + (target.minY - r.minY) * 0.18,
-                          width: target.width, height: target.height)
-        zoomViewState.zoomRectDoc = next
-        if abs(target.minX - next.minX) < 0.002 && abs(target.minY - next.minY) < 0.002 {
-            zoomViewState.zoomRectDoc = target
-            zoomAreaSettleTarget = nil
-            stopZoomAreaSettle()
-            syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+        let dt = CGFloat(zoomAreaSettleLastTime == 0 ? 1.0 / 60.0 :
+            min(0.05, max(0.001, link.timestamp - zoomAreaSettleLastTime)))
+        zoomAreaSettleLastTime = link.timestamp
+        var rect = zoomViewState.zoomRectDoc
+        let oldWidth = rect.width
+        var width = oldWidth
+        ownedSpring(&width, velocity: &zoomAreaSettleWidthVelocity, target: target.width, dt: dt)
+        let height = width / max(0.25, zoomAreaAspect)
+        rect.origin.x += zoomAreaPinchAnchor.x * (oldWidth - width)
+        rect.origin.y += zoomAreaPinchAnchor.y * (rect.height - height)
+        rect.size = CGSize(width: width, height: height)
+        let bx = zoomDocBoundsX
+        var legal = zoomViewState
+        legal.zoomRectDoc = rect
+        legal.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
+                    docMinX: bx.minX, docMaxX: bx.maxX)
+        let decay = CGFloat(pow(0.9965, Double(dt) * 1000))
+        let k = CGFloat(-1000 * log(0.9965))
+        if abs(rect.minX - legal.zoomRectDoc.minX) > 0.000001 {
+            ownedSpring(&rect.origin.x, velocity: &zoomAreaSettleVelocity.x, target: legal.zoomRectDoc.minX, dt: dt)
+        } else {
+            rect.origin.x += zoomAreaSettleVelocity.x * (1 - decay) / k
+            zoomAreaSettleVelocity.x *= decay
         }
+        if abs(rect.minY - legal.zoomRectDoc.minY) > 0.000001 {
+            ownedSpring(&rect.origin.y, velocity: &zoomAreaSettleVelocity.y, target: legal.zoomRectDoc.minY, dt: dt)
+        } else {
+            rect.origin.y += zoomAreaSettleVelocity.y * (1 - decay) / k
+            zoomAreaSettleVelocity.y *= decay
+        }
+        let done = abs(width - target.width) < 0.00001 && abs(zoomAreaSettleWidthVelocity) < 0.0001 &&
+            abs(rect.minX - legal.zoomRectDoc.minX) < 0.00001 &&
+            abs(rect.minY - legal.zoomRectDoc.minY) < 0.00001 &&
+            hypot(zoomAreaSettleVelocity.x, zoomAreaSettleVelocity.y) < 0.0001
+        if done {
+            zoomViewState.zoomRectDoc = rect
+            zoomViewState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
+                                docMinX: bx.minX, docMaxX: bx.maxX)
+            stopZoomAreaSettle()
+        } else { zoomViewState.zoomRectDoc = rect }
         syncZoomOverviewOverlay()
-        syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
+        syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: done)
     }
 
     // MARK: - V107 (#4): Native High-Priority PencilKit Projection Inside Zoom Area

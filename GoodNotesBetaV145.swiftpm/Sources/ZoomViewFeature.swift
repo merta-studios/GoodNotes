@@ -151,19 +151,17 @@ struct ZoomViewState {
         let maxX = docMaxX - rect.width + overX
         let minY = -overY
         let maxY = docHeightNorm - rect.height + overY
-        // The give saturates at ~18 % of the box width / ~24 % of its height, so a long
-        // over-drag never moves the visible box far from the legal edge and the release
-        // spring always travels a short, predictable distance back.
-        let giveX = max(0.004, rect.width * 0.18)
-        let giveY = max(0.002, rect.height * 0.24)
+        // Same dimension-relative resistance as the main page's pan.
+        let giveX = max(0.000001, rect.width * 0.55)
+        let giveY = max(0.000001, rect.height * 0.55)
         func resist(_ value: CGFloat, lower: CGFloat, upper: CGFloat, give: CGFloat) -> CGFloat {
             if value < lower {
                 let excess = lower - value
-                return lower - give * excess / (give + excess)
+                return lower - give * 0.38 * excess / (give + 0.38 * excess)
             }
             if value > upper {
                 let excess = value - upper
-                return upper + give * excess / (give + excess)
+                return upper + give * 0.38 * excess / (give + 0.38 * excess)
             }
             return value
         }
@@ -297,6 +295,7 @@ struct ZoomViewState {
 final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
     var onDragZoomBoxDelta: ((CGPoint) -> Void)?      // delta in overview view points
     var onZoomBoxEnd: (() -> Void)?
+    var onZoomBoxBegin: (() -> Void)?
     var onPinchZoomBoxScale: ((CGFloat) -> Void)?     // relative scale factor
     var onDragMarginLineX: ((CGFloat) -> Void)?       // new screen X in self coordinates
     /// V116 (#7): Drag the RIGHT return line (inverse purpose: sheet ends there).
@@ -547,6 +546,7 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         let loc = pan.location(in: self)
         switch pan.state {
         case .began:
+            onZoomBoxBegin?()
             activeDragMode = .box
             lastPanPoint = loc
         case .changed:
@@ -555,7 +555,7 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
             onDragZoomBoxDelta?(delta)
         case .ended, .cancelled, .failed:
             activeDragMode = .none
-            onZoomBoxEnd?()
+            if boxPinch.state != .began && boxPinch.state != .changed { onZoomBoxEnd?() }
         default: break
         }
     }
@@ -563,6 +563,7 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
     @objc private func handleBoxPinch(_ pinch: UIPinchGestureRecognizer) {
         switch pinch.state {
         case .began:
+            onZoomBoxBegin?()
             lastPinchScale = pinch.scale
         case .changed:
             let current = max(0.05, pinch.scale)
@@ -571,7 +572,7 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
             onPinchZoomBoxScale?(rel)
         case .ended, .cancelled, .failed:
             lastPinchScale = 1.0
-            onZoomBoxEnd?()
+            if boxPan.state != .began && boxPan.state != .changed { onZoomBoxEnd?() }
         default: break
         }
     }
@@ -621,9 +622,10 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     var onMore: ((UIView, Bool) -> Void)?
     var onDismissBluePreview: ((UIView, Bool) -> Void)?
     var onHeightChanged: ((Bool) -> Void)?  // V105 (#10d): true when dragging lower bar (anchor top), false for upper bar
+    var onZoomAreaGestureBegan: (() -> Void)?
     var onZoomAreaPanDelta: ((CGPoint) -> Void)?       // delta in zoomArea points (finger drag)
     var onZoomAreaPinch: ((CGFloat, CGPoint) -> Void)? // (relativeScale, anchorInZoomArea)
-    var onZoomAreaGestureEnded: (() -> Void)?
+    var onZoomAreaGestureEnded: ((CGPoint) -> Void)?
     var onPencilBeganInZoomArea: ((UITouch, CGPoint, Bool) -> Void)?   // (touch, pointInZoomArea, inBluePreview)
     var onPencilMovedInZoomArea: ((UITouch, UIEvent?, CGPoint) -> Void)?
     var onPencilEndedInZoomArea: ((UITouch, CGPoint) -> Void)?
@@ -1245,6 +1247,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         let touches = pan.numberOfTouches
         switch pan.state {
         case .began:
+            onZoomAreaGestureBegan?()
             lastZoomPanPt = loc
             lastZoomPanTouchCount = touches
         case .changed:
@@ -1261,7 +1264,9 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             onZoomAreaPanDelta?(delta)
         case .ended, .cancelled, .failed:
             lastZoomPanTouchCount = 0
-            onZoomAreaGestureEnded?()
+            if zoomPinch.state != .began && zoomPinch.state != .changed {
+                onZoomAreaGestureEnded?(pan.state == .ended ? pan.velocity(in: zoomArea) : .zero)
+            }
         default: break
         }
     }
@@ -1270,6 +1275,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         let anchor = pinch.location(in: zoomArea)
         switch pinch.state {
         case .began:
+            onZoomAreaGestureBegan?()
             lastZoomPinchScale = pinch.scale
         case .changed:
             let current = max(0.05, pinch.scale)
@@ -1280,7 +1286,9 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             lastZoomPinchScale = 1.0
             // Force simultaneous pan recognizer to re-anchor cleanly on any remaining finger.
             lastZoomPanTouchCount = 0
-            onZoomAreaGestureEnded?()
+            if zoomPan.state != .began && zoomPan.state != .changed {
+                onZoomAreaGestureEnded?(.zero)
+            }
         default: break
         }
     }
