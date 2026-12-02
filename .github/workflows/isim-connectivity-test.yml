@@ -1,0 +1,21 @@
+name: isim connectivity test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download isim release
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --max-time 240 -o /tmp/isim.tar.gz https://github.com/kolabs-dev/isim/releases/download/v0.36.0/isim-0.36.0-linux-x86_64.tar.gz
+          ls -lh /tmp/isim.tar.gz
+          sha256sum /tmp/isim.tar.gz
+          mkdir -p /tmp/isim
+          tar -xzf /tmp/isim.tar.gz -C /tmp/isim
+          /tmp/isim/isim-0.36.0-linux-x86_64/bin/isim version
+      - name: Upload result
+        run: echo "download-ok"
