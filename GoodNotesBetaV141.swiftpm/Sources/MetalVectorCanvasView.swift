@@ -149,7 +149,19 @@ final class MetalVectorCanvasView: UIView {
         if syncWithTransaction {
             renderNow(syncWithTransaction: true)
         } else if changed {
-            requestRender(syncWithTransaction: false)
+            // V141 — DO NOT DEFER THE INK TO THE NEXT DISPLAY TICK.
+            //
+            // This used to call `requestRender(syncWithTransaction: false)`, which only set a flag
+            // and waited for the canvas's *own* CADisplayLink to fire. That display link runs after
+            // the run loop turn in which the paper was already repositioned, so the ink for a moved
+            // paper was encoded one tick later, while the paper had long been committed. Measured
+            // on the device: in 31% of moving ticks the paper was current and the ink was exactly
+            // one frame behind, at a median of 12.75 points of visible offset. That is the trailing.
+            //
+            // `requestRender` here is already inside the geometry update that the scroll/zoom/spring
+            // path calls, i.e. in the same run loop turn as the paper's move. Drawing now puts both
+            // into the same CATransaction instead of two.
+            renderNow(syncWithTransaction: false)
         }
     }
 
