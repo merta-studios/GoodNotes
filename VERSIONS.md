@@ -1,6 +1,6 @@
 **Aktuelle Version: 148** (`VERSION` ist maßgeblich). Gesten- und Zoomansicht-Anpassungen; iPad-/Pencil-Laufzeittest ausstehend.
 
-| 148 (aktiv) | `GoodNotesBetaV148.swiftpm` | PR wird ergänzt | Pencil/Rückfederung, Gestentrennung, Übersicht, Dokumentrand und Auto-Advance angepasst; Startgeometrie vor erster Geste aktualisiert. Kein iPad-Laufzeittest. |
+| 148 (aktiv) | `GoodNotesBetaV148.swiftpm` | [#210](https://github.com/merta-studios/GoodNotes/pull/210) | Pencil/Rückfederung, Gestentrennung, Übersicht, Dokumentrand und Auto-Advance angepasst; Startgeometrie vor erster Geste aktualisiert. Kein iPad-Laufzeittest. |
 | 147 | `GoodNotesBetaV147.swiftpm` | [#209](https://github.com/merta-studios/GoodNotes/pull/209) | Thread-Verletzung aus zwei iPad-Crashberichten adressiert; initiale Layout-/Metal-Geometrie abgesichert. Kein iPad-Laufzeittest. |
 | 146 | `GoodNotesBetaV146.swiftpm` | [#208](https://github.com/merta-studios/GoodNotes/pull/208) | Seiten- und Gestenpfad auf V144 zurückgeführt; V145-Zoomübersicht erhalten, leicht stärkeres Reinzoom, vorsichtige Resize-/Sidebar-Anpassung. iPad-Test ausstehend. |
 | 145 (nicht akzeptiert) | `GoodNotesBetaV145.swiftpm` | [#207](https://github.com/merta-studios/GoodNotes/pull/207) | Elastische Zoomansicht und Reinzoom, Mittelpunkt beim Resize, abgestimmter Sidebar-Übergang. Swift-Geometrieprüfungen bestanden; iPad-Test ausstehend. |
