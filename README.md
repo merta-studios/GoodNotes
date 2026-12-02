@@ -1,9 +1,9 @@
-# GoodNotesBetaV146 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV147 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV146.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV146.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV147.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV147.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
@@ -14,6 +14,12 @@ Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für
 
 - Spürbareres Reinzoom-Limit relativ zur maximalen Vergrößerung, etwas elastischerer Pan-Rand und kürzeres Nachgleiten. Der bestätigte gemeinsame Renderpfad und das Herauszoom-Gummiband bleiben unverändert.
 - Mögliche Rekursion beim Kopieren des Animations-Layers für Seitensprünge entschärft. Die Ursache des Seitenabsturzes ist nicht belegt; ein iPad-Test steht aus.
+
+## Neu in Version 147
+
+- Zwei iPad-Absturzberichte zeigen UIKit-Zugriffe aus konkurrierenden Core-Animation-Hintergrundthreads. Der Animations-Layer ruft dort keine App- oder UIKit-Verbraucher mehr auf; ein Hauptthread-Display-Link übernimmt die Darstellung und wird bei Ende oder Abbruch gestoppt.
+- Veröffentlichungen halbfertiger Canvas-Geometrie während des Layouts unterdrückt und eine fehlende erste Metal-Basis bei Navigation abgefangen. Ob dies das Springen vor dem ersten Strich auf dem iPad behebt, ist noch zu prüfen.
+- Die lokalen Tests prüfen Quellverträge und Swift-Physik, nicht UIKit-/Metal-Verhalten auf dem Gerät. Die beiliegenden Absturzberichte zeigen die Thread-Verletzung, bestätigen aber noch nicht den Erfolg dieser Änderung.
 
 ## Neu in Version 146
 

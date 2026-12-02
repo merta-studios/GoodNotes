@@ -20,6 +20,13 @@ insert('    override func didMoveToWindow() {\n        super.didMoveToWindow()\n
             }
         }
 """)
+# Instruments a temporary copy only. Core Animation's real iOS image-provider
+# threads are not reproduced by isim; these assertions still catch any probe
+# callbacks that do reach UIKit from a worker thread.
+insert('    private func applyPaperMotionFrame(_ rect: CGRect) {\n',
+       '        precondition(Thread.isMainThread, "CI: paper consumers must run on main")\n')
+insert('    func paperMotionDisplay(_ rect: CGRect) {\n',
+       '        precondition(Thread.isMainThread, "CI: motion display must run on main")\n')
 insert('    private func beginOwnedNavigation() {\n', '        v139Probe("owned-begin")\n')
 insert('    private func startOwnedMotion() {\n', '        v139Probe("owned-release")\n')
 insert('    @objc private func stepOwnedMotion(_ link: CADisplayLink) {\n', '        v139Probe("owned-frame")\n')

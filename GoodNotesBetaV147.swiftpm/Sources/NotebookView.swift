@@ -1235,13 +1235,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var windowDismissalLiftObserved = false
     private var dismissedHoverPoint: CGPoint = .zero
     private var pageSize: CGSize = .zero {
-        didSet { if !syncingFingerScrollView { updatePencilKitSurfaceGeometry() } }
+        didSet { if !syncingFingerScrollView && canvasGeometryLayoutDepth == 0 { updatePencilKitSurfaceGeometry() } }
     }
+    // Avoid publishing partially updated viewport/page geometry from property
+    // observers in the middle of layout (especially the first empty page).
+    private var canvasGeometryLayoutDepth = 0
     private var canvasRect: CGRect = .zero {
-        didSet { if !syncingFingerScrollView { updatePencilKitSurfaceGeometry() } }
+        didSet { if !syncingFingerScrollView && canvasGeometryLayoutDepth == 0 { updatePencilKitSurfaceGeometry() } }
     }
     private var zoom: CGFloat = 1 {
-        didSet { if !syncingFingerScrollView { updatePencilKitSurfaceGeometry() } }
+        didSet { if !syncingFingerScrollView && canvasGeometryLayoutDepth == 0 { updatePencilKitSurfaceGeometry() } }
     }
     private var gestureZoom: CGFloat = 1
     private var pinchStartZoom: CGFloat = 1
@@ -1255,7 +1258,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return max(1 / 0.30, canvasRect.width / (pageSize.width * 0.30))
     }
     private var pan: CGPoint = .zero {
-        didSet { if !syncingFingerScrollView { updatePencilKitSurfaceGeometry() } }
+        didSet { if !syncingFingerScrollView && canvasGeometryLayoutDepth == 0 { updatePencilKitSurfaceGeometry() } }
     }
     // Unrestricted finger translation is kept separately from the rubber-banded display.
     // Never feed the softened position back into the active gesture.
@@ -13529,6 +13532,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        canvasGeometryLayoutDepth += 1
+        defer { canvasGeometryLayoutDepth -= 1 }
         paperMotion.setHostFrame(bounds)
         // V105 (#8): Expanding the window from compact -> regular while ANY bottom sheet is open
         // cleanly dismisses both the bottom sheet AND the dimmed backdrop!
@@ -17723,6 +17728,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard isMetalEngineActive, metalPresTrackDisplayLink == nil,
               !paperMotionOwnsConsumers else { return }
         let live = livePageScreenFrame()
+        // The first layout can precede attachment to a window, so the initial
+        // drawable may not exist yet. Establish the base before compositing;
+        // retry on a later frame if Metal cannot provide a drawable right now.
+        if metalCanvasView.pageScreenFrame.width <= 1 || metalCanvasView.pageScreenFrame.height <= 1 {
+            renderMetalPageRectInSelf(live, syncWithTransaction: true)
+        }
         compositeMetalCanvas(to: live)
         guard metalCanvasView.pageScreenFrame.width > 1,
               metalCanvasView.pageScreenFrame.height > 1 else { return }
@@ -23420,9 +23431,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 //
 // `PaperMotionLayer` exposes the visible paper rectangle as four animatable
 // CALayer properties. Core Animation interpolates them in the SAME animation
-// context as the native paper, and `display()` publishes one coherent frame
-// to every consumer (Metal, PencilKit, selection, laser, ruler, zoom view).
-// No display-link polling and no second inset/offset spring is involved.
+// context as the native paper. A main-thread display link samples its current
+// presentation for the consumers, because CA may call display() off-main.
+// No second inset/offset spring is involved.
 private protocol PaperMotionDisplayTarget: AnyObject, CAAnimationDelegate {
     func paperMotionDisplay(_ rect: CGRect)
     func paperMotionAnimationStarted(key: String)
@@ -23446,14 +23457,9 @@ private final class PaperMotionLayer: CALayer {
     }
 
     override init(layer: Any) {
+        // The target belongs to the model layer only. Presentation copies do
+        // not emit callbacks and must not access UIKit/coordinator references.
         super.init(layer: layer)
-        if let other = layer as? PaperMotionLayer {
-            // Core Animation copies its own @NSManaged values in super.init.
-            // Only the ordinary Swift reference needs explicit copying here.
-            // Writing animatable keys while constructing a presentation copy
-            // can re-enter action lookup and presentation-layer creation.
-            displayTarget = other.displayTarget
-        }
     }
 
     required init?(coder: NSCoder) {
@@ -23474,6 +23480,8 @@ private final class PaperMotionLayer: CALayer {
         guard PaperMotionLayer.keys.contains(event) else {
             return super.action(forKey: event)
         }
+        // This action consults UIView and coordinator state, both main-thread-only.
+        guard Thread.isMainThread else { return nil }
         // Do not request a presentation copy for an action-disabled write.
         if CATransaction.disableActions() { return nil }
         // Adopt the animation UIKit/Core Animation is already using for the
@@ -23517,14 +23525,10 @@ private final class PaperMotionLayer: CALayer {
     }
 
     override func display() {
+        // Core Animation can invoke this on concurrent image-provider threads.
+        // Never read coordinator state or mutate UIKit from this callback.
+        // The main-thread display link below samples the presentation instead.
         super.display()
-        guard let target = displayTarget, target.paperMotionIsAnimating,
-              let presentation = presentation() else { return }
-        target.paperMotionDisplay(CGRect(
-            x: presentation.paperX,
-            y: presentation.paperY,
-            width: presentation.paperWidth,
-            height: presentation.paperHeight))
     }
 }
 
@@ -23558,6 +23562,7 @@ private final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
     private var startedKeys = Set<String>()
     private var pendingKeys = Set<String>()
     private var completion: (() -> Void)?
+    private var presentationLink: CADisplayLink?
 
     var onDisplay: ((CGRect) -> Void)?
     var onFinish: (() -> Void)?
@@ -23579,6 +23584,7 @@ private final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
         guard rect.width.isFinite, rect.height.isFinite,
               rect.minX.isFinite, rect.minY.isFinite,
               rect.width > 0, rect.height > 0 else { return }
+        stopPresentationLink()
         generation &+= 1
         startedKeys.removeAll()
         pendingKeys.removeAll()
@@ -23667,6 +23673,7 @@ private final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
         self.completion = completion
         isAnimating = true
         target = rect
+        startPresentationLink()
         scheduleSafetyFinish(after: 1.5)
         return true
     }
@@ -23750,6 +23757,7 @@ private final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
 
     private func finishAnimation() {
         guard isAnimating else { return }
+        stopPresentationLink()
         isAnimating = false
         safetyGeneration &+= 1
         current = target
@@ -23784,6 +23792,30 @@ private final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
         }
     }
 
+    // Core Animation's display callbacks may run concurrently off-main.
+    // UIKit/Metal consumers and generation bookkeeping stay on main, with
+    // at most one current presentation sample per display refresh.
+    private func startPresentationLink() {
+        stopPresentationLink()
+        let link = CADisplayLink(target: self, selector: #selector(samplePresentation(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
+        link.add(to: .main, forMode: .common)
+        presentationLink = link
+    }
+
+    private func stopPresentationLink() {
+        presentationLink?.invalidate()
+        presentationLink = nil
+    }
+
+    @objc private func samplePresentation(_ link: CADisplayLink) {
+        guard isAnimating, let presentation = layer.presentation() else { return }
+        paperMotionDisplay(CGRect(x: presentation.paperX, y: presentation.paperY,
+                                  width: presentation.paperWidth, height: presentation.paperHeight))
+    }
+
     // MARK: PaperMotionDisplayTarget
 
     var paperMotionGeneration: UInt64 { generation }
@@ -23811,6 +23843,10 @@ private final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
     }
 
     func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.animationDidStop(anim, finished: flag) }
+            return
+        }
         guard flag, let key = (anim as? CAPropertyAnimation)?.keyPath else { return }
         if let token = (anim.value(forKey: "paperMotionGeneration") as? NSNumber)?.uint64Value,
            token != generation { return }
