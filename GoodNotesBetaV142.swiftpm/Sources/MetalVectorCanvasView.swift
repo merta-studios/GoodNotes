@@ -133,6 +133,19 @@ final class MetalVectorCanvasView: UIView {
         updateDrawableSizeIfNeeded()
     }
 
+    /// V142: while the canvas lives inside the zoom container, its `bounds` are document points.
+    /// The drawable must still be at native resolution, so the effective scale is the screen scale
+    /// times the zoom. Called from the geometry update, which already runs on every zoom step.
+    func setRenderScale(_ scale: CGFloat) {
+        let s = max(0.5, min(8, scale))
+        guard abs(metalLayer.contentsScale - s) > 0.001 else { return }
+        // Only the layer's scale, never `contentScaleFactor`: that setter asks UIKit to re-layout
+        // at a new rasterisation scale, which for a Metal-backed view means a full pass for nothing.
+        metalLayer.contentsScale = s
+        updateDrawableSizeIfNeeded()
+        requestRender(syncWithTransaction: false)
+    }
+
     /// Updates the camera projection for the current scroll/zoom state.
     /// Pass `syncWithTransaction = true` from `scrollViewDidScroll` / `scrollViewDidZoom`
     /// so the GPU frame presents in lockstep with CoreAnimation (0 px drift!).
@@ -142,7 +155,6 @@ final class MetalVectorCanvasView: UIView {
                       abs(frameInSelf.width - pageScreenFrame.width) > 0.01 ||
                       abs(frameInSelf.height - pageScreenFrame.height) > 0.01
         pageScreenFrame = frameInSelf
-        pageScreenFrameSetAt = CACurrentMediaTime()
         if changed {
             backdropValid = false
         }
@@ -181,7 +193,6 @@ final class MetalVectorCanvasView: UIView {
     /// - `syncWithTransaction == false`: non-blocking async present (minimum latency for Apple Pencil!).
     func renderNow(syncWithTransaction: Bool) {
         pendingDisplayLinkRender = false
-        let probeStart = CACurrentMediaTime()
         guard !isHidden, alpha > 0.001, window != nil else { return }
         guard let ctx, !arenas.isEmpty else { return }
         guard bounds.width >= 1, bounds.height >= 1 else { return }
@@ -206,14 +217,12 @@ final class MetalVectorCanvasView: UIView {
             // are in flight we simply skip THIS frame and let the display link draw the next one.
             // Skipping a frame is invisible; stalling the main thread is not.
             guard inFlightSemaphore.wait(timeout: .now()) == .success else {
-                LatencyRecorder.shared.skipCount += 1
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
                 return
             }
         } else {
             guard inFlightSemaphore.wait(timeout: .now()) == .success else {
-                LatencyRecorder.shared.skipCount += 1
                 // GPU already has 3 frames in flight -> never stall the main thread or touch queue.
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
@@ -287,7 +296,6 @@ final class MetalVectorCanvasView: UIView {
                 cmdBuf.present(drawable)
                 cmdBuf.commit()
             }
-            noteProbeRender(start: probeStart)
             return
         }
 
@@ -433,32 +441,10 @@ final class MetalVectorCanvasView: UIView {
             cmdBuf.commit()
             cmdBuf.waitUntilScheduled()
             drawable.present()
-            lastPresentedAt = CACurrentMediaTime()
         } else {
             cmdBuf.present(drawable)
             cmdBuf.commit()
-            lastPresentedAt = CACurrentMediaTime()
         }
-        noteProbeRender(start: probeStart)
-    }
-
-    /// V136: reports a completed frame to the recorder (a no-op while not recording).
-    private func noteProbeRender(start: CFTimeInterval) {
-        let now = CACurrentMediaTime()
-        LatencyRecorder.shared.lastRenderMilliseconds = (now - start) * 1000
-        // V139: the age of the geometry this frame was drawn from. If the ink trails the paper,
-        // this number is where it has to show up: the frame reaches the screen a full refresh
-        // after the moment its geometry was fixed.
-        let age = pageScreenFrameSetAt > 0 ? (now - pageScreenFrameSetAt) * 1000 : 0
-        lastPresentedFrameAgeMilliseconds = age
-        LatencyRecorder.shared.lastFrameAgeMilliseconds = age
-        // V140: the drawable's own time. `presentedTime` may be 0 before the present is queued,
-        // so fall back to the geometry age, which is the honest lower bound.
-        let target = lastPresentedAt > 0 ? lastPresentedAt : now
-        let toScreen = max(age, (target - pageScreenFrameSetAt) * 1000)
-        lastFrameToScreenMilliseconds = toScreen
-        LatencyRecorder.shared.lastFrameToScreenMilliseconds = toScreen
-        LatencyRecorder.shared.renderCount += 1
     }
 
     private func encodeFullscreenTextureBlit(
@@ -504,9 +490,19 @@ final class MetalVectorCanvasView: UIView {
     // MARK: - Drawable & Memoryless MSAA Target Management
 
     private func updateDrawableSizeIfNeeded() {
-        let scale = max(1.0, metalLayer.contentsScale)
-        let w = max(1.0, floor(bounds.width * scale))
-        let h = max(1.0, floor(bounds.height * scale))
+        let scale = max(0.5, metalLayer.contentsScale)
+        // V142: hard ceiling. The canvas lives inside the zoom container, so `bounds` is document
+        // points and the scale grows with the zoom. Without a cap a deep zoom asks for a drawable
+        // of tens of thousands of pixels and the allocation fails — that is what killed V132.
+        // 4096 x 4096 is well below every limit and still far above any on-screen size.
+        let maxSide: CGFloat = 4096
+        var w = max(1.0, floor(bounds.width * scale))
+        var h = max(1.0, floor(bounds.height * scale))
+        if w > maxSide || h > maxSide {
+            let k = min(maxSide / w, maxSide / h)
+            w = max(1.0, floor(w * k))
+            h = max(1.0, floor(h * k))
+        }
         let target = CGSize(width: w, height: h)
         if metalLayer.drawableSize != target {
             metalLayer.drawableSize = target

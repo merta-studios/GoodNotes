@@ -1232,11 +1232,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var panVelocity: CGPoint = .zero
     private var panSampleTime: TimeInterval = 0
     private var fingers: [UITouch: CGPoint] = [:]
-    /// V140: last known finger position, kept after `touchesMoved` returns. The probe samples on a
-    /// display link, which runs between touch callbacks — reading `fingers` there found nothing,
-    /// which is why both earlier recordings had `fin` empty and `src` stuck at 0.
-    private var lastFingerScreenPoint: CGPoint?
-    private var lastFingerAt: CFTimeInterval = 0
     private var gestureHadMultipleFingers = false
     private var pencilIntentUntil: TimeInterval = 0
     private var pencilPosition: CGPoint = .zero
@@ -1656,11 +1651,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let scrub = HistoryScrubRecognizer(target: self, action: #selector(scrubUndo(_:)))
         historyBar.addGestureRecognizer(scrub)
         historyScrubRecognizer = scrub
-        // V136: double-tap the undo/redo bar to start and stop the latency recording.
-        let probeTap = UITapGestureRecognizer(target: self, action: #selector(toggleLatencyRecording))
-        probeTap.numberOfTapsRequired = 2
-        probeTap.require(toFail: scrub)
-        historyBar.addGestureRecognizer(probeTap)
         undoTimeline.isUserInteractionEnabled = false
         undoTimeline.isHidden = true
         historyBar.insertSubview(undoTimeline, at: 0)
@@ -2328,18 +2318,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             pencilKitProjection.isHidden = true
             metalCanvasView.scene = metalPageScene
-            insertSubview(metalCanvasView, aboveSubview: fingerScrollView)
+            // V142 — THE INK LIVES WITH THE PAPER NOW.
+            //
+            // The canvas used to be a sibling of the scroll view. The paper moved by Core
+            // Animation inside `fingerScrollContent`; the ink sat outside and had to be
+            // re-rendered every tick to follow. Two mechanisms, two clocks — a visible offset was
+            // structurally guaranteed, which is why twenty versions of timing work never removed
+            // it (measured: 31% of moving ticks had the paper current and the ink exactly one
+            // frame behind, p50 12.75 points).
+            //
+            // Placing it INSIDE the zooming content puts both under the same `transform`: Core
+            // Animation moves them in the same transaction, from the same source. The offset is
+            // not reduced, it becomes impossible. The Metal engine itself is untouched — it draws
+            // the same scene with the same shaders; only the owner of its window coordinates
+            // changes.
+            fingerScrollContent.addSubview(metalCanvasView)
+            fingerScrollContent.bringSubviewToFront(metalCanvasView)
             zoomViewPanel.metalZoomCanvasView.scene = metalPageScene
             zoomViewPanel.metalZoomCanvasView.isHidden = false
             zoomViewPanel.zoomProjectionView.isHidden = true
             zoomViewPanel.liveOverlay.isHidden = true
         }
         selectionOverlay.isHidden = true
-        if isMetalEngineActive {
-            insertSubview(selectionOverlay, aboveSubview: metalCanvasView)
-        } else {
-            insertSubview(selectionOverlay, aboveSubview: fingerScrollView) // Custom Lasso stays above projected/live ink.
-        }
+        // V142: `metalCanvasView` is no longer a direct child here — it lives inside
+        // `fingerScrollContent`. `insertSubview(_:aboveSubview:)` requires a sibling, so asking
+        // for it relative to the canvas would place the overlay nowhere (or throw). The scroll
+        // view is the correct anchor, and it is above the ink either way.
+        insertSubview(selectionOverlay, aboveSubview: fingerScrollView)
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
         selectionBar.onScrollBegan = { [weak self] in
@@ -2460,90 +2465,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         applyTheme()
     }
 
-    // MARK: - V136 latency recording (double-tap the undo/redo bar)
-
-    @objc private func toggleLatencyRecording() {
-        let recorder = LatencyRecorder.shared
-        if recorder.isRecording {
-            let url = recorder.stopAndWrite()
-            showLatencyToast(url == nil
-                ? "Aufzeichnung leer — bitte beim Ziehen doppelt tippen"
-                : "Protokoll gespeichert: Dateien App → GoodNotes")
-            return
-        }
-        // V138: all four positions, in this view's own space, plus the live finger.
-        //
-        // The previous version compared `metalCanvasView.pageScreenFrame` with the presentation
-        // geometry and wrote `hypot(minX, minY)` of each. Those are positions of the sheet inside
-        // the window, not a distance between ink and paper, so the columns could not be subtracted
-        // and the file answered nothing. Everything below is in `self`'s space for that reason.
-        recorder.geometryProvider = { [weak self] in
-            guard let self else { return nil }
-            let ink = self.metalCanvasView.pageScreenFrame
-            let paper = self.pageFrame
-            let visible = self.currentMetalPageScreenFrame(usePresentation: true)
-            let overlay = self.selectionOverlay.paper
-            // A finger counts as present while it has moved recently; `fingers` itself is only
-            // populated during `touchesMoved`, so it is useless at display-link time.
-            let fingerIsDown = self.lastFingerScreenPoint != nil &&
-                (CACurrentMediaTime() - self.lastFingerAt) < 0.12
-            let finger = fingerIsDown ? self.lastFingerScreenPoint : nil
-            return LatencyRecorder.Geometry(ink: ink,
-                                            paper: paper,
-                                            paperVisible: visible,
-                                            overlay: overlay,
-                                            finger: finger,
-                                            inkAge: 0,
-                                            paperAge: 0,
-                                            inkToScreen: 0)
-        }
-        // The source column comes from the live gesture state, not from the scroll callback.
-        // A pinch also fires `scrollViewDidScroll`, which is why V136 reported "0 pinch" for a
-        // recording that clearly contained zooming.
-        recorder.sourceProvider = { [weak self] in
-            guard let self else { return 0 }
-            // V139: `fingers` is only filled inside `touchesMoved`, so a display-link tick almost
-            // never sees it. The scroll view's gesture state is always readable, and it is what
-            // actually drives the paper.
-            if self.spring != nil { return 3 }
-            if self.recognizerPinching { return 2 }
-            let sv = self.fingerScrollView
-            let pinch = sv.pinchGestureRecognizer
-            if pinch?.state == .began || pinch?.state == .changed { return 2 }
-            if sv.isDragging || sv.isDecelerating || sv.isTracking { return 1 }
-            if !self.fingers.isEmpty { return 1 }
-            return 0
-        }
-        recorder.start()
-        showLatencyToast("Aufzeichnung läuft — jetzt ziehen und zoomen")
-    }
-
-    private func showLatencyToast(_ text: String) {
-        let label = UILabel()
-        label.text = text
-        label.font = .systemFont(ofSize: 15, weight: .semibold)
-        label.textColor = .white
-        label.backgroundColor = UIColor.black.withAlphaComponent(0.78)
-        label.textAlignment = .center
-        label.numberOfLines = 0
-        label.layer.cornerRadius = 10
-        label.layer.masksToBounds = true
-        label.alpha = 0
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: centerXAnchor),
-            label.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -110),
-            label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.8),
-        ])
-        label.layoutIfNeeded()
-        UIView.animate(withDuration: 0.2) { label.alpha = 1 }
-        UIView.animate(withDuration: 0.35, delay: 2.2, options: []) {
-            label.alpha = 0
-        } completion: { _ in
-            label.removeFromSuperview()
-        }
-    }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
@@ -15711,9 +15632,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pan = CGPoint(x: docScreenFrame.midX - canvasRect.midX,
                       y: docScreenFrame.midY - canvasRect.midY)
         syncingFingerScrollView = false
-        // V139: stamp the moment the paper's own geometry was fixed. The probe compares this with
-        // the moment a frame is committed, so the age of each side is measured, not inferred.
-        LatencyRecorder.shared.paperGeometrySetAt = CACurrentMediaTime()
         // V116 (#1): Lasso outlines/handles follow the elastically animating sheet.
         let activeScreenFrame = presentationAwarePageFrame()
         let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle
@@ -16761,19 +16679,76 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// the on-screen truth and is used directly. Otherwise the position is computed from `pan` and
     /// `zoom` — the same two values that move the paper — instead of being read back out of the
     /// sheet. Reading it back made the alignment loop circular and hid any real offset.
+    /// V142: the page rect as the ink needs it — in the canvas's own coordinate space.
+    ///
+    /// The canvas now lives inside the zoom container, so its space is document points offset by
+    /// where the visible window sits. `documentLayout.localRect` is already document space, which
+    /// is the same source the paper itself is laid out from — no conversion, no second opinion.
     private func sheetFrameForInk() -> CGRect {
-        if isCoreAnimationSettling {
-            return currentMetalPageScreenFrame(usePresentation: true)
+        let pageInDocument = documentLayout.localRect(forPage: activePageIndex)
+        let canvasOrigin = metalCanvasVisibleDocumentRect.origin
+        return CGRect(x: pageInDocument.minX - canvasOrigin.x,
+                      y: pageInDocument.minY - canvasOrigin.y,
+                      width: pageInDocument.width,
+                      height: pageInDocument.height)
+    }
+
+    /// V142: where the ink canvas sits inside `fingerScrollContent`.
+    ///
+    /// It is a child of the zooming content now, so its coordinates are DOCUMENT points, not
+    /// screen points. `fingerScrollContent` is `documentLayout.contentSize` big; the canvas covers
+    /// it completely and Core Animation's `transform` does the rest. Nothing about the drawing
+    /// changes — the engine still receives "draw the scene into this rect"; the rect simply lives
+    /// in the same space as the paper, so moving one moves both.
+    /// The visible part of the document, in document points.
+    ///
+    /// The canvas covers exactly this and is repositioned in document space every tick. That keeps
+    /// its drawable no bigger than the screen — a canvas spanning the whole document at zoom
+    /// resolution would be gigabytes — while still living inside the container, so Core Animation
+    /// moves it together with the paper in the same transaction.
+    private var metalCanvasVisibleDocumentRect: CGRect {
+        let size = documentLayout.contentSize
+        // Start-up guard: before layout the scroll view has no size and the document may not be
+        // measured yet. Returning a 1x1 rect keeps the canvas valid without ever asking for a
+        // zero-sized drawable, which is what takes the layer down on launch.
+        if size.width < 1 || size.height < 1 ||
+           fingerScrollView.bounds.width < 1 || fingerScrollView.bounds.height < 1 {
+            return CGRect(x: 0, y: 0, width: max(1, size.width), height: max(1, size.height))
         }
-        return pageFrame
+        let z = max(0.0001, fingerScrollView.zoomScale)
+        let offset = fingerScrollView.contentOffset
+        var r = CGRect(x: offset.x, y: offset.y,
+                       width: fingerScrollView.bounds.width / z,
+                       height: fingerScrollView.bounds.height / z)
+        r = r.intersection(CGRect(x: 0, y: 0,
+                                  width: max(1, size.width), height: max(1, size.height)))
+        if r.isNull || r.width < 1 || r.height < 1 {
+            return CGRect(x: 0, y: 0, width: max(1, size.width), height: max(1, size.height))
+        }
+        return r
     }
 
     private func syncMetalCanvasGeometry(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
-        if metalCanvasView.frame != bounds {
-            metalCanvasView.frame = bounds
+        // V142: document frame, not the viewport frame. The zooming container provides the
+        // window position; the canvas only needs to cover the document.
+        let target = metalCanvasVisibleDocumentRect
+        if metalCanvasView.frame != target {
+            // No implicit animation: the container's `transform` already places this rect, and an
+            // animated frame update on top of it would slide the ink behind the visible position.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalCanvasView.frame = target
+            CATransaction.commit()
         }
-        metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
+        // The clip rect was needed because the canvas sat outside the scroll view and could draw
+        // where the paper was clipped away. Inside the container it is clipped by the container,
+        // so the extra rect is no longer required.
+        metalCanvasView.extraClipRect = nil
+        // V142: the canvas is inside the zoom container, so its bounds are document points. The
+        // drawable has to follow the zoom or the ink renders at document resolution and looks
+        // soft as soon as the user zooms in.
+        metalCanvasView.setRenderScale(UIScreen.main.scale * max(0.25, fingerScrollView.zoomScale))
         // V116 (#1): While a rubber-band release / page jump / inset settle animation is
         // running, Core Animation animates the scroll content while our layout model already
         // holds the final values. Following the PRESENTATION geometry keeps the Metal ink
@@ -16903,10 +16878,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     @objc private func onMetalPresTrackTick() {
         let now = CACurrentMediaTime()
-        if metalCanvasView.frame != bounds {
-            metalCanvasView.frame = bounds
+        if metalCanvasView.frame != metalCanvasVisibleDocumentRect {
+            metalCanvasView.frame = metalCanvasVisibleDocumentRect
         }
-        metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
+        metalCanvasView.extraClipRect = nil
         // V118 (latency): ONE presentation sample for ink and every overlay, so they can never be
         // out of phase with each other.
         let presPaper = presentationAwarePageFrame()
@@ -16923,7 +16898,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // ink and paper reach the screen in the same frame. The cost is one GPU submit per
             // tick — measured well under a frame, and the alternative is a permanent one-frame
             // trail, which is far worse.
-            metalCanvasView.updatePageScreenFrame(presPaper, syncWithTransaction: true)
+            // V142: canvas coordinates, not screen coordinates. The canvas sits inside the zoom
+            // container, so its origin is the visible window in document space.
+            let canvasOrigin = metalCanvasVisibleDocumentRect.origin
+            let inkRect = CGRect(x: presPaper.minX - canvasOrigin.x,
+                                 y: presPaper.minY - canvasOrigin.y,
+                                 width: presPaper.width, height: presPaper.height)
+            metalCanvasView.updatePageScreenFrame(inkRect, syncWithTransaction: true)
             selectionOverlay.paper = presPaper
             selectionOverlay.visibleViewport = effectiveTableVisibleViewport
             if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
@@ -16963,12 +16944,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func renderMetalCanvases(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
-        if metalCanvasView.frame != bounds {
-            metalCanvasView.frame = bounds
+        if metalCanvasView.frame != metalCanvasVisibleDocumentRect {
+            metalCanvasView.frame = metalCanvasVisibleDocumentRect
         }
-        metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
+        metalCanvasView.extraClipRect = nil
         if metalCanvasView.pageScreenFrame == .zero {
-            let sheetFrame = currentMetalPageScreenFrame(usePresentation: false)
+            // V142: canvas space, not screen space.
+            let sheetFrame = sheetFrameForInk()
             if sheetFrame.width > 1, sheetFrame.height > 1 {
                 metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
             } else {
@@ -21211,11 +21193,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         let oldFingers = fingers
-        for touch in touches where fingers[touch] != nil {
-            fingers[touch] = touch.location(in: self)
-            lastFingerScreenPoint = touch.location(in: self)
-            lastFingerAt = CACurrentMediaTime()
-        }
+        for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
         let positions = Array(fingers.values)
         let scrollViewPinchActive = fingerScrollView.superview != nil && (
             fingerScrollView.isZooming ||
