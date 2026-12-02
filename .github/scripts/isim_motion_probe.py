@@ -1,0 +1,29 @@
+"""Instrument only the temporary isim copy; never modify the iOS sources."""
+from pathlib import Path
+
+p = Path('NotebookView.swift')
+s = p.read_text()
+
+def insert(anchor, addition):
+    global s
+    assert s.count(anchor) == 1, anchor
+    s = s.replace(anchor, anchor + addition, 1)
+
+insert('    private func startNativePaperMotionFollowing() {\n', '        v139Probe("release-start")\n')
+insert('    private func tickNativePaperMotion() {\n', '        v139Probe("release-tick")\n')
+insert('    private func finishNativePaperMotion() {\n', '        v139Probe("release-finish")\n')
+insert('    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {\n        guard scrollView === fingerScrollView else { return }\n', '        v139Probe("zoom-begin")\n')
+insert('    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {\n', '        if scrollView === fingerScrollView { v139Probe("drag-begin") }\n')
+insert('    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {\n', '        if scrollView === fingerScrollView { v139Probe("drag-end") }\n')
+insert('    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {\n', '        if scrollView === fingerScrollView { v139Probe("deceleration-end") }\n')
+insert('    private func startNativePaperMotionFollowing() {\n', '') # assert unique
+marker = '    private func startNativePaperMotionFollowing() {\n'
+method = '''    private func v139Probe(_ event: String) {
+        let live = livePageScreenFrame()
+        let pres = nativePresentationPageFrame()
+        print("V139PROBE event=\\(event) time=\\(CACurrentMediaTime()) offset=\\(fingerScrollView.contentOffset) zoom=\\(fingerScrollView.zoomScale) driving=\\(isFingerDrivingScrollView) exceeded=\\(fingerGestureExceededLimits) overscroll=\\(isOverscrollOutOfRange) bouncing=\\(fingerScrollView.isZoomBouncing) native=\\(nativePaperMotionActive) owns=\\(paperMotionOwnsConsumers) live=\\(live) presentation=\\(pres) canvasTransform=\\(metalCanvasView.transform)")
+    }
+
+'''
+s = s.replace(marker, method + marker, 1)
+p.write_text(s)

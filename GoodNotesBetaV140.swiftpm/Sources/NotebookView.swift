@@ -16087,6 +16087,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         guard scrollView === fingerScrollView else { return }
+        // UIKit can report deceleration even for an elastic release. Hand off
+        // immediately when the finger has stopped driving, rather than waiting
+        // for a later didScroll callback after the paper has already moved.
+        if decelerate, isNativeReleaseMotion, !isAnimatingPageJump,
+           !paperMotion.isAnimating, !paperMotionOwnsConsumers {
+            needsFingerInsetSettle = true
+            startNativePaperMotionFollowing()
+        }
         if !decelerate {
             // V137: an over-panned release is animated by UIKit from the
             // elastic position to the legal offset. Rendering the model here
@@ -17348,9 +17356,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func finishMetalCompositingNavigation() {
-        guard isMetalEngineActive, metalCompositingNavigation else { return }
+        guard isMetalEngineActive, metalCompositingNavigation,
+              !paperMotionOwnsConsumers, !nativePaperMotionActive else { return }
         metalCompositingNavigation = false
-        guard !paperMotionOwnsConsumers, !nativePaperMotionActive else { return }
         renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
     }
 

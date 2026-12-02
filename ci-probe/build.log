@@ -1,0 +1,106 @@
+isim build: GoodNotesProbe: application -> ../probe-build/GoodNotesProbe.app
+isim build: asset symbols: 1 colors, 277 images -> GeneratedAssetSymbols.swift (with UIKit / SwiftUI extensions)
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/IsimCompat.swift:28:1: warning: extension declares a conformance of imported type 'CGPoint' to imported protocols 'Decodable', 'Encodable'; this will not behave correctly if the owners of 'CoreGraphics' introduce this conformance in the future
+26 | }
+27 | 
+28 | extension CGPoint: Codable {
+   | |- warning: extension declares a conformance of imported type 'CGPoint' to imported protocols 'Decodable', 'Encodable'; this will not behave correctly if the owners of 'CoreGraphics' introduce this conformance in the future
+   | `- note: add '@retroactive' to silence this warning
+29 |     public init(from decoder: Decoder) throws {
+30 |         var c = try decoder.unkeyedContainer()
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/IsimCompat.swift:39:1: warning: extension declares a conformance of imported type 'CGSize' to imported protocols 'Decodable', 'Encodable'; this will not behave correctly if the owners of 'CoreGraphics' introduce this conformance in the future
+37 |     }
+38 | }
+39 | extension CGSize: Codable {
+   | |- warning: extension declares a conformance of imported type 'CGSize' to imported protocols 'Decodable', 'Encodable'; this will not behave correctly if the owners of 'CoreGraphics' introduce this conformance in the future
+   | `- note: add '@retroactive' to silence this warning
+40 |     public init(from decoder: Decoder) throws {
+41 |         var c = try decoder.unkeyedContainer()
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/IsimCompat.swift:50:1: warning: extension declares a conformance of imported type 'CGRect' to imported protocols 'Decodable', 'Encodable'; this will not behave correctly if the owners of 'CoreGraphics' introduce this conformance in the future
+48 |     }
+49 | }
+50 | extension CGRect: Codable {
+   | |- warning: extension declares a conformance of imported type 'CGRect' to imported protocols 'Decodable', 'Encodable'; this will not behave correctly if the owners of 'CoreGraphics' introduce this conformance in the future
+   | `- note: add '@retroactive' to silence this warning
+51 |     public init(from decoder: Decoder) throws {
+52 |         var c = try decoder.unkeyedContainer()
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:28796:84: warning: conformance of 'ImagePlaygroundBridge' to protocol 'Delegate' crosses into main actor-isolated code and can cause data races; this is an error in the Swift 6 language mode [#ConformanceIsolation]
+28794 | @MainActor
+28795 | @available(iOS 18.2, *)
+28796 | private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewController.Delegate {
+      |                     |                                                              |- warning: conformance of 'ImagePlaygroundBridge' to protocol 'Delegate' crosses into main actor-isolated code and can cause data races; this is an error in the Swift 6 language mode [#ConformanceIsolation]
+      |                     |                                                              |- note: isolate this conformance to the main actor with '@MainActor'
+      |                     |                                                              `- note: turn data races into runtime errors with '@preconcurrency'
+      |                     `- note: mark all declarations used in the conformance 'nonisolated'
+28797 |     private let onCreate: (URL) -> Void
+28798 |     private let onCancel: () -> Void
+      :
+28803 |     }
+28804 | 
+28805 |     func imagePlaygroundViewController(_ imagePlaygroundViewController: ImagePlaygroundViewController,
+      |          `- note: main actor-isolated instance method 'imagePlaygroundViewController(_:didCreateImageAt:)' cannot satisfy nonisolated requirement
+28806 |                                        didCreateImageAt imageURL: URL) {
+28807 |         imagePlaygroundViewController.dismiss(animated: true) { [onCreate] in
+      :
+28810 |     }
+28811 | 
+28812 |     func imagePlaygroundViewControllerDidCancel(_ imagePlaygroundViewController: ImagePlaygroundViewController) {
+      |          `- note: main actor-isolated instance method 'imagePlaygroundViewControllerDidCancel' cannot satisfy nonisolated requirement
+28813 |         imagePlaygroundViewController.dismiss(animated: true) { [onCancel] in
+28814 |             onCancel()
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24439:31: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24437 |             provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+24438 |                 DispatchQueue.main.async {
+24439 |                     guard let self, let img = object as? UIImage else { return }
+      |                               `- warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24440 |                     // V107 (#11): Transition More Templates modal into the dedicated
+24441 |                     // "Vorlage importieren" preview + title + size editor!
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24464:31: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24462 |             provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+24463 |                 DispatchQueue.main.async {
+24464 |                     guard let self else { return }
+      |                               `- warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24465 |                     guard let img = object as? UIImage else {
+24466 |                         self.showNotice("Bild konnte nicht geladen werden")
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24493:27: warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24491 |         provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+24492 |             DispatchQueue.main.async {
+24493 |                 guard let self else { return }
+      |                           `- warning: reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
+24494 |                 if let image = object as? UIImage {
+24495 |                     self.insertCanvasImage(image, atScreenPoint: anchorScreen)
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/NotebookView.swift:24721:21: warning: result of call to 'loadObjects(ofClass:completion:)' is unused [#no-usage]
+24719 |         guard containsPage(dropPoint) else { return }
+24720 |         if session.canLoadObjects(ofClass: UIImage.self) {
+24721 |             session.loadObjects(ofClass: UIImage.self) { [weak self] items in
+      |                     `- warning: result of call to 'loadObjects(ofClass:completion:)' is unused [#no-usage]
+24722 |                 guard let self else { return }
+24723 |                 let images = items.compactMap { $0 as? UIImage }
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/SelectionScreenshotViewController.swift:220:38: warning: result of call to 'creationRequestForAsset(from:)' is unused [#no-usage]
+218 |             }
+219 |             PHPhotoLibrary.shared().performChanges({
+220 |                 PHAssetChangeRequest.creationRequestForAsset(from: targetImage)
+    |                                      `- warning: result of call to 'creationRequestForAsset(from:)' is unused [#no-usage]
+221 |             }) { [weak self] saved, _ in
+222 |                 DispatchQueue.main.async {
+
+/tmp/probe/GoodNotesProbe/GoodNotesProbe/TextPopoversViewController.swift:759:13: warning: variable 'content' was never mutated; consider changing to 'let' constant
+ 757 |             ?? UITableViewCell(style: .default, reuseIdentifier: "FontCell")
+ 758 |         let family = indexPath.section == 0 ? activeFonts[indexPath.row] : availableToAdd[indexPath.row]
+ 759 |         var content = cell.defaultContentConfiguration()
+     |             `- warning: variable 'content' was never mutated; consider changing to 'let' constant
+ 760 |         content.text = family
+ 761 |         content.textProperties.font = TextToolPreferences.resolveFont(family: family, size: 17, bold: false, italic: false)
+
+[#ConformanceIsolation]: <https://docs.swift.org/compiler/documentation/diagnostics/conformance-isolation>
+[#SendableClosureCaptures]: <https://docs.swift.org/compiler/documentation/diagnostics/sendable-closure-captures>
+isim build: GoodNotesProbe: warning: ITMS-91053: Missing API declaration - GoodNotesProbe.app references UserDefaults APIs (NSPrivacyAccessedAPICategoryUserDefaults) but its privacy manifest does not declare a reason for them
+isim build: done: /tmp/probe-build/GoodNotesProbe.app
