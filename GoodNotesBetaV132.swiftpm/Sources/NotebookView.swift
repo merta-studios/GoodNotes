@@ -15644,25 +15644,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let activeScreenFrame = presentationAwarePageFrame()
         let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle
         if isMetalEngineActive {
-            // V129 — BACK TO V116.
+            // V132 — THE FOLLOWER OWNS FRAMES DURING A GESTURE.
             //
-            // V127 gated this to "defer to the display-link follower while one is running" and V128
-            // turned the non-follower branch into a synchronous present. Both were wrong, and the
-            // second one is what makes the page STUTTER:
+            // `scrollViewDidScroll` / `scrollViewDidZoom` run before UIKit has
+            // committed the scroll layer for this step, so a drawable presented
+            // here lands in a different Core Animation transaction than the paper
+            // and shows one vsync later — on every frame of every drag and pinch.
+            // That is the permanent "everything glides behind the sheet".
             //
-            // `waitUntilScheduled()` + `present()` inside `presentsWithTransaction` blocks the main
-            // thread until the GPU picks the buffer up. Doing that at 120 Hz on top of the
-            // display-link follower's own present means two blocking submits per frame on the main
-            // thread — the run loop stalls, UIKit's own scroll animation loses frames, and the
-            // whole gesture reads as jerky. That is "jetzt ruckelt es total beim verschieben und
-            // zoomen", and it is also the kind of main-thread stall that can take the app down.
-            //
-            // V116 presents exactly once per scroll callback, synchronously, and starts NO
-            // follower for a plain drag. That is the lowest-latency path that exists: the scroll
-            // callback runs in the same run loop turn as UIKit's offset update, so ink and paper
-            // are committed in the same CATransaction — no display-link tick in between, which is
-            // what a follower can never beat.
-            syncMetalCanvasGeometry(syncWithTransaction: true)
+            // During a gesture the CADisplayLink follower renders from the paper's
+            // presentation geometry inside the frame's own transaction, exactly the
+            // mechanism that already fixed the zoom bounce. The callback must NOT
+            // render as well: two synchronous presents per frame is the V128
+            // stutter, and the later one always wins in the next frame.
+            if metalPresTrackDisplayLink == nil {
+                syncMetalCanvasGeometry(syncWithTransaction: true)
+            }
         }
         if pencilKitProjection.superview != nil {
             pencilKitProjection.setPageFrame(activeScreenFrame, viewport: canvasRect,
@@ -15826,13 +15823,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 syncingFingerScrollView = false
             }
         }
-        // V129 — NO FOLLOWER DURING A DRAG (V116 behaviour).
+        // V132 — THE FOLLOWER OWNS THE FRAMES.
         //
-        // A drag is driven by `scrollViewDidScroll`, which UIKit calls in the same run loop turn as
-        // the offset change. `adopt` below presents synchronously from there, so the ink is
-        // committed in the very CATransaction that moves the paper. A CADisplayLink tick runs
-        // *after* that frame, so a follower can only ever be one frame behind it — it was pure
-        // extra latency plus a second blocking present.
+        // Start it before `adopt` so the very first gesture frame is already
+        // rendered from the paper's presentation geometry. `adopt` sees the
+        // running follower and skips its own Metal render, so there is exactly
+        // one present per frame instead of the callback's late second present.
+        if isMetalEngineActive {
+            startMetalPresentationTracking(duration: 0.20)
+        }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         // V110 (#1): Proactively focus whichever page dominates the viewport while scrolling
         // so the sidebar indicator, active template, and PencilKit canvas stay immediately ready!
@@ -15884,18 +15883,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastMultiTouchZoomOffset = scrollView.contentOffset
             lastMultiTouchZoomScale = scrollView.zoomScale
         }
+        // V132: same single-renderer rule for pinch zoom. The follower must be
+        // running before `adopt` so the callback does not present a second frame.
+        if isMetalEngineActive {
+            startMetalPresentationTracking(duration: 0.20)
+        }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
-        // V131 — ZOOM BOUNCE: the paper animates back to its limit, the contents must ride along.
-        //
-        // UIScrollView does NOT call `scrollViewDidZoom` continuously while it springs
-        // back from an over-zoom. It calls it once with the FINAL values, Core Animation
-        // then interpolates the zoom view (the paper) to that final scale, and the
-        // delegate never sees the intermediate values. Result: ink, lasso, handles,
-        // ruler and laser jumped to the final size while only the paper animated.
-        //
-        // The presentation follower already exists for the inset settle; start it here
-        // too so every content layer is sampled from the same animated paper geometry
-        // on every display tick until the bounce lands.
+        // V131 — ZOOM BOUNCE: UIScrollView calls `scrollViewDidZoom` only once with
+        // the final values while Core Animation animates the paper back to its
+        // limit. Keep the follower alive long enough for that spring; it already
+        // drives ink and overlays from the paper's presentation geometry.
         if isMetalEngineActive, scrollView.isZoomBouncing {
             startMetalPresentationTracking(duration: 0.55)
         }
@@ -16776,6 +16773,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isSettlingKinematics: Bool {
         if settlingFingerScrollInsets || isAnimatingPageJump ||
             metalPresTrackEndTime > CACurrentMediaTime() { return true }
+        // V132: while the finger owns the scroll view the paper is moved by
+        // UIKit/Core Animation every tick, so the presentation layers are the
+        // on-screen truth. The follower needs them during the whole gesture,
+        // not only during a bounce/settle.
+        if fingerScrollView.isTracking || fingerScrollView.isDragging ||
+            fingerScrollView.isDecelerating || fingerScrollView.isZooming ||
+            fingerScrollView.isZoomBouncing { return true }
         return isCoreAnimationSettling
     }
 
@@ -16884,8 +16888,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // and presented this frame's ink. A second async request here would only queue another
         // drawable for the next vsync — the double-present that made everything feel one step
         // behind. Nothing else to do for the canvas this tick.
-        let hardCapExceeded = metalPresTrackStartTime > 0 && (now - metalPresTrackStartTime) > 3.0
-        if !hardCapExceeded, isCoreAnimationSettling {
+        // V132: keep the follower alive for the whole time the user owns the
+        // canvas. `isCoreAnimationSettling` alone only covers bounces and
+        // programmatic settles, which is why a plain drag fell back to the
+        // callback's late present as soon as the follower timed out.
+        let userOwnsCanvas = fingerScrollView.isTracking ||
+            fingerScrollView.isDragging || fingerScrollView.isDecelerating ||
+            fingerScrollView.isZooming || fingerScrollView.isZoomBouncing
+        let hardCapExceeded = metalPresTrackStartTime > 0 && (now - metalPresTrackStartTime) > 30.0
+        if !hardCapExceeded, userOwnsCanvas || isCoreAnimationSettling {
             metalPresTrackEndTime = max(metalPresTrackEndTime, now + 0.10)
             return
         }
