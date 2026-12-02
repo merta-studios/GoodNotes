@@ -1279,7 +1279,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var ownedZoomVelocity: CGFloat = 0
     private var ownedPinchStartZoom: CGFloat = 1
     private var ownedPinchAnchorDocument = CGPoint.zero
-    private var ownedPinchLastCenter = CGPoint.zero
     private var ownedHasPinchAnchor = false
     private let fingerScrollContent = UIView()
     private var lastFingerCanvasRect: CGRect = .zero
@@ -15881,13 +15880,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return target + (excess < 0 ? -1 : 1) * magnitude * d / (0.55 * (d - magnitude))
     }
 
+    private func ownedRubberVelocity(_ velocity: CGFloat, raw: CGFloat,
+                                     target: CGFloat, dimension: CGFloat) -> CGFloat {
+        let excess = abs(raw - target)
+        guard excess > 0.0001 else { return velocity }
+        let d = max(1, dimension)
+        let denominator = 1 + 0.55 * excess / d
+        return velocity * 0.55 / (denominator * denominator)
+    }
+
     private func ownedRebasePan() {
         let current = fingerScrollView.contentOffset
         let limit = ownedLimits(fingerScrollView.zoomScale, current)
         ownedRawOffset = CGPoint(
             x: ownedUnrubber(current.x, target: limit.x, dimension: canvasRect.width),
             y: ownedUnrubber(current.y, target: limit.y, dimension: canvasRect.height))
-        ownedPan?.setTranslation(.zero, in: fingerScrollView)
+        ownedPan?.setTranslation(.zero, in: self)
     }
 
     private func beginOwnedNavigation() {
@@ -15936,11 +15944,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .changed:
             guard ownedNavigationActive else { return }
             if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed {
-                gesture.setTranslation(.zero, in: fingerScrollView)
+                gesture.setTranslation(.zero, in: self)
                 return
             }
-            let delta = gesture.translation(in: fingerScrollView)
-            gesture.setTranslation(.zero, in: fingerScrollView)
+            let delta = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
             ownedRawOffset.x -= delta.x
             ownedRawOffset.y -= delta.y
             let z = fingerScrollView.zoomScale
@@ -15951,8 +15959,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .ended, .cancelled, .failed:
             guard ownedNavigationActive else { return }
             if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed { return }
-            let v = gesture.velocity(in: fingerScrollView)
-            ownedVelocity = gesture.state == .ended ? CGPoint(x: -v.x, y: -v.y) : .zero
+            let v = gesture.velocity(in: self)
+            let limit = ownedLimits(fingerScrollView.zoomScale, ownedRawOffset)
+            ownedVelocity = gesture.state == .ended ? CGPoint(
+                x: ownedRubberVelocity(-v.x, raw: ownedRawOffset.x,
+                                       target: limit.x, dimension: canvasRect.width),
+                y: ownedRubberVelocity(-v.y, raw: ownedRawOffset.y,
+                                       target: limit.y, dimension: canvasRect.height)) : .zero
             startOwnedMotion()
         default: break
         }
@@ -15965,7 +15978,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ownedPinchStartZoom = fingerScrollView.zoomScale / max(0.001, gesture.scale)
             let point = gesture.location(in: self)
             let local = CGPoint(x: point.x - canvasRect.minX, y: point.y - canvasRect.minY)
-            ownedPinchLastCenter = local
             let offset = fingerScrollView.contentOffset
             let z = max(0.05, fingerScrollView.zoomScale)
             ownedPinchAnchorDocument = CGPoint(x: (offset.x + local.x) / z,
@@ -15975,7 +15987,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard ownedNavigationActive else { return }
             let point = gesture.location(in: self)
             let local = CGPoint(x: point.x - canvasRect.minX, y: point.y - canvasRect.minY)
-            ownedPinchLastCenter = local
             let z = max(0.5, min(effectiveMaximumZoom + 3,
                                  rubberBandZoom(ownedPinchStartZoom * gesture.scale)))
             let raw = CGPoint(x: ownedPinchAnchorDocument.x * z - local.x,
@@ -16003,6 +16014,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedMotionLink = nil
         ownedMotionLastTime = 0
         ownedNavigationActive = false
+        fingerGestureExceededLimits = false
         ownedHasPinchAnchor = false
         ownedVelocity = .zero
         ownedZoomVelocity = 0

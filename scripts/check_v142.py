@@ -287,6 +287,10 @@ def main() -> int:
     # The new recognizers and the model-owned release must remain connected.
     for needle in ["handleOwnedPan(_:)", "handleOwnedPinch(_:)", "ownedNavigationActive", "func stepOwnedMotion(", "func applyOwnedFrame(", "fingerScrollView.bounces = false", "fingerScrollView.bouncesZoom = false"]:
         assert needle in nb, f"Missing owned navigation contract: {needle}"
+    assert "gesture.translation(in: self)" in nb
+    assert "gesture.velocity(in: self)" in nb
+    assert "ownedRubberVelocity(-v.x" in nb
+    assert "fingerGestureExceededLimits = false" in nb.split("private func stopOwnedMotion()", 1)[1].split("private func startOwnedMotion()", 1)[0]
     check_swift_delimiters(SRC_DIR / "NotebookView.swift")
     print("OK: V142 owned navigation and V140 release handoff and state ownership, transform-only native release, V134/V136 compatibility")
     return 0
