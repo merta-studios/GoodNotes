@@ -24,8 +24,8 @@ assert "stabilizeScratch.removeAll(keepingCapacity: true)" in source
 assert "stabilizeScratch.reserveCapacity(count - first)" in source
 assert "stabilizeScratch.append(contentsOf: liveRawSamples[first..<count])" in source
 assert "Array(liveRawSamples[first..<count])" not in source
-assert "let firstWeight = min(0.96, Double(effective) / 100 * 0.85)" in source
-assert "let secondWeight = min(0.92, 0.10 + Double(effective) * 0.004)" in source
+assert "let firstWeight = 0.96 * t" in source
+assert "let secondWeight = 0.90 * t" in source
 assert "stabilizeScratch[index - first].x +=" in source
 assert "stabilizeScratch[index - first].y +=" in source
 assert "stabilizeScratch[neighbor - first].x * weight" in source
