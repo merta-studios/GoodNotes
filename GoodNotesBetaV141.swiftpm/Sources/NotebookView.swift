@@ -17238,7 +17238,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard isMetalEngineActive else { return }
         let clip = canvasRect
         if metalClipView.frame != clip {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             metalClipView.frame = clip
+            CATransaction.commit()
         }
         let mx = clip.width * metalOverscanFraction
         let my = clip.height * metalOverscanFraction
@@ -17505,8 +17508,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // page from contentOffset/zoomScale (which can be the destination
         // during a bounce). This is the same direct source used by
         // `currentMetalPageScreenFrame(usePresentation:)`.
-        if let selfPres = layer.presentation(),
-           let sheetPres = activePaperSheet.layer.presentation() {
+        let selfPres = layer.presentation() ?? layer
+        if let sheetPres = activePaperSheet.layer.presentation() {
             let pageRect = sheetPres.convert(sheetPres.bounds, to: selfPres)
             if pageRect.width > 1, pageRect.height > 1,
                pageRect.minX.isFinite, pageRect.minY.isFinite {
@@ -17515,8 +17518,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         guard fingerScrollContent.bounds.width > 1,
               let scrollPres = fingerScrollView.layer.presentation(),
-              let contentPres = fingerScrollContent.layer.presentation(),
-              let selfPres = layer.presentation() else { return fallback }
+              let contentPres = fingerScrollContent.layer.presentation() else { return fallback }
         let rectInScroll = contentPres.convert(contentPres.bounds, to: scrollPres)
         let docRect = scrollPres.convert(rectInScroll, to: selfPres)
         let docWidth = documentLayout.contentSize.width
