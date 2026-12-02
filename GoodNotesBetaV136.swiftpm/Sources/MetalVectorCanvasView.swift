@@ -56,8 +56,6 @@ final class MetalVectorCanvasView: UIView {
     /// Optional extra clip rect in this view's point space (e.g. Zoom View aperture).
     var extraClipRect: CGRect? = nil
     /// V131 temporary probe hooks (wired by NotebookView; nil has no effect).
-    var onProbeRender: (() -> Void)?
-    var onProbeSkip: (() -> Void)?
 
     private var pendingDisplayLinkRender: Bool = false
     private var displayLink: CADisplayLink?
@@ -157,6 +155,8 @@ final class MetalVectorCanvasView: UIView {
     /// - `syncWithTransaction == false`: non-blocking async present (minimum latency for Apple Pencil!).
     func renderNow(syncWithTransaction: Bool) {
         pendingDisplayLinkRender = false
+        let probeStart = CACurrentMediaTime()
+        let probeStart = CACurrentMediaTime()
         guard !isHidden, alpha > 0.001, window != nil else { return }
         guard let ctx, !arenas.isEmpty else { return }
         guard bounds.width >= 1, bounds.height >= 1 else { return }
@@ -181,14 +181,14 @@ final class MetalVectorCanvasView: UIView {
             // are in flight we simply skip THIS frame and let the display link draw the next one.
             // Skipping a frame is invisible; stalling the main thread is not.
             guard inFlightSemaphore.wait(timeout: .now()) == .success else {
-                onProbeSkip?()
+                LatencyRecorder.shared.skipCount += 1
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
                 return
             }
         } else {
             guard inFlightSemaphore.wait(timeout: .now()) == .success else {
-                onProbeSkip?()
+                LatencyRecorder.shared.skipCount += 1
                 // GPU already has 3 frames in flight -> never stall the main thread or touch queue.
                 pendingDisplayLinkRender = true
                 ensureDisplayLinkRunning()
@@ -262,7 +262,7 @@ final class MetalVectorCanvasView: UIView {
                 cmdBuf.present(drawable)
                 cmdBuf.commit()
             }
-            onProbeRender?()
+            noteProbeRender(start: probeStart)
             return
         }
 
@@ -412,7 +412,14 @@ final class MetalVectorCanvasView: UIView {
             cmdBuf.present(drawable)
             cmdBuf.commit()
         }
-        onProbeRender?()
+        noteProbeRender(start: probeStart)
+    }
+
+    /// V136: reports a completed frame to the recorder (a no-op while not recording).
+    private func noteProbeRender(start: CFTimeInterval) {
+        LatencyRecorder.shared.lastRenderMilliseconds =
+            (CACurrentMediaTime() - start) * 1000
+        LatencyRecorder.shared.renderCount += 1
     }
 
     private func encodeFullscreenTextureBlit(

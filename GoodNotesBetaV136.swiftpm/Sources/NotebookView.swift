@@ -1651,6 +1651,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let scrub = HistoryScrubRecognizer(target: self, action: #selector(scrubUndo(_:)))
         historyBar.addGestureRecognizer(scrub)
         historyScrubRecognizer = scrub
+        // V136: double-tap the undo/redo bar to start and stop the latency recording.
+        let probeTap = UITapGestureRecognizer(target: self, action: #selector(toggleLatencyRecording))
+        probeTap.numberOfTapsRequired = 2
+        probeTap.require(toFail: scrub)
+        historyBar.addGestureRecognizer(probeTap)
         undoTimeline.isUserInteractionEnabled = false
         undoTimeline.isHidden = true
         historyBar.insertSubview(undoTimeline, at: 0)
@@ -2448,6 +2453,54 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         bringSubviewToFront(hoverOverlay)
         applyTheme()
+    }
+
+    // MARK: - V136 latency recording (double-tap the undo/redo bar)
+
+    @objc private func toggleLatencyRecording() {
+        let recorder = LatencyRecorder.shared
+        if recorder.isRecording {
+            let url = recorder.stopAndWrite()
+            showLatencyToast(url == nil
+                ? "Aufzeichnung leer — bitte beim Ziehen doppelt tippen"
+                : "Protokoll gespeichert: Dateien App → GoodNotes")
+            return
+        }
+        recorder.geometryProvider = { [weak self] in
+            guard let self else { return (.zero, nil) }
+            let model = self.metalCanvasView.pageScreenFrame
+            let visible = self.currentMetalPageScreenFrame(usePresentation: true)
+            return (model, visible)
+        }
+        recorder.start()
+        showLatencyToast("Aufzeichnung läuft — jetzt ziehen und zoomen")
+    }
+
+    private func showLatencyToast(_ text: String) {
+        let label = UILabel()
+        label.text = text
+        label.font = .systemFont(ofSize: 15, weight: .semibold)
+        label.textColor = .white
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.78)
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.layer.cornerRadius = 10
+        label.layer.masksToBounds = true
+        label.alpha = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -110),
+            label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.8),
+        ])
+        label.layoutIfNeeded()
+        UIView.animate(withDuration: 0.2) { label.alpha = 1 }
+        UIView.animate(withDuration: 0.35, delay: 2.2, options: []) {
+            label.alpha = 0
+        } completion: { _ in
+            label.removeFromSuperview()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -15748,6 +15801,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === fingerScrollView { LatencyRecorder.shared.sourceIsScroll = true }
         let userActivelyScrolling = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
         if scrollView === compactStickyScroll {
             if userActivelyScrolling {
@@ -20643,6 +20697,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gesturePan = CGPoint(x: center.x - canvasRect.midX - pageX * zoom,
                                  y: center.y - canvasRect.midY - pageY * zoom)
             pan = rubberBand(gesturePan)
+            LatencyRecorder.shared.sourceIsScroll = false
             recognizerPinchCenter = center
             panVelocity = .zero
             updateLaserVisibleRegion()
