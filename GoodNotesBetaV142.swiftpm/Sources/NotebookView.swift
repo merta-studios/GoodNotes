@@ -1266,6 +1266,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPinchDistance: CGFloat?
     private var canvasPinch: UIPinchGestureRecognizer?
     private let fingerScrollView = FingerCanvasScrollView()
+    // User-owned finger navigation. UIScrollView remains a clipping/layout
+    // host; it is never allowed to drive the user's pan, zoom or rebound.
+    private var ownedPan: UIPanGestureRecognizer?
+    private var ownedPinch: UIPinchGestureRecognizer?
+    private var ownedMotionLink: CADisplayLink?
+    private var ownedMotionLastTime: CFTimeInterval = 0
+    private var ownedNavigationActive = false
+    private var ownedApplyingFrame = false
+    private var ownedRawOffset = CGPoint.zero
+    private var ownedVelocity = CGPoint.zero
+    private var ownedZoomVelocity: CGFloat = 0
+    private var ownedPinchStartZoom: CGFloat = 1
+    private var ownedPinchAnchorDocument = CGPoint.zero
+    private var ownedHasPinchAnchor = false
     private let fingerScrollContent = UIView()
     private var lastFingerCanvasRect: CGRect = .zero
     private var lastFingerContentSize: CGSize = .zero
@@ -2236,14 +2250,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.showsVerticalScrollIndicator = false
         fingerScrollView.delaysContentTouches = false
         fingerScrollView.clipsToBounds = true
-        fingerScrollView.bounces = true
-        fingerScrollView.bouncesZoom = true
+        fingerScrollView.bounces = false
+        fingerScrollView.bouncesZoom = false
         fingerScrollView.alwaysBounceHorizontal = true
         fingerScrollView.alwaysBounceVertical = true
         fingerScrollView.decelerationRate = .normal
-        fingerScrollView.minimumZoomScale = 1
+        fingerScrollView.minimumZoomScale = 0.5
         fingerScrollView.scrollsToTop = false // V105 (#2): Tapping Bar 1 / status bar must NEVER scroll page to top!
         fingerScrollView.delegate = self
+        fingerScrollView.panGestureRecognizer.isEnabled = false
+        fingerScrollView.pinchGestureRecognizer?.isEnabled = false
+        let ownPan = UIPanGestureRecognizer(target: self, action: #selector(handleOwnedPan(_:)))
+        ownPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        ownPan.cancelsTouchesInView = false
+        ownPan.delegate = self
+        fingerScrollView.addGestureRecognizer(ownPan)
+        ownedPan = ownPan
+        let ownPinch = UIPinchGestureRecognizer(target: self, action: #selector(handleOwnedPinch(_:)))
+        ownPinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        ownPinch.cancelsTouchesInView = false
+        ownPinch.delegate = self
+        fingerScrollView.addGestureRecognizer(ownPinch)
+        ownedPinch = ownPinch
         fingerScrollView.panGestureRecognizer.allowedTouchTypes =
             [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerScrollView.panGestureRecognizer.cancelsTouchesInView = false
@@ -2513,6 +2541,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     deinit {
         NotificationCenter.default.removeObserver(self)
         metalPresTrackDisplayLink?.invalidate()
+        ownedMotionLink?.invalidate()
         inkTileBakeLink?.invalidate()
         diagnosticDisplayLink?.invalidate()
         spring?.invalidate()
@@ -12987,6 +13016,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    NSNumber(value: UITouch.TouchType.pencil.rawValue)]
                 : [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             fingerScrollView.panGestureRecognizer.allowedTouchTypes = touchTypes
+            ownedPan?.allowedTouchTypes = touchTypes
             fingerTapRecognizer?.allowedTouchTypes = touchTypes
             updateFingerScrollViewTouchPolicy()
 
@@ -13326,6 +13356,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        if (gestureRecognizer === ownedPan && other === ownedPinch) ||
+           (gestureRecognizer === ownedPinch && other === ownedPan) { return true }
         if gestureRecognizer.view === fingerScrollView &&
            (other === fingerScrollView.panGestureRecognizer ||
             other === fingerScrollView.pinchGestureRecognizer) {
@@ -13345,6 +13377,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         // V99 (#7): Never begin any canvas gesture (pan/pinch/dock/tap) while a large modal is open.
         if hasActiveModalWindow { return false }
+        if gestureRecognizer === ownedPan || gestureRecognizer === ownedPinch {
+            return !fingerScrollView.shouldBlockFingerNavigation &&
+                !fingerScrollView.shouldPassThroughAllTouches && !externalDropActive
+        }
         if let canvasPinch, gestureRecognizer === canvasPinch {
             return activePencil == nil && scrubOriginal == nil
         }
@@ -14113,6 +14149,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if fingerScrollView.isDecelerating {
                 fingerScrollView.setContentOffset(fingerScrollView.contentOffset, animated: false)
             }
+            stopOwnedMotion()
+            ownedPan?.isEnabled = false
+            ownedPinch?.isEnabled = false
             fingerScrollView.panGestureRecognizer.isEnabled = false
             fingerScrollView.pinchGestureRecognizer?.isEnabled = false
             rulerGesture?.isEnabled = false
@@ -14124,8 +14163,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionBar.isUserInteractionEnabled = false
             pagesSidebar.isUserInteractionEnabled = false
         } else {
-            fingerScrollView.panGestureRecognizer.isEnabled = true
-            fingerScrollView.pinchGestureRecognizer?.isEnabled = true
+            ownedPan?.isEnabled = true
+            ownedPinch?.isEnabled = true
+            fingerScrollView.panGestureRecognizer.isEnabled = false
+            fingerScrollView.pinchGestureRecognizer?.isEnabled = false
             rulerGesture?.isEnabled = true
             barContainer.isUserInteractionEnabled = true
             floatingBar.isUserInteractionEnabled = !isReadOnlyMode
@@ -14148,6 +14189,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                NSNumber(value: UITouch.TouchType.pencil.rawValue)]
             : [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerScrollView.panGestureRecognizer.allowedTouchTypes = touchTypes
+        ownedPan?.allowedTouchTypes = touchTypes
         // V106 (#4) / V107 (#2): Allow Apple Pencil tap in Read-Only mode so single Pencil tap toggles top bars!
         fingerTapRecognizer?.allowedTouchTypes = (isZoomViewActive || isReadOnlyMode)
             ? [NSNumber(value: UITouch.TouchType.direct.rawValue),
@@ -14216,7 +14258,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard selectionHiddenForNavigation,
               !settlingFingerScrollInsets,
               !paperMotionOwnsConsumers,
-              !fingerScrollView.isDragging,
+              !ownedNavigationActive && !fingerScrollView.isDragging,
               !fingerScrollView.isDecelerating,
               !fingerScrollView.isZooming,
               !fingerScrollView.isZoomBouncing,
@@ -14229,7 +14271,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Apple Pencil!) smoothly toggles the top bars (including History bar, while Timer stays visible!).
         if isReadOnlyMode {
             guard !hasActiveModalWindow, gesture.state == .ended,
-                  !fingerScrollView.isDragging, !fingerScrollView.isZooming else { return }
+                  !ownedNavigationActive && !fingerScrollView.isDragging, !fingerScrollView.isZooming else { return }
             let location = gesture.location(in: self)
             if !timerBar.isHidden && timerBar.frame.contains(location) { return }
             if !revealTopBarButton.isHidden &&
@@ -14242,7 +14284,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V99 (#7): Ignore all background canvas taps while any large modal window is open.
         guard !hasActiveModalWindow else { return }
         guard gesture.state == .ended, activePencil == nil, scrubOriginal == nil,
-              !fingerScrollView.isDragging, !fingerScrollView.isZooming,
+              !ownedNavigationActive && !fingerScrollView.isDragging, !fingerScrollView.isZooming,
               !pasteMenuVisible else { return }
         let location = gesture.location(in: self)
         if !timerBar.isHidden && timerBar.frame.contains(location) { return }
@@ -14426,7 +14468,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     @objc private func handleFingerCanvasLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard !isReadOnlyMode, !hasActiveModalWindow else { return }
         guard gesture.state == .began, activePencil == nil, scrubOriginal == nil,
-              !fingerScrollView.isDragging, !fingerScrollView.isZooming,
+              !ownedNavigationActive && !fingerScrollView.isDragging, !fingerScrollView.isZooming,
               selectedIDs.isEmpty else { return }
         let location = gesture.location(in: self)
         if pages.count > 1 { _ = activatePageIfNeeded(at: location) }
@@ -14560,7 +14602,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self else { return }
             self.adjacentPagePrewarmWork = nil
             guard self.activePencil == nil,
-                  !self.fingerScrollView.isDragging,
+                  !self.ownedNavigationActive && !self.fingerScrollView.isDragging,
                   !self.fingerScrollView.isDecelerating,
                   !self.fingerScrollView.isZooming,
                   !self.fingerScrollView.isZoomBouncing else { return }
@@ -14748,7 +14790,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // first stroke written after switching pages takes the O(1) incremental handoff path!
             inkLayerCount = page.strokes.count
             let isActivelyScrolling = !suppressBridgeOverlay && (
-                fingerScrollView.isDragging ||
+                ownedNavigationActive || fingerScrollView.isDragging ||
                 fingerScrollView.isDecelerating ||
                 fingerScrollView.isZooming ||
                 fingerScrollView.isZoomBouncing
@@ -15365,8 +15407,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     fingerScrollView.clipsToBounds = false
                 }
                 fingerScrollView.frame = canvasRect
-                fingerScrollView.minimumZoomScale = 1
-                fingerScrollView.maximumZoomScale = effectiveMaximumZoom
+                fingerScrollView.minimumZoomScale = 0.5
+                fingerScrollView.maximumZoomScale = effectiveMaximumZoom + 3
                 fingerScrollView.contentInset = insets
                 fingerScrollView.contentOffset = preservedOffset
             }
@@ -15398,8 +15440,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         fingerScrollView.frame = canvasRect
-        fingerScrollView.minimumZoomScale = 1
-        fingerScrollView.maximumZoomScale = effectiveMaximumZoom
+        fingerScrollView.minimumZoomScale = 0.5
+        fingerScrollView.maximumZoomScale = effectiveMaximumZoom + 3
         if contentSizeChanged {
             let activeLocal = layout.localRect(forPage: activePageIndex)
             pageSize = activeLocal.size
@@ -15569,7 +15611,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func pruneInactiveFingerTouches() {
         fingers = fingers.filter { $0.key.phase != .ended && $0.key.phase != .cancelled }
         fingerDown = fingerDown.filter { $0.key.phase != .ended && $0.key.phase != .cancelled }
-        if !fingerScrollView.isTracking && !fingerScrollView.isDragging &&
+        if !fingerScrollView.isTracking && !ownedNavigationActive && !fingerScrollView.isDragging &&
            !fingerScrollView.isZooming {
             fingers.removeAll()
             fingerDown.removeAll()
@@ -15584,6 +15626,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// top of UIKit's own spring. The layer-animation keys are checked as well, because
     /// `isTracking`/`isDecelerating` are already `false` while the release spring is still running.
     private var nativeScrollMotionIsRunning: Bool {
+        if ownedNavigationActive { return true }
         if fingerScrollView.isTracking || fingerScrollView.isDragging ||
            fingerScrollView.isDecelerating || fingerScrollView.isZooming ||
            fingerScrollView.isZoomBouncing || isAnimatingPageJump {
@@ -15815,6 +15858,246 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    // V142: UIScrollView is only a viewport. Gesture state, inertia and the
+    // elastic return all use this single model, so paper and ink get the same
+    // offset/zoom in the same transaction. The curves are approximations, not
+    // a claim about UIKit's private spring implementation.
+    private func ownedLimits(_ z: CGFloat, _ offset: CGPoint) -> CGPoint {
+        let insets = restingFingerScrollViewInsets(for: z, verticalOffset: offset.y)
+        return clampedFingerOffset(offset, for: insets, zoomScale: z)
+    }
+
+    private func ownedRubber(_ value: CGFloat, target: CGFloat, dimension: CGFloat) -> CGFloat {
+        let excess = value - target
+        let d = max(1, dimension)
+        return target + excess * 0.55 * d / (d + 0.55 * abs(excess))
+    }
+
+    private func ownedUnrubber(_ value: CGFloat, target: CGFloat, dimension: CGFloat) -> CGFloat {
+        let d = max(1, dimension)
+        let excess = value - target
+        let magnitude = min(abs(excess), d * 0.999)
+        return target + (excess < 0 ? -1 : 1) * magnitude * d / (0.55 * (d - magnitude))
+    }
+
+    private func ownedRubberVelocity(_ velocity: CGFloat, raw: CGFloat,
+                                     target: CGFloat, dimension: CGFloat) -> CGFloat {
+        let excess = abs(raw - target)
+        guard excess > 0.0001 else { return velocity }
+        let d = max(1, dimension)
+        let denominator = 1 + 0.55 * excess / d
+        return velocity * 0.55 / (denominator * denominator)
+    }
+
+    private func ownedRebasePan() {
+        let current = fingerScrollView.contentOffset
+        let limit = ownedLimits(fingerScrollView.zoomScale, current)
+        ownedRawOffset = CGPoint(
+            x: ownedUnrubber(current.x, target: limit.x, dimension: canvasRect.width),
+            y: ownedUnrubber(current.y, target: limit.y, dimension: canvasRect.height))
+        ownedPan?.setTranslation(.zero, in: self)
+    }
+
+    private func beginOwnedNavigation() {
+        ownedMotionLink?.invalidate()
+        ownedMotionLink = nil
+        ownedMotionLastTime = 0
+        ownedVelocity = .zero
+        ownedZoomVelocity = 0
+        if !ownedNavigationActive {
+            cancelPaperMotionForGesture()
+            fingerInsetSettleRetry?.invalidate()
+            fingerInsetSettleRetry = nil
+            idleHighResFocusTimer?.invalidate()
+            fingerHoldTimer?.invalidate()
+            fingerGestureExceededLimits = false
+            stopMetalPresentationTracking()
+            ownedNavigationActive = true
+            metalCompositingNavigation = true
+            if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
+        }
+        ownedRebasePan()
+    }
+
+    private func applyOwnedFrame(offset: CGPoint, zoom scale: CGFloat) {
+        guard offset.x.isFinite, offset.y.isFinite, scale.isFinite, scale > 0 else { return }
+        ownedApplyingFrame = true
+        syncingFingerScrollView = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            if abs(fingerScrollView.zoomScale - scale) > 0.000001 {
+                fingerScrollView.zoomScale = scale
+            }
+            fingerScrollView.contentOffset = offset
+        }
+        syncingFingerScrollView = false
+        ownedApplyingFrame = false
+        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+        CATransaction.commit()
+    }
+
+    @objc private func handleOwnedPan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            if let pinch = ownedPinch, pinch.state != .began && pinch.state != .changed {
+                ownedHasPinchAnchor = false
+            }
+            beginOwnedNavigation()
+        case .changed:
+            guard ownedNavigationActive else { return }
+            if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed {
+                gesture.setTranslation(.zero, in: self)
+                return
+            }
+            let delta = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
+            ownedRawOffset.x -= delta.x
+            ownedRawOffset.y -= delta.y
+            let z = fingerScrollView.zoomScale
+            let limit = ownedLimits(z, ownedRawOffset)
+            applyOwnedFrame(offset: CGPoint(
+                x: ownedRubber(ownedRawOffset.x, target: limit.x, dimension: canvasRect.width),
+                y: ownedRubber(ownedRawOffset.y, target: limit.y, dimension: canvasRect.height)), zoom: z)
+        case .ended, .cancelled, .failed:
+            guard ownedNavigationActive else { return }
+            if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed { return }
+            let v = gesture.velocity(in: self)
+            let limit = ownedLimits(fingerScrollView.zoomScale, ownedRawOffset)
+            ownedVelocity = gesture.state == .ended ? CGPoint(
+                x: ownedRubberVelocity(-v.x, raw: ownedRawOffset.x,
+                                       target: limit.x, dimension: canvasRect.width),
+                y: ownedRubberVelocity(-v.y, raw: ownedRawOffset.y,
+                                       target: limit.y, dimension: canvasRect.height)) : .zero
+            startOwnedMotion()
+        default: break
+        }
+    }
+
+    @objc private func handleOwnedPinch(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            beginOwnedNavigation()
+            ownedPinchStartZoom = fingerScrollView.zoomScale / max(0.001, gesture.scale)
+            let point = gesture.location(in: self)
+            let local = CGPoint(x: point.x - canvasRect.minX, y: point.y - canvasRect.minY)
+            let offset = fingerScrollView.contentOffset
+            let z = max(0.05, fingerScrollView.zoomScale)
+            ownedPinchAnchorDocument = CGPoint(x: (offset.x + local.x) / z,
+                                               y: (offset.y + local.y) / z)
+            ownedHasPinchAnchor = true
+        case .changed:
+            guard ownedNavigationActive else { return }
+            let point = gesture.location(in: self)
+            let local = CGPoint(x: point.x - canvasRect.minX, y: point.y - canvasRect.minY)
+            let z = max(0.5, min(effectiveMaximumZoom + 3,
+                                 rubberBandZoom(ownedPinchStartZoom * gesture.scale)))
+            let raw = CGPoint(x: ownedPinchAnchorDocument.x * z - local.x,
+                              y: ownedPinchAnchorDocument.y * z - local.y)
+            let limit = ownedLimits(z, raw)
+            applyOwnedFrame(offset: CGPoint(
+                x: ownedRubber(raw.x, target: limit.x, dimension: canvasRect.width),
+                y: ownedRubber(raw.y, target: limit.y, dimension: canvasRect.height)), zoom: z)
+        case .ended, .cancelled, .failed:
+            guard ownedNavigationActive else { return }
+            if let pan = ownedPan, pan.state == .began || pan.state == .changed {
+                ownedHasPinchAnchor = false
+                ownedRebasePan()
+                return
+            }
+            ownedVelocity = .zero
+            ownedZoomVelocity = gesture.state == .ended ? gesture.velocity * ownedPinchStartZoom : 0
+            startOwnedMotion()
+        default: break
+        }
+    }
+
+    private func stopOwnedMotion() {
+        ownedMotionLink?.invalidate()
+        ownedMotionLink = nil
+        ownedMotionLastTime = 0
+        ownedNavigationActive = false
+        fingerGestureExceededLimits = false
+        ownedHasPinchAnchor = false
+        ownedVelocity = .zero
+        ownedZoomVelocity = 0
+    }
+
+    private func startOwnedMotion() {
+        ownedMotionLink?.invalidate()
+        ownedMotionLastTime = 0
+        let link = CADisplayLink(target: self, selector: #selector(stepOwnedMotion(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
+        link.add(to: .main, forMode: .common)
+        ownedMotionLink = link
+    }
+
+    // Analytic critically damped spring: position and velocity remain
+    // continuous, and the result is independent of 60/120 Hz step size.
+    private func ownedSpring(_ value: inout CGFloat, velocity: inout CGFloat,
+                             target: CGFloat, dt: CGFloat) {
+        let omega: CGFloat = 14
+        let x = value - target
+        let c = velocity + omega * x
+        let decay = CGFloat(exp(Double(-omega * dt)))
+        value = target + (x + c * dt) * decay
+        velocity = (velocity - omega * c * dt) * decay
+    }
+
+    @objc private func stepOwnedMotion(_ link: CADisplayLink) {
+        guard ownedNavigationActive, !isPencilCanvasLocked, !externalDropActive else {
+            stopOwnedMotion()
+            return
+        }
+        let dt = CGFloat(ownedMotionLastTime == 0 ? 1.0 / 60.0 :
+            min(0.05, max(0.001, link.timestamp - ownedMotionLastTime)))
+        ownedMotionLastTime = link.timestamp
+        var z = fingerScrollView.zoomScale
+        var offset = fingerScrollView.contentOffset
+        let targetZoom = min(effectiveMaximumZoom, max(1, z))
+        if abs(z - targetZoom) > 0.00001 || abs(ownedZoomVelocity) > 0.001 {
+            let oldZ = z
+            ownedSpring(&z, velocity: &ownedZoomVelocity, target: targetZoom, dt: dt)
+            z = max(0.5, min(effectiveMaximumZoom + 3, z))
+            if ownedHasPinchAnchor {
+                offset.x += ownedPinchAnchorDocument.x * (z - oldZ)
+                offset.y += ownedPinchAnchorDocument.y * (z - oldZ)
+            }
+        }
+        let target = ownedLimits(z, offset)
+        let decay = CGFloat(pow(0.998, Double(dt) * 1000))
+        let k = CGFloat(-1000 * log(0.998))
+        if abs(offset.x - target.x) > 0.001 {
+            ownedSpring(&offset.x, velocity: &ownedVelocity.x, target: target.x, dt: dt)
+        } else {
+            offset.x += ownedVelocity.x * (1 - decay) / k
+            ownedVelocity.x *= decay
+        }
+        if abs(offset.y - target.y) > 0.001 {
+            ownedSpring(&offset.y, velocity: &ownedVelocity.y, target: target.y, dt: dt)
+        } else {
+            offset.y += ownedVelocity.y * (1 - decay) / k
+            ownedVelocity.y *= decay
+        }
+        let final = ownedLimits(z, offset)
+        let done = abs(z - targetZoom) < 0.0003 && abs(ownedZoomVelocity) < 0.01 &&
+            hypot(offset.x - final.x, offset.y - final.y) < 0.2 &&
+            hypot(ownedVelocity.x, ownedVelocity.y) < 5
+        if done { z = targetZoom; offset = ownedLimits(z, offset) }
+        applyOwnedFrame(offset: offset, zoom: z)
+        if done {
+            stopOwnedMotion()
+            finishMetalCompositingNavigation()
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+            settleFingerScrollViewInsets(animated: false)
+            restoreSelectionAfterNavigationIfSettled()
+            activateCenteredVisiblePageIfIdle()
+            scheduleIdleHighResFocusSync(delay: 0.06)
+        }
+    }
+
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         scrollView === fingerScrollView ? fingerScrollContent : nil
     }
@@ -15901,6 +16184,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === fingerScrollView && ownedApplyingFrame { return }
         let userActivelyScrolling = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
         if scrollView === compactStickyScroll {
             if userActivelyScrolling {
@@ -15997,7 +16281,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        guard scrollView === fingerScrollView else { return }
+        guard scrollView === fingerScrollView, !ownedApplyingFrame else { return }
         resumeLiveFingerMotionIfNeeded()
         // V137: UIKit reports the final zoom while Core Animation animates the
         // paper back to its limit. The presentation follower owns the visible
@@ -16052,7 +16336,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         idleHighResFocusTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             guard let self else { return }
             self.idleHighResFocusTimer = nil
-            guard !self.fingerScrollView.isDragging,
+            guard !self.ownedNavigationActive && !self.fingerScrollView.isDragging,
                   !self.fingerScrollView.isDecelerating,
                   !self.fingerScrollView.isZooming,
                   !self.fingerScrollView.isZoomBouncing,
@@ -17197,7 +17481,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// actual drag/pinch, ordinary deceleration, or an elastic zoom. This is
     /// the V134 live compositing path, NOT a finger-contact test.
     private var isFingerNavigationActive: Bool {
-        fingerScrollView.isTracking || fingerScrollView.isDragging ||
+        ownedNavigationActive || fingerScrollView.isTracking || fingerScrollView.isDragging ||
         fingerScrollView.isZooming || fingerScrollView.isDecelerating
     }
 
@@ -17208,6 +17492,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Using them as a contact test made the native release follower cancel
     /// itself or refuse to start at the exact moment UIKit owned the bounce.
     private var isFingerDrivingScrollView: Bool {
+        if ownedNavigationActive { return true }
         // Deliberately do not use `isTracking`: a finger can remain on the
         // glass while UIKit already performs the automatic zoom bounce.
         let panState = fingerScrollView.panGestureRecognizer.state
@@ -17413,8 +17698,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isOverscrollOutOfRange: Bool {
         let z = fingerScrollView.zoomScale
         if z.isFinite, z > 0 {
-            if z < fingerScrollView.minimumZoomScale - 0.0005 { return true }
-            if z > fingerScrollView.maximumZoomScale + 0.0005 { return true }
+            if z < 1 - 0.0005 { return true }
+            if z > effectiveMaximumZoom + 0.0005 { return true }
         }
         let offset = fingerScrollView.contentOffset
         let inset = fingerScrollView.contentInset
@@ -18438,7 +18723,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var canBakeInkTilesWhileIdle: Bool {
         window != nil && activePencil == nil && transformTouch == nil && fingers.isEmpty &&
             spring == nil && !recognizerPinching && !draggingFloating && !diagnosticPanelVisible &&
-            !fingerScrollView.isTracking && !fingerScrollView.isDragging &&
+            !fingerScrollView.isTracking && !ownedNavigationActive && !fingerScrollView.isDragging &&
             !fingerScrollView.isDecelerating && !fingerScrollView.isZooming &&
             !fingerScrollView.isZoomBouncing
     }
@@ -21889,7 +22174,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
         let positions = Array(fingers.values)
         let scrollViewPinchActive = fingerScrollView.superview != nil && (
-            fingerScrollView.isZooming ||
+            ownedNavigationActive || fingerScrollView.isZooming ||
             fingerScrollView.isDragging ||
             fingerScrollView.isDecelerating ||
             fingerScrollView.isTracking ||
@@ -22634,7 +22919,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                activePencil == nil,
                editingTextStrokeID == nil,
                selectedIDs.isEmpty,
-               !fingerScrollView.isDragging,
+               !ownedNavigationActive && !fingerScrollView.isDragging,
                !fingerScrollView.isDecelerating,
                !fingerScrollView.isZooming {
                 _ = activatePageIfNeeded(at: pencilPosition, suppressBridgeOverlay: false)
@@ -24647,6 +24932,9 @@ extension NotebookView: UIDropInteractionDelegate {
     private func setExternalDropScrollLocked(_ locked: Bool) {
         if locked {
             if !externalDropActive {
+                stopOwnedMotion()
+                ownedPan?.isEnabled = false
+                ownedPinch?.isEnabled = false
                 externalDropActive = true
                 externalDropLockedOffset = fingerScrollView.contentOffset
                 fingerScrollView.setContentOffset(fingerScrollView.contentOffset, animated: false)
@@ -24656,10 +24944,12 @@ extension NotebookView: UIDropInteractionDelegate {
             }
         } else if externalDropActive {
             externalDropActive = false
+            ownedPan?.isEnabled = true
+            ownedPinch?.isEnabled = true
             externalDropLockedOffset = nil
             fingerScrollView.isScrollEnabled = true
-            fingerScrollView.panGestureRecognizer.isEnabled = true
-            fingerScrollView.pinchGestureRecognizer?.isEnabled = true
+            fingerScrollView.panGestureRecognizer.isEnabled = false
+            fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         }
     }
 
@@ -27236,7 +27526,7 @@ extension NotebookView: UITextViewDelegate {
     /// MINIMAL delta needed to bring the green box cleanly back inside the visible frame.
     private func ensureZoomBoxVisibleInOverview(animated: Bool) {
         guard isZoomViewActive,
-              !fingerScrollView.isDragging,
+              !ownedNavigationActive && !fingerScrollView.isDragging,
               !fingerScrollView.isZooming,
               !fingerScrollView.isDecelerating,
               pageSize.width > 0, canvasRect.height > 0 else { return }
