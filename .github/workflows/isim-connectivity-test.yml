@@ -174,6 +174,30 @@ jobs:
               s = s.replace(old, new_line)
           p.write_text(s)
           PY2
+          python3 - <<'PY4'
+          from pathlib import Path
+          p = Path("NotebookView.swift")
+          s = p.read_text()
+          old = (
+              "private final class PaperMotionLayer: CALayer {\n"
+              "    @NSManaged var paperX: CGFloat\n"
+              "    @NSManaged var paperY: CGFloat\n"
+              "    @NSManaged var paperWidth: CGFloat\n"
+              "    @NSManaged var paperHeight: CGFloat\n"
+          )
+          new = (
+              "private final class PaperMotionLayer: CALayer {\n"
+              "    // isim has no Core Animation @NSManaged setter synthesis.\n"
+              "    // Stored @objc accessors keep the CI copy runnable; the real\n"
+              "    // app source is untouched.\n"
+              "    @objc dynamic var paperX: CGFloat = 0\n"
+              "    @objc dynamic var paperY: CGFloat = 0\n"
+              "    @objc dynamic var paperWidth: CGFloat = 0\n"
+              "    @objc dynamic var paperHeight: CGFloat = 0\n"
+          )
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          PY4
           find "$APP_DIR" -maxdepth 2 -type f | head -20
 
       - name: Build app
