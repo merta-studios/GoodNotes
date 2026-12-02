@@ -13996,6 +13996,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if arrowheadBarPopover != nil { positionArrowheadBar() }
         refreshFloatingIcon()
         selectionOverlay.frame = bounds
+        layoutMetalCanvasHost()
         syncRulerOverlayGeometry()
         screenshotOverlay?.frame = bounds
         imageCropOverlay?.frame = bounds
@@ -14086,15 +14087,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     fingerScrollView.convert(fingerScrollContent.frame, to: self).origin
                 pendingViewportShiftKind = (canvasLayoutTopBarsHidden != isTopBarsHidden) ? .topBars : .sidebar
             }
-            // Preserve the document point under the old viewport center when
-            // the base page size changes during live window resizing.
-            let oldBaseWidth = basePageWidth
-            let oldActivePage = activePaperSheet.frame
-            let oldZoom = max(0.05, fingerScrollView.zoomScale)
-            let oldCenter = CGPoint(
-                x: (fingerScrollView.contentOffset.x + canvasRect.width * 0.5) / oldZoom,
-                y: (fingerScrollView.contentOffset.y + canvasRect.height * 0.5) / oldZoom)
-            let preserveResizeCenter = sizeChanged && oldBaseWidth > 1 && canvasRect.width > 1
+            // Resize only: capture the same page-relative point under the
+            // old viewport center. Do not touch page mutations or gestures.
+            var resizeAnchor: CGPoint?
+            if sizeChanged, canvasLayoutSize != .zero, canvasRect.width > 1,
+               canvasRect.height > 1, lastDocumentPageCount == pages.count,
+               !ownedNavigationActive, !isAnimatingPageJump, !paperMotion.isAnimating,
+               activePaperSheet.frame.width > 1, activePaperSheet.frame.height > 1 {
+                let z = max(0.05, fingerScrollView.zoomScale)
+                let center = CGPoint(x: (fingerScrollView.contentOffset.x + canvasRect.width * 0.5) / z,
+                                     y: (fingerScrollView.contentOffset.y + canvasRect.height * 0.5) / z)
+                let page = activePaperSheet.frame
+                resizeAnchor = CGPoint(x: (center.x - page.minX) / page.width,
+                                       y: (center.y - page.minY) / page.height)
+            }
             canvasLayoutSize = bounds.size
             canvasLayoutStatusInset = statusInset
             canvasLayoutBottomInset = safeAreaInsets.bottom
@@ -14119,11 +14125,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             // V107 (#2 & #5): Do NOT run `pan = constrained(pan)` on sidebar / top-bar toggles —
             // `syncFingerScrollViewGeometry()` preserves exact screen-space origin without jumping!
-            if preserveResizeCenter {
+            if let anchor = resizeAnchor {
                 let layout = documentLayout
-                let newPage = layout.localRect(forPage: activePageIndex)
-                pan = resizedViewportPan(oldCenter: oldCenter, oldPage: oldActivePage,
-                                         newPage: newPage, docSize: layout.contentSize, zoom: oldZoom)
+                let page = layout.localRect(forPage: activePageIndex)
+                let z = max(0.05, fingerScrollView.zoomScale)
+                pan = viewportPanForResize(anchor: anchor, page: page,
+                                           docSize: layout.contentSize, zoom: z)
                 gesturePan = pan
             } else if !chromeOnlyChanged && fingers.isEmpty {
                 pan = constrained(pan)
@@ -14134,7 +14141,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateHoverCursor()
         }
         syncFingerScrollViewGeometry()
-        layoutMetalCanvasHost()
         updatePencilKitSurfaceGeometry()
         updateLaserVisibleRegion()
         updateSelectionOverlay()
@@ -15379,13 +15385,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func resizedViewportPan(oldCenter: CGPoint, oldPage: CGRect, newPage: CGRect,
-                                    docSize: CGSize, zoom: CGFloat) -> CGPoint {
-        let anchor = CGPoint(
-            x: newPage.minX + (oldCenter.x - oldPage.minX) * newPage.width / max(1, oldPage.width),
-            y: newPage.minY + (oldCenter.y - oldPage.minY) * newPage.height / max(1, oldPage.height))
-        return CGPoint(x: (docSize.width * 0.5 - anchor.x) * zoom,
-                       y: (docSize.height * 0.5 - anchor.y) * zoom)
+    private func viewportPanForResize(anchor: CGPoint, page: CGRect,
+                                      docSize: CGSize, zoom: CGFloat) -> CGPoint {
+        let x = page.minX + anchor.x * page.width
+        let y = page.minY + anchor.y * page.height
+        return CGPoint(x: (docSize.width * 0.5 - x) * zoom,
+                       y: (docSize.height * 0.5 - y) * zoom)
     }
 
     private func syncFingerScrollViewGeometry() {
@@ -15414,6 +15419,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // `contentInset` + `contentOffset` together (which causes an S-curve jump!). Instead snap
         // `frame` + `contentInset` + exact screen-preserving `preservedOffset` without animation,
         // and let ONLY `contentOffset` glide smoothly into the target range!
+        if !contentSizeChanged, shiftKind == .sidebar, preservedScreenOrigin != nil,
+           lastFingerCanvasRect.width > 1, !ownedNavigationActive, !paperMotion.isAnimating {
+            let previousOrigin = CGPoint(x: lastFingerCanvasRect.minX - fingerScrollView.contentOffset.x,
+                                         y: lastFingerCanvasRect.minY - fingerScrollView.contentOffset.y)
+            let preservedOffset = CGPoint(x: canvasRect.minX - previousOrigin.x,
+                                          y: canvasRect.minY - previousOrigin.y)
+            let insets = restingFingerScrollViewInsets(for: currentZoom,
+                                                       verticalOffset: preservedOffset.y)
+            let legalOffset = clampedFingerOffset(preservedOffset, for: insets, zoomScale: currentZoom)
+            UIView.performWithoutAnimation {
+                fingerScrollView.frame = canvasRect
+                fingerScrollView.contentInset = insets
+                fingerScrollView.contentOffset = legalOffset
+            }
+            lastFingerCanvasRect = canvasRect
+            lastFingerContentSize = docSize
+            lastDocumentPageCount = pages.count
+            lastSyncedTemplateVersion = documentTemplateVersion
+            syncingFingerScrollView = false
+            // The normal live-state adopter updates paper, ink and overlays
+            // from one rectangle; there is no separate sidebar page animation.
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+            return
+        }
         if !contentSizeChanged, shiftKind != .none, let oldOrigin = preservedScreenOrigin {
             let preservedOffset = CGPoint(
                 x: canvasRect.minX - oldOrigin.x,
@@ -15449,7 +15478,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 fingerScrollView.frame = canvasRect
                 fingerScrollView.minimumZoomScale = 0.5
-                fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.34 + 0.1)
+                fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
                 fingerScrollView.contentInset = insets
                 fingerScrollView.contentOffset = preservedOffset
             }
@@ -15457,12 +15486,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastFingerContentSize = docSize
             lastDocumentPageCount = pages.count
             lastSyncedTemplateVersion = documentTemplateVersion
-            // Rebase the existing ink onto the new viewport at the preserved
-            // paper frame before the coordinator starts moving it. The atomic
-            // drawable swap avoids exposing a stale resting-frame transform.
-            if canAnimate && isMetalEngineActive {
-                renderMetalPageRectInSelf(preservedFrame, syncWithTransaction: true)
-            }
             // Animate the native offset and the coherent paper rectangle in
             // the same context. Consumers never see the destination value.
             if canAnimate {
@@ -15473,7 +15496,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     paperMotionOwnsConsumers = false
                     paperMotion.cancel()
                 }
-                UIView.performWithoutAnimation { fingerScrollView.contentOffset = targetOffset }
                 paperMotion.setCurrent(targetFrame, notify: false)
             }
             let finalDocOrigin = CGPoint(x: canvasRect.minX - targetOffset.x,
@@ -15484,15 +15506,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             gesturePan = pan
             syncingFingerScrollView = false
             updateVisiblePassivePages(forceRefresh: false)
-            if !canAnimate {
-                adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
-            }
             return
         }
 
         fingerScrollView.frame = canvasRect
         fingerScrollView.minimumZoomScale = 0.5
-        fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.34 + 0.1)
+        fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
         if contentSizeChanged {
             let activeLocal = layout.localRect(forPage: activePageIndex)
             pageSize = activeLocal.size
@@ -16076,7 +16095,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let rawZoom = ownedPinchStartZoom * gesture.scale
             let rawVelocity = gesture.velocity * ownedPinchStartZoom
             if gesture.state == .ended && (actualZoom < 1 || actualZoom > effectiveMaximumZoom) {
-                let resistance: CGFloat = actualZoom < 1 ? 0.28 : max(0.28, effectiveMaximumZoom * 0.34)
+                let resistance: CGFloat = actualZoom < 1 ? 0.28 : max(0.28, effectiveMaximumZoom * 0.30)
                 let boundary: CGFloat = actualZoom < 1 ? 1 : effectiveMaximumZoom
                 let excess = abs(rawZoom - boundary)
                 let derivative = resistance * resistance / ((resistance + excess) * (resistance + excess))
@@ -22824,7 +22843,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
         if requested > effectiveMaximumZoom {
             let excess = requested - effectiveMaximumZoom
-            let resistance = max(0.28, effectiveMaximumZoom * 0.34)
+            let resistance = max(0.28, effectiveMaximumZoom * 0.30)
             return effectiveMaximumZoom + resistance * excess / (resistance + excess)
         }
         guard requested < 1 else { return requested }
@@ -22839,7 +22858,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// this, starting a new pinch compresses the visible zoom a second time.
     private func unRubberBandZoom(_ displayed: CGFloat) -> CGFloat {
         if displayed > effectiveMaximumZoom {
-            let resistance = max(0.28, effectiveMaximumZoom * 0.34)
+            let resistance = max(0.28, effectiveMaximumZoom * 0.30)
             let excess = min(displayed - effectiveMaximumZoom, resistance * 0.999)
             return effectiveMaximumZoom + resistance * excess / (resistance - excess)
         }

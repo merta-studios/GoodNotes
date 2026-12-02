@@ -48,7 +48,7 @@ for rawZoom in zoomValues {
 // Upper rubberband is proportional to maximum zoom, lower curve unchanged.
 p.effectiveMaximumZoom = 20
 let upper = p.rubberBandZoom(22)
-precondition(abs(upper - (20 + 6.8 * 2 / 8.8)) < 0.000001)
+precondition(abs(upper - (20 + 6.0 * 2 / 8.0)) < 0.000001)
 precondition(abs(p.unRubberBandZoom(upper) - 22) < 0.000001)
 precondition(abs(p.rubberBandZoom(0.8) - (1 - 0.28 * 0.2 / 0.48)) < 0.000001)
 precondition(abs(p.rubberBandZoom(20.000001) - 20.000001) < 0.00000001)
