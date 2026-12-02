@@ -100,3 +100,81 @@ Das ist der wichtigste Punkt für den nächsten Versuch.
   lassen sich gezielt herausziehen – aber nur mit Messung davor.
 - Der frühere Bericht mit allen Belegzeilen liegt in `AgentHistory/Agent1-P18-P22-Bericht.md`
   auf jenem Branch. Er beschreibt, *was geändert wurde* – nicht, dass es geholfen hat.
+
+---
+
+# Nachtrag Agent 7 (V131–V142): Die Verzögerung zwischen Tinte und Papier
+
+Stand danach: **V130 wiederhergestellt** (`GoodNotesBetaV130.swiftpm`, `VERSION` = 130).
+Der vollständige Verlauf steht in `AgentHistory/Agent7.txt`.
+
+## Was das Ziel war
+
+Nicht das Ruckeln (das war V130 und ist bestätigt), sondern: beim Verschieben und Zoomen läuft
+**alles Gezeichnete** dem Papier hinterher – Tinte, Lasso, Griffe. Das Papier ist schnell.
+
+## Was alles versucht wurde und nichts gebracht hat
+
+### 1. Messen statt raten (V136–V141) – vier Sonden, vier Fehler in der Sonde
+
+| Version | Fehler in der Messung selbst |
+|---|---|
+| V136 | `gap`/`dpr` waren `hypot(minX, minY)` = Abstand des Blattes vom View-Ursprung, **nicht** Tinte↔Papier. Die „p50 587 Punkte" waren die Seitenposition auf dem Schirm. |
+| V136 | Spalte `scr` kam aus `scrollViewDidScroll`; ein Pinch löst den auch aus → „pinch 0" trotz aktivem Zoomen. |
+| V137 | Build-Fehler: `let probeStart` doppelt deklariert (zweimal eingefügt, nicht geprüft). |
+| V138 | Abtastung über `CADisplayLink`, während die Geometrie in `scrollViewDidScroll` gesetzt wird → **Phasenversatz statt Alter** gemessen. |
+| V140 | Finger wurde nie erfasst (nur in `touchesMoved` gesetzt, der Tick läuft dazwischen). |
+
+**Die Lehre, die wirklich zählt:** Aus Positionen lässt sich das Alter nicht herausrechnen, wenn
+Abtastung und Setzung in verschiedenen Run-Loop-Zyklen laufen. Wer wieder messen will, setzt
+**Zeitstempel am Entstehungsort**. Und: der Commit ist immer < 1 ms, ein Wert „bis zum Commit"
+kann eine sichtbare Verzögerung grundsätzlich nicht zeigen.
+
+### 2. Alle Timing- und Present-Experimente (V120–V141)
+
+`presentsWithTransaction` mit `waitUntilScheduled()`, synchroner Present statt async,
+Semaphore-Reihenfolge, Frames überspringen statt blockieren, sofort rendern statt auf den
+eigenen DisplayLink vertagen, Viewport-in-Dokument. **Keines hat den Versatz entfernt.**
+
+### 3. IOSurface-Experiment (V132–V134) – endgültig verworfen
+
+In eigene IOSurfaces rendern und als `CALayer.contents` setzen, damit Bild und Geometrie in
+derselben Transaktion committen. Drei Startabstürze hintereinander (V132, V133, V134).
+V135 hat komplett zurückgebaut. **Nicht wieder vorschlagen, solange kein Stacktrace vorliegt.**
+
+### 4. Der große Umbau (V142) – gescheitert
+
+Tinte aus der Geschwisterposition in den Zoom-Container gelegt, damit Core Animation beide mit
+demselben `transform` bewegt. Ergebnis laut Nutzer: **Flackern, Laggen, schlechte Qualität bei
+Zoom, und bei viel Inhalt laggt es sofort extrem.**
+
+Warum es scheiterte (für den nächsten Versuch):
+- Großer Layer im `transform`-Container → Rasterung wird teuer, wo vorher eine kleine Bitmap
+  verschoben wurde.
+- `contentsScale`-Änderung während des Zooms → Drawable-Neuallokation pro Zoomschritt → Flackern.
+- Harte Drawable-Grenze 4096 px → bei tiefem Zoom Hochskalierung → Unschärfe.
+- Mehr Inhalt = mehr Layer im Container → das Laggen skaliert wieder mit dem Inhalt.
+
+## Was die Messungen trotzdem Brauchbares ergeben haben
+
+- `ageInk` = **0,44 ms**. Die Tinte wird aus frischer Geometrie gezeichnet. Die These „Tinte
+  kommt aus veralteten Daten" ist **widerlegt**.
+- Modell→Bildschirm = **16,70 ms** bei 60 Hz = genau eine Frame.
+- Diese eine Frame trifft Papier und Tinte **gleich** (89 % der Zoom-Ticks, 55 % der Zieh-Ticks
+  deckungsgleich). Sie ist also nicht die Ursache des Nachhinkens.
+- **680 von 680** bewegten Ticks wurden gerendert. Kein Frame-Drop.
+- Renderdauer **p50 0,42 ms, p99 0,68 ms**. Die GPU ist nicht die Bremse.
+- Das Gerät meldet **60 Hz**, nicht 120. Der Code fordert an vier Stellen 120 an.
+
+## Die eine Frage, die vor dem nächsten Eingriff geklärt werden muss
+
+**Klebt das Papier am Finger, und nur der Inhalt ist hinterher? Oder läuft das Papier selbst
+dem Finger nach?**
+
+Das beantwortet kein Code und braucht kein Messgerät: Finger auflegen, langsam ziehen, hinsehen.
+
+- Papier am Finger, nur Inhalt hinterher → die gemessene eine Frame ist der ganze Rest, und die
+  Frage ist, ob eine Frame auf einem 60-Hz-Display überhaupt behebbar ist.
+- Papier läuft selbst nach → die Baustelle ist der ScrollView bzw. die Geste, nicht die Engine.
+
+Ohne diese Antwort ist jeder weitere Umbau ein Schuss ins Dunkle. Genau das waren V131–V142.

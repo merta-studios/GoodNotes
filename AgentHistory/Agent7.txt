@@ -1,0 +1,311 @@
+USER:
+[Anschluss an Agent 1-6. Die Agenten 2 bis 6 wurden nicht dokumentiert, weil ihre Ergebnisse
+nicht brauchbar waren. Diese Aufzeichnung beginnt bei V130.]
+
+Ausgangslage bei Uebernahme:
+Projektstand V130 (`GoodNotesBetaV130.swiftpm`). Das war der Stand, an dem die
+Stift-Stabilisierung endlich saß und zum ersten Mal als korrekt bestaetigt wurde
+("Stabilisierung eingefroren, V130 korrekt bestaetigt"). Ab hier begann die Arbeit an der
+Verzoegerung zwischen Tinte und Papier.
+
+Das offene Problem, in den Worten des Nutzers: Beim Verschieben und Zoomen laeuft alles
+Gezeichnete dem Papier hinterher - Tinte, Lasso-Umkreisungen, Griffe, alles. Das Papier
+selbst ist schnell, der Rest kommt verzögert nach.
+
+AGENT:
+Ich nehme den Stand V130 als gegeben und baue zuerst ein Messgeraet, statt weiter zu raten.
+Der Plan: ein Protokoll in der App, das waehrend einer Bewegung aufzeichnet, wie weit Tinte
+und Papier auseinanderliegen, und das der Nutzer als Datei aus der App holen kann.
+
+Das wurde V136. Ergebnis: Nutzer meldet einen Build-Fehler (`Invalid redeclaration of
+'probeStart'`). Ich hatte den Zeitnahme-Start in zwei getrennten Patches eingefuegt und beim
+zweiten nicht geprueft, ob die Zeile schon existiert. V137 behebt das.
+
+Danach vier Messdateien, vier Versionen Sonde, alle mit Fehlern in der Sonde selbst:
+- V136: `gap`/`dpr` waren `hypot(minX, minY)`, also der Abstand des Blattes vom View-Ursprung,
+  nicht der Abstand Tinte-Papier. Die "p50 587 Punkte" waren die Seitenposition.
+- V138: absolute Positionen, aber die Abtastung läuft ueber einen CADisplayLink waehrend die
+  Geometrie in `scrollViewDidScroll` gesetzt wird -> Phasenversatz statt Alter gemessen.
+- V139: Alter direkt gemessen. `ageInk` = 0,44 ms. Also war die Geometrie frisch.
+- V140: bis zum Present gemessen. Modell->Schirm exakt eine Frame (16,70 ms bei 60 Hz).
+
+Zwischendurch zwei Fehleinschaetzungen von mir, die ich hier festhalte, damit sie nicht
+wiederholt werden:
+1. Ich habe in V131 den Pinch-Pfad als Schuldigen bezeichnet. Die Messung in V140 zeigte das
+   Gegenteil: Zoomen war zu 89 % deckungsgleich, Ziehen nur zu 55 %.
+2. Ich habe in V133-V135 ein IOSurface-Experiment gebaut (MetalSurfaceRing, Drawable auf
+   layer.contents). Drei Startabstuerze hintereinander. Komplett verworfen.
+
+Nach V141 (Fix am Present-Pfad) meldet der Nutzer keine Besserung, sondern Aerger ueber 20
+Versionen ohne Ergebnis. Er verlangt tiefe Analyse statt weiterer Versuche.
+
+AGENT:
+Ich sehe mir die View-Hierarchie an, nicht mehr das Timing. Befund:
+
+```
+NotebookView
+├── fingerScrollView
+│   └── fingerScrollContent
+│       └── activePaperSheet   <- das Blatt
+└── metalCanvasView            <- die Tinte, als Geschwister
+```
+
+Das Blatt liegt IM ScrollView und wird von Core Animation bewegt. Die Tinte liegt
+AUSSERHALB und muss jeden Tick neu gerendert werden, um zu folgen. Zwei Mechanismen, zwei
+Zeitachsen. Ein Versatz ist strukturell garantiert, nicht durch Timing zu beheben.
+
+Das erklaert rueckblickend alles: 20 Versionen haben an der Synchronisation zweier Systeme
+gearbeitet, die nicht synchron sein koennen.
+
+Ich schreibe die Analyse als `ANALYSE-BLATT-UND-TINTE.md` und den Plan: die Tinte in den
+Zoom-Container legen, damit Core Animation beide mit demselben `transform` bewegt. Die
+Metal-Engine selbst bleibt unveraendert - gleiche Shader, gleiche Pipelines, gleiche Szene.
+
+USER:
+Räume auf von diesen ganzen Tests, dann setze den Plan um aber ich will am Ende nicht wieder
+diese Diagnose Sachen haben wo ich in der App aufzeichnen muss sondern ich teste dann einfach
+ob es klappt. Und wehe es klappt wieder nicht.
+
+AGENT:
+V142. Zwei Dinge:
+1. Alle Diagnose entfernt: `LatencyRecorder.swift` geloescht, Doppeltipp-Ausloeser, Toast,
+   Zaehler, Stempel, Finger-Verfolgung. Kein Aufzeichnen mehr.
+2. Umbau: `metalCanvasView` wird Kind von `fingerScrollContent`. Dazu Canvas-Frame in
+   Dokumentpunkten, `documentLayout.localRect` als Seitenquelle, `setRenderScale` fuer die
+   Aufloesung bei Zoom, harte Drawable-Obergrenze 4096 px, Start-Schutz gegen Nullgroessen,
+   Lasso-Anker korrigiert (insertSubview(aboveSubview:) braucht ein Geschwister).
+
+Gemergt als #186.
+
+USER:
+Nein so viel ist wieder kaputt. Flackern ist da. Laggen beim verschieben und zoomen. Schlechte
+Qualitaet bei rangezoomt und es laggt wieder extrem schnell bei vielen Seiten Inhalten. Bin
+enttaeuscht. Du kannst die Version wiederherstellen wo wir gerade endlich die Stift
+Stabilisierung behoben hatten und uns dann angefangen haben darum zu kuemmern um die
+Verzoegerung.
+
+AGENT:
+Wiederhergestellt auf V130 (`b744ae6`), den Stand mit der bestaetigten Stift-Stabilisierung und
+ohne jede Verzoegerungsarbeit. Alle 142er Aenderungen sind raus, das Projekt heisst wieder
+`GoodNotesBetaV130.swiftpm`, `VERSION` = 130.
+
+Ich pruefe die Wiederherstellung: 65 Quelldateien, keine Diagnose-Reste, keine Syntaxfehler
+ausser den sechs bekannten Altdateien. Danach dokumentiere ich den Verlauf hier.
+
+---
+
+# Was ich versucht habe und was nichts gebracht hat
+
+Alles unten wurde gebaut, gemergt und auf dem Geraet getestet. Nichts davon hat die
+Verzoegerung behoben.
+
+## 1. Messung statt Raten (V136-V140)
+
+Vier Versionen Sonde, vier Fehler in der Sonde selbst:
+
+| Version | Fehler in meiner Messung |
+|---|---|
+| V136 | `gap`/`dpr` waren der Abstand des Blattes vom View-Ursprung, nicht Tinte-Papier |
+| V136 | Spalte `scr` kam aus dem Scroll-Callback, ein Pinch loest den auch aus -> "pinch 0" trotz Zoomen |
+| V137 | Build-Fehler: `let probeStart` doppelt deklariert |
+| V138 | Abtastung ueber CADisplayLink liest Phasenversatz, nicht Alter |
+| V140 | Finger wurde nie erfasst (nur in `touchesMoved` gesetzt, Tick laeuft dazwischen) |
+
+**Was die Messungen am Ende trotzdem ergaben** (das ist der brauchbare Teil):
+
+- `ageInk` = 0,44 ms (p50). Die Tinte wird aus frischer Geometrie gezeichnet. Die These
+  "Tinte wird aus veralteten Daten gezeichnet" ist damit widerlegt.
+- Modell->Bildschirm = 16,70 ms bei 60 Hz. Also genau eine Frame.
+- In 31 % der bewegten Ticks war das Papier aktuell und die Tinte exakt eine Frame dahinter,
+  bei p50 12,75 Punkten sichtbarem Versatz.
+- Von 680 bewegten Ticks wurden 680 gerendert. Kein einziger ohne Render.
+- Renderdauer p50 0,42 ms, p99 0,68 ms. Die GPU ist nicht die Bremse.
+- Das Geraet meldet **60 Hz**, nicht 120. Der Code fordert an vier Stellen 120 an und bekommt
+  60. Ein Frame ist dort 16,7 ms, und das ist die harte Untergrenze fuer alles.
+
+## 2. Timing- und Present-Experimente (V120-V141, alle wirkungslos)
+
+- `presentsWithTransaction = true` mit `waitUntilScheduled()` + `present()`
+- Drawable-Praesentation als synchroner Present statt async
+- Semaphore-Reihenfolge vor/nach `nextDrawable()`
+- Frames ueberspringen statt main thread blockieren
+- V141: Tinte sofort rendern statt auf den eigenen DisplayLink zu vertagen
+- Viewport-in-Dokument-Variante mit gesetzter Geometrie pro Tick
+
+Keine dieser Aenderungen hat den Versatz entfernt. Begruendung siehe Punkt 4.
+
+## 3. Das IOSurface-Experiment (V132-V134) - endgueltig verworfen
+
+Idee: in eigene IOSurfaces rendern und das fertige Bild als `CALayer.contents` setzen, damit
+Bild und Geometrie in derselben Core-Animation-Transaktion committen (das machen SwiftTerm,
+Qt/QCALayerBackingStore und ein Bunny-UI-Patch genau so).
+
+Drei Startabstuerze hintereinander:
+- V132: `MetalSurfaceRing` + Surface-Present -> Startabsturz
+- V133: `presentFrame` auf `layer.contents`, dazu versehentlich doppeltes `layoutSubviews`
+- V134: doppeltes `layoutSubviews` zusammengefuehrt -> immer noch Startabsturz
+
+V135 hat komplett zurueckgebaut. **Nicht wieder vorschlagen, solange kein Stacktrace vorliegt.**
+Ohne Geraet ist der Absturz nicht reproduzierbar.
+
+## 4. Das grosse Struct-Experiment (V142) - gescheitert
+
+Die Analyse war: Tinte liegt ausserhalb des ScrollViews, also zwei Zeitachsen. Der Umbau hat
+die Tinte in den Zoom-Container gelegt.
+
+Ergebnis laut Nutzer: **Flackern, Laggen beim Verschieben und Zoomen, schlechte Qualitaet bei
+rangezoomt, und bei vielen Seiteninhalten laggt es extrem schnell.**
+
+Alle vier Symptome sind neu gegenueber V130. Die Analyse war in der Diagnose richtig, aber der
+Umbau hat mehr zerstoert als behoben. Die wahrscheinlichen Gruende, damit der naechste Versuch
+sie vermeidet:
+
+- Die Tinte haengt jetzt an einem grossen Container mit `transform`. Core Animation muss bei
+  jeder Aenderung ein grosses Layer neu rastern, statt eine kleine Bitmap zu verschieben.
+- `setRenderScale` aendert `contentsScale` waehrend des Zooms. Das loest eine Drawable-
+  Neuallokation pro Zoomschritt aus -> Flackern und Ruckeln.
+- Die Drawable-Obergrenze 4096 px greift bei tiefem Zoom, dann wird hochskaliert -> schlechte
+  Qualitaet.
+- Mehr Inhalt = mehr Layer im Transform-Container -> das Laggen skaliert wieder mit dem Inhalt,
+  genau das alte Grundproblem.
+
+**Fazit: Der Umbau der View-Hierarchie ist auf diesem Geraet nicht der Weg.** Wenn ihn jemand
+wieder versuchen will, dann nur mit einer der drei Punkte vorher geloest: Rasterung des
+Transform-Containers, stabile `contentsScale` ohne Neuallokation im Zoom, und eine
+Aufloesungsstrategie jenseits einer harten Pixelgrenze.
+
+---
+
+# Was jetzt rueckgaengig gemacht wurde
+
+Wiederhergestellt auf **V130** (`b744ae6`, Squash von PR #174).
+
+Damit ist **alles** aus V131 bis V142 raus:
+
+| Version | Was drin war | Status |
+|---|---|---|
+| V131 | Sonde + Pinch-Render-Fix | raus |
+| V132-V134 | IOSurface-Experiment | raus (war schon in V135 zurueckgebaut) |
+| V135 | Rueckbau | raus |
+| V136-V141 | Messprotokoll und Timing-Experimente | raus |
+| V142 | Tinte in den Zoom-Container | raus |
+
+Das Projekt heisst wieder `GoodNotesBetaV130.swiftpm`, `VERSION` = 130.
+
+**Wichtig fuer den naechsten Agenten:** V130 enthaelt die bestaetigte Stift-Stabilisierung.
+Nicht anfassen:
+```
+radius = round(pct * 24 / 100)
+firstWeight  = 0.96 * t
+secondWeight = 0.90 * t
+t = amount / 100
+```
+Diese Werte wurden vom Nutzer ausdruecklich als korrekt bestaetigt und eingefroren.
+
+V130 enthaelt ausserdem keinen einzigen Diagnose-Code. Kein `LatencyRecorder`, kein
+Doppeltipp-Ausloeser, keine Zaehler. Testen heisst: App starten, schieben, zoomen, hinsehen.
+
+---
+
+# Wie es um die Metal-GPU-Engine steht - und wie empfindlich sie ist
+
+Das ist der Teil, den der naechste Agent am dringendsten braucht.
+
+## Aufbau
+
+`MetalVectorCanvasView` ist ein `UIView` mit `layerClass = CAMetalLayer.self`. Es haelt
+Triple-Buffering ueber ein Semaphore, eigene MSAA-Ziele, persistente GPU-Chunks fuer
+committete Geometrie und kleine dynamische Arenen (256 KB x 3) fuer Live- und Stencil-Arbeit.
+
+Die Kamera-Matrix projiziert direkt aus `pageScreenFrame` (Seitenrechteck im UIKit-Raum des
+Canvas) nach Metal-NDC. Die Engine weiss also nichts von Scrollen oder Zoomen - sie bekommt
+nur "zeichne die Szene in dieses Rechteck".
+
+## Wie empfindlich sie ist - die harten Regeln
+
+1. **Das Semaphore muss VOR `nextDrawable()` genommen werden.** Andersherum wird der
+   Drawable-Pool ausgehungert und ProMotion auf 60 Hz heruntergezogen. Steht als Kommentar im
+   Code (V115) und ist korrekt.
+
+2. **Niemals den main thread blockieren, um auf einen Drawable zu warten.** Ein `wait` von bis
+   zu 16 ms in einem Scroll-Callback kostet ein ganzes Frame und fuehlt sich wie Gummi an.
+   Wenn alle drei Drawables in Flight sind: dieses Frame ueberspringen, nicht warten.
+
+3. **`layoutSubviews` darf nur EINMAL existieren.** Ein doppeltes hat in V133 den Build
+   zerlegt.
+
+4. **Drawable-Groesse ist eine Absturzquelle.** `updateDrawableSizeIfNeeded` setzt sie aus
+   `bounds x contentsScale`. Wer `bounds` auf Dokumentgroesse setzt, muss die Groesse deckeln,
+   sonst fordert ein tiefer Zoom eine unmoegliche Allokation. Genau das war der Absturzgrund
+   in V132-V134. In V142 habe ich es mit 4096 px gedeckelt - das hat den Absturz verhindert,
+   aber die Qualitaet gekostet.
+
+5. **`presentsWithTransaction` wirkt nur, wenn `present()` vor dem Commit der umgebenden
+   CATransaction passiert.** Ohne `waitUntilScheduled()` committet Core Animation das Papier,
+   waehrend der Drawable noch in der Queue steht, und er erscheint einen Vsync spaeter. Das ist
+   die eine Frame, die gemessen wurde. **Aber:** diese eine Frame trifft Papier und Tinte
+   gleich (V140: in 89 % der Zoom-Ticks und 55 % der Zieh-Ticks deckungsgleich). Sie ist also
+   nicht die Ursache des beschriebenen Nachhinkens.
+
+6. **`layer.contents` auf einem CAMetalLayer: nie wieder.** In V133 probiert, in V135
+   zurueckgebaut.
+
+7. **Nicht anfassen** (ausdrueckliche Nutzeranweisung): `MetalInkShaders.swift`,
+   `MetalPageScene.swift` (Pipelines, Shader, Stencil-States), `SelectionOverlay.swift`,
+   `SelectionGeometry.swift`, `SelectionCoverage.swift`.
+
+8. **`MetalInkContext.shared` ist failable und Shader-Fehler gehen nur nach `NSLog`.** Ein
+   Fehler dort ist auf dem Geraet unsichtbar und fuehrt zu einem stillen Fallback.
+
+## Was die Engine nachweislich NICHT ist
+
+- **Nicht zu langsam.** Renderdauer p50 0,42 ms, p99 0,68 ms. Ein einzelner Ausreisser mit
+  16,5 ms in 23 Sekunden Aufnahme.
+- **Nicht die Ursache des Nachhinkens.** `ageInk` 0,44 ms, also frische Geometrie.
+- **Nicht frame-droppend.** In 680 von 680 bewegten Ticks wurde gerendert.
+
+## Die Messfalle, in die ich dreimal getappt bin
+
+Aus Positionen laesst sich das Alter nicht herausrechnen, wenn Abtastung und Geometrie-Setzung
+in verschiedenen Zyklen laufen. Wer wieder messen will, muss **Zeitstempel am Entstehungsort**
+setzen, nicht Positionen hinterher vergleichen. Und: der Commit ist immer unter einer
+Millisekunde, also misst ein Wert bis zum Commit niemals eine sichtbare Verzoegerung.
+
+---
+
+# Offene Fragen fuer den naechsten Agenten
+
+1. **Ist die Verzoegerung ueberhaupt eine Verzoegerung?** Die Messungen fanden eine Frame
+   zwischen Modell und Schirm, aber sie trifft Tinte und Papier gleich. Wenn alles gleich
+   spaet ist, ist die Ursache nicht das Verhaeltnis Tinte/Papier, sondern die Kette
+   Eingabe -> Bewegung. Diese Kette wurde nie gemessen.
+
+2. **60 Hz statt 120.** Das Geraet laeuft mit 60 Hz. Vier Stellen im Code fordern 120 an.
+   Es ist ungeklaert, ob das ein Anzeigefehler der API ist oder ob die App das ProMotion
+   tatsaechlich verliert. Wenn letzteres: das waere ein eigener, grosser Befund.
+
+3. **Der Stiftpfad wurde nie gegen den Fingerpfad gemessen.** Der Nutzer beschreibt das
+   Problem beim Verschieben und Zoomen, also Finger. Ob Schreiben mit dem Stift dieselbe
+   Verzoegerung hat, ist unbekannt.
+
+4. **Der Lasso und die Griffe lagen von Anfang an ausserhalb des ScrollViews**, genau wie die
+   Tinte. Der Nutzer sagt, sie hinken mit. Das wurde nie getrennt untersucht, weil ich immer
+   nur Tinte gegen Papier gemessen habe.
+
+## Empfehlung
+
+Vor dem naechsten Eingriff eine Frage klaeren, die kein Code beantwortet:
+
+**Bewegt sich das Papier genauso spaet wie der Finger, oder ist das Papier am Finger und nur
+der Inhalt hinterher?**
+
+Das laesst sich ohne Messgeraet beantworten: Finger auflegen, langsam ziehen, und schauen, ob
+der Finger auf dem Papier bleibt oder ob das Papier dem Finger nachlaeuft. Die Antwort
+entscheidet, ob ueberhaupt am Verhaeltnis Tinte/Papier gearbeitet werden muss.
+
+Wenn das Papier am Finger klebt und nur der Inhalt hinterher ist, dann ist die gemessene eine
+Frame der ganze Rest - und dann ist die Frage, ob eine Frame auf einem 60-Hz-Display
+ueberhaupt behebbar ist.
+
+Wenn das Papier selbst nachlaeuft, ist der ScrollView bzw. die Geste die Baustelle und nicht
+die Engine.
