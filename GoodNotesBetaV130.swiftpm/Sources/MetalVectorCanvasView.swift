@@ -52,23 +52,9 @@ final class MetalVectorCanvasView: UIView {
     /// Position and size of the page rect in THIS view's UIKit coordinate space (points).
     /// Updated every scroll/zoom frame so the GPU camera matrix projects vectors directly into place.
     private(set) var pageScreenFrame: CGRect = .zero
-    /// V139: when `pageScreenFrame` last changed. The probe compares this with the moment the
-    /// frame is actually committed, so age is measured directly instead of inferred afterwards
-    /// from positions sampled at some unrelated phase of the run loop.
-    private(set) var pageScreenFrameSetAt: CFTimeInterval = 0
-    /// V139: age of the geometry at the instant of the most recent present, in milliseconds.
-    private(set) var lastPresentedFrameAgeMilliseconds: Double = 0
-    /// V140: when the most recent drawable is scheduled to reach the screen.
-    private(set) var lastPresentedAt: CFTimeInterval = 0
-    /// V140: how late the frame is, measured from the moment its geometry was set to the moment
-    /// the drawable actually reaches the display. This is the number that decides the complaint:
-    /// `ageInk` in V139 stopped at the commit, which is always sub-millisecond and therefore
-    /// could never show a delay that only becomes visible on the glass.
-    private(set) var lastFrameToScreenMilliseconds: Double = 0
 
     /// Optional extra clip rect in this view's point space (e.g. Zoom View aperture).
     var extraClipRect: CGRect? = nil
-    /// V131 temporary probe hooks (wired by NotebookView; nil has no effect).
 
     private var pendingDisplayLinkRender: Bool = false
     private var displayLink: CADisplayLink?
@@ -133,19 +119,6 @@ final class MetalVectorCanvasView: UIView {
         updateDrawableSizeIfNeeded()
     }
 
-    /// V142: while the canvas lives inside the zoom container, its `bounds` are document points.
-    /// The drawable must still be at native resolution, so the effective scale is the screen scale
-    /// times the zoom. Called from the geometry update, which already runs on every zoom step.
-    func setRenderScale(_ scale: CGFloat) {
-        let s = max(0.5, min(8, scale))
-        guard abs(metalLayer.contentsScale - s) > 0.001 else { return }
-        // Only the layer's scale, never `contentScaleFactor`: that setter asks UIKit to re-layout
-        // at a new rasterisation scale, which for a Metal-backed view means a full pass for nothing.
-        metalLayer.contentsScale = s
-        updateDrawableSizeIfNeeded()
-        requestRender(syncWithTransaction: false)
-    }
-
     /// Updates the camera projection for the current scroll/zoom state.
     /// Pass `syncWithTransaction = true` from `scrollViewDidScroll` / `scrollViewDidZoom`
     /// so the GPU frame presents in lockstep with CoreAnimation (0 px drift!).
@@ -161,19 +134,7 @@ final class MetalVectorCanvasView: UIView {
         if syncWithTransaction {
             renderNow(syncWithTransaction: true)
         } else if changed {
-            // V141 — DO NOT DEFER THE INK TO THE NEXT DISPLAY TICK.
-            //
-            // This used to call `requestRender(syncWithTransaction: false)`, which only set a flag
-            // and waited for the canvas's *own* CADisplayLink to fire. That display link runs after
-            // the run loop turn in which the paper was already repositioned, so the ink for a moved
-            // paper was encoded one tick later, while the paper had long been committed. Measured
-            // on the device: in 31% of moving ticks the paper was current and the ink was exactly
-            // one frame behind, at a median of 12.75 points of visible offset. That is the trailing.
-            //
-            // `requestRender` here is already inside the geometry update that the scroll/zoom/spring
-            // path calls, i.e. in the same run loop turn as the paper's move. Drawing now puts both
-            // into the same CATransaction instead of two.
-            renderNow(syncWithTransaction: false)
+            requestRender(syncWithTransaction: false)
         }
     }
 
@@ -490,19 +451,9 @@ final class MetalVectorCanvasView: UIView {
     // MARK: - Drawable & Memoryless MSAA Target Management
 
     private func updateDrawableSizeIfNeeded() {
-        let scale = max(0.5, metalLayer.contentsScale)
-        // V142: hard ceiling. The canvas lives inside the zoom container, so `bounds` is document
-        // points and the scale grows with the zoom. Without a cap a deep zoom asks for a drawable
-        // of tens of thousands of pixels and the allocation fails — that is what killed V132.
-        // 4096 x 4096 is well below every limit and still far above any on-screen size.
-        let maxSide: CGFloat = 4096
-        var w = max(1.0, floor(bounds.width * scale))
-        var h = max(1.0, floor(bounds.height * scale))
-        if w > maxSide || h > maxSide {
-            let k = min(maxSide / w, maxSide / h)
-            w = max(1.0, floor(w * k))
-            h = max(1.0, floor(h * k))
-        }
+        let scale = max(1.0, metalLayer.contentsScale)
+        let w = max(1.0, floor(bounds.width * scale))
+        let h = max(1.0, floor(bounds.height * scale))
         let target = CGSize(width: w, height: h)
         if metalLayer.drawableSize != target {
             metalLayer.drawableSize = target
