@@ -1,11 +1,10 @@
 name: isim runtime probe
 
 on:
-  push:
-    branches:
-      - arena/f716612d-goodnotes
+  pull_request:
     paths:
       - '.github/workflows/isim-connectivity-test.yml'
+      - '.github/scripts/isim_motion_probe.py'
       - 'GoodNotesBetaV*.swiftpm/Sources/**'
 
 permissions:
@@ -21,8 +20,6 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: arena/f716612d-goodnotes
 
       - name: Install runtime packages
         run: |
@@ -228,18 +225,10 @@ jobs:
             echo "No app built" | tee /tmp/probe-results/run.log
           fi
 
-      - name: Publish probe results
+      - name: Upload probe results
         if: always()
-        run: |
-          set -e
-          rm -rf ci-probe
-          mkdir -p ci-probe
-          cp -R /tmp/probe-results/. ci-probe/ || true
-          cp /tmp/apt.log ci-probe/apt.log || true
-          git config user.name "Arena Agent"
-          git config user.email "arena-agent@users.noreply.github.com"
-          git add -A ci-probe
-          if git diff --cached --quiet; then echo "no results"; exit 0; fi
-          git commit -m "CI probe results [skip ci]"
-          git pull --rebase origin arena/f716612d-goodnotes
-          git push origin HEAD:arena/f716612d-goodnotes
+        uses: actions/upload-artifact@v4
+        with:
+          name: isim-motion-probe
+          path: /tmp/probe-results/
+          if-no-files-found: warn
