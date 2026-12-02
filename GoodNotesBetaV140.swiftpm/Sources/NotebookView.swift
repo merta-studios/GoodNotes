@@ -1232,6 +1232,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var panVelocity: CGPoint = .zero
     private var panSampleTime: TimeInterval = 0
     private var fingers: [UITouch: CGPoint] = [:]
+    /// V140: last known finger position, kept after `touchesMoved` returns. The probe samples on a
+    /// display link, which runs between touch callbacks — reading `fingers` there found nothing,
+    /// which is why both earlier recordings had `fin` empty and `src` stuck at 0.
+    private var lastFingerScreenPoint: CGPoint?
+    private var lastFingerAt: CFTimeInterval = 0
     private var gestureHadMultipleFingers = false
     private var pencilIntentUntil: TimeInterval = 0
     private var pencilPosition: CGPoint = .zero
@@ -2478,14 +2483,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let paper = self.pageFrame
             let visible = self.currentMetalPageScreenFrame(usePresentation: true)
             let overlay = self.selectionOverlay.paper
-            let finger = self.fingers.values.first
+            // A finger counts as present while it has moved recently; `fingers` itself is only
+            // populated during `touchesMoved`, so it is useless at display-link time.
+            let fingerIsDown = self.lastFingerScreenPoint != nil &&
+                (CACurrentMediaTime() - self.lastFingerAt) < 0.12
+            let finger = fingerIsDown ? self.lastFingerScreenPoint : nil
             return LatencyRecorder.Geometry(ink: ink,
                                             paper: paper,
                                             paperVisible: visible,
                                             overlay: overlay,
                                             finger: finger,
                                             inkAge: 0,
-                                            paperAge: 0)
+                                            paperAge: 0,
+                                            inkToScreen: 0)
         }
         // The source column comes from the live gesture state, not from the scroll callback.
         // A pinch also fires `scrollViewDidScroll`, which is why V136 reported "0 pinch" for a
@@ -21201,7 +21211,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         let oldFingers = fingers
-        for touch in touches where fingers[touch] != nil { fingers[touch] = touch.location(in: self) }
+        for touch in touches where fingers[touch] != nil {
+            fingers[touch] = touch.location(in: self)
+            lastFingerScreenPoint = touch.location(in: self)
+            lastFingerAt = CACurrentMediaTime()
+        }
         let positions = Array(fingers.values)
         let scrollViewPinchActive = fingerScrollView.superview != nil && (
             fingerScrollView.isZooming ||
