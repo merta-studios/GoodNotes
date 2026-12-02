@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static contract & delimiter-balance verification for GoodNotesBetaV137."""
+"""Static contract & delimiter-balance verification for GoodNotesBetaV138."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APP_DIR = ROOT / "GoodNotesBetaV137.swiftpm"
+APP_DIR = ROOT / "GoodNotesBetaV138.swiftpm"
 SRC_DIR = APP_DIR / "Sources"
 
 
@@ -132,37 +132,58 @@ def check_swift_delimiters(path: pathlib.Path) -> None:
 
 
 def main() -> int:
-    assert read(ROOT / "VERSION").strip() == "137", "VERSION must be 137"
-    assert APP_DIR.is_dir(), "GoodNotesBetaV137.swiftpm must exist"
+    assert read(ROOT / "VERSION").strip() == "138", "VERSION must be 138"
+    assert APP_DIR.is_dir(), "GoodNotesBetaV138.swiftpm must exist"
     nb = read(SRC_DIR / "NotebookView.swift")
     metal = read(SRC_DIR / "MetalVectorCanvasView.swift")
-    app = read(SRC_DIR / "GoodNotesBetaV137App.swift")
+    app = read(SRC_DIR / "GoodNotesBetaV138App.swift")
 
-    # V137 native rubber-band/zoom-bounce fix: follow the real presentation
-    # rectangle, never mirror a guessed CAAnimation and never write the final
-    # model while UIKit animates the paper.
+    # V138 native rubber-band/zoom-bounce fix: follow the real presentation
+    # rectangle of the actual paper sheet and keep the already-rendered Metal
+    # drawable composited. No per-frame redraw, no drawable present and no
+    # destination model while UIKit animates the paper.
     for needle in [
         "private var nativePaperMotionActive = false",
         "private var nativePaperMotionStableFrames = 0",
         "private var nativePaperMotionSawActivity = false",
+        "private var fingerGestureExceededLimits = false",
         "private func startNativePaperMotionFollowing()",
         "private func tickNativePaperMotion()",
         "private func finishNativePaperMotion()",
         "private func resumeLiveFingerMotionIfNeeded()",
         "private func nativePresentationPageFrame() -> CGRect",
+        "activePaperSheet.layer.presentation()",
+        "sheetPres.convert(sheetPres.bounds, to: selfPres)",
         "nativePaperMotionActive = true",
         "if nativePaperMotionActive {\n            tickNativePaperMotion()",
         "paperMotion.setCurrent(rect, notify: false)",
         "applyPaperMotionFrame(rect)",
         "let model = livePageScreenFrame()",
-        "nativePaperMotionStableFrames >= 3",
+        "let requiredStableFrames = nativePaperMotionSawActivity ? 3 : 8",
         "elapsed > 5.0",
         "guard paperMotionOwnsConsumers, !nativePaperMotionActive else { return }",
         "if paperMotionOwnsConsumers || nativePaperMotionActive { return }",
         "guard !paperMotionOwnsConsumers || nativePaperMotionActive else { return }",
         "resumeLiveFingerMotionIfNeeded()",
+        "fingerGestureExceededLimits = true",
+        "let elasticZoom = scrollView.isZoomBouncing ||",
+        "if !elasticZoom,\n           let pinch = scrollView.pinchGestureRecognizer,",
     ]:
-        assert needle in nb, f"Missing V137 native-motion contract: {needle}"
+        assert needle in nb, f"Missing V138 native-motion contract: {needle}"
+
+    # The whole point of V138: no Metal redraw during the native bounce.
+    for needle in [
+        "private func compositeMetalCanvas(to live: CGRect)",
+        "compositeMetalCanvas(to: rect)",
+        "if isMetalEngineActive {\n            // V138: transform-only.",
+        "renderMetalPageRectInSelf(finalFrame, syncWithTransaction: true)",
+        "private func updateMetalNavigationTransform()",
+    ]:
+        assert needle in nb, f"Missing V138 transform-only contract: {needle}"
+    assert "renderMetalPageRectInSelf(rect, syncWithTransaction: true)" not in nb, (
+        "V138 must not synchronously redraw Metal while native motion owns the paper")
+    assert "pencilKitProjection.setPageFrame(\n                rect, viewport: canvasRect,\n                allowsHighResolutionRefresh: false)" not in nb, (
+        "V138 must not retarget the hosted PencilKit projection during native motion")
 
     # V134 ordinary pan/pinch remains the live affine-composited path.
     for needle in [
@@ -205,7 +226,7 @@ def main() -> int:
     for needle in [
         "let nativeRelease = !isAnimatingPageJump && !paperMotion.isAnimating &&",
         "if nativeRelease {\n                    needsFingerInsetSettle = true\n                    startNativePaperMotionFollowing()",
-        "if !nativePaperMotionActive && !paperMotionOwnsConsumers {\n                settleFingerScrollViewInsets(animated: true)",
+        "if !isFingerNavigationActive,\n               !nativePaperMotionActive, !paperMotionOwnsConsumers {\n                settleFingerScrollViewInsets(animated: true)",
         "if nativePaperMotionActive || paperMotionOwnsConsumers {",
     ]:
         assert needle in nb, f"Missing native-release handoff: {needle}"
@@ -223,7 +244,7 @@ def main() -> int:
         "private func updateLaserVisibleRegion()",
         "private func syncRulerOverlayGeometry()",
         "selectionOverlay.paper = rect",
-        "pencilKitProjection.setPageFrame(\n                rect, viewport: canvasRect,",
+        "pencilKitProjection.setPageFrame(\n                    finalFrame, viewport: canvasRect,",
         "if isZoomViewActive { syncZoomOverviewOverlay() }",
         "if editingTextStrokeID != nil { layoutActiveTextEditor() }",
     ]:
@@ -232,10 +253,10 @@ def main() -> int:
     # The synchronous transactional Metal API remains the rendering primitive.
     assert "func updatePageScreenFrame(" in metal, (
         "MetalVectorCanvasView must retain the synchronous same-transaction path")
-    assert "struct GoodNotesBetaV137App: App" in app
+    assert "struct GoodNotesBetaV138App: App" in app
 
     check_swift_delimiters(SRC_DIR / "NotebookView.swift")
-    print("OK: V137 native rubber-band/zoom-bounce contract, V134 compatibility, balanced delimiters")
+    print("OK: V138 transform-only rubber-band/zoom-bounce, V134 compatibility, balanced delimiters")
     return 0
 
 
