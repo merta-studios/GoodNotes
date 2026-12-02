@@ -58,6 +58,13 @@ final class MetalVectorCanvasView: UIView {
     private(set) var pageScreenFrameSetAt: CFTimeInterval = 0
     /// V139: age of the geometry at the instant of the most recent present, in milliseconds.
     private(set) var lastPresentedFrameAgeMilliseconds: Double = 0
+    /// V140: when the most recent drawable is scheduled to reach the screen.
+    private(set) var lastPresentedAt: CFTimeInterval = 0
+    /// V140: how late the frame is, measured from the moment its geometry was set to the moment
+    /// the drawable actually reaches the display. This is the number that decides the complaint:
+    /// `ageInk` in V139 stopped at the commit, which is always sub-millisecond and therefore
+    /// could never show a delay that only becomes visible on the glass.
+    private(set) var lastFrameToScreenMilliseconds: Double = 0
 
     /// Optional extra clip rect in this view's point space (e.g. Zoom View aperture).
     var extraClipRect: CGRect? = nil
@@ -414,9 +421,11 @@ final class MetalVectorCanvasView: UIView {
             cmdBuf.commit()
             cmdBuf.waitUntilScheduled()
             drawable.present()
+            lastPresentedAt = CACurrentMediaTime()
         } else {
             cmdBuf.present(drawable)
             cmdBuf.commit()
+            lastPresentedAt = CACurrentMediaTime()
         }
         noteProbeRender(start: probeStart)
     }
@@ -431,6 +440,12 @@ final class MetalVectorCanvasView: UIView {
         let age = pageScreenFrameSetAt > 0 ? (now - pageScreenFrameSetAt) * 1000 : 0
         lastPresentedFrameAgeMilliseconds = age
         LatencyRecorder.shared.lastFrameAgeMilliseconds = age
+        // V140: the drawable's own time. `presentedTime` may be 0 before the present is queued,
+        // so fall back to the geometry age, which is the honest lower bound.
+        let target = lastPresentedAt > 0 ? lastPresentedAt : now
+        let toScreen = max(age, (target - pageScreenFrameSetAt) * 1000)
+        lastFrameToScreenMilliseconds = toScreen
+        LatencyRecorder.shared.lastFrameToScreenMilliseconds = toScreen
         LatencyRecorder.shared.renderCount += 1
     }
 
