@@ -1281,6 +1281,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var ownedMotionLink: CADisplayLink?
     private var ownedMotionLastTime: CFTimeInterval = 0
     private var ownedNavigationActive = false
+    private var ownedElasticPencilReturn = false
+    private var zoomNavigationPencilLocked = false
+    private var zoomAreaPencilReturn = false
+    private var zoomOverviewGestureActive = false
+    private var zoomPanelGestureActive = false
     private var ownedApplyingFrame = false
     private var ownedRawOffset = CGPoint.zero
     private var ownedVelocity = CGPoint.zero
@@ -13388,7 +13393,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V99 (#7): Never begin any canvas gesture (pan/pinch/dock/tap) while a large modal is open.
         if hasActiveModalWindow { return false }
         if gestureRecognizer === ownedPan || gestureRecognizer === ownedPinch {
-            return !fingerScrollView.shouldBlockFingerNavigation &&
+            return zoomAreaGestureRect == nil && !fingerScrollView.shouldBlockFingerNavigation &&
                 !fingerScrollView.shouldPassThroughAllTouches && !externalDropActive
         }
         if let canvasPinch, gestureRecognizer === canvasPinch {
@@ -14182,7 +14187,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if fingerScrollView.isDecelerating {
                 fingerScrollView.setContentOffset(fingerScrollView.contentOffset, animated: false)
             }
-            stopOwnedMotion()
+            // Cancel free glide immediately; preserve only an actual
+            // out-of-bounds return while Pencil writes.
+            let current = fingerScrollView.contentOffset
+            let z = fingerScrollView.zoomScale
+            let limit = ownedLimits(z, current)
+            let elastic = ownedNavigationActive &&
+                (z < 1 - 0.0003 || z > effectiveMaximumZoom + 0.0003 ||
+                 hypot(current.x - limit.x, current.y - limit.y) > 0.2)
+            ownedElasticPencilReturn = elastic
+            if elastic {
+                if ownedMotionLink == nil { ownedVelocity = .zero; ownedZoomVelocity = 0; startOwnedMotion() }
+                if abs(current.x - limit.x) < 0.2 { ownedVelocity.x = 0 }
+                if abs(current.y - limit.y) < 0.2 { ownedVelocity.y = 0 }
+                if z >= 1 && z <= effectiveMaximumZoom { ownedZoomVelocity = 0 }
+            } else {
+                stopOwnedMotion()
+                finishMetalCompositingNavigation()
+            }
+            prepareZoomAreaForPencil()
             ownedPan?.isEnabled = false
             ownedPinch?.isEnabled = false
             fingerScrollView.panGestureRecognizer.isEnabled = false
@@ -14196,8 +14219,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionBar.isUserInteractionEnabled = false
             pagesSidebar.isUserInteractionEnabled = false
         } else {
-            ownedPan?.isEnabled = true
-            ownedPinch?.isEnabled = true
+            zoomNavigationPencilLocked = false
+            zoomViewPanel.setFingerNavigationEnabled(true)
+            zoomOverviewOverlay.setNavigationEnabled(true)
+            ownedPan?.isEnabled = zoomAreaGestureRect == nil
+            ownedPinch?.isEnabled = zoomAreaGestureRect == nil
             fingerScrollView.panGestureRecognizer.isEnabled = false
             fingerScrollView.pinchGestureRecognizer?.isEnabled = false
             rulerGesture?.isEnabled = true
@@ -15664,8 +15690,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let minBotY: CGFloat = pages.count > 1 ? max(24, (canvasRect.height - lastH) / 2) : 0
         let edgeY = edgeOverscrollInset(scaled: scaledHeight, viewport: canvasRect.height,
                                         zoomScale: zoomScale, fraction: 0.38)
-        let topY = max(minTopY, edgeY)
-        let botY = max(minBotY, edgeY)
+        let lowZoomProgress = min(1, max(0, (zoomScale - 1) / 0.65))
+        let lowZoomFade = 1 - lowZoomProgress * lowZoomProgress * (3 - 2 * lowZoomProgress)
+        let extra = canvasRect.height * 0.20 * lowZoomFade
+        let topY = max(minTopY, edgeY + extra)
+        let botY = max(minBotY, edgeY + extra)
         // V89: Reserve keyboard height in bottom inset so Text editing can pan
         // the canvas upward without EVER zooming.
         return UIEdgeInsets(top: topY, left: leftInset, bottom: botY + activeKeyboardHeight, right: rightInset)
@@ -15980,7 +16009,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedVelocity = .zero
         ownedZoomVelocity = 0
         if !ownedNavigationActive {
+            if isZoomViewActive, zoomAreaSettleLink != nil {
+                stopZoomAreaSettle()
+                let bx = zoomDocBoundsX
+                zoomViewState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
+                                    docMinX: bx.minX, docMaxX: bx.maxX)
+                syncZoomOverviewOverlay()
+                syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
+            }
             cancelPaperMotionForGesture()
+            // Establish the drawable at the actual live paper frame before the
+            // first gesture, including an initially empty scene. A pending
+            // asynchronous startup frame must not become the compositing base.
+            if isMetalEngineActive { renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true) }
             fingerInsetSettleRetry?.invalidate()
             fingerInsetSettleRetry = nil
             idleHighResFocusTimer?.invalidate()
@@ -16009,6 +16050,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         syncingFingerScrollView = false
         ownedApplyingFrame = false
         adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+        if isZoomViewActive { syncZoomOverviewOverlay() }
         CATransaction.commit()
     }
 
@@ -16035,7 +16077,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 x: ownedRubber(ownedRawOffset.x, target: limit.x, dimension: canvasRect.width),
                 y: ownedRubber(ownedRawOffset.y, target: limit.y, dimension: canvasRect.height)), zoom: z)
         case .ended, .cancelled, .failed:
-            guard ownedNavigationActive else { return }
+            guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
             if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed { return }
             let v = gesture.velocity(in: self)
             let limit = ownedLimits(fingerScrollView.zoomScale, ownedRawOffset)
@@ -16087,7 +16129,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // when the fingers stay still; settle excess only after release.
             applyOwnedFrame(offset: raw, zoom: z)
         case .ended, .cancelled, .failed:
-            guard ownedNavigationActive else { return }
+            guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
             if let pan = ownedPan, pan.state == .began || pan.state == .changed {
                 ownedHasPinchAnchor = false
                 ownedRebasePan()
@@ -16118,6 +16160,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedMotionLink = nil
         ownedMotionLastTime = 0
         ownedNavigationActive = false
+        ownedElasticPencilReturn = false
         fingerGestureExceededLimits = false
         ownedHasPinchAnchor = false
         ownedPinchTouchCount = 0
@@ -16150,7 +16193,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func stepOwnedMotion(_ link: CADisplayLink) {
-        guard ownedNavigationActive, !isPencilCanvasLocked, !externalDropActive else {
+        guard ownedNavigationActive, (!isPencilCanvasLocked || ownedElasticPencilReturn), !externalDropActive else {
             stopOwnedMotion()
             return
         }
@@ -16176,12 +16219,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let k = CGFloat(-1000 * log(decelerationRate))
         if abs(offset.x - target.x) > 0.001 {
             ownedSpring(&offset.x, velocity: &ownedVelocity.x, target: target.x, dt: dt)
+        } else if isPencilCanvasLocked {
+            ownedVelocity.x = 0
         } else {
             offset.x += ownedVelocity.x * (1 - decay) / k
             ownedVelocity.x *= decay
         }
         if abs(offset.y - target.y) > 0.001 {
             ownedSpring(&offset.y, velocity: &ownedVelocity.y, target: target.y, dt: dt)
+        } else if isPencilCanvasLocked {
+            ownedVelocity.y = 0
         } else {
             offset.y += ownedVelocity.y * (1 - decay) / k
             ownedVelocity.y *= decay
@@ -27172,7 +27219,11 @@ extension NotebookView: UITextViewDelegate {
         }
 
         // Upper Overview Green Box & Return Margin Line callbacks
-        zoomOverviewOverlay.onZoomBoxBegin = { [weak self] in self?.beginZoomAreaGesture() }
+        zoomOverviewOverlay.onZoomBoxBegin = { [weak self] in
+            guard let self, !self.zoomNavigationPencilLocked else { return }
+            self.zoomOverviewGestureActive = true
+            self.beginZoomAreaGesture()
+        }
         zoomOverviewOverlay.onDragZoomBoxDelta = { [weak self] delta in
             guard let self, self.isZoomViewActive else { return }
             let docW = max(1, self.documentFrame.width)
@@ -27183,8 +27234,9 @@ extension NotebookView: UITextViewDelegate {
             self.pinchZoomArea(scale: 1 / scale, anchor: CGPoint(x: 0.5, y: 0.5))
         }
         zoomOverviewOverlay.onZoomBoxEnd = { [weak self] in
-            guard let self else { return }
-            self.endZoomAreaGesture()
+            guard let self, !self.zoomNavigationPencilLocked else { return }
+            self.zoomOverviewGestureActive = false
+            if !self.zoomPanelGestureActive { self.endZoomAreaGesture() }
         }
         zoomOverviewOverlay.onDragMarginLineX = { [weak self] screenX in
             guard let self, self.isZoomViewActive else { return }
@@ -27358,7 +27410,11 @@ extension NotebookView: UITextViewDelegate {
             self.interactionFeedback(btn, pencil: wasPencil)
             self.dismissZoomAutoAdvancePreview()
         }
-        zoomViewPanel.onZoomAreaGestureBegan = { [weak self] in self?.beginZoomAreaGesture() }
+        zoomViewPanel.onZoomAreaGestureBegan = { [weak self] in
+            guard let self, !self.zoomNavigationPencilLocked else { return }
+            self.zoomPanelGestureActive = true
+            self.beginZoomAreaGesture()
+        }
         zoomViewPanel.onZoomAreaPanDelta = { [weak self] delta in
             self?.panZoomAreaByScreenDelta(delta)
         }
@@ -27371,13 +27427,14 @@ extension NotebookView: UITextViewDelegate {
                                 y: max(0, min(1, anchor.y / area.height))))
         }
         zoomViewPanel.onZoomAreaGestureEnded = { [weak self] velocity in
-            guard let self else { return }
+            guard let self, !self.zoomNavigationPencilLocked else { return }
             let area = self.zoomViewPanel.zoomArea.bounds
             let rect = self.zoomViewState.zoomRectDoc
             self.zoomAreaReleaseVelocity = CGPoint(
                 x: -velocity.x / max(1, area.width) * rect.width,
                 y: -velocity.y / max(1, area.height) * rect.height)
-            self.endZoomAreaGesture()
+            self.zoomPanelGestureActive = false
+            if !self.zoomOverviewGestureActive { self.endZoomAreaGesture() }
         }
         zoomViewPanel.onPencilBeganInZoomArea = { [weak self] touch, locInZoom, inBluePreview in
             self?.beginZoomAreaPencilTouch(touch, locInZoom: locInZoom, inBluePreview: inBluePreview)
@@ -27497,6 +27554,12 @@ extension NotebookView: UITextViewDelegate {
             // Zoom View has been closed.
             stopZoomAreaSettle()
             zoomAreaGestureRect = nil
+            zoomOverviewGestureActive = false
+            zoomPanelGestureActive = false
+            if !isPencilCanvasLocked {
+                ownedPan?.isEnabled = true
+                ownedPinch?.isEnabled = true
+            }
             zoomSliceWorkItem?.cancel()
             zoomSliceWorkItem = nil
             zoomHandoffClearWork?.cancel()
@@ -27813,10 +27876,24 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func beginZoomAreaGesture() {
-        guard isZoomViewActive else { return }
+        guard isZoomViewActive, !zoomNavigationPencilLocked else { return }
+        let first = zoomAreaGestureRect == nil
         let raw = rawZoomAreaRect(from: zoomViewState.zoomRectDoc, anchor: zoomAreaPinchAnchor)
         stopZoomAreaSettle()
         zoomAreaGestureRect = raw
+        if first {
+            if ownedNavigationActive {
+                let z = min(effectiveMaximumZoom, max(1, fingerScrollView.zoomScale))
+                let offset = ownedLimits(z, fingerScrollView.contentOffset)
+                applyOwnedFrame(offset: offset, zoom: z)
+            }
+            stopOwnedMotion()
+            finishMetalCompositingNavigation()
+            // A finger on the lower area or the green box owns navigation,
+            // including when another finger is on the overview simultaneously.
+            ownedPan?.isEnabled = false
+            ownedPinch?.isEnabled = false
+        }
     }
 
     private func publishZoomAreaGesture(_ raw: CGRect) {
@@ -27862,6 +27939,10 @@ extension NotebookView: UITextViewDelegate {
     private func endZoomAreaGesture() {
         guard let raw = zoomAreaGestureRect else { return }
         zoomAreaGestureRect = nil
+        if !zoomNavigationPencilLocked && !isPencilCanvasLocked {
+            ownedPan?.isEnabled = true
+            ownedPinch?.isEnabled = true
+        }
         let rect = zoomViewState.zoomRectDoc
         let limits = zoomAreaWidthLimits()
         let width = min(limits.max, max(limits.min, rect.width))
@@ -27904,9 +27985,30 @@ extension NotebookView: UITextViewDelegate {
         zoomAreaSettleLink = link
     }
 
+    private func prepareZoomAreaForPencil() {
+        guard isZoomViewActive, !zoomNavigationPencilLocked else { return }
+        zoomNavigationPencilLocked = true
+        zoomOverviewGestureActive = false
+        zoomPanelGestureActive = false
+        if zoomAreaGestureRect != nil { endZoomAreaGesture() }
+        var legal = zoomViewState
+        let bx = zoomDocBoundsX
+        legal.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
+                    docMinX: bx.minX, docMaxX: bx.maxX)
+        let rect = zoomViewState.zoomRectDoc
+        let out = abs(rect.minX - legal.zoomRectDoc.minX) > 0.00001 ||
+            abs(rect.minY - legal.zoomRectDoc.minY) > 0.00001 ||
+            abs(rect.width - legal.zoomRectDoc.width) > 0.00001
+        zoomAreaPencilReturn = out && zoomAreaSettleLink != nil
+        if !zoomAreaPencilReturn { stopZoomAreaSettle() }
+        zoomViewPanel.setFingerNavigationEnabled(false)
+        zoomOverviewOverlay.setNavigationEnabled(false)
+    }
+
     private func stopZoomAreaSettle() {
         zoomAreaSettleLink?.invalidate()
         zoomAreaSettleLink = nil
+        zoomAreaPencilReturn = false
         zoomAreaSettleTarget = nil
         zoomAreaSettleLastTime = 0
         zoomAreaReleaseVelocity = .zero
@@ -27934,12 +28036,16 @@ extension NotebookView: UITextViewDelegate {
         let k = CGFloat(-1000 * log(0.9965))
         if abs(rect.minX - legal.zoomRectDoc.minX) > 0.000001 {
             ownedSpring(&rect.origin.x, velocity: &zoomAreaSettleVelocity.x, target: legal.zoomRectDoc.minX, dt: dt)
+        } else if zoomNavigationPencilLocked {
+            zoomAreaSettleVelocity.x = 0
         } else {
             rect.origin.x += zoomAreaSettleVelocity.x * (1 - decay) / k
             zoomAreaSettleVelocity.x *= decay
         }
         if abs(rect.minY - legal.zoomRectDoc.minY) > 0.000001 {
             ownedSpring(&rect.origin.y, velocity: &zoomAreaSettleVelocity.y, target: legal.zoomRectDoc.minY, dt: dt)
+        } else if zoomNavigationPencilLocked {
+            zoomAreaSettleVelocity.y = 0
         } else {
             rect.origin.y += zoomAreaSettleVelocity.y * (1 - decay) / k
             zoomAreaSettleVelocity.y *= decay
@@ -28402,6 +28508,7 @@ extension NotebookView: UITextViewDelegate {
     private func beginZoomAreaPencilTouch(_ touch: UITouch, locInZoom: CGPoint, inBluePreview: Bool) {
         guard isZoomViewActive, !isReadOnlyMode, tool != .drawShape,
               !consumedWindowTouches.contains(touch) else { return }
+        prepareZoomAreaForPencil()
         dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
         // V107 (#4): Writing inside the left-35% Blue Auto-Advance box jumps IMMEDIATELY
         // with ZERO horizontal or vertical sliding animation so your stroke lands cleanly!
@@ -28442,6 +28549,13 @@ extension NotebookView: UITextViewDelegate {
         }
         isZoomAreaDrawing = true
         touchesBegan([touch], with: nil)
+        if !isAnyActivePencilCanvasGesture {
+            // A rejected/consumed touch must not leave navigation locked.
+            isZoomAreaDrawing = false
+            zoomNavigationPencilLocked = false
+            zoomViewPanel.setFingerNavigationEnabled(true)
+            zoomOverviewOverlay.setNavigationEnabled(true)
+        }
     }
 
     private func drawZoomAreaLiveStroke(in ctx: CGContext, bounds: CGRect) {

@@ -220,8 +220,10 @@ struct ZoomViewState {
             return false
         }
         let previewW = zoomRectDoc.width * 0.35
-        let atRightEdge = (lastWrittenMaxXDoc >= activePageMaxX - zoomRectDoc.width * 0.16) ||
-                          (zoomRectDoc.maxX >= activePageMaxX - 0.012)
+        // The box reaching the edge is not the same as the writing reaching it.
+        // Keep the continuation preview on this line until ink reaches the edge.
+        let atRightEdge = zoomRectDoc.maxX >= activePageMaxX &&
+            lastWrittenMaxXDoc >= activePageMaxX - min(0.002, zoomRectDoc.width * 0.02)
         if atRightEdge {
             let nextY = zoomRectDoc.minY +
                 effectiveReturnLineStepNorm(docWidthMM: docWidthMM, automaticStep: automaticStep)
@@ -269,7 +271,7 @@ struct ZoomViewState {
         let desiredTarget = lastWrittenMaxXDoc - previewW * 0.25
         let minTarget = zoomRectDoc.minX + zoomRectDoc.width * 0.08
         let maxTarget = activePageMaxX - zoomRectDoc.width + zoomRectDoc.width * Self.edgeOverhangFraction
-        let clampedTarget = max(minTarget, min(maxTarget, desiredTarget))
+        let clampedTarget = min(maxTarget, max(minTarget, desiredTarget))
         guard clampedTarget > zoomRectDoc.minX + 0.004 else {
             return autoAdvancePreviewActive
         }
@@ -320,6 +322,13 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
     private lazy var boxPinch = UIPinchGestureRecognizer(target: self, action: #selector(handleBoxPinch(_:)))
     private lazy var marginPan = UIPanGestureRecognizer(target: self, action: #selector(handleMarginPan(_:)))
     private lazy var rightMarginPan = UIPanGestureRecognizer(target: self, action: #selector(handleRightMarginPan(_:)))
+
+    func setNavigationEnabled(_ enabled: Bool) {
+        boxPan.isEnabled = enabled
+        boxPinch.isEnabled = enabled
+        marginPan.isEnabled = enabled
+        rightMarginPan.isEnabled = enabled
+    }
 
     private var lastPanPoint: CGPoint = .zero
     private var lastPinchScale: CGFloat = 1.0
@@ -686,6 +695,11 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     private lazy var lowerBarDrag = UIPanGestureRecognizer(target: self, action: #selector(handleLowerBarDrag(_:)))
     private lazy var zoomPan = UIPanGestureRecognizer(target: self, action: #selector(handleZoomPan(_:)))
     private lazy var zoomPinch = UIPinchGestureRecognizer(target: self, action: #selector(handleZoomPinch(_:)))
+
+    func setFingerNavigationEnabled(_ enabled: Bool) {
+        zoomPan.isEnabled = enabled
+        zoomPinch.isEnabled = enabled
+    }
 
     private var dragStartZoomH: CGFloat = 0
     private var dragStartPalmH: CGFloat = 0
