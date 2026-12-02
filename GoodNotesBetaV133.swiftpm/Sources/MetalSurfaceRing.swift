@@ -34,7 +34,7 @@ import IOSurface
 ///     together", called the no-flicker property;
 ///   * GPUI #601 — drawable acquisition is where refreshes are lost.
 ///
-/// So every frame here that tries to out-time the compositor was doomed: there is no ordering of
+/// So every frame here that tried to out-time the compositor was doomed: there is no ordering of
 /// `commit` / `waitUntilScheduled` / `present` that makes a drawable behave like a layer property.
 ///
 /// WHAT CHANGED
@@ -42,6 +42,10 @@ import IOSurface
 /// The scene is rendered into an `IOSurface`-backed texture from a ring, and the finished surface
 /// is handed to a plain `CALayer.contents` in the transaction of the event. Pixels and geometry
 /// then commit together, by construction — the same mechanism that makes the paper lag-free.
+///
+/// IMPORTANT: `contents` is only meaningful on a plain `CALayer`. The view that displays these
+/// surfaces therefore must NOT be backed by `CAMetalLayer` — writing `contents` on a Metal layer is
+/// undefined and crashes on launch. `MetalVectorCanvasView` supplies that plain layer.
 ///
 /// Nothing else changed: same pipelines, same shaders, same stencil states, same MSAA, same
 /// clipping and same scene encoding. Only the *destination* texture and the *presentation* path are
@@ -146,9 +150,12 @@ final class MetalSurfaceRing {
 
     /// Hands the finished surface to the layer as `contents`, inside the caller's transaction.
     ///
-    /// `contents` is a layer property, so this commits together with the paper's position. The
-    /// surface is released again once the compositor has finished with it.
-    func present(index: Int, on layer: CALayer) {
+    /// `contents` is a layer property, so this commits together with the paper's position.
+    ///
+    /// The surface is released again only after the completion handler the caller registered on
+    /// the command buffer has run *and* the compositor has had a frame to pick it up, so a surface
+    /// is never recycled while still on screen.
+    func present(index: Int, on layer: CALayer, afterGPU: @escaping () -> Void) {
         lock.lock()
         guard slots.indices.contains(index) else {
             lock.unlock()
@@ -160,14 +167,14 @@ final class MetalSurfaceRing {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.contents = surface
-        // The surface ring is fixed-size; keep the mapping 1:1 with the layer's pixel bounds.
+        // The ring is exactly drawable-sized, so 1:1 mapping to the layer's pixel bounds.
         layer.contentsGravity = .resize
-        layer.contentsScale = layer.contentsScale
         CATransaction.commit()
 
-        // Release a few frames later: the compositor may still be reading this surface. A short
-        // delay is enough and never blocks the caller.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+        // Recycle once the GPU has finished AND the compositor has had a chance to read it. A
+        // fixed short delay after GPU completion is enough (the window server copies/retains the
+        // surface during that frame) and never blocks the caller.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self else { return }
             self.lock.lock()
             if self.slots.indices.contains(index) { self.slots[index].inUse = false }

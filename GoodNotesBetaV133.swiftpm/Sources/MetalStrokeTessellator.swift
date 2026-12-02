@@ -2311,26 +2311,13 @@ final class MetalLiveStrokeCompiler {
     private var cachedStroke: InkStroke?
     private var cachedCompiled: MetalCompiledStroke?
 
-    // Incremental prefix cache for long freehand ballpoint strokes.
-    private var prefixStrokeID: UUID?
-    private var prefixAspect: CGFloat = 0
-    private var prefixSampleCount: Int = 0
-    private var prefixCapsules: [MetalCapsuleInstance] = []
-    private var prefixBounds: CGRect = .null
-
     func reset() {
         cachedStrokeID = nil
         cachedStroke = nil
         cachedCompiled = nil
-        clearPrefix()
     }
 
-    private func clearPrefix() {
-        prefixStrokeID = nil
-        prefixSampleCount = 0
-        prefixCapsules.removeAll(keepingCapacity: true)
-        prefixBounds = .null
-    }
+
 
     func compileLive(_ stroke: InkStroke, aspect: CGFloat) -> MetalCompiledStroke? {
         if let prev = cachedStroke, let comp = cachedCompiled,
@@ -2358,20 +2345,12 @@ final class MetalLiveStrokeCompiler {
         // A stroke is cheap to tessellate in full (~0.3 ms for a very long one) and it is the only
         // way the geometry is a single continuous curve. So the incremental splice is gone; every
         // frame compiles the stroke from scratch.
-        let isIncrementalBallpoint = false
-
-        if isIncrementalBallpoint {
-            if let inc = compileIncrementalBallpoint(stroke, aspect: aspect) {
-                cachedStrokeID = stroke.id
-                cachedAspect = aspect
-                cachedStroke = stroke
-                cachedCompiled = inc
-                return inc
-            }
-        } else {
-            if prefixStrokeID != nil { clearPrefix() }
-        }
-
+        // V133: the dead branch is GONE, not just switched off.
+        //
+        // It used to read `let isIncrementalBallpoint = false` and keep the whole splice path
+        // behind it. The compiler flagged `compileIncrementalBallpoint(...)` as "will never be
+        // executed", and dead code that looks live is how the seam bug survived unnoticed for so
+        // long. The function header keeps the original analysis above.
         let compiled = MetalStrokeTessellator.compile(stroke, aspect: aspect, isLive: true)
         cachedStrokeID = stroke.id
         cachedAspect = aspect
@@ -2380,87 +2359,7 @@ final class MetalLiveStrokeCompiler {
         return compiled
     }
 
-    private func compileIncrementalBallpoint(_ stroke: InkStroke, aspect: CGFloat) -> MetalCompiledStroke? {
-        let count = stroke.samples.count
-        let safetyTail = 10
-        let targetFreeze = max(0, count - safetyTail)
 
-        // Reset or advance the frozen prefix in chunks of 24 samples so smoothing & Catmull-Rom
-        // tangents stay 100% identical to full compilation while keeping per-touch cost O(1).
-        let canReusePrefix = prefixStrokeID == stroke.id &&
-            abs(prefixAspect - aspect) < 1e-4 &&
-            prefixSampleCount > 0 &&
-            prefixSampleCount <= targetFreeze &&
-            (targetFreeze - prefixSampleCount) < 28
-
-        if !canReusePrefix {
-            // Build fresh full compile once per 28 new samples and snapshot its prefix.
-            guard let full = MetalStrokeTessellator.compile(stroke, aspect: aspect, isLive: true) else {
-                return nil
-            }
-            if targetFreeze >= 16 {
-                var prefixStroke = stroke
-                prefixStroke.samples = Array(stroke.samples.prefix(targetFreeze))
-                if let pComp = MetalStrokeTessellator.compile(prefixStroke, aspect: aspect, isLive: true),
-                   !pComp.capsules.isEmpty {
-                    // Drop the final 2 capsules of the prefix so the overlap splice stays seamless.
-                    let keepCount = max(0, pComp.capsules.count - 2)
-                    prefixStrokeID = stroke.id
-                    prefixAspect = aspect
-                    prefixSampleCount = targetFreeze
-                    prefixCapsules = Array(pComp.capsules.prefix(keepCount))
-                    prefixBounds = pComp.bounds
-                }
-            }
-            return full
-        }
-
-        // Compile ONLY the short trailing slice (~12–34 samples) and splice onto the frozen prefix!
-        let overlapStart = max(0, prefixSampleCount - 6)
-        var tailStroke = stroke
-        tailStroke.samples = Array(stroke.samples[overlapStart..<count])
-        guard let tailComp = MetalStrokeTessellator.compile(tailStroke, aspect: aspect, isLive: true) else {
-            return MetalStrokeTessellator.compile(stroke, aspect: aspect, isLive: true)
-        }
-
-        // Find the splice point in `tailComp.capsules` closest to the end of `prefixCapsules`.
-        var merged = prefixCapsules
-        merged.reserveCapacity(prefixCapsules.count + tailComp.capsules.count)
-        if let anchor = prefixCapsules.last?.p1 {
-            var bestIdx = 0
-            var bestDist = Float.greatestFiniteMagnitude
-            let searchLimit = min(tailComp.capsules.count, 16)
-            for i in 0..<searchLimit {
-                let d = simd_length_squared(tailComp.capsules[i].p0 - anchor)
-                if d < bestDist {
-                    bestDist = d
-                    bestIdx = i
-                }
-            }
-            if bestIdx < tailComp.capsules.count {
-                // Bridge any micro-gap cleanly so the stroke has zero seam.
-                var firstTail = tailComp.capsules[bestIdx]
-                if simd_length_squared(firstTail.p0 - anchor) > 1e-4 {
-                    firstTail.p0 = anchor
-                }
-                merged.append(firstTail)
-                if bestIdx + 1 < tailComp.capsules.count {
-                    merged.append(contentsOf: tailComp.capsules[(bestIdx + 1)...])
-                }
-            }
-        } else {
-            merged.append(contentsOf: tailComp.capsules)
-        }
-
-        let bounds = prefixBounds.isNull ? tailComp.bounds : prefixBounds.union(tailComp.bounds)
-        return MetalCompiledStroke(
-            sourceID: stroke.id,
-            layer: tailComp.layer,
-            noteParent: stroke.noteParent,
-            bounds: bounds,
-            capsules: merged
-        )
-    }
 
     /// Compiles a tiny 2–5 sample predicted ghost tail starting from the last confirmed sample
     /// so predicted touches NEVER force recompilation of the full confirmed stroke!
