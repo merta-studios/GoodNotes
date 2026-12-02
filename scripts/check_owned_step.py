@@ -25,7 +25,7 @@ struct CGPoint { var x: Double = 0; var y: Double = 0; static let zero = CGPoint
 struct UIScrollView { var zoomScale: Double = 1; var maximumZoomScale: Double = 8; var contentOffset = CGPoint() }
 struct CADisplayLink { var timestamp: Double }
 class Harness {
- var ownedNavigationActive = true, isPencilCanvasLocked = false, externalDropActive = false
+ var ownedNavigationActive = true, isPencilCanvasLocked = false, externalDropActive = false, ownedElasticPencilReturn = false
  var ownedMotionLastTime: Double = 0, ownedZoomVelocity: Double = 0, ownedTargetZoom: Double = 1
  var ownedVelocity = CGPoint(), ownedHasPinchAnchor = false, ownedPinchAnchorDocument = CGPoint()
  var effectiveMaximumZoom: Double = 4, fingerScrollView = UIScrollView()
@@ -51,6 +51,25 @@ for i in 0..<1200 {
 precondition(!h.ownedNavigationActive)
 precondition(h.fingerScrollView.contentOffset.x <= 100)
 precondition(h.fingerScrollView.contentOffset.y <= 100)
+// Pencil during a genuine overscroll must allow that spring to finish while
+// suppressing ordinary in-range momentum on the other axis.
+let pencil = Harness()
+pencil.isPencilCanvasLocked = true
+pencil.ownedElasticPencilReturn = true
+pencil.fingerScrollView.contentOffset = CGPoint(x: 180, y: 20)
+pencil.ownedVelocity = CGPoint(x: -20, y: 300)
+for i in 0..<1200 {
+    if !pencil.ownedNavigationActive { break }
+    pencil.stepOwnedMotion(CADisplayLink(timestamp: Double(i + 1) / 120.0))
+    precondition(abs(pencil.fingerScrollView.contentOffset.y - 20) < 0.000001)
+}
+precondition(!pencil.ownedNavigationActive)
+precondition(abs(pencil.fingerScrollView.contentOffset.x - 100) < 0.2)
+let normalPencil = Harness()
+normalPencil.isPencilCanvasLocked = true
+normalPencil.ownedVelocity = CGPoint(x: 100, y: 0)
+normalPencil.stepOwnedMotion(CADisplayLink(timestamp: 1))
+precondition(!normalPencil.ownedNavigationActive && normalPencil.fingerScrollView.contentOffset.x == 0)
 let z = Harness()
 z.ownedTargetZoom = 4
 z.fingerScrollView.zoomScale = 4.25

@@ -45,6 +45,7 @@ final class Probe {
  var zoomAreaAspect: Double = 2
  var zoomAreaPinchAnchor = CGPoint(x: 0.3, y: 0.6)
  var zoomViewState = ZoomViewState()
+ var zoomNavigationPencilLocked = false
  var zoomAreaSettleTarget: CGRect? = nil
  var zoomAreaSettleVelocity = CGPoint(x:0,y:0)
  var zoomAreaSettleWidthVelocity: Double = 0
@@ -85,6 +86,17 @@ func settle(_ hz: Int) -> CGRect {
  precondition(r.minX >= -0.05001)
  return r
 }
+let writing = Probe()
+writing.zoomNavigationPencilLocked = true
+writing.zoomViewState.zoomRectDoc = CGRect(x:-0.4,y:0.3,width:0.1,height:0.05)
+writing.zoomAreaSettleTarget = CGRect(x:-0.05,y:0.3,width:0.1,height:0.05)
+writing.zoomAreaSettleVelocity = CGPoint(x:0, y:2)
+for i in 0..<1200 {
+ if writing.zoomAreaSettleTarget == nil { break }
+ writing.stepZoomAreaSettle(CADisplayLink(timestamp:Double(i+1)/120.0))
+ precondition(abs(writing.zoomViewState.zoomRectDoc.minY - 0.3) < 0.000001)
+}
+precondition(writing.zoomAreaSettleTarget == nil)
 let page = CGRect(x:50,y:1200,width:450,height:630)
 let anchor = CGPoint(x:0.25,y:0.5)
 let doc = CGSize(width:550,height:2400)
