@@ -546,6 +546,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var metalPresTrackEndTime: CFTimeInterval = 0
     /// V119: hard cap so a pathological animation can never keep the follower alive forever.
     private var metalPresTrackStartTime: CFTimeInterval = 0
+    /// V133: fixed clipping host and overscan frame for the Metal canvas. The canvas is
+    /// deliberately NOT inside `fingerScrollContent`; it stays a screen-space sibling and
+    /// is moved with an affine transform during finger navigation. The drawable and
+    /// `contentsScale` never change during a gesture.
+    private let metalClipView = UIView()
+    private var metalCanvasRestingFrame: CGRect = .zero
+    private var metalCompositingNavigation = false
+    private let metalOverscanFraction: CGFloat = 0.15
+    private let metalRerenderZoomRatio: CGFloat = 1.30
     /// V121: Only a timer is left — it exists purely as a safety net in case UIKit never sends a
     /// delegate callback. All the retry/wants-animation bookkeeping is gone with the settle that
     /// used to animate; settling now never produces visible motion.
@@ -2318,7 +2327,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             pencilKitProjection.isHidden = true
             metalCanvasView.scene = metalPageScene
-            insertSubview(metalCanvasView, aboveSubview: fingerScrollView)
+            // V133: the Metal canvas stays OUTSIDE the scroll content. A fixed clipping host
+            // gives it a stable viewport while its layer is affine-transformed during a
+            // gesture. This is not the V142 reparenting: the scroll view never transforms
+            // the canvas, and the canvas keeps a constant drawable size.
+            metalClipView.backgroundColor = .clear
+            metalClipView.isOpaque = false
+            metalClipView.clipsToBounds = true
+            metalClipView.isUserInteractionEnabled = false
+            insertSubview(metalClipView, aboveSubview: fingerScrollView)
+            metalClipView.addSubview(metalCanvasView)
             zoomViewPanel.metalZoomCanvasView.scene = metalPageScene
             zoomViewPanel.metalZoomCanvasView.isHidden = false
             zoomViewPanel.zoomProjectionView.isHidden = true
@@ -2326,7 +2344,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         selectionOverlay.isHidden = true
         if isMetalEngineActive {
-            insertSubview(selectionOverlay, aboveSubview: metalCanvasView)
+            insertSubview(selectionOverlay, aboveSubview: metalClipView)
         } else {
             insertSubview(selectionOverlay, aboveSubview: fingerScrollView) // Custom Lasso stays above projected/live ink.
         }
@@ -13909,6 +13927,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if arrowheadBarPopover != nil { positionArrowheadBar() }
         refreshFloatingIcon()
         selectionOverlay.frame = bounds
+        layoutMetalCanvasHost()
         syncRulerOverlayGeometry()
         screenshotOverlay?.frame = bounds
         imageCropOverlay?.frame = bounds
@@ -14756,6 +14775,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             updatePencilKitSurfaceGeometry()
             if isMetalEngineActive {
+                // V133: a page switch must render the NEW page once, not transform
+                // the previous page's last drawable.
+                metalCompositingNavigation = false
+                setMetalCanvasTransform(.identity)
                 syncMetalCanvasGeometry(syncWithTransaction: true)
             }
             CATransaction.commit()
@@ -15644,20 +15667,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let activeScreenFrame = presentationAwarePageFrame()
         let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle
         if isMetalEngineActive {
-            // V132 — THE FOLLOWER OWNS FRAMES DURING A GESTURE.
+            // V133 — NATIVE COMPOSITING DURING FINGER NAVIGATION.
             //
-            // `scrollViewDidScroll` / `scrollViewDidZoom` run before UIKit has
-            // committed the scroll layer for this step, so a drawable presented
-            // here lands in a different Core Animation transaction than the paper
-            // and shows one vsync later — on every frame of every drag and pinch.
-            // That is the permanent "everything glides behind the sheet".
+            // The Metal canvas is a screen-space sibling of the scroll view. During
+            // a drag/pinch we do NOT present a new drawable per callback: the
+            // already-rendered layer is affine-transformed onto the live paper rect
+            // in the same Core Animation transaction that moves the paper. The
+            // drawable, `contentsScale`, and the Metal scene stay untouched.
             //
-            // During a gesture the CADisplayLink follower renders from the paper's
-            // presentation geometry inside the frame's own transaction, exactly the
-            // mechanism that already fixed the zoom bounce. The callback must NOT
-            // render as well: two synchronous presents per frame is the V128
-            // stutter, and the later one always wins in the next frame.
-            if metalPresTrackDisplayLink == nil {
+            // The CADisplayLink follower remains only for CA-owned motion (zoom
+            // bounce, inset settle, page jumps), where it is the proven mechanism.
+            if metalPresTrackDisplayLink != nil {
+                // The bounce/settle follower owns this frame.
+            } else if isFingerNavigationActive {
+                metalCompositingNavigation = true
+                updateMetalNavigationTransform()
+            } else if metalCompositingNavigation {
+                finishMetalCompositingNavigation()
+            } else {
                 syncMetalCanvasGeometry(syncWithTransaction: true)
             }
         }
@@ -15725,6 +15752,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lastPinchDistance = nil
         pinchStartDistance = 0
         fingerScrollDidMove = true
+        metalCompositingNavigation = true
         if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
     }
@@ -15762,6 +15790,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoomAnchorDocPoint = nil
             zoomAnchorTouchCount = 0
         }
+        metalCompositingNavigation = true
         if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
         // V107 (#9): Do NOT mutate `scrollView.contentInset` here! Mutating `contentInset.top`
         // inside `scrollViewWillBeginZooming` shifts UIKit's pinch anchor backward by ~1 page!
@@ -15823,14 +15852,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 syncingFingerScrollView = false
             }
         }
-        // V132 — THE FOLLOWER OWNS THE FRAMES.
-        //
-        // Start it before `adopt` so the very first gesture frame is already
-        // rendered from the paper's presentation geometry. `adopt` sees the
-        // running follower and skips its own Metal render, so there is exactly
-        // one present per frame instead of the callback's late second present.
+        // V133: ordinary dragging is composited by transforming the existing
+        // Metal layer. The presentation follower is only needed for CA-owned
+        // motion: zoom bounce, or the rubber-band/inset settle after the finger
+        // has let go. It must not run while a finger actively owns the canvas.
         if isMetalEngineActive {
-            startMetalPresentationTracking(duration: 0.20)
+            if scrollView.isZoomBouncing ||
+                (!isFingerNavigationActive && isCoreAnimationSettling) {
+                startMetalPresentationTracking(duration: 0.20)
+            }
         }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         // V110 (#1): Proactively focus whichever page dominates the viewport while scrolling
@@ -15883,11 +15913,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastMultiTouchZoomOffset = scrollView.contentOffset
             lastMultiTouchZoomScale = scrollView.zoomScale
         }
-        // V132: same single-renderer rule for pinch zoom. The follower must be
-        // running before `adopt` so the callback does not present a second frame.
-        if isMetalEngineActive {
-            startMetalPresentationTracking(duration: 0.20)
-        }
+        // V133: pinch zoom is composited too. The follower is only needed once
+        // UIKit starts the zoom-bounce animation.
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         // V131 — ZOOM BOUNCE: UIScrollView calls `scrollViewDidZoom` only once with
         // the final values while Core Animation animates the paper back to its
@@ -15937,6 +15964,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         guard scrollView === fingerScrollView else { return }
         if !decelerate {
+            finishMetalCompositingNavigation()
             pruneInactiveFingerTouches()
             activateCenteredVisiblePageIfIdle()
             settleFingerScrollViewInsets(animated: true)
@@ -15959,6 +15987,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         guard scrollView === fingerScrollView else { return }
+        finishMetalCompositingNavigation()
         pruneInactiveFingerTouches()
         settleFingerScrollViewInsets(animated: true)
         restoreSelectionAfterNavigationIfSettled()
@@ -15970,6 +15999,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         guard scrollView === fingerScrollView else { return }
+        finishMetalCompositingNavigation()
         // V121: This is also where a programmatic page jump lands, because it now runs through
         // UIScrollView's own animation instead of a hand-rolled `UIView.animate`.
         isAnimatingPageJump = false
@@ -15984,6 +16014,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                  atScale scale: CGFloat) {
         guard scrollView === fingerScrollView else { return }
         needsFingerInsetSettle = true
+        finishMetalCompositingNavigation()
         pruneInactiveFingerTouches()
 
         // V109 (#5): Cancel any active single-finger pan carryover triggered when one pinch finger
@@ -16707,12 +16738,125 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       height: local.height * liveZoom)
     }
 
+    /// True while a finger owns the scroll view (drag, pinch, or deceleration).
+    /// These are the frames whose paper geometry is already live in the scroll
+    /// callback and which V133 composites with a layer transform.
+    private var isFingerNavigationActive: Bool {
+        fingerScrollView.isTracking || fingerScrollView.isDragging ||
+        fingerScrollView.isZooming || fingerScrollView.isDecelerating
+    }
+
+    /// V133: keeps the clipping host aligned with the visible canvas and the Metal
+    /// canvas at a fixed overscan frame. Neither value changes during a gesture.
+    private func layoutMetalCanvasHost() {
+        guard isMetalEngineActive else { return }
+        let clip = canvasRect
+        if metalClipView.frame != clip {
+            metalClipView.frame = clip
+        }
+        let mx = clip.width * metalOverscanFraction
+        let my = clip.height * metalOverscanFraction
+        let target = CGRect(x: -mx, y: -my,
+                            width: clip.width + 2 * mx,
+                            height: clip.height + 2 * my)
+        metalCanvasRestingFrame = target
+        guard metalCanvasView.transform == .identity else { return }
+        if metalCanvasView.frame != target {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalCanvasView.frame = target
+            CATransaction.commit()
+        }
+    }
+
+    private func setMetalCanvasTransform(_ transform: CGAffineTransform) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalCanvasView.transform = transform
+        CATransaction.commit()
+    }
+
+    /// Renders the page rect (in `NotebookView` coordinates) at the fixed canvas
+    /// resolution and resets the compositing transform. This is the only place
+    /// that changes `pageScreenFrame`; it is called at gesture end and at the
+    /// occasional overscan/zoom-threshold refresh, never once per frame.
+    private func renderMetalPageRectInSelf(_ rect: CGRect, syncWithTransaction: Bool) {
+        guard isMetalEngineActive else { return }
+        setMetalCanvasTransform(.identity)
+        layoutMetalCanvasHost()
+        let clipOrigin = metalClipView.frame.origin
+        let local = rect.offsetBy(dx: -(metalCanvasRestingFrame.minX + clipOrigin.x),
+                                  dy: -(metalCanvasRestingFrame.minY + clipOrigin.y))
+        guard local.width > 1, local.height > 1,
+              local.minX.isFinite, local.minY.isFinite else { return }
+        metalCanvasView.updatePageScreenFrame(local, syncWithTransaction: syncWithTransaction)
+    }
+
+    private func rerenderMetalDuringNavigation() {
+        guard isMetalEngineActive else { return }
+        metalCompositingNavigation = true
+        renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
+    }
+
+    /// V133: maps the last rendered page rect onto the live paper rect with one
+    /// affine transform. Core Animation applies it in the same transaction as the
+    /// paper movement, so there is no drawable present that could arrive a vsync
+    /// later. The transform is only refreshed; the GPU is not touched per frame.
+    private func updateMetalNavigationTransform() {
+        guard isMetalEngineActive, metalPresTrackDisplayLink == nil else { return }
+        layoutMetalCanvasHost()
+        let base = metalCanvasView.pageScreenFrame
+        let live = livePageScreenFrame()
+        guard base.width > 1, base.height > 1,
+              live.width > 1, live.height > 1,
+              base.minX.isFinite, base.minY.isFinite,
+              live.minX.isFinite, live.minY.isFinite else {
+            rerenderMetalDuringNavigation()
+            return
+        }
+        let f = metalCanvasRestingFrame
+        let origin = metalClipView.frame.origin
+        let target = live.offsetBy(dx: -origin.x, dy: -origin.y)
+        let sx = target.width / base.width
+        let sy = target.height / base.height
+        // `UIView.transform` scales about the view center. Convert the desired
+        // canvas-space mapping into the equivalent superview-space affine.
+        // For a point p in canvas coordinates the transformed clip position is
+        //     c + S * (p - c) + t
+        // with c = frame.center in clip coordinates. Solving p = base -> target
+        // gives the translation below.
+        let cx = f.midX
+        let cy = f.midY
+        let tx = target.minX - sx * base.minX + (sx - 1) * cx
+        let ty = target.minY - sy * base.minY + (sy - 1) * cy
+        let transform = CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx, ty: ty)
+        setMetalCanvasTransform(transform)
+
+        let covered = metalCanvasView.convert(metalCanvasView.bounds, to: metalClipView)
+        let needsCoverage = !covered.contains(metalClipView.bounds)
+        let needsSharpness = sx > metalRerenderZoomRatio || sy > metalRerenderZoomRatio ||
+            sx < 1 / metalRerenderZoomRatio || sy < 1 / metalRerenderZoomRatio
+        if needsCoverage || needsSharpness {
+            rerenderMetalDuringNavigation()
+        }
+    }
+
+    private func finishMetalCompositingNavigation() {
+        guard isMetalEngineActive, metalCompositingNavigation else { return }
+        metalCompositingNavigation = false
+        renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
+    }
+
     private func syncMetalCanvasGeometry(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
-        if metalCanvasView.frame != bounds {
-            metalCanvasView.frame = bounds
+        if metalCompositingNavigation, isFingerNavigationActive,
+           metalPresTrackDisplayLink == nil {
+            updateMetalNavigationTransform()
+            return
         }
-        metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
+        metalCompositingNavigation = false
+        layoutMetalCanvasHost()
+        metalCanvasView.extraClipRect = nil
         // V131 — TWO GEOMETRIES, NOW ONE.
         //
         // The paper is moved by UIScrollView/Core Animation, the ink is rendered
@@ -16738,7 +16882,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               sheetFrame.minX.isFinite, sheetFrame.minY.isFinite else {
             return
         }
-        metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
+        renderMetalPageRectInSelf(sheetFrame, syncWithTransaction: syncWithTransaction)
     }
 
     /// V119 FIX (over-zoom / over-pan past the limit): while the sheet is pinched or dragged
@@ -16815,6 +16959,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// positions" report. The presentation layers are the source of truth whenever they exist:
     /// outside an animation they simply equal the model values.
     private func presentationAwarePageFrame() -> CGRect {
+        // V133: during a finger-owned drag/pinch/deceleration the live scroll state is the
+        // on-screen truth and is already new inside the scroll callback. The presentation
+        // layer still describes the previous committed frame, so using it here would put
+        // every CPU overlay one step behind the paper.
+        if metalPresTrackDisplayLink == nil, isFingerNavigationActive {
+            return livePageScreenFrame()
+        }
         guard isSettlingKinematics,
               fingerScrollContent.bounds.width > 1,
               let scrollPres = fingerScrollView.layer.presentation(),
@@ -16836,6 +16987,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func startMetalPresentationTracking(duration: TimeInterval) {
         guard isMetalEngineActive else { return }
+        metalCompositingNavigation = false
+        setMetalCanvasTransform(.identity)
         let now = CACurrentMediaTime()
         if metalPresTrackDisplayLink == nil { metalPresTrackStartTime = now }
         metalPresTrackEndTime = max(metalPresTrackEndTime, now + duration)
@@ -16852,10 +17005,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     @objc private func onMetalPresTrackTick() {
         let now = CACurrentMediaTime()
-        if metalCanvasView.frame != bounds {
-            metalCanvasView.frame = bounds
-        }
-        metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
+        layoutMetalCanvasHost()
+        metalCanvasView.extraClipRect = nil
         // V118 (latency): ONE presentation sample for ink and every overlay, so they can never be
         // out of phase with each other.
         let presPaper = presentationAwarePageFrame()
@@ -16872,7 +17023,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // ink and paper reach the screen in the same frame. The cost is one GPU submit per
             // tick — measured well under a frame, and the alternative is a permanent one-frame
             // trail, which is far worse.
-            metalCanvasView.updatePageScreenFrame(presPaper, syncWithTransaction: true)
+            renderMetalPageRectInSelf(presPaper, syncWithTransaction: true)
             selectionOverlay.paper = presPaper
             selectionOverlay.visibleViewport = effectiveTableVisibleViewport
             if !selectionOverlay.isHidden { selectionOverlay.setNeedsDisplay() }
@@ -16892,11 +17043,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // canvas. `isCoreAnimationSettling` alone only covers bounces and
         // programmatic settles, which is why a plain drag fell back to the
         // callback's late present as soon as the follower timed out.
-        let userOwnsCanvas = fingerScrollView.isTracking ||
-            fingerScrollView.isDragging || fingerScrollView.isDecelerating ||
-            fingerScrollView.isZooming || fingerScrollView.isZoomBouncing
+        // V133: the follower is for CA-owned motion only. Ordinary finger
+        // navigation is composited by the affine transform, so keeping a 120 Hz
+        // synchronous renderer alive for the whole gesture is unnecessary.
+        let caOwnsMotion = isCoreAnimationSettling || settlingFingerScrollInsets
         let hardCapExceeded = metalPresTrackStartTime > 0 && (now - metalPresTrackStartTime) > 30.0
-        if !hardCapExceeded, userOwnsCanvas || isCoreAnimationSettling {
+        if !hardCapExceeded, caOwnsMotion {
             metalPresTrackEndTime = max(metalPresTrackEndTime, now + 0.10)
             return
         }
@@ -16919,14 +17071,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func renderMetalCanvases(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
-        if metalCanvasView.frame != bounds {
-            metalCanvasView.frame = bounds
+        // V133: a scene-driven redraw must not drop the compositing transform
+        // while the finger still owns the canvas — that would make the ink jump
+        // back to its last rendered position for one frame.
+        if !(metalCompositingNavigation && isFingerNavigationActive) {
+            metalCompositingNavigation = false
+            setMetalCanvasTransform(.identity)
         }
-        metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
+        layoutMetalCanvasHost()
+        metalCanvasView.extraClipRect = nil
         if metalCanvasView.pageScreenFrame == .zero {
             let sheetFrame = currentMetalPageScreenFrame(usePresentation: false)
             if sheetFrame.width > 1, sheetFrame.height > 1 {
-                metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
+                renderMetalPageRectInSelf(sheetFrame, syncWithTransaction: syncWithTransaction)
             } else {
                 metalCanvasView.requestRender(syncWithTransaction: syncWithTransaction)
             }
