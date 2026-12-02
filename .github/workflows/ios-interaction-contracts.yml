@@ -127,5 +127,7 @@ jobs:
           python3 scripts/check_geometry.py
       - name: Run current-version interaction checks
         run: python3 "scripts/check_v$(cat VERSION).py"
+      - name: Run owned scroll physics contract
+        run: python3 scripts/check_owned_motion.py
       - name: Run performance contracts
         run: python3 scripts/check_performance.py

@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Compile and run V142's actual scalar physics functions, independent of UIKit.
+
+Uses native `swift` when available, or the WASM compiler and SDK passed in
+SWIFT_WASM_COMPILER and SWIFT_WASM_SDK. This is NOT an iOS app/runtime test.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parent.parent
+version = (root / 'VERSION').read_text().strip()
+source = (root / f'GoodNotesBetaV{version}.swiftpm/Sources/NotebookView.swift').read_text()
+
+def extract(start, end):
+    i = source.index(start)
+    return source[i:source.index(end, i)].replace('private func ', 'func ')
+
+helpers = extract('    private func ownedRubber(', '    private func ownedRebasePan()')
+spring = extract('    private func ownedSpring(', '    @objc private func stepOwnedMotion(')
+wasm = bool(os.environ.get('SWIFT_WASM_COMPILER'))
+imports = 'import WASILibc\ntypealias CGFloat = Double\n' if wasm else 'import Foundation\n'
+test = imports + 'final class MathProbe {\n' + helpers + spring + '''
+}
+let p = MathProbe()
+let values: [CGFloat] = [-500, -100, -1, 0, 1, 100, 500]
+for x in values {
+    let y = p.ownedRubber(x, target: 0, dimension: 800)
+    let x2 = p.ownedUnrubber(y, target: 0, dimension: 800)
+    precondition(abs(x - x2) < 0.000001)
+    if x != 0 {
+        let h: CGFloat = 0.00001
+        let numerical = (p.ownedRubber(x + h, target: 0, dimension: 800) - y) / h
+        let analytical = p.ownedRubberVelocity(1, raw: x, target: 0, dimension: 800)
+        precondition(abs(numerical - analytical) < 0.00001)
+    }
+}
+var x1: CGFloat = 90, v1: CGFloat = -20
+var x2: CGFloat = x1, v2: CGFloat = v1
+for _ in 0..<60 { p.ownedSpring(&x1, velocity: &v1, target: 0, dt: 1.0 / 60.0) }
+for _ in 0..<120 { p.ownedSpring(&x2, velocity: &v2, target: 0, dt: 1.0 / 120.0) }
+precondition(abs(x1 - x2) < 0.000001 && abs(v1 - v2) < 0.000001)
+precondition(abs(x1) < 0.1 && abs(v1) < 1)
+print("OK: Swift rubber band, inverse, release velocity and 60/120 Hz spring")
+'''
+with tempfile.TemporaryDirectory() as d:
+    f = Path(d) / 'motion.swift'
+    f.write_text(test)
+    if wasm:
+        sdk = os.environ['SWIFT_WASM_SDK']
+        cmd = [os.environ['SWIFT_WASM_COMPILER'], '--sdk', sdk, '--module-name', 'Motion',
+               '-o', str(Path(d) / 'motion.wasm'), '--run', str(f)]
+    else:
+        swift = shutil.which('swift')
+        if not swift:
+            raise SystemExit('Swift compiler missing; set SWIFT_WASM_COMPILER and SWIFT_WASM_SDK')
+        cmd = [swift, str(f)]
+    subprocess.run(cmd, check=True)
