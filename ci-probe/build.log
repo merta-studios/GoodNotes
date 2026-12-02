@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "/home/runner/isim/bin/isim-build.py", line 3361, in <module>
+    main()
+  File "/home/runner/isim/bin/isim-build.py", line 3327, in main
+    b = Builder(projects, configuration, outdir, overrides, a.package_cache, not a.skip_script_phases)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/isim/bin/isim-build.py", line 2128, in __init__
+    self.projects = [p if isinstance(p, Project) else Project(p) for p in projects]
+                                                      ^^^^^^^^^^
+  File "/home/runner/isim/bin/xcodeproj.py", line 106, in __init__
+    with open(os.path.join(self.xcodeproj, 'project.pbxproj'), encoding='utf-8') as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/tmp/probe/GoodNotesProbe.xcodeproj/project.pbxproj'
