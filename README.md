@@ -1,9 +1,9 @@
-# GoodNotesBetaV138 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV139 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV138.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV138.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV139.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV139.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
@@ -24,6 +24,15 @@ V10 erhält die bestätigte Konstruktion der nach außen abfallenden Viertelkrei
 - Über der gesamten App kann ein Pencil-Pro-Schlagschatten erscheinen, nachdem tatsächlich Rollwinkeldaten beobachtet wurden; beim Schreiben/Radieren folgt er der Touch-Pose weiter. Seine Richtung und Länge folgen Azimut und Neigung, die **Dicke bleibt unabhängig davon konstant**. Die bestätigte runde Spitze bleibt erhalten; die dreieckige Form endet an zwei kurzen tangentialen, nicht ausladenden Schulter-Rundungen; beim aufrechten Stift ist die Spitze kürzer und bei maximaler seitlicher Neigung so lang wie zuvor. Auch bei Pencil-Kontakt außerhalb des Blatts, etwa auf Werkzeugflächen, bleibt der Schatten am Stift. Der Winkelwert `0` kann auch auf anderen Stiften auftreten, daher ist eine eindeutige Pro-Erkennung **ohne vorher beobachtete Rollbewegung** über die öffentliche API nicht möglich.
 - Ein Doppeltipp auf Apple Pencil Pro oder 2. Generation schaltet zwischen Radierer und dem zuletzt benutzten Nicht-Radierer-Werkzeug (Fineliner oder Lasso) um. Über `UIPencilInteraction` wird die Systemeinstellung „Doppeltipp aus“ respektiert. Ein Wechsel während eines Strichs wird erst nach dem Abheben vollzogen, damit der Strich nicht mit dem anderen Werkzeug fortgesetzt wird.
 - Beim Werkzeugwechsel mit dem Pencil meldet die App das sichtbare Einrasten der Werkzeugauswahl über den ansichtsgebundenen [`UICanvasFeedbackGenerator`](https://developer.apple.com/documentation/uikit/uicanvasfeedbackgenerator) (iPadOS 17.5+); für den Finger wird ansichtsgebundenes Auswahlfeedback angefordert. [Apple entscheidet](https://developer.apple.com/documentation/applepencil/playing-haptic-feedback-in-your-app), ob Haptik am Pencil Pro tatsächlich abgespielt wird (kompatible Hardware, aktivierte System-Haptik, App im Vordergrund). Ein eigener Haptikmotor wird nicht direkt angesteuert; insbesondere kann Hover allein kein garantiertes Ticken auslösen.
+
+## Neu in Version 139
+
+- **Ursache statt Parameterkorrektur:** V138 wurde auf dem iPad getestet; die Over-Limit-Symptome blieben bestehen. Die Ursache lag in der app-eigenen Besitzlogik: `isFingerNavigationActive` enthält `isDragging`, `isZooming` und `isDecelerating`, wurde aber als „Finger liegt auf dem Display“ verwendet. Dadurch konnte der native Release-Follower nicht starten oder brach sich im nächsten Callback selbst ab.
+- **Echte Fingersteuerung getrennt:** `isFingerDrivingScrollView` wertet nur aktive Pan-/Pinch-Erkennung aus. `isTracking` wird bewusst nicht verwendet, weil ein Finger aufliegen kann, während UIKit bereits die automatische Rückfederung ausführt.
+- **Native Release-Bewegung getrennt:** `isNativeReleaseMotion` ist nur ohne aktive Fingergeste und nur bei elastischer Evidenz wahr (Over-Pan, Over-Zoom oder `isZoomBouncing`). Normale Deceleration bleibt der V134-Live-Pfad. Start, Abbruch, Modellbesitz, Inset-Settle und die direkten Offset-Schreiber verwenden jetzt denselben Besitzer.
+- **Kein vorzeitiges Ende:** Der Follower endet nach beobachteter Bewegung nur noch am tatsächlichen Modellziel, nicht mehr bei einem vorübergehenden Stillstand mitten in der Rückfederung.
+- **Unverändert:** V134-Finger-Pan/Pinch, die V138-Transform-only-Metal-Pipeline und der V136-Coordinator für App-Bewegungen bleiben erhalten. Keine Zoom-, Inset-, Feder- oder Timing-Parameter wurden verändert. Kein IPA-Build.
+- **Statische Prüfung:** `python3 scripts/check_v139.py`, `check_version.py`, `check_geometry.py`, `check_performance.py`, `git diff --check`. **iPad-/Pencil-Test für V139 steht aus; V138 ist am Gerätetest gescheitert.**
 
 ## Neu in Version 138
 

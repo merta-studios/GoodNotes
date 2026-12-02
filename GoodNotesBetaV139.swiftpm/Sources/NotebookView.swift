@@ -15722,11 +15722,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V138: remember the elastic part of the live gesture. Once the
         // fingers lift, UIKit may expose only the clamped destination, so the
         // release path needs this fact from the last fingers-down frame.
-        if isFingerNavigationActive,
+        if isFingerDrivingScrollView,
            isOverscrollOutOfRange || scrollView.isZoomBouncing {
             // Sticky for this gesture: UIKit may clamp zoomScale/contentOffset
             // in the final fingers-down callback, so the release path must not
-            // lose the fact that the user actually crossed a limit.
+            // lose the fact that the user actually crossed a limit. Only a
+            // real finger may arm this; otherwise the automatic bounce could
+            // re-arm itself after `finishNativePaperMotion()` cleared it.
             fingerGestureExceededLimits = true
         }
         // V137: while native CA motion (rubber band / zoom bounce) or an
@@ -15740,10 +15742,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // model coherent so Zoom View/page logic never sees a frozen frame.
         // Only freeze the model while Core Animation owns a release motion,
         // where the scroll values already describe the clamped destination.
-        let nativeReleaseOwnsModel = !isFingerNavigationActive &&
-            (isOverscrollOutOfRange || scrollView.isZoomBouncing ||
-             scrollView.zoomScale < scrollView.minimumZoomScale - 0.0005 ||
-             scrollView.zoomScale > scrollView.maximumZoomScale + 0.0005)
+        let nativeReleaseOwnsModel = isNativeReleaseMotion
         if metalPresTrackDisplayLink == nil, !nativeReleaseOwnsModel {
             syncingFingerScrollView = true
             let docContentW = max(1, documentLayout.contentSize.width)
@@ -15944,6 +15943,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // narrower page so the user is never stranded out in gray void!
         if !syncingFingerScrollView, pages.count > 1,
            !scrollView.isZooming, !scrollView.isZoomBouncing,
+           !isNativeReleaseMotion,
            !nativePaperMotionActive, !paperMotionOwnsConsumers,
            pageSize.width > 0, canvasRect.width > 0 {
             let curZoom = max(1, scrollView.zoomScale)
@@ -15963,14 +15963,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Start the presentation follower before adopting callback values so
         // no destination frame can reach ink/overlays. Ordinary finger
         // navigation stays on V134's live affine-composited path.
-        if !isFingerNavigationActive, !isAnimatingPageJump,
-           !paperMotion.isAnimating,
-           (fingerGestureExceededLimits || scrollView.isZoomBouncing ||
-            isOverscrollOutOfRange || isCoreAnimationSettling) {
+        if isNativeReleaseMotion, !isAnimatingPageJump,
+           !paperMotion.isAnimating, !paperMotionOwnsConsumers {
             startNativePaperMotionFollowing()
         }
         if isMetalEngineActive, !paperMotionOwnsConsumers {
-            if isFingerNavigationActive, metalPresTrackDisplayLink != nil {
+            if isFingerDrivingScrollView, metalPresTrackDisplayLink != nil {
                 stopMetalPresentationTracking()
                 metalCompositingNavigation = true
             }
@@ -16005,10 +16003,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // paper back to its limit. The presentation follower owns the visible
         // frame from here; the live pinch path below is only for fingers-down
         // zooming (including elastic over-zoom).
-        if !isFingerNavigationActive, !isAnimatingPageJump,
-           !paperMotion.isAnimating,
-           (fingerGestureExceededLimits || scrollView.isZoomBouncing ||
-            isCoreAnimationSettling) {
+        if isNativeReleaseMotion, !isAnimatingPageJump,
+           !paperMotion.isAnimating, !paperMotionOwnsConsumers {
             startNativePaperMotionFollowing()
         }
         // V109 (#5): Keep the exact document point under the user's 2 fingers locked to the live
@@ -16017,7 +16013,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let elasticZoom = scrollView.isZoomBouncing ||
             scrollView.zoomScale < scrollView.minimumZoomScale - 0.0005 ||
             scrollView.zoomScale > scrollView.maximumZoomScale + 0.0005
-        if !elasticZoom,
+        if !elasticZoom, !isNativeReleaseMotion,
            let pinch = scrollView.pinchGestureRecognizer,
            pinch.numberOfTouches >= 2,
            (pinch.state == .began || pinch.state == .changed) {
@@ -16097,10 +16093,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // would show the destination while the paper is still springing
             // back — the visible content jump. Let the presentation follower
             // own the whole release instead.
-            let nativeRelease = !isAnimatingPageJump && !paperMotion.isAnimating &&
-                (fingerGestureExceededLimits || isOverscrollOutOfRange ||
-                 scrollView.isZoomBouncing || isCoreAnimationSettling)
-            if !isFingerNavigationActive {
+            let nativeRelease = isNativeReleaseMotion &&
+                !isAnimatingPageJump && !paperMotion.isAnimating &&
+                !paperMotionOwnsConsumers
+            if !isFingerDrivingScrollView {
                 if nativeRelease {
                     needsFingerInsetSettle = true
                     startNativePaperMotionFollowing()
@@ -16110,7 +16106,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             pruneInactiveFingerTouches()
             activateCenteredVisiblePageIfIdle()
-            if !isFingerNavigationActive,
+            if !isFingerDrivingScrollView,
                !nativePaperMotionActive, !paperMotionOwnsConsumers {
                 settleFingerScrollViewInsets(animated: true)
             }
@@ -16133,9 +16129,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         guard scrollView === fingerScrollView else { return }
-        let nativeRelease = !isAnimatingPageJump && !paperMotion.isAnimating &&
-            (fingerGestureExceededLimits || isOverscrollOutOfRange ||
-             scrollView.isZoomBouncing || isCoreAnimationSettling)
+        let nativeRelease = isNativeReleaseMotion &&
+            !isAnimatingPageJump && !paperMotion.isAnimating &&
+            !paperMotionOwnsConsumers
         if nativeRelease {
             needsFingerInsetSettle = true
             startNativePaperMotionFollowing()
@@ -16143,7 +16139,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             finishMetalCompositingNavigation()
         }
         pruneInactiveFingerTouches()
-        if !isFingerNavigationActive,
+        if !isFingerDrivingScrollView,
            !nativePaperMotionActive, !paperMotionOwnsConsumers {
             settleFingerScrollViewInsets(animated: true)
         }
@@ -16177,14 +16173,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V137: both over-zoom and over-pan release are native CA motion.
         // Follow the actual presentation rectangle until it lands; never
         // mirror a guessed animation and never write the destination model.
-        let nativeRelease = !isAnimatingPageJump && !paperMotion.isAnimating &&
-            !isFingerNavigationActive &&
-            (fingerGestureExceededLimits || scrollView.isZoomBouncing ||
-             isOverscrollOutOfRange || isCoreAnimationSettling)
+        let nativeRelease = isNativeReleaseMotion &&
+            !isAnimatingPageJump && !paperMotion.isAnimating &&
+            !paperMotionOwnsConsumers
         if nativeRelease {
             needsFingerInsetSettle = true
             startNativePaperMotionFollowing()
-        } else if !isFingerNavigationActive {
+        } else if !isFingerDrivingScrollView {
             finishMetalCompositingNavigation()
         }
         pruneInactiveFingerTouches()
@@ -16313,7 +16308,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// being followed (e.g. one finger remains after a pinch), immediately
     /// return to V134's live path. The follower must never freeze a live drag.
     private func resumeLiveFingerMotionIfNeeded() {
-        guard isFingerNavigationActive else { return }
+        guard isFingerDrivingScrollView else { return }
         if nativePaperMotionActive {
             nativePaperMotionActive = false
             nativePaperMotionStableFrames = 0
@@ -16393,8 +16388,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // before the bounce starts; only observed activity (or a genuinely
         // static no-op release) may complete the follower.
         let elapsed = now - nativePaperMotionStartTime
+        // V139: a momentary pause is not the same thing as landing. Once
+        // activity was observed, only the actual model destination counts.
         let visuallySettled = nativePaperMotionSawActivity
-            ? (!moved || atModel)
+            ? atModel
             : (!moved && elapsed > 0.25)
         if !caActive && visuallySettled {
             nativePaperMotionStableFrames += 1
@@ -17188,12 +17185,43 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       height: local.height * liveZoom)
     }
 
-    /// True while a finger owns the scroll view (drag, pinch, or deceleration).
-    /// These are the frames whose paper geometry is already live in the scroll
-    /// callback and which V133 composites with a layer transform.
+    /// True while the live scroll state represents the visible motion: an
+    /// actual drag/pinch, ordinary deceleration, or an elastic zoom. This is
+    /// the V134 live compositing path, NOT a finger-contact test.
     private var isFingerNavigationActive: Bool {
         fingerScrollView.isTracking || fingerScrollView.isDragging ||
         fingerScrollView.isZooming || fingerScrollView.isDecelerating
+    }
+
+    /// V139: true only while a real finger/gesture drives the scroll view.
+    ///
+    /// `isDragging`, `isZooming`, and `isDecelerating` are motion states, not
+    /// finger-contact states: they may remain true after the fingers lift.
+    /// Using them as a contact test made the native release follower cancel
+    /// itself or refuse to start at the exact moment UIKit owned the bounce.
+    private var isFingerDrivingScrollView: Bool {
+        // Deliberately do not use `isTracking`: a finger can remain on the
+        // glass while UIKit already performs the automatic zoom bounce.
+        let panState = fingerScrollView.panGestureRecognizer.state
+        if panState == .began || panState == .changed { return true }
+        if let pinch = fingerScrollView.pinchGestureRecognizer {
+            return pinch.state == .began || pinch.state == .changed
+        }
+        return false
+    }
+
+    /// V139: UIKit-owned release motion that must be followed from the actual
+    /// presentation layers. Ordinary deceleration is explicitly excluded so
+    /// V134 keeps its live contentOffset path.
+    private var isNativeReleaseMotion: Bool {
+        guard !isFingerDrivingScrollView else { return false }
+        // Elastic evidence is required. `isCoreAnimationSettling` alone would
+        // also match ordinary deceleration and app-owned layout animations.
+        // Once a real finger is no longer driving, every elastic state is
+        // UIKit-owned: waiting for a particular animation key or for
+        // `isDecelerating` only creates another missed handoff.
+        return fingerGestureExceededLimits || isOverscrollOutOfRange ||
+            fingerScrollView.isZoomBouncing
     }
 
     /// V133: keeps the clipping host aligned with the visible canvas and the Metal
