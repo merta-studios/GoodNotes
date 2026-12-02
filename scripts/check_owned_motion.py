@@ -20,9 +20,11 @@ def extract(start, end):
 
 helpers = extract('    private func ownedRubber(', '    private func ownedRebasePan()')
 spring = extract('    private func ownedSpring(', '    @objc private func stepOwnedMotion(')
+zoom = extract('    private func rubberBandZoom(', '    private func rubberBand(_ point:')
+pinch = extract('    private func ownedPinchOffset(', '    @objc private func handleOwnedPinch(')
 wasm = bool(os.environ.get('SWIFT_WASM_COMPILER'))
-imports = 'import WASILibc\ntypealias CGFloat = Double\n' if wasm else 'import Foundation\n'
-test = imports + 'final class MathProbe {\n' + helpers + spring + '''
+imports = 'import WASILibc\ntypealias CGFloat = Double\nstruct CGPoint { var x: CGFloat; var y: CGFloat }\n' if wasm else 'import Foundation\n'
+test = imports + 'final class MathProbe {\n    var effectiveMaximumZoom: CGFloat = 4\n' + helpers + spring + zoom + pinch + '''
 }
 let p = MathProbe()
 let values: [CGFloat] = [-500, -100, -1, 0, 1, 100, 500]
@@ -37,13 +39,29 @@ for x in values {
         precondition(abs(numerical - analytical) < 0.00001)
     }
 }
+let zoomValues: [CGFloat] = [0.5, 0.75, 0.99, 1, 2, 4, 4.1, 4.5, 7]
+for rawZoom in zoomValues {
+    let displayed = p.rubberBandZoom(rawZoom)
+    let restored = p.unRubberBandZoom(displayed)
+    precondition(abs(rawZoom - restored) < 0.000001)
+}
+// A stationary centroid must keep the same document point, including when
+// zoom crosses the 1.02 boundary where the legal horizontal range changes.
+let center = CGPoint(x: 430, y: 600)
+let initialOffset = CGPoint(x: -75, y: 30)
+let anchor = CGPoint(x: initialOffset.x + center.x, y: initialOffset.y + center.y)
+for zoom in [1.0, 1.019, 1.02, 1.021, 1.1, 4.1] as [CGFloat] {
+    let offset = p.ownedPinchOffset(anchor: anchor, center: center, zoom: zoom)
+    precondition(abs((offset.x + center.x) / zoom - anchor.x) < 0.000001)
+    precondition(abs((offset.y + center.y) / zoom - anchor.y) < 0.000001)
+}
 var x1: CGFloat = 90, v1: CGFloat = -20
 var x2: CGFloat = x1, v2: CGFloat = v1
 for _ in 0..<60 { p.ownedSpring(&x1, velocity: &v1, target: 0, dt: 1.0 / 60.0) }
 for _ in 0..<120 { p.ownedSpring(&x2, velocity: &v2, target: 0, dt: 1.0 / 120.0) }
 precondition(abs(x1 - x2) < 0.000001 && abs(v1 - v2) < 0.000001)
 precondition(abs(x1) < 0.1 && abs(v1) < 1)
-print("OK: Swift rubber band, inverse, release velocity and 60/120 Hz spring")
+print("OK: Swift pan/zoom rubber band, inverses, release velocity and 60/120 Hz spring")
 '''
 with tempfile.TemporaryDirectory() as d:
     f = Path(d) / 'motion.swift'

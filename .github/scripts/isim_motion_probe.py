@@ -9,6 +9,17 @@ def insert(anchor, addition):
     assert s.count(anchor) == 1, anchor
     s = s.replace(anchor, anchor + addition, 1)
 
+insert('    private var ownedNavigationActive = false\n', '    private var ciPageAddScheduled = false\n')
+insert('    override func didMoveToWindow() {\n        super.didMoveToWindow()\n        if window == nil { cancelInkTileBake() }\n', """        if window != nil && !ciPageAddScheduled {
+            ciPageAddScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                guard let self else { return }
+                print("CI_PAGE_ADD_BEGIN")
+                self.appendNewPage()
+                print("CI_PAGE_ADD_END count=\\(self.pages.count)")
+            }
+        }
+""")
 insert('    private func beginOwnedNavigation() {\n', '        v139Probe("owned-begin")\n')
 insert('    private func startOwnedMotion() {\n', '        v139Probe("owned-release")\n')
 insert('    @objc private func stepOwnedMotion(_ link: CADisplayLink) {\n', '        v139Probe("owned-frame")\n')
