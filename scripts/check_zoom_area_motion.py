@@ -14,7 +14,7 @@ def extract(source, start, end):
     return source[i:source.index(end, i)].replace('private func ', 'func ')
 rubber = extract(feature, '    func rubberBanded(', '    mutating func shiftHorizontal(')
 zoom = extract(nb, '    private func zoomAreaWidthLimits()', '    private func beginZoomAreaGesture(')
-resize = extract(nb, '    private func resizedViewportPan(', '    private func syncFingerScrollViewGeometry(')
+resize = extract(nb, '    private func viewportPanForResize(', '    private func syncFingerScrollViewGeometry(')
 spring = extract(nb, '    private func ownedSpring(', '    @objc private func stepOwnedMotion(')
 step = extract(nb, '    @objc private func stepZoomAreaSettle(', '    // MARK: - V107 (#4):').replace('@objc ', '')
 clamp = extract(feature, '    mutating func clamp(aspect:', '    mutating func clampMarginLine(')
@@ -85,15 +85,12 @@ func settle(_ hz: Int) -> CGRect {
  precondition(r.minX >= -0.05001)
  return r
 }
-let oldPage = CGRect(x:20,y:700,width:300,height:420)
-let newPage = CGRect(x:50,y:1200,width:450,height:630)
-let center = CGPoint(x:95,y:910)
+let page = CGRect(x:50,y:1200,width:450,height:630)
+let anchor = CGPoint(x:0.25,y:0.5)
 let doc = CGSize(width:550,height:2400)
-let pan = p.resizedViewportPan(oldCenter:center, oldPage:oldPage, newPage:newPage, docSize:doc, zoom:2)
-let mappedX = doc.width/2 - pan.x/2
-let mappedY = doc.height/2 - pan.y/2
-precondition(abs((mappedX-newPage.minX)/newPage.width - (center.x-oldPage.minX)/oldPage.width) < 0.000001)
-precondition(abs((mappedY-newPage.minY)/newPage.height - (center.y-oldPage.minY)/oldPage.height) < 0.000001)
+let pan = p.viewportPanForResize(anchor:anchor, page:page, docSize:doc, zoom:2)
+precondition(abs((doc.width / 2 - pan.x / 2 - page.minX) / page.width - anchor.x) < 0.000001)
+precondition(abs((doc.height / 2 - pan.y / 2 - page.minY) / page.height - anchor.y) < 0.000001)
 let a = settle(60), b = settle(120)
 precondition(abs(a.minX-b.minX) < 0.0001 && abs(a.width-b.width) < 0.0001)
 print("OK: actual Zoom View Swift rubber-band/inverse, continuity, 60/120 Hz release and resize anchor")
