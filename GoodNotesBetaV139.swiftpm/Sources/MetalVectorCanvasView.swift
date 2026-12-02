@@ -52,6 +52,12 @@ final class MetalVectorCanvasView: UIView {
     /// Position and size of the page rect in THIS view's UIKit coordinate space (points).
     /// Updated every scroll/zoom frame so the GPU camera matrix projects vectors directly into place.
     private(set) var pageScreenFrame: CGRect = .zero
+    /// V139: when `pageScreenFrame` last changed. The probe compares this with the moment the
+    /// frame is actually committed, so age is measured directly instead of inferred afterwards
+    /// from positions sampled at some unrelated phase of the run loop.
+    private(set) var pageScreenFrameSetAt: CFTimeInterval = 0
+    /// V139: age of the geometry at the instant of the most recent present, in milliseconds.
+    private(set) var lastPresentedFrameAgeMilliseconds: Double = 0
 
     /// Optional extra clip rect in this view's point space (e.g. Zoom View aperture).
     var extraClipRect: CGRect? = nil
@@ -129,6 +135,7 @@ final class MetalVectorCanvasView: UIView {
                       abs(frameInSelf.width - pageScreenFrame.width) > 0.01 ||
                       abs(frameInSelf.height - pageScreenFrame.height) > 0.01
         pageScreenFrame = frameInSelf
+        pageScreenFrameSetAt = CACurrentMediaTime()
         if changed {
             backdropValid = false
         }
@@ -416,8 +423,14 @@ final class MetalVectorCanvasView: UIView {
 
     /// V136: reports a completed frame to the recorder (a no-op while not recording).
     private func noteProbeRender(start: CFTimeInterval) {
-        LatencyRecorder.shared.lastRenderMilliseconds =
-            (CACurrentMediaTime() - start) * 1000
+        let now = CACurrentMediaTime()
+        LatencyRecorder.shared.lastRenderMilliseconds = (now - start) * 1000
+        // V139: the age of the geometry this frame was drawn from. If the ink trails the paper,
+        // this number is where it has to show up: the frame reaches the screen a full refresh
+        // after the moment its geometry was fixed.
+        let age = pageScreenFrameSetAt > 0 ? (now - pageScreenFrameSetAt) * 1000 : 0
+        lastPresentedFrameAgeMilliseconds = age
+        LatencyRecorder.shared.lastFrameAgeMilliseconds = age
         LatencyRecorder.shared.renderCount += 1
     }
 
