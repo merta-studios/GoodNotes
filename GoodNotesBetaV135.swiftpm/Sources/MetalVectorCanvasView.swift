@@ -18,30 +18,12 @@ import UIKit
 /// - **Shared `MetalPageScene`:** Multiple `MetalVectorCanvasView` instances (Main Canvas + Zoom View)
 ///   can share the exact same `MetalPageScene` with zero duplicated geometry!
 final class MetalVectorCanvasView: UIView {
-    // V132 — PLAIN layer, not CAMetalLayer.
-    //
-    // The whole point of V132 is that the finished frame is handed to `CALayer.contents`, because
-    // a `contents` change commits together with the layer geometry while a presented
-    // `CAMetalDrawable` lands one refresh later. `contents` is only meaningful on a plain layer:
-    // a `CAMetalLayer` owns its content through drawables, and assigning `contents` on one is
-    // undefined — it crashed the app on launch ("Unknown Crash", no build failure).
-    //
-    // The Metal layer therefore lives as a SUBLAYER used only by the drawable fallback path. In
-    // the normal path it stays hidden and the plain layer shows the IOSurface.
-    override class var layerClass: AnyClass { CALayer.self }
+    override class var layerClass: AnyClass { CAMetalLayer.self }
 
-    private let metalSubLayer = CAMetalLayer()
-    /// The layer whose `contents` receives finished surfaces (the view's own backing layer).
-    var contentLayer: CALayer { layer }
-    /// Kept for the drawable fallback path and for `.drawableSize` bookkeeping.
-    var metalLayer: CAMetalLayer { metalSubLayer }
+    var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
     private let ctx: MetalInkContext? = MetalInkContext.shared
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
-    /// V132: renders into IOSurfaces and hands the finished one to `layer.contents`.
-    private lazy var surfaceRing: MetalSurfaceRing? = ctx.map { MetalSurfaceRing(device: $0.device) }
-    /// Fallback flag: if surfaces cannot be created we keep presenting drawables (old behaviour).
-    private var surfaceRingUnavailable = false
     private var arenas: [MetalDynamicArena] = []
     private var arenaSlot: Int = 0
 
@@ -73,6 +55,9 @@ final class MetalVectorCanvasView: UIView {
 
     /// Optional extra clip rect in this view's point space (e.g. Zoom View aperture).
     var extraClipRect: CGRect? = nil
+    /// V131 temporary probe hooks (wired by NotebookView; nil has no effect).
+    var onProbeRender: (() -> Void)?
+    var onProbeSkip: (() -> Void)?
 
     private var pendingDisplayLinkRender: Bool = false
     private var displayLink: CADisplayLink?
@@ -99,27 +84,15 @@ final class MetalVectorCanvasView: UIView {
 
         let scale = UIScreen.main.scale
         contentScaleFactor = scale
-
-        // V132: the view's own (plain) layer carries the finished IOSurface as `contents`.
-        layer.contentsScale = scale
-        layer.isOpaque = false
-        layer.masksToBounds = true
-
-        // The Metal sublayer is only used by the drawable fallback path.
-        metalSubLayer.contentsScale = scale
-        metalSubLayer.pixelFormat = .bgra8Unorm
-        metalSubLayer.isOpaque = false
-        metalSubLayer.framebufferOnly = true
-        metalSubLayer.maximumDrawableCount = 3
-        metalSubLayer.presentsWithTransaction = false
-        metalSubLayer.isHidden = true
-        metalSubLayer.frame = bounds
-        if metalSubLayer.superlayer == nil {
-            layer.addSublayer(metalSubLayer)
-        }
+        metalLayer.contentsScale = scale
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.isOpaque = false
+        metalLayer.framebufferOnly = true
+        metalLayer.maximumDrawableCount = 3
+        metalLayer.presentsWithTransaction = false
 
         if let ctx {
-            metalSubLayer.device = ctx.device
+            metalLayer.device = ctx.device
             // V115: Committed & selected geometry live in persistent GPU chunks, so dynamic streaming
             // arenas stay lightweight (256 KB per triple-buffer slot) for live/stencil/note work only.
             arenas = (0..<3).map { _ in MetalDynamicArena(device: ctx.device, initialBytes: 256 * 1024) }
@@ -132,7 +105,6 @@ final class MetalVectorCanvasView: UIView {
             let scale = screen.scale
             if abs(contentScaleFactor - scale) > 1e-3 {
                 contentScaleFactor = scale
-                layer.contentsScale = scale
                 metalLayer.contentsScale = scale
                 updateDrawableSizeIfNeeded()
             }
@@ -147,12 +119,6 @@ final class MetalVectorCanvasView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // V132: the fallback Metal sublayer must always cover exactly the same area as the
-        // backing layer that carries the finished surface.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if metalSubLayer.frame != bounds { metalSubLayer.frame = bounds }
-        CATransaction.commit()
         updateDrawableSizeIfNeeded()
     }
 
@@ -205,52 +171,34 @@ final class MetalVectorCanvasView: UIView {
         let useMSAA = ctx.sampleCount > 1
         if useMSAA && msaaColorTexture == nil { return }
 
-        // V132 — RENDER INTO AN IOSURFACE, PRESENT IT AS `layer.contents`.
-        //
-        // See `MetalSurfaceRing` for the full reasoning. In short: a CAMetalDrawable reaches the
-        // screen one refresh AFTER the layer geometry committed in the same transaction, while a
-        // plain `contents` change commits WITH it. The paper is on the second route, the ink used
-        // to be on the first — that is the entire, constant, content-independent delay.
-        //
-        // If the surfaces cannot be created on this device we fall back to the old drawable path
-        // instead of showing nothing.
-        var surfaceIndex: Int?
-        var drawable: CAMetalDrawable?
-        var targetTexture: MTLTexture?
-
-        if !surfaceRingUnavailable, let ring = surfaceRing,
-           ring.prepare(width: drawW, height: drawH),
-           let claimed = ring.acquireForRender() {
-            surfaceIndex = claimed.index
-            targetTexture = claimed.texture
-        } else {
-            // Fallback path (unchanged from V131).
-            if syncWithTransaction {
-                guard inFlightSemaphore.wait(timeout: .now()) == .success else {
-                    pendingDisplayLinkRender = true
-                    ensureDisplayLinkRunning()
-                    return
-                }
-            } else {
-                guard inFlightSemaphore.wait(timeout: .now()) == .success else {
-                    pendingDisplayLinkRender = true
-                    ensureDisplayLinkRunning()
-                    return
-                }
-            }
-            metalLayer.presentsWithTransaction = syncWithTransaction
-            guard let d = metalLayer.nextDrawable() else {
-                inFlightSemaphore.signal()
+        // V115: ALWAYS acquire the triple-buffer semaphore BEFORE nextDrawable() (WWDC Metal best practice)
+        // so we never starve CAMetalLayer's drawable pool or force ProMotion down to 60 Hz!
+        if syncWithTransaction {
+            // V123 (LAG): This used to block the main thread for up to 16 ms waiting for a
+            // drawable. Inside a scroll/zoom callback that is a whole frame of latency bought
+            // with a stall — on ProMotion it drops the gesture to 60 Hz and every dropped frame
+            // reads as rubber. The semaphore only guards the triple-buffer pool, so if all three
+            // are in flight we simply skip THIS frame and let the display link draw the next one.
+            // Skipping a frame is invisible; stalling the main thread is not.
+            guard inFlightSemaphore.wait(timeout: .now()) == .success else {
+                onProbeSkip?()
+                pendingDisplayLinkRender = true
+                ensureDisplayLinkRunning()
                 return
             }
-            drawable = d
-            targetTexture = d.texture
+        } else {
+            guard inFlightSemaphore.wait(timeout: .now()) == .success else {
+                onProbeSkip?()
+                // GPU already has 3 frames in flight -> never stall the main thread or touch queue.
+                pendingDisplayLinkRender = true
+                ensureDisplayLinkRunning()
+                return
+            }
         }
 
-        // Every slot still on screen: skip this frame, exactly like the old drawable guard.
-        guard let renderTarget = targetTexture else {
-            pendingDisplayLinkRender = true
-            ensureDisplayLinkRunning()
+        metalLayer.presentsWithTransaction = syncWithTransaction
+        guard let drawable = metalLayer.nextDrawable() else {
+            inFlightSemaphore.signal()
             return
         }
 
@@ -260,17 +208,12 @@ final class MetalVectorCanvasView: UIView {
         arena.reset()
 
         guard let cmdBuf = ctx.commandQueue.makeCommandBuffer() else {
-            // Only signal when this frame actually took the semaphore (drawable fallback path).
-            if surfaceIndex == nil { inFlightSemaphore.signal() }
+            inFlightSemaphore.signal()
             return
         }
-        // The drawable fallback path relies on completion to recycle its buffer; the surface path
-        // recycles through the ring instead, so it must not touch this semaphore.
-        if surfaceIndex == nil {
-            let sem = inFlightSemaphore
-            cmdBuf.addCompletedHandler { _ in
-                sem.signal()
-            }
+        let sem = inFlightSemaphore
+        cmdBuf.addCompletedHandler { _ in
+            sem.signal()
         }
 
         let scale = metalLayer.contentsScale
@@ -289,17 +232,37 @@ final class MetalVectorCanvasView: UIView {
         }
 
         guard hasVisibleScene, let scene else {
-            // Clear the target to fully transparent so the paper template shows cleanly.
+            // Clear drawable to fully transparent so paper template shows cleanly.
             let rpd = MTLRenderPassDescriptor()
-            rpd.colorAttachments[0].texture = renderTarget
+            rpd.colorAttachments[0].texture = drawable.texture
             rpd.colorAttachments[0].loadAction = .clear
             rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
             rpd.colorAttachments[0].storeAction = .store
             if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) {
                 enc.endEncoding()
             }
-            presentFrame(cmdBuf: cmdBuf, drawable: drawable,
-                         surfaceIndex: surfaceIndex, syncWithTransaction: syncWithTransaction)
+            if syncWithTransaction {
+                // V127: the wait is BACK, and this time I know why it was wrong to remove it.
+                //
+                // `presentsWithTransaction = true` only has an effect if `present()` is called
+                // BEFORE the enclosing CATransaction commits. Without `waitUntilScheduled()` the
+                // commit happens immediately, so Core Animation renders the paper in this frame
+                // while our drawable is still only queued — and a queued drawable is presented on
+                // the NEXT vsync. That is exactly one frame of trailing ink, on every frame of the
+                // gesture: "alles auf der Seite ist verzögert".
+                //
+                // V125 removed this because it "blocks the main thread". It does — but only until
+                // the GPU picks the buffer up, which is sub-millisecond on an idling queue, and it
+                // buys the frame lock. A gesture that is one frame behind feels broken; a gesture
+                // that is 0.2 ms late does not.
+                cmdBuf.commit()
+                cmdBuf.waitUntilScheduled()
+                drawable.present()
+            } else {
+                cmdBuf.present(drawable)
+                cmdBuf.commit()
+            }
+            onProbeRender?()
             return
         }
 
@@ -393,10 +356,10 @@ final class MetalVectorCanvasView: UIView {
         let rpd = MTLRenderPassDescriptor()
         if useMSAA, let msaaColor = msaaColorTexture {
             rpd.colorAttachments[0].texture = msaaColor
-            rpd.colorAttachments[0].resolveTexture = renderTarget
+            rpd.colorAttachments[0].resolveTexture = drawable.texture
             rpd.colorAttachments[0].storeAction = .multisampleResolve
         } else {
-            rpd.colorAttachments[0].texture = renderTarget
+            rpd.colorAttachments[0].texture = drawable.texture
             rpd.colorAttachments[0].storeAction = .store
         }
         rpd.colorAttachments[0].loadAction = .clear
@@ -439,39 +402,9 @@ final class MetalVectorCanvasView: UIView {
             enc.endEncoding()
         }
 
-        presentFrame(cmdBuf: cmdBuf, drawable: drawable,
-                     surfaceIndex: surfaceIndex, syncWithTransaction: syncWithTransaction)
-    }
-
-    /// V132: finishes a frame.
-    ///
-    /// Surface path: commit, then set the surface as `layer.contents` — a layer property, so it
-    /// commits together with the paper's geometry in the same `CATransaction`.
-    /// Fallback path: unchanged drawable presentation.
-    private func presentFrame(cmdBuf: MTLCommandBuffer,
-                              drawable: CAMetalDrawable?,
-                              surfaceIndex: Int?,
-                              syncWithTransaction: Bool) {
-        if let index = surfaceIndex, let ring = surfaceRing {
-            // V132: the finished surface becomes `contents` of the view's PLAIN backing layer.
-            // `contents` is a layer property, so this commits in the same CATransaction as the
-            // paper's position — which is the entire fix.
-            //
-            // `waitUntilScheduled` (not `waitUntilCompleted`): it orders our GPU writes before the
-            // compositor reads the surface without stalling the main thread for the render.
-            cmdBuf.commit()
-            cmdBuf.waitUntilScheduled()
-            if !metalSubLayer.isHidden { metalSubLayer.isHidden = true }
-            ring.present(index: index, on: contentLayer) {}
-            return
-        }
-        // Drawable fallback: the Metal sublayer has to be visible again.
-        if metalSubLayer.isHidden { metalSubLayer.isHidden = false }
-        guard let drawable else {
-            cmdBuf.commit()
-            return
-        }
         if syncWithTransaction {
+            // V127: see the note in the empty-scene path above — the wait is what makes
+            // `presentsWithTransaction` take effect at all.
             cmdBuf.commit()
             cmdBuf.waitUntilScheduled()
             drawable.present()
@@ -479,6 +412,7 @@ final class MetalVectorCanvasView: UIView {
             cmdBuf.present(drawable)
             cmdBuf.commit()
         }
+        onProbeRender?()
     }
 
     private func encodeFullscreenTextureBlit(
