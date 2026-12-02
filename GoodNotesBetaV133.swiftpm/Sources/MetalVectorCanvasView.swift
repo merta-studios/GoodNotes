@@ -18,9 +18,23 @@ import UIKit
 /// - **Shared `MetalPageScene`:** Multiple `MetalVectorCanvasView` instances (Main Canvas + Zoom View)
 ///   can share the exact same `MetalPageScene` with zero duplicated geometry!
 final class MetalVectorCanvasView: UIView {
-    override class var layerClass: AnyClass { CAMetalLayer.self }
+    // V132 — PLAIN layer, not CAMetalLayer.
+    //
+    // The whole point of V132 is that the finished frame is handed to `CALayer.contents`, because
+    // a `contents` change commits together with the layer geometry while a presented
+    // `CAMetalDrawable` lands one refresh later. `contents` is only meaningful on a plain layer:
+    // a `CAMetalLayer` owns its content through drawables, and assigning `contents` on one is
+    // undefined — it crashed the app on launch ("Unknown Crash", no build failure).
+    //
+    // The Metal layer therefore lives as a SUBLAYER used only by the drawable fallback path. In
+    // the normal path it stays hidden and the plain layer shows the IOSurface.
+    override class var layerClass: AnyClass { CALayer.self }
 
-    var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    private let metalSubLayer = CAMetalLayer()
+    /// The layer whose `contents` receives finished surfaces (the view's own backing layer).
+    var contentLayer: CALayer { layer }
+    /// Kept for the drawable fallback path and for `.drawableSize` bookkeeping.
+    var metalLayer: CAMetalLayer { metalSubLayer }
 
     private let ctx: MetalInkContext? = MetalInkContext.shared
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
@@ -85,19 +99,40 @@ final class MetalVectorCanvasView: UIView {
 
         let scale = UIScreen.main.scale
         contentScaleFactor = scale
-        metalLayer.contentsScale = scale
-        metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.isOpaque = false
-        metalLayer.framebufferOnly = true
-        metalLayer.maximumDrawableCount = 3
-        metalLayer.presentsWithTransaction = false
+
+        // V132: the view's own (plain) layer carries the finished IOSurface as `contents`.
+        layer.contentsScale = scale
+        layer.isOpaque = false
+        layer.masksToBounds = true
+
+        // The Metal sublayer is only used by the drawable fallback path.
+        metalSubLayer.contentsScale = scale
+        metalSubLayer.pixelFormat = .bgra8Unorm
+        metalSubLayer.isOpaque = false
+        metalSubLayer.framebufferOnly = true
+        metalSubLayer.maximumDrawableCount = 3
+        metalSubLayer.presentsWithTransaction = false
+        metalSubLayer.isHidden = true
+        metalSubLayer.frame = bounds
+        if metalSubLayer.superlayer == nil {
+            layer.addSublayer(metalSubLayer)
+        }
 
         if let ctx {
-            metalLayer.device = ctx.device
+            metalSubLayer.device = ctx.device
             // V115: Committed & selected geometry live in persistent GPU chunks, so dynamic streaming
             // arenas stay lightweight (256 KB per triple-buffer slot) for live/stencil/note work only.
             arenas = (0..<3).map { _ in MetalDynamicArena(device: ctx.device, initialBytes: 256 * 1024) }
         }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The fallback sublayer and the backing layer must always cover the same area.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if metalSubLayer.frame != bounds { metalSubLayer.frame = bounds }
+        CATransaction.commit()
     }
 
     override func didMoveToWindow() {
@@ -106,6 +141,7 @@ final class MetalVectorCanvasView: UIView {
             let scale = screen.scale
             if abs(contentScaleFactor - scale) > 1e-3 {
                 contentScaleFactor = scale
+                layer.contentsScale = scale
                 metalLayer.contentsScale = scale
                 updateDrawableSizeIfNeeded()
             }
@@ -420,13 +456,20 @@ final class MetalVectorCanvasView: UIView {
                               surfaceIndex: Int?,
                               syncWithTransaction: Bool) {
         if let index = surfaceIndex, let ring = surfaceRing {
-            // The GPU writes into a shared surface; `waitUntilScheduled` guarantees the writes are
-            // ordered before the compositor reads the surface, without stalling for completion.
+            // V132: the finished surface becomes `contents` of the view's PLAIN backing layer.
+            // `contents` is a layer property, so this commits in the same CATransaction as the
+            // paper's position — which is the entire fix.
+            //
+            // `waitUntilScheduled` (not `waitUntilCompleted`): it orders our GPU writes before the
+            // compositor reads the surface without stalling the main thread for the render.
             cmdBuf.commit()
             cmdBuf.waitUntilScheduled()
-            ring.present(index: index, on: metalLayer)
+            if !metalSubLayer.isHidden { metalSubLayer.isHidden = true }
+            ring.present(index: index, on: contentLayer) {}
             return
         }
+        // Drawable fallback: the Metal sublayer has to be visible again.
+        if metalSubLayer.isHidden { metalSubLayer.isHidden = false }
         guard let drawable else {
             cmdBuf.commit()
             return
