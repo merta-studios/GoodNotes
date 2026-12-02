@@ -214,15 +214,19 @@ jobs:
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           export ISIM_DATA=/tmp/isim-data
+          set -o pipefail
           mkdir -p /tmp/probe-results "$ISIM_DATA"
           APP=$(find /tmp/probe-build -maxdepth 2 -name '*.app' -type d | head -1)
           echo "APP=$APP"
           if [ -n "$APP" ]; then
             ISIM_SKIP_LAUNCH_SCREEN=1 isim run "$APP" --device ipadpro13 --os 18 --headless \
-              --script "wait 3; shot /tmp/probe-results/launch.png; dump views /tmp/probe-results/launch-dump.txt; drag 500 700 500 100 0.8; wait 3; drag 500 300 500 1100 0.8; wait 7; pinch 500 700 0.45 1.2; wait 7; shot /tmp/probe-results/after-gestures.png; dump views /tmp/probe-results/after-gestures.txt; quit" \
+              --script "wait 3; shot /tmp/probe-results/launch.png; dump views /tmp/probe-results/launch-dump.txt; drag 500 700 500 100 0.8; wait 3; drag 500 300 500 1100 0.8; wait 7; pinch 500 700 0.45 1.2; wait 7; shot /tmp/probe-results/after-gestures.png; dump views /tmp/probe-results/after-gestures.txt; wait 6; quit" \
               2>&1 | tee /tmp/probe-results/run.log
+            grep -q 'CI_PAGE_ADD_END count=2' /tmp/probe-results/run.log
+            ! grep -Eq 'Terminating app|Fatal error|Segmentation fault|crash report written' /tmp/probe-results/run.log
           else
             echo "No app built" | tee /tmp/probe-results/run.log
+            exit 1
           fi
 
       - name: Upload probe results

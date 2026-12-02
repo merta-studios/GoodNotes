@@ -1277,7 +1277,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var ownedRawOffset = CGPoint.zero
     private var ownedVelocity = CGPoint.zero
     private var ownedZoomVelocity: CGFloat = 0
+    private var ownedTargetZoom: CGFloat = 1
     private var ownedPinchStartZoom: CGFloat = 1
+    private var ownedPinchTouchCount = 0
     private var ownedPinchAnchorDocument = CGPoint.zero
     private var ownedHasPinchAnchor = false
     private let fingerScrollContent = UIView()
@@ -14906,6 +14908,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// keeping undo stacks & existing page offsets coherent, then smoothly scrolls to the first inserted page!
     private func insertNewPages(_ newPages: [NotebookPage], at position: PageInsertPosition) {
         guard !newPages.isEmpty else { return }
+        // Stop the independent frame driver before changing page arrays and
+        // document bounds; it must not animate against a partially rebuilt stack.
+        if ownedNavigationActive {
+            let safeZoom = min(effectiveMaximumZoom, max(1, fingerScrollView.zoomScale))
+            let safeOffset = ownedLimits(safeZoom, fingerScrollView.contentOffset)
+            applyOwnedFrame(offset: safeOffset, zoom: safeZoom)
+            stopOwnedMotion()
+            finishMetalCompositingNavigation()
+        }
+        cancelPaperMotionForGesture()
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
         }
@@ -15869,24 +15881,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func ownedRubber(_ value: CGFloat, target: CGFloat, dimension: CGFloat) -> CGFloat {
         let excess = value - target
-        let d = max(1, dimension)
-        return target + excess * 0.55 * d / (d + 0.55 * abs(excess))
+        let d = max(1, dimension * 0.55)
+        return target + excess * 0.32 * d / (d + 0.32 * abs(excess))
     }
 
     private func ownedUnrubber(_ value: CGFloat, target: CGFloat, dimension: CGFloat) -> CGFloat {
-        let d = max(1, dimension)
+        let d = max(1, dimension * 0.55)
         let excess = value - target
         let magnitude = min(abs(excess), d * 0.999)
-        return target + (excess < 0 ? -1 : 1) * magnitude * d / (0.55 * (d - magnitude))
+        return target + (excess < 0 ? -1 : 1) * magnitude * d / (0.32 * (d - magnitude))
     }
 
     private func ownedRubberVelocity(_ velocity: CGFloat, raw: CGFloat,
                                      target: CGFloat, dimension: CGFloat) -> CGFloat {
         let excess = abs(raw - target)
         guard excess > 0.0001 else { return velocity }
-        let d = max(1, dimension)
-        let denominator = 1 + 0.55 * excess / d
-        return velocity * 0.55 / (denominator * denominator)
+        let d = max(1, dimension * 0.55)
+        let denominator = 1 + 0.32 * excess / d
+        return velocity * 0.32 / (denominator * denominator)
     }
 
     private func ownedRebasePan() {
@@ -15974,30 +15986,43 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    private func rebaseOwnedPinch(_ gesture: UIPinchGestureRecognizer) {
+        ownedPinchStartZoom = unRubberBandZoom(fingerScrollView.zoomScale) / max(0.001, gesture.scale)
+        let point = gesture.location(in: self)
+        let local = CGPoint(x: point.x - canvasRect.minX, y: point.y - canvasRect.minY)
+        let offset = fingerScrollView.contentOffset
+        let z = max(0.05, fingerScrollView.zoomScale)
+        ownedPinchAnchorDocument = CGPoint(x: (offset.x + local.x) / z,
+                                           y: (offset.y + local.y) / z)
+        ownedPinchTouchCount = gesture.numberOfTouches
+        ownedHasPinchAnchor = true
+    }
+
+    private func ownedPinchOffset(anchor: CGPoint, center: CGPoint, zoom: CGFloat) -> CGPoint {
+        CGPoint(x: anchor.x * zoom - center.x, y: anchor.y * zoom - center.y)
+    }
+
     @objc private func handleOwnedPinch(_ gesture: UIPinchGestureRecognizer) {
         switch gesture.state {
         case .began:
             beginOwnedNavigation()
-            ownedPinchStartZoom = fingerScrollView.zoomScale / max(0.001, gesture.scale)
-            let point = gesture.location(in: self)
-            let local = CGPoint(x: point.x - canvasRect.minX, y: point.y - canvasRect.minY)
-            let offset = fingerScrollView.contentOffset
-            let z = max(0.05, fingerScrollView.zoomScale)
-            ownedPinchAnchorDocument = CGPoint(x: (offset.x + local.x) / z,
-                                               y: (offset.y + local.y) / z)
-            ownedHasPinchAnchor = true
+            rebaseOwnedPinch(gesture)
         case .changed:
             guard ownedNavigationActive else { return }
+            // UIKit may change the centroid when a third finger joins or one
+            // lifts. Re-anchor to the visible frame before using the new set.
+            if gesture.numberOfTouches != ownedPinchTouchCount {
+                rebaseOwnedPinch(gesture)
+            }
             let point = gesture.location(in: self)
             let local = CGPoint(x: point.x - canvasRect.minX, y: point.y - canvasRect.minY)
             let z = max(0.5, min(effectiveMaximumZoom + 3,
                                  rubberBandZoom(ownedPinchStartZoom * gesture.scale)))
-            let raw = CGPoint(x: ownedPinchAnchorDocument.x * z - local.x,
-                              y: ownedPinchAnchorDocument.y * z - local.y)
-            let limit = ownedLimits(z, raw)
-            applyOwnedFrame(offset: CGPoint(
-                x: ownedRubber(raw.x, target: limit.x, dimension: canvasRect.width),
-                y: ownedRubber(raw.y, target: limit.y, dimension: canvasRect.height)), zoom: z)
+            let raw = ownedPinchOffset(anchor: ownedPinchAnchorDocument, center: local, zoom: z)
+            // During a pinch the centroid is the authority, not a moving edge.
+            // Recompressing this offset on every zoom frame shifts the page even
+            // when the fingers stay still; settle excess only after release.
+            applyOwnedFrame(offset: raw, zoom: z)
         case .ended, .cancelled, .failed:
             guard ownedNavigationActive else { return }
             if let pan = ownedPan, pan.state == .began || pan.state == .changed {
@@ -16006,7 +16031,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return
             }
             ownedVelocity = .zero
-            ownedZoomVelocity = gesture.state == .ended ? gesture.velocity * ownedPinchStartZoom : 0
+            // Only carry zoom velocity into an actual over-limit bounce. Inside
+            // the legal range the fingers' last visible zoom is the destination.
+            let actualZoom = fingerScrollView.zoomScale
+            let rawZoom = ownedPinchStartZoom * gesture.scale
+            let rawVelocity = gesture.velocity * ownedPinchStartZoom
+            if gesture.state == .ended && (actualZoom < 1 || actualZoom > effectiveMaximumZoom) {
+                let resistance: CGFloat = actualZoom < 1 ? 0.28 : 0.55
+                let boundary: CGFloat = actualZoom < 1 ? 1 : effectiveMaximumZoom
+                let excess = abs(rawZoom - boundary)
+                let derivative = resistance * resistance / ((resistance + excess) * (resistance + excess))
+                ownedZoomVelocity = min(2, max(-2, rawVelocity * derivative))
+            } else {
+                ownedZoomVelocity = 0
+            }
             startOwnedMotion()
         default: break
         }
@@ -16019,12 +16057,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedNavigationActive = false
         fingerGestureExceededLimits = false
         ownedHasPinchAnchor = false
+        ownedPinchTouchCount = 0
         ownedVelocity = .zero
         ownedZoomVelocity = 0
     }
 
     private func startOwnedMotion() {
         ownedMotionLink?.invalidate()
+        ownedTargetZoom = min(effectiveMaximumZoom, max(1, fingerScrollView.zoomScale))
         ownedMotionLastTime = 0
         let link = CADisplayLink(target: self, selector: #selector(stepOwnedMotion(_:)))
         if #available(iOS 15.0, *) {
@@ -16056,7 +16096,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedMotionLastTime = link.timestamp
         var z = fingerScrollView.zoomScale
         var offset = fingerScrollView.contentOffset
-        let targetZoom = min(effectiveMaximumZoom, max(1, z))
+        let targetZoom = min(effectiveMaximumZoom, max(1, ownedTargetZoom))
         if abs(z - targetZoom) > 0.00001 || abs(ownedZoomVelocity) > 0.001 {
             let oldZ = z
             ownedSpring(&z, velocity: &ownedZoomVelocity, target: targetZoom, dt: dt)
@@ -16214,7 +16254,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return
         }
-        guard scrollView === fingerScrollView else { return }
+        guard scrollView === fingerScrollView, !syncingFingerScrollView else { return }
         resumeLiveFingerMotionIfNeeded()
         if externalDropActive, let locked = externalDropLockedOffset {
             if scrollView.contentOffset != locked {
@@ -16281,7 +16321,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        guard scrollView === fingerScrollView, !ownedApplyingFrame else { return }
+        guard scrollView === fingerScrollView, !ownedApplyingFrame,
+              !syncingFingerScrollView else { return }
         resumeLiveFingerMotionIfNeeded()
         // V137: UIKit reports the final zoom while Core Animation animates the
         // paper back to its limit. The presentation follower owns the visible
@@ -22742,15 +22783,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rubberBandZoom(_ requested: CGFloat) -> CGFloat {
         if requested > effectiveMaximumZoom {
             let excess = requested - effectiveMaximumZoom
-            let resistance: CGFloat = 0.34
+            let resistance: CGFloat = 0.55
             return effectiveMaximumZoom + resistance * excess / (resistance + excess)
         }
         guard requested < 1 else { return requested }
         // Same diminishing resistance as dragging past a page boundary: the
         // whole sheet can compress a little, but cannot be zoomed out freely.
         let excess = 1 - requested
-        let resistance: CGFloat = 0.12
+        let resistance: CGFloat = 0.28
         return 1 - resistance * excess / (resistance + excess)
+    }
+
+    /// Inverse of rubberBandZoom for grabbing an already-elastic frame. Without
+    /// this, starting a new pinch compresses the visible zoom a second time.
+    private func unRubberBandZoom(_ displayed: CGFloat) -> CGFloat {
+        if displayed > effectiveMaximumZoom {
+            let resistance: CGFloat = 0.55
+            let excess = min(displayed - effectiveMaximumZoom, resistance * 0.999)
+            return effectiveMaximumZoom + resistance * excess / (resistance - excess)
+        }
+        if displayed < 1 {
+            let resistance: CGFloat = 0.28
+            let excess = min(1 - displayed, resistance * 0.999)
+            return 1 - resistance * excess / (resistance - excess)
+        }
+        return displayed
     }
 
     private func rubberBand(_ point: CGPoint) -> CGPoint {

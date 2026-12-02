@@ -26,7 +26,7 @@ struct UIScrollView { var zoomScale: Double = 1; var contentOffset = CGPoint() }
 struct CADisplayLink { var timestamp: Double }
 class Harness {
  var ownedNavigationActive = true, isPencilCanvasLocked = false, externalDropActive = false
- var ownedMotionLastTime: Double = 0, ownedZoomVelocity: Double = 0
+ var ownedMotionLastTime: Double = 0, ownedZoomVelocity: Double = 0, ownedTargetZoom: Double = 1
  var ownedVelocity = CGPoint(), ownedHasPinchAnchor = false, ownedPinchAnchorDocument = CGPoint()
  var effectiveMaximumZoom: Double = 4, fingerScrollView = UIScrollView()
  func stopOwnedMotion() { ownedNavigationActive = false }
@@ -51,7 +51,23 @@ for i in 0..<1200 {
 precondition(!h.ownedNavigationActive)
 precondition(h.fingerScrollView.contentOffset.x <= 100)
 precondition(h.fingerScrollView.contentOffset.y <= 100)
-print("OK: Swift motion step settles with mock viewport")
+let z = Harness()
+z.ownedTargetZoom = 4
+z.fingerScrollView.zoomScale = 4.25
+z.fingerScrollView.contentOffset = CGPoint(x: 60, y: 40)
+z.ownedZoomVelocity = 0.5
+z.ownedHasPinchAnchor = true
+z.ownedPinchAnchorDocument = CGPoint(x: 50, y: 20)
+var last = z.fingerScrollView.zoomScale
+for i in 0..<1200 {
+    if !z.ownedNavigationActive { break }
+    z.stepOwnedMotion(CADisplayLink(timestamp: Double(i) / 120.0))
+    precondition(abs(z.fingerScrollView.zoomScale - last) < 0.05)
+    last = z.fingerScrollView.zoomScale
+}
+precondition(!z.ownedNavigationActive)
+precondition(abs(z.fingerScrollView.zoomScale - 4) < 0.00001)
+print("OK: Swift motion step settles pan and fixed-target over-zoom with mock viewport")
 '''
 with tempfile.TemporaryDirectory() as d:
     f = Path(d) / 'step.swift'
