@@ -15940,6 +15940,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     @objc private func handleOwnedPan(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began:
+            if let pinch = ownedPinch, pinch.state != .began && pinch.state != .changed {
+                ownedHasPinchAnchor = false
+            }
             beginOwnedNavigation()
         case .changed:
             guard ownedNavigationActive else { return }
