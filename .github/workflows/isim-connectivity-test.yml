@@ -61,7 +61,12 @@ jobs:
           mkdir -p /tmp/probe
           cd /tmp/probe
           isim new GoodNotesProbe --tests
-          APP_DIR=/tmp/probe/GoodNotesProbe/GoodNotesProbe
+          PROJECT=$(find /tmp/probe -maxdepth 3 -name '*.xcodeproj' -type d | head -1)
+          echo "PROJECT=$PROJECT"
+          test -n "$PROJECT"
+          APP_DIR=$(dirname "$PROJECT")/GoodNotesProbe
+          echo "APP_DIR=$APP_DIR"
+          test -d "$APP_DIR"
           rm -f "$APP_DIR/ContentView.swift" "$APP_DIR/GoodNotesProbeApp.swift"
           cp "$GITHUB_WORKSPACE"/GoodNotesBetaV*.swiftpm/Sources/*.swift "$APP_DIR/"
           mkdir -p "$APP_DIR/Resources"
@@ -96,8 +101,10 @@ jobs:
           export CLANG=/usr/bin/clang-18
           mkdir -p /tmp/probe-results
           cd /tmp/probe
+          PROJECT=$(find /tmp/probe -maxdepth 3 -name '*.xcodeproj' -type d | head -1)
+          test -n "$PROJECT"
           set -o pipefail
-          isim build -project GoodNotesProbe.xcodeproj -scheme GoodNotesProbe -o /tmp/probe-build 2>&1 | tee /tmp/probe-results/build.log
+          isim build -project "$PROJECT" -scheme GoodNotesProbe -o /tmp/probe-build 2>&1 | tee /tmp/probe-results/build.log
 
       - name: Run app headless
         if: always()
