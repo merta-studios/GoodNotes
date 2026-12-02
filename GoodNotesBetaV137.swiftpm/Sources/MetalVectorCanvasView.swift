@@ -156,7 +156,6 @@ final class MetalVectorCanvasView: UIView {
     func renderNow(syncWithTransaction: Bool) {
         pendingDisplayLinkRender = false
         let probeStart = CACurrentMediaTime()
-        let probeStart = CACurrentMediaTime()
         guard !isHidden, alpha > 0.001, window != nil else { return }
         guard let ctx, !arenas.isEmpty else { return }
         guard bounds.width >= 1, bounds.height >= 1 else { return }
