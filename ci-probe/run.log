@@ -4,6 +4,23 @@ Unable to revert mtime: /usr/share/fonts/truetype/dejavu
 Unable to revert mtime: /usr/share/fonts/truetype/lato
 Unable to revert mtime: /usr/share/fonts/truetype/liberation
 Unable to revert mtime: /usr/share/fonts/truetype/noto
-Traceback (most recent call last):
-  File "<string>", line 1, in <module>
-FileNotFoundError: [Errno 2] No such file or directory: '/tmp/probe-build/GoodNotesProbe.app/Info.plist'
+2026-12-02 17:32:25.007 GoodNotesProbe[8641:be23c0] isim: launching GoodNotesProbe (com.example.GoodNotesProbe) on iPad Pro 13-inch (M4)
+2026-12-02 17:32:25.007 GoodNotesProbe[8641:be23c0] isim: launch screen: UILaunchScreen (empty)
+2026-12-02 17:32:25.007 GoodNotesProbe[8641:be23c0] isim: launch screen skipped
+2026-12-02 17:32:25.015 GoodNotesProbe[8641:be23c0] isim: scenes: isim-A72BD751 (0..1032)
+isim: SF Symbol 'photo.badge.exclamationmark' has no substitute; drawing a placeholder
+isim: SF Symbol 'return' has no substitute; drawing a placeholder
+┌───────────────────────────────────────────────────────────────────────┐
+│  BLATTWERK  ENGINE  ·  INTERNAL DIAGNOSTIC CONSOLE  ·  BUILD 116      │
+└───────────────────────────────────────────────────────────────────────┘
+▸ boot:  MetalInkContext.shared ............ ONLINE
+▸ boot:  device=symbol(iPad) os=iOS 18.0
+▸ boot:  pipeline=solid|capsule|crayon|stencil|texQuad|blit  (6 compiled)
+▸ boot:  msaa=sample4  stencil=stencil8  pixel=bgra8Unorm  colorSpace=displayP3
+▸ boot:  zone=shared  dblBuffering=3  inflight-sem=2  framesInFlight=triple
+▸ boot:  backdropCache=chunked(128 strokes/chunk)  releaseIdle=2.000s
+*** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '-[_TtC14GoodNotesProbeP33_34FBF5E151394F2181BFE89D02C390A016PaperMotionLayer setPaperX:]: unrecognized selector sent to instance 0x564bdf610570'
+*** First throw call stack:
+  #0  0x564ba955e0c0 [host] isim-runtime+0x1010c0
+libc++abi: terminating due to uncaught exception of type NSException
+isim: crash report written to /tmp/isim-data/Library/Logs/DiagnosticReports/GoodNotesProbe-2026-12-02-173228.ips

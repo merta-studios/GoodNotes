@@ -59,8 +59,8 @@ The following additional packages will be installed:
   libsamplerate0 libsecret-1-0 libsecret-common libshout3 libsndfile1
   libsoup-3.0-0 libsoup-3.0-common libspeex1 libtag1v5 libtag1v5-vanilla
   libtheora0 libtwolame0 libv4l-0t64 libv4lconvert0t64 libvisual-0.4-0
-  libvorbisenc2 libvpx9 libwavpack1 libwayland-server0 session-migration
-  xdg-dbus-proxy
+  libvorbisenc2 libvpx9 libwavpack1 libwayland-server0 llvm-runtime
+  session-migration xdg-dbus-proxy
 Suggested packages:
   gvfs alsa-utils libasound2-plugins libdv-bin oss-compat
   libvisual-0.4-plugins opus-tools pulseaudio libraw1394-doc librsvg2-bin
@@ -83,11 +83,11 @@ The following NEW packages will be installed:
   libsdl2-2.0-0 libsecret-1-0 libsecret-common libshout3 libsndfile1
   libsoup-3.0-0 libsoup-3.0-common libspeex1 libtag1v5 libtag1v5-vanilla
   libtheora0 libtwolame0 libv4l-0t64 libv4lconvert0t64 libvisual-0.4-0
-  libvorbisenc2 libvpx9 libwavpack1 libwayland-server0 libwebkitgtk-6.0-4
-  session-migration xdg-dbus-proxy
+  libvorbisenc2 libvpx9 libwavpack1 libwayland-server0 libwebkitgtk-6.0-4 llvm
+  llvm-runtime session-migration xdg-dbus-proxy
 The following packages will be upgraded:
   ca-certificates libasound2-data libasound2t64 libxi6
-4 upgraded, 63 newly installed, 0 to remove and 66 not upgraded.
+4 upgraded, 65 newly installed, 0 to remove and 64 not upgraded.
 Need to get 53.6 MB of archives.
 After this operation, 191 MB of additional disk space will be used.
 Get:1 file:/etc/apt/apt-mirrors.txt Mirrorlist [144 B]
@@ -158,8 +158,10 @@ Get:65 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libsecret-1-0 amd
 Get:66 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libwayland-server0 amd64 1.22.0-2.1build1 [33.9 kB]
 Get:67 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 xdg-dbus-proxy amd64 0.1.5-1ubuntu0.2 [26.4 kB]
 Get:68 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libwebkitgtk-6.0-4 amd64 2.52.6-0ubuntu0.24.04.2 [25.3 MB]
+Get:69 http://azure.archive.ubuntu.com/ubuntu noble/universe amd64 llvm-runtime amd64 1:18.0-59~exp2 [5496 B]
+Get:70 http://azure.archive.ubuntu.com/ubuntu noble/universe amd64 llvm amd64 1:18.0-59~exp2 [4146 B]
 Preconfiguring packages ...
-Fetched 53.6 MB in 2s (34.7 MB/s)
+Fetched 53.6 MB in 1s (54.7 MB/s)
 (Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 217196 files and directories currently installed.)
 Preparing to unpack .../00-ca-certificates_20261130ubuntu0.24.04.1_all.deb ...
 Unpacking ca-certificates (20261130ubuntu0.24.04.1) over (20260816ubuntu0.24.04.2) ...
@@ -358,6 +360,12 @@ Unpacking xdg-dbus-proxy (0.1.5-1ubuntu0.2) ...
 Selecting previously unselected package libwebkitgtk-6.0-4:amd64.
 Preparing to unpack .../66-libwebkitgtk-6.0-4_2.52.6-0ubuntu0.24.04.2_amd64.deb ...
 Unpacking libwebkitgtk-6.0-4:amd64 (2.52.6-0ubuntu0.24.04.2) ...
+Selecting previously unselected package llvm-runtime:amd64.
+Preparing to unpack .../67-llvm-runtime_1%3a18.0-59~exp2_amd64.deb ...
+Unpacking llvm-runtime:amd64 (1:18.0-59~exp2) ...
+Selecting previously unselected package llvm.
+Preparing to unpack .../68-llvm_1%3a18.0-59~exp2_amd64.deb ...
+Unpacking llvm (1:18.0-59~exp2) ...
 Setting up bubblewrap (0.9.0-1ubuntu0.3) ...
 Setting up libcairo-script-interpreter2:amd64 (1.18.0-3build1) ...
 Setting up libcdparanoia0:amd64 (3.10.2+debian-14build3) ...
@@ -394,7 +402,9 @@ Setting up libegl-mesa0:amd64 (25.2.8-0ubuntu0.24.04.5) ...
 Setting up libgles2:amd64 (1.7.0-1build1) ...
 Setting up libasound2t64:amd64 (1.2.11-1ubuntu0.5) ...
 Setting up libjavascriptcoregtk-6.0-1:amd64 (2.52.6-0ubuntu0.24.04.2) ...
+Setting up llvm-runtime:amd64 (1:18.0-59~exp2) ...
 Setting up libopus0:amd64 (1.4-1build1) ...
+Setting up llvm (1:18.0-59~exp2) ...
 Setting up libdv4t64:amd64 (1.0.0-17.1build1) ...
 Setting up libv4l-0t64:amd64 (1.26.1-4build3) ...
 Setting up xdg-dbus-proxy (0.1.5-1ubuntu0.2) ...

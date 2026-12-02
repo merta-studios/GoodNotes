@@ -102,26 +102,5 @@ isim build: asset symbols: 1 colors, 277 images -> GeneratedAssetSymbols.swift (
 
 [#ConformanceIsolation]: <https://docs.swift.org/compiler/documentation/diagnostics/conformance-isolation>
 [#SendableClosureCaptures]: <https://docs.swift.org/compiler/documentation/diagnostics/sendable-closure-captures>
-Traceback (most recent call last):
-  File "/home/runner/isim/bin/isim-build.py", line 3361, in <module>
-    main()
-  File "/home/runner/isim/bin/isim-build.py", line 3356, in main
-    product = b.build(t) or product
-              ^^^^^^^^^^
-  File "/home/runner/isim/bin/isim-build.py", line 2320, in build
-    product = self.build_product(target, s, kind, ext, pkgtype, test_host)
-              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/runner/isim/bin/isim-build.py", line 2591, in build_product
-    if '-lc++' not in link and uses_cxx_runtime(link_inputs(objs, link)):
-                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/runner/isim/bin/isim-build.py", line 1081, in uses_cxx_runtime
-    r = subprocess.run(['llvm-nm', '--arch=x86_64', '-u', '-j', *files], capture_output=True, text=True)
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/usr/lib/python3.12/subprocess.py", line 548, in run
-    with Popen(*popenargs, **kwargs) as process:
-         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
-    self._execute_child(args, executable, preexec_fn, close_fds,
-  File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
-    raise child_exception_type(errno_num, err_msg, err_filename)
-FileNotFoundError: [Errno 2] No such file or directory: 'llvm-nm'
+isim build: GoodNotesProbe: warning: ITMS-91053: Missing API declaration - GoodNotesProbe.app references UserDefaults APIs (NSPrivacyAccessedAPICategoryUserDefaults) but its privacy manifest does not declare a reason for them
+isim build: done: /tmp/probe-build/GoodNotesProbe.app
