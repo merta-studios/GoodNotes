@@ -15600,6 +15600,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
 
+    /// V131: The document rectangle in THIS view's coordinates, derived from the scroll
+    /// state itself instead of from the content view's frame.
+    ///
+    /// `scrollViewDidScroll` / `scrollViewDidZoom` run BEFORE UIKit has moved the
+    /// content layer to the new offset/zoom. Reading `fingerScrollContent.frame` (or
+    /// converting it) therefore still describes the PREVIOUS frame, while
+    /// `contentOffset` and `zoomScale` already hold the new state. Every content
+    /// layer rendered from that frame was one scroll step behind the paper, on every
+    /// gesture, at every zoom level, regardless of how much ink was on the page.
+    ///
+    /// The mapping is the exact inverse of the one `syncFingerScrollViewGeometry`
+    /// already uses:
+    ///     documentFrame.origin = canvasRect.origin - contentOffset
+    ///     documentFrame.size   = documentLayout.contentSize * zoomScale
+    private func liveDocumentScreenFrame(from scrollView: UIScrollView) -> CGRect {
+        let docSize = documentLayout.contentSize
+        let liveZoom = max(0.05, scrollView.zoomScale)
+        let offset = scrollView.contentOffset
+        return CGRect(x: canvasRect.minX - offset.x,
+                      y: canvasRect.minY - offset.y,
+                      width: docSize.width * liveZoom,
+                      height: docSize.height * liveZoom)
+    }
+
     private func adoptFingerScrollViewState(_ scrollView: UIScrollView,
                                             allowsHighResolutionRefresh: Bool? = nil) {
         guard !syncingFingerScrollView, scrollView === fingerScrollView,
@@ -15607,12 +15631,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               scrollView.zoomScale.isFinite,
               scrollView.contentOffset.x.isFinite,
               scrollView.contentOffset.y.isFinite else { return }
-        let docScreenFrame = scrollView.convert(fingerScrollContent.frame, to: self)
+        let docScreenFrame = liveDocumentScreenFrame(from: scrollView)
         guard docScreenFrame.width > 0, docScreenFrame.height > 0,
               docScreenFrame.minX.isFinite, docScreenFrame.minY.isFinite else { return }
         syncingFingerScrollView = true
         let docContentW = max(1, documentLayout.contentSize.width)
-        zoom = max(0.25, docScreenFrame.width / docContentW)
+        zoom = max(0.05, docScreenFrame.width / docContentW)
         pan = CGPoint(x: docScreenFrame.midX - canvasRect.midX,
                       y: docScreenFrame.midY - canvasRect.midY)
         syncingFingerScrollView = false
@@ -15861,6 +15885,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastMultiTouchZoomScale = scrollView.zoomScale
         }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
+        // V131 — ZOOM BOUNCE: the paper animates back to its limit, the contents must ride along.
+        //
+        // UIScrollView does NOT call `scrollViewDidZoom` continuously while it springs
+        // back from an over-zoom. It calls it once with the FINAL values, Core Animation
+        // then interpolates the zoom view (the paper) to that final scale, and the
+        // delegate never sees the intermediate values. Result: ink, lasso, handles,
+        // ruler and laser jumped to the final size while only the paper animated.
+        //
+        // The presentation follower already exists for the inset settle; start it here
+        // too so every content layer is sampled from the same animated paper geometry
+        // on every display tick until the bounce lands.
+        if isMetalEngineActive, scrollView.isZoomBouncing {
+            startMetalPresentationTracking(duration: 0.55)
+        }
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
 
@@ -16657,71 +16695,53 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return pageFrame
     }
 
+    /// V131: The active page's screen rect from the LIVE scroll state.
+    ///
+    /// This is the same rectangle the paper is about to occupy, but it is computed
+    /// from `contentOffset` / `zoomScale` (already new inside the scroll callback)
+    /// rather than from the content view's frame (still old inside the callback).
+    private func livePageScreenFrame() -> CGRect {
+        let doc = liveDocumentScreenFrame(from: fingerScrollView)
+        let local = documentLayout.localRect(forPage: activePageIndex)
+        let liveZoom = max(0.05, fingerScrollView.zoomScale)
+        return CGRect(x: doc.minX + local.minX * liveZoom,
+                      y: doc.minY + local.minY * liveZoom,
+                      width: local.width * liveZoom,
+                      height: local.height * liveZoom)
+    }
+
     private func syncMetalCanvasGeometry(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
         if metalCanvasView.frame != bounds {
             metalCanvasView.frame = bounds
         }
         metalCanvasView.extraClipRect = fingerScrollView.clipsToBounds ? fingerScrollView.frame : nil
-        // V116 (#1): While a rubber-band release / page jump / inset settle animation is
-        // running, Core Animation animates the scroll content while our layout model already
-        // holds the final values. Following the PRESENTATION geometry keeps the Metal ink
-        // exactly on the sliding paper instead of jumping to the destination first.
-        // V120: presentation geometry ONLY while Core Animation interpolates. Outside an
-        // animation `presentation()` returns the last rendered frame = one frame of lag.
-        let sheetFrame = currentMetalPageScreenFrame(usePresentation: isCoreAnimationSettling)
-        metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
-        // V130 — THE PAPER FOLLOWS THE INK, NOT THE OTHER WAY ROUND.
+        // V131 — TWO GEOMETRIES, NOW ONE.
         //
-        // Ink and paper are driven by the same two numbers (`pan`, `zoom`), but they do not travel
-        // through the same mechanism: the paper is a finished bitmap that Core Animation repositions
-        // for free, while the ink is re-rendered through the Metal pipeline on every frame.
-        // So the paper is always already on screen while the ink for the same instant is still
-        // being encoded — and because both are committed in the same CATransaction, the ink lands
-        // one frame later. That single frame is the entire "contents lag behind the page".
+        // The paper is moved by UIScrollView/Core Animation, the ink is rendered
+        // from a screen rect. If that rect is read from `activePaperSheet` (or the
+        // content view) inside the scroll callback, it still describes the previous
+        // frame: the content layer has not been moved yet. The ink therefore landed
+        // one scroll step behind the paper, always, at every zoom, even with a single
+        // stroke on the page.
         //
-        // Coupling the INK to the PAPER's real position would push the delay into the ink and keep
-        // it (the ink would be drawn where the paper *was*). Coupling the PAPER to the ink's
-        // position removes it: after the ink is encoded from `sheetFrame`, the paper is placed
-        // exactly where the ink was drawn. One number, one CATransaction, no second timing.
-        //
-        // The paper costs nothing to move (it is a bitmap), so this adds no work at all.
-        alignPaperSheet(to: sheetFrame)
-    }
-
-    /// V130: puts the paper exactly where the ink for this frame was drawn.
-    ///
-    /// Only acts while a gesture is actually moving the canvas. During the settle, the page jump
-    /// and the rubber-band release, Core Animation drives an implicit animation whose value is the
-    /// real on-screen truth — overriding that would break the animation, so the paper is left
-    /// alone there and keeps following its own (already smooth) animation.
-    private func alignPaperSheet(to inkFrame: CGRect) {
-        guard inkFrame.width > 1, inkFrame.height > 1 else { return }
-        guard isMetalEngineActive else { return }
-        guard activePaperSheet.superview === fingerScrollContent else { return }
-        // Never touch the paper while our own layout is rewiring it (page switch, zoom rebase).
-        guard !syncingFingerScrollView else { return }
-        // Never fight a Core Animation animation: it IS the on-screen truth.
-        guard !isCoreAnimationSettling else { return }
-        guard !settlingFingerScrollInsets, !isAnimatingPageJump else { return }
-        // `inkFrame` is in THIS view's coordinates, `activePaperSheet.frame` is relative to
-        // `fingerScrollContent` (which carries the zoom transform), so the rect has to be
-        // converted before it can be compared or assigned.
-        let desired = fingerScrollContent.convert(inkFrame, from: self)
-        guard desired.width > 1, desired.height > 1,
-              desired.minX.isFinite, desired.minY.isFinite else { return }
-        let current = activePaperSheet.frame
-        // Already aligned within a subpixel — do not touch the layer (no needless invalidation).
-        if abs(current.minX - desired.minX) < 0.01,
-           abs(current.minY - desired.minY) < 0.01,
-           abs(current.width - desired.width) < 0.01,
-           abs(current.height - desired.height) < 0.01 {
+        // While Core Animation owns an interpolation (rubber-band release, zoom
+        // bounce, inset settle) the PRESENTATION layer is the on-screen truth.
+        // Everywhere else the live `contentOffset` / `zoomScale` are the truth.
+        // The V130 attempt to push the paper onto the ink's rectangle is gone: it
+        // moved the paper to a rectangle derived from the same stale geometry, so
+        // it could not remove the offset and only fought UIScrollView.
+        let sheetFrame: CGRect
+        if isCoreAnimationSettling {
+            sheetFrame = currentMetalPageScreenFrame(usePresentation: true)
+        } else {
+            sheetFrame = livePageScreenFrame()
+        }
+        guard sheetFrame.width > 1, sheetFrame.height > 1,
+              sheetFrame.minX.isFinite, sheetFrame.minY.isFinite else {
             return
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        activePaperSheet.frame = desired
-        CATransaction.commit()
+        metalCanvasView.updatePageScreenFrame(sheetFrame, syncWithTransaction: syncWithTransaction)
     }
 
     /// V119 FIX (over-zoom / over-pan past the limit): while the sheet is pinched or dragged
