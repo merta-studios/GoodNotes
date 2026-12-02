@@ -2483,16 +2483,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                             paper: paper,
                                             paperVisible: visible,
                                             overlay: overlay,
-                                            finger: finger)
+                                            finger: finger,
+                                            inkAge: 0,
+                                            paperAge: 0)
         }
         // The source column comes from the live gesture state, not from the scroll callback.
         // A pinch also fires `scrollViewDidScroll`, which is why V136 reported "0 pinch" for a
         // recording that clearly contained zooming.
         recorder.sourceProvider = { [weak self] in
             guard let self else { return 0 }
-            if self.recognizerPinching || self.fingers.count > 1 { return 2 }
+            // V139: `fingers` is only filled inside `touchesMoved`, so a display-link tick almost
+            // never sees it. The scroll view's gesture state is always readable, and it is what
+            // actually drives the paper.
             if self.spring != nil { return 3 }
-            if self.fingers.count == 1 { return 1 }
+            if self.recognizerPinching { return 2 }
+            let sv = self.fingerScrollView
+            let pinch = sv.pinchGestureRecognizer
+            if pinch?.state == .began || pinch?.state == .changed { return 2 }
+            if sv.isDragging || sv.isDecelerating || sv.isTracking { return 1 }
+            if !self.fingers.isEmpty { return 1 }
             return 0
         }
         recorder.start()
@@ -15692,6 +15701,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pan = CGPoint(x: docScreenFrame.midX - canvasRect.midX,
                       y: docScreenFrame.midY - canvasRect.midY)
         syncingFingerScrollView = false
+        // V139: stamp the moment the paper's own geometry was fixed. The probe compares this with
+        // the moment a frame is committed, so the age of each side is measured, not inferred.
+        LatencyRecorder.shared.paperGeometrySetAt = CACurrentMediaTime()
         // V116 (#1): Lasso outlines/handles follow the elastically animating sheet.
         let activeScreenFrame = presentationAwarePageFrame()
         let refreshAllowed = allowsHighResolutionRefresh ?? canBakeInkTilesWhileIdle

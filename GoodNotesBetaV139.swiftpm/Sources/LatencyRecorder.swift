@@ -51,6 +51,10 @@ final class LatencyRecorder {
         var overlay: CGRect
         /// Live finger position, if a finger is down.
         var finger: CGPoint?
+        /// Age of the ink geometry at the last present, milliseconds.
+        var inkAge: Double
+        /// Age of the paper geometry, milliseconds.
+        var paperAge: Double
     }
 
     private struct Frame {
@@ -77,6 +81,11 @@ final class LatencyRecorder {
     var skipCount = 0
     /// Milliseconds of the most recent render.
     var lastRenderMilliseconds = 0.0
+    /// V139: age in milliseconds of the geometry the most recent frame was drawn from, at the
+    /// moment that frame was committed. This is the number that decides the question.
+    var lastFrameAgeMilliseconds = 0.0
+    /// V139: when the notebook's own paper geometry (pan/zoom) last changed.
+    var paperGeometrySetAt: CFTimeInterval = 0
 
     private init() {}
 
@@ -114,11 +123,13 @@ final class LatencyRecorder {
         guard isRecording else { return }
         let now = CACurrentMediaTime()
         let t = now - startedAt
-        guard let g = geometryProvider?() else { return }
+        guard var g = geometryProvider?() else { return }
         let rendered = renderCount > 0
         if rendered { renderCount = 0 }
         let skipped = skipCount > 0
         if skipped { skipCount = 0 }
+        g.inkAge = lastFrameAgeMilliseconds
+        g.paperAge = paperGeometrySetAt > 0 ? (now - paperGeometrySetAt) * 1000 : 0
         frames.append(Frame(t: t,
                             g: g,
                             source: sourceProvider?() ?? 0,
@@ -153,12 +164,20 @@ final class LatencyRecorder {
         out += "  ovl   where the lasso / handles / ruler were placed\n"
         out += "  fin   live finger position (nan when no finger is down)\n"
         out += "\n"
+        out += "  ageInk  age of the geometry the last presented frame was drawn from, ms\n"
+        out += "  agePap  age of the paper geometry at the same instant, ms\n"
+        out += "\n"
+        out += "  THE NUMBER THAT MATTERS: if ageInk is consistently about one refresh (16.7 ms at\n"
+        out += "  60 Hz) while agePap is near zero, the ink is drawn from geometry that is already\n"
+        out += "  one frame old when it is committed - that is the trailing. If both ages are alike,\n"
+        out += "  ink and paper are equally late and nothing trails the other.\n"
+        out += "\n"
         out += "  src   0 idle, 1 drag, 2 pinch, 3 spring/settle\n"
         out += "  rnd   1 if the canvas rendered this display tick\n"
         out += "  skp   1 if the drawable pool was empty and the frame was dropped\n"
         out += "  ms    how long the render call took\n"
         out += "\n"
-        out += "#t\tinkX\tinkY\tpapX\tpapY\tvisX\tvisY\tovlX\tovlY\tfinX\tfinY\tsrc\trnd\tskp\tms\n"
+        out += "#t\tinkX\tinkY\tpapX\tpapY\tvisX\tvisY\tovlX\tovlY\tfinX\tfinY\tsrc\trnd\tskp\tms\tageInk\tagePap\n"
         for f in frames {
             let g = f.g
             func num(_ v: CGFloat) -> String {
@@ -171,7 +190,8 @@ final class LatencyRecorder {
             out += "\(num(g.overlay.minX))\t\(num(g.overlay.minY))\t"
             out += "\(num(g.finger?.x ?? .nan))\t\(num(g.finger?.y ?? .nan))\t"
             out += "\(f.source)\t\(f.rendered ? 1 : 0)\t\(f.skipped ? 1 : 0)\t"
-            out += String(format: "%.3f\n", f.renderMilliseconds)
+            out += String(format: "%.3f\t%.2f\t%.2f\n",
+                          f.renderMilliseconds, g.inkAge, g.paperAge)
         }
         out += "\n#summary\n"
         out += "renders  \(frames.filter(\.rendered).count) of \(frames.count) ticks\n"
