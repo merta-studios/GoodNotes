@@ -1,3 +1,17 @@
+AGENT 7 — Chatverlauf V131 bis V142 (Rekonstruktion)
+
+WICHTIG, bitte zuerst lesen:
+Dies ist eine REKONSTRUKTION, kein wortwoertliches Protokoll. Die Sitzung liegt mir nur in
+zusammengefasster Form vor; ich habe keinen Zugriff auf den Originaltext der Nachrichten.
+Inhaltlich korrekt sind: die Reihenfolge der Versionen, die Entscheidungen, alle Messwerte,
+alle Fehleinschaetzungen und alle Rueckbauten. Die Formulierungen sind sinngemaess.
+
+FUER DEN REPOSITORY-BESITZER:
+Wenn der vollstaendige Original-Chat erhalten bleiben soll, muss er hier eingefuegt werden.
+Der Platz dafuer ist direkt nach dieser Notiz. Alles ab "USER:" unten ist Rekonstruktion.
+
+---
+
 USER:
 [Anschluss an Agent 1-6. Die Agenten 2 bis 6 wurden nicht dokumentiert, weil ihre Ergebnisse
 nicht brauchbar waren. Diese Aufzeichnung beginnt bei V130.]
@@ -204,6 +218,25 @@ Diese Werte wurden vom Nutzer ausdruecklich als korrekt bestaetigt und eingefror
 
 V130 enthaelt ausserdem keinen einzigen Diagnose-Code. Kein `LatencyRecorder`, kein
 Doppeltipp-Ausloeser, keine Zaehler. Testen heisst: App starten, schieben, zoomen, hinsehen.
+
+---
+
+# Nachtrag: Tessellator-Warnung behoben (V130a)
+
+Der Compiler meldete in `MetalStrokeTessellator.swift`:
+"Will never be executed".
+
+Ursache: `let isIncrementalBallpoint = false` gefolgt von `if isIncrementalBallpoint { ... }`.
+Der Zweig war unerreichbar. Er war der Rest des inkrementellen Prefix-Splices, der in V127
+entfernt wurde, weil er sichtbare Segmentnaehte und doppelte Tinte erzeugte.
+
+Behoben: toter Zweig entfernt, die dadurch verwaiste Funktion `compileIncrementalBallpoint`
+(82 Zeilen) entfernt, ihre fuenf Cache-Felder (`prefixStrokeID`, `prefixAspect`,
+`prefixSampleCount`, `prefixCapsules`, `prefixBounds`) und `clearPrefix()` entfernt.
+Klassendoku korrigiert, damit sie nicht mehr von einer Funktion spricht, die es nicht gibt.
+
+Verhalten unveraendert: der Pfad hat schon vorher immer den vollstaendigen Compile genommen.
+Kein Crash, die App lief auch mit der Warnung.
 
 ---
 
