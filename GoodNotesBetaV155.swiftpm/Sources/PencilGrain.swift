@@ -40,14 +40,13 @@ enum PencilGrain {
         return linear * linear * (3 - 2 * linear)
     }
 
-    /// V154 (P7): Pressure gate for the tilt hatching. While merely drawing
-    /// (light pass) the side-of-lead shading stays subtle; it only opens up to
-    /// its full oval width on a real press ("erst beim Druck"). The hover
-    /// preview uses force 0.55 → gate = 1, so preview and normal-press output
-    /// stay identical.
-    static func pressureGatedTilt(_ tilt: CGFloat, strength: CGFloat) -> CGFloat {
-        guard tilt > 0 else { return 0 }
-        return tilt * min(1.0, max(0.0, (strength - 0.10) / 0.40))
+    /// V155: visibility gate — while merely resting on the paper the wax stays
+    /// faint; the full pigmentation opens only under a real press ("erst beim
+    /// Aufdrücken"). At the hover-preview force (0.55 → strength >= 0.45) this
+    /// is exactly 1.0, so preview and pressed output stay identical.
+    static func pressureVisibilityGate(_ strength: CGFloat) -> CGFloat {
+        let g = max(0, min(1, (strength - 0.10) / 0.35))
+        return g * g * (3 - 2 * g)
     }
 
     struct StampMetrics {
@@ -65,12 +64,11 @@ enum PencilGrain {
                              pressureEnabled: Bool = true,
                              tiltEnabled: Bool = true) -> StampMetrics {
         let strength = pressureStrength(force: force, pressureEnabled: pressureEnabled)
-        // V154 (P7): the hatching oval only fully opens on press — every
-        // consumer (live CG stamps, committed tiles, hover preview, export)
-        // shares this single gated value, so preview and output can never
-        // disagree again.
-        let tilt = pressureGatedTilt(tiltAmount(altitude: altitude, tiltEnabled: tiltEnabled),
-                                     strength: strength)
+        // V155: the tilt oval uses the RAW tilt ramp — exactly the formula the
+        // hover preview stamps with, so preview and every render surface share
+        // one shape (the V154 pressure-gated tilt made drawn lines rounder than
+        // their preview and was reverted on user report).
+        let tilt = tiltAmount(altitude: altitude, tiltEnabled: tiltEnabled)
         let baseRadius = max(0.55, diameter * 0.50)
         // Subtle width breath with pressure; wide leads stay crisp without halo bloat.
         let uprightScale = 0.86 + 0.28 * sqrt(strength)
@@ -79,8 +77,11 @@ enum PencilGrain {
         // V89: Stronger, clearly visible floor even at zero/light touch (~0.26 -> ~0.96).
         // V116 (#4): Higher floor & flatter ramp keep light passes visible, so the
         // grain pattern stays continuous rather than breaking into isolated spots.
+        // V155: the visibility gate keeps a light touch faint; the wax only opens
+        // up under a real press (gate == 1 at preview/press force).
         let uprightAlpha = 0.36 + 0.60 * pow(strength, 0.62)
         let alpha = min(0.96, max(0.18, uprightAlpha * (1.0 - 0.30 * tilt)))
+            * pressureVisibilityGate(strength)
         let toothFill = max(0, min(1, (0.24 + 0.76 * strength) * (1.0 - 0.16 * tilt)))
         let level = min(densityLevelCount - 1,
                         max(0, Int((toothFill * CGFloat(densityLevelCount - 1)).rounded())))
@@ -329,10 +330,6 @@ enum PencilGrain {
             let step = stampStep(diameter: width, altitude: endAlt,
                                  tiltEnabled: appearance.pencilTilt)
             let subdivisions = index == 0 ? 0 : min(12, max(1, Int(ceil(dist / step))))
-            // V154 (P7): the FIRST and LAST stamp of a stroke get a force
-            // floor — a light touch-down/touch-up used to deposit a faint,
-            // half-eaten cap that read as "the line ends are clipped inside".
-            let isEndpoint = index == 0 || index == sourceIndices.count - 1
             for part in (index == 0 ? 0 : 1)...subdivisions {
                 let fraction = index == 0 ? CGFloat(0) : CGFloat(part) / CGFloat(subdivisions)
                 let center = CGPoint(x: previous.x + (current.x - previous.x) * fraction,
@@ -346,13 +343,10 @@ enum PencilGrain {
                 let angleDelta = CGFloat(end.azimuth - start.azimuth)
                 let shortestTurn = atan2(sin(angleDelta), cos(angleDelta))
                 let azimuth = CGFloat(start.azimuth) + shortestTurn * fraction
-                let stampForce = appearance.pencilPressure
-                    ? (isEndpoint ? max(softenedForce, 0.30) : softenedForce)
-                    : 0.65
                 _ = draw(in: ctx, at: center, diameter: width,
                          altitude: appearance.pencilTilt ? altitude : .pi / 2,
                          azimuth: azimuth,
-                         force: stampForce,
+                         force: appearance.pencilPressure ? softenedForce : 0.65,
                          seed: seed(x: nx, y: ny, sequence: index * 11 + part),
                          opacity: opacity, previewQuality: previewQuality,
                          densityScale: densityScale,

@@ -977,7 +977,14 @@ enum MetalStrokeTessellator {
                 let rgba = MetalColorPack.packRGBA8(color, alphaMultiplier: 0.38)
                 for poly in polygons { appendConvexFan(poly, rgba8: rgba, to: &stencilTris) }
             } else {
-                let shadowRGBA = MetalColorPack.packRGBA8(r: 0.5, g: 0.5, b: 0.5, a: 0.22)
+                // V155 (P7 tape): the shadow alpha is HALVED (0.22 -> 0.12).
+                // Drawing a second tape stroke over the same spot used to
+                // visibly double the shadow, because every stroke carries its
+                // own translucent shadow ribbon and the renderer's blend/stencil
+                // states are frozen (AgentHistory "nicht anfassen"). At 0.12 the
+                // doubled overlap stays at or below the old single-shadow level,
+                // so repeat passes no longer darken "an einigen Stellen".
+                let shadowRGBA = MetalColorPack.packRGBA8(r: 0.5, g: 0.5, b: 0.5, a: 0.12)
                 let fillRGBA = MetalColorPack.packRGBA8(color, alphaMultiplier: 1.0)
                 let shadowOff = SIMD2<Float>(0, 1.5)
                 // V116: Shadow as ONE ribbon (quad strip + end caps) so
@@ -1252,19 +1259,16 @@ enum MetalStrokeTessellator {
             let srcIdx = sourceIndices.indices.contains(idx) ? sourceIndices[idx] : 0
             let s = stroke.samples[min(max(0, srcIdx), stroke.samples.count - 1)]
             let rawForce = CGFloat(s.force)
-            // V154 (P7): floor the FIRST and LAST sample's force so the cap at
-            // a light touch-down / touch-up is no longer half-eaten ("die
-            // Linienenden sehen innen abgeschnitten aus").
-            let isEndpoint = idx == 0 || idx == points.count - 1
-            var effForce = appearance.pencilPressure
+            let effForce = appearance.pencilPressure
                 ? (rawForce > 0.0001 ? rawForce : 0.24)
                 : 0.60
-            if isEndpoint { effForce = max(effForce, 0.30) }
-            // V154 (P7): use the EXACT stamp metrics of the hover preview —
-            // the ribbon radius is the preview's oval MAJOR radius, so a
-            // tilted (hatching) line stretches into the same oval band the
-            // preview shows, and the tilt handed to the shader is the
-            // pressure-gated one (hatching opens up fully only on press).
+            // V155: the ribbon cross-section IS the hover preview's oval —
+            // `stampMetrics.majorRadius` (raw tilt, no pressure gate on the
+            // SHAPE; the V154 gate made light hatching presses round while the
+            // preview stayed oval). The gate applies to the shader STRENGTH
+            // attribute instead, so a light touch fades in density on every
+            // surface exactly like the CG alpha gate and the PK opacity gate —
+            // one shared curve, no surface drifts apart.
             let metrics = PencilGrain.stampMetrics(
                 diameter: baseWidth,
                 altitude: max(0.18, min(.pi / 2, CGFloat(s.altitude))),
@@ -1272,7 +1276,8 @@ enum MetalStrokeTessellator {
                 pressureEnabled: appearance.pencilPressure,
                 tiltEnabled: appearance.pencilTilt)
             let radius = max(0.75, metrics.majorRadius)
-            return (radius, Float(metrics.strength), Float(metrics.tilt))
+            let gatedStrength = metrics.strength * PencilGrain.pressureVisibilityGate(metrics.strength)
+            return (radius, Float(gatedStrength), Float(metrics.tilt))
         }
 
         var verts: [MetalCrayonVertex] = []

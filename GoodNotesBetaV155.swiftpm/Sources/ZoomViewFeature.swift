@@ -5,6 +5,11 @@ import UIKit
 
 /// Document-space state for Zoom View Mode (document-width normalized coordinates:
 /// x spans `[docMinX, docMaxX]` across mixed page widths, y spans `[0, docHeightNorm]`).
+/// V155 (P2): which return line a clamp/drag refers to. File scope so both
+/// `ZoomViewState.clampMarginLine(moving:)` and the NotebookView drag
+/// handlers can name it without qualification.
+enum MarginLine { case left, right }
+
 struct ZoomViewState {
     static let lineHeightDefaultsKey = "goodnotes.zoomReturnLineHeightCM"
     static let autoAdvanceDefaultsKey = "goodnotes.zoomAutoAdvanceEnabled"
@@ -68,12 +73,14 @@ struct ZoomViewState {
     /// V105 (#10g) allowed 50%; V151 (#2) raised it so the green box can reach
     /// further past the page edge and the user can write beyond the paper edge.
     static let edgeOverhangFraction: CGFloat = 0.75
-    /// V154 (P2): The ONLY limit for how close the two return lines / grips may
-    /// sit together — a tiny constant in document-width units (~0.6 mm on A5).
-    /// V152/V153 used box-width- and page-width-proportional limits (25 % / 12 %),
-    /// which stopped the user far too early; the user explicitly asked for
-    /// "nur eine sehr kleine Konstante als Limit".
-    static let minMarginLineSpacingNorm: CGFloat = 0.004
+    /// V155 (P2): The ONLY limit for how close the two return lines may sit
+    /// together — a small CONSTANT in document-width units (~2.2 mm on A5).
+    /// V154's 0.004 (~0.6 mm) was too tight: the 26 pt grips then overlapped
+    /// their own 28 pt hit zones, so a touch between the lines grabbed the
+    /// WRONG grip and "one line dragged the other". The limit stays small and
+    /// is now enforced identically in BOTH directions (see `clampMarginLine`:
+    /// the DRAGGED line stops at the constant distance; the other never moves).
+    static let minMarginLineSpacingNorm: CGFloat = 0.015
 
     func returnLineStepNorm(docWidthMM: CGFloat = 148.0) -> CGFloat {
         (returnLineHeightCM * 10.0) / max(10.0, docWidthMM)
@@ -110,15 +117,31 @@ struct ZoomViewState {
         clampMarginLine(docMinX: docMinX, docMaxX: docMaxX)
     }
 
-    mutating func clampMarginLine(docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0) {
+    /// V155 (P2): `moving` names the line the user is dragging. The spacing
+    /// limit `minMarginLineSpacingNorm` is enforced by stopping THAT line at
+    /// the same constant distance from the other — the stationary line NEVER
+    /// moves (V154 pushed the right line whenever the left was dragged, which
+    /// read as "one line drags the other"). Without `moving` (programmatic
+    /// calls: box clamps, template changes) the invariant is repaired the old
+    /// way, right line yields.
+    mutating func clampMarginLine(docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0,
+                                  moving: MarginLine? = nil) {
         let maxMargin = max(docMinX, docMaxX - zoomRectDoc.width * 0.5)
         marginXDoc = max(docMinX, min(maxMargin, marginXDoc))
-        // V116 (#7): The right return line lives on the page too (never left of the left one).
-        // V154 (P2): the minimum distance is now the tiny CONSTANT
-        // `minMarginLineSpacingNorm` instead of a quarter of the box width, so
-        // the two grips can be pulled essentially together.
-        let minRight = min(docMaxX, marginXDoc + Self.minMarginLineSpacingNorm)
-        rightMarginXDoc = min(docMaxX, max(minRight, rightMarginXDoc))
+        let gap = Self.minMarginLineSpacingNorm
+        switch moving {
+        case .left:
+            // Stop at the constant distance LEFT of the right line.
+            marginXDoc = min(marginXDoc, rightMarginXDoc - gap)
+            marginXDoc = max(docMinX, marginXDoc)
+        case .right:
+            // Stop at the constant distance RIGHT of the left line.
+            rightMarginXDoc = max(rightMarginXDoc, marginXDoc + gap)
+            rightMarginXDoc = min(docMaxX, rightMarginXDoc)
+        case .none:
+            let minRight = min(docMaxX, marginXDoc + gap)
+            rightMarginXDoc = min(docMaxX, max(minRight, rightMarginXDoc))
+        }
     }
 
     /// V116 (#7): Effective right paper edge — the right return line when it sits inside
@@ -133,12 +156,11 @@ struct ZoomViewState {
         marginXDoc = max(page.minX, min(page.maxX, leftTarget))
         rightMarginXDoc = max(page.minX, min(page.maxX, rightTarget))
         if rightMarginXDoc - marginXDoc < Self.minMarginLineSpacingNorm {
-            // V154 (P2): Only the tiny constant keeps the two lines apart —
-            // never a page-width-proportional push (the old 12 % rule made
-            // narrow pages force the grips apart against the user's will).
-            let mid = (marginXDoc + rightMarginXDoc) * 0.5
-            marginXDoc = mid - Self.minMarginLineSpacingNorm * 0.5
-            rightMarginXDoc = mid + Self.minMarginLineSpacingNorm * 0.5
+            // V155 (P2): repair the spacing ONE-SIDED — the right line yields
+            // at the same constant distance. V154 pushed BOTH lines apart from
+            // their midpoint, which read as "dragging one line drags the
+            // other" whenever the two ended up too close after a page switch.
+            rightMarginXDoc = min(page.maxX, marginXDoc + Self.minMarginLineSpacingNorm)
         }
     }
 
@@ -435,33 +457,41 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
                         docMinY: CGFloat,
                         docMaxY: CGFloat,
                         overviewViewport: CGRect,
-                        rightMarginX: CGFloat? = nil) {
+                        rightMarginX: CGFloat? = nil,
+                        pageSpansY: [(minY: CGFloat, maxY: CGFloat)] = []) {
         greenBoxScreenFrame = greenBox
         marginLineScreenX = marginX
         let resolvedRight = rightMarginX ?? overviewViewport.maxX
         rightMarginLineScreenX = resolvedRight
-        marginLineMinY = docMinY
-        marginLineMaxY = docMaxY
+        // V155 (P2, two-page fix): `pageSpansY` carries the screen-Y span of
+        // EVERY page the green box intersects. The union drives the grips and
+        // the drag hit-range; the individual spans drive the line paths, so a
+        // box across two pages shows the return lines on BOTH pages instead of
+        // only the dominant one ("shows only one page" complaint). With a
+        // single page this is exactly the old docMinY/docMaxY behaviour.
+        let spansY: [(minY: CGFloat, maxY: CGFloat)] =
+            pageSpansY.isEmpty ? [(minY: docMinY, maxY: docMaxY)] : pageSpansY
+        let unionMinY = spansY.map(\.minY).min() ?? docMinY
+        let unionMaxY = spansY.map(\.maxY).max() ?? docMaxY
+        marginLineMinY = unionMinY
+        marginLineMaxY = unionMaxY
         overviewClipRect = overviewViewport
 
         // V154 (P2): The grips sit at the MIDDLE of the return line's visible
         // segment and follow it exactly — line moves up, grips move up; line
         // moves down, grips move down (direct user spec, replacing V153's
-        // "always at the maximum visible extent"). Only when the line lies
-        // completely outside the viewport do the grips snap to the edge it
-        // hides behind instead of floating in empty space.
-        let lineTop = max(overviewViewport.minY + 18, docMinY)
-        let lineBottom = min(overviewViewport.maxY - 18, docMaxY)
+        // "always at the maximum visible extent").
+        // V155 (P2): when the line lies completely outside the viewport the
+        // grips NO LONGER pin to the edge it hides behind — they follow the
+        // line's true centre and scroll fully BEHIND the visible area (the
+        // overlay mask clips them), exactly as the user asked.
+        let lineTop = max(overviewViewport.minY + 18, unionMinY)
+        let lineBottom = min(overviewViewport.maxY - 18, unionMaxY)
         let handleY: CGFloat
         if lineBottom > lineTop {
             handleY = (lineTop + lineBottom) * 0.5
-        } else if docMinY > overviewViewport.maxY - 18 {
-            handleY = overviewViewport.maxY - 18 // Line lies below the viewport.
-        } else if docMaxY < overviewViewport.minY + 18 {
-            handleY = overviewViewport.minY + 18 // Line lies above the viewport.
         } else {
-            handleY = max(overviewViewport.minY + 18,
-                          min(overviewViewport.maxY - 18, overviewViewport.midY))
+            handleY = (unionMinY + unionMaxY) * 0.5
         }
         marginHandleCenter = CGPoint(x: marginX, y: handleY)
 
@@ -472,15 +502,47 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         maskLayer.path = UIBezierPath(rect: overviewViewport).cgPath
         layer.mask = maskLayer
 
-        let linePath = UIBezierPath()
-        linePath.move(to: CGPoint(x: marginX, y: max(overviewViewport.minY, docMinY)))
-        linePath.addLine(to: CGPoint(x: marginX, y: min(overviewViewport.maxY, docMaxY)))
-        marginLineLayer.path = linePath.cgPath
-
-        let rightPath = UIBezierPath()
-        rightPath.move(to: CGPoint(x: resolvedRight, y: max(overviewViewport.minY, docMinY)))
-        rightPath.addLine(to: CGPoint(x: resolvedRight, y: min(overviewViewport.maxY, docMaxY)))
-        rightMarginLineLayer.path = rightPath.cgPath
+        // V155 (P2): the SOLID return lines stop at the green box instead of
+        // showing through its translucent fill — inside the box only the dashed
+        // mark reflects the line ("im grünen Kasten wird eine Linie angezeigt,
+        // die ich überhaupt nicht wollte"). Lines outside the box X-range are
+        // unaffected and keep their full extent.
+        // V155 (P2, two-page fix): segments are built PER intersecting page,
+        // so both pages of a two-page document show their line.
+        func lineSegments(at x: CGFloat) -> [(y0: CGFloat, y1: CGFloat)] {
+            let crossesBoxX = x >= greenBox.minX + 1.5 && x <= greenBox.maxX - 1.5
+            var segments: [(y0: CGFloat, y1: CGFloat)] = []
+            for span in spansY {
+                let top = max(overviewViewport.minY, span.minY)
+                let bottom = min(overviewViewport.maxY, span.maxY)
+                guard bottom > top else { continue }
+                guard crossesBoxX, greenBox.height >= 10 else {
+                    segments.append((top, bottom))
+                    continue
+                }
+                // Same inset band as `boxMarkPath` so a clipped line ALWAYS has
+                // its dashed mark inside the box (and vice versa).
+                if top < greenBox.minY {
+                    segments.append((top, min(greenBox.minY, bottom)))
+                }
+                if bottom > greenBox.maxY {
+                    segments.append((max(greenBox.maxY, top), bottom))
+                }
+            }
+            return segments
+        }
+        func lineLayerPath(at x: CGFloat) -> CGPath? {
+            let segments = lineSegments(at: x)
+            guard !segments.isEmpty else { return nil }
+            let path = UIBezierPath()
+            for segment in segments {
+                path.move(to: CGPoint(x: x, y: segment.y0))
+                path.addLine(to: CGPoint(x: x, y: segment.y1))
+            }
+            return path.cgPath
+        }
+        marginLineLayer.path = lineLayerPath(at: marginX)
+        rightMarginLineLayer.path = lineLayerPath(at: resolvedRight)
         rightMarginHandleView.frame = CGRect(x: resolvedRight - 13,
                                              y: marginHandleCenter.y - 13,
                                              width: 26, height: 26)
@@ -538,13 +600,29 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         return nil
     }
 
+    /// V155 (P2): when the two grip hit-zones overlap (lines close together),
+    /// the line whose X is NEAREST the touch wins — V154 always handed the
+    /// touch to the RIGHT line, so "dragging one line dragged the other".
+    private func nearestMarginLine(to point: CGPoint) -> MarginLine? {
+        let inLeft = hitsMarginHandle(point)
+        let inRight = hitsRightMarginHandle(point)
+        if inLeft, inRight {
+            let dLeft = abs(point.x - marginLineScreenX)
+            let dRight = abs(point.x - rightMarginLineScreenX)
+            return dLeft <= dRight ? .left : .right
+        }
+        if inLeft { return .left }
+        if inRight { return .right }
+        return nil
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let loc = gestureRecognizer.location(in: self)
         if gestureRecognizer === marginPan {
-            return hitsMarginHandle(loc) && !hitsRightMarginHandle(loc)
+            return nearestMarginLine(to: loc) == .left
         }
         if gestureRecognizer === rightMarginPan {
-            return hitsRightMarginHandle(loc)
+            return nearestMarginLine(to: loc) == .right
         }
         if gestureRecognizer === boxPan {
             if hitsMarginHandle(loc) || hitsRightMarginHandle(loc) { return false }

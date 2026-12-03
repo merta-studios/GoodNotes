@@ -131,6 +131,11 @@ final class RoundedActionButton: AccessoryButton {
     var usesFullPillCorners = true { didSet { setNeedsLayout() } }
     var customCornerRadius: CGFloat = 22 { didSet { setNeedsLayout() } }
 
+    /// V155 (P6): when `true`, the leading swatch sits directly BEFORE the
+    /// detail value (the circle in front of "Weiß") instead of before the
+    /// option title ("Papierfarbe").
+    var swatchBeforeValue = false { didSet { setNeedsLayout() } }
+
     /// V116 (#8): Shows the selected paper colour as a small circle directly before the
     /// option text (used by "Papierfarbe").
     func setLeadingSwatch(_ color: UIColor?) {
@@ -226,8 +231,11 @@ final class RoundedActionButton: AccessoryButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = usesFullPillCorners ? (bounds.height / 2) : customCornerRadius
+        // V155 (P6): with `swatchBeforeValue` the circle travels to the value
+        // side, so the title column keeps the full left edge.
+        let swatchAtValue = hasLeadingIcon && swatchBeforeValue && hasDetailValue
         let leftX: CGFloat
-        if hasLeadingIcon {
+        if hasLeadingIcon && !swatchAtValue {
             let iconSize: CGFloat = 22
             leadingIcon.frame = CGRect(x: 16, y: (bounds.height - iconSize) * 0.5,
                                        width: iconSize, height: iconSize)
@@ -245,10 +253,22 @@ final class RoundedActionButton: AccessoryButton {
             let detailW = min(max(44, (rightEdge - leftX) * 0.52),
                               ceil(detailText.sizeThatFits(CGSize(width: rightEdge - leftX,
                                                                   height: bounds.height)).width) + 4)
-            detailText.frame = CGRect(x: rightEdge - detailW, y: 0,
-                                      width: detailW, height: bounds.height)
-            let titleW = max(20, detailText.frame.minX - leftX - 8)
-            titleText.frame = CGRect(x: leftX, y: 0, width: titleW, height: bounds.height)
+            let detailX = rightEdge - detailW
+            if swatchAtValue {
+                let iconSize: CGFloat = 18
+                let iconX = detailX - 8 - iconSize
+                leadingIcon.frame = CGRect(x: iconX, y: (bounds.height - iconSize) * 0.5,
+                                           width: iconSize, height: iconSize)
+                detailText.frame = CGRect(x: detailX, y: 0,
+                                          width: detailW, height: bounds.height)
+                let titleW = max(20, iconX - leftX - 10)
+                titleText.frame = CGRect(x: leftX, y: 0, width: titleW, height: bounds.height)
+            } else {
+                detailText.frame = CGRect(x: detailX, y: 0,
+                                          width: detailW, height: bounds.height)
+                let titleW = max(20, detailText.frame.minX - leftX - 8)
+                titleText.frame = CGRect(x: leftX, y: 0, width: titleW, height: bounds.height)
+            }
         } else {
             titleText.frame = CGRect(x: leftX, y: 0,
                                      width: max(20, rightEdge - leftX),
