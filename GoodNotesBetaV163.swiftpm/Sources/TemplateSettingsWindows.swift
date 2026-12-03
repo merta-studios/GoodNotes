@@ -19,6 +19,7 @@ import UIKit
 /// stay so the panel is self-explanatory.
 class TemplateSettingsWindow: UIView {
     var onClose: (() -> Void)?
+    var onContentSizeChange: (() -> Void)?
 
     private let backdrop = UIView()
     private let card = UIView()
@@ -27,8 +28,12 @@ class TemplateSettingsWindow: UIView {
     let contentView = UIView()
 
     private let cardWidth: CGFloat
-    private let cardHeight: CGFloat
+    private var cardHeight: CGFloat
     let isHosted: Bool
+
+    var preferredWindowSize: CGSize {
+        CGSize(width: cardWidth, height: cardHeight)
+    }
 
     init(title: String, width: CGFloat, height: CGFloat, isHosted: Bool = false) {
         cardWidth = width
@@ -37,25 +42,24 @@ class TemplateSettingsWindow: UIView {
         super.init(frame: .zero)
 
         titleLabel.text = title
-        titleLabel.font = AppTheme.futuraDemi(16)
+        titleLabel.font = AppTheme.futuraDemi(19)
         titleLabel.textColor = AppTheme.ink
         titleLabel.adjustsFontSizeToFitWidth = true
         titleLabel.minimumScaleFactor = 0.8
 
         if isHosted {
-            // V158 (P6): hosted in the classic pen bubble — transparent view,
-            // title + liquid-glass close button + content.
+            // V163: Identical chrome to Lasso/Pen hosted windows — transparent root,
+            // crisp heading left, Liquid Glass close button top-right, content below.
             backgroundColor = .clear
-            titleLabel.font = AppTheme.futuraDemi(18)
             addSubview(titleLabel)
+            closeButton.setSymbol(name: "xmark", pointSize: 14, weight: .semibold)
             closeButton.accessibilityLabel = "Schließen"
             closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
             addSubview(closeButton)
             contentView.backgroundColor = .clear
-            contentView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             addSubview(contentView)
             frame = CGRect(x: 0, y: 0, width: width, height: height)
-            autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            autoresizingMask = []
             layoutHostedChrome()
             layoutContent()
             return
@@ -114,16 +118,23 @@ class TemplateSettingsWindow: UIView {
         }
     }
 
-    /// V158 (P6): classic chrome layout for hosted mode — title left,
-    /// liquid-glass close button top-right (same 44pt target as every other
-    /// app window), content below the title row.
+    func updatePreferredWindowHeight(_ height: CGFloat) {
+        guard abs(cardHeight - height) > 0.5 else { return }
+        cardHeight = height
+        if isHosted {
+            onContentSizeChange?()
+        }
+    }
+
+    /// V163: Identical chrome proportions to `SelectionStrokeSettingsViewController` —
+    /// left-aligned heading vertically centered with the Liquid Glass close button.
     private func layoutHostedChrome() {
         let w = bounds.width
         let h = bounds.height
-        titleLabel.frame = CGRect(x: 18, y: 10,
-                                  width: max(60, w - 36 - 48), height: 30)
-        closeButton.frame = CGRect(x: w - 56, y: 4, width: 44, height: 44)
-        contentView.frame = CGRect(x: 0, y: 46, width: w, height: max(0, h - 46))
+        closeButton.frame = CGRect(x: max(8, w - 54), y: 8, width: 42, height: 42)
+        titleLabel.frame = CGRect(x: 18, y: 12,
+                                  width: max(60, closeButton.frame.minX - 24), height: 34)
+        contentView.frame = CGRect(x: 0, y: 54, width: w, height: max(0, h - 54))
     }
 
     @objc private func closeTapped() {
@@ -239,8 +250,14 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
 
     private var cells: [TemplateAspectCell] = []
     private let customLabel = UILabel()
+    private let customTimesLabel = UILabel()
     private let widthField = UITextField()
     private let heightField = UITextField()
+
+    private static func preferredHeight(for selected: PagePaperSize) -> CGFloat {
+        // Header (54) + top pad (6) + 3*74 + 2*10 (242) + bottom pad (14) = 316; + 68 for custom fields.
+        selected == .custom ? 384 : 316
+    }
 
     init(selected: PagePaperSize,
          orientation: PageOrientation,
@@ -251,7 +268,9 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
         self.orientation = orientation
         self.customWidthMM = customWidthMM
         self.customHeightMM = customHeightMM
-        super.init(title: "Größe", width: 372, height: 400, isHosted: hosted)
+        super.init(title: "Größe", width: 316,
+                   height: Self.preferredHeight(for: selected),
+                   isHosted: hosted)
 
         for preset in PagePaperSize.standardPresets + [.custom] {
             let cell = TemplateAspectCell(preset: preset)
@@ -261,9 +280,15 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
         }
 
         customLabel.text = "Eigene Größe (cm)"
-        customLabel.font = AppTheme.futuraMedium(12.5)
+        customLabel.font = AppTheme.futuraMedium(12)
         customLabel.textColor = AppTheme.muted
         contentView.addSubview(customLabel)
+
+        customTimesLabel.text = "×"
+        customTimesLabel.font = AppTheme.futuraDemi(14)
+        customTimesLabel.textColor = AppTheme.muted
+        customTimesLabel.textAlignment = .center
+        contentView.addSubview(customTimesLabel)
 
         for field in [widthField, heightField] {
             field.borderStyle = .none
@@ -285,31 +310,30 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
 
     override func layoutContent() {
         let w = contentView.bounds.width
-        // V155 (P6): the ratio examples are SQUARE tiles — 3 per row so each
-        // cell is noticeably larger than the old 4-column strip.
+        guard w > 20 else { return }
         let cols = 3
-        let gap: CGFloat = 12
-        let sideInset: CGFloat = 16
+        let gap: CGFloat = 10
+        let sideInset: CGFloat = 18
         let cellW = floor((w - sideInset * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
-        let cellH = cellW // square tiles
+        let cellH: CGFloat = min(76, max(58, floor(cellW * 0.86)))
         let rows = Int(ceil(Double(cells.count) / Double(cols)))
         for (i, cell) in cells.enumerated() {
             let r = i / cols, c = i % cols
             cell.frame = CGRect(x: sideInset + CGFloat(c) * (cellW + gap),
-                                y: 8 + CGFloat(r) * (cellH + gap),
+                                y: 6 + CGFloat(r) * (cellH + gap),
                                 width: cellW, height: cellH)
         }
-        let afterGrid = 8 + CGFloat(rows) * (cellH + gap) + 4
-        // V155 (P6): the custom cm-fields only appear while the user actually
-        // picked "Eigene Größe" — otherwise the square grid stays clean.
+        let afterGrid = 6 + CGFloat(rows) * cellH + CGFloat(max(0, rows - 1)) * gap + 12
         let showCustom = selected == .custom
         customLabel.isHidden = !showCustom
+        customTimesLabel.isHidden = !showCustom
         widthField.isHidden = !showCustom
         heightField.isHidden = !showCustom
         customLabel.frame = CGRect(x: sideInset, y: afterGrid, width: w - sideInset * 2, height: 18)
-        let fieldW: CGFloat = 96
+        let fieldW: CGFloat = 88
         widthField.frame = CGRect(x: sideInset, y: afterGrid + 22, width: fieldW, height: 34)
-        heightField.frame = CGRect(x: sideInset + fieldW + 26, y: afterGrid + 22,
+        customTimesLabel.frame = CGRect(x: sideInset + fieldW, y: afterGrid + 22, width: 24, height: 34)
+        heightField.frame = CGRect(x: sideInset + fieldW + 24, y: afterGrid + 22,
                                    width: fieldW, height: 34)
         refreshCells()
     }
@@ -322,6 +346,7 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
     }
 
     @objc private func cellTapped(_ cell: TemplateAspectCell) {
+        let oldCustom = (selected == .custom)
         selected = cell.preset
         if cell.preset == .custom {
             // Custom keeps the user's own measurements.
@@ -333,6 +358,9 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
             heightField.text = String(format: "%.1f", customHeightMM / 10.0)
         }
         refreshCells()
+        if (selected == .custom) != oldCustom {
+            updatePreferredWindowHeight(Self.preferredHeight(for: selected))
+        }
         onSelect?(selected, customWidthMM, customHeightMM, orientation)
     }
 }
@@ -508,12 +536,11 @@ final class TemplateOrientationCell: UIButton {
             rh = rw * aspect
         }
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
-        // V155 (P6): plain unfilled box with a black border — exactly like
-        // the size-window ratio examples (no rounded corners, no fill).
         ctx.setFillColor(UIColor.white.cgColor)
         ctx.fill(box)
-        ctx.setStrokeColor(UIColor.black.cgColor)
-        ctx.setLineWidth(isSelectedCell ? 2.6 : 1.4)
+        let strokeColor: UIColor = isSelectedCell ? AppTheme.penSelection : UIColor.label.withAlphaComponent(0.65)
+        ctx.setStrokeColor(strokeColor.resolvedColor(with: traitCollection).cgColor)
+        ctx.setLineWidth(isSelectedCell ? 2.4 : 1.3)
         ctx.stroke(box)
     }
 
@@ -547,7 +574,7 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
     init(value: Double, template: PageTemplateDescriptor, hosted: Bool = false) {
         self.value = max(0.1, min(2.0, value))
         self.template = template
-        super.init(title: "Dicke der Linien", width: 340, height: 336, isHosted: hosted)
+        super.init(title: "Dicke der Linien", width: 312, height: 284, isHosted: hosted)
 
         preview.backgroundColor = .clear
         preview.template = template
@@ -574,12 +601,10 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
     required init?(coder: NSCoder) { fatalError("Use init(value:template:)") }
 
     override func layoutContent() {
-        let inset: CGFloat = 16
+        let inset: CGFloat = 18
         let w = contentView.bounds.width - inset * 2
-        // V155 (P6): the example template reads as a clean zoomed crop — the
-        // preview keeps the page's aspect, is centred, and gets rounded clipped
-        // corners instead of an edge-to-edge stretched rectangle.
-        let previewH = max(80, contentView.bounds.height - 78)
+        guard w > 20 else { return }
+        let previewH = max(72, contentView.bounds.height - 68)
         let aspect = template.heightMillimeters / max(1.0, template.widthMillimeters)
         var previewW = w
         var previewH2 = previewW * aspect
@@ -587,11 +612,12 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
             previewH2 = previewH
             previewW = previewH2 / max(0.01, aspect)
         }
-        preview.frame = CGRect(x: inset + (w - previewW) / 2, y: 6 + (previewH - previewH2) / 2,
+        preview.frame = CGRect(x: inset + (w - previewW) / 2, y: 4 + (previewH - previewH2) / 2,
                                width: previewW, height: previewH2)
-        slider.frame = CGRect(x: inset, y: contentView.bounds.height - 62, width: max(60, w - 62), height: 34)
-        valueLabel.frame = CGRect(x: contentView.bounds.width - inset - 58, y: contentView.bounds.height - 62,
-                                  width: 58, height: 34)
+        let sliderY = contentView.bounds.height - 50
+        slider.frame = CGRect(x: inset, y: sliderY, width: max(60, w - 58), height: 34)
+        valueLabel.frame = CGRect(x: contentView.bounds.width - inset - 54, y: sliderY,
+                                  width: 54, height: 34)
     }
 
     private func updatePreview() {

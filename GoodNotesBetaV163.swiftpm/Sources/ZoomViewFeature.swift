@@ -813,6 +813,9 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     /// Zoom Area — IDENTICAL to the normal canvas so writing, panning, and zooming stay
     /// razor-sharp at 120 FPS with ZERO low-res bitmap flicker or hover/stroke lag!
     let zoomPageTemplateView = PageTemplateBackgroundView(frame: .zero)
+    /// V163: Second vector template surface for straddled two-page Zoom Views so the
+    /// unfocused second page renders with crisp tiled vectors instead of a blurry bitmap.
+    let secondaryZoomPageTemplateView = PageTemplateBackgroundView(frame: .zero)
     let zoomProjectionView = PencilKitProjectionView(frame: .zero)
     /// V114: Native Metal GPU Vector Canvas inside the Zoom Area — shares the exact same
     /// `MetalPageScene` as the main canvas for 120 FPS razor-sharp vector rendering!
@@ -949,6 +952,10 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         committedImageView.isUserInteractionEnabled = false
         zoomCanvasStage.addSubview(committedImageView)
 
+        secondaryZoomPageTemplateView.isUserInteractionEnabled = false
+        secondaryZoomPageTemplateView.isHidden = true
+        zoomCanvasStage.addSubview(secondaryZoomPageTemplateView)
+
         zoomPageTemplateView.isUserInteractionEnabled = false
         zoomCanvasStage.addSubview(zoomPageTemplateView)
 
@@ -965,13 +972,8 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         lowerReturnLines.lineWidth = 2.5
         lowerReturnLines.fillColor = UIColor.clear.cgColor
         zoomArea.layer.addSublayer(lowerReturnLines)
-        // V157 (P2): solid dark-green marks inside the green auto-advance strip.
-        autoAdvanceReturnLines.strokeColor = UIColor(red: 0.08, green: 0.44, blue: 0.24, alpha: 0.92).cgColor
-        autoAdvanceReturnLines.lineWidth = 2.5
-        autoAdvanceReturnLines.fillColor = UIColor.clear.cgColor
-        bluePreviewContainer.layer.addSublayer(autoAdvanceReturnLines)
 
-        // Left-35% Blue Auto-Advance Preview Overlay
+        // Left-35% Green Auto-Advance Preview Overlay
         bluePreviewContainer.isHidden = true
         bluePreviewContainer.clipsToBounds = true
         bluePreviewContainer.layer.borderWidth = 2.2
@@ -987,6 +989,14 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         blueTintOverlay.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(blueTintOverlay)
 
+        // V163: Add `autoAdvanceReturnLines` AFTER `bluePreviewImageView` & `blueTintOverlay`
+        // (and with elevated `zPosition`) so the opaque preview paper never covers them!
+        autoAdvanceReturnLines.strokeColor = UIColor(red: 0.08, green: 0.44, blue: 0.24, alpha: 0.92).cgColor
+        autoAdvanceReturnLines.lineWidth = 2.5
+        autoAdvanceReturnLines.fillColor = UIColor.clear.cgColor
+        autoAdvanceReturnLines.zPosition = 50
+        bluePreviewContainer.layer.addSublayer(autoAdvanceReturnLines)
+
         let closePreviewCfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
         bluePreviewCloseButton.setImage(UIImage(systemName: "xmark", withConfiguration: closePreviewCfg), for: .normal)
         bluePreviewCloseButton.tintColor = .white
@@ -994,6 +1004,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         bluePreviewCloseButton.hoverSurfaceColor = UIColor.systemGreen
         bluePreviewCloseButton.pressedSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.70)
         bluePreviewCloseButton.layer.cornerRadius = 12
+        bluePreviewCloseButton.layer.zPosition = 60
         bluePreviewCloseButton.animatePressScale = true
         bluePreviewCloseButton.accessibilityLabel = "Vorschau schließen"
         bluePreviewCloseButton.addTarget(self, action: #selector(dismissBluePreviewTapped), for: .touchUpInside)
@@ -1149,6 +1160,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             bluePreviewImageView.transform = .identity
             bluePreviewImageView.image = image
             bluePreviewContainer.isHidden = false
+            layoutBluePreview()
             if animated {
                 bluePreviewContainer.alpha = 0
                 bluePreviewContainer.transform = CGAffineTransform(translationX: -10, y: 0)
@@ -1219,6 +1231,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         } else {
             bluePreviewImageView.image = image
         }
+        refreshAutoAdvanceReturnLines()
     }
 
     /// V106 (#6) / V107 (#4): Immediate swap with ZERO animation (used by Enter button
@@ -1409,8 +1422,16 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         }
         addSolidLine(documentX: autoAdvanceReturnLeftX, pinLeft: true)
         addSolidLine(documentX: autoAdvanceReturnRightX, pinLeft: false)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if autoAdvanceReturnLines.superlayer !== bluePreviewContainer.layer {
+            bluePreviewContainer.layer.addSublayer(autoAdvanceReturnLines)
+        }
+        bluePreviewContainer.bringSubviewToFront(bluePreviewCloseButton)
+        autoAdvanceReturnLines.zPosition = 50
         autoAdvanceReturnLines.frame = bluePreviewContainer.bounds
         autoAdvanceReturnLines.path = path.cgPath
+        CATransaction.commit()
     }
 
     override func layoutSubviews() {
@@ -1440,6 +1461,8 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
 
         zoomArea.frame = CGRect(x: 0, y: ubH, width: w, height: max(1, zoomAreaHeight))
         zoomCanvasStage.frame = zoomArea.bounds
+        zoomPageTemplateView.layer.masksToBounds = true
+        secondaryZoomPageTemplateView.layer.masksToBounds = true
         committedImageView.frame = zoomCanvasStage.bounds
         metalZoomCanvasView.frame = zoomCanvasStage.bounds
         liveOverlay.frame = zoomArea.bounds
