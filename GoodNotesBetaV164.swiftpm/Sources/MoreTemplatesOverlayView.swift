@@ -811,6 +811,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         sizeRowButton.addTarget(self, action: #selector(openSizeWindow), for: .touchUpInside)
         orientationRowButton.showsMenuAsPrimaryAction = false
         orientationRowButton.addTarget(self, action: #selector(openOrientationWindow), for: .touchUpInside)
+        colorRowButton.showsMenuAsPrimaryAction = false
+        colorRowButton.addTarget(self, action: #selector(openColorWindow), for: .touchUpInside)
         for row in [sizeRowButton, orientationRowButton, colorRowButton] {
             row.usesFullPillCorners = false
             row.customCornerRadius = 23
@@ -876,33 +878,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         noSettingsLabel.isUserInteractionEnabled = false
         heroGraySection.addSubview(noSettingsLabel)
 
-        // Inline custom cm fields (shown right under grouped settings when Größe == Benutzerdefiniert)
-        customSizeContainer.backgroundColor = AppTheme.surface
-        customSizeContainer.layer.cornerRadius = 14
-        customSizeContainer.layer.borderWidth = 0.6
-        customSizeContainer.layer.borderColor = AppTheme.border.cgColor
-        customSizeContainer.clipsToBounds = true
-        heroGraySection.addSubview(customSizeContainer)
-
-        customWidthLabel.text = "B (cm)"
-        customWidthLabel.font = AppTheme.futuraMedium(12)
-        customWidthLabel.textColor = AppTheme.muted
-        customSizeContainer.addSubview(customWidthLabel)
-        configureCmTextField(customWidthField, targetAction: #selector(customDimensionEdited))
-        customSizeContainer.addSubview(customWidthField)
-
-        customTimesLabel.text = "×"
-        customTimesLabel.font = AppTheme.futuraDemi(14)
-        customTimesLabel.textColor = AppTheme.muted
-        customTimesLabel.textAlignment = .center
-        customSizeContainer.addSubview(customTimesLabel)
-
-        customHeightLabel.text = "H (cm)"
-        customHeightLabel.font = AppTheme.futuraMedium(12)
-        customHeightLabel.textColor = AppTheme.muted
-        customSizeContainer.addSubview(customHeightLabel)
-        configureCmTextField(customHeightField, targetAction: #selector(customDimensionEdited))
-        customSizeContainer.addSubview(customHeightField)
+        // V164: Custom size inputs live exclusively inside `TemplateSizeWindow`; hide
+        // the legacy inline box beneath Papier Einstellungen.
+        customSizeContainer.isHidden = true
 
         // --- Lower Light Section ("Papier Vorlagen" + "Bearbeiten" + Categories) ---
         templatesLightSection.backgroundColor = AppTheme.surface
@@ -1585,6 +1563,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             if view.isDescendant(of: bubble) { return false }
             if view.isDescendant(of: sizeRowButton) ||
                view.isDescendant(of: orientationRowButton) ||
+               view.isDescendant(of: colorRowButton) ||
                view.isDescendant(of: lineThicknessRowButton) {
                 return false
             }
@@ -1632,9 +1611,39 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 self.selectedSize = .custom
                 self.customWidthMM = width
                 self.customHeightMM = height
+                if abs(width - height) > 0.5 {
+                    self.selectedOrientation = width > height ? .landscape : .portrait
+                }
                 self.refreshHeroAndSettings()
                 self.refreshAllCategoryPreviews()
                 self.setNeedsLayout()
+            }
+            return window
+        }
+    }
+
+    @objc private func openColorWindow() {
+        guard !showsNoSettingsState else { return }
+        if activeSettingsWindow is TemplatePaperColorWindow {
+            dismissSettingsWindow(animated: true)
+            return
+        }
+        presentSettingsWindow(from: colorRowButton) { [weak self] hosted in
+            guard let self else {
+                return TemplatePaperColorWindow(selected: .white, customColor: .white, hosted: hosted)
+            }
+            let currentCustom = PaperHexColor.color(fromHex: self.customColorHex) ?? .white
+            let window = TemplatePaperColorWindow(selected: self.selectedColor,
+                                                  customColor: currentCustom,
+                                                  hosted: hosted)
+            window.onSelectPreset = { [weak self] preset in
+                guard let self else { return }
+                self.selectedColor = preset
+                self.refreshHeroAndSettings()
+                self.refreshAllCategoryPreviews()
+            }
+            window.onPickCustomColor = { [weak self] in
+                self?.presentCustomColorPicker()
             }
             return window
         }
@@ -1777,7 +1786,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let isCustomItem = selectedItem.isCustomImported
         let showBorderless = !isCustomItem && selectedItem.pattern.supportsBorderlessOption
         let showThickness = !isCustomItem && selectedItem.pattern.supportsLineThicknessOption
-        let showCustomSize = !isCustomItem && selectedSize == .custom
+        // V164: Custom paper size fields are shown exclusively inside `TemplateSizeWindow`.
+        let showCustomSize = false
         // V116 (#8): thickness now opens its own window; no inline slider row anymore.
         isLineThicknessSliderExpanded = false
         let showSlider = false
@@ -1816,7 +1826,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             // not before the option title ("Papierfarbe").
             colorRowButton.swatchBeforeValue = true
             colorRowButton.isEnabled = true
-            colorRowButton.menu = buildColorMenu()
+            colorRowButton.menu = nil
 
             // Round bottom corners ONLY on the bottom-most visible settings row.
             let bottomCorners: CACornerMask = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
@@ -3279,6 +3289,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         customColorHex = hex
         PageTemplateStore.shared.lastCustomPaperColorHex = hex
         selectedColor = .custom
+        if let colorWin = activeSettingsWindow as? TemplatePaperColorWindow {
+            colorWin.updateSelection(selected: .custom, customColor: color)
+        }
         refreshHeroAndSettings()
         refreshAllCategoryPreviews()
     }

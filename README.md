@@ -1,14 +1,24 @@
-# GoodNotesBetaV163 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV164 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV163.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV163.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV164.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV164.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 164
+
+- **Zoom-Ansicht (`NotebookView`):**
+  - `ensureZoomBoxVisibleInOverview` bringt die grüne Box nach jedem abgeschlossenen Strich im Zoom-Bereich zuverlässig zurück in den sichtbaren oberen Overview-Bereich (auch wenn die Box hinter dem Zoom-Panel liegt oder eine andere Seite fokussiert war — schnelles Retry-Gate ohne Verschlucken, nahtlose `startOwnedGlide`-Zoom/Offset-Interpolation und Verzicht auf `activateCenteredVisiblePageIfIdle()` während aktiver Zoom-Ansicht).
+  - Die grüne Auto-Advance-Vorschau wird automatisch ausgeblendet (`dismissZoomAutoAdvancePreview()`), sobald Rücksprunglinien verschoben/zurückgesetzt oder oberer/unterer Balken der Zoom-Ansicht angepasst werden.
+- **Vorlagen-Einstellungsfenster (`TemplateSettingsWindows` & `MoreTemplatesOverlayView`):**
+  - Einheitliche Strichdicke (`1.6`) und vergrößerter Beschriftungsabstand bei `TemplateAspectCell` und `TemplateOrientationCell`, ersetzt durch grünen Transparenzeffekt (`AppTheme.penSelection`) sowie Feder-Animationen für Hover, Klick und Auswahl (Kleiner-Größer-Pulse).
+  - `TemplateSizeWindow`: „Eigene Größe (cm)“ steht immer unten sichtbar, schaltet bei Eingabe automatisch auf `.custom` („Benutzerdefiniert“) und zeigt bei Werten außerhalb `2,0–60,0 cm` eine `!`-Warnzeile an; die doppelten Papiergröße-Eingabefelder in den Papier-Einstellungen wurden entfernt.
+  - Neues eigenes Einstellungsfenster `TemplatePaperColorWindow` für „Papierfarbe“ (Weiß, Creme, Dunkel, Eigene Farbe) mit demselben Auswahl- und Animationsdesign.
 
 ## Neu in Version 163
 

@@ -1310,9 +1310,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var ownedGlideLink: CADisplayLink?
     private var ownedGlideStartOffset = CGPoint.zero
     private var ownedGlideTargetOffset = CGPoint.zero
-    private var ownedGlideZoom: CGFloat = 1
+    private var ownedGlideStartZoom: CGFloat = 1
+    private var ownedGlideTargetZoom: CGFloat = 1
     private var ownedGlideStartTime: CFTimeInterval = 0
     private var ownedGlideDuration: TimeInterval = 0.26
+    private var zoomBoxPendingVisibilityAnimated = true
     private var zoomNavigationPencilLocked = false
     private var zoomAreaPencilReturn = false
     private var zoomOverviewGestureActive = false
@@ -16032,10 +16034,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoomPanelCoverage = 0
         }
         let botY = max(minBotY, edgeY + extra) + zoomPanelCoverage
-        // V163: When Zoom View is active at full zoom-out, guarantee enough top/bottom
-        // reach so `ensureZoomBoxVisibleInOverview` can always glide any page's top or
+        // V163 / V164: When Zoom View is active, guarantee enough top/bottom reach
+        // so `ensureZoomBoxVisibleInOverview` can always glide any page's top or
         // bottom line cleanly into the overview band above the Zoom View panel.
-        let zoomOverviewTopMin: CGFloat = zoomPanelCoverage > 0 ? max(0, (canvasRect.height - zoomPanelCoverage) * 0.25) : 0
+        let zoomOverviewTopMin: CGFloat = zoomPanelCoverage > 0 ? max(0, (canvasRect.height - zoomPanelCoverage) * 0.55) : 0
         let finalTopY = max(topY, zoomOverviewTopMin)
         // V89: Reserve keyboard height in bottom inset so Text editing can pan
         // the canvas upward without EVER zooming.
@@ -16399,7 +16401,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedGlideLink = nil
     }
 
-    /// V163: Unified smooth programmatic scroll glide using the exact same
+    /// V163 / V164: Unified smooth programmatic scroll glide using the exact same
     /// `applyOwnedFrame` pipeline as interactive pan/zoom — zero UIKit
     /// `contentOffset` + `PaperMotionCoordinator` dual-animation fights.
     private func startOwnedGlide(toOffset target: CGPoint, zoom: CGFloat, duration: TimeInterval = 0.26) {
@@ -16416,7 +16418,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         ownedGlideStartOffset = fingerScrollView.contentOffset
         ownedGlideTargetOffset = target
-        ownedGlideZoom = zoom
+        ownedGlideStartZoom = max(0.5, fingerScrollView.zoomScale)
+        ownedGlideTargetZoom = zoom
         ownedGlideStartTime = 0
         ownedGlideDuration = max(0.12, duration)
 
@@ -16443,14 +16446,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let cur = CGPoint(
             x: ownedGlideStartOffset.x + (ownedGlideTargetOffset.x - ownedGlideStartOffset.x) * eased,
             y: ownedGlideStartOffset.y + (ownedGlideTargetOffset.y - ownedGlideStartOffset.y) * eased)
-        applyOwnedFrame(offset: cur, zoom: ownedGlideZoom)
+        let curZ = ownedGlideStartZoom + (ownedGlideTargetZoom - ownedGlideStartZoom) * eased
+        applyOwnedFrame(offset: cur, zoom: curZ)
         if rawT >= 1.0 {
             stopOwnedGlide()
             finishMetalCompositingNavigation()
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             settleFingerScrollViewInsets(animated: false)
             restoreSelectionAfterNavigationIfSettled()
-            activateCenteredVisiblePageIfIdle()
+            // V164: While Zoom View is active, do not bounce activePageIndex away
+            // from the page the user is actively writing on in the Zoom Area.
+            if !isZoomViewActive {
+                activateCenteredVisiblePageIfIdle()
+            }
             scheduleIdleHighResFocusSync(delay: 0.06)
         }
     }
@@ -23201,6 +23209,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoomHandoffStrokes.removeAll()
             zoomViewPanel.refreshLiveOverlay()
             syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
+            ensureZoomBoxVisibleInOverview(animated: true)
         }
         if cancelledActivePencil {
             syncPencilKitProjection(forceCommitted: true, preserveLiveDuringCommit: false)
@@ -28005,6 +28014,8 @@ extension NotebookView: UITextViewDelegate {
                 self.zoomViewState.marginPageOffset =
                     max(0, min(1, (self.zoomViewState.marginXDoc - pageRect.minX) / pageRect.width))
             }
+            // V164: Dismiss green Auto-Advance box whenever return lines are moved.
+            self.dismissZoomAutoAdvancePreview()
             self.syncZoomOverviewOverlay()
         }
         zoomOverviewOverlay.onDragRightMarginLineX = { [weak self] screenX in
@@ -28022,6 +28033,8 @@ extension NotebookView: UITextViewDelegate {
                 self.zoomViewState.rightMarginPageOffset =
                     max(0, min(1, (pageRect.maxX - self.zoomViewState.rightMarginXDoc) / pageRect.width))
             }
+            // V164: Dismiss green Auto-Advance box whenever return lines are moved.
+            self.dismissZoomAutoAdvancePreview()
             self.syncZoomOverviewOverlay()
         }
 
@@ -28040,6 +28053,7 @@ extension NotebookView: UITextViewDelegate {
         // (anchoring top edge when dragging lower handle, or bottom edge when dragging upper handle).
         zoomViewPanel.onHeightChanged = { [weak self] anchorTop in
             guard let self, self.isZoomViewActive else { return }
+            self.dismissZoomAutoAdvancePreview()
             let oldRect = self.zoomViewState.zoomRectDoc
             self.layoutZoomViewOverlays()
             let newH = oldRect.width / self.zoomAreaAspect
@@ -28151,6 +28165,8 @@ extension NotebookView: UITextViewDelegate {
                 }
                 self.zoomViewState.marginPageOffset = marginOffset
                 self.zoomViewState.rightMarginPageOffset = marginOffset
+                // V164: Dismiss green Auto-Advance box whenever return lines are reset.
+                self.dismissZoomAutoAdvancePreview()
                 // `syncZoomOverviewOverlay` re-applies the offsets onto the
                 // authoritative return-line page rect immediately afterwards.
                 self.syncZoomOverviewOverlay()
@@ -28527,60 +28543,37 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
-    /// V110 (#4b): When the green zoom box lies wholly or partially outside the visible upper
-    /// overview viewport (above `zoomViewPanel`), smoothly scrolls `fingerScrollView` by the
-    /// MINIMAL delta needed to bring the green box cleanly back inside the visible frame.
+    /// V110 (#4b) / V164: When the green zoom box lies wholly or partially outside the visible upper
+    /// overview viewport (above `zoomViewPanel`, including when hidden behind the panel), smoothly
+    /// glides `fingerScrollView` by the MINIMAL delta needed to bring the green box cleanly back inside.
     private func ensureZoomBoxVisibleInOverview(animated: Bool, attempt: Int = 0) {
         guard isZoomViewActive else { return }
-        // V153: A transient navigation/motion state (e.g. a deceleration that
-        // is still running at the exact moment the last stroke ends) must not
-        // silently skip the correction — retry after it lands so the green box
-        // always returns into the visible overview after writing.
-        // V159 (P2c): the retry is now PERSISTENT (up to 8 attempts) — see below.
-        // V158 (P2): a running coordinator animation, native release motion or
-        // inset settle also blocks — correcting against a frame that is still
-        // interpolating produced the "Sprung" (the correction animated from a
-        // different rectangle than the geometry was measured against) and the
-        // zoomed-out failure (the clamp target was computed mid-flight).
+        if animated { zoomBoxPendingVisibilityAnimated = true }
         let motionBlocked = ownedNavigationActive || ownedMotionLink != nil ||
             fingerScrollView.isDragging || fingerScrollView.isZooming ||
             fingerScrollView.isDecelerating || paperMotion.isAnimating ||
-            nativePaperMotionActive || settlingFingerScrollInsets
+            nativePaperMotionActive || settlingFingerScrollInsets ||
+            (attempt > 0 && isZoomAreaDrawing)
         guard !motionBlocked, pageSize.width > 0, canvasRect.height > 0 else {
-            // V159 (P2c): PERSISTENT retry instead of the one-shot give-up.
-            // The single V158 retry could still fire while a motion was
-            // running (a focus switch landing mid-glide re-arms paperMotion),
-            // and then the correction was silently abandoned — exactly the
-            // "funktioniert nicht, wenn eine andere Seite fokussiert ist"
-            // report. Up to 8 attempts (0.35 s apart) now bridge any transient
-            // blocker without ever animating against a moving frame.
-            if motionBlocked, attempt < 8, !zoomBoxVisibilityRetryPending {
-                zoomBoxVisibilityRetryPending = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                    guard let self else { return }
-                    self.zoomBoxVisibilityRetryPending = false
-                    self.ensureZoomBoxVisibleInOverview(animated: true, attempt: attempt + 1)
+            if motionBlocked, attempt < 40 {
+                let nextAttempt = isZoomAreaDrawing ? attempt : (attempt + 1)
+                if !zoomBoxVisibilityRetryPending {
+                    zoomBoxVisibilityRetryPending = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                        guard let self else { return }
+                        self.zoomBoxVisibilityRetryPending = false
+                        self.ensureZoomBoxVisibleInOverview(
+                            animated: self.zoomBoxPendingVisibilityAnimated,
+                            attempt: nextAttempt)
+                    }
                 }
             }
             return
         }
-        // V158 (P2): always compute from the LIVE scroll state. Right after a
-        // stroke the model frame (`documentFrame`, derived from `pan`/`zoom`)
-        // can be one frame behind the actual scroll view — the green box was
-        // then measured at a stale position and the "scroll just enough"
-        // correction overshot or undershot ("nur so weit scrollen wie nötig"
-        // failed at full zoom-out and when the focused page differed from the
-        // zoom-view page). `visibleDocumentScreenFrame` already prefers the
-        // coordinator frame while a motion owns the paper, so it is used for
-        // the geometry; the clamp below still uses the live scroll offset.
-        // V159 (P2c): measure from the LIVE scroll state whenever no motion
-        // owns the paper. `visibleDocumentScreenFrame` falls back to the MODEL
-        // frame (`documentFrame` from pan/zoom), which V158 itself documented
-        // as possibly one frame behind the scroll view — right after a stroke
-        // (the exact moment this correction runs) that stale frame could
-        // measure the box as already visible (`abs(dy) < 1.5` → silent no-op)
-        // or compute a wrong target. The live derivation below is the same one
-        // `adoptFingerScrollViewState` uses — never stale, never mid-flight.
+        zoomBoxVisibilityRetryPending = false
+        layoutIfNeeded()
+        zoomViewPanel.layoutIfNeeded()
+
         let doc: CGRect
         if paperMotionOwnsConsumers || paperMotion.isAnimating, paperMotion.hasValidFrame {
             doc = visibleDocumentScreenFrame
@@ -28597,14 +28590,9 @@ extension NotebookView: UITextViewDelegate {
 
         let margin: CGFloat = 14
         let safeTop = canvasRect.minY + margin
-        // V154 (P2): "Visible" now STRICTLY means "visible in the area that is
-        // NOT covered by the Zoom-View panel". A green box that sits (even
-        // partially) behind the panel / under the overview overlay counts as
-        // NOT visible and is glided back — and a stale/hidden panel frame can
-        // never shrink the safe band to nothing.
         let panelTop: CGFloat
         if zoomViewPanel.superview != nil, !zoomViewPanel.isHidden,
-           zoomViewPanel.frame.minY > canvasRect.minY + 60 {
+           zoomViewPanel.frame.minY > canvasRect.minY + 40 {
             panelTop = zoomViewPanel.frame.minY
         } else {
             panelTop = bounds.maxY
@@ -28615,14 +28603,6 @@ extension NotebookView: UITextViewDelegate {
 
         var dy: CGFloat = 0
         if greenBox.height >= (safeBottom - safeTop) {
-            // V155 (P2): the box is TALLER than the visible band (this is the
-            // case at full zoom-out, where the box is at its largest). V154
-            // CENTERED the box in the band — a big jump the user explicitly
-            // rejected ("nur so weit scrollen, wie nötig"), and at full
-            // zoom-out the collapsed scroll extent often could not even reach
-            // that centered target, so the correction simply failed. Now the
-            // NEAREST box edge is aligned to the band — the smallest possible
-            // scroll that makes the box visible again, at every zoom level.
             let dyTop = greenBox.minY - safeTop
             let dyBottom = greenBox.maxY - safeBottom
             dy = abs(dyTop) <= abs(dyBottom) ? dyTop : dyBottom
@@ -28634,7 +28614,6 @@ extension NotebookView: UITextViewDelegate {
 
         var dx: CGFloat = 0
         if greenBox.width >= (safeRight - safeLeft) {
-            // V155 (P2): same minimal-edge rule as the vertical case.
             let dxLeft = greenBox.minX - safeLeft
             let dxRight = greenBox.maxX - safeRight
             dx = abs(dxLeft) <= abs(dxRight) ? dxLeft : dxRight
@@ -28644,28 +28623,26 @@ extension NotebookView: UITextViewDelegate {
             dx = greenBox.maxX - safeRight
         }
 
-        guard abs(dx) >= 1.5 || abs(dy) >= 1.5 else { return }
-
-        // V159 (P2c): the ACTUAL zoom scale — the old `max(1, ...)` computed
-        // insets and the clamp target for zoom 1 while the scroll view sat at
-        // an elastic zoom-out value below 1 ("ganz rausgezoomt klappt es
-        // nicht"): UIScrollView then re-clamped the written offset back and
-        // the correction never landed.
         let curZoom = max(0.5, fingerScrollView.zoomScale)
+        let finalZoom = min(effectiveMaximumZoom, max(1.0, curZoom))
+        let zoomNeedsSnap = abs(finalZoom - curZoom) > 0.002
+        guard abs(dx) >= 1.5 || abs(dy) >= 1.5 || zoomNeedsSnap else { return }
+
+        let scaleRatio = finalZoom / curZoom
+        let zoomShiftX = r.midX * doc.width * (scaleRatio - 1)
+        let zoomShiftY = r.midY * doc.width * (scaleRatio - 1)
         let rawTarget = CGPoint(
-            x: fingerScrollView.contentOffset.x + dx,
-            y: fingerScrollView.contentOffset.y + dy)
-        let insets = restingFingerScrollViewInsets(for: curZoom, verticalOffset: rawTarget.y)
-        let target = clampedFingerOffset(rawTarget, for: insets, zoomScale: curZoom)
-        guard hypot(target.x - fingerScrollView.contentOffset.x,
-                    target.y - fingerScrollView.contentOffset.y) >= 1.0 else { return }
+            x: fingerScrollView.contentOffset.x + dx + zoomShiftX,
+            y: fingerScrollView.contentOffset.y + dy + zoomShiftY)
+        let finalInsets = restingFingerScrollViewInsets(for: finalZoom, verticalOffset: rawTarget.y)
+        let finalTarget = clampedFingerOffset(rawTarget, for: finalInsets, zoomScale: finalZoom)
+        guard zoomNeedsSnap ||
+              hypot(finalTarget.x - fingerScrollView.contentOffset.x,
+                    finalTarget.y - fingerScrollView.contentOffset.y) >= 1.0 else { return }
 
         if animated {
-            // V163: Use the unified DisplayLink glide (`applyOwnedFrame`) so overview
+            // V163 / V164: Use the unified DisplayLink glide (`applyOwnedFrame`) so overview
             // auto-scroll never fights UIKit/PaperMotionCoordinator or fails at full zoom-out.
-            let finalZoom = max(1.0, curZoom)
-            let finalInsets = restingFingerScrollViewInsets(for: finalZoom, verticalOffset: rawTarget.y)
-            let finalTarget = clampedFingerOffset(rawTarget, for: finalInsets, zoomScale: finalZoom)
             syncingFingerScrollView = true
             UIView.performWithoutAnimation {
                 self.fingerScrollView.contentInset = finalInsets
@@ -28674,9 +28651,6 @@ extension NotebookView: UITextViewDelegate {
             startOwnedGlide(toOffset: finalTarget, zoom: finalZoom, duration: 0.26)
         } else {
             stopOwnedGlide()
-            let finalZoom = max(1.0, curZoom)
-            let finalInsets = restingFingerScrollViewInsets(for: finalZoom, verticalOffset: rawTarget.y)
-            let finalTarget = clampedFingerOffset(rawTarget, for: finalInsets, zoomScale: finalZoom)
             syncingFingerScrollView = true
             fingerScrollView.contentInset = finalInsets
             syncingFingerScrollView = false
