@@ -684,6 +684,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         panel.layer.shadowOffset = CGSize(width: 0, height: 14)
         panel.clipsToBounds = true
         addSubview(panel)
+        // V157 (P6): "irgendwo was anderes machen schließt das kleine Fenster" —
+        // any tap inside the overlay card closes the open settings bubble.
+        // cancelsTouchesInView=false keeps every button, switch and slider
+        // working exactly as before.
+        let bubbleOutsideTap = UITapGestureRecognizer(
+            target: self, action: #selector(settingsBubbleOutsideTapped))
+        bubbleOutsideTap.cancelsTouchesInView = false
+        panel.addGestureRecognizer(bubbleOutsideTap)
 
         // --- Fixed Header Bar ---
         headerBar.backgroundColor = AppTheme.surface
@@ -1184,67 +1192,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     // MARK: - Dropdown Menus for "Papier Einstellungen:"
 
-    private func buildSizeMenu() -> UIMenu {
-        var actions: [UIAction] = []
-        for preset in PagePaperSize.standardPresets {
-            let dims = preset.dimensions(for: selectedOrientation)
-            let subtitle = PageTemplateDescriptor.formatCentimeters(widthMM: dims.width, heightMM: dims.height)
-            actions.append(UIAction(
-                title: preset.title,
-                subtitle: subtitle,
-                state: selectedSize == preset ? .on : .off
-            ) { [weak self] _ in
-                guard let self else { return }
-                self.selectedSize = preset
-                if preset == .widescreen { self.selectedOrientation = .landscape }
-                let d = preset.dimensions(for: self.selectedOrientation)
-                self.customWidthMM = d.width
-                self.customHeightMM = d.height
-                self.refreshHeroAndSettings()
-                self.refreshAllCategoryPreviews()
-                self.setNeedsLayout()
-            })
-        }
-        actions.append(UIAction(
-            title: PagePaperSize.custom.title,
-            subtitle: PageTemplateDescriptor.formatCentimeters(widthMM: customWidthMM, heightMM: customHeightMM),
-            state: selectedSize == .custom ? .on : .off
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.selectedSize = .custom
-            self.refreshHeroAndSettings()
-            self.refreshAllCategoryPreviews()
-            self.setNeedsLayout()
-        })
-        return UIMenu(title: "Papiergröße", children: actions)
-    }
-
-    private func buildOrientationMenu() -> UIMenu {
-        let actions = PageOrientation.allCases.map { orient in
-            UIAction(
-                title: orient.title,
-                state: selectedOrientation == orient ? .on : .off
-            ) { [weak self] _ in
-                guard let self else { return }
-                self.selectedOrientation = orient
-                if self.selectedSize == .custom {
-                    let lo = min(self.customWidthMM, self.customHeightMM)
-                    let hi = max(self.customWidthMM, self.customHeightMM)
-                    self.customWidthMM = (orient == .portrait) ? lo : hi
-                    self.customHeightMM = (orient == .portrait) ? hi : lo
-                } else {
-                    let d = self.selectedSize.dimensions(for: orient)
-                    self.customWidthMM = d.width
-                    self.customHeightMM = d.height
-                }
-                self.refreshHeroAndSettings()
-                self.refreshAllCategoryPreviews()
-                self.setNeedsLayout()
-            }
-        }
-        return UIMenu(title: "Ausrichtung", children: actions)
-    }
-
     private static func colorSwatchImage(for color: UIColor) -> UIImage {
         let size = CGSize(width: 18, height: 18)
         let fmt = UIGraphicsImageRendererFormat()
@@ -1365,102 +1312,116 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private var activeSettingsWindow: TemplateSettingsWindow?
 
-    /// V154 (P6): NotebookView installs this so the settings windows open in
-    /// the app's shared arrow bubble (the same AccessoryBubble as the pen &
-    /// eraser panels) anchored to the row that opened them, instead of the
-    /// old dimmed centered modal card.
-    /// V156 (P6): the closure reports whether the bubble actually took the
-    /// panel — a refused attach must trigger the in-overlay card fallback
-    /// immediately instead of leaving the option silently unreachable.
-    var settingsWindowHost: ((UIViewController & BubbleHostedPanel, UIView) -> Bool)?
+    /// V157 (P6): the settings bubble is now the overlay's OWN arrow bubble —
+    /// a sibling of the centered card, not the app's shared pen bubble. The
+    /// V154-V156 chain (hosted attach into NotebookView's `penBubble`,
+    /// sync/async attach verification, card fallback) kept failing silently
+    /// inside the overlay's modal-exclusive environment: the panel attached
+    /// but never became visible, so the user saw "gar nichts passiert".
+    /// A bubble inside the overlay cannot be swallowed by outside hit
+    /// routing, cannot be covered by the overlay and cannot depend on any
+    /// pen-panel state — it simply appears above or below the tapped row.
+    private var settingsBubble: AccessoryBubble?
+    private var settingsBubbleOpenedAt: CFTimeInterval = 0
 
-    private var hostedSettingsPanel: TemplateSettingsBubblePanel?
-
-    /// V154 fix: the bubble wrapper cannot observe its own detachment
-    /// (`UIViewController` has no `viewDidMoveToWindow`), so staleness is
-    /// detected synchronously: once `closePenPanel` removed the panel view,
-    /// its superview is nil. Callers prune before reading the bookkeeping so
-    /// an externally dismissed bubble can never block a re-open.
-    private func pruneStaleSettingsHost() {
-        if let panel = hostedSettingsPanel, panel.view.superview == nil {
-            hostedSettingsPanel = nil
-            activeSettingsWindow = nil
-        }
-    }
-
-    /// V155 (P6 regression): the user reported the Größe / Ausrichtung / Dicke
-    /// windows "open not at all" anymore after the V154 bubble rewire. The
-    /// hosted path can silently fail (the shared bubble shell refuses the
-    /// panel while another close animation is in flight, and the overlay's
-    /// modal-exclusive hit routing swallows the attach), so the presentation
-    /// is now VERIFIED: if the hosted panel has no superview on the next
-    /// main-loop turn, a non-hosted card window (same factory, `hosted: false`)
-    /// is presented inside the overlay instead. The option is never
-    /// unreachable again.
+    /// V157 (P6): arrow speech bubble above/below the tapped option row, on
+    /// the same proven `AccessoryBubble` chrome as the app's other bubbles.
+    /// The content is the transparent `hosted: true` settings window (title
+    /// + tiles) — no second chrome, no dimmed card.
     private func presentSettingsWindow(from source: UIView,
                                        makeWindow: @escaping (Bool) -> TemplateSettingsWindow) {
         dismissSettingsWindow(animated: false)
-        let window = makeWindow(settingsWindowHost != nil)
+        guard bounds.width > 40, bounds.height > 40 else { return }
+        let window = makeWindow(true)
         activeSettingsWindow = window
-        if let host = settingsWindowHost {
-            // V154 (P6): arrow-bubble presentation.
-            let panel = TemplateSettingsBubblePanel(content: window)
-            window.onClose = { [weak self] in
-                self?.activeSettingsWindow = nil
-                self?.hostedSettingsPanel = nil
-            }
-            // V156 (P6): the host reports the attach SYNCHRONOUSLY. A refusal
-            // (stale close animation in flight, missing host view controller)
-            // used to be silent; the card fallback now opens in the SAME turn
-            // instead of waiting for the next main-loop verification. The
-            // async check below still catches a panel detached right after a
-            // successful attach.
-            if host(panel, source) {
-                hostedSettingsPanel = panel
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.hostedSettingsPanel === panel else { return }
-                    if panel.view.superview == nil {
-                        self.presentSettingsFallback(makeWindow)
-                    }
-                }
-            } else {
-                presentSettingsFallback(makeWindow)
-            }
-            return
-        }
-        window.onClose = { [weak self] in self?.activeSettingsWindow = nil }
-        window.present(in: self)
-    }
 
-    /// V156 (P6): non-hosted card window inside the overlay — the guaranteed
-    /// reachable presentation whenever the shared bubble cannot take the panel.
-    private func presentSettingsFallback(_ makeWindow: (Bool) -> TemplateSettingsWindow) {
-        hostedSettingsPanel = nil
-        let fallback = makeWindow(false)
-        activeSettingsWindow = fallback
-        fallback.onClose = { [weak self] in self?.activeSettingsWindow = nil }
-        fallback.present(in: self)
+        let bubble = AccessoryBubble(frame: .zero)
+        bubble.clipsContentToBody = true
+        bubble.isHidden = false
+        bubble.isUserInteractionEnabled = true
+        bubble.alpha = 0
+        bubble.contentView.contentInsetAdjustmentBehavior = .never
+        bubble.contentView.contentOffset = .zero
+        bubble.contentView.addSubview(window)
+
+        let contentSize = window.bounds.size
+        let width = min(contentSize.width + 8, bounds.width - 24)
+        let pointerReserve: CGFloat = 12
+        let bottomBreath: CGFloat = 4
+        let desiredHeight = contentSize.height + pointerReserve + bottomBreath
+        let anchor = source.convert(source.bounds, to: self)
+        let minY: CGFloat = 12
+        let bottomLimit = bounds.height - 12
+        let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
+        let spaceAbove = max(0, (anchor.minY - 9) - minY)
+        let below: Bool
+        if spaceBelow >= desiredHeight { below = true }
+        else if spaceAbove >= desiredHeight { below = false }
+        else { below = spaceBelow > spaceAbove }
+        let available = max(120, below ? spaceBelow : spaceAbove)
+        let height = min(desiredHeight, available)
+        let maxY = max(minY, bottomLimit - height)
+        let x = min(bounds.width - width - 12, max(12, anchor.midX - width * 0.5))
+        let y = min(maxY, max(minY, below ? anchor.maxY + 9 : anchor.minY - height - 9))
+        let target = CGRect(x: x, y: y, width: width, height: height)
+
+        bubble.pointerEdge = below ? .top : .bottom
+        bubble.pointerX = anchor.midX - target.minX
+        bubble.pointerY = 0
+        let bodyHeight = max(1, height - pointerReserve)
+        let panelWidth = max(1, width - 8)
+        let contentNeededH = bottomBreath + contentSize.height
+        let allowScroll = contentNeededH > bodyHeight + 1
+        bubble.contentView.contentSize = CGSize(width: width,
+                                                height: allowScroll ? contentNeededH : bodyHeight)
+        bubble.contentView.isScrollEnabled = allowScroll
+        bubble.contentView.alwaysBounceVertical = allowScroll
+        window.frame = CGRect(x: 4, y: 0, width: panelWidth, height: contentSize.height)
+        addSubview(bubble)
+        // V89 order: frame at identity transform BEFORE any scale animation.
+        bubble.setAnchorSafeFrame(target)
+        settingsBubble = bubble
+        settingsBubbleOpenedAt = CACurrentMediaTime()
+
+        bubble.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        UIView.animate(withDuration: 0.26, delay: 0,
+                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.06,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            bubble.alpha = 1
+            bubble.transform = .identity
+        }
     }
 
     private func dismissSettingsWindow(animated: Bool) {
-        pruneStaleSettingsHost()
-        guard let window = activeSettingsWindow else { return }
-        activeSettingsWindow = nil
-        window.onClose = nil
-        if let panel = hostedSettingsPanel {
-            hostedSettingsPanel = nil
-            // Routes into NotebookView.closePenPanel via the BubbleHostedPanel
-            // protocol — the same path every other bubble panel uses.
-            PopoverChrome.dismiss(panel)
+        guard let bubble = settingsBubble else {
+            activeSettingsWindow = nil
             return
         }
-        window.dismiss(animated: animated)
+        settingsBubble = nil
+        activeSettingsWindow = nil
+        let finish = {
+            bubble.contentView.subviews.forEach { $0.removeFromSuperview() }
+            bubble.removeFromSuperview()
+        }
+        guard animated else { finish(); return }
+        UIView.animate(withDuration: 0.15, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            bubble.alpha = 0
+        } completion: { _ in finish() }
+    }
+
+    /// V157 (P6): "irgendwo was anderes machen schließt das kleine Fenster" —
+    /// a tap anywhere in the overlay card (outside the bubble) closes it.
+    /// The bubble that was just opened is never closed by its own opening tap.
+    @objc private func settingsBubbleOutsideTapped() {
+        guard settingsBubble != nil else { return }
+        guard CACurrentMediaTime() - settingsBubbleOpenedAt > 0.35 else { return }
+        dismissSettingsWindow(animated: true)
     }
 
     @objc private func openSizeWindow() {
         guard !showsNoSettingsState else { return }
         // V154 (P6): tapping the same row again toggles its bubble closed.
-        pruneStaleSettingsHost()
         if activeSettingsWindow is TemplateSizeWindow {
             dismissSettingsWindow(animated: true)
             return
@@ -1503,7 +1464,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func openOrientationWindow() {
         guard !showsNoSettingsState else { return }
         // V154 (P6): toggle closed when this row's bubble is already open.
-        pruneStaleSettingsHost()
         if activeSettingsWindow is TemplateOrientationWindow {
             dismissSettingsWindow(animated: true)
             return
@@ -1538,7 +1498,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func openThicknessWindow() {
         guard showsLineThicknessSetting else { return }
         // V154 (P6): toggle closed when this row's bubble is already open.
-        pruneStaleSettingsHost()
         if activeSettingsWindow is TemplateThicknessWindow {
             dismissSettingsWindow(animated: true)
             return
@@ -1656,11 +1615,15 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         if !isCustomItem {
             sizeRowButton.setDetailValue(selectedSize.title, color: AppTheme.muted)
             sizeRowButton.isEnabled = true
-            sizeRowButton.menu = buildSizeMenu()
+            // V157 (P6): Größe opens the overlay's own arrow bubble — the
+            // system menu on long-press ("die schlechte Standard Auswahl")
+            // is gone for good.
+            sizeRowButton.menu = nil
 
             orientationRowButton.setDetailValue(selectedOrientation.title, color: AppTheme.muted)
             orientationRowButton.isEnabled = true
-            orientationRowButton.menu = buildOrientationMenu()
+            // V157 (P6): same for Ausrichtung — no system menu anymore.
+            orientationRowButton.menu = nil
 
             let colorDisplay: String = (selectedColor == .custom ? "Eigene" : selectedColor.title)
             colorRowButton.setDetailValue(colorDisplay, color: AppTheme.muted)
@@ -2960,6 +2923,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func backdropTappedBounce() {
         // V110 (#5): Tapping dimmed backdrop never dismisses or scales centered modals.
         endEditing(true)
+        // V157 (P6): ...but it DOES close the open settings bubble.
+        dismissSettingsWindow(animated: true)
     }
 
     @objc private func closeTapped() {
