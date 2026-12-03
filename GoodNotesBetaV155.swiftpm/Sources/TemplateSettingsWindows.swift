@@ -269,7 +269,10 @@ extension TemplateSizeWindow: UITextFieldDelegate {
 }
 
 /// A small aspect-ratio rectangle tile used by the size & orientation windows.
-final class TemplateAspectCell: UIControl {
+// V155 fix: UIButton (not UIControl) — `isHighlighted`/`isHighlightedDidChange()`
+// are UIButton-only APIs, and only UIButton tracks touches natively so the
+// `.touchUpInside` target/action wired by the window actually fires.
+final class TemplateAspectCell: UIButton {
     let preset: PagePaperSize
     var orientation: PageOrientation = .portrait {
         didSet { setNeedsDisplay() }
@@ -300,14 +303,19 @@ final class TemplateAspectCell: UIControl {
     }
 
     // V155 (P6): press feedback on the ratio tiles (spring scale), matching
-    // the app's other option cells.
-    override func isHighlightedDidChange() {
-        super.isHighlightedDidChange()
-        let target = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
-        UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
-                       usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
-            self.transform = target
+    // the app's other option cells. V155 compile fix: `isHighlightedDidChange()`
+    // is not a reliable UIKit override point — the proven pattern in this
+    // codebase (EraserSizeButton) observes UIButton's native `isHighlighted`
+    // state with a property observer instead.
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            let target = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
+                           usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+                self.transform = target
+            }
         }
     }
 
@@ -379,7 +387,10 @@ final class TemplateOrientationWindow: TemplateSettingsWindow {
     }
 }
 
-final class TemplateOrientationCell: UIControl {
+// V155 fix: UIButton (not UIControl) — same reason as TemplateAspectCell:
+// `isHighlightedDidChange()` is UIButton-only and the `.touchUpInside`
+// action only fires with UIButton's native touch tracking.
+final class TemplateOrientationCell: UIButton {
     let orientation: PageOrientation
     var isSelectedCell = false { didSet { setNeedsDisplay() } }
     private let caption = UILabel()
@@ -423,14 +434,18 @@ final class TemplateOrientationCell: UIControl {
         ctx.stroke(box)
     }
 
-    // V155 (P6): press feedback on the orientation tiles.
-    override func isHighlightedDidChange() {
-        super.isHighlightedDidChange()
-        let target = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
-        UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
-                       usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
-            self.transform = target
+    // V155 (P6): press feedback on the orientation tiles. V155 compile fix:
+    // observe UIButton's native `isHighlighted` (proven EraserSizeButton
+    // pattern) instead of the unreliable `isHighlightedDidChange()` override.
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            let target = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
+                           usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+                self.transform = target
+            }
         }
     }
 }

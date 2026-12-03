@@ -471,8 +471,8 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         // single page this is exactly the old docMinY/docMaxY behaviour.
         let spansY: [(minY: CGFloat, maxY: CGFloat)] =
             pageSpansY.isEmpty ? [(minY: docMinY, maxY: docMaxY)] : pageSpansY
-        let unionMinY = spansY.map(\.minY).min() ?? docMinY
-        let unionMaxY = spansY.map(\.maxY).max() ?? docMaxY
+        let unionMinY = spansY.map { $0.minY }.min() ?? docMinY
+        let unionMaxY = spansY.map { $0.maxY }.max() ?? docMaxY
         marginLineMinY = unionMinY
         marginLineMaxY = unionMaxY
         overviewClipRect = overviewViewport

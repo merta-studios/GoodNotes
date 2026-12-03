@@ -78,8 +78,8 @@ prompt = (SRC / "ShapeClosePrompt.swift").read_text()
 # ---- P1: root-cause scroll stability ----
 assert "private var stableHorizontalSpanCache:" in notebook
 assert "private func stableHorizontalSpan(bandMinY: CGFloat, bandMaxY: CGFloat)" in notebook
-assert "let span = stableHorizontalSpan(bandMinY: visMinY, maxY: visMaxY)" in notebook, \
-    "the resting-inset limits must read the STABLE span, not the live band every frame"
+assert "let span = stableHorizontalSpan(bandMinY: visMinY, bandMaxY: visMaxY)" in notebook, \
+    "the resting-inset limits must read the STABLE span (labels must match the declaration!)"
 assert "private func anchorModelToVisiblePaperIfNeeded()" in notebook
 assert notebook.count("anchorModelToVisiblePaperIfNeeded()") >= 2, \
     "the gesture takeover must anchor the model to the visible paper position"
@@ -171,6 +171,16 @@ assert "colorRowButton.swatchBeforeValue = true" in overlay, \
 assert "var swatchBeforeValue = false" in eraser
 assert "let showCustom = selected == .custom" in settings, \
     "the custom cm-fields only appear while 'Eigene Größe' is picked"
+assert "final class TemplateAspectCell: UIButton" in settings, \
+    "ratio tiles must be UIButton: isHighlightedDidChange/isHighlighted are UIButton-only and only UIButton fires .touchUpInside natively"
+assert "final class TemplateOrientationCell: UIButton" in settings, \
+    "orientation tiles must be UIButton for the same reason"
+assert "TemplateAspectCell: UIControl" not in settings and "TemplateOrientationCell: UIControl" not in settings
+assert "override func isHighlightedDidChange" not in settings \
+    and "super.isHighlightedDidChange" not in settings, \
+    "the V155 UIControl-only override is gone — press feedback uses the proven isHighlighted observer"
+assert settings.count("override var isHighlighted: Bool {") == 2, \
+    "both tile cells observe UIButton's native isHighlighted for the spring press feedback"
 assert "ctx.setStrokeColor(UIColor.black.cgColor)" in settings, \
     "ratio/orientation examples are plain tiles with a black border"
 assert "let aspect = template.heightMillimeters / max(1.0, template.widthMillimeters)" in settings, \

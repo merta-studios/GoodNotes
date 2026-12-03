@@ -15983,7 +15983,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let invZoom = 1 / max(0.01, zoomScale)
         let visMinY = offsetY * invZoom
         let visMaxY = (offsetY + canvasRect.height) * invZoom
-        let span = stableHorizontalSpan(bandMinY: visMinY, maxY: visMaxY)
+        let span = stableHorizontalSpan(bandMinY: visMinY, bandMaxY: visMaxY)
         let spanMinX = span.minX * zoomScale
         let spanMaxX = span.maxX * zoomScale
         let spanWidth = max(1, spanMaxX - spanMinX)
@@ -28468,15 +28468,15 @@ extension NotebookView: UITextViewDelegate {
         // the grey gap between pages).
         let boxPageIdxs = zoomIntersectingPageIdxs(docRect: r)
         let lineSpansY: [(minY: CGFloat, maxY: CGFloat)] = boxPageIdxs.isEmpty
-            ? [(doc.minY + linePage.minY * doc.width,
-                doc.minY + linePage.maxY * doc.width)]
+            ? [(minY: doc.minY + linePage.minY * doc.width,
+                maxY: doc.minY + linePage.maxY * doc.width)]
             : boxPageIdxs.map { idx in
                 let pRect = zoomPageDocRects[idx]
-                return (doc.minY + pRect.minY * doc.width,
-                        doc.minY + pRect.maxY * doc.width)
+                return (minY: doc.minY + pRect.minY * doc.width,
+                        maxY: doc.minY + pRect.maxY * doc.width)
               }
-        let unionMinY = lineSpansY.map(\.minY).min() ?? (doc.minY + linePage.minY * doc.width)
-        let unionMaxY = lineSpansY.map(\.maxY).max() ?? (doc.minY + linePage.maxY * doc.width)
+        let unionMinY = lineSpansY.map { $0.minY }.min() ?? (doc.minY + linePage.minY * doc.width)
+        let unionMaxY = lineSpansY.map { $0.maxY }.max() ?? (doc.minY + linePage.maxY * doc.width)
         zoomOverviewOverlay.updateGeometry(
             greenBox: greenBox,
             marginX: marginX,
