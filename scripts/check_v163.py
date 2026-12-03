@@ -122,7 +122,7 @@ assert drag_right.index("clampMarginLine(") < drag_right.index("rightMarginPageO
 draw_live = notebook[notebook.index("private func drawZoomAreaLiveStroke("):
                      notebook.index("private func rulerConstrainedPredictedSamples(")]
 assert "zoomPageScreenRect(forPage: activePageIndex, in: bounds.size)" in draw_live
-assert "if isZoomAreaDrawing, tool != .lasso, tool != .laser" in notebook
+assert "if isZoomAreaDrawing, tool != .lasso, preparedTool != .laser" in notebook
 assert "if r.contains(docPt)" in notebook
 
 # ---- P5: tiled template view reused ----

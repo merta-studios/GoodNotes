@@ -29721,7 +29721,7 @@ extension NotebookView: UITextViewDelegate {
         let ny = (docY - pRect.minY) / max(0.001, pRect.height)
         // V163: Clamp active Zoom Area ink strokes to [0, 1] of their own page so
         // strokes drawn on focused or non-focused pages never spill over page borders.
-        if isZoomAreaDrawing, tool != .lasso, tool != .laser {
+        if isZoomAreaDrawing, tool != .lasso, preparedTool != .laser {
             return CGPoint(x: min(1, max(0, nx)), y: min(1, max(0, ny)))
         }
         return CGPoint(x: nx, y: ny)
@@ -29769,7 +29769,7 @@ extension NotebookView: UITextViewDelegate {
         // V163: Do not allow writing outside any page's boundaries (gray margins/inter-page gap)
         // except for laser pointer or dragging an existing lasso selection.
         guard let resolvedPage = targetPage else {
-            if tool == .laser || (tool == .lasso && !selectedIDs.isEmpty) {
+            if preparedTool == .laser || (tool == .lasso && !selectedIDs.isEmpty) {
                 isZoomAreaDrawing = true
                 touchesBegan([touch], with: nil)
                 if !isAnyActivePencilCanvasGesture {
