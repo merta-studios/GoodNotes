@@ -8,6 +8,12 @@ import UIKit
 
 /// Shared chrome: dimmed backdrop + small rounded card with a title row and a
 /// liquid-glass close button. Subclasses fill `contentView`.
+///
+/// V154 (P6): In hosted mode (`isHosted`) there is NO backdrop, card, or close
+/// button — the window is embedded into the app's shared arrow bubble
+/// (`AccessoryBubble`, the same chrome as the pen & eraser panels) via
+/// `TemplateSettingsBubblePanel`, anchored to the settings row that opened it.
+/// The title row stays so the panel is still self-explanatory.
 class TemplateSettingsWindow: UIView {
     var onClose: (() -> Void)?
 
@@ -19,11 +25,35 @@ class TemplateSettingsWindow: UIView {
 
     private let cardWidth: CGFloat
     private let cardHeight: CGFloat
+    let isHosted: Bool
 
-    init(title: String, width: CGFloat, height: CGFloat) {
+    init(title: String, width: CGFloat, height: CGFloat, isHosted: Bool = false) {
         cardWidth = width
         cardHeight = height
+        self.isHosted = isHosted
         super.init(frame: .zero)
+
+        titleLabel.text = title
+        titleLabel.font = AppTheme.futuraDemi(16)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.8
+
+        if isHosted {
+            // V154 (P6): bubble-hosted — transparent view, title + content only.
+            backgroundColor = .clear
+            titleLabel.font = AppTheme.futuraDemi(15)
+            addSubview(titleLabel)
+            contentView.backgroundColor = .clear
+            contentView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            addSubview(contentView)
+            frame = CGRect(x: 0, y: 0, width: width, height: height)
+            autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            titleLabel.frame = CGRect(x: 18, y: 10, width: max(60, width - 36), height: 30)
+            contentView.frame = CGRect(x: 0, y: 46, width: width, height: height - 46)
+            layoutContent()
+            return
+        }
 
         backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.28)
         backdrop.alpha = 0
@@ -39,11 +69,6 @@ class TemplateSettingsWindow: UIView {
         card.clipsToBounds = false
         addSubview(card)
 
-        titleLabel.text = title
-        titleLabel.font = AppTheme.futuraDemi(16)
-        titleLabel.textColor = AppTheme.ink
-        titleLabel.adjustsFontSizeToFitWidth = true
-        titleLabel.minimumScaleFactor = 0.8
         card.addSubview(titleLabel)
 
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
@@ -57,6 +82,13 @@ class TemplateSettingsWindow: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:width:height:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // V154 (P6): the bubble may resize the hosted view (e.g. keyboard,
+        // compact widths) — re-run the subclass layout against the new bounds.
+        if isHosted { layoutContent() }
+    }
 
     @objc private func closeTapped() {
         dismiss(animated: true)
@@ -130,12 +162,13 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
     init(selected: PagePaperSize,
          orientation: PageOrientation,
          customWidthMM: Double,
-         customHeightMM: Double) {
+         customHeightMM: Double,
+         hosted: Bool = false) {
         self.selected = selected
         self.orientation = orientation
         self.customWidthMM = customWidthMM
         self.customHeightMM = customHeightMM
-        super.init(title: "Größe", width: 372, height: 320)
+        super.init(title: "Größe", width: 372, height: 320, isHosted: hosted)
 
         for preset in PagePaperSize.standardPresets + [.custom] {
             let cell = TemplateAspectCell(preset: preset)
@@ -310,9 +343,9 @@ final class TemplateOrientationWindow: TemplateSettingsWindow {
     private let portraitButton = TemplateOrientationCell(orientation: .portrait)
     private let landscapeButton = TemplateOrientationCell(orientation: .landscape)
 
-    init(selected: PageOrientation) {
+    init(selected: PageOrientation, hosted: Bool = false) {
         self.selected = selected
-        super.init(title: "Ausrichtung", width: 300, height: 190)
+        super.init(title: "Ausrichtung", width: 300, height: 190, isHosted: hosted)
         portraitButton.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
         landscapeButton.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
         contentView.addSubview(portraitButton)
@@ -401,10 +434,10 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
     private let preview = TemplateCloseUpPreview(frame: .zero)
     private let valueLabel = UILabel()
 
-    init(value: Double, template: PageTemplateDescriptor) {
+    init(value: Double, template: PageTemplateDescriptor, hosted: Bool = false) {
         self.value = max(0.1, min(2.0, value))
         self.template = template
-        super.init(title: "Dicke der Linien", width: 320, height: 288)
+        super.init(title: "Dicke der Linien", width: 320, height: 288, isHosted: hosted)
 
         preview.backgroundColor = .clear
         preview.template = template
@@ -452,6 +485,41 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
         updateLabel()
         updatePreview()
         onValueChanged?(value)
+    }
+}
+
+// MARK: - V154 (P6): Arrow-bubble hosting for the template settings windows
+
+/// Wraps a `TemplateSettingsWindow` (created with `hosted: true`) so the
+/// NotebookView can host it inside the SAME `AccessoryBubble` that carries the
+/// pen, eraser and lasso panels — pointer arrow included, no second chrome.
+/// Tapping outside is handled by the app's existing panel-dismiss plumbing.
+final class TemplateSettingsBubblePanel: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    /// V154: fired when the bubble removes our view (panel closed) so the
+    /// overlay can clear its hosted-window bookkeeping.
+    var onDetached: (() -> Void)?
+
+    private let content: UIView
+
+    init(content: UIView) {
+        self.content = content
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(content:)") }
+
+    override func loadView() { view = content }
+
+    override var preferredContentSize: CGSize {
+        get { content.bounds.size }
+        set { }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { onDetached?() }
     }
 }
 

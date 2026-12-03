@@ -68,6 +68,12 @@ struct ZoomViewState {
     /// V105 (#10g) allowed 50%; V151 (#2) raised it so the green box can reach
     /// further past the page edge and the user can write beyond the paper edge.
     static let edgeOverhangFraction: CGFloat = 0.75
+    /// V154 (P2): The ONLY limit for how close the two return lines / grips may
+    /// sit together — a tiny constant in document-width units (~0.6 mm on A5).
+    /// V152/V153 used box-width- and page-width-proportional limits (25 % / 12 %),
+    /// which stopped the user far too early; the user explicitly asked for
+    /// "nur eine sehr kleine Konstante als Limit".
+    static let minMarginLineSpacingNorm: CGFloat = 0.004
 
     func returnLineStepNorm(docWidthMM: CGFloat = 148.0) -> CGFloat {
         (returnLineHeightCM * 10.0) / max(10.0, docWidthMM)
@@ -108,7 +114,10 @@ struct ZoomViewState {
         let maxMargin = max(docMinX, docMaxX - zoomRectDoc.width * 0.5)
         marginXDoc = max(docMinX, min(maxMargin, marginXDoc))
         // V116 (#7): The right return line lives on the page too (never left of the left one).
-        let minRight = min(docMaxX, marginXDoc + zoomRectDoc.width * 0.25)
+        // V154 (P2): the minimum distance is now the tiny CONSTANT
+        // `minMarginLineSpacingNorm` instead of a quarter of the box width, so
+        // the two grips can be pulled essentially together.
+        let minRight = min(docMaxX, marginXDoc + Self.minMarginLineSpacingNorm)
         rightMarginXDoc = min(docMaxX, max(minRight, rightMarginXDoc))
     }
 
@@ -123,11 +132,13 @@ struct ZoomViewState {
         let rightTarget = page.maxX - rightMarginPageOffset * page.width
         marginXDoc = max(page.minX, min(page.maxX, leftTarget))
         rightMarginXDoc = max(page.minX, min(page.maxX, rightTarget))
-        if rightMarginXDoc - marginXDoc < page.width * 0.12 {
-            // Never let the two lines collapse onto each other on very thin pages.
-            let mid = (page.minX + page.maxX) * 0.5
-            marginXDoc = min(marginXDoc, mid - page.width * 0.06)
-            rightMarginXDoc = max(rightMarginXDoc, mid + page.width * 0.06)
+        if rightMarginXDoc - marginXDoc < Self.minMarginLineSpacingNorm {
+            // V154 (P2): Only the tiny constant keeps the two lines apart —
+            // never a page-width-proportional push (the old 12 % rule made
+            // narrow pages force the grips apart against the user's will).
+            let mid = (marginXDoc + rightMarginXDoc) * 0.5
+            marginXDoc = mid - Self.minMarginLineSpacingNorm * 0.5
+            rightMarginXDoc = mid + Self.minMarginLineSpacingNorm * 0.5
         }
     }
 
@@ -433,18 +444,17 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         marginLineMaxY = docMaxY
         overviewClipRect = overviewViewport
 
-        // V153 (P2 #5 fix): The grips ALWAYS sit at the maximum visible extent of
-        // the return line — they never re-center when the focused page changes
-        // (V152 only snapped when the middle missed the line, so switching pages
-        // with the box near the bottom dropped the grips back into the middle).
-        // If the line is not visible in the overview at all, the grips snap to
-        // the viewport edge the line hides behind (below -> bottom edge, above
-        // -> top edge) instead of floating in empty space.
+        // V154 (P2): The grips sit at the MIDDLE of the return line's visible
+        // segment and follow it exactly — line moves up, grips move up; line
+        // moves down, grips move down (direct user spec, replacing V153's
+        // "always at the maximum visible extent"). Only when the line lies
+        // completely outside the viewport do the grips snap to the edge it
+        // hides behind instead of floating in empty space.
         let lineTop = max(overviewViewport.minY + 18, docMinY)
         let lineBottom = min(overviewViewport.maxY - 18, docMaxY)
         let handleY: CGFloat
         if lineBottom > lineTop {
-            handleY = lineBottom
+            handleY = (lineTop + lineBottom) * 0.5
         } else if docMinY > overviewViewport.maxY - 18 {
             handleY = overviewViewport.maxY - 18 // Line lies below the viewport.
         } else if docMaxY < overviewViewport.minY + 18 {
@@ -486,18 +496,18 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         // dashed segments clipped to the box — so it is always clear where a new line
         // must start (left line) and where the writable sheet ends (right line),
         // e.g. for the line break / Enter jump.
-        // V153 (P2 #1 fix): The marks are ALWAYS drawn inside the box — at the
-        // line's exact X when it lies inside, otherwise clamped to the nearest
-        // box edge, so the mark is visible at all times and reads as "the
-        // return line is on this side". (V152 only drew when the line was
-        // strictly inside the box — but the lines normally sit AT or OUTSIDE
-        // the box edges, so the marks were effectively never visible.)
+        // V154 (P2): A mark is drawn ONLY where the return line GENUINELY runs
+        // through the green box. V153 clamped the mark to the nearest box edge so
+        // it was "always visible" — the user explicitly rejected that invented
+        // line ("Nein, da wollte ich keine!"). A line outside the box gets no
+        // mark at all.
         func boxMarkPath(at screenX: CGFloat) -> CGPath? {
             guard greenBox.height >= 10 else { return nil }
-            let clampedX = min(greenBox.maxX - 1.5, max(greenBox.minX + 1.5, screenX))
+            guard screenX >= greenBox.minX + 1.5,
+                  screenX <= greenBox.maxX - 1.5 else { return nil }
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: clampedX, y: greenBox.minY + 3))
-            path.addLine(to: CGPoint(x: clampedX, y: greenBox.maxY - 3))
+            path.move(to: CGPoint(x: screenX, y: greenBox.minY + 3))
+            path.addLine(to: CGPoint(x: screenX, y: greenBox.maxY - 3))
             return path.cgPath
         }
         boxMarginLineLayer.path = boxMarkPath(at: marginX)

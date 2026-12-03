@@ -1365,9 +1365,29 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private var activeSettingsWindow: TemplateSettingsWindow?
 
-    private func presentSettingsWindow(_ window: TemplateSettingsWindow) {
+    /// V154 (P6): NotebookView installs this so the settings windows open in
+    /// the app's shared arrow bubble (the same AccessoryBubble as the pen &
+    /// eraser panels) anchored to the row that opened them, instead of the
+    /// old dimmed centered modal card.
+    var settingsWindowHost: ((UIViewController & BubbleHostedPanel, UIView) -> Void)?
+
+    private var hostedSettingsPanel: TemplateSettingsBubblePanel?
+
+    private func presentSettingsWindow(_ window: TemplateSettingsWindow, from source: UIView) {
         dismissSettingsWindow(animated: false)
         activeSettingsWindow = window
+        if let host = settingsWindowHost {
+            // V154 (P6): arrow-bubble presentation.
+            let panel = TemplateSettingsBubblePanel(content: window)
+            panel.onDetached = { [weak self] in self?.hostedSettingsPanel = nil }
+            hostedSettingsPanel = panel
+            window.onClose = { [weak self] in
+                self?.activeSettingsWindow = nil
+                self?.hostedSettingsPanel = nil
+            }
+            host(panel, source)
+            return
+        }
         window.onClose = { [weak self] in self?.activeSettingsWindow = nil }
         window.present(in: self)
     }
@@ -1376,15 +1396,28 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         guard let window = activeSettingsWindow else { return }
         activeSettingsWindow = nil
         window.onClose = nil
+        if let panel = hostedSettingsPanel {
+            hostedSettingsPanel = nil
+            // Routes into NotebookView.closePenPanel via the BubbleHostedPanel
+            // protocol — the same path every other bubble panel uses.
+            PopoverChrome.dismiss(panel)
+            return
+        }
         window.dismiss(animated: animated)
     }
 
     @objc private func openSizeWindow() {
         guard !showsNoSettingsState else { return }
+        // V154 (P6): tapping the same row again toggles its bubble closed.
+        if activeSettingsWindow is TemplateSizeWindow {
+            dismissSettingsWindow(animated: true)
+            return
+        }
         let window = TemplateSizeWindow(selected: selectedSize,
                                         orientation: selectedOrientation,
                                         customWidthMM: customWidthMM,
-                                        customHeightMM: customHeightMM)
+                                        customHeightMM: customHeightMM,
+                                        hosted: settingsWindowHost != nil)
         window.onSelect = { [weak self] size, width, height, orientation in
             guard let self else { return }
             self.selectedSize = size
@@ -1405,12 +1438,18 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.refreshAllCategoryPreviews()
             self.setNeedsLayout()
         }
-        presentSettingsWindow(window)
+        presentSettingsWindow(window, from: sizeRowButton)
     }
 
     @objc private func openOrientationWindow() {
         guard !showsNoSettingsState else { return }
-        let window = TemplateOrientationWindow(selected: selectedOrientation)
+        // V154 (P6): toggle closed when this row's bubble is already open.
+        if activeSettingsWindow is TemplateOrientationWindow {
+            dismissSettingsWindow(animated: true)
+            return
+        }
+        let window = TemplateOrientationWindow(selected: selectedOrientation,
+                                               hosted: settingsWindowHost != nil)
         window.onSelect = { [weak self] orient in
             guard let self else { return }
             self.selectedOrientation = orient
@@ -1428,21 +1467,28 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             self.refreshAllCategoryPreviews()
             self.setNeedsLayout()
         }
-        presentSettingsWindow(window)
+        presentSettingsWindow(window, from: orientationRowButton)
     }
 
     @objc private func openThicknessWindow() {
         guard showsLineThicknessSetting else { return }
+        // V154 (P6): toggle closed when this row's bubble is already open.
+        if activeSettingsWindow is TemplateThicknessWindow {
+            dismissSettingsWindow(animated: true)
+            return
+        }
         var preview = templateFromSelection()
         preview.lineWidthMultiplier = selectedLineWidthMultiplier
-        let window = TemplateThicknessWindow(value: selectedLineWidthMultiplier, template: preview)
+        let window = TemplateThicknessWindow(value: selectedLineWidthMultiplier,
+                                             template: preview,
+                                             hosted: settingsWindowHost != nil)
         window.onValueChanged = { [weak self] value in
             guard let self else { return }
             self.selectedLineWidthMultiplier = value
             self.refreshHeroAndSettings(animated: false)
             self.refreshAllCategoryPreviews()
         }
-        presentSettingsWindow(window)
+        presentSettingsWindow(window, from: lineThicknessRowButton)
     }
 
     /// Builds the descriptor of the currently selected template (without committing it).
@@ -2752,6 +2798,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperDragAutoScrollLink?.invalidate()
         paperDragAutoScrollLink = nil
         endEditing(true)
+        // V154 (P6): a hosted settings bubble must not outlive its overlay.
+        dismissSettingsWindow(animated: false)
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0

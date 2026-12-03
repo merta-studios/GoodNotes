@@ -60,6 +60,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // The opener wins the hit test while its window is open. A bubble can
     // overlap the same button (especially in the first layout after launch).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // V154 (P6): An arrow bubble hosted ABOVE a modal overlay (the
+        // template settings windows inside "Mehr Vorlagen") must still receive
+        // its own touches — the modal-exclusive routing below would swallow
+        // them. Only the bubble itself is exempted; everything else stays
+        // locked to the modal.
+        if penPanel != nil, !penBubble.isHidden, penBubble.frame.contains(point),
+           activeModalOverlay != nil {
+            return penBubble.hitTest(point, with: event) ?? penBubble
+        }
         // V99 (#7): While a large modal overlay is open, route ALL hit-tests exclusively
         // inside that modal so ZERO background bars, tools, or canvas can respond.
         if let modal = activeModalOverlay {
@@ -11020,6 +11029,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onRequestImportTemplate = { [weak self] source, categoryID in
             self?.startCustomTemplateImport(source: source, categoryID: categoryID)
         }
+        // V154 (P6): Größe / Ausrichtung / Dicke open in the shared arrow
+        // bubble (same AccessoryBubble as the pen & eraser panels), anchored
+        // to the row that opened them — no more dimmed centered modal card.
+        overlay.settingsWindowHost = { [weak self] panel, source in
+            self?.showPenPanel(panel, from: source)
+        }
         overlay.onConfirm = { [weak self] descriptor in
             guard let self else { return }
             self.moreTemplatesOverlay = nil
@@ -15371,8 +15386,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let target = mostVisiblePageIndex()
         if target != activePageIndex {
             switchActivePage(to: target, scrollToVisible: false)
+            // V154 (P5): The incoming page must show its ink IMMEDIATELY —
+            // previously it could sit on a bare background until the user
+            // moved again (the scene/tiles were only re-rendered by the next
+            // gesture frame).
+            refreshIncomingPageInkAfterFocusSwitch()
         }
     }
+
+    /// V154 (P5): After a focus switch, force the incoming page's ink to be
+    /// rendered right now instead of waiting for the next gesture frame:
+    /// Metal re-commits + presents synchronously when idle (async while the
+    /// finger still drives), the PencilKit path gets a high-resolution
+    /// `setPageFrame`, and the passive slots refresh. This kills the
+    /// "new page shows only background until I move" symptom.
+    private func refreshIncomingPageInkAfterFocusSwitch() {
+        if isMetalEngineActive {
+            metalPageScene.setCommittedStrokes(page.strokes,
+                                               aspect: page.template.aspectRatio)
+            renderMetalCanvases(syncWithTransaction: !isFingerNavigationActive)
+        } else if pencilKitProjection.superview != nil {
+            pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
+                                             allowsHighResolutionRefresh: !isFingerNavigationActive)
+        }
+        updateVisiblePassivePages(forceRefresh: true)
+    }
+
+
 
     /// V104 (#14) / V107 (#3): Virtualizes passive pages + background-only page shadows; wipes
     /// recycled slot bitmaps BEFORE repositioning so fast scrolling down NEVER flashes old pages!
@@ -16368,9 +16408,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     // Analytic critically damped spring: position and velocity remain
     // continuous, and the result is independent of 60/120 Hz step size.
+    /// V154 (P1): stiffness of the over-limit return spring. 14 was a violent
+    /// snap from large comfort-margin overshoots; 6.5 glides back smoothly.
+    private static let ownedOverLimitReturnOmega: CGFloat = 6.5
+
     private func ownedSpring(_ value: inout CGFloat, velocity: inout CGFloat,
-                             target: CGFloat, dt: CGFloat) {
-        let omega: CGFloat = 14
+                             target: CGFloat, dt: CGFloat,
+                             omega: CGFloat = 14) {
+        // V154 (P1): The return from an over-limit stretch now uses a much
+        // gentler critically-damped spring (omega 6.5 for the offset axes).
+        // With omega 14 the initial acceleration was omega²·x = 196·x — from
+        // the large comfort-margin overshoot at the document start that is a
+        // violent SNAP ("das Papier springt zurück statt zu gleiten"). At
+        // omega 6.5 the same overshoot decays as a smooth, velocity-continuous
+        // glide back to the limit. The zoom spring keeps its original stiffness.
         let x = value - target
         let c = velocity + omega * x
         let decay = CGFloat(exp(Double(-omega * dt)))
@@ -16404,7 +16455,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let decay = CGFloat(pow(decelerationRate, Double(dt) * 1000))
         let k = CGFloat(-1000 * log(decelerationRate))
         if abs(offset.x - target.x) > 0.001 {
-            ownedSpring(&offset.x, velocity: &ownedVelocity.x, target: target.x, dt: dt)
+            ownedSpring(&offset.x, velocity: &ownedVelocity.x, target: target.x, dt: dt,
+                        omega: Self.ownedOverLimitReturnOmega)
         } else if isPencilCanvasLocked {
             ownedVelocity.x = 0
         } else {
@@ -16412,7 +16464,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ownedVelocity.x *= decay
         }
         if abs(offset.y - target.y) > 0.001 {
-            ownedSpring(&offset.y, velocity: &ownedVelocity.y, target: target.y, dt: dt)
+            ownedSpring(&offset.y, velocity: &ownedVelocity.y, target: target.y, dt: dt,
+                        omega: Self.ownedOverLimitReturnOmega)
         } else if isPencilCanvasLocked {
             ownedVelocity.y = 0
         } else {
@@ -16596,25 +16649,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
-        // V110 (#1): Proactively focus whichever page dominates the viewport while scrolling
-        // so the sidebar indicator, active template, and PencilKit canvas stay immediately ready!
-        if !syncingFingerScrollView, pages.count > 1,
-           !isZoomViewActive,
-           activePencil == nil,
-           selectedIDs.isEmpty,
-           editingTextStrokeID == nil,
-           !isFingerNavigationActive,
-           !scrollView.isZooming,
-           !scrollView.isZoomBouncing,
-           !isAnimatingPageJump,
-           !nativePaperMotionActive,
-           !paperMotionOwnsConsumers,
-           pageSize.height > 0, canvasRect.height > 0 {
-            let dominant = mostVisiblePageIndex()
-            if dominant != activePageIndex {
-                switchActivePage(to: dominant, scrollToVisible: false, suppressBridgeOverlay: false)
-            }
-        }
+        // V154 (P5): V110 (#1) used to re-focus the dominant page HERE, on every
+        // scroll callback. That fired mid-glide — in the release gap between
+        // "finger lifted" and "motion system landed" — and `switchActivePage`
+        // (bridge overlay, tile/template swap, ink re-tessellation) stalled the
+        // render loop for the whole glide: the recorded symptom was ink hanging
+        // frozen off the paper while the page kept moving. The focus now changes
+        // ONLY on a true finger lift with the motion settled: the at-rest paths
+        // (`activateCenteredVisiblePageIfIdle` from the owned-spring completion,
+        // the inset settle, and the paper-motion landing) all run it there — and
+        // each of them now also forces the incoming page's ink immediately
+        // (`refreshIncomingPageInkAfterFocusSwitch`, V154 P3).
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
 
@@ -22724,9 +22769,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             isZoomAreaDrawing = false
             let finishedDocMaxX = zoomLastStrokeDocMaxX
             zoomLastStrokeDocMaxX = nil
-            if endedTool == .eraser {
-                syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
-            }
+            // V154 (P2): EVERY finished stroke refreshes the committed slice —
+            // not just eraser/structural edits. On a non-primary page the
+            // slice is the ONLY surface showing committed ink (the Metal
+            // canvas covers the primary page only), so without this the just
+            // written stroke stayed invisible there until the box moved.
+            syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
+            if isMetalEngineActive { zoomViewPanel.liveOverlay.isHidden = true }
             zoomViewPanel.refreshLiveOverlay()
             // V107 (#4): Track the RIGHTMOST written ink across the current writing line
             // (`zoomLineRightmostDocX`) so dotting an 'i' or crossing a 't' to the left never
@@ -27688,12 +27737,24 @@ extension NotebookView: UITextViewDelegate {
             panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
             panel.onResetMarginLine = { [weak self] in
                 guard let self else { return }
-                // V116 (#7): Reset BOTH lines — left at the page's left edge, right at its end.
-                let pageRect = self.activeZoomPageDocRect
-                self.zoomViewState.marginPageOffset = 0
-                self.zoomViewState.rightMarginPageOffset = 0
-                self.zoomViewState.marginXDoc = pageRect.minX
-                self.zoomViewState.rightMarginXDoc = pageRect.maxX
+                // V154 (P2): Reset moves BOTH lines to the TEMPLATE's standard
+                // writing margin (e.g. the first grid/ruling column of a
+                // "Mit Rand" squared/lined template) — NOT to the page edge.
+                // Only templates without a margin (blank/ohne Rand/foreign)
+                // fall back to the page edge, exactly like the automatic
+                // width/template-change policy in `syncZoomOverviewOverlay`.
+                let linePageIndex = self.zoomReturnLinePageIndex()
+                let lineTemplate = self.pages.indices.contains(linePageIndex)
+                    ? self.pages[linePageIndex].template : nil
+                var marginOffset: CGFloat = 0
+                if let t = lineTemplate, let marginMM = t.standardWritingMarginMM {
+                    let templateWidthMM = max(1.0, CGFloat(t.physicalSizeMM.width))
+                    marginOffset = max(0, min(1, marginMM / templateWidthMM))
+                }
+                self.zoomViewState.marginPageOffset = marginOffset
+                self.zoomViewState.rightMarginPageOffset = marginOffset
+                // `syncZoomOverviewOverlay` re-applies the offsets onto the
+                // authoritative return-line page rect immediately afterwards.
                 self.syncZoomOverviewOverlay()
             }
             panel.onAutoLineHeightToggled = { [weak self] enabled in
@@ -28080,7 +28141,19 @@ extension NotebookView: UITextViewDelegate {
 
         let margin: CGFloat = 14
         let safeTop = canvasRect.minY + margin
-        let safeBottom = max(safeTop + 20, zoomViewPanel.frame.minY - margin)
+        // V154 (P2): "Visible" now STRICTLY means "visible in the area that is
+        // NOT covered by the Zoom-View panel". A green box that sits (even
+        // partially) behind the panel / under the overview overlay counts as
+        // NOT visible and is glided back — and a stale/hidden panel frame can
+        // never shrink the safe band to nothing.
+        let panelTop: CGFloat
+        if zoomViewPanel.superview != nil, !zoomViewPanel.isHidden,
+           zoomViewPanel.frame.minY > canvasRect.minY + 60 {
+            panelTop = zoomViewPanel.frame.minY
+        } else {
+            panelTop = bounds.maxY
+        }
+        let safeBottom = max(safeTop + 20, panelTop - margin)
         let safeLeft = activeSidebarWidth + margin
         let safeRight = max(safeLeft + 20, bounds.width - margin)
 
@@ -28088,9 +28161,9 @@ extension NotebookView: UITextViewDelegate {
         if greenBox.height >= (safeBottom - safeTop) {
             let targetCenterY = (safeTop + safeBottom) * 0.5
             dy = greenBox.midY - targetCenterY
-        } else if greenBox.minY < safeTop {
+        } else if greenBox.minY < safeTop + 2 {
             dy = greenBox.minY - safeTop
-        } else if greenBox.maxY > safeBottom {
+        } else if greenBox.maxY > safeBottom - 2 {
             dy = greenBox.maxY - safeBottom
         }
 
@@ -28548,7 +28621,12 @@ extension NotebookView: UITextViewDelegate {
         guard r.width > 0.0001, r.height > 0.0001,
               areaSize.width >= 4, areaSize.height >= 4 else { return }
         let pageIdxs = zoomIntersectingPageIdxs(docRect: r)
-        guard !pageIdxs.isEmpty else { return }
+        // V154 (P2): NO early return for the gap case! When the box sits over
+        // pure gap / outside the paper, the OLD slice (rendered for an older
+        // box position) used to stay on screen and leak a page's content into
+        // the Zoom Area — one of the "sometimes a page disappears / something
+        // foreign is visible" reports. An empty box state now renders an empty
+        // canvas slice and owns its own state key.
         let stateKey = zoomSliceStateKey(docRect: r, pageIdxs: pageIdxs)
         if zoomCommittedSliceKey == stateKey,
            zoomViewPanel.committedImageView.image != nil {
@@ -28717,7 +28795,16 @@ extension NotebookView: UITextViewDelegate {
             // V114: Native Metal GPU Zoom View sharing the exact same `MetalPageScene` as the
             // active canvas — ZERO duplicated geometry, 120 FPS razor-sharp vector ink at 1000%+!
             zoomViewPanel.zoomProjectionView.isHidden = true
-            zoomViewPanel.liveOverlay.isHidden = true
+            // V154 (P2): While the user WRITES on a page that is NOT the box's
+            // primary page (box spans two pages, pencil lands on the lower
+            // one), the Metal canvas shows the primary page's scene only —
+            // the live ink of the written page was completely invisible
+            // ("man schreibt und im Zoom-Fenster erscheint nichts"). In
+            // exactly that case the vector live overlay stays on top; it
+            // draws the live stroke clipped to the ACTIVE page's rect.
+            let writingOnSecondaryPage = isZoomAreaDrawing && activePencil != nil &&
+                primaryIdx != activePageIndex
+            zoomViewPanel.liveOverlay.isHidden = !writingOnSecondaryPage
             zoomViewPanel.metalZoomCanvasView.isHidden = false
             if zoomViewPanel.metalZoomCanvasView.frame != areaBounds {
                 zoomViewPanel.metalZoomCanvasView.frame = areaBounds
@@ -28885,6 +28972,21 @@ extension NotebookView: UITextViewDelegate {
                 pageDocRects: pDocRects)
             DispatchQueue.main.async {
                 guard let self, self.isZoomViewActive, self.zoomSliceRequestToken == token else { return }
+                // V154 (P2): The box may have MOVED while this slice was in
+                // flight. Swapping in a stale-geometry image — or worse, its
+                // stale state key — is exactly what blanked the Zoom Area and
+                // made pages disappear. Verify the box state is unchanged; if
+                // not, drop the result and rebuild the CURRENT state right
+                // away (the synchronous filler guarantees no blank frame).
+                let currentRect = self.zoomViewState.zoomRectDoc
+                let currentIdxs = self.zoomIntersectingPageIdxs(docRect: currentRect)
+                let currentKey: String? = currentIdxs.isEmpty
+                    ? nil
+                    : self.zoomSliceStateKey(docRect: currentRect, pageIdxs: currentIdxs)
+                guard currentKey == stateKey else {
+                    self.ensureZoomCommittedSlice(areaSize: areaSize)
+                    return
+                }
                 self.zoomViewPanel.committedImageView.image = crisp
                 self.zoomCommittedSliceKey = stateKey
             }
@@ -29067,6 +29169,15 @@ extension NotebookView: UITextViewDelegate {
         if targetPage != activePageIndex {
             zoomLineRightmostDocX = nil
             switchActivePage(to: targetPage, scrollToVisible: false, suppressBridgeOverlay: true)
+        }
+        // V154 (P2): Decide the live-overlay visibility the moment the pencil
+        // lands — `syncZoomAreaProjection` may not run again before the first
+        // `refreshLiveOverlay`, and writing on a non-primary page must show
+        // its live ink through the overlay (Metal canvas only covers the
+        // primary page).
+        if isMetalEngineActive {
+            let primaryIdx = zoomPrimaryPageIndex()
+            zoomViewPanel.liveOverlay.isHidden = !(primaryIdx != activePageIndex)
         }
         isZoomAreaDrawing = true
         touchesBegan([touch], with: nil)

@@ -980,10 +980,19 @@ enum MetalStrokeTessellator {
                 let shadowRGBA = MetalColorPack.packRGBA8(r: 0.5, g: 0.5, b: 0.5, a: 0.22)
                 let fillRGBA = MetalColorPack.packRGBA8(color, alphaMultiplier: 1.0)
                 let shadowOff = SIMD2<Float>(0, 1.5)
-                // V116: Shadow as ONE non-overlapping ribbon (quad strip + end caps)
-                // so overlapping translucent hull fans no longer show oval steps.
-                // Fill stays opaque hull fans (overlap invisible at alpha 1).
-                appendTapeRibbonTriangles(outlines: polygons, offset: shadowOff,
+                // V116: Shadow as ONE ribbon (quad strip + end caps) so
+                // overlapping translucent fans no longer show oval steps.
+                // V154 (P7): the ribbon is now built from the RAW footprint
+                // rings, not the hull polygons — hulls double-covered every
+                // joint (uneven, patchy transparency) and their "caps" made
+                // the shadow look detached at the line's start and end. The
+                // ring ribbon connects cleanly from the first to the last
+                // point with one uniform alpha. Fill stays opaque hull fans.
+                let shadowRings = TapeNib.outlineRings(points: tapePoints,
+                                                       height: max(8, width),
+                                                       rolls: tapeRolls)
+                appendTapeRibbonTriangles(outlines: shadowRings.isEmpty ? polygons : shadowRings,
+                                          offset: shadowOff,
                                           rgba8: shadowRGBA, to: &shadowTris)
                 for poly in polygons {
                     appendConvexFan(poly, rgba8: fillRGBA, to: &solidTris)
@@ -1243,18 +1252,27 @@ enum MetalStrokeTessellator {
             let srcIdx = sourceIndices.indices.contains(idx) ? sourceIndices[idx] : 0
             let s = stroke.samples[min(max(0, srcIdx), stroke.samples.count - 1)]
             let rawForce = CGFloat(s.force)
-            let effForce = appearance.pencilPressure
+            // V154 (P7): floor the FIRST and LAST sample's force so the cap at
+            // a light touch-down / touch-up is no longer half-eaten ("die
+            // Linienenden sehen innen abgeschnitten aus").
+            let isEndpoint = idx == 0 || idx == points.count - 1
+            var effForce = appearance.pencilPressure
                 ? (rawForce > 0.0001 ? rawForce : 0.24)
                 : 0.60
-            let strength = PencilGrain.pressureStrength(
-                force: effForce, pressureEnabled: appearance.pencilPressure
-            )
-            let rawAlt = max(0.18, min(.pi / 2, CGFloat(s.altitude)))
-            let alt = appearance.pencilTilt ? rawAlt : (.pi / 2)
-            let tilt = PencilGrain.tiltAmount(altitude: alt, tiltEnabled: appearance.pencilTilt)
-            let widthMul = (0.86 + 0.34 * sqrt(strength)) * (1.0 + tilt * 1.45)
-            let radius = max(0.75, baseWidth * 0.5 * widthMul)
-            return (radius, Float(strength), Float(tilt))
+            if isEndpoint { effForce = max(effForce, 0.30) }
+            // V154 (P7): use the EXACT stamp metrics of the hover preview —
+            // the ribbon radius is the preview's oval MAJOR radius, so a
+            // tilted (hatching) line stretches into the same oval band the
+            // preview shows, and the tilt handed to the shader is the
+            // pressure-gated one (hatching opens up fully only on press).
+            let metrics = PencilGrain.stampMetrics(
+                diameter: baseWidth,
+                altitude: max(0.18, min(.pi / 2, CGFloat(s.altitude))),
+                force: effForce,
+                pressureEnabled: appearance.pencilPressure,
+                tiltEnabled: appearance.pencilTilt)
+            let radius = max(0.75, metrics.majorRadius)
+            return (radius, Float(metrics.strength), Float(metrics.tilt))
         }
 
         var verts: [MetalCrayonVertex] = []
@@ -1278,11 +1296,11 @@ enum MetalStrokeTessellator {
                 verts.append(center)
                 verts.append(MetalCrayonVertex(
                     position: SIMD2<Float>(cx + cos(a0) * r, cy + sin(a0) * r),
-                    across: 1.0, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: rgba8
+                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: rgba8
                 ))
                 verts.append(MetalCrayonVertex(
                     position: SIMD2<Float>(cx + cos(a1) * r, cy + sin(a1) * r),
-                    across: 1.0, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: rgba8
+                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: rgba8
                 ))
             }
             let pad = maxR + 2
@@ -1373,6 +1391,10 @@ enum MetalStrokeTessellator {
         }
 
         // Semicircular start & end caps
+        // V154 (P7): the cap rim uses across = 0.985 instead of 1.0 — the
+        // fragment shader HARD-discards |across| >= 1.0, which shaved the
+        // outermost ring off the caps and made both line ends look clipped
+        // from the inside. The soft waxy-edge fade still applies below 1.0.
         func appendCap(at index: Int, outwardDir: SIMD2<Float>) {
             let p = SIMD2<Float>(Float(points[index].x), Float(points[index].y))
             let r = Float(radii[index])
@@ -1388,11 +1410,11 @@ enum MetalStrokeTessellator {
                 verts.append(center)
                 verts.append(MetalCrayonVertex(
                     position: p + SIMD2<Float>(cos(a0) * r, sin(a0) * r),
-                    across: 1.0, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
+                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
                 ))
                 verts.append(MetalCrayonVertex(
                     position: p + SIMD2<Float>(cos(a1) * r, sin(a1) * r),
-                    across: 1.0, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
+                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
                 ))
             }
         }
