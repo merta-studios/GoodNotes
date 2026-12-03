@@ -47,8 +47,9 @@ enum PencilGrain {
     /// strong; only a real press now reaches full pigment. Preview and pressed
     /// output stay identical because every surface shares this one gate.
     static func pressureVisibilityGate(_ strength: CGFloat) -> CGFloat {
-        let g = max(0, min(1, (strength - 0.22) / 0.40))
-        return g * g * (3 - 2 * g)
+        let t = max(0, min(1, (strength - 0.06) / 0.58))
+        let smooth = t * t * (3 - 2 * t)
+        return 0.38 + 0.62 * smooth
     }
 
     struct StampMetrics {

@@ -1,14 +1,33 @@
-# GoodNotesBetaV161 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV162 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV161.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV161.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV162.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV162.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 162
+
+- **Pan/Zoom, A5-Kaltstart & Rückfederung (P1):**
+  - `primeCanvasGeometryOnWindowAttach()` ruft jetzt `anchorPaperModelAtIdleIfNeeded()`, und `anchorPaperModelCanonical(...)` führt nach Geometry-Sync und Inset-Settle `fingerScrollView.layoutIfNeeded()` aus, sodass leere A5-Seiten vor der ersten Geste vollständig verankert sind.
+  - `ownedRubber` / `ownedUnrubber` / `ownedRubberVelocity` verwenden jetzt die native `UIScrollView`-Gummikurve (`0.55`, volle Dimension) statt der zu steifen `0.38 / 0.55 * dim`-Kurve.
+  - `handleOwnedPinch(.ended)` bricht nur noch ab, wenn `ownedPan` tatsächlich noch mindestens 1 aktiven Finger hat (`numberOfTouches > 0`); beim gleichzeitigen Loslassen bleibt `ownedHasPinchAnchor` erhalten und `startOwnedMotion()` startet sofort. `handleOwnedPan(.ended)` prüft auf `pinch.numberOfTouches >= 2` und setzt bei Über-Zoom ohne gespeicherten Pinch-Anker einen lokalen/zentrierten Rücksprung-Anker statt gegen `(0, 0)` zu driften.
+- **Mittelscroll-Seitenfokuswechsel (P2):**
+  - `switchActivePage(...)` aktualisiert `metalPageScene.setCommittedStrokes(...)` jetzt direkt vor der atomaren Metal-Präsentation; während `isFingerNavigationActive` wird die neue aktive Seite einmalig auf ihrem Live-Rect gerendert und behält `metalCompositingNavigation = true`, statt auf dem alten Drawable hängen zu bleiben.
+  - `refreshIncomingPageInkAfterFocusSwitch()` überspringt doppelte Metal-Presents und vermeidet `forceRefresh: true` auf allen passiven Slots während aktiver Navigation; `captureOutgoingPageSnapshotIfNeeded` nutzt im Scroll bei Cache-Miss keinen blockierenden CPU-Render.
+- **Buntstift (P3):**
+  - Die invertierte `thinFloor`-Kurve in `MetalInkShaders.swift` (`0.86f → 0.52f`) wurde korrigiert auf `mix(0.28f, 0.52f, smoothstep(1.2f, 6.5f, leadWidth))`, sodass dünne Buntstifte klare Papierkörnung zwischen den Pigmentpartikeln zeigen.
+  - `PencilGrain.pressureVisibilityGate` öffnet weicher (`0.38` bis `1.0`), sodass leichter Druck sichtbar bleibt und fester Druck weiterhin voll deckend aufbaut; die Hover-Vorschau übernimmt jetzt `ink.pencilPressure` und `ink.pencilTilt`.
+- **Zoom-Ansicht & Rücksprunglinien (P4/P5):**
+  - In `ZoomOverviewOverlayView` liegt `boxLayer` jetzt hinter `marginLineLayer` und `rightMarginLineLayer`, sodass beide durchgehenden Linien gestochen scharf durch den grünen Übersichtskasten laufen.
+  - `ZoomViewPanelView.refreshAutoAdvanceReturnLines` garantiert beide durchgehenden Rücksprunglinien im grünen Auto-Advance-Streifen (inklusive Rand-Verankerung, falls eine Linie außerhalb des Streifen-Ausschnitts liegt).
+- **Vorlagen-Einstellungsblasen (P6):**
+  - `presentSettingsWindow` ruft nach `setAnchorSafeFrame` jetzt `pinAnimationToPointer()` auf, und `dismissSettingsWindow` animiert mit Scale (`0.86`) zurück zum Zeiger und sperrt Interaktionen während des Schließens.
+- Kein iPad-Laufzeittest in dieser Sandbox; die quellseitigen Prüfungen verifizieren Quellverträge und Geometrie-/Performance-Checks.
 
 ## Neu in Version 161
 
