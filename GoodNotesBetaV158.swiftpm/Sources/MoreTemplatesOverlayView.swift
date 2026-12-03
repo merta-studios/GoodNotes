@@ -364,6 +364,15 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     /// Called when the user requests importing a custom template from Photos or Files.
     /// Parameters: `(source: AddPageImportSource, categoryID: String)`
     var onRequestImportTemplate: ((AddPageImportSource, String) -> Void)?
+    /// V158 (P6): Größe / Ausrichtung / Dicke open as REAL classic windows —
+    /// the NotebookView hosts the controller in the shared pen bubble (the
+    /// exact host of Haupt Stift / Lasso / "mal ansehen und kopieren": same
+    /// liquid-glass chrome, same intro/close animation, same pointer
+    /// placement above/below, same bottom-sheet slide-in at small app sizes).
+    /// Parameters: `(controller, anchor source view)`.
+    var onRequestHostedSettingsPanel: ((TemplateSettingsPanelController, UIView) -> Void)?
+    /// V158 (P6): routes the classic close animation into the NotebookView.
+    var onRequestHostedSettingsPanelClose: (() -> Void)?
     /// Host view controller used to present native alerts & UIColorPickerViewController.
     weak var hostViewController: UIViewController?
 
@@ -684,8 +693,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         panel.layer.shadowOffset = CGSize(width: 0, height: 14)
         panel.clipsToBounds = true
         addSubview(panel)
-        // V157 (P6): "irgendwo was anderes machen schließt das kleine Fenster" —
-        // any tap inside the overlay card closes the open settings bubble.
+        // V158 (P6): "irgendwo was anderes machen schließt das kleine Fenster" —
+        // any tap inside the overlay card closes the open hosted settings
+        // window (classic close animation via the NotebookView host).
         // cancelsTouchesInView=false keeps every button, switch and slider
         // working exactly as before.
         let bubbleOutsideTap = UITapGestureRecognizer(
@@ -1321,101 +1331,48 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     /// A bubble inside the overlay cannot be swallowed by outside hit
     /// routing, cannot be covered by the overlay and cannot depend on any
     /// pen-panel state — it simply appears above or below the tapped row.
-    private var settingsBubble: AccessoryBubble?
-    private var settingsBubbleOpenedAt: CFTimeInterval = 0
+    private var hostedPanelOpenedAt: CFTimeInterval = 0
 
-    /// V157 (P6): arrow speech bubble above/below the tapped option row, on
-    /// the same proven `AccessoryBubble` chrome as the app's other bubbles.
-    /// The content is the transparent `hosted: true` settings window (title
-    /// + tiles) — no second chrome, no dimmed card.
     private func presentSettingsWindow(from source: UIView,
                                        makeWindow: @escaping (Bool) -> TemplateSettingsWindow) {
         dismissSettingsWindow(animated: false)
         guard bounds.width > 40, bounds.height > 40 else { return }
         let window = makeWindow(true)
         activeSettingsWindow = window
-
-        let bubble = AccessoryBubble(frame: .zero)
-        bubble.clipsContentToBody = true
-        bubble.isHidden = false
-        bubble.isUserInteractionEnabled = true
-        bubble.alpha = 0
-        bubble.contentView.contentInsetAdjustmentBehavior = .never
-        bubble.contentView.contentOffset = .zero
-        bubble.contentView.addSubview(window)
-
-        let contentSize = window.bounds.size
-        let width = min(contentSize.width + 8, bounds.width - 24)
-        let pointerReserve: CGFloat = 12
-        let bottomBreath: CGFloat = 4
-        let desiredHeight = contentSize.height + pointerReserve + bottomBreath
-        let anchor = source.convert(source.bounds, to: self)
-        let minY: CGFloat = 12
-        let bottomLimit = bounds.height - 12
-        let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
-        let spaceAbove = max(0, (anchor.minY - 9) - minY)
-        let below: Bool
-        if spaceBelow >= desiredHeight { below = true }
-        else if spaceAbove >= desiredHeight { below = false }
-        else { below = spaceBelow > spaceAbove }
-        let available = max(120, below ? spaceBelow : spaceAbove)
-        let height = min(desiredHeight, available)
-        let maxY = max(minY, bottomLimit - height)
-        let x = min(bounds.width - width - 12, max(12, anchor.midX - width * 0.5))
-        let y = min(maxY, max(minY, below ? anchor.maxY + 9 : anchor.minY - height - 9))
-        let target = CGRect(x: x, y: y, width: width, height: height)
-
-        bubble.pointerEdge = below ? .top : .bottom
-        bubble.pointerX = anchor.midX - target.minX
-        bubble.pointerY = 0
-        let bodyHeight = max(1, height - pointerReserve)
-        let panelWidth = max(1, width - 8)
-        let contentNeededH = bottomBreath + contentSize.height
-        let allowScroll = contentNeededH > bodyHeight + 1
-        bubble.contentView.contentSize = CGSize(width: width,
-                                                height: allowScroll ? contentNeededH : bodyHeight)
-        bubble.contentView.isScrollEnabled = allowScroll
-        bubble.contentView.alwaysBounceVertical = allowScroll
-        window.frame = CGRect(x: 4, y: 0, width: panelWidth, height: contentSize.height)
-        addSubview(bubble)
-        // V89 order: frame at identity transform BEFORE any scale animation.
-        bubble.setAnchorSafeFrame(target)
-        settingsBubble = bubble
-        settingsBubbleOpenedAt = CACurrentMediaTime()
-
-        bubble.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        UIView.animate(withDuration: 0.26, delay: 0,
-                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.06,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            bubble.alpha = 1
-            bubble.transform = .identity
+        // The window's own liquid-glass close button routes into the classic
+        // hosted close: this clears the toggle state AND plays the app's one
+        // true close animation in the NotebookView.
+        window.onClose = { [weak self] in
+            self?.dismissSettingsWindow(animated: true)
         }
+        let controller = TemplateSettingsPanelController(window: window)
+        hostedPanelOpenedAt = CACurrentMediaTime()
+        onRequestHostedSettingsPanel?(controller, source)
     }
 
     private func dismissSettingsWindow(animated: Bool) {
-        guard let bubble = settingsBubble else {
-            activeSettingsWindow = nil
-            return
-        }
-        settingsBubble = nil
+        guard activeSettingsWindow != nil else { return }
         activeSettingsWindow = nil
-        let finish = {
-            bubble.contentView.subviews.forEach { $0.removeFromSuperview() }
-            bubble.removeFromSuperview()
-        }
-        guard animated else { finish(); return }
-        UIView.animate(withDuration: 0.15, delay: 0,
-                       options: [.beginFromCurrentState, .curveEaseIn]) {
-            bubble.alpha = 0
-        } completion: { _ in finish() }
+        // V158 (P6): teardown + close animation belong to the classic host —
+        // the overlay only asks. (`animated` is intentionally unused: the
+        // classic host always plays its exact close animation.)
+        onRequestHostedSettingsPanelClose?()
     }
 
-    /// V157 (P6): "irgendwo was anderes machen schließt das kleine Fenster" —
-    /// a tap anywhere in the overlay card (outside the bubble) closes it.
-    /// The bubble that was just opened is never closed by its own opening tap.
+    /// V158 (P6): sync the toggle state when the host tore the panel down on
+    /// its own (e.g. `dismissAllOpenPopovers`) — no callback: it is already
+    /// closed, and a stale tracker would make the next row tap a no-op.
+    func hostedSettingsPanelClosedExternally() {
+        activeSettingsWindow = nil
+    }
+
+    /// V158 (P6): "irgendwo was anderes machen schließt das kleine Fenster" —
+    /// a tap anywhere in the overlay card (outside the hosted window) closes
+    /// it. The window that was just opened is never closed by its own opening
+    /// tap.
     @objc private func settingsBubbleOutsideTapped() {
-        guard settingsBubble != nil else { return }
-        guard CACurrentMediaTime() - settingsBubbleOpenedAt > 0.35 else { return }
+        guard activeSettingsWindow != nil else { return }
+        guard CACurrentMediaTime() - hostedPanelOpenedAt > 0.35 else { return }
         dismissSettingsWindow(animated: true)
     }
 
@@ -2928,12 +2885,18 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     @objc private func closeTapped() {
+        // V158 (P6): a hosted settings window closes with its classic
+        // animation before the overlay itself slides away.
+        dismissSettingsWindow(animated: false)
         dismissAnimated { [weak self] in
             self?.onDismiss?()
         }
     }
 
     @objc private func confirmTapped() {
+        // V158 (P6): a hosted settings window closes with its classic
+        // animation before the overlay confirms and slides away.
+        dismissSettingsWindow(animated: false)
         let desc = currentDescriptor
         PageTemplateStore.shared.recordUsed(desc)
         dismissAnimated { [weak self] in

@@ -198,7 +198,16 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         case .meetingNotes: return 9.0
         case .millimeter: return 1.5
         case .storyboard: return 9.0
-        case .blank, .importedImage, .isometric, .hexagonal, .music: return nil
+        // V158 (P2d): these three DO have a real automatic vertical period —
+        // the blind 10 mm fallback made the default zoom box show ~4 rows
+        // instead of 2 ("zu riesig … keine zwei zeilen sondern vier").
+        // Isometric: diagonal period = sideMM (7 mm). Hexagonal: hexagon
+        // row period = radiusMM * sqrt(3) ≈ 7.8 mm. Music: one stave system
+        // = lineGap * 9.5 ≈ 20 mm.
+        case .isometric: return 7.0
+        case .hexagonal: return 7.8
+        case .music: return 20.0
+        case .blank, .importedImage: return nil
         }
     }
 

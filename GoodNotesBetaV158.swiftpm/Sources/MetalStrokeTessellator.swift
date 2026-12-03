@@ -1248,14 +1248,35 @@ enum MetalStrokeTessellator {
         color: UIColor
     ) -> MetalCompiledStroke? {
         let appearance = stroke.appearance
-        let rgba8 = MetalColorPack.packRGBA8(color, alphaMultiplier: 1.0)
         // Deterministic per-stroke grain phase derived from stroke UUID so identical strokes
         // always render with the exact same wax grain pattern.
         let uuidBytes = stroke.id.uuid
         let seedInt = UInt32(uuidBytes.0) ^ (UInt32(uuidBytes.1) << 8) ^ (UInt32(uuidBytes.2) << 16)
         let strokeSeed = Float(seedInt % 1024) / 64.0
 
-        func sampleMetrics(at idx: Int) -> (radius: CGFloat, strength: Float, tilt: Float) {
+        // V158 (P7 #2/#3): one sample record now carries the FULL contact oval
+        // (major/minor + azimuth) plus a per-sample pigment alpha.
+        // #2 — the ribbon used to sweep a single `majorRadius` along the path
+        // normal: a plain CIRCLE that merely grew wider while tilting instead
+        // of stretching into the ELLIPSE the hover preview stamps ("sich zu
+        // einem größeren Kreis statt einer Ellipse"). The oval below is the
+        // exact ellipse `PencilGrain.draw` dabs (major axis along the
+        // azimuth), so preview and rendered stroke finally share one shape.
+        // #3 — the fragment shader's waxFill floor (0.52) ignored the gated
+        // strength attribute, so feather-light touches stayed just as dense
+        // as firm presses ("zu stark ohne Druck"). The shared visibility gate
+        // now ALSO scales the per-vertex pigment alpha: the 0.30 floor keeps
+        // a resting touch faint-but-visible, a real press stays 100% intact.
+        struct CrayonSample {
+            var major: CGFloat
+            var minor: CGFloat
+            var phi: CGFloat
+            var strength: Float
+            var tilt: Float
+            var alpha8: UInt32
+        }
+
+        func sampleAt(_ idx: Int) -> CrayonSample {
             let srcIdx = sourceIndices.indices.contains(idx) ? sourceIndices[idx] : 0
             let s = stroke.samples[min(max(0, srcIdx), stroke.samples.count - 1)]
             let rawForce = CGFloat(s.force)
@@ -1263,49 +1284,71 @@ enum MetalStrokeTessellator {
                 ? (rawForce > 0.0001 ? rawForce : 0.24)
                 : 0.60
             // V155: the ribbon cross-section IS the hover preview's oval —
-            // `stampMetrics.majorRadius` (raw tilt, no pressure gate on the
-            // SHAPE; the V154 gate made light hatching presses round while the
-            // preview stayed oval). The gate applies to the shader STRENGTH
-            // attribute instead, so a light touch fades in density on every
-            // surface exactly like the CG alpha gate and the PK opacity gate —
-            // one shared curve, no surface drifts apart.
+            // `stampMetrics` (raw tilt, no pressure gate on the SHAPE; the
+            // V154 gate made light hatching presses round while the preview
+            // stayed oval). The gate applies to the shader STRENGTH attribute
+            // AND — new in V158 — to the vertex pigment alpha, so a light
+            // touch fades in density on every surface exactly like the CG
+            // alpha gate and the PK opacity gate.
             let metrics = PencilGrain.stampMetrics(
                 diameter: baseWidth,
                 altitude: max(0.18, min(.pi / 2, CGFloat(s.altitude))),
                 force: effForce,
                 pressureEnabled: appearance.pencilPressure,
                 tiltEnabled: appearance.pencilTilt)
-            let radius = max(0.75, metrics.majorRadius)
-            let gatedStrength = metrics.strength * PencilGrain.pressureVisibilityGate(metrics.strength)
-            return (radius, Float(gatedStrength), Float(metrics.tilt))
+            let gate = PencilGrain.pressureVisibilityGate(metrics.strength)
+            let gatedStrength = metrics.strength * gate
+            let alphaScale = 0.30 + 0.70 * gate
+            return CrayonSample(
+                major: max(0.75, metrics.majorRadius),
+                minor: max(0.75, metrics.minorRadius),
+                phi: appearance.pencilTilt ? CGFloat(s.azimuth) : 0,
+                strength: Float(gatedStrength),
+                tilt: Float(metrics.tilt),
+                alpha8: MetalColorPack.packRGBA8(color, alphaMultiplier: alphaScale)
+            )
+        }
+
+        /// Support radius of the contact oval along direction (dx, dy):
+        /// the ellipse with semi-axes major/minor rotated to `phi` — exactly
+        /// the dab `PencilGrain.draw` stamps (major axis along the azimuth).
+        func support(_ m: CrayonSample, _ dx: CGFloat, _ dy: CGFloat) -> CGFloat {
+            let ux = cos(m.phi), uy = sin(m.phi)
+            let vx = -uy, vy = ux
+            let un = ux * dx + uy * dy
+            let vn = vx * dx + vy * dy
+            return max(0.75, sqrt(m.major * m.major * un * un + m.minor * m.minor * vn * vn))
         }
 
         var verts: [MetalCrayonVertex] = []
         var maxR: CGFloat = 1
 
         if points.count == 1 {
-            let m = sampleMetrics(at: 0)
-            maxR = m.radius
+            let m = sampleAt(0)
+            maxR = m.major
             let cx = Float(points[0].x)
             let cy = Float(points[0].y)
-            let r = Float(m.radius)
             let center = MetalCrayonVertex(
                 position: SIMD2<Float>(cx, cy), across: 0,
-                strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: rgba8
+                strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8
             )
             let segs = 16
             verts.reserveCapacity(segs * 3)
             for i in 0..<segs {
                 let a0 = Float(i) * (2.0 * .pi / Float(segs))
                 let a1 = Float(i + 1) * (2.0 * .pi / Float(segs))
+                // V158 (P7 #2): the dot is the contact OVAL, not a circle —
+                // per-angle support radius of the azimuth-aligned ellipse.
+                let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
+                let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
                 verts.append(center)
                 verts.append(MetalCrayonVertex(
-                    position: SIMD2<Float>(cx + cos(a0) * r, cy + sin(a0) * r),
-                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: rgba8
+                    position: SIMD2<Float>(cx + cos(a0) * r0, cy + sin(a0) * r0),
+                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8
                 ))
                 verts.append(MetalCrayonVertex(
-                    position: SIMD2<Float>(cx + cos(a1) * r, cy + sin(a1) * r),
-                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: rgba8
+                    position: SIMD2<Float>(cx + cos(a1) * r1, cy + sin(a1) * r1),
+                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8
                 ))
             }
             let pad = maxR + 2
@@ -1319,15 +1362,16 @@ enum MetalStrokeTessellator {
 
         // Compute smoothed per-point tangents and ribbon edges
         let n = points.count
-        var radii = [CGFloat](repeating: 1, count: n)
+        var crayonSamples = [CrayonSample]()
+        crayonSamples.reserveCapacity(n)
+        for i in 0..<n { crayonSamples.append(sampleAt(i)) }
         var strengths = [Float](repeating: 0.5, count: n)
         var tilts = [Float](repeating: 0, count: n)
         for i in 0..<n {
-            let m = sampleMetrics(at: i)
-            radii[i] = m.radius
+            let m = crayonSamples[i]
             strengths[i] = m.strength
             tilts[i] = m.tilt
-            if m.radius > maxR { maxR = m.radius }
+            if m.major > maxR { maxR = m.major }
         }
 
         var leftPts = [SIMD2<Float>](repeating: .zero, count: n)
@@ -1353,7 +1397,10 @@ enum MetalStrokeTessellator {
             }
             normals[i] = SIMD2<Float>(nx, ny)
             let p = SIMD2<Float>(Float(points[i].x), Float(points[i].y))
-            let r = Float(radii[i])
+            // V158 (P7 #2): the ribbon edge is the contact OVAL's support in
+            // the normal direction — the same ellipse the hover preview dabs —
+            // instead of a bare circle around `majorRadius`.
+            let r = Float(support(crayonSamples[i], CGFloat(nx), CGFloat(ny)))
             leftPts[i] = p + SIMD2<Float>(nx * r, ny * r)
             rightPts[i] = p - SIMD2<Float>(nx * r, ny * r)
         }
@@ -1363,29 +1410,34 @@ enum MetalStrokeTessellator {
         // Build centerline-split ribbon (left edge -> center -> right edge) so `abs(across)`
         // interpolates linearly from 1 -> 0 -> 1 without canceling out across the quad!
         for i in 0..<(n - 1) {
+            // V158 (P7 #3): per-sample pigment alpha — the visibility gate
+            // scales the vertex color so light touches fade like every other
+            // surface instead of hitting the shader's wax-fill floor.
+            let s0 = crayonSamples[i]
+            let s1 = crayonSamples[i + 1]
             let c0 = MetalCrayonVertex(
                 position: SIMD2<Float>(Float(points[i].x), Float(points[i].y)),
-                across: 0, strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: rgba8
+                across: 0, strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8
             )
             let c1 = MetalCrayonVertex(
                 position: SIMD2<Float>(Float(points[i + 1].x), Float(points[i + 1].y)),
-                across: 0, strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: rgba8
+                across: 0, strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8
             )
             let l0 = MetalCrayonVertex(
                 position: leftPts[i], across: 1.0,
-                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: rgba8
+                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8
             )
             let l1 = MetalCrayonVertex(
                 position: leftPts[i + 1], across: 1.0,
-                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: rgba8
+                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8
             )
             let r0 = MetalCrayonVertex(
                 position: rightPts[i], across: -1.0,
-                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: rgba8
+                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8
             )
             let r1 = MetalCrayonVertex(
                 position: rightPts[i + 1], across: -1.0,
-                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: rgba8
+                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8
             )
             // Left half quad
             verts.append(c0); verts.append(l0); verts.append(c1)
@@ -1395,31 +1447,37 @@ enum MetalStrokeTessellator {
             verts.append(c1); verts.append(r1); verts.append(r0)
         }
 
-        // Semicircular start & end caps
+        // Oval start & end caps
         // V154 (P7): the cap rim uses across = 0.985 instead of 1.0 — the
         // fragment shader HARD-discards |across| >= 1.0, which shaved the
         // outermost ring off the caps and made both line ends look clipped
         // from the inside. The soft waxy-edge fade still applies below 1.0.
+        // V158 (P7 #2): the rim follows the contact OVAL's support per angle
+        // (a half-ellipse) instead of a bare circle, so the ends match the
+        // hovered preview exactly and the rim stays continuous with the
+        // ribbon edges (support at ±normal == the ribbon half-width).
         func appendCap(at index: Int, outwardDir: SIMD2<Float>) {
             let p = SIMD2<Float>(Float(points[index].x), Float(points[index].y))
-            let r = Float(radii[index])
+            let m = crayonSamples[index]
             let baseAngle = atan2(outwardDir.y, outwardDir.x) - Float.pi * 0.5
             let center = MetalCrayonVertex(
                 position: p, across: 0,
-                strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
+                strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8
             )
             let capSteps = 8
             for s in 0..<capSteps {
                 let a0 = baseAngle + Float(s) * Float.pi / Float(capSteps)
                 let a1 = baseAngle + Float(s + 1) * Float.pi / Float(capSteps)
+                let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
+                let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
                 verts.append(center)
                 verts.append(MetalCrayonVertex(
-                    position: p + SIMD2<Float>(cos(a0) * r, sin(a0) * r),
-                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
+                    position: p + SIMD2<Float>(cos(a0) * r0, sin(a0) * r0),
+                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8
                 ))
                 verts.append(MetalCrayonVertex(
-                    position: p + SIMD2<Float>(cos(a1) * r, sin(a1) * r),
-                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: rgba8
+                    position: p + SIMD2<Float>(cos(a1) * r1, sin(a1) * r1),
+                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8
                 ))
             }
         }

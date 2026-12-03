@@ -117,6 +117,32 @@ struct ZoomViewState {
         clampMarginLine(docMinX: docMinX, docMaxX: docMaxX)
     }
 
+    /// V158 (P2d): Position-only clamp for the freshly derived two-line box.
+    /// The generic `clamp` enforces `minBoxWidthNorm` as a hard floor, which
+    /// INFLATES the two-line box on wide documents (A4/A3 landscape, wide
+    /// custom templates) and fine grids (millimeter) — the user then saw four
+    /// lines instead of two. Here the exact two-line geometry (width, height,
+    /// aspect) is preserved; only the origin is clamped into the same
+    /// reachable band the generic clamp uses, and the margin-line spacing
+    /// invariant is repaired as usual.
+    mutating func clampTwoLineBoxPosition(aspect: CGFloat, docHeightNorm: CGFloat,
+                                          docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0) {
+        let safeAspect = max(0.25, aspect)
+        let docSpanX = max(0.2, docMaxX - docMinX)
+        let w = min(zoomRectDoc.width, docSpanX)
+        let h = w / safeAspect
+        let overX = w * Self.edgeOverhangFraction
+        let overY = h * Self.edgeOverhangFraction
+        let minX = docMinX - overX
+        let maxX = docMaxX - w + overX
+        let minY = -overY
+        let maxY = docHeightNorm - h + overY
+        let x = max(minX, min(maxX, zoomRectDoc.origin.x))
+        let y = max(minY, min(maxY, zoomRectDoc.origin.y))
+        zoomRectDoc = CGRect(x: x, y: y, width: w, height: h)
+        clampMarginLine(docMinX: docMinX, docMaxX: docMaxX)
+    }
+
     /// V155 (P2): `moving` names the line the user is dragging. The spacing
     /// limit `minMarginLineSpacingNorm` is enforced by stopping THAT line at
     /// the same constant distance from the other — the stationary line NEVER
@@ -382,15 +408,17 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
 
         // V152 (P2 #1): Return-line marks inside the green box (slightly narrower &
         // brighter than the full-height overview lines so they read as box markings).
+        // V158 (P2): the return lines must stay VISIBLE inside the green
+        // preview box too — solid, not dashed ("grün gestrichelt … keine
+        // Linie … auch nicht die linie im sichtbaren bereich"). Same solid
+        // dark-green as the overview lines, drawn above the box fill.
         boxMarginLineLayer.strokeColor = Self.darkGreen.withAlphaComponent(0.95).cgColor
         boxMarginLineLayer.lineWidth = 2.0
         boxMarginLineLayer.fillColor = UIColor.clear.cgColor
-        boxMarginLineLayer.lineDashPattern = [5, 3.5]
         layer.addSublayer(boxMarginLineLayer)
         boxRightMarginLineLayer.strokeColor = Self.darkGreen.withAlphaComponent(0.95).cgColor
         boxRightMarginLineLayer.lineWidth = 2.0
         boxRightMarginLineLayer.fillColor = UIColor.clear.cgColor
-        boxRightMarginLineLayer.lineDashPattern = [5, 3.5]
         layer.addSublayer(boxRightMarginLineLayer)
 
         marginHandleView.backgroundColor = Self.darkGreen
@@ -520,14 +548,9 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
                     segments.append((top, bottom))
                     continue
                 }
-                // Clipped at the box border so the solid line never shows
-                // through the box fill (V157: no mark inside the box).
-                if top < greenBox.minY {
-                    segments.append((top, min(greenBox.minY, bottom)))
-                }
-                if bottom > greenBox.maxY {
-                    segments.append((max(greenBox.maxY, top), bottom))
-                }
+                // V158 (P2): the lines DO run through the box now — solid,
+                // one continuous segment per page (no border cut, no dash).
+                segments.append((top, bottom))
             }
             return segments
         }
@@ -554,22 +577,13 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
                                         width: 26, height: 26)
         marginHandleIconView.frame = marginHandleView.bounds.insetBy(dx: 4, dy: 4)
 
-        // V152 (P2 #1): ALSO mark the two return lines inside the green box itself —
-        // dashed segments clipped to the box — so it is always clear where a new line
-        // must start (left line) and where the writable sheet ends (right line),
-        // e.g. for the line break / Enter jump.
-        // V154 (P2): A mark is drawn ONLY where the return line GENUINELY runs
-        // through the green box. V153 clamped the mark to the nearest box edge so
-        // it was "always visible" — the user explicitly rejected that invented
-        // line ("Nein, da wollte ich keine!"). A line outside the box gets no
-        // mark at all.
-        // V157 (P2): the user explicitly rejected ANY line inside the
-        // overview's green box ("Nein, da wollte ich keine!" — the V152/V155
-        // dashed mark, also "sie soll nicht in der Box gestrichelt sein").
-        // The return lines are now marked SOLID inside the green
-        // auto-advance strip of the Zoom panel instead (see
-        // `updateAutoAdvanceReturnLines`). The solid overview lines still
-        // stop at the box border so they never show through the fill.
+        // V158 (P2): the user REQUIRES the return lines inside the green
+        // preview box as SOLID lines ("grün … in der box … als linien … die
+        // linien müssen auch im sichtbaren bereich sein"). The box fill is
+        // translucent, so the solid overview lines (which now run through the
+        // box) already show inside it; these two box-mark layers stay empty so
+        // no second, offset line appears next to them. The auto-advance strip
+        // keeps its own solid marks via `updateAutoAdvanceReturnLines`.
         boxMarginLineLayer.path = nil
         boxRightMarginLineLayer.path = nil
         CATransaction.commit()
@@ -1317,7 +1331,14 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func refreshAutoAdvanceReturnLines() {
-        guard isBluePreviewVisible, !bluePreviewContainer.isHidden,
+        // V158 (P2): the `!bluePreviewContainer.isHidden` guard is GONE. On the
+        // FIRST stroke of a show session the path refresh ran while the strip
+        // was still hidden (it is unhidden only AFTER `layoutBluePreview`), so
+        // the guard wiped the lines and nothing ever redrew them — the user
+        // saw the green preview box WITHOUT its return lines until a second
+        // stroke. The bounds check below is the real safety net: a container
+        // with a valid frame always gets its solid lines.
+        guard isBluePreviewVisible,
               autoAdvanceReturnDocRect.width > 0.0001 else {
             autoAdvanceReturnLines.path = nil
             return
@@ -1369,9 +1390,13 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         committedImageView.frame = zoomCanvasStage.bounds
         metalZoomCanvasView.frame = zoomCanvasStage.bounds
         liveOverlay.frame = zoomArea.bounds
-        if isBluePreviewVisible {
-            layoutBluePreview()
-        }
+        // V158 (P2): ALWAYS relayout the green preview strip — the old
+        // `isBluePreviewVisible` gate skipped the frame refresh while the
+        // strip was hidden, so after a rotation/resize the strip (and its
+        // solid return lines) was laid out against a stale frame on the next
+        // show. `refreshAutoAdvanceReturnLines` clears the lines itself while
+        // hidden, so this is safe in every state.
+        layoutBluePreview()
 
         drawShapeOverlay.frame = zoomArea.bounds
         let cardW = min(max(220, w - 36), 440)

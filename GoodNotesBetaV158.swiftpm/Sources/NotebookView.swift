@@ -10945,6 +10945,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// whenever another control, utility, tool, or outside canvas point is activated.
     private func dismissAllOpenPopovers(animated: Bool = true, restorePreparedTool: Bool = false) {
         if penPanel != nil { closePenPanel(animated: animated) }
+        // V158 (P6): if the host tore down a classic hosted settings window,
+        // keep the overlay's toggle state in sync (no callback — it is
+        // already closed; a stale tracker would make the next row tap a
+        // silent no-op).
+        moreTemplatesOverlay?.hostedSettingsPanelClosedExternally()
         if openPopover != nil { closePopover(animated: animated) }
         if preparedPanelKind != nil { closePreparedPanel(restoreTool: restorePreparedTool) }
         if arrowheadBarPopover != nil { closeArrowheadBar(animated: animated) }
@@ -11043,10 +11048,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onRequestImportTemplate = { [weak self] source, categoryID in
             self?.startCustomTemplateImport(source: source, categoryID: categoryID)
         }
-        // V157 (P6): Größe / Ausrichtung / Dicke open the overlay's OWN arrow
-        // bubble anchored to the tapped row. The shared pen-bubble host and
-        // its attach-verification chain are gone — inside the
-        // modal-exclusive overlay they never became visible.
+        // V158 (P6): Größe / Ausrichtung / Dicke ride the app's REAL window
+        // host now — the shared pen bubble, exactly like the Haupt Stift /
+        // Lasso windows (identical liquid-glass chrome, intro/close
+        // animation, pointer placement and bottom-sheet slide-in at small
+        // app sizes). The V157 overlay-local arrow bubble is gone; the
+        // geometry pass keeps the bubble above the modal overlay.
+        overlay.onRequestHostedSettingsPanel = { [weak self] controller, source in
+            self?.showOverlaySettingsPanel(controller, from: source)
+        }
+        overlay.onRequestHostedSettingsPanelClose = { [weak self] in
+            self?.closeOverlaySettingsPanel()
+        }
         overlay.onConfirm = { [weak self] descriptor in
             guard let self else { return }
             self.moreTemplatesOverlay = nil
@@ -13245,6 +13258,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// V158 (P6): hosts the "Mehr Vorlagen" overlay's classic settings
+    /// windows (Größe / Ausrichtung / Dicke) in the shared pen bubble — the
+    /// SAME host, chrome, intro animation, pointer placement and bottom-sheet
+    /// behavior as the Haupt Stift / Lasso / "mal ansehen und kopieren"
+    /// windows. Called through the overlay's `onRequestHostedSettingsPanel`.
+    func showOverlaySettingsPanel(_ panel: UIViewController & BubbleHostedPanel,
+                                  from source: UIView) {
+        if penPanel != nil { closePenPanel(animated: false) }
+        _ = showPenPanel(panel, from: source)
+    }
+
+    /// V158 (P6): classic close animation for the hosted settings window.
+    func closeOverlaySettingsPanel() {
+        closePenPanel(animated: true)
+    }
+
     private func closePenPanel(animated: Bool = true) {
         guard let panel = penPanel else { return }
         if let list = panel as? SelectionListViewController {
@@ -14309,6 +14338,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let overlay = moreTemplatesOverlay, overlay.superview === self {
             overlay.frame = bounds
             bringSubviewToFront(overlay)
+            // V158 (P6): the classic hosted settings window (Größe /
+            // Ausrichtung / Dicke) lives in `penBubble` ABOVE the modal
+            // overlay. The old unconditional raise buried the bubble under
+            // the overlay on every layout pass — the real reason the
+            // V154–V156 hosted chain "never became visible". The V154
+            // hitTest exemption already routes its touches; this keeps it
+            // on top visually.
+            if penPanel != nil, !penBubble.isHidden {
+                bringSubviewToFront(penBubble)
+            }
         }
         layoutZoomViewOverlays()
     }
@@ -15414,31 +15453,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     /// V154 (P5): After a focus switch, force the incoming page's ink to be
-    /// rendered right now instead of waiting for the next gesture frame:
-    /// Metal re-commits + presents synchronously when idle (async while the
-    /// finger still drives), the PencilKit path gets a high-resolution
-    /// `setPageFrame`, and the passive slots refresh. This kills the
-    /// "new page shows only background until I move" symptom.
+    /// rendered right now instead of waiting for the next gesture frame.
     ///
-    /// V155 (P5): the user reported the symptom STILL occurs ("Klappt immer
-    /// noch nicht"). The synchronous pass above can be coalesced away when a
-    /// scroll/presentation frame is already in flight — so a one-shot safety
-    /// re-render on the next main-loop turn now guarantees the incoming page
-    /// can never sit on a bare background, and the geometry is re-synced to
-    /// the new page's frame before every render.
+    /// V158 (P5): the V155 version re-rendered the Metal canvas SYNCHRONOUSLY
+    /// (`syncMetalCanvasGeometry` + `renderMetalCanvases`) and then scheduled
+    /// a one-shot async safety re-render. While the finger still drives the
+    /// scroll view that presented a SECOND drawable mid-gesture on top of the
+    /// affine-composited one — exactly the "neue Seite flackert" report. The
+    /// page switch itself is already atomic (`switchActivePage` presents the
+    /// new scene inside one CATransaction); during finger navigation the
+    /// compositing transform keeps the existing drawable locked to the paper
+    /// and `finishMetalCompositingNavigation` re-renders once at the live
+    /// frame when the gesture lands. So here we only re-commit the scene data
+    /// and let the existing navigation path publish it — no extra present,
+    /// no async retry.
     private func refreshIncomingPageInkAfterFocusSwitch() {
         if isMetalEngineActive {
             metalPageScene.setCommittedStrokes(page.strokes,
                                                aspect: page.template.aspectRatio)
-            syncMetalCanvasGeometry(syncWithTransaction: true)
-            renderMetalCanvases(syncWithTransaction: !isFingerNavigationActive)
-            let expectedPage = activePageIndex
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.isMetalEngineActive,
-                      self.activePageIndex == expectedPage else { return }
-                self.metalPageScene.setCommittedStrokes(self.page.strokes,
-                                                        aspect: self.page.template.aspectRatio)
-                self.renderMetalCanvases(syncWithTransaction: !self.isFingerNavigationActive)
+            if !isFingerNavigationActive {
+                syncMetalCanvasGeometry(syncWithTransaction: true)
+                renderMetalCanvases(syncWithTransaction: true)
             }
         } else if pencilKitProjection.superview != nil {
             pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
@@ -19922,7 +19957,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             allowsHighResolutionRefresh: true)
                     zoomProjectionStrokeCount = page.strokes.count
                     zoomProjectionRevision = pencilKitModelRevision
-                    if !isImmediateStructuralObject {
+                    // V158 (P7 #4): when the zoom projection accepted the stroke
+                    // immediately it ALREADY renders it — appending the handoff
+                    // copy on top drew the same semi-transparent crayon TWICE for
+                    // the whole 0.30 s fallback window ("zwei Buntstift-Schichten
+                    // übereinander"). The handoff now only bridges the case where
+                    // appendCommitted rejected the stroke.
+                    if !isImmediateStructuralObject, !appendedZoom {
                         zoomHandoffStrokes.append(stroke)
                         scheduleZoomHandoffFallbackClear()
                     }
@@ -22927,6 +22968,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             isZoomAreaDrawing = false
             let finishedDocMaxX = zoomLastStrokeDocMaxX
             zoomLastStrokeDocMaxX = nil
+            // V158 (P2): bake EVERY page intersecting the zoom box RIGHT NOW,
+            // synchronously. Previously the just-finished stroke only reached
+            // the slice via the async `scheduleZoomVectorCrispUp`, so for one
+            // or more frames the slice fell back to its previous state: one
+            // page "blinked empty and came back" and the new line appeared
+            // only afterwards ("erst danach sieht man den Strich"). A
+            // synchronous bake keeps the old image on screen until the new
+            // one is complete — no blank frame, no delayed stroke.
+            for idx in zoomIntersectingPageIdxs(docRect: zoomViewState.zoomRectDoc) {
+                bakeZoomPageNow(forPage: idx)
+            }
             // V154 (P2): EVERY finished stroke refreshes the committed slice —
             // not just eraser/structural edits. On a non-primary page the
             // slice is the ONLY surface showing committed ink (the Metal
@@ -28221,7 +28273,11 @@ extension NotebookView: UITextViewDelegate {
 
     /// V152 (P2 #7): Box width so that exactly TWO template lines fit vertically
     /// between the two bars of the Zoom View. Own templates use their real automatic
-    /// line spacing; foreign templates (blank/imported/isometric/…) simply use 10 mm.
+    /// line spacing. V158 (P2d): foreign templates (blank/imported) no longer use a
+    /// blind 10 mm — that made the default box 20 mm tall, i.e. room for FOUR writing
+    /// lines instead of two ("zu riesig"). They now use the app's own writing-line
+    /// step (the Enter-key line height, 0.5 cm default), so the default zoom frames
+    /// exactly two writing lines like a squared page frames two squares.
     /// The caller runs the result through `clamp`, so the zoom min/max are respected.
     private func deriveTwoLineZoomWidth(aspect: CGFloat) -> CGFloat {
         let widthMM = max(10.0, zoomDocWidthMM)
@@ -28231,7 +28287,10 @@ extension NotebookView: UITextViewDelegate {
         if let stepMM = pattern.automaticLineStepMillimeters, stepMM > 0.01 {
             stepNorm = stepMM / widthMM
         } else {
-            stepNorm = 10.0 / widthMM // Fremdvorlage: einfach 10 mm.
+            // Fremdvorlage (Leer/Importiert): die eigene SchreibZeilenhöhe
+            // der App (Enter-Sprung, Standard 0,5 cm) — genau zwei Zeilen.
+            stepNorm = zoomViewState.effectiveReturnLineStepNorm(docWidthMM: widthMM,
+                                                                 automaticStep: nil)
         }
         return 2 * stepNorm * max(0.25, aspect)
     }
@@ -28267,8 +28326,22 @@ extension NotebookView: UITextViewDelegate {
             height: boxH)
         zoomViewState.autoAdvancePreviewActive = false
         let boundsX = zoomDocBoundsX
-        zoomViewState.clamp(aspect: aspect, docHeightNorm: zoomDocHeightNorm,
-                            docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+        if twoLineDerived {
+            // V158 (P2d): position-only clamp. The generic `clamp` enforces
+            // `minBoxWidthNorm` (0.10) as a HARD floor — on wide documents
+            // (A4/A3, wide custom templates) and fine grids (millimeter) the
+            // derived two-line box is narrower than that floor, so the clamp
+            // inflated it and the user saw four lines instead of two. The
+            // exact two-line geometry (width, height, aspect) now survives;
+            // only the origin is clamped into the reachable band.
+            zoomViewState.clampTwoLineBoxPosition(aspect: aspect,
+                                                  docHeightNorm: zoomDocHeightNorm,
+                                                  docMinX: boundsX.minX,
+                                                  docMaxX: boundsX.maxX)
+        } else {
+            zoomViewState.clamp(aspect: aspect, docHeightNorm: zoomDocHeightNorm,
+                                docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+        }
     }
 
     /// V110 (#4b): When the green zoom box lies wholly or partially outside the visible upper
@@ -28280,12 +28353,22 @@ extension NotebookView: UITextViewDelegate {
         // is still running at the exact moment the last stroke ends) must not
         // silently skip the correction — retry ONCE after it lands so the
         // green box always returns into the visible overview after writing.
+        // V158 (P2): a running coordinator animation, native release motion or
+        // inset settle also blocks — correcting against a frame that is still
+        // interpolating produced the "Sprung" (the correction animated from a
+        // different rectangle than the geometry was measured against) and the
+        // zoomed-out failure (the clamp target was computed mid-flight).
         let motionBlocked = ownedNavigationActive || fingerScrollView.isDragging ||
-            fingerScrollView.isZooming || fingerScrollView.isDecelerating
+            fingerScrollView.isZooming || fingerScrollView.isDecelerating ||
+            paperMotion.isAnimating || nativePaperMotionActive ||
+            isCoreAnimationSettling || settlingFingerScrollInsets
         guard !motionBlocked, pageSize.width > 0, canvasRect.height > 0 else {
             if allowRetry, motionBlocked, !zoomBoxVisibilityRetryPending {
                 zoomBoxVisibilityRetryPending = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                // V158: 0.35 s — long enough for the 0.26 s correction glide
+                // and the 0.34 s page-jump glide to have landed, so the retry
+                // measures the settled frame instead of fighting one.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     guard let self else { return }
                     self.zoomBoxVisibilityRetryPending = false
                     self.ensureZoomBoxVisibleInOverview(animated: true, allowRetry: false)
@@ -28293,6 +28376,15 @@ extension NotebookView: UITextViewDelegate {
             }
             return
         }
+        // V158 (P2): always compute from the LIVE scroll state. Right after a
+        // stroke the model frame (`documentFrame`, derived from `pan`/`zoom`)
+        // can be one frame behind the actual scroll view — the green box was
+        // then measured at a stale position and the "scroll just enough"
+        // correction overshot or undershot ("nur so weit scrollen wie nötig"
+        // failed at full zoom-out and when the focused page differed from the
+        // zoom-view page). `visibleDocumentScreenFrame` already prefers the
+        // coordinator frame while a motion owns the paper, so it is used for
+        // the geometry; the clamp below still uses the live scroll offset.
         let doc = visibleDocumentScreenFrame
         guard doc.width > 1 else { return }
         let r = zoomViewState.zoomRectDoc
@@ -28366,7 +28458,18 @@ extension NotebookView: UITextViewDelegate {
             stopMetalPresentationTracking()
             metalCompositingNavigation = false
             paperMotion.cancel()
-            paperMotion.setCurrent(livePageScreenFrame(), notify: false)
+            // V158 (P2): start the glide from the PRESENTATION-aware frame —
+            // the rectangle the paper is visually at right now. `setCurrent`
+            // with a stale model frame made the animation interpolate from a
+            // different rectangle than the visible one: the visible "jump"
+            // before the correction glide.
+            var startFrame = presentationAwarePageFrame()
+            if !(startFrame.width > 1 && startFrame.height > 1
+                && startFrame.minX.isFinite && startFrame.minY.isFinite) {
+                startFrame = livePageScreenFrame()
+            }
+            guard startFrame.width > 1 else { return }
+            paperMotion.setCurrent(startFrame, notify: false)
             paperMotionOwnsConsumers = true
             let targetFrame = pageFrame(forScrollOffset: target, zoomScale: curZoom)
             self.syncingFingerScrollView = true
@@ -28474,6 +28577,16 @@ extension NotebookView: UITextViewDelegate {
         zoomViewPanel.updateReturnLines(left: zoomViewState.marginXDoc, right: zoomViewState.rightMarginXDoc,
                                         pageMinY: linePage.minY, pageMaxY: linePage.maxY,
                                         docRect: r, previewFraction: 0.35 * visible)
+        // V158 (P2): the return lines must ALSO live in the visible-area
+        // preview box — even while no auto-advance slide is active. Feed the
+        // strip with the box's own document rect so the two solid lines stay
+        // exactly on the return lines of the current zoom view.
+        let stripDoc = zoomViewState.autoAdvancePreviewDocRect()
+        if stripDoc.width > 0.0001 {
+            zoomViewPanel.updateAutoAdvanceReturnLines(docRect: stripDoc,
+                                                       leftX: zoomViewState.marginXDoc,
+                                                       rightX: zoomViewState.rightMarginXDoc)
+        }
         let boundsX = zoomDocBoundsX
         zoomViewPanel.updateNavigationAvailability(
             canLeft: zoomViewState.canShiftLeft(docMinX: boundsX.minX),
@@ -28903,6 +29016,34 @@ extension NotebookView: UITextViewDelegate {
         return parts.joined(separator: ",")
     }
 
+    /// V158 (P2): Synchronous full-page bake (paper + template + ALL ink) for
+    /// one page, stored directly into `zoomBakedPageCache`. Used when a stroke
+    /// ends inside the Zoom Area so the committed slice can be rebuilt with
+    /// the new line on the SAME frame — no blank filler frame, no delayed
+    /// stroke on the neighbouring page. Cost is bounded to the pages the box
+    /// actually intersects (1–2 pages) and only runs on stroke end.
+    private func bakeZoomPageNow(forPage idx: Int) {
+        guard pages.indices.contains(idx), pageRevisions.indices.contains(idx) else { return }
+        let rev = pageRevisions[idx]
+        if zoomBakedPageCache[idx]?.revision == rev { return }
+        let page = pages[idx]
+        let template = page.template
+        // Same vector renderer the async bake uses — identical appearance.
+        guard let baked = PassivePageRenderer.render(
+            strokes: page.strokes,
+            template: template,
+            pixelSize: CGSize(width: 1600,
+                              height: ceil(1600 * max(0.05, template.aspectRatio))),
+            includeTemplate: true) else { return }
+        if zoomBakedPageCache.count >= 6 {
+            let farthest = zoomBakedPageCache.keys.max {
+                abs($0 - idx) < abs($1 - idx)
+            }
+            if let farthest { zoomBakedPageCache.removeValue(forKey: farthest) }
+        }
+        zoomBakedPageCache[idx] = (rev, baked)
+    }
+
     /// V152 (P2 #6): Bakes a FULL page snapshot (paper + template + ink) for a neighbor
     /// page into `zoomBakedPageCache` off the main thread. Uses the dedicated Zoom cache
     /// — never `pageRenderCache` — so the passive slots' ink-only renders are not
@@ -29302,7 +29443,14 @@ extension NotebookView: UITextViewDelegate {
         guard zoomViewState.autoAdvancePreviewActive || zoomViewPanel.isBluePreviewVisible else { return }
         zoomViewState.autoAdvancePreviewActive = false
         zoomViewState.autoAdvanceIsNextLine = false
-        zoomViewPanel.updateAutoAdvanceReturnLines(docRect: .zero, leftX: 0, rightX: 0)
+        // V158 (P2): do NOT zero the cached strip doc-rect here!
+        // `setBluePreview(false)` already clears the lines' PATH — but
+        // zeroing the cached rect destroyed the stored position, so every
+        // re-show of the green strip (next completed stroke) laid out
+        // against a .zero rect and the two SOLID return lines stayed missing
+        // until some overview sync happened to re-feed them. The feed in
+        // `syncZoomOverviewOverlay` refreshes the rect on every box change,
+        // so the cache can never stay stale for long.
         zoomViewPanel.setBluePreview(visible: false, image: nil, animated: true)
     }
 
@@ -29396,14 +29544,38 @@ extension NotebookView: UITextViewDelegate {
         guard liveStroke != nil || !zoomHandoffStrokes.isEmpty else { return }
         let r = zoomViewState.zoomRectDoc
         guard r.width > 0.0001, r.height > 0.0001, bounds.width > 1, bounds.height > 1 else { return }
-        let pageScreenRect = zoomPageScreenRect(forPage: activePageIndex, in: bounds.size)
+        // V158 (P2): clip to the WHOLE zoom area, not just the active page —
+        // "man schreibt oben und die seite untern wird leer" / "keine live
+        // linie auf der anderen seite". A stroke may legitimately start on the
+        // bottom page and run up into the top page of a two-page overview;
+        // clipping to one page's rect cut it off at the page boundary and hid
+        // it completely on the other page.
+        let clipRect = bounds.insetBy(dx: 0.5, dy: 0.5)
         ctx.saveGState()
-        ctx.clip(to: pageScreenRect)
+        ctx.clip(to: clipRect)
+        // V158 (P2): a stroke's page can differ from `activePageIndex` when it
+        // starts on one page of a two-page overview and runs into the next —
+        // draw each handoff stroke through the zoom rect itself (the live
+        // strokes are all on the projection page; using the shared rect keeps
+        // them aligned with the committed slice until the projection swaps).
         for handoff in zoomHandoffStrokes {
-            PassivePageRenderer.drawStroke(handoff, in: ctx, frame: pageScreenRect)
+            let frame = zoomPageScreenRect(forPage: activePageIndex, in: bounds.size)
+            PassivePageRenderer.drawStroke(handoff, in: ctx, frame: frame)
         }
         if let live = liveStroke {
-            PassivePageRenderer.drawStroke(live, in: ctx, frame: pageScreenRect)
+            // V158 (P7 #4): on the PencilKit fallback path the live crayon line
+            // is ALREADY drawn by `zoomProjectionView.setLiveCrayonStroke`
+            // (syncLegacyLiveInk routes it there). Drawing it again in this
+            // overlay stacked a second semi-transparent wax layer onto the very
+            // same line while writing — exactly the "two crayon layers" look.
+            // With the Metal engine the overlay stays authoritative (it covers
+            // the secondary-page case the shared scene cannot show).
+            let pkLiveCrayonSurface = !isMetalEngineActive && live.tool == .pencil &&
+                live.noteParent == nil && !live.isClosedFragment
+            if !pkLiveCrayonSurface {
+                let frame = zoomPageScreenRect(forPage: activePageIndex, in: bounds.size)
+                PassivePageRenderer.drawStroke(live, in: ctx, frame: frame)
+            }
         }
         ctx.restoreGState()
     }
