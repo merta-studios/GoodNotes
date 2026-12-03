@@ -229,16 +229,15 @@ final class PassivePageSlotView: UIView {
         imageView.frame = bounds
     }
 
-    // Retire the entire tiled backing when its template changes. Invalidating
-    // tiles alone can leave the previous page's background visible for a frame.
+    // V159 (P5): REUSE the tiled backing instead of replacing it. Removing a
+    // CATiledLayer and inserting a fresh one showed the empty layer for a
+    // frame (the focus flicker, also on the outgoing/incoming passive slots
+    // during a focus switch). The view now switches its template in place and
+    // invalidates its tiles — the solid paper-coloured backing covers the gap.
     func setTemplateWithoutStaleTiles(_ template: PageTemplateDescriptor) {
         guard templateView.template != template else { return }
-        let old = templateView
-        let fresh = PageTemplateBackgroundView(frame: old.frame)
-        fresh.template = template
-        insertSubview(fresh, belowSubview: old)
-        old.removeFromSuperview()
-        templateView = fresh
+        templateView.template = template
+        templateView.frame = bounds
     }
 
     func prepareForReuse() {

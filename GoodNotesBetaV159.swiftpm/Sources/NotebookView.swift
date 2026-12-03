@@ -11048,18 +11048,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onRequestImportTemplate = { [weak self] source, categoryID in
             self?.startCustomTemplateImport(source: source, categoryID: categoryID)
         }
-        // V158 (P6): Größe / Ausrichtung / Dicke ride the app's REAL window
-        // host now — the shared pen bubble, exactly like the Haupt Stift /
-        // Lasso windows (identical liquid-glass chrome, intro/close
-        // animation, pointer placement and bottom-sheet slide-in at small
-        // app sizes). The V157 overlay-local arrow bubble is gone; the
-        // geometry pass keeps the bubble above the modal overlay.
-        overlay.onRequestHostedSettingsPanel = { [weak self] controller, source in
-            self?.showOverlaySettingsPanel(controller, from: source)
-        }
-        overlay.onRequestHostedSettingsPanelClose = { [weak self] in
-            self?.closeOverlaySettingsPanel()
-        }
+        // V159 (P6): Größe / Ausrichtung / Dicke are the EXISTING classic
+        // windows (`TemplateSettingsWindow`, non-hosted) presented right
+        // inside the overlay — the user asked to simply DUPLICATE what is
+        // already nearby instead of re-hosting them in the pen bubble. The
+        // V158 hosted-panel wiring is gone; no closures to keep in sync.
         overlay.onConfirm = { [weak self] descriptor in
             guard let self else { return }
             self.moreTemplatesOverlay = nil
@@ -13259,21 +13252,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     /// V158 (P6): hosts the "Mehr Vorlagen" overlay's classic settings
-    /// windows (Größe / Ausrichtung / Dicke) in the shared pen bubble — the
-    /// SAME host, chrome, intro animation, pointer placement and bottom-sheet
-    /// behavior as the Haupt Stift / Lasso / "mal ansehen und kopieren"
-    /// windows. Called through the overlay's `onRequestHostedSettingsPanel`.
-    func showOverlaySettingsPanel(_ panel: UIViewController & BubbleHostedPanel,
-                                  from source: UIView) {
-        if penPanel != nil { closePenPanel(animated: false) }
-        _ = showPenPanel(panel, from: source)
-    }
-
-    /// V158 (P6): classic close animation for the hosted settings window.
-    func closeOverlaySettingsPanel() {
-        closePenPanel(animated: true)
-    }
-
     private func closePenPanel(animated: Bool = true) {
         guard let panel = penPanel else { return }
         if let list = panel as? SelectionListViewController {
@@ -15069,19 +15047,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             activePaperSheet.frame = newRect
             activePaperSheet.backgroundColor = newTemplate.resolvedPaperUIColor
             MultiPageShadowStyle.clear(from: activePaperSheet.layer)
-            // CATiledLayer can still contain tiles from the previous page even
-            // after setNeedsDisplay: its redraw happens asynchronously. Never
-            // reuse those tiles for a different template/background.
-            if activePaperTemplateView.template != newTemplate {
-                let oldTemplateView = activePaperTemplateView
-                let fresh = PageTemplateBackgroundView(frame: CGRect(origin: .zero, size: newRect.size))
-                fresh.template = newTemplate
-                activePaperSheet.insertSubview(fresh, belowSubview: oldTemplateView)
-                oldTemplateView.removeFromSuperview()
-                activePaperTemplateView = fresh
-            } else {
-                activePaperTemplateView.frame = CGRect(origin: .zero, size: newRect.size)
-            }
+            // V159 (P5): the user's suggested fix, implemented — the focused
+            // page's template/background no longer flickers when a page newly
+            // gains focus. The old code REPLACED the tiled layer on every
+            // focus switch: a brand-new empty CATiledLayer briefly showed
+            // nothing (or the slot colour) while its tiles redrew
+            // asynchronously — the "Fenster flackert auf und zu" symptom. The
+            // tiled layer now STAYS MOUNTED and only its `template` is
+            // switched; the view keeps a solid paper-coloured backing, so the
+            // swap is one frame of identical background instead of a blank
+            // flash. Stale-tile bleed is handled inside the view (V159:
+            // `CrispTemplateTiledLayer` clears its tiles on template change).
+            activePaperTemplateView.template = newTemplate
+            activePaperTemplateView.frame = CGRect(origin: .zero, size: newRect.size)
             pencilKitProjection.setHostedPageSize(newRect.size)
             scrubPreviewOverlayView.frame = CGRect(origin: .zero, size: newRect.size)
             lassoTransformClipContainer.frame = CGRect(origin: .zero, size: newRect.size)
@@ -16164,7 +16142,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         syncingFingerScrollView = false
         // V157 (P1): faster settle (0.34 -> 0.22) — the limits pull back quicker.
-        paperMotion.animate(to: targetFrame, duration: 0.22, beforeWrite: {
+        // V159 (P1): even quicker (0.22 -> 0.17) per the explicit user request.
+        paperMotion.animate(to: targetFrame, duration: 0.17, beforeWrite: {
             self.fingerScrollView.contentOffset = targetOffset
         })
     }
@@ -16435,6 +16414,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             applyOwnedFrame(offset: CGPoint(
                 x: ownedRubber(ownedRawOffset.x, target: limit.x, dimension: canvasRect.width),
                 y: ownedRubber(ownedRawOffset.y, target: limit.y, dimension: canvasRect.height)), zoom: z)
+            // V159 (P4): same latch as the pinch path — an over-limit pan is
+            // elastic evidence the release follower needs.
+            if abs(ownedRawOffset.x - limit.x) > 0.5 ||
+                abs(ownedRawOffset.y - limit.y) > 0.5 {
+                fingerGestureExceededLimits = true
+            }
         case .ended, .cancelled, .failed:
             guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
             if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed { return }
@@ -16487,6 +16472,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Recompressing this offset on every zoom frame shifts the page even
             // when the fingers stay still; settle excess only after release.
             applyOwnedFrame(offset: raw, zoom: z)
+            // V159 (P4): latch the over-limit fact on EVERY fingers-driven
+            // frame (z beyond the app's comfort limits 1 ... effectiveMaximumZoom).
+            // Without this the release latch depended on a scroll callback that
+            // can arrive one beat too late — the release then started with no
+            // elastic evidence and the affine compositor and the paper fought
+            // for one frame (the "Zoom FLACKERT beim Loslassen" flicker).
+            if z < 1 - 0.0005 || z > effectiveMaximumZoom + 0.0005 {
+                fingerGestureExceededLimits = true
+            }
         case .ended, .cancelled, .failed:
             guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
             if let pan = ownedPan, pan.state == .began || pan.state == .changed {
@@ -16529,7 +16523,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func startOwnedMotion() {
         ownedMotionLink?.invalidate()
-        ownedTargetZoom = min(effectiveMaximumZoom, max(1, fingerScrollView.zoomScale))
+        // V159 (P4): the zoom LIMITS are the app's comfort bounds — 1 below
+        // and `effectiveMaximumZoom` above (`rubberBandZoom` softens around
+        // exactly that range; `minimumZoomScale` 0.5 is only the UIKit hard
+        // stop). Releasing beyond a limit always targets the limit, and the
+        // step below now pulls back with the STRONG over-limit omega — the
+        // old spring (14) was too weak to feel ("Zoom-Limits ziehen nicht
+        // zurück"), not the target wrong.
+        ownedTargetZoom = min(effectiveMaximumZoom,
+                              max(1, fingerScrollView.zoomScale))
         ownedMotionLastTime = 0
         let link = CADisplayLink(target: self, selector: #selector(stepOwnedMotion(_:)))
         if #available(iOS 15.0, *) {
@@ -16543,15 +16545,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // continuous, and the result is independent of 60/120 Hz step size.
     /// V154 (P1): stiffness of the over-limit return spring. 14 was a violent
     /// snap from large comfort-margin overshoots; 6.5 glided back too slowly.
+    /// V159 (P1): the user asked for the STRONGEST pull-back ("MAXH ... dass
+    /// sie staerker zurueckziehen") — 15 is still critically damped (no
+    /// overshoot, velocity-continuous), it simply returns ~2.3x faster than
+    /// the original 6.5 and ~36 % faster than 11.
     /// V157 (P1): the user explicitly wants the limits to PULL BACK FASTER
     /// ("generell die Verschiebe- und Zoom-Limits schneller zurückziehen") —
     /// 11 is still critically damped (no overshoot, velocity-continuous) but
     /// returns ~70 % faster than 6.5. The zoom spring keeps its 14.
-    private static let ownedOverLimitReturnOmega: CGFloat = 11
+    private static let ownedOverLimitReturnOmega: CGFloat = 15
 
     private func ownedSpring(_ value: inout CGFloat, velocity: inout CGFloat,
                              target: CGFloat, dt: CGFloat,
-                             omega: CGFloat = 14) {
+                             omega: CGFloat = 17) {
         // V154 (P1): The return from an over-limit stretch now uses a much
         // gentler critically-damped spring (omega 6.5 for the offset axes).
         // With omega 14 the initial acceleration was omega²·x = 196·x — from
@@ -16575,26 +16581,61 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// alles"). As soon as the geometry is real for the first time, anchor
     /// everything once — BEFORE any gesture can grab an unanchored model.
     private var coldStartAnchorDone = false
+    private var coldStartAnchorInFlight = false
     private func scheduleColdStartAnchorIfNeeded() {
-        guard !coldStartAnchorDone,
+        guard !coldStartAnchorDone, !coldStartAnchorInFlight,
               pageSize.width > 1, pageSize.height > 1,
               canvasRect.width > 1, canvasRect.height > 1,
               window != nil else { return }
-        coldStartAnchorDone = true
+        coldStartAnchorInFlight = true
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.ownedNavigationActive,
+            guard let self else { return }
+            self.coldStartAnchorInFlight = false
+            // V159 (P1) — THE cold-start root cause: this anchor used to set
+            // `coldStartAnchorDone = true` BEFORE the async body ran. If the
+            // body bailed out ONCE (a gesture that landed in the same runloop
+            // turn, momentarily zero geometry, a system animation on the
+            // scroll view), the flag stayed set and the model was NEVER
+            // anchored again — a silent, permanent exception. That is exactly
+            // why a fresh launch (empty page, no stored data) kept jumping on
+            // the first over-limit release and flickering on the first zoom
+            // release, while the very first stroke — which runs the FULL sync
+            // chain — "fixed everything". Now the flag is only set after the
+            // whole chain SUCCEEDED, and every bail re-arms a short retry:
+            // one system, no special case that can vanish.
+            guard !self.ownedNavigationActive,
                   !self.fingerScrollView.isDragging, !self.fingerScrollView.isZooming,
-                  self.pageSize.width > 1, self.canvasRect.width > 1 else { return }
+                  self.pageSize.width > 1, self.canvasRect.width > 1 else {
+                self.retryColdStartAnchor()
+                return
+            }
+            // The SAME full geometry sync every proven path runs (layout
+            // pass, stroke commit, gesture end) — never a partial chain.
+            self.syncFingerScrollViewGeometry()
             self.settleFingerScrollViewInsets(animated: false)
             let frame = self.livePageScreenFrame()
             guard frame.width > 1, frame.height > 1,
-                  frame.minX.isFinite, frame.minY.isFinite else { return }
+                  frame.minX.isFinite, frame.minY.isFinite else {
+                self.retryColdStartAnchor()
+                return
+            }
             self.paperMotion.setCurrent(frame, notify: false)
             if self.isMetalEngineActive {
                 self.renderMetalPageRectInSelf(frame, syncWithTransaction: true)
             }
             self.adoptFingerScrollViewState(self.fingerScrollView,
                                             allowsHighResolutionRefresh: true)
+            self.coldStartAnchorDone = true
+        }
+    }
+
+    /// V159 (P1): re-arm the cold-start anchor after a bail-out. Chained with
+    /// a 0.25 s delay so even a launch where NO further layout pass happens
+    /// still anchors before (or right at) the first gesture.
+    private func retryColdStartAnchor() {
+        guard !coldStartAnchorDone else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.scheduleColdStartAnchorIfNeeded()
         }
     }
 
@@ -16608,10 +16649,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedMotionLastTime = link.timestamp
         var z = fingerScrollView.zoomScale
         var offset = fingerScrollView.contentOffset
+        // V159 (P4): one zoom limit pair — 1 below, `effectiveMaximumZoom`
+        // above. Beyond EITHER bound the return uses the strongest critically
+        // damped omega (user: "MAXH ... stärker zurückziehen"); an in-range
+        // settle keeps the softer 17. The native zoom bounce never fought this
+        // spring any more (the native pinch recognizers stay disabled — the
+        // owned system is the single owner), so the release cannot flicker.
         let targetZoom = min(effectiveMaximumZoom, max(1, ownedTargetZoom))
+        let zoomOutOfRange = z < 1 - 0.0005 || z > effectiveMaximumZoom + 0.0005
         if abs(z - targetZoom) > 0.00001 || abs(ownedZoomVelocity) > 0.001 {
             let oldZ = z
-            ownedSpring(&z, velocity: &ownedZoomVelocity, target: targetZoom, dt: dt)
+            let zoomOmega = zoomOutOfRange ? CGFloat(19) : CGFloat(17)
+            ownedSpring(&z, velocity: &ownedZoomVelocity, target: targetZoom, dt: dt,
+                        omega: zoomOmega)
             z = max(0.5, min(fingerScrollView.maximumZoomScale, z))
             if ownedHasPinchAnchor {
                 offset.x += ownedPinchAnchorDocument.x * (z - oldZ)
@@ -28347,12 +28397,13 @@ extension NotebookView: UITextViewDelegate {
     /// V110 (#4b): When the green zoom box lies wholly or partially outside the visible upper
     /// overview viewport (above `zoomViewPanel`), smoothly scrolls `fingerScrollView` by the
     /// MINIMAL delta needed to bring the green box cleanly back inside the visible frame.
-    private func ensureZoomBoxVisibleInOverview(animated: Bool, allowRetry: Bool = true) {
+    private func ensureZoomBoxVisibleInOverview(animated: Bool, attempt: Int = 0) {
         guard isZoomViewActive else { return }
         // V153: A transient navigation/motion state (e.g. a deceleration that
         // is still running at the exact moment the last stroke ends) must not
-        // silently skip the correction — retry ONCE after it lands so the
-        // green box always returns into the visible overview after writing.
+        // silently skip the correction — retry after it lands so the green box
+        // always returns into the visible overview after writing.
+        // V159 (P2c): the retry is now PERSISTENT (up to 8 attempts) — see below.
         // V158 (P2): a running coordinator animation, native release motion or
         // inset settle also blocks — correcting against a frame that is still
         // interpolating produced the "Sprung" (the correction animated from a
@@ -28363,15 +28414,19 @@ extension NotebookView: UITextViewDelegate {
             paperMotion.isAnimating || nativePaperMotionActive ||
             isCoreAnimationSettling || settlingFingerScrollInsets
         guard !motionBlocked, pageSize.width > 0, canvasRect.height > 0 else {
-            if allowRetry, motionBlocked, !zoomBoxVisibilityRetryPending {
+            // V159 (P2c): PERSISTENT retry instead of the one-shot give-up.
+            // The single V158 retry could still fire while a motion was
+            // running (a focus switch landing mid-glide re-arms paperMotion),
+            // and then the correction was silently abandoned — exactly the
+            // "funktioniert nicht, wenn eine andere Seite fokussiert ist"
+            // report. Up to 8 attempts (0.35 s apart) now bridge any transient
+            // blocker without ever animating against a moving frame.
+            if motionBlocked, attempt < 8, !zoomBoxVisibilityRetryPending {
                 zoomBoxVisibilityRetryPending = true
-                // V158: 0.35 s — long enough for the 0.26 s correction glide
-                // and the 0.34 s page-jump glide to have landed, so the retry
-                // measures the settled frame instead of fighting one.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     guard let self else { return }
                     self.zoomBoxVisibilityRetryPending = false
-                    self.ensureZoomBoxVisibleInOverview(animated: true, allowRetry: false)
+                    self.ensureZoomBoxVisibleInOverview(animated: true, attempt: attempt + 1)
                 }
             }
             return
@@ -28385,7 +28440,20 @@ extension NotebookView: UITextViewDelegate {
         // zoom-view page). `visibleDocumentScreenFrame` already prefers the
         // coordinator frame while a motion owns the paper, so it is used for
         // the geometry; the clamp below still uses the live scroll offset.
-        let doc = visibleDocumentScreenFrame
+        // V159 (P2c): measure from the LIVE scroll state whenever no motion
+        // owns the paper. `visibleDocumentScreenFrame` falls back to the MODEL
+        // frame (`documentFrame` from pan/zoom), which V158 itself documented
+        // as possibly one frame behind the scroll view — right after a stroke
+        // (the exact moment this correction runs) that stale frame could
+        // measure the box as already visible (`abs(dy) < 1.5` → silent no-op)
+        // or compute a wrong target. The live derivation below is the same one
+        // `adoptFingerScrollViewState` uses — never stale, never mid-flight.
+        let doc: CGRect
+        if paperMotionOwnsConsumers || paperMotion.isAnimating, paperMotion.hasValidFrame {
+            doc = visibleDocumentScreenFrame
+        } else {
+            doc = liveDocumentScreenFrame(from: fingerScrollView)
+        }
         guard doc.width > 1 else { return }
         let r = zoomViewState.zoomRectDoc
         let greenBox = CGRect(
@@ -28445,7 +28513,12 @@ extension NotebookView: UITextViewDelegate {
 
         guard abs(dx) >= 1.5 || abs(dy) >= 1.5 else { return }
 
-        let curZoom = max(1, fingerScrollView.zoomScale)
+        // V159 (P2c): the ACTUAL zoom scale — the old `max(1, ...)` computed
+        // insets and the clamp target for zoom 1 while the scroll view sat at
+        // an elastic zoom-out value below 1 ("ganz rausgezoomt klappt es
+        // nicht"): UIScrollView then re-clamped the written offset back and
+        // the correction never landed.
+        let curZoom = max(0.5, fingerScrollView.zoomScale)
         let rawTarget = CGPoint(
             x: fingerScrollView.contentOffset.x + dx,
             y: fingerScrollView.contentOffset.y + dy)
@@ -28809,7 +28882,11 @@ extension NotebookView: UITextViewDelegate {
         var rect = zoomViewState.zoomRectDoc
         let oldWidth = rect.width
         var width = oldWidth
-        ownedSpring(&width, velocity: &zoomAreaSettleWidthVelocity, target: target.width, dt: dt)
+        // V159 (P4): one spring character everywhere — the green box's size
+        // and position springs now use the SAME strong critically damped
+        // omega as the pan/zoom limits ("stärker zurückziehen", one system).
+        ownedSpring(&width, velocity: &zoomAreaSettleWidthVelocity, target: target.width,
+                    dt: dt, omega: Self.ownedOverLimitReturnOmega)
         let height = width / max(0.25, zoomAreaAspect)
         rect.origin.x += zoomAreaPinchAnchor.x * (oldWidth - width)
         rect.origin.y += zoomAreaPinchAnchor.y * (rect.height - height)
@@ -28822,7 +28899,9 @@ extension NotebookView: UITextViewDelegate {
         let decay = CGFloat(pow(0.9965, Double(dt) * 1000))
         let k = CGFloat(-1000 * log(0.9965))
         if abs(rect.minX - legal.zoomRectDoc.minX) > 0.000001 {
-            ownedSpring(&rect.origin.x, velocity: &zoomAreaSettleVelocity.x, target: legal.zoomRectDoc.minX, dt: dt)
+            ownedSpring(&rect.origin.x, velocity: &zoomAreaSettleVelocity.x,
+                        target: legal.zoomRectDoc.minX, dt: dt,
+                        omega: Self.ownedOverLimitReturnOmega)
         } else if zoomNavigationPencilLocked {
             zoomAreaSettleVelocity.x = 0
         } else {
@@ -28830,7 +28909,9 @@ extension NotebookView: UITextViewDelegate {
             zoomAreaSettleVelocity.x *= decay
         }
         if abs(rect.minY - legal.zoomRectDoc.minY) > 0.000001 {
-            ownedSpring(&rect.origin.y, velocity: &zoomAreaSettleVelocity.y, target: legal.zoomRectDoc.minY, dt: dt)
+            ownedSpring(&rect.origin.y, velocity: &zoomAreaSettleVelocity.y,
+                        target: legal.zoomRectDoc.minY, dt: dt,
+                        omega: Self.ownedOverLimitReturnOmega)
         } else if zoomNavigationPencilLocked {
             zoomAreaSettleVelocity.y = 0
         } else {
@@ -28936,6 +29017,22 @@ extension NotebookView: UITextViewDelegate {
         if zoomCommittedSliceKey == stateKey,
            zoomViewPanel.committedImageView.image != nil {
             return
+        }
+        // V159 (P2b): while a stroke is LIVE, never replace the delivered
+        // slice with a filler that lacks a fresh bake for any intersecting
+        // page — that is how the NEIGHBOUR page "blinked empty while drawing
+        // on the other one" (the just-written page makes its own bake stale,
+        // and the template-only filler then dropped the neighbour's ink for
+        // as long as the stroke lasted). The current image stays on screen:
+        // the live stroke shows through Metal/overlay, and the stroke-end path
+        // re-bakes every intersecting page synchronously (V158) before it
+        // swaps in the complete new slice.
+        if isZoomAreaDrawing, zoomViewPanel.committedImageView.image != nil {
+            let allFresh = pageIdxs.allSatisfy { idx in
+                let rev = pageRevisions.indices.contains(idx) ? pageRevisions[idx] : 0
+                return zoomBakedPageCache[idx]?.revision == rev
+            }
+            if !allFresh { return }
         }
         let dark = traitCollection.userInterfaceStyle == .dark
         let fmt = UIGraphicsImageRendererFormat()
@@ -29135,7 +29232,12 @@ extension NotebookView: UITextViewDelegate {
             // ("man schreibt und im Zoom-Fenster erscheint nichts"). In
             // exactly that case the vector live overlay stays on top; it
             // draws the live stroke clipped to the ACTIVE page's rect.
-            let writingOnSecondaryPage = isZoomAreaDrawing && activePencil != nil &&
+            // V159 (P2b): `activePencil` is still NIL at the exact pencil-down
+            // moment (it is registered by `touchesBegan` afterwards), so the
+            // old condition hid the overlay precisely when the projection
+            // re-sync ran at landing — and the live line on the written page
+            // stayed invisible. `isZoomAreaDrawing` alone is the truth here.
+            let writingOnSecondaryPage = isZoomAreaDrawing &&
                 primaryIdx != activePageIndex
             zoomViewPanel.liveOverlay.isHidden = !writingOnSecondaryPage
             zoomViewPanel.metalZoomCanvasView.isHidden = false
@@ -29526,6 +29628,18 @@ extension NotebookView: UITextViewDelegate {
             zoomViewPanel.liveOverlay.isHidden = !(primaryIdx != activePageIndex)
         }
         isZoomAreaDrawing = true
+        // V159 (P2b): FULL projection re-sync the moment the pencil lands. The
+        // Metal scene assignment (`metalPageScene` vs `metalZoomAlternateScene`)
+        // only happened inside `syncZoomAreaProjection` — which may not run
+        // again before the first live sample. When the previous stroke was on
+        // the OTHER page of the two-page box, the canvas kept showing the old
+        // page's scene while the new live stroke went into the active scene:
+        // the live line was invisible until lift ("man sieht die Linie live
+        // beim Zeichnen nicht", "den Strich sieht man erst danach"). With the
+        // re-sync here, scene, alternate scene and overlay are correct from
+        // frame zero — on BOTH pages of the box.
+        syncZoomAreaProjection(forceCommitted: false,
+                               allowsHighResolutionRefresh: false)
         touchesBegan([touch], with: nil)
         if !isAnyActivePencilCanvasGesture {
             // A rejected/consumed touch must not leave navigation locked.

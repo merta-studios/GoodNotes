@@ -51,7 +51,28 @@ struct MetalCrayonVertex {
     /// Deterministic per-stroke grain phase offset so overlapping strokes look organic.
     var seed: Float
     var rgba8: UInt32
-    var pad: UInt32 = 0
+    /// V159 (P7): the stroke's lead width in canonical reference units, packed
+    /// as the old `pad` field (never written before — same 32-byte layout).
+    /// The fragment shader uses it to open up the wax-particle spacing on thin
+    /// leads (thin Buntstift reads like Vertigo when the grains sit too close).
+    var leadWidthPacked: UInt32 = 0
+}
+
+extension MetalCrayonVertex {
+    /// Packs a canonical-unit lead width into the vertex pad field with one
+    /// decimal of fixed-point precision (0.49 for a 0.1 mm Buntstift must not
+    /// round to 0 and fall back to the 1.0 default).
+    static func packLeadWidth(_ width: CGFloat) -> UInt32 {
+        let w = width.isFinite ? width : 1.0
+        let clamped = max(0, min(6553, Int((w * 10).rounded())))
+        return UInt32(clamped)
+    }
+
+    /// Unpacks the lead width; falls back to 1.0 for zero/unset values.
+    var leadWidth: Float {
+        let w = Float(leadWidthPacked & 0xFFFF) * 0.1
+        return w > 0.05 ? w : 1.0
+    }
 }
 
 /// 16-byte textured quad vertex (images, cached text boxes, collapsed sticky notes, GPU backdrop).
@@ -663,7 +684,7 @@ final class MetalInkContext {
         float tilt;
         float seed;
         uint rgba8;
-        uint pad;
+        uint leadWidthPacked;
     };
 
     struct CrayonVertexOut {
@@ -674,6 +695,7 @@ final class MetalInkContext {
         float tilt;
         float seed;
         float4 color;
+        float leadWidth;
     };
 
     vertex CrayonVertexOut crayon_vertex(
@@ -692,6 +714,10 @@ final class MetalInkContext {
         out.strength = v.strength;
         out.tilt = v.tilt;
         out.seed = v.seed;
+        // V159 (P7): per-stroke lead width for the wax-particle spacing
+        // (one decimal of fixed-point precision, see `packLeadWidth`).
+        float lw = float(v.leadWidthPacked & 0xFFFFu) * 0.1f;
+        out.leadWidth = lw > 0.05f ? lw : 1.0f;
         float4 col = unpackRGBA8(v.rgba8);
         col.a *= u.extraAlpha;
         out.color = col;
@@ -730,7 +756,17 @@ final class MetalInkContext {
         // large paper valleys untouched so lines looked like torn tape with a few
         // leftover pigment spots. Now light presses still show tooth, but mid and
         // firm presses fill almost every valley with a continuous mid-tone.
-        float waxFill = mix(0.52f, 1.0f, pow(strength, 0.62f)) * (1.0f - 0.18f * tilt);
+        // V159 (P7): the user reported the particles sit too close together on
+        // THIN pens (it reads like the Vertigo pen instead of a Buntstift) while
+        // thick pens already have enough room. The particle spacing follows the
+        // lead width in canonical reference units (720 = A5 width; the Buntstift
+        // range is 0.1-2.0 mm = 0.49-9.73 ref units): thin leads start from a
+        // much lower wax floor (more paper tooth between the grains) and reach
+        // full fill only under a firm press; leads >= ~1.5 mm keep the old
+        // curve completely unchanged.
+        float leadWidth = clamp(in.leadWidth, 0.4f, 10.0f);
+        float thinFloor = mix(0.86f, 0.52f, smoothstep(1.2f, 6.5f, leadWidth));
+        float waxFill = mix(thinFloor, 1.0f, pow(strength, 0.62f)) * (1.0f - 0.18f * tilt);
         float effectiveDensity = waxFill * mix(0.62f, 1.0f, edgeProfile);
         float threshold = 1.0f - effectiveDensity;
         float pigment = smoothstep(threshold - 0.30f, threshold + 0.12f, tooth);
