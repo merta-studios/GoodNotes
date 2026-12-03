@@ -1,6 +1,6 @@
 **Aktuelle Version: 149** (`VERSION` ist maßgeblich). Grüne Zoom-Vorschau, gekachelte Hintergründe beim Seitenwechsel getrennt und Gesten-Anfangslayout synchronisiert; iPad-Test ausstehend.
 
-| 149 (aktiv) | `GoodNotesBetaV149.swiftpm` | PR wird ergänzt | Grüne Zoom-Vorschau, alte Hintergrund-Kacheln beim Vorlagenwechsel ausgetauscht und Anfangslayout vor Geste synchronisiert; keine Änderung des Qualitätswegs passiver Seiten. Kein iPad-Laufzeittest. |
+| 149 (aktiv) | `GoodNotesBetaV149.swiftpm` | [#211](https://github.com/merta-studios/GoodNotes/pull/211) | Grüne Zoom-Vorschau, alte Hintergrund-Kacheln beim Vorlagenwechsel ausgetauscht und Anfangslayout vor Geste synchronisiert; keine Änderung des Qualitätswegs passiver Seiten. Kein iPad-Laufzeittest. |
 | 148 | `GoodNotesBetaV148.swiftpm` | [#210](https://github.com/merta-studios/GoodNotes/pull/210) | Pencil/Rückfederung, Gestentrennung, Übersicht, Dokumentrand und Auto-Advance angepasst; Startgeometrie vor erster Geste aktualisiert. Kein iPad-Laufzeittest. |
 | 147 | `GoodNotesBetaV147.swiftpm` | [#209](https://github.com/merta-studios/GoodNotes/pull/209) | Thread-Verletzung aus zwei iPad-Crashberichten adressiert; initiale Layout-/Metal-Geometrie abgesichert. Kein iPad-Laufzeittest. |
 | 146 | `GoodNotesBetaV146.swiftpm` | [#208](https://github.com/merta-studios/GoodNotes/pull/208) | Seiten- und Gestenpfad auf V144 zurückgeführt; V145-Zoomübersicht erhalten, leicht stärkeres Reinzoom, vorsichtige Resize-/Sidebar-Anpassung. iPad-Test ausstehend. |
