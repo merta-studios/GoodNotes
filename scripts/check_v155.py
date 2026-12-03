@@ -73,7 +73,6 @@ pk = (SRC / "PencilKitProjectionView.swift").read_text()
 settings = (SRC / "TemplateSettingsWindows.swift").read_text()
 overlay = (SRC / "MoreTemplatesOverlayView.swift").read_text()
 eraser = (SRC / "EraserControls.swift").read_text()
-prompt = (SRC / "ShapeClosePrompt.swift").read_text()
 
 # ---- P1: root-cause scroll stability ----
 assert "private var stableHorizontalSpanCache:" in notebook
@@ -86,6 +85,8 @@ assert notebook.count("anchorModelToVisiblePaperIfNeeded()") >= 2, \
 assert "fingerInsetSettleRetryCount = 0" in notebook, \
     "a settle dropped by the gesture cancel must be re-armed"
 assert "private func scheduleFingerInsetSettleRetry()" in notebook
+assert "!ownedNavigationActive, ownedMotionLink == nil," in notebook, \
+    "the legacy V107 x-guide must never fight owned motion (V156 P1)"
 
 # ---- P2: zoom overview ----
 assert "static let minMarginLineSpacingNorm: CGFloat = 0.015" in zoom, \
@@ -145,17 +146,16 @@ assert "opacity: 0.28, stage: .liveCanvas" in notebook, \
     "drawShape keeps the raw stroke visible while drawing"
 assert "opacity: 0.45, stage: .liveCanvas" in notebook, \
     "the recognized shape preview draws stronger on top"
-assert "private var shapeClosePromptStrokeID: UUID?" in notebook
-assert "private var shapeCloseUserAnswer: Bool?" in notebook
-assert "private var shapeClosePromptShown = false" in notebook
-assert "private func maybePromptShapeCloseIfNeeded()" in notebook
-assert "private func dismissShapeClosePrompt()" in notebook
-assert "class ShapeClosePromptViewController: UIViewController, BubbleHostedPanel" in prompt
-assert "Geschlossene Form?" in prompt
-assert "Offen lassen" in prompt and "Schließen" in prompt
-assert "shapeCloseUserAnswer == true" in notebook, \
-    "closure is committed only after an explicit Yes"
-assert "maybePromptShapeCloseIfNeeded()" in notebook and "dismissShapeClosePrompt()" in notebook
+# ---- P7 follow-up (V156): the close-confirmation bubble is REMOVED ----
+assert not (SRC / "ShapeClosePrompt.swift").exists(), \
+    "ShapeClosePrompt.swift must be gone — the user wants no close question"
+assert "ShapeClosePrompt" not in notebook, \
+    "no ShapeClosePrompt reference may remain in NotebookView"
+assert "Geschlossene Form?" not in notebook, \
+    "the question bubble text must not survive anywhere in the notebook"
+assert "shapeCloseUserAnswer" not in notebook
+assert "page.strokes[index].wasPrecisionClipped = true" in notebook, \
+    "a contour returning to its start point closes automatically again (V154 behaviour)"
 
 # ---- P6: template windows ----
 assert "private func presentSettingsWindow(from source: UIView," in overlay
@@ -164,6 +164,12 @@ assert "if panel.view.superview == nil {" in overlay, \
     "the hosted attach must be verified on the next main-loop turn"
 assert "fallback.present(in: self)" in overlay, \
     "the in-card fallback must never silently drop the window"
+assert "if host(panel, source) {" in overlay, \
+    "the synchronous attach result must gate the hosted path (V156 P6)"
+assert "private func presentSettingsFallback(" in overlay, \
+    "the refused-attach fallback must be a named first-class path (V156 P6)"
+assert "self?.showPenPanel(panel, from: source) ?? false" in notebook, \
+    "the host closure must report the attach result (V156 P6)"
 assert "private func pruneStaleSettingsHost()" in overlay
 assert "overlay.settingsWindowHost" in notebook
 assert "colorRowButton.swatchBeforeValue = true" in overlay, \
