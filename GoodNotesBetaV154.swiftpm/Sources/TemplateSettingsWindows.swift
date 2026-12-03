@@ -497,9 +497,6 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
 final class TemplateSettingsBubblePanel: UIViewController, BubbleHostedPanel {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
-    /// V154: fired when the bubble removes our view (panel closed) so the
-    /// overlay can clear its hosted-window bookkeeping.
-    var onDetached: (() -> Void)?
 
     private let content: UIView
 
@@ -517,10 +514,10 @@ final class TemplateSettingsBubblePanel: UIViewController, BubbleHostedPanel {
         set { }
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil { onDetached?() }
-    }
+    // V154 fix: `UIViewController` has no `viewDidMoveToWindow`/`window` (that
+    // is `UIView.didMoveToWindow`), so detachment is detected synchronously by
+    // the overlay instead: `hostedSettingsPanel.view.superview == nil` after
+    // `closePenPanel` removed the view (see `pruneStaleSettingsHost`).
 }
 
 /// Renders a close-up slice of the selected template so single dots/squares grow
