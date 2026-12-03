@@ -64,6 +64,25 @@ enum TapeNib {
         return path
     }
 
+    /// V154 (P7): Raw per-point footprint rings — one 24-gon oval per kept
+    /// point, with the SAME decimation as `sweptPolygons`. The tape's drop
+    /// shadow needs these: a ribbon built from HULLS double-blends at every
+    /// joint (patchy transparency) and its "end caps" were whole hulls, so the
+    /// shadow looked detached and blotchy at the line's start and end. Rings
+    /// produce one continuous, uniform shadow from the first to the last point.
+    static func outlineRings(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> [[CGPoint]] {
+        guard !points.isEmpty else { return [] }
+        let minDistance = max(1.5, height * 0.12)
+        let keptIndices = StrokePointDecimator.indices(points, minDistance: minDistance)
+        var rings: [[CGPoint]] = []
+        rings.reserveCapacity(keptIndices.count)
+        for index in keptIndices {
+            rings.append(outline(at: points[index], height: height,
+                                 roll: rolls.indices.contains(index) ? rolls[index] : 0))
+        }
+        return rings
+    }
+
     /// V114: Returns the exact convex polygons forming this tape stroke,
     /// shared 1:1 between Metal GPU tessellation and Core Graphics paths.
     static func sweptPolygons(points: [CGPoint], height: CGFloat, rolls: [CGFloat]) -> [[CGPoint]] {

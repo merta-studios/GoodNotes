@@ -3989,22 +3989,34 @@ final class PencilKitProjectionView: UIView {
             let point = points[idx]
             let rawForce = CGFloat(sample.force).clamped(to: 0...1)
             softenedForce += (rawForce - softenedForce) * 0.52
-            let effectiveForce = appearance.pencilPressure ? softenedForce : 0.62
+            // V154 (P7): floor the FIRST and LAST point's force — light
+            // touch-down/touch-up used to produce half-eaten PK crayon caps
+            // ("die Linienenden sehen innen abgeschnitten aus").
+            let isEndpoint = idx == keptIndices.first || idx == keptIndices.last
+            var effectiveForce = appearance.pencilPressure ? softenedForce : 0.62
+            if isEndpoint { effectiveForce = max(effectiveForce, 0.30) }
             let strength = PencilGrain.pressureStrength(
                 force: effectiveForce, pressureEnabled: appearance.pencilPressure)
             if strength > maxObservedStrength { maxObservedStrength = strength }
             let rawAltitude = CGFloat(sample.altitude).clamped(to: 0.18...(.pi / 2))
             let altitude = appearance.pencilTilt ? rawAltitude : (.pi / 2)
-            let tilt = PencilGrain.tiltAmount(
-                altitude: altitude, tiltEnabled: appearance.pencilTilt)
+            // V154 (P7): the SAME pressure-gated tilt as `PencilGrain.stampMetrics`
+            // (hover preview + Metal + committed CG path) — the hatching oval
+            // opens fully only on press, and every surface agrees on the shape.
+            let tilt = PencilGrain.pressureGatedTilt(
+                PencilGrain.tiltAmount(altitude: altitude, tiltEnabled: appearance.pencilTilt),
+                strength: strength)
 
             // V110 (#7): Restore authentic Crayon ("Buntstift") pressure response!
             // Apple PencilKit's `.crayon` shader reads `PKStrokePoint.force` in raw Apple Pencil
             // force units (~0.15 feather-light -> ~4.16 heavy press), NOT 0...1! Clamping `force`
             // to `1.0` stripped away 75% of the crayon's dynamic pressure/grain saturation range.
-            let widthMultiplier = (0.82 + 0.38 * sqrt(strength)) * (1 + tilt * 1.15)
+            // V154 (P7): width multiplier now mirrors `stampMetrics` exactly —
+            // upright 0.86…1.14, tilted up to the preview's oval major radius.
+            let uprightScale = 0.86 + 0.28 * sqrt(strength)
+            let widthMultiplier = uprightScale * (1.0 + 3.8 * tilt * tilt)
             let pointDiameter = max(1.0, nominalPointDiameter * widthMultiplier)
-            let opacity = min(1.0, max(0.16, (0.18 + 0.82 * pow(strength, 0.82)) * (1 - tilt * 0.12)))
+            let opacity = min(1.0, max(0.16, (0.18 + 0.82 * pow(strength, 0.82)) * (1 - tilt * 0.30)))
             let pkForce: CGFloat = appearance.pencilPressure
                 ? max(0.18, min(4.16, 0.20 + 3.96 * pow(strength, 1.05)))
                 : 1.65

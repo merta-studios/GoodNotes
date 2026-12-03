@@ -40,6 +40,16 @@ enum PencilGrain {
         return linear * linear * (3 - 2 * linear)
     }
 
+    /// V154 (P7): Pressure gate for the tilt hatching. While merely drawing
+    /// (light pass) the side-of-lead shading stays subtle; it only opens up to
+    /// its full oval width on a real press ("erst beim Druck"). The hover
+    /// preview uses force 0.55 → gate = 1, so preview and normal-press output
+    /// stay identical.
+    static func pressureGatedTilt(_ tilt: CGFloat, strength: CGFloat) -> CGFloat {
+        guard tilt > 0 else { return 0 }
+        return tilt * min(1.0, max(0.0, (strength - 0.10) / 0.40))
+    }
+
     struct StampMetrics {
         let majorRadius: CGFloat
         let minorRadius: CGFloat
@@ -55,7 +65,12 @@ enum PencilGrain {
                              pressureEnabled: Bool = true,
                              tiltEnabled: Bool = true) -> StampMetrics {
         let strength = pressureStrength(force: force, pressureEnabled: pressureEnabled)
-        let tilt = tiltAmount(altitude: altitude, tiltEnabled: tiltEnabled)
+        // V154 (P7): the hatching oval only fully opens on press — every
+        // consumer (live CG stamps, committed tiles, hover preview, export)
+        // shares this single gated value, so preview and output can never
+        // disagree again.
+        let tilt = pressureGatedTilt(tiltAmount(altitude: altitude, tiltEnabled: tiltEnabled),
+                                     strength: strength)
         let baseRadius = max(0.55, diameter * 0.50)
         // Subtle width breath with pressure; wide leads stay crisp without halo bloat.
         let uprightScale = 0.86 + 0.28 * sqrt(strength)
@@ -314,6 +329,10 @@ enum PencilGrain {
             let step = stampStep(diameter: width, altitude: endAlt,
                                  tiltEnabled: appearance.pencilTilt)
             let subdivisions = index == 0 ? 0 : min(12, max(1, Int(ceil(dist / step))))
+            // V154 (P7): the FIRST and LAST stamp of a stroke get a force
+            // floor — a light touch-down/touch-up used to deposit a faint,
+            // half-eaten cap that read as "the line ends are clipped inside".
+            let isEndpoint = index == 0 || index == sourceIndices.count - 1
             for part in (index == 0 ? 0 : 1)...subdivisions {
                 let fraction = index == 0 ? CGFloat(0) : CGFloat(part) / CGFloat(subdivisions)
                 let center = CGPoint(x: previous.x + (current.x - previous.x) * fraction,
@@ -327,10 +346,13 @@ enum PencilGrain {
                 let angleDelta = CGFloat(end.azimuth - start.azimuth)
                 let shortestTurn = atan2(sin(angleDelta), cos(angleDelta))
                 let azimuth = CGFloat(start.azimuth) + shortestTurn * fraction
+                let stampForce = appearance.pencilPressure
+                    ? (isEndpoint ? max(softenedForce, 0.30) : softenedForce)
+                    : 0.65
                 _ = draw(in: ctx, at: center, diameter: width,
                          altitude: appearance.pencilTilt ? altitude : .pi / 2,
                          azimuth: azimuth,
-                         force: appearance.pencilPressure ? softenedForce : 0.65,
+                         force: stampForce,
                          seed: seed(x: nx, y: ny, sequence: index * 11 + part),
                          opacity: opacity, previewQuality: previewQuality,
                          densityScale: densityScale,

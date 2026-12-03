@@ -1,14 +1,24 @@
-# GoodNotesBetaV153 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV154 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV153.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV153.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV154.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV154.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 154
+
+- Über-limit Loslassen (Pan über den Dokumentrand hinaus): Der Rückfeder-Begleiter nutzt auf den Offset-Achsen eine weicher abgedämpfte Feder (ω 6.5 statt 14). Das Papier gleitet aus dem großen Komfort-Margin-Überschuss kontrolliert und geschwindigkeitsstetig zurück, statt abrupt zu schnappen. Die Zoom-Feder behält ihre ursprüngliche Steifheit.
+- Seitenfokus beim Blättern: Der fokussierte Seitenwechsel findet nicht mehr mitten im Scrollen statt (der alte V110-`didScroll`-Re-Focus ist entfernt — er wechselte die Seite im Release-Gap, während die Bahn noch glitt, und ließ die Tinte während der ganzen Bewegung eingefroren vom Papier abheben). Der Wechsel erfolgt erst bei echtem Fingerheben mit ruhender Bahn; jeder Fokuswechsel erzwingt sofort das Ink-Rendering der ankommenden Seite (Metal-Re-Commit + Present, PencilKit-High-Res-Frame, Auffrischung der passiven Seiten), damit keine Seite mehr leer bleibt, bis man sich wieder bewegt.
+- Zoom-Übersicht: Der Mindestabstand beider Rücksprunglinien ist jetzt eine kleine Konstante (die Linien kollabieren nie vollständig); die Greifer sitzen in der Mitte des sichtbaren Line-Segments; Box-Markierungen werden nur gezeichnet, wo die Rücksprunglinie tatsächlich im grünen Feld verläuft (kein Edge-Clamp mehr); der Panel-Reset setzt beide Linien auf den Standard-Schreibrand der Vorlage; der committete Zoom-Slice wird nach jedem beendeten Strich zuverlässig neu aufgebaut (veraltete Async-Slices werden verworfen, Lücken fallend aufgefüllt); das Live-Overlay erscheint nur, wenn wirklich mit dem Stift auf einer nicht-primären Seite geschrieben wird.
+- „Mehr Vorlagen“: Größe, Ausrichtung und Dicke der Linien öffnen jetzt in derselben Pfeil-Blase (`AccessoryBubble`) wie die Stift- und Radiergummi-Panels — mit Pfeilspitze, an der jeweiligen Zeile verankert, ohne separates modales Karte-Chrome. Erneutes Antippen der Zeile schließt die Blase wieder; die Blase lebt nicht länger als das Overlay.
+- Buntstift: Die Kipp-Schraffur öffnet sich erst beim echten Druck (druck-gestepter Tilt — Hover-Vorschau, Core-Graphics-Commit, Metal-Ribbon und PencilKit-Commit verwenden jetzt exakt dieselben Stempelmaße). Die Linienenden werden nicht mehr halb aufgezehrt dargestellt (Kraftboden am ersten/letzten Stempel bzw. Punkt in allen Pfaden); der Cap-Rand wird nicht mehr weggeschliffen (`across` 0.985 statt 1.0).
+- Tape: Der Schatten ist eine durchgehende Ring-Ribbon aus den rohen Fußabdruck-Ringen statt überlappender Hüllen — kein fleckiges Doppelmischen an den Übergängen, keine als gelöst wirkenden Schattenenden mehr.
+- Kein iPad-Laufzeittest durchgeführt; die quellseitigen Prüfungen verifizieren nur Quellverträge.
 
 ## Neu in Version 144
 
