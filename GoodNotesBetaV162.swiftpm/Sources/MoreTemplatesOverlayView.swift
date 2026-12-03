@@ -1400,14 +1400,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             bubble.contentView.addGestureRecognizer(swipe)
         }
         addSubview(bubble)
-        // V89 order: frame at identity transform BEFORE any scale animation.
+        // V89 order: frame at identity transform BEFORE any scale animation,
+        // then pin the anchor to the pointer arrow so open/close unfold cleanly.
         bubble.setAnchorSafeFrame(target)
+        bubble.pinAnimationToPointer()
         settingsBubble = bubble
         hostedPanelOpenedAt = CACurrentMediaTime()
 
-        bubble.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        UIView.animate(withDuration: 0.26, delay: 0,
-                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.06,
+        bubble.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       usingSpringWithDamping: 0.84, initialSpringVelocity: 0.06,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             bubble.alpha = 1
             bubble.transform = .identity
@@ -1427,14 +1429,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
         settingsBubble = nil
         activeSettingsWindow = nil
+        bubble.isUserInteractionEnabled = false
         let finish = {
             bubble.contentView.subviews.forEach { $0.removeFromSuperview() }
             bubble.removeFromSuperview()
         }
         guard animated else { finish(); return }
-        UIView.animate(withDuration: 0.15, delay: 0,
+        UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             bubble.alpha = 0
+            bubble.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
         } completion: { _ in finish() }
     }
 

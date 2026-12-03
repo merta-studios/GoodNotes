@@ -389,6 +389,12 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         backgroundColor = .clear
         isUserInteractionEnabled = true
 
+        boxLayer.strokeColor = Self.darkGreen.cgColor
+        boxLayer.fillColor = Self.darkGreen.withAlphaComponent(0.16).cgColor
+        boxLayer.lineWidth = 2.8
+        boxLayer.lineJoin = .round
+        layer.addSublayer(boxLayer)
+
         marginLineLayer.strokeColor = Self.darkGreen.withAlphaComponent(0.92).cgColor
         marginLineLayer.lineWidth = 2.5
         marginLineLayer.fillColor = UIColor.clear.cgColor
@@ -399,12 +405,6 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         rightMarginLineLayer.lineWidth = 2.5
         rightMarginLineLayer.fillColor = UIColor.clear.cgColor
         layer.addSublayer(rightMarginLineLayer)
-
-        boxLayer.strokeColor = Self.darkGreen.cgColor
-        boxLayer.fillColor = Self.darkGreen.withAlphaComponent(0.16).cgColor
-        boxLayer.lineWidth = 2.8
-        boxLayer.lineJoin = .round
-        layer.addSublayer(boxLayer)
 
         // V152 (P2 #1): Return-line marks inside the green box (slightly narrower &
         // brighter than the full-height overview lines so they read as box markings).
@@ -1400,9 +1400,10 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         // slice). RIGHT line: true inside, else the right edge (it lies ahead
         // of it) — including while the preview shows the NEXT line.
         func addSolidLine(documentX: CGFloat, pinLeft: Bool) {
-            guard let x = solidReturnLineX(documentX: documentX,
-                                           docRect: autoAdvanceReturnDocRect,
-                                           width: w, pinLeft: pinLeft) else { return }
+            let x = solidReturnLineX(documentX: documentX,
+                                     docRect: autoAdvanceReturnDocRect,
+                                     width: w, pinLeft: pinLeft)
+                ?? (pinLeft ? 1.25 : max(1.25, w - 1.25))
             path.move(to: CGPoint(x: x, y: 0))
             path.addLine(to: CGPoint(x: x, y: h))
         }

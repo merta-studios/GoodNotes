@@ -1344,8 +1344,8 @@ enum MetalStrokeTessellator {
                 pressureEnabled: appearance.pencilPressure,
                 tiltEnabled: appearance.pencilTilt)
             let gate = PencilGrain.pressureVisibilityGate(metrics.strength)
-            let gatedStrength = metrics.strength * gate
-            let alphaScale = 0.30 + 0.70 * gate
+            let gatedStrength = metrics.strength * (0.35 + 0.65 * gate)
+            let alphaScale = 0.42 + 0.58 * gate
             return CrayonSample(
                 major: max(0.75, metrics.majorRadius),
                 minor: max(0.75, metrics.minorRadius),

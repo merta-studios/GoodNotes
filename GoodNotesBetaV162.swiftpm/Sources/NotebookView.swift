@@ -2628,6 +2628,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if self.isMetalEngineActive {
                 self.renderMetalPageRectInSelf(self.livePageScreenFrame(), syncWithTransaction: true)
             }
+            self.anchorPaperModelAtIdleIfNeeded()
         }
     }
 
@@ -14919,6 +14920,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return nil
         }
+        if isFingerNavigationActive {
+            if let stale = pageRenderCache.latestCachedImage(pageIndex: pageIndex, inkOnly: true) {
+                return (stale, false)
+            }
+            return nil
+        }
         // Crisp 1280px ink-only snapshot for small mixed-content pages (< 4 ms); still upgrades if `bucket > 1280`.
         let smallBucket = min(bucket, 1280)
         let smallH = max(1, ceil(CGFloat(smallBucket) * targetPage.template.aspectRatio))
@@ -15094,10 +15101,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             updatePencilKitSurfaceGeometry()
             if isMetalEngineActive {
-                // V134: render the new page atomically. Do not clear the
-                // compositing transform before its replacement frame exists.
-                metalCompositingNavigation = false
-                syncMetalCanvasGeometry(syncWithTransaction: true)
+                // V162: commit the incoming page's scene BEFORE presenting the
+                // atomic replacement frame, and during active finger navigation
+                // render the incoming page's new base once while keeping
+                // `metalCompositingNavigation = true` so scrolling continues
+                // affine-compositing seamlessly from the new page.
+                metalPageScene.setCommittedStrokes(page.strokes,
+                                                   aspect: newTemplate.aspectRatio)
+                if isFingerNavigationActive,
+                   metalPresTrackDisplayLink == nil,
+                   !paperMotionOwnsConsumers {
+                    metalCompositingNavigation = true
+                    renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
+                } else {
+                    metalCompositingNavigation = false
+                    syncMetalCanvasGeometry(syncWithTransaction: true)
+                }
             }
             CATransaction.commit()
 
@@ -15447,9 +15466,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// no async retry.
     private func refreshIncomingPageInkAfterFocusSwitch() {
         if isMetalEngineActive {
-            metalPageScene.setCommittedStrokes(page.strokes,
-                                               aspect: page.template.aspectRatio)
             if !isFingerNavigationActive {
+                metalPageScene.setCommittedStrokes(page.strokes,
+                                                   aspect: page.template.aspectRatio)
                 syncMetalCanvasGeometry(syncWithTransaction: true)
                 renderMetalCanvases(syncWithTransaction: true)
             }
@@ -15457,7 +15476,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
                                              allowsHighResolutionRefresh: !isFingerNavigationActive)
         }
-        updateVisiblePassivePages(forceRefresh: true)
+        updateVisiblePassivePages(forceRefresh: !isFingerNavigationActive)
     }
 
     /// V155 (P5): The focused page changes DURING scrolling — not only after
@@ -16306,10 +16325,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               canvasRect.width > 1, canvasRect.height > 1,
               window != nil else { return false }
         syncFingerScrollViewGeometry()
+        fingerScrollView.layoutIfNeeded()
         let gestureOwnsOffset = fingerScrollView.isDragging ||
             fingerScrollView.isZooming || fingerScrollView.isDecelerating
         if allowInsetSettle, !gestureOwnsOffset {
             settleFingerScrollViewInsets(animated: false)
+            fingerScrollView.layoutIfNeeded()
         }
         let frame = livePageScreenFrame()
         guard frame.width > 1, frame.height > 1,
@@ -16373,24 +16394,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func ownedRubber(_ value: CGFloat, target: CGFloat, dimension: CGFloat) -> CGFloat {
         let excess = value - target
-        let d = max(1, dimension * 0.55)
-        return target + excess * 0.38 * d / (d + 0.38 * abs(excess))
+        let d = max(1, dimension)
+        return target + excess * 0.55 * d / (d + 0.55 * abs(excess))
     }
 
     private func ownedUnrubber(_ value: CGFloat, target: CGFloat, dimension: CGFloat) -> CGFloat {
-        let d = max(1, dimension * 0.55)
+        let d = max(1, dimension)
         let excess = value - target
         let magnitude = min(abs(excess), d * 0.999)
-        return target + (excess < 0 ? -1 : 1) * magnitude * d / (0.38 * (d - magnitude))
+        return target + (excess < 0 ? -1 : 1) * magnitude * d / (0.55 * (d - magnitude))
     }
 
     private func ownedRubberVelocity(_ velocity: CGFloat, raw: CGFloat,
                                      target: CGFloat, dimension: CGFloat) -> CGFloat {
         let excess = abs(raw - target)
         guard excess > 0.0001 else { return velocity }
-        let d = max(1, dimension * 0.55)
-        let denominator = 1 + 0.38 * excess / d
-        return velocity * 0.38 / (denominator * denominator)
+        let d = max(1, dimension)
+        let denominator = 1 + 0.55 * excess / d
+        return velocity * 0.55 / (denominator * denominator)
     }
 
     private func ownedRebasePan() {
@@ -16512,7 +16533,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         case .ended, .cancelled, .failed:
             guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
-            if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed { return }
+            if let pinch = ownedPinch,
+               (pinch.state == .began || pinch.state == .changed),
+               pinch.numberOfTouches >= 2 { return }
+            let z = max(0.05, fingerScrollView.zoomScale)
+            if !ownedHasPinchAnchor && (z < 1 - 0.0005 || z > effectiveMaximumZoom + 0.0005) {
+                let pt = gesture.location(in: self)
+                let local = (pt.x.isFinite && pt.y.isFinite && bounds.contains(pt))
+                    ? CGPoint(x: pt.x - canvasRect.minX, y: pt.y - canvasRect.minY)
+                    : CGPoint(x: canvasRect.width * 0.5, y: canvasRect.height * 0.5)
+                let off = fingerScrollView.contentOffset
+                ownedPinchAnchorDocument = CGPoint(x: (off.x + local.x) / z, y: (off.y + local.y) / z)
+                ownedHasPinchAnchor = true
+            }
             let v = gesture.velocity(in: self)
             let limit = ownedLimits(fingerScrollView.zoomScale, ownedRawOffset)
             ownedVelocity = gesture.state == .ended ? CGPoint(
@@ -16573,7 +16606,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         case .ended, .cancelled, .failed:
             guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
-            if let pan = ownedPan, pan.state == .began || pan.state == .changed {
+            if let pan = ownedPan,
+               (pan.state == .began || pan.state == .changed),
+               pan.numberOfTouches > 0 {
                 ownedHasPinchAnchor = false
                 ownedRebasePan()
                 return
@@ -23929,6 +23964,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.fountainSharpness = mainOptions.subtype.sharpness
                 previewOverlay.pencilAltitude = hoverOverlay.altitude
                 previewOverlay.pencilAzimuth = hoverOverlay.azimuth
+                let pencilOptions = penSettings.options(.pencil)
+                previewOverlay.pencilPressureEnabled = pencilOptions.pencilPressure
+                previewOverlay.pencilTiltEnabled = pencilOptions.pencilTilt
                 previewOverlay.grainSeed = UInt64(bitPattern: Int64(hoverGrainSequence))
                 previewOverlay.grainZoom = zoom
                 previewOverlay.markerRectangular = tool == .highlighter &&
@@ -25136,6 +25174,8 @@ private final class ToolPreviewOverlay: UIView {
     var fullPage: CGRect = .zero
     var pencilAltitude: CGFloat = .pi / 2
     var pencilAzimuth: CGFloat = 0
+    var pencilPressureEnabled = true
+    var pencilTiltEnabled = true
     var grainSeed: UInt64 = 0
     var grainZoom: CGFloat = 1
     var tool: DrawingTool = .fineliner
@@ -25186,10 +25226,13 @@ private final class ToolPreviewOverlay: UIView {
                 // density match instead of showing an unrelated sparse stamp.
                 ctx.setFillColor(inkColor.cgColor)
                 PencilGrain.draw(in: ctx, at: location, diameter: inkDiameter,
-                    altitude: pencilAltitude, azimuth: pencilAzimuth, force: 0.55,
+                    altitude: pencilAltitude,
+                    azimuth: pencilTiltEnabled ? pencilAzimuth : 0,
+                    force: pencilPressureEnabled ? 0.48 : 0.60,
                     seed: grainSeed, particleScale: grainZoom,
                     densityScale: CGFloat(renderQuality.pencilGrainScale),
-                    pressureEnabled: true, tiltEnabled: true,
+                    pressureEnabled: pencilPressureEnabled,
+                    tiltEnabled: pencilTiltEnabled,
                     pageFrame: fullPage.width > 1 ? fullPage : nil)
                 break
             }

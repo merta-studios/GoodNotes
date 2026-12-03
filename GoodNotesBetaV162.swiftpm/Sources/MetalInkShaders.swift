@@ -765,7 +765,7 @@ final class MetalInkContext {
         // full fill only under a firm press; leads >= ~1.5 mm keep the old
         // curve completely unchanged.
         float leadWidth = clamp(in.leadWidth, 0.4f, 10.0f);
-        float thinFloor = mix(0.86f, 0.52f, smoothstep(1.2f, 6.5f, leadWidth));
+        float thinFloor = mix(0.28f, 0.52f, smoothstep(1.2f, 6.5f, leadWidth));
         float waxFill = mix(thinFloor, 1.0f, pow(strength, 0.62f)) * (1.0f - 0.18f * tilt);
         float effectiveDensity = waxFill * mix(0.62f, 1.0f, edgeProfile);
         float threshold = 1.0f - effectiveDensity;
