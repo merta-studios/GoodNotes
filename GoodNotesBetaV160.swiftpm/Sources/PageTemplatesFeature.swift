@@ -1626,15 +1626,16 @@ final class PageTemplateBackgroundView: UIView {
                 lockedTemplate = template
                 stateLock.unlock()
                 backgroundColor = template.resolvedPaperUIColor
-                // V159 (P5): the view is REUSED across focus switches now
-                // (replacing the tiled layer caused the blank-frame flicker).
-                // A CATiledLayer keeps its old tiles after `setNeedsDisplay`,
-                // so invalidate them explicitly — the layer then redraws the
-                // new template's tiles over the solid paper-coloured backing,
-                // which makes the swap seamless instead of a flash.
-                if let tiled = layer as? CATiledLayer {
-                    tiled.clearContents()
-                }
+                // V160: the view is REUSED across focus switches (V159 P5 —
+                // replacing the tiled layer caused the blank-frame flicker),
+                // so a template change must invalidate the tiles in place.
+                // `setNeedsDisplay()` is this codebase's proven mechanism
+                // (the same call drives the bounds/layoutSubviews paths since
+                // V110): the display cycle re-runs `draw(_:)`, which redraws
+                // the new template's tiles over the solid paper-coloured
+                // backing — a seamless swap, no flash. (V159 wrongly called
+                // `CATiledLayer.clearContents()`, a member that does not
+                // exist — that broke the build.)
                 setNeedsDisplay()
             }
         }
