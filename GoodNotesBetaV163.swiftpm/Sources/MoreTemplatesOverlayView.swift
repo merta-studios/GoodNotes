@@ -358,7 +358,7 @@ final class TemplateCardButton: AccessoryButton {
 
 // MARK: - V107 (#11) / V109 (#7) Faithfully Redesigned "Mehr Vorlagen" Modal
 
-final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPickerViewControllerDelegate {
+final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPickerViewControllerDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     var onConfirm: ((PageTemplateDescriptor) -> Void)?
     var onDismiss: (() -> Void)?
     /// Called when the user requests importing a custom template from Photos or Files.
@@ -687,15 +687,23 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         panel.layer.shadowOffset = CGSize(width: 0, height: 14)
         panel.clipsToBounds = true
         addSubview(panel)
-        // V158 (P6): "irgendwo was anderes machen schließt das kleine Fenster" —
-        // any tap inside the overlay card closes the open hosted settings
-        // window (classic close animation via the NotebookView host).
-        // cancelsTouchesInView=false keeps every button, switch and slider
-        // working exactly as before.
+
+        settingsSheetBackdrop.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        settingsSheetBackdrop.alpha = 0
+        settingsSheetBackdrop.isHidden = true
+        let sheetBackdropTap = UITapGestureRecognizer(target: self, action: #selector(settingsSheetBackdropTapped))
+        settingsSheetBackdrop.addGestureRecognizer(sheetBackdropTap)
+        addSubview(settingsSheetBackdrop)
+
+        // V163: Standard app-window outside tap — dismisses any open settings
+        // window when tapping elsewhere, while excluding the opener buttons so
+        // re-tapping an active opener cleanly toggles it closed.
         let bubbleOutsideTap = UITapGestureRecognizer(
             target: self, action: #selector(settingsBubbleOutsideTapped))
         bubbleOutsideTap.cancelsTouchesInView = false
-        panel.addGestureRecognizer(bubbleOutsideTap)
+        bubbleOutsideTap.delaysTouchesBegan = false
+        bubbleOutsideTap.delegate = self
+        addGestureRecognizer(bubbleOutsideTap)
 
         // --- Fixed Header Bar ---
         headerBar.backgroundColor = AppTheme.surface
@@ -755,6 +763,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         bodyScrollView.delaysContentTouches = true
         bodyScrollView.canCancelContentTouches = true
         bodyScrollView.keyboardDismissMode = .onDrag
+        bodyScrollView.delegate = self
         panel.addSubview(bodyScrollView)
 
         // --- Upper Gray Section (Browse mode only) ---
@@ -1315,40 +1324,43 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     // MARK: - V116 (#8): Nested Größe / Ausrichtung / Dicke windows
 
     private var activeSettingsWindow: TemplateSettingsWindow?
-
-    /// V157 (P6): the settings bubble is now the overlay's OWN arrow bubble —
-    /// a sibling of the centered card, not the app's shared pen bubble. The
-    /// V154-V156 chain (hosted attach into NotebookView's `penBubble`,
-    /// sync/async attach verification, card fallback) kept failing silently
-    /// inside the overlay's modal-exclusive environment: the panel attached
-    /// but never became visible, so the user saw "gar nichts passiert".
-    /// A bubble inside the overlay cannot be swallowed by outside hit
-    /// routing, cannot be covered by the overlay and cannot depend on any
-    /// pen-panel state — it simply appears above or below the tapped row.
-    private var hostedPanelOpenedAt: CFTimeInterval = 0
-    /// V161 (P6): the overlay's OWN arrow bubble again — the verdict on
-    /// V159's classic card was "überhaupt nicht das Verhalten der anderen
-    /// Fenster". Every other window in this app is an `AccessoryBubble`
-    /// speech bubble; Größe / Ausrichtung / Dicke ride the SAME chrome now.
+    private weak var activeSettingsSource: UIView?
+    private let settingsSheetBackdrop = UIView()
     private var settingsBubble: AccessoryBubble?
 
-    /// V161 (P6): arrow speech bubble above/below the tapped option row —
-    /// the V157 path, restored. Content = the transparent `hosted: true`
-    /// settings window (title + liquid-glass close button + tiles), so there
-    /// is one content implementation and the app's proven bubble chrome.
-    /// V157's one real defect — the DEAD close button (`onClose` was never
-    /// wired) — is fixed here: the Kreuz-Knopf dismisses the bubble with the
-    /// same fade. And when the content fits without scrolling, a downward
-    /// swipe closes it too ("Wisch-nach-unten zum Schließen" — without ever
-    /// hijacking a scroll view's pan).
+    private var usesBottomSheetSettings: Bool {
+        bounds.width < 520 || bounds.height < 520
+    }
+
+    private func settingsBottomSheetFrame(preferredSize: CGSize) -> CGRect {
+        let naturalW = max(260, preferredSize.width + 16)
+        let sheetW = min(bounds.width, naturalW)
+        let sheetX = floor((bounds.width - sheetW) * 0.5)
+        let topClearance = max(safeAreaInsets.top + 16, 44)
+        let maxSheetH = max(180, bounds.height - topClearance)
+        let bottomSafe = max(safeAreaInsets.bottom, 8)
+        let desiredH = preferredSize.height + 24 + bottomSafe
+        let sheetH = min(maxSheetH, desiredH)
+        return CGRect(x: sheetX, y: max(topClearance, bounds.height - sheetH),
+                      width: sheetW, height: sheetH)
+    }
+
+    /// V163: Replicates the app's standard `showPenPanel` / `AccessoryBubble` architecture:
+    /// arrow popover anchored to the tapped row at normal sizes, modal dimmed bottom sheet
+    /// sliding up from the bottom at compact app sizes, Liquid Glass close button, and
+    /// reliable outside-tap / scroll-to-dismiss + button re-tap toggle.
     private func presentSettingsWindow(from source: UIView,
                                        makeWindow: @escaping (Bool) -> TemplateSettingsWindow) {
         dismissSettingsWindow(animated: false)
         guard bounds.width > 40, bounds.height > 40 else { return }
         let window = makeWindow(true)
         activeSettingsWindow = window
+        activeSettingsSource = source
         window.onClose = { [weak self] in
             self?.dismissSettingsWindow(animated: true)
+        }
+        window.onContentSizeChange = { [weak self] in
+            self?.layoutSettingsBubble(animated: true)
         }
 
         let bubble = AccessoryBubble(frame: .zero)
@@ -1359,21 +1371,118 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         bubble.contentView.contentInsetAdjustmentBehavior = .never
         bubble.contentView.contentOffset = .zero
         bubble.contentView.addSubview(window)
+        bubble.onSheetDismiss = { [weak self] in
+            self?.dismissSettingsWindow(animated: true)
+        }
+        bubble.onSheetDragProgress = { [weak self] progress in
+            self?.settingsSheetBackdrop.alpha = max(0, min(1, 1 - progress))
+        }
+        addSubview(bubble)
+        settingsBubble = bubble
+        layoutSettingsBubble(animated: false)
 
-        let contentSize = window.bounds.size
-        let width = min(contentSize.width + 8, bounds.width - 24)
+        if bubble.isBottomSheet {
+            settingsSheetBackdrop.frame = bounds
+            settingsSheetBackdrop.isHidden = false
+            settingsSheetBackdrop.isUserInteractionEnabled = true
+            bringSubviewToFront(settingsSheetBackdrop)
+            bringSubviewToFront(bubble)
+            settingsSheetBackdrop.alpha = 0
+            bubble.alpha = 1
+            bubble.transform = CGAffineTransform(translationX: 0, y: bubble.frame.height + 24)
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.88, initialSpringVelocity: 0.14,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.settingsSheetBackdrop.alpha = 1
+                bubble.transform = .identity
+            }
+        } else {
+            settingsSheetBackdrop.isHidden = true
+            settingsSheetBackdrop.alpha = 0
+            settingsSheetBackdrop.isUserInteractionEnabled = false
+            bringSubviewToFront(bubble)
+            bubble.pinAnimationToPointer()
+            bubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                bubble.alpha = 1
+                bubble.transform = .identity
+            }
+        }
+    }
+
+    private func layoutSettingsBubble(animated: Bool) {
+        guard let bubble = settingsBubble, let window = activeSettingsWindow,
+              let source = activeSettingsSource,
+              bounds.width > 40, bounds.height > 40 else { return }
+        if bubble.isInteractivelyDraggingSheet { return }
+        let isSheet = usesBottomSheetSettings
+        let wasSheet = bubble.isBottomSheet
+        bubble.isBottomSheet = isSheet
+        let prefSize = window.preferredWindowSize
+
+        if isSheet {
+            let target = settingsBottomSheetFrame(preferredSize: prefSize)
+            let bodyH = max(1, target.height - 18)
+            let innerW = max(1, target.width - 8)
+            let panelW = min(prefSize.width, innerW)
+            let panelX = floor((target.width - panelW) * 0.5)
+            let panelHeight = prefSize.height
+            let panelFrame = CGRect(x: panelX, y: 0, width: panelW, height: panelHeight)
+            let allowScroll = panelHeight > bodyH + 1
+            let contentSize = CGSize(width: target.width, height: max(bodyH, panelHeight))
+            if !wasSheet {
+                settingsSheetBackdrop.frame = bounds
+                settingsSheetBackdrop.isHidden = false
+                settingsSheetBackdrop.isUserInteractionEnabled = true
+                settingsSheetBackdrop.alpha = 1
+                bringSubviewToFront(settingsSheetBackdrop)
+                bringSubviewToFront(bubble)
+            }
+            let applySheet = {
+                bubble.resetAnchorToCenter()
+                bubble.setAnchorSafeFrame(target)
+                bubble.contentView.contentSize = contentSize
+                bubble.contentView.isScrollEnabled = allowScroll
+                bubble.contentView.alwaysBounceVertical = allowScroll
+                if !allowScroll && bubble.contentView.contentOffset.y != 0 {
+                    bubble.contentView.contentOffset = .zero
+                }
+                window.frame = panelFrame
+                bubble.layoutIfNeeded()
+                window.layoutIfNeeded()
+            }
+            if animated {
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction],
+                               animations: applySheet)
+            } else {
+                applySheet()
+            }
+            return
+        }
+
+        if wasSheet {
+            settingsSheetBackdrop.isHidden = true
+            settingsSheetBackdrop.alpha = 0
+            settingsSheetBackdrop.isUserInteractionEnabled = false
+        }
+
+        let width = min(prefSize.width + 8, bounds.width - 24)
         let pointerReserve: CGFloat = 12
         let bottomBreath: CGFloat = 4
-        let desiredHeight = contentSize.height + pointerReserve + bottomBreath
+        let desiredHeight = prefSize.height + pointerReserve + bottomBreath
         let anchor = source.convert(source.bounds, to: self)
-        let minY: CGFloat = 12
-        let bottomLimit = bounds.height - 12
+        let minY = max(12, safeAreaInsets.top + 5)
+        let bottomLimit = bounds.height - max(safeAreaInsets.bottom, 12) - 8
         let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
         let spaceAbove = max(0, (anchor.minY - 9) - minY)
         let below: Bool
         if spaceBelow >= desiredHeight { below = true }
         else if spaceAbove >= desiredHeight { below = false }
-        else { below = spaceBelow > spaceAbove }
+        else { below = spaceBelow >= spaceAbove }
         let available = max(120, below ? spaceBelow : spaceAbove)
         let height = min(desiredHeight, available)
         let maxY = max(minY, bottomLimit - height)
@@ -1381,82 +1490,112 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let y = min(maxY, max(minY, below ? anchor.maxY + 9 : anchor.minY - height - 9))
         let target = CGRect(x: x, y: y, width: width, height: height)
 
-        bubble.pointerEdge = below ? .top : .bottom
-        bubble.pointerX = anchor.midX - target.minX
-        bubble.pointerY = 0
         let bodyHeight = max(1, height - pointerReserve)
         let panelWidth = max(1, width - 8)
-        let contentNeededH = bottomBreath + contentSize.height
+        let contentNeededH = bottomBreath + prefSize.height
         let allowScroll = contentNeededH > bodyHeight + 1
-        bubble.contentView.contentSize = CGSize(width: width,
-                                                height: allowScroll ? contentNeededH : bodyHeight)
-        bubble.contentView.isScrollEnabled = allowScroll
-        bubble.contentView.alwaysBounceVertical = allowScroll
-        window.frame = CGRect(x: 4, y: 0, width: panelWidth, height: contentSize.height)
-        if !allowScroll {
-            let swipe = UISwipeGestureRecognizer(target: self,
-                                                 action: #selector(settingsBubbleSwipedDown(_:)))
-            swipe.direction = .down
-            bubble.contentView.addGestureRecognizer(swipe)
+        let applyPopover = {
+            bubble.pointerEdge = below ? .top : .bottom
+            bubble.pointerX = anchor.midX - target.minX
+            bubble.pointerY = 0
+            bubble.contentView.contentSize = CGSize(width: width,
+                                                    height: allowScroll ? contentNeededH : bodyHeight)
+            bubble.contentView.isScrollEnabled = allowScroll
+            bubble.contentView.alwaysBounceVertical = allowScroll
+            if !allowScroll && bubble.contentView.contentOffset.y != 0 {
+                bubble.contentView.contentOffset = .zero
+            }
+            window.frame = CGRect(x: 4, y: 0, width: panelWidth, height: prefSize.height)
+            bubble.setAnchorSafeFrame(target)
+            bubble.layoutIfNeeded()
+            window.layoutIfNeeded()
         }
-        addSubview(bubble)
-        // V89 order: frame at identity transform BEFORE any scale animation,
-        // then pin the anchor to the pointer arrow so open/close unfold cleanly.
-        bubble.setAnchorSafeFrame(target)
-        bubble.pinAnimationToPointer()
-        settingsBubble = bubble
-        hostedPanelOpenedAt = CACurrentMediaTime()
-
-        bubble.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
-        UIView.animate(withDuration: 0.24, delay: 0,
-                       usingSpringWithDamping: 0.84, initialSpringVelocity: 0.06,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            bubble.alpha = 1
-            bubble.transform = .identity
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: applyPopover)
+        } else {
+            applyPopover()
         }
-    }
-
-    @objc private func settingsBubbleSwipedDown(_ gesture: UISwipeGestureRecognizer) {
-        guard gesture.state == .ended, settingsBubble != nil else { return }
-        dismissSettingsWindow(animated: true)
     }
 
     private func dismissSettingsWindow(animated: Bool) {
         guard let bubble = settingsBubble else {
             settingsBubble = nil
             activeSettingsWindow = nil
+            activeSettingsSource = nil
+            settingsSheetBackdrop.isHidden = true
+            settingsSheetBackdrop.alpha = 0
+            settingsSheetBackdrop.isUserInteractionEnabled = false
             return
         }
+        let wasSheet = bubble.isBottomSheet
         settingsBubble = nil
         activeSettingsWindow = nil
+        activeSettingsSource = nil
         bubble.isUserInteractionEnabled = false
-        let finish = {
+        settingsSheetBackdrop.isUserInteractionEnabled = false
+        let finish = { [weak self] in
             bubble.contentView.subviews.forEach { $0.removeFromSuperview() }
             bubble.removeFromSuperview()
+            if self?.settingsBubble == nil {
+                self?.settingsSheetBackdrop.isHidden = true
+                self?.settingsSheetBackdrop.alpha = 0
+            }
         }
-        guard animated else { finish(); return }
-        UIView.animate(withDuration: 0.16, delay: 0,
-                       options: [.beginFromCurrentState, .curveEaseIn]) {
-            bubble.alpha = 0
-            bubble.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
-        } completion: { _ in finish() }
+        guard animated else {
+            finish()
+            return
+        }
+        if wasSheet {
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           usingSpringWithDamping: 0.92, initialSpringVelocity: 0.1,
+                           options: [.beginFromCurrentState, .curveEaseIn]) {
+                self.settingsSheetBackdrop.alpha = 0
+                bubble.transform = CGAffineTransform(translationX: 0, y: bubble.frame.height + 24)
+            } completion: { _ in finish() }
+        } else {
+            bubble.pinAnimationToPointer()
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseIn]) {
+                bubble.alpha = 0
+                bubble.transform = CGAffineTransform(scaleX: 0.84, y: 0.84)
+            } completion: { _ in finish() }
+        }
     }
 
-    /// V161: external teardown (overlay dismissed, pen panel closed) — the
-    /// bubble dies with the overlay, but the toggle state resets too.
     func hostedSettingsPanelClosedExternally() {
-        settingsBubble = nil
-        activeSettingsWindow = nil
+        dismissSettingsWindow(animated: false)
     }
 
-    /// V158 (P6): "irgendwo was anderes machen schließt das kleine Fenster" —
-    /// a tap anywhere in the overlay card (outside the hosted window) closes
-    /// it. The window that was just opened is never closed by its own opening
-    /// tap.
-    @objc private func settingsBubbleOutsideTapped() {
-        guard activeSettingsWindow != nil else { return }
-        guard CACurrentMediaTime() - hostedPanelOpenedAt > 0.35 else { return }
+    @objc private func settingsSheetBackdropTapped() {
         dismissSettingsWindow(animated: true)
+    }
+
+    @objc private func settingsBubbleOutsideTapped() {
+        guard settingsBubble != nil else { return }
+        dismissSettingsWindow(animated: true)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldReceive touch: UITouch) -> Bool {
+        guard let bubble = settingsBubble else { return false }
+        if let view = touch.view {
+            if view.isDescendant(of: bubble) { return false }
+            if view.isDescendant(of: sizeRowButton) ||
+               view.isDescendant(of: orientationRowButton) ||
+               view.isDescendant(of: lineThicknessRowButton) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if scrollView === bodyScrollView, settingsBubble != nil {
+            dismissSettingsWindow(animated: true)
+        }
     }
 
     @objc private func openSizeWindow() {
@@ -1584,6 +1723,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     @objc private func borderlessSwitchChanged() {
+        dismissSettingsWindow(animated: true)
         selectedBorderless = !borderlessSwitch.isOn
         refreshHeroAndSettings(animated: false)
         refreshAllCategoryPreviews()
@@ -2727,6 +2867,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let lightH = max(contentRect.height - lightStartY, innerY)
         templatesLightSection.frame = CGRect(x: 0, y: lightStartY, width: panelW, height: lightH)
         bodyScrollView.contentSize = CGSize(width: panelW, height: lightStartY + lightH)
+        settingsSheetBackdrop.frame = bounds
+        if settingsBubble != nil {
+            layoutSettingsBubble(animated: false)
+        }
     }
 
     private func layoutSettingsGroup(x: CGFloat, y: CGFloat, width: CGFloat,
@@ -2989,6 +3133,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     @objc private func enterEditModeTapped() {
+        dismissSettingsWindow(animated: true)
         transitionMode(to: .edit, animated: true)
     }
 

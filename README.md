@@ -1,14 +1,30 @@
-# GoodNotesBetaV162 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV163 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV162.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV162.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV163.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV163.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 163
+
+- **Pan/Zoom ohne Zurückspringen:**
+  - Einheitliche Besitzlogik: `syncFingerScrollViewGeometry` wird während `ownedNavigationActive`, `ownedMotionLink` und `ownedGlideLink` blockiert; `scrollViewDidScroll` und `scrollViewDidZoom` schreiben keinen konkurrierenden `contentOffset` und starten keinen zweiten Release-Follower mehr.
+  - `handleOwnedPan` erkennt Fingeranzahl-Wechsel (`ownedPanTouchCount`) und rebased das Delta vor dem ersten Centroid-Sprung beim Wechsel zwischen Ein- und Zweifinger-Geste; `stableHorizontalSpan` nutzt kontinuierliche Sichtband-Hüllen ohne Mittensprünge.
+- **Zoom-Ansicht & Übersicht:**
+  - `autoAdvanceReturnLines` liegt in `bluePreviewContainer.layer` mit `zPosition = 50` zuverlässig über dem Vorschau-Bild und Tint-Overlay und aktualisiert sich nach dem Einblenden.
+  - Linke und rechte Rücksprunglinie (`onDragMarginLineX` / `onDragRightMarginLineX`) berechnen `marginPageOffset` / `rightMarginPageOffset` erst nach `clampMarginLine`, sodass die linke Linie die rechte niemals verschiebt.
+  - `secondaryZoomPageTemplateView` rendert die zweite sichtbare Seite im Zoom-Bereich mit scharfem `CATiledLayer`; `ensureZoomCommittedSlice` und `scheduleZoomVectorCrispUp` erzwingen volle Zielauflösung (`max(2.0, screen.scale)`), sobald der Ausschnitt die 1600-px-Seiten-Bitmap übersteigt.
+  - Strikte Seitenbegrenzung beim Zeichnen im Zoom-Bereich (`beginZoomAreaPencilTouch`, `normalizedFromZoomAreaScreenPoint`, `drawZoomAreaLiveStroke`): kein Schreiben über Seitenränder hinweg.
+  - `ensureZoomBoxVisibleInOverview` nutzt den einheitlichen DisplayLink-Glide (`startOwnedGlide` / `applyOwnedFrame`) und ausreichende Zoom-View-Insets (`restingFingerScrollViewInsets`), sodass die Box auch voll herausgezoomt sauber ins Sichtfeld gleitet.
+- **Vorlagen-Einstellungsfenster (`TemplateSettingsWindows` & `MoreTemplatesOverlayView`):**
+  - Kompakte Fenstergrößen (`TemplateSizeWindow` `316×316` / `316×384` dynamisch für „Eigene Größe“, `TemplateOrientationWindow` `280×196`, `TemplateThicknessWindow` `312×284`) mit einheitlichem `54 pt`-Header (`GlassCloseButton`).
+  - Adaptive Darstellung als verankerte `AccessoryBubble`-Sprechblase oder abgedunkeltes Bottom-Sheet (`usesBottomSheetSettings` bei kompakter Breite/Höhe) inklusive Außerhalb-Tippen, Scroll-Dismiss und dynamischem Resize.
+- Kein iPad-Laufzeittest in dieser Sandbox; die quellseitigen Prüfungen verifizieren Swift-Syntax/SIL, Geometrie-, Physik- und Versionsverträge.
 
 ## Neu in Version 162
 
