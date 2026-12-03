@@ -682,14 +682,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lassoLiveEditedStrokeIDs: Set<UUID> = []
     private var lastShapePreviewTime: TimeInterval = 0
     private var previewShape: InkShape?
-    /// V155 (P7 Draw Shape): close-confirmation state. A freehand contour that
-    /// returns to its start point is only closed after the user explicitly
-    /// confirms the "Geschlossene Form?" prompt — V154 and earlier closed it
-    /// automatically without asking. Strictly per-stroke; the live shape
-    /// preview and the recognition of all following strokes are unaffected.
-    private var shapeClosePromptStrokeID: UUID?
-    private var shapeCloseUserAnswer: Bool?
-    private var shapeClosePromptShown = false
     private var fingerDown: [UITouch: CGPoint] = [:]
     private var outsidePencilDown: [UITouch: CGPoint] = [:]
     private var fingerHoldTimer: Timer?
@@ -5153,64 +5145,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return false
     }
 
-    /// V155 (P7 Draw Shape): shows the "Geschlossene Form?" confirmation once
-    /// per stroke, exactly when the freehand contour satisfies the old
-    /// auto-close condition (end within 10 pt of the start, extent > 24 pt,
-    /// >= 8 samples) while no preset shape was recognised. The answer is
-    /// consumed by `recordCompletedGesture` at pen lift; an unanswered prompt
-    /// resolves as "keep open" — the genuine contour is never closed behind
-    /// the user's back again, and every following stroke is recognised as
-    /// usual.
-    private func maybePromptShapeCloseIfNeeded() {
-        guard tool == .drawShape,
-              !shapeClosePromptShown,
-              activePencil != nil,
-              pages.indices.contains(activePageIndex),
-              liveRawSamples.count >= 8 else { return }
-        guard let first = liveRawSamples.first?.point,
-              let last = liveRawSamples.last?.point else { return }
-        let frame = pageFrame
-        guard frame.width > 1 else { return }
-        let distance = hypot((last.x - first.x) * frame.width,
-                             (last.y - first.y) * frame.height)
-        guard distance < 10 else { return }
-        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
-        for sample in liveRawSamples {
-            minX = min(minX, sample.point.x)
-            maxX = max(maxX, sample.point.x)
-            minY = min(minY, sample.point.y)
-            maxY = max(maxY, sample.point.y)
-        }
-        let reach = max((maxX - minX) * frame.width, (maxY - minY) * frame.height)
-        guard reach > 24 else { return }
-        guard let lastIdx = pages[activePageIndex].strokes.indices.last else { return }
-        shapeClosePromptShown = true
-        shapeClosePromptStrokeID = pages[activePageIndex].strokes[lastIdx].id
-        shapeCloseUserAnswer = nil
-        let prompt = ShapeClosePromptViewController()
-        prompt.onAnswer = { [weak self] confirmed in
-            guard let self else { return }
-            self.shapeCloseUserAnswer = confirmed
-            if self.penPanel is ShapeClosePromptViewController {
-                self.closePenPanel(animated: true)
-            }
-        }
-        let anchor = CGPoint(x: frame.minX + first.x * frame.width,
-                             y: frame.minY + first.y * frame.height)
-        showPenPanel(prompt, from: self, anchorPointInSelf: anchor)
-    }
-
-    /// V155 (P7): resolve + tear down the close prompt (pen lift or a new
-    /// stroke always clears it — the question is strictly per-stroke).
-    private func dismissShapeClosePrompt() {
-        if penPanel is ShapeClosePromptViewController {
-            closePenPanel(animated: false)
-        }
-        shapeClosePromptStrokeID = nil
-        shapeCloseUserAnswer = nil
-        shapeClosePromptShown = false
-    }
-
     private func recordCompletedGesture() {
         guard let before = pendingHistoryBefore else { return }
         pendingHistoryBefore = nil
@@ -5245,15 +5179,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     connectedLinePairs: existingLinePairs))
             } else if nearStart, recognized == nil ||
                 recognized?.kind == .line || recognized?.kind == .curve {
-                // V155 (P7): a narrow closed contour is ONLY closed after the
-                // user confirmed the "Geschlossene Form?" prompt. Unanswered or
-                // declined → the genuine open contour is kept, and later
-                // strokes keep being recognised as usual.
-                if shapeCloseUserAnswer == true,
-                   shapeClosePromptStrokeID == page.strokes[index].id {
-                    page.strokes[index].isClosedFragment = true
-                    page.strokes[index].wasPrecisionClipped = true
-                }
+                // V156 (P7): The close-confirmation bubble is removed
+                // entirely on user request. A freehand contour that returns
+                // to its start point closes automatically again — exactly the
+                // proven V154 behaviour, with no prompt, no extra state, and
+                // nothing interrupting the drawing flow.
+                page.strokes[index].isClosedFragment = true
+                page.strokes[index].wasPrecisionClipped = true
             } else if var recognized {
                 if recognized.kind == .polyline {
                     let corners = ShapeChains.strongCorners(recognized.vertices,
@@ -5310,8 +5242,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // A connected Draw Shape chain is committed as ONE undo step from
         // the pre-gesture snapshot; unrelated ink remains independent.
         previewShape = nil
-        // V155 (P7): the close question is resolved with this stroke.
-        dismissShapeClosePrompt()
         guard before != page.strokes else { return }
         // Keep the pre-gesture cache intact until touchesEnded can rebake the
         // eraser's dirty region. A rejected partial rebake still fully rebuilds.
@@ -11106,7 +11036,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // bubble (same AccessoryBubble as the pen & eraser panels), anchored
         // to the row that opened them — no more dimmed centered modal card.
         overlay.settingsWindowHost = { [weak self] panel, source in
-            self?.showPenPanel(panel, from: source)
+            // V156 (P6): report the attach result — a refused bubble must
+            // open the in-overlay card fallback in the same turn.
+            self?.showPenPanel(panel, from: source) ?? false
         }
         overlay.onConfirm = { [weak self] descriptor in
             guard let self else { return }
@@ -12493,12 +12425,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // pointer geometry, shadow and animation as the eraser and Lasso windows.
     // Adding a child VC preserves its native UIKit controls and modal alerts,
     // without UIPopoverPresentationController intercepting Bar-2 taps.
+    /// V156 (P6): returns whether the panel was actually attached to the shared
+    /// bubble. A silent `return` here used to leave callers (the template
+    /// settings windows) with no feedback that nothing opened — the overlay now
+    /// falls back to its in-card window immediately on `false`.
+    @discardableResult
     private func showPenPanel(_ panel: UIViewController & BubbleHostedPanel,
                               from source: UIView, forSelection: Bool = false,
                               forBar2Anchor: Bool = false,
-                              anchorPointInSelf: CGPoint? = nil) {
+                              anchorPointInSelf: CGPoint? = nil) -> Bool {
         guard penPanel == nil,
-              let owner = nearestViewController() ?? window?.rootViewController else { return }
+              let owner = nearestViewController() ?? window?.rootViewController else { return false }
         closePopover(animated: false)
         penBubbleEpoch += 1
         penPanel = panel
@@ -12550,6 +12487,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.penBubble.transform = .identity
             }
         }
+        return true
     }
 
     private func layoutPenPanel(animated: Bool) {
@@ -16767,10 +16705,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V107 (#7): In mixed-width documents, gently guide `contentOffset.x` into the currently
         // visible pages' horizontal envelope when scrolling vertically from a wide page to a
         // narrower page so the user is never stranded out in gray void!
+        // V156 (P1): Owned motion clamps x against the SAME stable envelope on EVERY frame
+        // (`ownedLimits`). This legacy guide must never fight that model on a deferred scroll
+        // callback — two writers pulling x in different ways is exactly the "yanked sideways /
+        // resistance in the middle" feeling. While the app owns the motion, this block stays out.
         if !syncingFingerScrollView, pages.count > 1,
            !scrollView.isZooming, !scrollView.isZoomBouncing,
            !isNativeReleaseMotion,
            !nativePaperMotionActive, !paperMotionOwnsConsumers,
+           !ownedNavigationActive, ownedMotionLink == nil,
            pageSize.width > 0, canvasRect.width > 0 {
             let curZoom = max(1, scrollView.zoomScale)
             let hRange = horizontalOffsetRange(forVerticalOffset: scrollView.contentOffset.y,
@@ -21986,11 +21929,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         pages[activeIdx].strokes[lastIdx].samples, pageWidth: pageFrame.width)
                     // V88 (#14): Live Draw Shape preview without mid-stroke snapping or haptics.
                     previewShape = recognized
-                    // V155 (P7): ask BEFORE the lift decides — once the drawn
-                    // contour reaches its start point, the "Geschlossene Form?"
-                    // prompt appears (once per stroke) instead of the old
-                    // silent auto-close.
-                    maybePromptShapeCloseIfNeeded()
                 } else if allowShapeHold && tool != .drawShape && penSettings.options(activePenFamily).drawAndHold && tool != .tape {
                     scheduleShapeHold(at: update.location(in: self))
                 }
@@ -22573,8 +22511,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 heldShape = nil
                 previewShape = nil
                 lastShapePreviewTime = 0
-                // V155 (P7): a new stroke always clears a leftover close prompt.
-                dismissShapeClosePrompt()
                 lastSnapAnchor = nil
                 lastFeedbackSnapAnchor = nil
                 // V95: Never snap normal freehand fineliner touch-downs onto

@@ -1369,7 +1369,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     /// the app's shared arrow bubble (the same AccessoryBubble as the pen &
     /// eraser panels) anchored to the row that opened them, instead of the
     /// old dimmed centered modal card.
-    var settingsWindowHost: ((UIViewController & BubbleHostedPanel, UIView) -> Void)?
+    /// V156 (P6): the closure reports whether the bubble actually took the
+    /// panel — a refused attach must trigger the in-overlay card fallback
+    /// immediately instead of leaving the option silently unreachable.
+    var settingsWindowHost: ((UIViewController & BubbleHostedPanel, UIView) -> Bool)?
 
     private var hostedSettingsPanel: TemplateSettingsBubblePanel?
 
@@ -1402,26 +1405,41 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         if let host = settingsWindowHost {
             // V154 (P6): arrow-bubble presentation.
             let panel = TemplateSettingsBubblePanel(content: window)
-            hostedSettingsPanel = panel
             window.onClose = { [weak self] in
                 self?.activeSettingsWindow = nil
                 self?.hostedSettingsPanel = nil
             }
-            host(panel, source)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.hostedSettingsPanel === panel else { return }
-                if panel.view.superview == nil {
-                    self.hostedSettingsPanel = nil
-                    let fallback = makeWindow(false)
-                    self.activeSettingsWindow = fallback
-                    fallback.onClose = { [weak self] in self?.activeSettingsWindow = nil }
-                    fallback.present(in: self)
+            // V156 (P6): the host reports the attach SYNCHRONOUSLY. A refusal
+            // (stale close animation in flight, missing host view controller)
+            // used to be silent; the card fallback now opens in the SAME turn
+            // instead of waiting for the next main-loop verification. The
+            // async check below still catches a panel detached right after a
+            // successful attach.
+            if host(panel, source) {
+                hostedSettingsPanel = panel
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.hostedSettingsPanel === panel else { return }
+                    if panel.view.superview == nil {
+                        self.presentSettingsFallback(makeWindow)
+                    }
                 }
+            } else {
+                presentSettingsFallback(makeWindow)
             }
             return
         }
         window.onClose = { [weak self] in self?.activeSettingsWindow = nil }
         window.present(in: self)
+    }
+
+    /// V156 (P6): non-hosted card window inside the overlay — the guaranteed
+    /// reachable presentation whenever the shared bubble cannot take the panel.
+    private func presentSettingsFallback(_ makeWindow: (Bool) -> TemplateSettingsWindow) {
+        hostedSettingsPanel = nil
+        let fallback = makeWindow(false)
+        activeSettingsWindow = fallback
+        fallback.onClose = { [weak self] in self?.activeSettingsWindow = nil }
+        fallback.present(in: self)
     }
 
     private func dismissSettingsWindow(animated: Bool) {
