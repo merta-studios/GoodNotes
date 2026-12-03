@@ -1,6 +1,6 @@
 **Aktuelle Version: 150** (`VERSION` ist maßgeblich). Finger-Taps, Einfüge-Seitenfokus und Zoom-Rand angepasst; Seitengrößen/Stiftdicken noch offen, iPad-Test ausstehend.
 
-| 150 (aktiv) | `GoodNotesBetaV150.swiftpm` | PR wird ergänzt | Finger-Taps, Seitenfokus beim Einfügen und Zoom-Randlinien angepasst; native Zoom-Callbacks abgegrenzt. Größenabhängige Stiftdicken noch offen; kein iPad-Laufzeittest. |
+| 150 (aktiv) | `GoodNotesBetaV150.swiftpm` | [#212](https://github.com/merta-studios/GoodNotes/pull/212) | Finger-Taps, Seitenfokus beim Einfügen und Zoom-Randlinien angepasst; native Zoom-Callbacks abgegrenzt. Größenabhängige Stiftdicken noch offen; kein iPad-Laufzeittest. |
 | 149 | `GoodNotesBetaV149.swiftpm` | [#211](https://github.com/merta-studios/GoodNotes/pull/211) | Grüne Zoom-Vorschau, alte Hintergrund-Kacheln beim Vorlagenwechsel ausgetauscht und Anfangslayout vor Geste synchronisiert; keine Änderung des Qualitätswegs passiver Seiten. Kein iPad-Laufzeittest. |
 | 148 | `GoodNotesBetaV148.swiftpm` | [#210](https://github.com/merta-studios/GoodNotes/pull/210) | Pencil/Rückfederung, Gestentrennung, Übersicht, Dokumentrand und Auto-Advance angepasst; Startgeometrie vor erster Geste aktualisiert. Kein iPad-Laufzeittest. |
 | 147 | `GoodNotesBetaV147.swiftpm` | [#209](https://github.com/merta-studios/GoodNotes/pull/209) | Thread-Verletzung aus zwei iPad-Crashberichten adressiert; initiale Layout-/Metal-Geometrie abgesichert. Kein iPad-Laufzeittest. |
