@@ -29,7 +29,7 @@ struct ZoomViewState {
  static let edgeOverhangFraction:Double = 0.5
  var zoomRectDoc=CGRect(x:0.6,y:0.2,width:0.3,height:0.15)
  var autoAdvanceEnabled=true, autoAdvancePreviewActive=false, autoAdvanceIsNextLine=false
- var autoAdvanceTargetXDoc:Double=0, autoAdvanceTargetYDoc:Double=0, marginXDoc:Double=0
+ var autoAdvanceTargetXDoc:Double=0, autoAdvanceTargetYDoc:Double=0, marginXDoc:Double=0, autoAdvancePreviewFraction:Double=0.35
  func canShiftRight(docMaxX:Double)->Bool { zoomRectDoc.maxX < docMaxX + zoomRectDoc.width * 0.5 - 0.002 }
  func effectiveReturnLineStepNorm(docWidthMM:Double, automaticStep:Double?)->Double { 0.1 }
 ''' + fn + '''
@@ -40,7 +40,19 @@ precondition(!a.autoAdvanceIsNextLine && a.autoAdvanceTargetYDoc == 0.2)
 var b=ZoomViewState()
 b.zoomRectDoc=CGRect(x:0.75,y:0.2,width:0.3,height:0.15)
 precondition(b.updateAutoAdvanceAfterStroke(lastWrittenMaxXDoc:0.95, activePageMinX:0, activePageMaxX:1, docHeightNorm:2))
-precondition(!b.autoAdvanceIsNextLine && b.autoAdvanceTargetYDoc == 0.2)
+precondition(b.autoAdvanceIsNextLine && b.autoAdvanceTargetYDoc > 0.2)
+precondition(abs(b.autoAdvancePreviewFraction - 0.35 * (0.25 / 0.3)) < 0.000001)
+var before=ZoomViewState()
+before.zoomRectDoc=CGRect(x:0.75,y:0.2,width:0.3,height:0.15)
+precondition(!before.updateAutoAdvanceAfterStroke(lastWrittenMaxXDoc:0.80, activePageMinX:0, activePageMaxX:1, docHeightNorm:2))
+var narrow=ZoomViewState()
+narrow.zoomRectDoc=CGRect(x:0.90,y:0.2,width:0.3,height:0.15)
+precondition(narrow.updateAutoAdvanceAfterStroke(lastWrittenMaxXDoc:0.96, activePageMinX:0, activePageMaxX:1, docHeightNorm:2))
+precondition(narrow.autoAdvanceIsNextLine && narrow.autoAdvancePreviewFraction < b.autoAdvancePreviewFraction)
+var line=ZoomViewState()
+line.zoomRectDoc=CGRect(x:0.5,y:0.2,width:0.3,height:0.15)
+precondition(line.updateAutoAdvanceAfterStroke(lastWrittenMaxXDoc:0.65, activePageMinX:0, activePageMaxX:0.75, docHeightNorm:2))
+precondition(line.autoAdvanceIsNextLine)
 var c=ZoomViewState()
 c.zoomRectDoc=CGRect(x:0.75,y:0.2,width:0.3,height:0.15)
 precondition(c.updateAutoAdvanceAfterStroke(lastWrittenMaxXDoc:1, activePageMinX:0, activePageMaxX:1, docHeightNorm:2))

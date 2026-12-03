@@ -32,6 +32,7 @@ struct ZoomViewState {
     var autoAdvanceTargetYDoc: CGFloat = 0.0
     /// True when the blue box is previewing the next line (at the right page edge, matching Enter).
     var autoAdvanceIsNextLine: Bool = false
+    var autoAdvancePreviewFraction: CGFloat = 0.35
 
     /// V106 (#6): Persisted Enter/next-line vertical jump distance in centimeters (`0.1 cm`…`5.0 cm`).
     var returnLineHeightCM: CGFloat = {
@@ -130,7 +131,7 @@ struct ZoomViewState {
     }
 
     func effectiveDocMaxX(docMaxX: CGFloat) -> CGFloat {
-        min(docMaxX, max(rightMarginXDoc, docMaxX - 0.0001))
+        min(docMaxX, rightMarginXDoc)
     }
 
     func canShiftLeft(docMinX: CGFloat = 0.0) -> Bool {
@@ -195,7 +196,7 @@ struct ZoomViewState {
     /// right next to the user's last written ink at ~25% from the left edge, or previewing
     /// the start of the next line when the user reached the right page edge).
     func autoAdvancePreviewDocRect() -> CGRect {
-        let previewW = zoomRectDoc.width * 0.35
+        let previewW = zoomRectDoc.width * autoAdvancePreviewFraction
         return CGRect(x: autoAdvanceTargetXDoc,
                       y: autoAdvanceTargetYDoc,
                       width: previewW,
@@ -219,51 +220,29 @@ struct ZoomViewState {
             autoAdvanceIsNextLine = false
             return false
         }
-        let previewW = zoomRectDoc.width * 0.35
-        // The box reaching the edge is not the same as the writing reaching it.
-        // Keep the continuation preview on this line until ink reaches the edge.
-        let atRightEdge = zoomRectDoc.maxX >= activePageMaxX &&
-            lastWrittenMaxXDoc >= activePageMaxX - min(0.002, zoomRectDoc.width * 0.02)
-        if atRightEdge {
+        let visibleFraction = min(1, max(0, (activePageMaxX - zoomRectDoc.minX) / max(0.00001, zoomRectDoc.width)))
+        autoAdvancePreviewFraction = 0.35 * visibleFraction
+        let previewW = zoomRectDoc.width * autoAdvancePreviewFraction
+        let edgeInsideBox = zoomRectDoc.maxX >= activePageMaxX
+        let written = max(0, lastWrittenMaxXDoc - zoomRectDoc.minX)
+        let writable = max(0, activePageMaxX - zoomRectDoc.minX)
+        // If the right return line is visible, the next line becomes available
+        // halfway across the remaining writable strip, not halfway across blank space.
+        if edgeInsideBox && writable > 0 && written >= writable * 0.5 {
             let nextY = zoomRectDoc.minY +
                 effectiveReturnLineStepNorm(docWidthMM: docWidthMM, automaticStep: automaticStep)
             let maxY = docHeightNorm - zoomRectDoc.height + zoomRectDoc.height * Self.edgeOverhangFraction
-            let clampedNextY = min(maxY, nextY)
-            // V116 (#7): Shift the new line a touch to the LEFT so the page's left edge
-            // stays visible and the user can write directly at the edge.
-            let edgeVisibleShift = zoomRectDoc.width * 0.035
-            let clampedMarginX = max(activePageMinX - edgeVisibleShift,
-                                     min(activePageMaxX - zoomRectDoc.width * 0.5,
-                                         marginXDoc - edgeVisibleShift))
-            autoAdvanceTargetXDoc = clampedMarginX
-            autoAdvanceTargetYDoc = clampedNextY
+            autoAdvanceTargetXDoc = max(activePageMinX - zoomRectDoc.width * 0.035,
+                min(activePageMaxX - zoomRectDoc.width * 0.5, marginXDoc - zoomRectDoc.width * 0.035))
+            autoAdvanceTargetYDoc = min(maxY, nextY)
             autoAdvanceIsNextLine = true
             autoAdvancePreviewActive = true
             return true
         }
-
-        guard canShiftRight(docMaxX: docMaxX) else {
+        guard !edgeInsideBox, canShiftRight(docMaxX: activePageMaxX) else {
             autoAdvancePreviewActive = false
             autoAdvanceIsNextLine = false
             return false
-        }
-
-        // V116 (#7): When the page edge already lies INSIDE the Zoom View and more than half
-        // of the still-visible paper strip is written, the next line starts inside the first
-        // 33 % of that remaining strip — so the last bit of the sheet stays writable instead
-        // of the box jumping past the edge.
-        let edgeInsideBox = zoomRectDoc.maxX >= activePageMaxX - 0.0005
-        if edgeInsideBox {
-            let remaining = max(0, activePageMaxX - zoomRectDoc.minX)
-            let written = max(0, lastWrittenMaxXDoc - zoomRectDoc.minX)
-            if remaining > zoomRectDoc.width * 0.02, written > remaining * 0.5 {
-                let target = zoomRectDoc.minX + remaining * 0.33
-                autoAdvanceTargetXDoc = min(target, activePageMaxX - zoomRectDoc.width * 0.5)
-                autoAdvanceTargetYDoc = zoomRectDoc.minY
-                autoAdvanceIsNextLine = false
-                autoAdvancePreviewActive = true
-                return true
-            }
         }
 
         // V106 (#6): Place written ink end at ~25% from the left edge of the blue box
@@ -317,6 +296,7 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
     private let marginHandleView = UIView()
     private let marginHandleIconView = UIImageView()
     private let rightMarginHandleView = UIView()
+    private let rightMarginHandleIconView = UIImageView()
 
     private lazy var boxPan = UIPanGestureRecognizer(target: self, action: #selector(handleBoxPan(_:)))
     private lazy var boxPinch = UIPinchGestureRecognizer(target: self, action: #selector(handleBoxPinch(_:)))
@@ -351,7 +331,6 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         rightMarginLineLayer.strokeColor = Self.darkGreen.withAlphaComponent(0.92).cgColor
         rightMarginLineLayer.lineWidth = 2.5
         rightMarginLineLayer.fillColor = UIColor.clear.cgColor
-        rightMarginLineLayer.lineDashPattern = [5, 3]
         layer.addSublayer(rightMarginLineLayer)
 
         boxLayer.strokeColor = Self.darkGreen.cgColor
@@ -387,6 +366,10 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         rightMarginHandleView.layer.shadowOffset = CGSize(width: 0, height: 1)
         rightMarginHandleView.isUserInteractionEnabled = false
         addSubview(rightMarginHandleView)
+        rightMarginHandleIconView.image = UIImage(named: "B03SideGrabberWhite", in: .module, compatibleWith: nil)?.withRenderingMode(.alwaysOriginal)
+        rightMarginHandleIconView.contentMode = .scaleAspectFit
+        rightMarginHandleIconView.isUserInteractionEnabled = false
+        rightMarginHandleView.addSubview(rightMarginHandleIconView)
 
         let bothTouchTypes: [NSNumber] = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
@@ -453,6 +436,7 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
                                              y: marginHandleCenter.y - 13,
                                              width: 26, height: 26)
 
+        rightMarginHandleIconView.frame = rightMarginHandleView.bounds.insetBy(dx: 4, dy: 4)
         boxLayer.path = UIBezierPath(roundedRect: greenBox, cornerRadius: 4).cgPath
         marginHandleView.frame = CGRect(x: marginHandleCenter.x - 13,
                                         y: marginHandleCenter.y - 13,
@@ -674,6 +658,8 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     private let lowerGrabber = UIView()
 
     // Auto-advance left-35% blue preview box
+    private var previewWidthFraction: CGFloat = 0.35
+    private let lowerReturnLines = CAShapeLayer()
     private let bluePreviewContainer = UIView()
     private let bluePreviewImageView = UIImageView()
     private let blueTintOverlay = UIView()
@@ -791,6 +777,10 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         zoomCanvasStage.addSubview(metalZoomCanvasView)
 
         zoomArea.addSubview(liveOverlay)
+        lowerReturnLines.strokeColor = UIColor(red: 0.08, green: 0.44, blue: 0.24, alpha: 0.92).cgColor
+        lowerReturnLines.lineWidth = 2.5
+        lowerReturnLines.fillColor = UIColor.clear.cgColor
+        zoomArea.layer.addSublayer(lowerReturnLines)
 
         // Left-35% Blue Auto-Advance Preview Overlay
         bluePreviewContainer.isHidden = true
@@ -1103,13 +1093,39 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         liveOverlay.setNeedsDisplay()
     }
 
+    func updateReturnLines(left: CGFloat, right: CGFloat, pageMinY: CGFloat, pageMaxY: CGFloat,
+                           docRect: CGRect, previewFraction: CGFloat) {
+        previewWidthFraction = max(0, min(0.35, previewFraction))
+        layoutBluePreview()
+        let w = zoomArea.bounds.width, h = zoomArea.bounds.height
+        guard docRect.width > 0, docRect.height > 0, w > 0, h > 0 else { lowerReturnLines.path = nil; return }
+        let y1 = max(0, (pageMinY - docRect.minY) / docRect.height * h)
+        let y2 = min(h, (pageMaxY - docRect.minY) / docRect.height * h)
+        let path = UIBezierPath()
+        if y2 > y1 {
+            for x in [left, right] {
+                let px = (x - docRect.minX) / docRect.width * w
+                if px >= 0 && px <= w {
+                    path.move(to: CGPoint(x: px, y: y1))
+                    path.addLine(to: CGPoint(x: px, y: y2))
+                }
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lowerReturnLines.frame = zoomArea.bounds
+        lowerReturnLines.path = path.cgPath
+        CATransaction.commit()
+    }
+
     private func layoutBluePreview() {
         let w = zoomArea.bounds.width
         let h = zoomArea.bounds.height
-        let pw = floor(w * 0.35)
+        let pw = floor(w * previewWidthFraction)
         bluePreviewContainer.frame = CGRect(x: 0, y: 0, width: pw, height: h)
         bluePreviewImageView.frame = bluePreviewContainer.bounds
         blueTintOverlay.frame = bluePreviewContainer.bounds
+        bluePreviewCloseButton.isHidden = pw < 38
         bluePreviewCloseButton.setRestingFrame(CGRect(x: max(4, pw - 30), y: 6, width: 24, height: 24))
     }
 
@@ -1323,7 +1339,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             // Do not intercept taps on the blue preview's own close button.
             if isBluePreviewVisible {
                 let locInBlue = touch.location(in: bluePreviewContainer)
-                if bluePreviewCloseButton.frame.insetBy(dx: -6, dy: -6).contains(locInBlue) {
+                if !bluePreviewCloseButton.isHidden && bluePreviewCloseButton.frame.insetBy(dx: -6, dy: -6).contains(locInBlue) {
                     continue
                 }
             }
