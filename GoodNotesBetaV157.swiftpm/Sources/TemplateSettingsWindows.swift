@@ -9,11 +9,11 @@ import UIKit
 /// Shared chrome: dimmed backdrop + small rounded card with a title row and a
 /// liquid-glass close button. Subclasses fill `contentView`.
 ///
-/// V154 (P6): In hosted mode (`isHosted`) there is NO backdrop, card, or close
-/// button — the window is embedded into the app's shared arrow bubble
-/// (`AccessoryBubble`, the same chrome as the pen & eraser panels) via
-/// `TemplateSettingsBubblePanel`, anchored to the settings row that opened it.
-/// The title row stays so the panel is still self-explanatory.
+/// V157 (P6): In hosted mode (`isHosted`) there is NO backdrop, card, or close
+/// button — MoreTemplatesOverlayView embeds the window into its OWN arrow
+/// bubble (`AccessoryBubble`, the same chrome as the app's other bubbles),
+/// anchored to the settings row that opened it. The title row stays so the
+/// panel is still self-explanatory.
 class TemplateSettingsWindow: UIView {
     var onClose: (() -> Void)?
 
@@ -528,38 +528,6 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
         updatePreview()
         onValueChanged?(value)
     }
-}
-
-// MARK: - V154 (P6): Arrow-bubble hosting for the template settings windows
-
-/// Wraps a `TemplateSettingsWindow` (created with `hosted: true`) so the
-/// NotebookView can host it inside the SAME `AccessoryBubble` that carries the
-/// pen, eraser and lasso panels — pointer arrow included, no second chrome.
-/// Tapping outside is handled by the app's existing panel-dismiss plumbing.
-final class TemplateSettingsBubblePanel: UIViewController, BubbleHostedPanel {
-    var onBubbleDismiss: (() -> Void)?
-    var onBubbleSizeChange: (() -> Void)?
-
-    private let content: UIView
-
-    init(content: UIView) {
-        self.content = content
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(content:)") }
-
-    override func loadView() { view = content }
-
-    override var preferredContentSize: CGSize {
-        get { content.bounds.size }
-        set { }
-    }
-
-    // V154 fix: `UIViewController` has no `viewDidMoveToWindow`/`window` (that
-    // is `UIView.didMoveToWindow`), so detachment is detected synchronously by
-    // the overlay instead: `hostedSettingsPanel.view.superview == nil` after
-    // `closePenPanel` removed the view (see `pruneStaleSettingsHost`).
 }
 
 /// Renders a close-up slice of the selected template so single dots/squares grow

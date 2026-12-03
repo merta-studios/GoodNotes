@@ -42,10 +42,12 @@ enum PencilGrain {
 
     /// V155: visibility gate — while merely resting on the paper the wax stays
     /// faint; the full pigmentation opens only under a real press ("erst beim
-    /// Aufdrücken"). At the hover-preview force (0.55 → strength >= 0.45) this
-    /// is exactly 1.0, so preview and pressed output stay identical.
+    /// Aufdrücken"). V157: the opening point moves UP (0.10 -> 0.22 start,
+    /// 0.45 -> 0.62 full) because a normal drawing stroke still looked too
+    /// strong; only a real press now reaches full pigment. Preview and pressed
+    /// output stay identical because every surface shares this one gate.
     static func pressureVisibilityGate(_ strength: CGFloat) -> CGFloat {
-        let g = max(0, min(1, (strength - 0.10) / 0.35))
+        let g = max(0, min(1, (strength - 0.22) / 0.40))
         return g * g * (3 - 2 * g)
     }
 

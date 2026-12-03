@@ -520,8 +520,8 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
                     segments.append((top, bottom))
                     continue
                 }
-                // Same inset band as `boxMarkPath` so a clipped line ALWAYS has
-                // its dashed mark inside the box (and vice versa).
+                // Clipped at the box border so the solid line never shows
+                // through the box fill (V157: no mark inside the box).
                 if top < greenBox.minY {
                     segments.append((top, min(greenBox.minY, bottom)))
                 }
@@ -563,17 +563,15 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         // it was "always visible" — the user explicitly rejected that invented
         // line ("Nein, da wollte ich keine!"). A line outside the box gets no
         // mark at all.
-        func boxMarkPath(at screenX: CGFloat) -> CGPath? {
-            guard greenBox.height >= 10 else { return nil }
-            guard screenX >= greenBox.minX + 1.5,
-                  screenX <= greenBox.maxX - 1.5 else { return nil }
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: screenX, y: greenBox.minY + 3))
-            path.addLine(to: CGPoint(x: screenX, y: greenBox.maxY - 3))
-            return path.cgPath
-        }
-        boxMarginLineLayer.path = boxMarkPath(at: marginX)
-        boxRightMarginLineLayer.path = boxMarkPath(at: resolvedRight)
+        // V157 (P2): the user explicitly rejected ANY line inside the
+        // overview's green box ("Nein, da wollte ich keine!" — the V152/V155
+        // dashed mark, also "sie soll nicht in der Box gestrichelt sein").
+        // The return lines are now marked SOLID inside the green
+        // auto-advance strip of the Zoom panel instead (see
+        // `updateAutoAdvanceReturnLines`). The solid overview lines still
+        // stop at the box border so they never show through the fill.
+        boxMarginLineLayer.path = nil
+        boxRightMarginLineLayer.path = nil
         CATransaction.commit()
     }
 
@@ -825,6 +823,13 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     // Auto-advance left-35% blue preview box
     private var previewWidthFraction: CGFloat = 0.35
     private let lowerReturnLines = CAShapeLayer()
+    // V157 (P2): the two return lines marked SOLID inside the green
+    // auto-advance strip (the box that was blue before V106) — the user
+    // explicitly wants them "bei der mit der man weiter schreibt".
+    private let autoAdvanceReturnLines = CAShapeLayer()
+    private var autoAdvanceReturnDocRect: CGRect = .zero
+    private var autoAdvanceReturnLeftX: CGFloat = 0
+    private var autoAdvanceReturnRightX: CGFloat = 0
     private let bluePreviewContainer = UIView()
     private let bluePreviewImageView = UIImageView()
     private let blueTintOverlay = UIView()
@@ -946,6 +951,11 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         lowerReturnLines.lineWidth = 2.5
         lowerReturnLines.fillColor = UIColor.clear.cgColor
         zoomArea.layer.addSublayer(lowerReturnLines)
+        // V157 (P2): solid dark-green marks inside the green auto-advance strip.
+        autoAdvanceReturnLines.strokeColor = UIColor(red: 0.08, green: 0.44, blue: 0.24, alpha: 0.92).cgColor
+        autoAdvanceReturnLines.lineWidth = 2.5
+        autoAdvanceReturnLines.fillColor = UIColor.clear.cgColor
+        bluePreviewContainer.layer.addSublayer(autoAdvanceReturnLines)
 
         // Left-35% Blue Auto-Advance Preview Overlay
         bluePreviewContainer.isHidden = true
@@ -1091,6 +1101,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         isBluePreviewVisible = visible
 
         if !visible {
+            autoAdvanceReturnLines.path = nil
             guard wasVisible || !bluePreviewContainer.isHidden else {
                 bluePreviewImageView.image = nil
                 return
@@ -1292,6 +1303,40 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         blueTintOverlay.frame = bluePreviewContainer.bounds
         bluePreviewCloseButton.isHidden = pw < 38
         bluePreviewCloseButton.setRestingFrame(CGRect(x: max(4, pw - 30), y: 6, width: 24, height: 24))
+        refreshAutoAdvanceReturnLines()
+    }
+
+    /// V157 (P2): marks the two return lines SOLID inside the green
+    /// auto-advance strip — exactly where writing continues. The document-X
+    /// positions are mapped through the strip's preview document rect.
+    func updateAutoAdvanceReturnLines(docRect: CGRect, leftX: CGFloat, rightX: CGFloat) {
+        autoAdvanceReturnDocRect = docRect
+        autoAdvanceReturnLeftX = leftX
+        autoAdvanceReturnRightX = rightX
+        refreshAutoAdvanceReturnLines()
+    }
+
+    private func refreshAutoAdvanceReturnLines() {
+        guard isBluePreviewVisible, !bluePreviewContainer.isHidden,
+              autoAdvanceReturnDocRect.width > 0.0001 else {
+            autoAdvanceReturnLines.path = nil
+            return
+        }
+        let w = bluePreviewContainer.bounds.width
+        let h = bluePreviewContainer.bounds.height
+        guard w > 1, h > 1 else {
+            autoAdvanceReturnLines.path = nil
+            return
+        }
+        let path = UIBezierPath()
+        for x in [autoAdvanceReturnLeftX, autoAdvanceReturnRightX] {
+            let px = (x - autoAdvanceReturnDocRect.minX) / autoAdvanceReturnDocRect.width * w
+            guard px >= 0, px <= w else { continue }
+            path.move(to: CGPoint(x: px, y: 0))
+            path.addLine(to: CGPoint(x: px, y: h))
+        }
+        autoAdvanceReturnLines.frame = bluePreviewContainer.bounds
+        autoAdvanceReturnLines.path = path.cgPath
     }
 
     override func layoutSubviews() {

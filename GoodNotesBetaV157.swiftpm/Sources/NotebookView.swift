@@ -5173,10 +5173,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else { nearStart = false }
             if let polygon, recognized == nil || recognized?.kind == .polyline ||
                 recognized?.kind == .line || recognized?.kind == .curve {
-                // V88 (#14): Snap silently ONLY on lift — no haptics in Draw Shape.
-                page.strokes[index].setShape(ShapeChains.snappingEndpoints(polygon,
-                    to: existingAnchors, pageWidth: pageFrame.width,
-                    connectedLinePairs: existingLinePairs))
+                if nearStart {
+                    // V157 (P7): a contour returning to its start point is a
+                    // CLOSED loop — endpoint snapping would tear the loop open
+                    // and poison the shapes drawn right afterwards ("zeichnet
+                    // weiter, geht es immer noch nicht richtig"). It keeps its
+                    // raw polygon shape and gets the closed-fragment flag so
+                    // every renderer draws the closing edge.
+                    page.strokes[index].setShape(polygon)
+                    page.strokes[index].isClosedFragment = true
+                } else {
+                    // V88 (#14): Snap silently ONLY on lift — no haptics in Draw Shape.
+                    page.strokes[index].setShape(ShapeChains.snappingEndpoints(polygon,
+                        to: existingAnchors, pageWidth: pageFrame.width,
+                        connectedLinePairs: existingLinePairs))
+                }
             } else if nearStart, recognized == nil ||
                 recognized?.kind == .line || recognized?.kind == .curve {
                 // V156 (P7): The close-confirmation bubble is removed
@@ -11032,14 +11043,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onRequestImportTemplate = { [weak self] source, categoryID in
             self?.startCustomTemplateImport(source: source, categoryID: categoryID)
         }
-        // V154 (P6): Größe / Ausrichtung / Dicke open in the shared arrow
-        // bubble (same AccessoryBubble as the pen & eraser panels), anchored
-        // to the row that opened them — no more dimmed centered modal card.
-        overlay.settingsWindowHost = { [weak self] panel, source in
-            // V156 (P6): report the attach result — a refused bubble must
-            // open the in-overlay card fallback in the same turn.
-            self?.showPenPanel(panel, from: source) ?? false
-        }
+        // V157 (P6): Größe / Ausrichtung / Dicke open the overlay's OWN arrow
+        // bubble anchored to the tapped row. The shared pen-bubble host and
+        // its attach-verification chain are gone — inside the
+        // modal-exclusive overlay they never became visible.
         overlay.onConfirm = { [weak self] descriptor in
             guard let self else { return }
             self.moreTemplatesOverlay = nil
@@ -14298,6 +14305,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updatePencilKitSurfaceGeometry()
         updateLaserVisibleRegion()
         updateSelectionOverlay()
+        scheduleColdStartAnchorIfNeeded()
         if let overlay = moreTemplatesOverlay, overlay.superview === self {
             overlay.frame = bounds
             bringSubviewToFront(overlay)
@@ -16120,7 +16128,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             fingerScrollView.contentOffset = currentOffset
         }
         syncingFingerScrollView = false
-        paperMotion.animate(to: targetFrame, duration: 0.34, beforeWrite: {
+        // V157 (P1): faster settle (0.34 -> 0.22) — the limits pull back quicker.
+        paperMotion.animate(to: targetFrame, duration: 0.22, beforeWrite: {
             self.fingerScrollView.contentOffset = targetOffset
         })
     }
@@ -16498,8 +16507,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Analytic critically damped spring: position and velocity remain
     // continuous, and the result is independent of 60/120 Hz step size.
     /// V154 (P1): stiffness of the over-limit return spring. 14 was a violent
-    /// snap from large comfort-margin overshoots; 6.5 glides back smoothly.
-    private static let ownedOverLimitReturnOmega: CGFloat = 6.5
+    /// snap from large comfort-margin overshoots; 6.5 glided back too slowly.
+    /// V157 (P1): the user explicitly wants the limits to PULL BACK FASTER
+    /// ("generell die Verschiebe- und Zoom-Limits schneller zurückziehen") —
+    /// 11 is still critically damped (no overshoot, velocity-continuous) but
+    /// returns ~70 % faster than 6.5. The zoom spring keeps its 14.
+    private static let ownedOverLimitReturnOmega: CGFloat = 11
 
     private func ownedSpring(_ value: inout CGFloat, velocity: inout CGFloat,
                              target: CGFloat, dt: CGFloat,
@@ -16516,6 +16529,38 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let decay = CGFloat(exp(Double(-omega * dt)))
         value = target + (x + c * dt) * decay
         velocity = (velocity - omega * c * dt) * decay
+    }
+
+    /// V157 (P1): one-shot cold-start anchor. On a fresh launch (empty page,
+    /// no stored data) the presentation anchor chain — `paperMotion.current`,
+    /// settled resting insets and the Metal base drawable — stayed
+    /// UNINITIALIZED until the first stroke accidentally synced it. That is
+    /// exactly why the first pan past a limit jumped on release and the first
+    /// zoom release flickered ("erst nach dem ersten Strich funktioniert
+    /// alles"). As soon as the geometry is real for the first time, anchor
+    /// everything once — BEFORE any gesture can grab an unanchored model.
+    private var coldStartAnchorDone = false
+    private func scheduleColdStartAnchorIfNeeded() {
+        guard !coldStartAnchorDone,
+              pageSize.width > 1, pageSize.height > 1,
+              canvasRect.width > 1, canvasRect.height > 1,
+              window != nil else { return }
+        coldStartAnchorDone = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.ownedNavigationActive,
+                  !self.fingerScrollView.isDragging, !self.fingerScrollView.isZooming,
+                  self.pageSize.width > 1, self.canvasRect.width > 1 else { return }
+            self.settleFingerScrollViewInsets(animated: false)
+            let frame = self.livePageScreenFrame()
+            guard frame.width > 1, frame.height > 1,
+                  frame.minX.isFinite, frame.minY.isFinite else { return }
+            self.paperMotion.setCurrent(frame, notify: false)
+            if self.isMetalEngineActive {
+                self.renderMetalPageRectInSelf(frame, syncWithTransaction: true)
+            }
+            self.adoptFingerScrollViewState(self.fingerScrollView,
+                                            allowsHighResolutionRefresh: true)
+        }
     }
 
     @objc private func stepOwnedMotion(_ link: CADisplayLink) {
@@ -18531,19 +18576,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let preview = formsPreviewStroke {
                 liveItems.append((stroke: preview, alpha: 1.0, cacheAsPrimary: false))
             }
-            // V116 (#12): never stack raw 25% ink beneath the 50% recognized shape —
-            // the overlap used to composite to ~62% and read as a darker "double alpha".
-            if previewShape == nil {
-                var rawStroke = stroke
-                if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
-                    rawStroke.samples.append(contentsOf: predictedGhostSamples)
-                }
-                liveItems.append((stroke: rawStroke, alpha: 0.25, cacheAsPrimary: false))
+            // V157 (P7): BOTH lines are ALWAYS visible while drawing — the raw
+            // stroke under the pencil (28 %) and the recognized shape preview
+            // on top (45 %, slightly stronger). The old V116 behaviour hid the
+            // raw stroke as soon as a shape was recognized; the user
+            // explicitly rejected the resulting "es ist nur eine Linie da".
+            // The CG and tile paths below use the same 28/45 pairing.
+            var rawStroke = stroke
+            if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
+                rawStroke.samples.append(contentsOf: predictedGhostSamples)
             }
+            liveItems.append((stroke: rawStroke, alpha: 0.28, cacheAsPrimary: false))
             if let shape = previewShape {
                 var shaped = stroke
                 shaped.setShape(shape)
-                liveItems.append((stroke: shaped, alpha: 0.50, cacheAsPrimary: false))
+                liveItems.append((stroke: shaped, alpha: 0.45, cacheAsPrimary: false))
             }
             metalPageScene.setLiveStrokes(items: liveItems, aspect: aspect)
         } else if legacyLiveStroke != nil || formsPreviewStroke != nil {
@@ -19525,15 +19572,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     guard inkLayer(for: current) == layerIndex else { continue }
                     if writing, index == page.strokes.count - 1,
                        tool == .drawShape {
-                        if previewShape == nil {
-                            renderInk(current, in: ctx, frame: frame, preview: false,
-                                      opacity: 0.25, stage: .liveCanvas)
-                        }
+                        // V157 (P7): both lines simultaneously — raw 28 % under
+                        // the pencil, recognized shape preview 45 % on top
+                        // (identical pairing to the CG and Metal paths).
+                        renderInk(current, in: ctx, frame: frame, preview: false,
+                                  opacity: 0.28, stage: .liveCanvas)
                         if let shape = previewShape {
                             var preview = current
                             preview.setShape(shape)
                             renderInk(preview, in: ctx, frame: frame, preview: false,
-                                      opacity: 0.50, stage: .liveCanvas)
+                                      opacity: 0.45, stage: .liveCanvas)
                         }
                     } else {
                         renderInk(current, in: ctx, frame: frame, preview: false,
@@ -29208,6 +29256,11 @@ extension NotebookView: UITextViewDelegate {
         guard areaSize.width >= 12, areaSize.height >= 12 else { return }
         let previewSize = CGSize(width: max(8, floor(areaSize.width * zoomViewState.autoAdvancePreviewFraction)), height: areaSize.height)
         let previewDoc = zoomViewState.autoAdvancePreviewDocRect()
+        // V157 (P2): the green auto-advance strip marks the two return lines
+        // SOLID — exactly "bei der mit der man weiter schreibt".
+        zoomViewPanel.updateAutoAdvanceReturnLines(docRect: previewDoc,
+                                                   leftX: zoomViewState.marginXDoc,
+                                                   rightX: zoomViewState.rightMarginXDoc)
         // V107 (#4): Show instant placeholder slice, then asynchronously render crisp full-Retina
         // vector quality into the Blue Auto-Advance box so preview text/lines stay razor-sharp!
         let quickImg = renderZoomSliceFromBakedPages(docRect: previewDoc, outputSize: previewSize)
@@ -29249,6 +29302,7 @@ extension NotebookView: UITextViewDelegate {
         guard zoomViewState.autoAdvancePreviewActive || zoomViewPanel.isBluePreviewVisible else { return }
         zoomViewState.autoAdvancePreviewActive = false
         zoomViewState.autoAdvanceIsNextLine = false
+        zoomViewPanel.updateAutoAdvanceReturnLines(docRect: .zero, leftX: 0, rightX: 0)
         zoomViewPanel.setBluePreview(visible: false, image: nil, animated: true)
     }
 

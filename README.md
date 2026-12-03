@@ -1,14 +1,23 @@
-# GoodNotesBetaV156 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV157 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV156.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV156.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV157.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV157.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 157
+
+- **Scroll (P1):** Die Verschiebe- und Zoom-Limits ziehen jetzt deutlich schneller zurück — die Über-limit-Rückfeder läuft mit ω 11 statt 6,5 (kritisch gedämpft, weiterhin ohne Überstrahlen) und der Ruhe-Inset-Settle in 0,22 s statt 0,34 s. Der Kaltstart-Fehler ist an der Wurzel gefasst: Auf einem frischen Start (leere Seite, keine App-Daten) blieb die Präsention-Verankerung uninitialisiert, bis ein erster Strich sie versehentlich synchronisierte — deshalb sprang der erste Overscroll beim Loslassen zurück und der erste Zoom-Loslassen flackerte. `scheduleColdStartAnchorIfNeeded` verankert jetzt einmalig Motion-Modell, Metal-Basis-Drawable und Ruhe-Insets, sobald die echte Geometrie existiert — vor jeder Geste.
+- **Zoom-Übersicht (P2):** Die beiden Rücksprunglinien werden jetzt inside dem grünen Auto-Advance-Streifen (dem alten blauen Kasten) SOLID gezeichnet — genau dort, „wo man weiterschreibt“. Jede Markierung im grünen Übersichts-Kasten ist entfernt: `boxMarkPath` ist gelöscht, die gestrichelte Linie, die nie im richtigen Kasten saß, existiert nicht mehr.
+- **Draw Shape (P7):** Es werden wieder wirklich ZWEI Linien gleichzeitig gezeichnet — der Rohstrich unter dem Stift (28 %) und die erkannte Form-Vorschau darüber (45 %), auf allen drei Pfaden (Metal, CG, Tiles). Das V116-Verhalten (Rohstrich verschwindet bei erkannter Form) ist rückgängig gemacht. Eine Kontur, die zu ihrem Startpunkt zurückkehrt, behält ihr Polygon und bekommt `isClosedFragment` statt der Endpunkte zu snappen — die geschlossene Schleife bleibt geschlossen, und direkt danach gezeichnete Formen werden wieder korrekt erkannt.
+- **Buntstift (P7):** Das Sichtbarkeits-Gate öffnet später (Volle Pigmentierung erst ab Kraft 0,62 statt 0,45) — ein normaler Strich erscheint nicht mehr unnötig kräftig; Hover-Vorschau und gezeichnetes Ergebnis bleiben über dasselbe Gate deckungsgleich.
+- **Vorlagen-Fenster (P6):** Größe, Ausrichtung und Linienstärke öffnen JETZT eine eigene Pfeil-Blase des Overlays („Mehr Vorlagen“), an der angetippten Zeile verankert — oben oder unten, je nach Platz — mit demselben `AccessoryBubble`-Chrome wie die anderen Fenster der App. Die bisherige Host-Kette über die gemeinsame Stift-Blase (inkl. Fallback) ist gelöscht: sie wurde in der modal-exklusiven Overlay-Umgebung nie sichtbar („es passiert einfach nichts“). Auf Größe/Ausrichtung gibt es kein System-Menü mehr (langer Druck zeigt nichts mehr Schlechtes), und ein Tap irgendwo anders in der Overlay-Karte schließt die kleine Blase wieder.
+- Kein iPad-Laufzeittest durchgeführt; die quellseitigen Prüfungen verifizieren nur Quellverträge.
 
 ## Neu in Version 156
 
