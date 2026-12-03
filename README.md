@@ -1,9 +1,9 @@
-# GoodNotesBetaV149 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV150 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV149.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV149.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV150.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV150.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
@@ -15,7 +15,11 @@ Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für
 - Spürbareres Reinzoom-Limit relativ zur maximalen Vergrößerung, etwas elastischerer Pan-Rand und kürzeres Nachgleiten. Der bestätigte gemeinsame Renderpfad und das Herauszoom-Gummiband bleiben unverändert.
 - Mögliche Rekursion beim Kopieren des Animations-Layers für Seitensprünge entschärft. Die Ursache des Seitenabsturzes ist nicht belegt; ein iPad-Test steht aus.
 
-## Neu in Version 149
+## Neu in Version 150
+
+Finger-Tap-Zustellung und Einfüge-Seitenfokus angepasst; Zoom-Vorschau und Rücksprunglinien berücksichtigen den rechten Schreibrand. Native Scroll-Callbacks während eigener Zoomschritte abgesichert. Das Problem der Stiftdicken bei unterschiedlichen Papiergrößen ist noch nicht behoben. iPad-Test ausstehend.
+
+## Hinweise aus Version 149
 
 Grüne Zoom-Vorschau; Seitenwechsel tauscht alte gekachelte Vorlagenflächen bei unterschiedlichen Vorlagen aus. Startlayout wird vor Gesten-Ankern synchronisiert. iPad-Test ausstehend. Die Darstellung nicht fokussierter Inhalte bleibt unverändert.
 

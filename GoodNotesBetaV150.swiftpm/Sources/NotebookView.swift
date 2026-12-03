@@ -2317,7 +2317,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerTap.cancelsTouchesInView = false
         fingerTap.delaysTouchesBegan = false
         fingerTap.delegate = self
-        fingerScrollView.addGestureRecognizer(fingerTap)
+        // Observe taps at the common ancestor: while a tool popover passes
+        // canvas touches through, the scroll view is no longer the hit target.
+        addGestureRecognizer(fingerTap)
         fingerTapRecognizer = fingerTap
         let fingerLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleFingerCanvasLongPress(_:)))
         fingerLongPress.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
@@ -2376,6 +2378,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         activePaperSheet.addSubview(lassoTransformClipContainer)
         fingerScrollContent.addSubview(activePaperSheet)
         fingerScrollView.addSubview(fingerScrollContent)
+        // Reassert single ownership after the zoomable content is installed.
+        // UIKit may configure its native recognizers while the zoom view is attached.
+        fingerScrollView.panGestureRecognizer.isEnabled = false
+        fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         insertSubview(fingerScrollView, at: 0)
         // V136: invisible animation surface. It never draws or receives
         // touches; it only lets Core Animation interpolate the visible paper
@@ -10236,6 +10242,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func insertSavedObject(_ object: SavedObject) {
         ObjectsLibraryStore.shared.recordRecentUsage(of: object.id)
         // V99 (#8): Insert object centered where the "Objekte" window was positioned (not fixed screen center).
+        focusMostVisiblePageForInsertion()
         let screenCenter = imageInsertionAnchorScreenPoint()
         closePreparedPanel(restoreTool: false)
 
@@ -10470,6 +10477,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func insertCanvasImage(_ image: UIImage, atScreenPoint screenAnchor: CGPoint) {
+        focusMostVisiblePageForInsertion()
         systemImageImportDelivered = true
         let registered = ImageAssetStore.shared.register(image)
         let anchorNorm = normalized(screenAnchor)
@@ -13327,6 +13335,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === fingerTapRecognizer {
+            let p = touch.location(in: self)
+            guard touch.type == .direct || (touch.type == .pencil && (isReadOnlyMode || isZoomViewActive)),
+                  canvasRect.contains(p), !hasActiveModalWindow else { return false }
+            if let v = touch.view, v !== self && !v.isDescendant(of: fingerScrollView) { return false }
+            if (!barContainer.isHidden && barContainer.frame.contains(p)) ||
+               (!floatingBar.isHidden && floatingBar.frame.contains(p)) ||
+               (!historyBar.isHidden && historyBar.frame.contains(p)) ||
+               (!selectionBar.isHidden && selectionBar.frame.contains(p)) ||
+               (!timerBar.isHidden && timerBar.frame.contains(p)) ||
+               (penPanel != nil && penBubble.frame.contains(p)) ||
+               (openPopover != nil && popover.frame.contains(p)) ||
+               (preparedPanelKind != nil && preparedPanel.frame.contains(p)) { return false }
+            return true
+        }
         if gestureRecognizer.view === fingerScrollView {
             // V107 (#2 & #4): Allow Apple Pencil touches in Read-Only mode (single tap toggles
             // Top Bars + Pencil pans/scrolls) AND in Zoom View Mode's upper overview (Pencil pans)!
@@ -14340,6 +14363,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             setTopBarsHidden(!isTopBarsHidden, animated: true)
             return
         }
+        // A tap during free glide grabs the sheet instead of being ignored.
+        if gesture.state == .ended, ownedMotionLink != nil,
+           ownedPan?.state != .began, ownedPan?.state != .changed,
+           ownedPinch?.state != .began, ownedPinch?.state != .changed {
+            stopOwnedMotion()
+            finishMetalCompositingNavigation()
+        }
         // V99 (#7): Ignore all background canvas taps while any large modal window is open.
         guard !hasActiveModalWindow else { return }
         guard gesture.state == .ended, activePencil == nil, scrubOriginal == nil,
@@ -14408,6 +14438,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             // First tap outside in `.textEdit`: commit text & transition smoothly to `.textBoxEdit`!
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+            return
+        }
+        if preparedTool == .table {
+            guard onPage else { return }
+            createTableByFingerTap(at: location)
             return
         }
         if preparedTool == .text {
@@ -15212,6 +15247,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         syncingFingerScrollView = true
         fingerScrollView.contentOffset = point
         syncingFingerScrollView = false
+    }
+
+    private func focusMostVisiblePageForInsertion() {
+        guard pages.count > 1, pageSize.height > 0, canvasRect.height > 0 else { return }
+        let target = mostVisiblePageIndex()
+        if target != activePageIndex {
+            switchActivePage(to: target, scrollToVisible: false, suppressBridgeOverlay: true)
+        }
     }
 
     private func activateCenteredVisiblePageIfIdle() {
@@ -16310,7 +16353,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
-        guard scrollView === fingerScrollView else { return }
+        guard scrollView === fingerScrollView, !ownedApplyingFrame, !syncingFingerScrollView else { return }
         // A new gesture always wins: any pending settle is simply forgotten.
         cancelPaperMotionForGesture()
         fingerGestureExceededLimits = false
@@ -16632,7 +16675,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?,
                                  atScale scale: CGFloat) {
-        guard scrollView === fingerScrollView else { return }
+        guard scrollView === fingerScrollView, !ownedApplyingFrame,
+              !syncingFingerScrollView, !ownedNavigationActive else { return }
         // V137: both over-zoom and over-pan release are native CA motion.
         // Follow the actual presentation rectangle until it lands; never
         // mirror a guessed animation and never write the destination model.
@@ -16652,8 +16696,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // the previous page at the end of a pinch zoom!
         let panRec = scrollView.panGestureRecognizer
         if panRec.state == .began || panRec.state == .changed {
+            // Native navigation is not an owner in this implementation.
             panRec.isEnabled = false
-            panRec.isEnabled = true
         }
         // V125 ("das Zurückspringen ist wieder da").
         //
@@ -22501,7 +22545,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let rightmost = max(zoomLineRightmostDocX ?? maxDocX, maxDocX)
                 zoomLineRightmostDocX = rightmost
                 let r = zoomViewState.zoomRectDoc
-                if rightmost > r.minX + r.width * 0.45 {
+                let edge = min(activeZoomPageDocRect.maxX, zoomViewState.rightMarginXDoc)
+                let visible = min(1, max(0, (edge - r.minX) / max(0.00001, r.width)))
+                if rightmost > r.minX + r.width * 0.45 * visible {
                     updateZoomAutoAdvanceAfterStroke(writtenDocX: rightmost)
                 }
             }
@@ -22793,6 +22839,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !cancelled { updateSelectionTransform(touch) }
                 finishSelectionTransform(cancelled: cancelled)
             } else if let start = fingerDown[touch],
+                      touch.type != .direct, // ancestor tap recognizer owns direct taps
                       activePencil == nil && !cancelled && !pasteMenuVisible &&
                       !gestureHadMultipleFingers && !fingerScrollDidMove &&
                       hypot(touch.location(in: self).x - start.x,
@@ -26291,6 +26338,31 @@ extension NotebookView: UITextViewDelegate {
         return stroke
     }
 
+    private func createTableByFingerTap(at location: CGPoint) {
+        let center = normalized(location)
+        let existing = activePageTables().compactMap(\.tableData)
+        guard !TableGeometry.isPointInsideExistingTable(center, existingTables: existing) else { return }
+        let end = CGPoint(x: center.x + 0.14, y: center.y + 0.085)
+        let origin = CGPoint(x: center.x - 0.14, y: center.y - 0.085)
+        let a = TableGeometry.clampedCreationRect(anchor: center, current: end, existingTables: existing)
+        let b = TableGeometry.clampedCreationRect(anchor: center, current: origin, existingTables: existing)
+        let rect: CGRect?
+        if let a, let b { rect = a.union(b) } else { rect = a ?? b }
+        guard let rect, rect.width >= 0.015, rect.height >= 0.015,
+              !existing.contains(where: { $0.bounds.intersects(rect) }) else { return }
+        let table = TableGeometry.makeSingleCellTable(from: rect)
+        let width = TableGeometry.autoWidthMM(forNormalizedRect: table.bounds, pageWidth: pageFrame.width)
+        let stroke = TableGeometry.makeStroke(table: table, widthMM: width)
+        let before = page.strokes
+        page.strokes.append(stroke)
+        rebuildStrokeIndex()
+        select(.lasso)
+        selectTable(stroke.id)
+        commitSelectionMutation(before)
+        pencilKitProjection.invalidateDecorations()
+        updateHistoryButtons()
+    }
+
     private func beginTableDrawTouch(_ touch: UITouch, at location: CGPoint) {
         guard activeTableDrawTouch == nil else { return }
         // V101 (#6h): Never allow starting a new table inside an existing table!
@@ -27818,6 +27890,11 @@ extension NotebookView: UITextViewDelegate {
             docMaxY: doc.minY + linePage.maxY * doc.width,
             overviewViewport: overviewViewport,
             rightMarginX: rightMarginX)
+        let edge = min(linePage.maxX, zoomViewState.rightMarginXDoc)
+        let visible = min(1, max(0, (edge - r.minX) / max(0.00001, r.width)))
+        zoomViewPanel.updateReturnLines(left: zoomViewState.marginXDoc, right: zoomViewState.rightMarginXDoc,
+                                        pageMinY: linePage.minY, pageMaxY: linePage.maxY,
+                                        docRect: r, previewFraction: 0.35 * visible)
         let boundsX = zoomDocBoundsX
         zoomViewPanel.updateNavigationAvailability(
             canLeft: zoomViewState.canShiftLeft(docMinX: boundsX.minX),
@@ -28416,7 +28493,7 @@ extension NotebookView: UITextViewDelegate {
         let active = zoomViewState.updateAutoAdvanceAfterStroke(
             lastWrittenMaxXDoc: writtenDocX,
             activePageMinX: activeRect.minX,
-            activePageMaxX: activeRect.maxX,
+            activePageMaxX: max(activeRect.minX, min(activeRect.maxX, zoomViewState.rightMarginXDoc)),
             docHeightNorm: zoomDocHeightNorm,
             docMinX: boundsX.minX,
             docMaxX: boundsX.maxX,
@@ -28442,7 +28519,7 @@ extension NotebookView: UITextViewDelegate {
             }
             let areaW = zoomViewPanel.zoomArea.bounds.width
             let boxW = max(0.0001, zoomViewState.zoomRectDoc.width)
-            panDelta = CGPoint(x: -dx / boxW * areaW * 0.35,
+            panDelta = CGPoint(x: -dx / boxW * areaW * zoomViewState.autoAdvancePreviewFraction,
                                y: 0)
             if abs(dy) > 0.005 {
                 let areaH = zoomViewPanel.zoomArea.bounds.height
@@ -28461,7 +28538,7 @@ extension NotebookView: UITextViewDelegate {
         guard isZoomViewActive, zoomViewState.autoAdvancePreviewActive else { return }
         let areaSize = zoomViewPanel.zoomArea.bounds.size
         guard areaSize.width >= 12, areaSize.height >= 12 else { return }
-        let previewSize = CGSize(width: max(8, floor(areaSize.width * 0.35)), height: areaSize.height)
+        let previewSize = CGSize(width: max(8, floor(areaSize.width * zoomViewState.autoAdvancePreviewFraction)), height: areaSize.height)
         let previewDoc = zoomViewState.autoAdvancePreviewDocRect()
         // V107 (#4): Show instant placeholder slice, then asynchronously render crisp full-Retina
         // vector quality into the Blue Auto-Advance box so preview text/lines stay razor-sharp!
