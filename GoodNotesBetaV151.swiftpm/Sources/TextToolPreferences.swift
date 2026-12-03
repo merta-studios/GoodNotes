@@ -927,11 +927,22 @@ final class TextToolPreferences {
 
 /// Geometry, layout measurement, and Core Graphics rendering for canvas text boxes.
 enum TextBoxGeometry {
-    static let referenceWidth: CGFloat = PencilKitProjectionView.referenceSize.width // 720 pt
+    /// V151 (#4): Reference width for a page of `mm` physical width. The 720 pt
+    /// basis is the A5 convention; a page of W mm uses `720 * W / 148` reference
+    /// units so the SAME stored fontSize / border / inset renders at the same
+    /// PHYSICAL size on every format — A5 (148 mm) keeps the historic exact
+    /// value, so existing notebooks are byte-identical.
+    static func referenceWidth(forPageWidthMM mm: CGFloat) -> CGFloat {
+        PencilKitProjectionView.referenceSize.width * max(1.0, mm) / 148.0
+    }
+    /// Active page's corrected reference width (creation, editing, hit geometry).
+    static var referenceWidth: CGFloat { referenceWidth(forPageWidthMM: InkGeometry.pageWidthMM) }
     static let defaultInitialWidthRef: CGFloat = 240
     static let minimumWidthRef: CGFloat = 54
     static let minimumHeightRef: CGFloat = 28
-    static let minWidthRatio: CGFloat = minimumWidthRef / referenceWidth
+    /// V151 (#4): computed so the normalized minimum tracks the corrected
+    /// reference width — the same physical minimum box width on every format.
+    static var minWidthRatio: CGFloat { minimumWidthRef / referenceWidth }
 
     /// Uniform inset applied identically to ALL 4 sides (top, bottom, left, right)
     /// in 720-pt reference coordinates so text spacing is symmetric on every edge.
@@ -1435,11 +1446,14 @@ enum TextBoxGeometry {
     }
 
     /// Renders a committed canvas text box into `ctx` (page coordinates inside `frame`).
-    static func draw(_ stroke: InkStroke, in ctx: CGContext, frame: CGRect) {
+    static func draw(_ stroke: InkStroke, in ctx: CGContext, frame: CGRect,
+                     widthMM: CGFloat = InkGeometry.pageWidthMM) {
         guard stroke.isText, let data = stroke.textData,
               frame.width > 0, frame.height > 0 else { return }
         let (center, width, height, angle) = boxTransform(of: stroke, in: frame)
-        let scale = max(0.05, frame.width / referenceWidth)
+        // V151 (#4): font, border, inset, corner radius and shadow all scale with
+        // the page's physical width, so text is physically equal across formats.
+        let scale = max(0.05, frame.width / referenceWidth(forPageWidthMM: widthMM))
         let style = data.formatting.boxStyle
 
         ctx.saveGState()

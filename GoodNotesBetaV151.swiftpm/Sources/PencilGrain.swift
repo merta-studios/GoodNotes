@@ -288,7 +288,8 @@ enum PencilGrain {
         let appearance = stroke.appearance
         let color = PenPalette.color(appearance.color)
         let mm = max(0.1, appearance.widthMM)
-        let width = max(0.05, CGFloat(mm / 148) * frame.width)
+        // V151 (#4): physical mm against the active page width, not fixed A5.
+        let width = max(0.05, CGFloat(mm) / max(1.0, InkGeometry.pageWidthMM) * frame.width)
 
         let baseStep = max(1, samples.count / 240)
         let stepStride = max(1, Int(ceil(Double(baseStep) / max(0.25, pointDetailScale))))

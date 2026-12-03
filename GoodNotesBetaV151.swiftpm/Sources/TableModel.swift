@@ -464,9 +464,12 @@ enum TableGeometry {
     static func drawTable(_ table: TableData,
                           appearance: InkAppearance,
                           in ctx: CGContext,
-                          frame: CGRect) {
+                          frame: CGRect,
+                          widthMM: CGFloat = InkGeometry.pageWidthMM) {
         let path = gridPath(for: table, in: frame)
-        let width = max(0.5, frame.width * CGFloat(max(minWidthMM, appearance.widthMM)) / 148.0)
+        // V151 (#4): grid line width follows the ACTIVE page's physical width,
+        // not the fixed 148 mm A5 constant — identical physical line on A4/Letter.
+        let width = max(0.5, frame.width * CGFloat(max(minWidthMM, appearance.widthMM)) / max(1.0, widthMM))
         ctx.saveGState()
         ctx.setStrokeColor(PenPalette.color(appearance.color).cgColor)
         ctx.setLineWidth(width)

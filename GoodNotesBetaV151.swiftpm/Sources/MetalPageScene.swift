@@ -389,6 +389,12 @@ final class MetalPageScene {
     }
 
     private(set) var pageAspect: CGFloat = InkGeometry.pageAspect
+    /// V151 (#4): Physical page width (mm) used for every width conversion in this
+    /// scene. Offscreen snapshots of non-active pages set an override; the main
+    /// scene leaves it nil so it always follows the document's active page
+    /// (`InkGeometry.pageWidthMM`), including rotations and format changes.
+    var pageWidthMMOverride: CGFloat?
+    var pageWidthMM: CGFloat { pageWidthMMOverride ?? InkGeometry.pageWidthMM }
     private(set) var referenceSize: CGSize = PencilKitProjectionView.referenceSize
 
     /// Committed strokes in exact `page.strokes` order.
@@ -529,7 +535,7 @@ final class MetalPageScene {
         var compiled: [MetalCompiledStroke] = []
         compiled.reserveCapacity(strokes.count)
         for stroke in strokes {
-            if let entry = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect) {
+            if let entry = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect, widthMM: pageWidthMM) {
                 compiled.append(entry)
             }
         }
@@ -547,9 +553,9 @@ final class MetalPageScene {
         let entry: MetalCompiledStroke?
         if let lastSrc = lastLiveSourceStroke, let lastComp = lastLiveCompiled, lastSrc == stroke {
             entry = lastComp
-            MetalStrokeGeometryCache.store(lastComp, for: stroke, aspect: pageAspect)
+            MetalStrokeGeometryCache.store(lastComp, for: stroke, aspect: pageAspect, widthMM: pageWidthMM)
         } else {
-            entry = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect)
+            entry = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect, widthMM: pageWidthMM)
         }
         guard let entry else { return }
         committedEntries.append(entry)
@@ -565,7 +571,7 @@ final class MetalPageScene {
         guard !strokes.isEmpty else { return }
         setPageAspect(aspect)
         for stroke in strokes {
-            if let entry = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect) {
+            if let entry = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect, widthMM: pageWidthMM) {
                 committedEntries.append(entry)
                 appendEntryToPartitions(entry, index: committedEntries.count - 1)
             }
@@ -588,7 +594,7 @@ final class MetalPageScene {
         var needsPartitionRebuild = false
         for idx in indices where allStrokes.indices.contains(idx) {
             let stroke = allStrokes[idx]
-            guard let updated = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect) else {
+            guard let updated = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect, widthMM: pageWidthMM) else {
                 needsPartitionRebuild = true
                 continue
             }
@@ -637,7 +643,7 @@ final class MetalPageScene {
         for item in items {
             let compiled: MetalCompiledStroke? = item.cacheAsPrimary
                 ? liveCompiler.compileLive(item.stroke, aspect: pageAspect)
-                : MetalStrokeTessellator.compile(item.stroke, aspect: pageAspect, isLive: true)
+                : MetalStrokeTessellator.compile(item.stroke, aspect: pageAspect, widthMM: pageWidthMM, isLive: true)
             if let compiled {
                 if item.cacheAsPrimary {
                     lastLiveSourceStroke = item.stroke
@@ -677,7 +683,7 @@ final class MetalPageScene {
             liveCompiler.reset()
         }
         for extra in extraItems {
-            if let compiled = MetalStrokeTessellator.compile(extra.stroke, aspect: pageAspect, isLive: true) {
+            if let compiled = MetalStrokeTessellator.compile(extra.stroke, aspect: pageAspect, widthMM: pageWidthMM, isLive: true) {
                 liveEntries.append((entry: compiled, alpha: extra.alpha))
             }
         }
@@ -725,7 +731,7 @@ final class MetalPageScene {
         selectionEntries.reserveCapacity(selectedStrokes.count)
         selectionLayer1Segments.removeAll(keepingCapacity: true)
         for stroke in selectedStrokes {
-            if let compiled = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect) {
+            if let compiled = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect, widthMM: pageWidthMM) {
                 selectionEntries.append(compiled)
             }
         }
@@ -770,7 +776,7 @@ final class MetalPageScene {
         liveOverrideEntries.removeAll(keepingCapacity: true)
         liveOverrideEntries.reserveCapacity(strokes.count)
         for s in strokes {
-            if let compiled = MetalStrokeTessellator.compile(s, aspect: pageAspect, isLive: false) {
+            if let compiled = MetalStrokeTessellator.compile(s, aspect: pageAspect, widthMM: pageWidthMM, isLive: false) {
                 liveOverrideEntries.append(compiled)
             }
         }
@@ -797,7 +803,7 @@ final class MetalPageScene {
         if !liveFragments.isEmpty {
             eraserLiveFragments.reserveCapacity(liveFragments.count)
             for frag in liveFragments {
-                if let compiled = MetalStrokeTessellator.compile(frag, aspect: pageAspect, isLive: false) {
+                if let compiled = MetalStrokeTessellator.compile(frag, aspect: pageAspect, widthMM: pageWidthMM, isLive: false) {
                     eraserLiveFragments.append(compiled)
                 }
             }

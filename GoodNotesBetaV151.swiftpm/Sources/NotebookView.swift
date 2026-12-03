@@ -983,7 +983,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func inkWidth(for stroke: InkStroke, frame: CGRect) -> CGFloat {
         // Keep live and hover widths faithful: 0.1 mm and 0.2 mm must not be
         // flattened to the same preview diameter by an old 0.7 pt floor.
-        max(0.05, CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * frame.width)
+        // V151 (#4): mm resolve against the active page's physical width.
+        max(0.05, CGFloat(max(0.1, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM) * frame.width)
     }
 
     private func inkPadding(for stroke: InkStroke, frame: CGRect) -> CGFloat {
@@ -1003,7 +1004,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                               y: frame.minY + b.minY * frame.height,
                               width: b.width * frame.width,
                               height: b.height * frame.height)
-            let pad = max(4, frame.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0 + 4)
+            let pad = max(4, frame.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM) + 4)
             return rect.insetBy(dx: -pad, dy: -pad)
         }
         if stroke.isNote {
@@ -2557,6 +2558,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         laserOverlay.contentScaleFactor = contentScaleFactor
         if pageSize.width > 0 && inkLayerCount < 0 { rebuildInkLayers() }
         setNeedsDisplay()
+        if window != nil {
+            // V151 (#5): attach-time prime so the FIRST gesture after launch,
+            // app switch, or a Stage Manager reconfiguration never reads stale
+            // scroll/PencilKit/Metal geometry.
+            primeCanvasGeometryOnWindowAttach()
+        }
+    }
+
+    /// V151 (#5): Completes any pending layout on the next main-loop turn and
+    /// publishes one consistent geometry state — scroll-view frame/insets, the
+    /// PencilKit surface, and the Metal drawable at the true paper frame —
+    /// before a gesture can consume it. Skipped while owned navigation is
+    /// active so an in-flight gesture is never disturbed; every callee keeps
+    /// its own mid-gesture guards, and zero-size bounds degrade to a safe
+    /// no-op until the first real layout pass.
+    private func primeCanvasGeometryOnWindowAttach() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil, !self.ownedNavigationActive else { return }
+            self.layoutIfNeeded()
+            self.fingerScrollView.layoutIfNeeded()
+            self.syncFingerScrollViewGeometry()
+            self.updatePencilKitSurfaceGeometry()
+            if self.isMetalEngineActive {
+                self.renderMetalPageRectInSelf(self.livePageScreenFrame(), syncWithTransaction: true)
+            }
+        }
     }
 
     deinit {
@@ -5900,7 +5927,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastDocumentPageCount = pages.count
             activePageIndex = max(0, min(pages.count - 1, targetPage))
             let tpl = pages[activePageIndex].template
-            InkGeometry.pageAspect = tpl.aspectRatio
+            InkGeometry.setPage(tpl)
             activePaperTemplateView.template = tpl
             let newActiveSize = displaySize(for: tpl)
             if newActiveSize.width > 1 { pageSize = newActiveSize }
@@ -5932,7 +5959,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             if templateChanged {
                 let tpl = pages[activePageIndex].template
-                InkGeometry.pageAspect = tpl.aspectRatio
+                InkGeometry.setPage(tpl)
                 activePaperTemplateView.template = tpl
                 let newActiveSize = displaySize(for: tpl)
                 if newActiveSize.width > 1 { pageSize = newActiveSize }
@@ -6046,7 +6073,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastDocumentPageCount = pages.count
             activePageIndex = max(0, min(pages.count - 1, targetPage))
             let tpl = pages[activePageIndex].template
-            InkGeometry.pageAspect = tpl.aspectRatio
+            InkGeometry.setPage(tpl)
             activePaperTemplateView.template = tpl
             let newActiveSize = displaySize(for: tpl)
             if newActiveSize.width > 1 { pageSize = newActiveSize }
@@ -6078,7 +6105,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             if templateChanged {
                 let tpl = pages[activePageIndex].template
-                InkGeometry.pageAspect = tpl.aspectRatio
+                InkGeometry.setPage(tpl)
                 activePaperTemplateView.template = tpl
                 let newActiveSize = displaySize(for: tpl)
                 if newActiveSize.width > 1 { pageSize = newActiveSize }
@@ -6783,7 +6810,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     stroke.appearance.reactToRotation ? -CGFloat(stroke.samples[i].roll) : 0
                 })
             }
-            let height = max(8, CGFloat(stroke.appearance.widthMM / 148) * frame.width)
+            let height = max(8, CGFloat(stroke.appearance.widthMM) / max(1.0, InkGeometry.pageWidthMM) * frame.width)
             let painted = TapeNib.sweptPath(points: positions, height: height, rolls: rolls)
             if painted.contains(screen, using: .winding, transform: .identity) { return index }
         }
@@ -9885,8 +9912,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var maxHalfNorm: CGFloat = 0.006
         for stroke in strokes {
             let mm = CGFloat(max(0.2, stroke.appearance.widthMM))
-            // A5 page width is 148 mm; generous padding guarantees zero clipping before tight alpha-trim.
-            var half = (mm / 148.0) * 1.65
+            // V151 (#4): generous padding guarantees zero clipping before tight
+            // alpha-trim; the fraction is relative to the ACTIVE page width.
+            var half = (mm / max(1.0, InkGeometry.pageWidthMM)) * 1.65
             if stroke.supportsArrowheads { half += 0.028 }
             if stroke.tool == .tape { half += 0.014 }
             if half > maxHalfNorm { maxHalfNorm = half }
@@ -11024,7 +11052,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         documentTemplateVersion &+= 1
         pageRenderCache.invalidate(pageIndex: activePageIndex)
         zoomBakedPageCache.removeValue(forKey: activePageIndex)
-        InkGeometry.pageAspect = descriptor.aspectRatio
+        InkGeometry.setPage(descriptor)
         activePaperTemplateView.template = descriptor
         let newActiveSize = displaySize(for: descriptor)
         if newActiveSize.width > 1 {
@@ -11118,7 +11146,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         documentTemplateVersion &+= 1
 
         let newTemplate = pages[activePageIndex].template
-        InkGeometry.pageAspect = newTemplate.aspectRatio
+        InkGeometry.setPage(newTemplate)
         activePaperTemplateView.template = newTemplate
         let newActiveSize = displaySize(for: newTemplate)
         if newActiveSize.width > 1 { pageSize = newActiveSize }
@@ -12679,9 +12707,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
 
-        // Set InkGeometry.pageAspect BEFORE rebuilding shape sample paths so `.setShape(...)`
-        // generates curves, ellipses, and rectangles in the new rotated coordinate frame!
-        InkGeometry.pageAspect = newAspect
+        // Set InkGeometry.pageAspect/pageWidthMM BEFORE rebuilding shape sample paths so
+        // `.setShape(...)` generates curves, ellipses, and rectangles in the new rotated
+        // coordinate frame!
+        InkGeometry.setPage(newTemplate)
 
         let rotatedStrokes: [InkStroke] = oldStrokes.map { stroke in
             var copy = stroke
@@ -14151,7 +14180,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let fullAvailableHeight = max(1, (bounds.height - standardTop) - 58)
                 basePageWidth = min(fullAvailableWidth, fullAvailableHeight * 148 / 210)
                 let activeDesc = pages[activePageIndex].template
-                InkGeometry.pageAspect = activeDesc.aspectRatio
+                InkGeometry.setPage(activeDesc)
                 pageSize = displaySize(for: activeDesc)
                 activePaperTemplateView.template = activeDesc
                 activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
@@ -14857,7 +14886,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
             activePageIndex = clamped
             let newTemplate = pages[clamped].template
-            InkGeometry.pageAspect = newTemplate.aspectRatio
+            InkGeometry.setPage(newTemplate)
             let newRect = layout.localRect(forPage: clamped)
 
             // Retire any passive slot currently occupying the newly active index.
@@ -16757,7 +16786,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private var inkWidth: CGFloat {
         let options = penSettings.options(activePenFamily)
-        let width = CGFloat(options.sizes[options.activeSize] / 148) * pageFrame.width
+        // V151 (#4): nib millimeters resolve against the active page's physical width.
+        let width = CGFloat(options.sizes[options.activeSize]) / max(1.0, InkGeometry.pageWidthMM) * pageFrame.width
         // A tiny antialiasing floor instead of the old 0.7 pt clamp makes
         // 0.1 mm and 0.2 mm visibly different already during hover.
         return max(0.05, width)
@@ -16897,8 +16927,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let elapsed = now - nativePaperMotionStartTime
         // V139: a momentary pause is not the same thing as landing. Once
         // activity was observed, only the actual model destination counts.
+        // V151 (#1): measured isim evidence showed the presentation layer can
+        // report a stuck origin (0,0 with correct width/height) after an
+        // over-limit release, so `atModel` can never become true and the
+        // follower used to run into the 5-s hard cap — consumers stayed
+        // owned/frozen seconds after the paper had landed. When UIKit no
+        // longer reports ANY elastic/CA activity and the presented rect is
+        // stationary for several ticks, the paper has landed even if the
+        // presentation origin cannot be trusted: finish instead of waiting
+        // for the cap. During a genuine bounce `moved` or `caActive` is true
+        // on every tick, so this can never fire mid-flight.
+        let stillAndQuiet = !moved && !caActive
         let visuallySettled = nativePaperMotionSawActivity
-            ? atModel
+            ? (atModel || (stillAndQuiet && elapsed > 0.3))
             : (!moved && elapsed > 0.25)
         if !caActive && visuallySettled {
             nativePaperMotionStableFrames += 1
@@ -19858,7 +19899,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         var bounds = CGRect.null
         if stroke.isTable, let td = stroke.tableData {
-            let padX = max(0.008, CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0)
+            let padX = max(0.008, CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM))
             let padY = padX / InkGeometry.pageAspect
             bounds = td.bounds.insetBy(dx: -padX, dy: -padY)
         } else if stroke.isImage {
@@ -20345,7 +20386,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // One floor for hover, live ink and committed ink. The old 0.7 pt
         // (1.35 pt ballpoint) clamp made 0.1 mm already thicker while drawing.
         let minimumWidth: CGFloat = 0.05
-        let width = max(minimumWidth, CGFloat(mm / 148) * frame.width)
+        // V151 (#4): mm resolve against the active page's physical width.
+        let width = max(minimumWidth, CGFloat(mm) / max(1.0, InkGeometry.pageWidthMM) * frame.width)
         // A session-only display control increases this stride below 100%.
         // The original sample array remains untouched for hit-testing, lasso,
         // editing, and erasing; endpoints are always retained.
@@ -21115,7 +21157,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard !original.isNote, !original.isImage, original.noteParent == eraserNoteID,
                   filtered(original, lasso: false) else { continue }
             let paintedRadius = eraserRadiusInPage +
-                CGFloat(max(0.1, original.appearance.widthMM) / 148) / 2
+                CGFloat(max(0.1, original.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM) / 2
             if let bounds = strokeBoundsCache[original.id], !bounds.isNull {
                 let padY = paintedRadius * invAspect
                 if bounds.maxX < sweepNormMinX - paintedRadius ||
@@ -23344,7 +23386,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.fountainNib = false
                 previewOverlay.brushNib = false
                 previewOverlay.markerRectangular = false
-                previewOverlay.inkDiameter = max(1.0, hoverPaper.width * CGFloat(formsPrefs.widthMM) / 148.0)
+                previewOverlay.inkDiameter = max(1.0, hoverPaper.width * CGFloat(formsPrefs.widthMM) / max(1.0, InkGeometry.pageWidthMM))
                 previewOverlay.inkColor = PenPalette.color(formsPrefs.colorHex)
                 previewOverlay.eraserOverdrawTables = []
                 previewOverlay.isTouching = false

@@ -46,7 +46,7 @@ private final class TableVectorOverlayView: UIView {
             }
             sl.path = TableGeometry.gridPath(for: td, in: pageBounds)
             sl.strokeColor = PenPalette.color(stroke.appearance.color).cgColor
-            sl.lineWidth = max(0.5, pageBounds.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0)
+            sl.lineWidth = max(0.5, pageBounds.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM))
         }
     }
 }
@@ -191,17 +191,21 @@ final class PencilKitProjectionView: UIView {
         let estimatedBytes: Int
     }
 
-    /// V111: Stable per-page cache key `(pageID, revision, aspectKey)` so switching
+    /// V111: Stable per-page cache key `(pageID, revision, aspectKey, widthKey)` so switching
     /// focus to a content-heavy page restores prebuilt `PKDrawing`s and Layer 1 segments in O(1).
+    /// V151 (#4): `widthKey` carries the page's physical millimeter width so cached
+    /// projections never leak between page formats with different ink scales.
     struct PageCacheKey: Hashable {
         let pageID: UUID
         let revision: UInt64
         let aspectKey: Int
+        let widthKey: Int
 
         init(pageID: UUID, revision: UInt64, aspect: CGFloat) {
             self.pageID = pageID
             self.revision = revision
             self.aspectKey = PencilKitProjectionView.aspectCacheKey(aspect)
+            self.widthKey = PencilKitProjectionView.pageWidthCacheKey()
         }
     }
 
@@ -216,6 +220,8 @@ final class PencilKitProjectionView: UIView {
     private struct CachedProjectedStroke {
         let stroke: InkStroke
         let aspectKey: Int
+        /// V151 (#4): physical page width the reference-space widths were built with.
+        let widthKey: Int
         let projected: [BoundedPKStroke]
         var lastUse: UInt64
     }
@@ -380,11 +386,13 @@ final class PencilKitProjectionView: UIView {
         projectedStrokeCacheLock.lock()
         defer { projectedStrokeCacheLock.unlock() }
         // Keep Crayon `PKStroke` cache seeded in O(1) too for native PencilKit `.crayon`.
+        let widthKey = pageWidthCacheKey()
         var toStore: [(id: UUID, stroke: InkStroke, projected: [BoundedPKStroke])] = []
         for pair in pairs where pair.source.tool == .pencil && pair.copy.tool == .pencil {
             guard isPaperInkStroke(pair.source), isPaperInkStroke(pair.copy) else { continue }
             guard let cached = projectedStrokeCache[pair.source.id],
                   cached.aspectKey == key,
+                  cached.widthKey == widthKey,
                   cached.stroke == pair.source else { continue }
             let copyID = pair.copy.id
             let moved: [BoundedPKStroke]
@@ -412,6 +420,7 @@ final class PencilKitProjectionView: UIView {
             projectedStrokeCache[item.id] = CachedProjectedStroke(
                 stroke: item.stroke,
                 aspectKey: key,
+                widthKey: widthKey,
                 projected: item.projected,
                 lastUse: projectedStrokeCacheClock)
         }
@@ -419,6 +428,11 @@ final class PencilKitProjectionView: UIView {
 
     private static func aspectCacheKey(_ aspect: CGFloat) -> Int {
         Int((aspect * 10_000).rounded())
+    }
+
+    /// V151 (#4): cache discriminator for the ACTIVE page's physical millimeter width.
+    private static func pageWidthCacheKey() -> Int {
+        Int((InkGeometry.pageWidthMM * 100).rounded())
     }
 
     private static func referenceSize(for aspect: CGFloat) -> CGSize {
@@ -782,7 +796,8 @@ final class PencilKitProjectionView: UIView {
 
     private func applyLiveCrayonDrawing(for stroke: InkStroke) {
         let refSize = instanceReferenceSize
-        let requestedReferenceWidth = CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * Self.referenceWidth
+        // V151 (#4): live crayon width follows the active page's physical width.
+        let requestedReferenceWidth = CGFloat(max(0.1, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM) * Self.referenceWidth
         let baseWidth = max(0.05, requestedReferenceWidth)
         let refStrokes = Self.makePencilStrokes(stroke, baseWidth: baseWidth, aspect: activePageAspect)
         guard !refStrokes.isEmpty else {
@@ -1971,7 +1986,7 @@ final class PencilKitProjectionView: UIView {
             minX = min(minX, p.x); maxX = max(maxX, p.x)
             minY = min(minY, p.y); maxY = max(maxY, p.y)
         }
-        let width = max(2, CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * refSize.width)
+        let width = max(2, CGFloat(max(0.1, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM) * refSize.width)
         let pad = width * 2.8 + 8
         return CGRect(
             x: minX * refSize.width - pad,
@@ -2034,7 +2049,7 @@ final class PencilKitProjectionView: UIView {
         let refSize = referenceSize(for: aspect)
         let normPoints = shape.points()
         guard normPoints.count >= 2 else { return nil }
-        let lineWidth = max(0.05, CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * refSize.width)
+        let lineWidth = max(0.05, CGFloat(max(0.1, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM) * refSize.width)
         let pad = max(14, lineWidth * 4.8)
         var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
         var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
@@ -3089,7 +3104,7 @@ final class PencilKitProjectionView: UIView {
                     guard let td = stroke.tableData else { continue }
                     ctx.addPath(TableGeometry.gridPath(for: td, in: destPageBounds))
                     ctx.setStrokeColor(PenPalette.color(stroke.appearance.color).cgColor)
-                    let lw = max(0.5, destPageBounds.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0)
+                    let lw = max(0.5, destPageBounds.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM))
                     ctx.setLineWidth(lw)
                     ctx.strokePath()
                 }
@@ -3198,11 +3213,13 @@ final class PencilKitProjectionView: UIView {
     }
 
     private static func cachedProjectedEntries(for stroke: InkStroke,
-                                               aspect: CGFloat = InkGeometry.pageAspect) -> [BoundedPKStroke] {
+                                               aspect: CGFloat = InkGeometry.pageAspect,
+                                               widthMM: CGFloat = InkGeometry.pageWidthMM) -> [BoundedPKStroke] {
         let key = aspectCacheKey(aspect)
+        let widthKey = Int((max(1.0, widthMM) * 100).rounded())
         projectedStrokeCacheLock.lock()
         if var cached = projectedStrokeCache[stroke.id],
-           cached.aspectKey == key, cached.stroke == stroke {
+           cached.aspectKey == key, cached.widthKey == widthKey, cached.stroke == stroke {
             projectedStrokeCacheClock &+= 1
             cached.lastUse = projectedStrokeCacheClock
             projectedStrokeCache[stroke.id] = cached
@@ -3212,7 +3229,7 @@ final class PencilKitProjectionView: UIView {
         }
         projectedStrokeCacheLock.unlock()
 
-        let builtStrokes = makeStrokes(stroke, aspect: aspect)
+        let builtStrokes = makeStrokes(stroke, aspect: aspect, widthMM: widthMM)
         let strokeID = stroke.id
         let builtEntries: [BoundedPKStroke] = builtStrokes.map { pk in
             BoundedPKStroke(sourceStrokeID: strokeID,
@@ -3226,15 +3243,16 @@ final class PencilKitProjectionView: UIView {
         }
         projectedStrokeCacheClock &+= 1
         projectedStrokeCache[stroke.id] = CachedProjectedStroke(
-            stroke: stroke, aspectKey: key, projected: builtEntries,
+            stroke: stroke, aspectKey: key, widthKey: widthKey, projected: builtEntries,
             lastUse: projectedStrokeCacheClock)
         projectedStrokeCacheLock.unlock()
         return builtEntries
     }
 
     private static func cachedProjectedStrokes(for stroke: InkStroke,
-                                               aspect: CGFloat = InkGeometry.pageAspect) -> [PKStroke] {
-        cachedProjectedEntries(for: stroke, aspect: aspect).map(\.stroke)
+                                               aspect: CGFloat = InkGeometry.pageAspect,
+                                               widthMM: CGFloat = InkGeometry.pageWidthMM) -> [PKStroke] {
+        cachedProjectedEntries(for: stroke, aspect: aspect, widthMM: widthMM).map(\.stroke)
     }
 
     private static func projectEntries(_ source: [InkStroke],
@@ -3411,13 +3429,16 @@ final class PencilKitProjectionView: UIView {
     }
 
     private static func makeStrokes(_ stroke: InkStroke,
-                                    aspect: CGFloat = InkGeometry.pageAspect) -> [PKStroke] {
+                                    aspect: CGFloat = InkGeometry.pageAspect,
+                                    widthMM: CGFloat = InkGeometry.pageWidthMM) -> [PKStroke] {
         guard !stroke.isTable else { return [] }
         if stroke.appearance.hideOutline && stroke.isClosedGeometricShape { return [] }
         guard let first = stroke.samples.first else { return [] }
         let refSize = referenceSize(for: aspect)
         let appearance = stroke.appearance
-        let requestedReferenceWidth = CGFloat(max(0.1, appearance.widthMM) / 148) *
+        // V151 (#4): reference width derives from the page's PHYSICAL millimeter
+        // width; A5 (148) keeps the historic exact value.
+        let requestedReferenceWidth = CGFloat(max(0.1, appearance.widthMM)) / max(1.0, widthMM) *
             refSize.width
         // PencilKit honours transforms below 1 (PKDrawing.transformed is
         // explicitly documented for scale 0.5), so the app-side floor can be
@@ -4038,14 +4059,16 @@ final class PencilKitProjectionView: UIView {
     /// V108 (#9) / V111: Off-canvas rasterizer for PassivePageRenderer, thumbnails, and preview curves
     /// reusing cached `PKStroke`s so every surface displays Apple's native PencilKit Crayon identically.
     static func renderCrayonStroke(_ stroke: InkStroke, in ctx: CGContext, pageFrame: CGRect,
-                                   scale: CGFloat = 2.0) {
-        renderCrayonStrokesBatch([stroke], in: ctx, pageFrame: pageFrame, scale: scale)
+                                   scale: CGFloat = 2.0,
+                                   widthMM: CGFloat = InkGeometry.pageWidthMM) {
+        renderCrayonStrokesBatch([stroke], in: ctx, pageFrame: pageFrame, scale: scale, widthMM: widthMM)
     }
 
     /// V111: Batches contiguous Buntstift (`.pencil`) strokes into ONE `PKDrawing.image(...)`
     /// Metal pass instead of N separate per-stroke passes (20x-50x faster on heavy Crayon pages!).
     static func renderCrayonStrokesBatch(_ strokes: [InkStroke], in ctx: CGContext,
-                                         pageFrame: CGRect, scale: CGFloat = 2.0) {
+                                         pageFrame: CGRect, scale: CGFloat = 2.0,
+                                         widthMM: CGFloat = InkGeometry.pageWidthMM) {
         guard pageFrame.width > 1, pageFrame.height > 1, !strokes.isEmpty else { return }
         let aspect = pageFrame.height / pageFrame.width
         let refSize = referenceSize(for: aspect)
@@ -4053,9 +4076,10 @@ final class PencilKitProjectionView: UIView {
         pkStrokes.reserveCapacity(strokes.count * 2)
         for stroke in strokes where !stroke.samples.isEmpty {
             if isPaperInkStroke(stroke) {
-                pkStrokes.append(contentsOf: cachedProjectedStrokes(for: stroke, aspect: aspect))
+                pkStrokes.append(contentsOf: cachedProjectedStrokes(for: stroke, aspect: aspect, widthMM: widthMM))
             } else {
-                let reqW = CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * refSize.width
+                // V151 (#4): mm are resolved against the page's physical width.
+                let reqW = CGFloat(max(0.1, stroke.appearance.widthMM)) / max(1.0, widthMM) * refSize.width
                 pkStrokes.append(contentsOf: makePencilStrokes(stroke, baseWidth: max(0.05, reqW), aspect: aspect))
             }
         }

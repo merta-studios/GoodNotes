@@ -479,13 +479,15 @@ enum PassivePageRenderer {
                 return MetalVectorCanvasView.renderOffscreenSnapshot(
                     strokes: strokes,
                     aspect: template.aspectRatio,
-                    pixelSize: pixelSize
+                    pixelSize: pixelSize,
+                    widthMM: template.physicalSizeMM.width
                 )
             }
             let metalInk = strokes.isEmpty ? nil : MetalVectorCanvasView.renderOffscreenSnapshot(
                 strokes: strokes,
                 aspect: template.aspectRatio,
-                pixelSize: pixelSize
+                pixelSize: pixelSize,
+                widthMM: template.physicalSizeMM.width
             )
             let format = UIGraphicsImageRendererFormat()
             format.opaque = true
@@ -529,7 +531,9 @@ enum PassivePageRenderer {
             }
 
             for bucket in buckets {
-                drawStrokeList(bucket, in: ctx, frame: frame, scale: 1.0)
+                // V151 (#4): passive-page ink uses THIS template's physical width.
+                drawStrokeList(bucket, in: ctx, frame: frame, scale: 1.0,
+                               widthMM: template.physicalSizeMM.width)
             }
         }
     }
@@ -537,13 +541,14 @@ enum PassivePageRenderer {
     /// V111: Coalesces contiguous paper Buntstift (`.pencil`) strokes into a single GPU
     /// `PKDrawing` batch pass instead of N separate per-stroke Metal renders (20x-50x faster!).
     private static func drawStrokeList(_ list: [InkStroke], in ctx: CGContext,
-                                       frame: CGRect, scale: CGFloat = 2.0) {
+                                       frame: CGRect, scale: CGFloat = 2.0,
+                                       widthMM: CGFloat = InkGeometry.pageWidthMM) {
         guard !list.isEmpty else { return }
         var pendingCrayon: [InkStroke] = []
         func flushCrayon() {
             guard !pendingCrayon.isEmpty else { return }
             PencilKitProjectionView.renderCrayonStrokesBatch(
-                pendingCrayon, in: ctx, pageFrame: frame, scale: scale)
+                pendingCrayon, in: ctx, pageFrame: frame, scale: scale, widthMM: widthMM)
             pendingCrayon.removeAll(keepingCapacity: true)
         }
         for stroke in list {
@@ -558,7 +563,7 @@ enum PassivePageRenderer {
                 pendingCrayon.append(stroke)
             } else {
                 flushCrayon()
-                drawStroke(stroke, in: ctx, frame: frame)
+                drawStroke(stroke, in: ctx, frame: frame, widthMM: widthMM)
             }
         }
         flushCrayon()
@@ -621,7 +626,8 @@ enum PassivePageRenderer {
             }
 
                 for bucket in buckets {
-                    drawStrokeList(bucket, in: ctx, frame: pageFrame, scale: safeScale)
+                    drawStrokeList(bucket, in: ctx, frame: pageFrame, scale: safeScale,
+                                   widthMM: template.physicalSizeMM.width)
                 }
         }
     }
@@ -720,7 +726,9 @@ enum PassivePageRenderer {
                         buckets[visualLayer(for: stroke)].append(stroke)
                     }
                     for bucket in buckets {
-                        drawStrokeList(bucket, in: ctx, frame: pageScreenRect, scale: format.scale)
+                        // V151 (#4): zoom slice renders may span formats — use each page's own width.
+                        drawStrokeList(bucket, in: ctx, frame: pageScreenRect, scale: format.scale,
+                                       widthMM: pages[pIdx].template.physicalSizeMM.width)
                     }
                 }
                 ctx.restoreGState()
@@ -765,7 +773,8 @@ enum PassivePageRenderer {
         return 1
     }
 
-    static func drawStroke(_ stroke: InkStroke, in ctx: CGContext, frame: CGRect) {
+    static func drawStroke(_ stroke: InkStroke, in ctx: CGContext, frame: CGRect,
+                           widthMM: CGFloat = InkGeometry.pageWidthMM) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
 
@@ -773,7 +782,7 @@ enum PassivePageRenderer {
         let color = PenPalette.color(appearance.color)
 
         if stroke.isTable, let td = stroke.tableData {
-            TableGeometry.drawTable(td, appearance: appearance, in: ctx, frame: frame)
+            TableGeometry.drawTable(td, appearance: appearance, in: ctx, frame: frame, widthMM: widthMM)
             return
         }
         if stroke.isImage {
@@ -781,7 +790,8 @@ enum PassivePageRenderer {
             return
         }
         if stroke.isText {
-            TextBoxGeometry.draw(stroke, in: ctx, frame: frame)
+            // V151 (#4): passive pages render text with THIS page's physical width.
+            TextBoxGeometry.draw(stroke, in: ctx, frame: frame, widthMM: widthMM)
             return
         }
         if stroke.isNote {
@@ -790,7 +800,7 @@ enum PassivePageRenderer {
         }
         if stroke.tool == .pencil {
             // V108 (#9): Native PencilKit Crayon ("Wachsmalstift") rasterization!
-            PencilKitProjectionView.renderCrayonStroke(stroke, in: ctx, pageFrame: frame)
+            PencilKitProjectionView.renderCrayonStroke(stroke, in: ctx, pageFrame: frame, widthMM: widthMM)
             return
         }
 
@@ -800,7 +810,7 @@ enum PassivePageRenderer {
         if !stroke.samples.isEmpty, frame.width > 1, frame.height > 1 {
             let aspect = frame.height / frame.width
             if let entry = VectorStrokeCache.entry(
-                for: stroke, aspect: aspect, includeShapeDecorations: true
+                for: stroke, aspect: aspect, includeShapeDecorations: true, widthMM: widthMM
             ) {
                 let refWidth = PencilKitProjectionView.referenceSize.width
                 let scaleX = frame.width / refWidth
@@ -815,7 +825,8 @@ enum PassivePageRenderer {
         }
 
         let mm = max(0.1, appearance.widthMM)
-        let width = max(0.35, CGFloat(mm / 148) * frame.width)
+        // V151 (#4): mm resolve against this page's physical width.
+        let width = max(0.35, CGFloat(mm) / max(1.0, widthMM) * frame.width)
         let samples = stroke.samples
         guard !samples.isEmpty else { return }
 
