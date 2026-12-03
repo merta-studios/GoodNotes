@@ -698,6 +698,18 @@ enum SelectionGeometry {
         return transformed(stroke, by: { CGPoint(x: $0.x + dx, y: $0.y + dy) }, keepShape: true)
     }
 
+    /// V153 (P4 fix): Scales every normalized coordinate of a stroke uniformly
+    /// by `k` around the page origin (0,0) — this keeps content copied between
+    /// pages of different formats at its exact PHYSICAL size and position
+    /// (normalized coordinates are width-relative; thickness lives in mm and is
+    /// deliberately NOT touched). Tables only carry grid positions, so the
+    /// generic path scales them correctly as well.
+    static func scaled(_ stroke: InkStroke, by k: CGFloat) -> InkStroke {
+        guard k.isFinite, k > 0, abs(k - 1) > 0.0005 else { return stroke }
+        return transformed(stroke, by: { CGPoint(x: $0.x * k, y: $0.y * k) },
+                           keepShape: true)
+    }
+
     static func rotated(_ stroke: InkStroke, around c: CGPoint, angle: CGFloat) -> InkStroke {
         let aspect = InkGeometry.pageAspect
         let cs = cos(angle), sn = sin(angle)

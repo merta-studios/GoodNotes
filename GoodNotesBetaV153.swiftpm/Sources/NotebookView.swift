@@ -310,6 +310,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let zoomOverviewOverlay = ZoomOverviewOverlayView(frame: .zero)
     private let zoomViewPanel = ZoomViewPanelView(frame: .zero)
     private var isZoomAreaDrawing = false
+    /// V153: one-shot retry flag — a stroke-end box-visibility correction that
+    /// was briefly blocked by a transient motion state retries once after it
+    /// lands instead of being silently skipped.
+    private var zoomBoxVisibilityRetryPending = false
     private var zoomSliceInFlight = false
     private var zoomSliceNeedsFollowUp = false
     private var lastZoomBluePreviewRefreshTime: CFTimeInterval = 0
@@ -324,7 +328,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var hasZoomViewBeenActivated = false
     /// V152 (P2 #4): Width (doc-normalized) of the page the return lines currently
     /// belong to. Same width on navigation -> the lines stay; different width -> reset.
-    private var lastReturnLinePageWidth: CGFloat = -1
+    private var lastReturnLineTemplateKey: String = ""
     private var zoomAreaSettleLink: CADisplayLink?
     /// V116 (#7): Unrestricted (un-rubber-banded) box origin during an active finger gesture,
     /// so the softened display value is never fed back into the gesture (same as the canvas).
@@ -634,6 +638,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         "goodnotes.pencilRotationEnabled") as? Bool ?? true
     private var clipboard: [InkStroke] = [] // In-app only: handwriting, not UIPasteboard strings.
     private var clipboardCenter: CGPoint = .zero
+    /// V153 (P4 fix): Physical width (mm) of the page the clipboard content was
+    /// copied FROM. Pasting onto a page with a different format scales all
+    /// normalized coordinates by source/dest width so content keeps its exact
+    /// PHYSICAL size and position (stroke thickness already lives in mm).
+    private var clipboardSourceWidthMM: CGFloat = 0
     private var selectionResize = false
     private var selectionDirectShape: UUID?
     private var clippedHandleIndices: [Int] = []
@@ -9244,6 +9253,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             clipboard = copied
+            // V153 (P4 fix): Remember the source format so paste can preserve
+            // physical size on pages with a different width.
+            clipboardSourceWidthMM = max(1, CGFloat(page.template.physicalSizeMM.width))
             clipboardCenter = SelectionGeometry.bounds(of: clipboard).map {
                 CGPoint(x: $0.midX, y: $0.midY)
             } ?? .zero
@@ -9283,11 +9295,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             guard !originals.isEmpty else { return }
+            // V153 (P4 fix): Strokes live in page-WIDTH-normalized coordinates,
+            // so pasting content copied on one format onto a page with another
+            // used to resize everything physically (a 5 cm box copied from
+            // 148 mm to 210 mm pages grew ~1.4×) while pen thickness (mm) stayed
+            // put. Scaling every coordinate by sourceWidth/destWidth preserves
+            // the exact physical size AND position. Duplicate stays on the same
+            // page → scale 1 → untouched.
+            let widthScale: CGFloat = {
+                guard action == .paste, clipboardSourceWidthMM > 1 else { return 1 }
+                let destWidthMM = max(1, CGFloat(page.template.physicalSizeMM.width))
+                let k = clipboardSourceWidthMM / destWidthMM
+                return (k > 0.02 && k < 50) ? k : 1
+            }()
+            func physicalCopy(of stroke: InkStroke) -> InkStroke {
+                widthScale == 1 ? stroke : SelectionGeometry.scaled(stroke, by: widthScale)
+            }
             // V100 (#12): Smart non-colliding Table Paste with nearest-free-spot search!
             if action == .paste,
                let copiedTable = originals.first(where: \.isTable),
                let td = copiedTable.tableData {
-                let tBounds = td.bounds
+                let scaledTD = widthScale == 1 ? td : SelectionGeometry.scaled(copiedTable, by: widthScale).tableData
+                let tBounds = (scaledTD ?? td).bounds
                 guard let freeOrigin = TableGeometry.findFreePasteOrigin(
                     tableSize: tBounds.size,
                     preferredCenter: pastePoint,
@@ -9301,14 +9330,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 var copies: [InkStroke] = []
                 copies.reserveCapacity(originals.count)
                 for stroke in originals {
-                    var copy = SelectionGeometry.translated(stroke, dx: dx, dy: dy)
+                    var copy = SelectionGeometry.translated(physicalCopy(of: stroke), dx: dx, dy: dy)
                     copy.id = UUID()
                     if stroke.isTable { pastedTableID = copy.id }
                     copies.append(copy)
                 }
-                PencilKitProjectionView.seedTranslatedStrokes(
-                    Array(zip(originals, copies)),
-                    dx: dx, dy: dy, aspect: page.template.aspectRatio)
+                if widthScale == 1 {
+                    PencilKitProjectionView.seedTranslatedStrokes(
+                        Array(zip(originals, copies)),
+                        dx: dx, dy: dy, aspect: page.template.aspectRatio)
+                }
                 let previousCount = page.strokes.count
                 page.strokes.append(contentsOf: copies)
                 for offset in 0..<copies.count {
@@ -9323,9 +9354,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 pencilKitProjection.invalidateDecorations()
                 return
             }
-            let center = action == .paste ? clipboardCenter :
+            let rawCenter = action == .paste ? clipboardCenter :
                 CGPoint(x: SelectionGeometry.bounds(of: originals)?.midX ?? 0,
                         y: SelectionGeometry.bounds(of: originals)?.midY ?? 0)
+            // V153 (P4 fix): With physical scaling the content's center scales too.
+            let center = widthScale == 1
+                ? rawCenter
+                : CGPoint(x: rawCenter.x * widthScale, y: rawCenter.y * widthScale)
             let target = action == .paste ? pastePoint :
                 CGPoint(x: center.x + 18 / max(1, pageFrame.width),
                         y: center.y + 18 / max(1, pageFrame.height))
@@ -9337,7 +9372,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 ($0.id, UUID())
             })
             for stroke in originals {
-                var copy = SelectionGeometry.translated(stroke, dx: dx, dy: dy)
+                var copy = SelectionGeometry.translated(physicalCopy(of: stroke), dx: dx, dy: dy)
                 copy.id = noteIDs[stroke.id] ?? UUID()
                 if let parent = stroke.noteParent {
                     copy.noteParent = noteIDs[parent] ?? (action == .paste ? nil : parent)
@@ -9346,9 +9381,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             // V111: O(1) per-stroke PKStroke.transform reuse before appending copies so
             // Duplicate & Paste skip 100% of FountainNib/BrushNib/Crayon rebuilding!
-            PencilKitProjectionView.seedTranslatedStrokes(
-                Array(zip(originals, copies)),
-                dx: dx, dy: dy, aspect: page.template.aspectRatio)
+            // V153: With physical scaling the pairs are no longer pure translations —
+            // the projection rebuilds from the stroke model instead (still async).
+            if widthScale == 1 {
+                PencilKitProjectionView.seedTranslatedStrokes(
+                    Array(zip(originals, copies)),
+                    dx: dx, dy: dy, aspect: page.template.aspectRatio)
+            }
             // Select only objects that were explicitly selected before the
             // duplicate. Children copied with their note remain grouped, while
             // independently selected inner strokes remain movable afterward.
@@ -16154,15 +16193,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // a second, separate gesture-start position.
             layoutIfNeeded()
             fingerScrollView.layoutIfNeeded()
-            // V152 (#1): Freeze the scroll view at the PRESENTATION position before
-            // anything else. An interrupted UIKit-driven motion (inset settle,
-            // programmatic offset animation) leaves the paper slots visibly mid-flight
-            // while the MODEL already sits at the destination — `renderMetalPageRectInSelf`
-            // below would then bake the ink at the model frame while the paper is still
-            // displayed at the old one: the ~1 ms flash back to the old position that
-            // the first `.changed` frame only corrects again. With the model snapped to
-            // what is on screen, anchor, paper and ink share ONE frame from touch-down.
-            freezeFingerScrollViewAtPresentation()
+            // V153 (#1 re-fix): NO presentation freeze here! V152's
+            // `freezeFingerScrollViewAtPresentation` read `fingerScrollView.layer`
+            // and wrote its (sometimes stale/bouncing) presentation value into the
+            // MODEL on every gesture start — that corrupted the scroll state and
+            // made the page jump to unrelated positions (even the document start).
+            // The model is now moved to the visible paper position exactly once,
+            // inside `cancelPaperMotionForGesture`, from the motion coordinator's
+            // OWN presentation source and only while a motion system owns the
+            // visuals. See `anchorModelToVisiblePaperIfNeeded`.
             cancelPaperMotionForGesture()
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
             // Establish the drawable at the actual live paper frame before the
@@ -17119,6 +17158,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func cancelPaperMotionForGesture() {
         guard paperMotionOwnsConsumers || paperMotion.isAnimating ||
               nativePaperMotionActive else { return }
+        // V153 (#1 re-fix): The model can sit at a destination the paper has
+        // not reached yet (app-driven animation writes the offset immediately;
+        // the native release follower commits only after landing). Handing the
+        // consumers back to that stale model would bake the first gesture
+        // frame's ink at the old position — the ~1 ms flash. Move the model to
+        // the visible paper position FIRST, then cancel as before.
+        anchorModelToVisiblePaperIfNeeded()
         nativePaperMotionActive = false
         nativePaperMotionStableFrames = 0
         nativePaperMotionSawActivity = false
@@ -17136,23 +17182,45 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             fingerScrollView, allowsHighResolutionRefresh: false)
     }
 
-    /// V152 (#1): Snap the scroll view's MODEL to its current PRESENTATION position
-    /// when an interrupted CA-driven motion left the two apart. UIScrollView's bounds
-    /// origin is exactly `-contentOffset`, so the presentation bounds reveal what the
-    /// user actually sees mid-animation. Without this freeze the gesture anchor
-    /// (`ownedRebasePan`) would be seeded from the destination value while the paper
-    /// is still displayed at the old one — the first applied frame then jumps the ink
-    /// back to the old position for ~1 ms before the finger drags it back.
-    private func freezeFingerScrollViewAtPresentation() {
-        guard let presentation = fingerScrollView.layer.presentation() else { return }
-        let visibleOffset = CGPoint(x: -presentation.bounds.origin.x,
-                                    y: -presentation.bounds.origin.y)
-        let modelOffset = fingerScrollView.contentOffset
-        guard visibleOffset.x.isFinite, visibleOffset.y.isFinite,
-              abs(visibleOffset.x - modelOffset.x) > 0.5 ||
-              abs(visibleOffset.y - modelOffset.y) > 0.5 else { return }
-        // Stop the interrupted animation first, then write the visible position into
-        // the model — paper, ink and anchor now share exactly one frame.
+    /// V153 (#1 re-fix): Move the scroll view's MODEL to the position that is
+    /// ACTUALLY on screen before a gesture takes over. Only ever called from
+    /// `cancelPaperMotionForGesture`, i.e. only while one of the app's motion
+    /// systems (app-driven settle/page-jump, native release follower, or the
+    /// presentation-owning consumer path) currently owns the visuals. The
+    /// visible rect comes from the SAME source the per-frame consumers use
+    /// (`PaperMotionCoordinator.displayedRect` — the presentation sample of
+    /// the animated paper keys), never from `fingerScrollView.layer`, and a
+    /// sanity cap rejects implausible samples (V151 measured stuck (0,0)
+    /// presentation origins after over-limit releases). With the model sitting
+    /// at the visible position, `ownedRebasePan`, the ink bake and the paper
+    /// slots all share ONE frame from touch-down — the original ~1 ms flash
+    /// stays fixed without ever corrupting the scroll state.
+    private func anchorModelToVisiblePaperIfNeeded() {
+        // Never fight a finger/pinch that is actively driving right now, and
+        // never interrupt UIKit's own deceleration — there the model IS truth.
+        guard !fingerScrollView.isDragging, !fingerScrollView.isZooming,
+              !fingerScrollView.isDecelerating else { return }
+        guard let visible = paperMotion.displayedRect,
+              visible.width > 1, visible.height > 1,
+              visible.minX.isFinite, visible.minY.isFinite else { return }
+        let local = documentLayout.localRect(forPage: activePageIndex)
+        guard local.width > 1, local.height > 1 else { return }
+        // Exact inverse of `pageFrame(forScrollOffset:zoomScale:)` and the same
+        // derivation `visibleDocumentScreenFrame` uses during CA-owned motion.
+        let z = max(0.05, visible.width / local.width)
+        let visibleOffset = CGPoint(
+            x: canvasRect.minX - visible.minX + local.minX * z,
+            y: canvasRect.minY - visible.minY + local.minY * z)
+        guard visibleOffset.x.isFinite, visibleOffset.y.isFinite else { return }
+        let dx = abs(visibleOffset.x - fingerScrollView.contentOffset.x)
+        let dy = abs(visibleOffset.y - fingerScrollView.contentOffset.y)
+        // Sanity cap: an interrupted animation trails the model by at most a
+        // screen's worth of pixels. Anything larger means the visual sample is
+        // untrusted — cancel exactly like before instead of chasing it.
+        guard dx < 400, dy < 400 else { return }
+        guard dx > 0.5 || dy > 0.5 else { return }
+        // Stop any leftover native scroll animation, then write the model
+        // EXACTLY ONCE to the visible position.
         fingerScrollView.layer.removeAllAnimations()
         syncingFingerScrollView = true
         fingerScrollView.contentOffset = visibleOffset
@@ -23792,6 +23860,25 @@ private final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
     private(set) var hasValidFrame = false
     private(set) var isAnimating = false
 
+    /// V153 (#1 re-fix): The rectangle currently ON SCREEN — the live
+    /// presentation sample while animating, otherwise the last committed
+    /// (`current`) rect. This is the exact truth the per-frame consumers
+    /// (`applyPaperMotionFrame`) receive, so a gesture anchor derived from
+    /// it can never disagree with the visible paper.
+    var displayedRect: CGRect? {
+        guard hasValidFrame else { return nil }
+        if isAnimating, let presentation = layer.presentation() {
+            let rect = CGRect(x: presentation.paperX, y: presentation.paperY,
+                              width: presentation.paperWidth,
+                              height: presentation.paperHeight)
+            if rect.width > 1, rect.height > 1,
+               rect.minX.isFinite, rect.minY.isFinite {
+                return rect
+            }
+        }
+        return current
+    }
+
     private var generation: UInt64 = 0
     private var startedKeys = Set<String>()
     private var pendingKeys = Set<String>()
@@ -27756,10 +27843,13 @@ extension NotebookView: UITextViewDelegate {
             // activation after launch derives a fresh zoom from the current template so
             // that 2 lines fit between the bars, centered on the screen.
             if hasZoomViewBeenActivated {
-                let keptBoundsX = zoomDocBoundsX
-                zoomViewState.clamp(aspect: zoomAreaAspect,
-                                    docHeightNorm: zoomDocHeightNorm,
-                                    docMinX: keptBoundsX.minX, docMaxX: keptBoundsX.maxX)
+                // V153: The session zoom LEVEL (box width) is kept, but the box
+                // ALWAYS re-appears centered on the document point under the
+                // SCREEN CENTER — never at a stale position from an earlier
+                // activation ("taucht manchmal an veralteten Stellen auf").
+                // `centerZoomRectOnCurrentOverview(keepWidth:)` re-clamps to the
+                // document bounds internally, exactly like the old clamp did.
+                centerZoomRectOnCurrentOverview(keepWidth: true)
             } else {
                 centerZoomRectOnCurrentOverview(twoLineDerived: true)
                 hasZoomViewBeenActivated = true
@@ -27960,12 +28050,25 @@ extension NotebookView: UITextViewDelegate {
     /// V110 (#4b): When the green zoom box lies wholly or partially outside the visible upper
     /// overview viewport (above `zoomViewPanel`), smoothly scrolls `fingerScrollView` by the
     /// MINIMAL delta needed to bring the green box cleanly back inside the visible frame.
-    private func ensureZoomBoxVisibleInOverview(animated: Bool) {
-        guard isZoomViewActive,
-              !ownedNavigationActive && !fingerScrollView.isDragging,
-              !fingerScrollView.isZooming,
-              !fingerScrollView.isDecelerating,
-              pageSize.width > 0, canvasRect.height > 0 else { return }
+    private func ensureZoomBoxVisibleInOverview(animated: Bool, allowRetry: Bool = true) {
+        guard isZoomViewActive else { return }
+        // V153: A transient navigation/motion state (e.g. a deceleration that
+        // is still running at the exact moment the last stroke ends) must not
+        // silently skip the correction — retry ONCE after it lands so the
+        // green box always returns into the visible overview after writing.
+        let motionBlocked = ownedNavigationActive || fingerScrollView.isDragging ||
+            fingerScrollView.isZooming || fingerScrollView.isDecelerating
+        guard !motionBlocked, pageSize.width > 0, canvasRect.height > 0 else {
+            if allowRetry, motionBlocked, !zoomBoxVisibilityRetryPending {
+                zoomBoxVisibilityRetryPending = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                    guard let self else { return }
+                    self.zoomBoxVisibilityRetryPending = false
+                    self.ensureZoomBoxVisibleInOverview(animated: true, allowRetry: false)
+                }
+            }
+            return
+        }
         let doc = visibleDocumentScreenFrame
         guard doc.width > 1 else { return }
         let r = zoomViewState.zoomRectDoc
@@ -28064,16 +28167,24 @@ extension NotebookView: UITextViewDelegate {
         //   switched to "Mit Rand" automatically get the standard position at their
         //   margin; every other template falls back to the page edge.
         let linePageIndex = zoomReturnLinePageIndex()
-        let lineWidth = linePage.width
-        if lastReturnLinePageWidth < 0 || abs(lineWidth - lastReturnLinePageWidth) > 0.0005 {
-            lastReturnLinePageWidth = lineWidth
+        // V153 (P2 #2 fix): The reset key is the FULL template signature
+        // (pattern + physical size + standard margin), not just the page width.
+        // Switching between "Mit Rand" and "ohne Rand" templates at the SAME
+        // width now resets the return lines too, and the policy is re-checked
+        // on every sync instead of only when the width changes.
+        let lineTemplate = pages.indices.contains(linePageIndex)
+            ? pages[linePageIndex].template : nil
+        let templateKey: String = {
+            guard let t = lineTemplate else { return "-" }
+            let margin = t.standardWritingMarginMM.map { String(format: "%.2f", $0) } ?? "none"
+            return "\(t.pattern)|\(t.physicalSizeMM.width)x\(t.physicalSizeMM.height)|\(margin)"
+        }()
+        if templateKey != lastReturnLineTemplateKey {
+            lastReturnLineTemplateKey = templateKey
             var marginOffset: CGFloat = 0
-            if pages.indices.contains(linePageIndex) {
-                let lineTemplate = pages[linePageIndex].template
-                if let marginMM = lineTemplate.standardWritingMarginMM {
-                    let templateWidthMM = max(1.0, CGFloat(lineTemplate.physicalSizeMM.width))
-                    marginOffset = max(0, min(1, marginMM / templateWidthMM))
-                }
+            if let t = lineTemplate, let marginMM = t.standardWritingMarginMM {
+                let templateWidthMM = max(1.0, CGFloat(t.physicalSizeMM.width))
+                marginOffset = max(0, min(1, marginMM / templateWidthMM))
             }
             zoomViewState.marginPageOffset = marginOffset
             zoomViewState.rightMarginPageOffset = marginOffset
@@ -28409,25 +28520,36 @@ extension NotebookView: UITextViewDelegate {
             height: pRect.height * pxPerDocY)
     }
 
-    private func renderZoomNeighborPagesIfNeeded(primaryIdx: Int, areaSize: CGSize) {
+    /// V153 (P2 #6 fix): Makes sure the committed Zoom-View slice ALWAYS shows
+    /// EVERY page intersecting the box with its OWN content — never a flat
+    /// color, never another page's content, never blank. V152's neighbor-only
+    /// composite could leave one page empty forever (its bake never reached the
+    /// visible image because the slice key blocked the rebuild) and writing on
+    /// such a page blanked BOTH pages.
+    ///
+    /// Two stages, ONE state key:
+    /// 1. Synchronous filler (immediate): every intersecting page is drawn
+    ///    with its fresh baked image (paper + template + ink) when available —
+    ///    a stale/missing bake falls back to the page's OWN paper + template
+    ///    via the exact vector renderer, plus an async full-page bake. No page
+    ///    is ever blank, not even for one frame.
+    /// 2. Async upgrade: `scheduleZoomVectorCrispUp` renders the full
+    ///    multi-page slice (templates + ALL ink) off-main and swaps it in
+    ///    atomically. The old image stays visible until the new one arrives —
+    ///    no flicker.
+    ///
+    /// The key (box rect + every intersecting page's revision, INCLUDING the
+    /// primary) guarantees: identical states are never rebuilt, and any change
+    /// — box move, page switch, or a stroke committed to ANY page inside the
+    /// box — produces exactly one fresh slice. Uncommitted live ink stays out
+    /// of the key (the Metal canvas / live overlay draws it on top).
+    private func ensureZoomCommittedSlice(areaSize: CGSize) {
         let r = zoomViewState.zoomRectDoc
-        let pDocRects = zoomPageDocRects
-        let neighborIdxs = (0..<pages.count).filter {
-            $0 != primaryIdx && pDocRects.indices.contains($0) && pDocRects[$0].intersects(r)
-        }
-        guard !neighborIdxs.isEmpty else {
-            zoomCommittedSliceKey = nil
-            if zoomViewPanel.committedImageView.image != nil {
-                zoomViewPanel.committedImageView.image = nil
-            }
-            return
-        }
-        // V152 (P2 #6): A full multi-page slice that was already delivered for EXACTLY
-        // this box rect and these neighbor revisions shows every intersecting page with
-        // its OWN content — never clobber it with a weaker composite on the next sync.
-        let stateKey = zoomNeighborStateKey(primaryIdx: primaryIdx,
-                                            neighborIdxs: neighborIdxs,
-                                            docRect: r)
+        guard r.width > 0.0001, r.height > 0.0001,
+              areaSize.width >= 4, areaSize.height >= 4 else { return }
+        let pageIdxs = zoomIntersectingPageIdxs(docRect: r)
+        guard !pageIdxs.isEmpty else { return }
+        let stateKey = zoomSliceStateKey(docRect: r, pageIdxs: pageIdxs)
         if zoomCommittedSliceKey == stateKey,
            zoomViewPanel.committedImageView.image != nil {
             return
@@ -28437,6 +28559,7 @@ extension NotebookView: UITextViewDelegate {
         fmt.scale = min(2.0, contentScaleFactor)
         fmt.opaque = true
         let renderer = UIGraphicsImageRenderer(size: areaSize, format: fmt)
+        var needsCrispUpgrade = false
         let img = renderer.image { imgCtx in
             let ctx = imgCtx.cgContext
             ctx.interpolationQuality = .high
@@ -28447,8 +28570,8 @@ extension NotebookView: UITextViewDelegate {
             ctx.fill(CGRect(origin: .zero, size: areaSize))
             let pxPerDocX = areaSize.width / max(0.0001, r.width)
             let pxPerDocY = areaSize.height / max(0.0001, r.height)
-            var missedNeighborCache = false
-            for idx in neighborIdxs {
+            let pDocRects = zoomPageDocRects
+            for idx in pageIdxs {
                 let pRect = pDocRects[idx]
                 guard pRect.intersects(r) else { continue }
                 let dest = CGRect(
@@ -28456,37 +28579,54 @@ extension NotebookView: UITextViewDelegate {
                     y: (pRect.minY - r.minY) * pxPerDocY,
                     width: pRect.width * pxPerDocX,
                     height: pRect.height * pxPerDocY)
-                if let baked = bakedZoomPageImage(forPage: idx) {
+                let currentRev = pageRevisions.indices.contains(idx) ? pageRevisions[idx] : 0
+                let baked = bakedZoomPageImage(forPage: idx)
+                if let baked, zoomBakedPageCache[idx]?.revision == currentRev {
+                    // Fresh full bake (paper + template + ink) — instant & exact.
+                    baked.draw(in: dest)
+                    continue
+                }
+                if let baked {
+                    // Previous revision as a 0 ms placeholder (never blocks main).
                     baked.draw(in: dest)
                 } else {
-                    // V152 (P2 #6): Never a flat color and NEVER the current page's
-                    // content — draw THIS page's own paper + template with the exact
-                    // vector renderer the passive pages use, and bake the full page
-                    // (paper + template + ink) async so the next composite is complete.
+                    // V153: THIS page's own paper + template with the exact
+                    // vector renderer — never a flat color, never foreign content.
                     PageTemplateRenderer.draw(template: pages[idx].template, in: ctx, frame: dest)
-                    missedNeighborCache = true
-                    scheduleZoomNeighborFullBake(forPage: idx)
                 }
-            }
-            if missedNeighborCache {
-                DispatchQueue.main.async { [weak self] in
-                    self?.scheduleZoomVectorCrispUp()
-                }
+                scheduleZoomNeighborFullBake(forPage: idx)
+                needsCrispUpgrade = true
             }
         }
         zoomViewPanel.committedImageView.image = img
+        if needsCrispUpgrade {
+            // The async full slice (with ALL ink) upgrades this filler and sets
+            // the delivered state key itself on completion.
+            scheduleZoomVectorCrispUp()
+        } else {
+            // Every page already had a fresh bake — the filler IS the slice.
+            zoomCommittedSliceKey = stateKey
+        }
     }
 
-    /// V152 (P2 #6): Identity of the exact Zoom-View state a delivered slice/neighbor
-    /// composite was rendered for: box rect + primary page + every intersecting
-    /// neighbor page WITH its revision. The primary page's own revision is deliberately
-    /// NOT part of the key — its live ink is rendered by the Metal canvas on top, so a
-    /// committed stroke must not invalidate (and rebuild) the neighbor composite.
-    private func zoomNeighborStateKey(primaryIdx: Int, neighborIdxs: [Int], docRect: CGRect) -> String {
-        var parts = [String(format: "%.4f|%.4f|%.4f|%.4f|",
-                            docRect.minX, docRect.minY, docRect.width, docRect.height)
-            + String(primaryIdx)]
-        for idx in neighborIdxs {
+    /// V153 (P2 #6 fix): Every page whose document rect intersects the zoom
+    /// box — primary AND neighbors. The committed slice always covers all of
+    /// them, so a stroke committed on any of them must refresh the slice.
+    private func zoomIntersectingPageIdxs(docRect: CGRect) -> [Int] {
+        let pDocRects = zoomPageDocRects
+        return (0..<pages.count).filter {
+            pDocRects.indices.contains($0) && pDocRects[$0].intersects(docRect)
+        }
+    }
+
+    /// V153 (P2 #6 fix): Identity of the exact Zoom-View state a delivered
+    /// slice was rendered for: box rect + EVERY intersecting page with its
+    /// revision (primary included — the slice now contains all pages' ink, so
+    /// a committed stroke anywhere inside the box must invalidate it).
+    private func zoomSliceStateKey(docRect: CGRect, pageIdxs: [Int]) -> String {
+        var parts = [String(format: "%.4f|%.4f|%.4f|%.4f",
+                            docRect.minX, docRect.minY, docRect.width, docRect.height)]
+        for idx in pageIdxs {
             let rev = pageRevisions.indices.contains(idx) ? pageRevisions[idx] : 0
             parts.append("\(idx):\(rev)")
         }
@@ -28567,7 +28707,7 @@ extension NotebookView: UITextViewDelegate {
         tplView.transform = CGAffineTransform(scaleX: sx, y: sy)
         CATransaction.commit()
 
-        renderZoomNeighborPagesIfNeeded(primaryIdx: primaryIdx, areaSize: areaBounds.size)
+        ensureZoomCommittedSlice(areaSize: areaBounds.size)
 
         let targetRev: UInt64 = (primaryIdx == activePageIndex)
             ? pencilKitModelRevision
@@ -28723,15 +28863,14 @@ extension NotebookView: UITextViewDelegate {
         let dark = traitCollection.userInterfaceStyle == .dark
         let scale = min(2.0, contentScaleFactor)
         let hidden = precisionEraserHiddenIDs
-        // V152 (P2 #6): Remember WHICH state this slice belongs to so neighbor
-        // compositing never clobbers it while the box stays put.
-        let primaryIdx = zoomPrimaryPageIndex()
-        let neighborIdxs = (0..<pages.count).filter {
-            $0 != primaryIdx && pDocRects.indices.contains($0) && pDocRects[$0].intersects(docRect)
-        }
-        let stateKey = neighborIdxs.isEmpty
+        // V153 (P2 #6 fix): This slice covers ALL pages intersecting the box,
+        // so its state key includes the PRIMARY page's revision too — a stroke
+        // committed to any page inside the box refreshes the slice, and an
+        // identical state is never rebuilt while the box stays put.
+        let pageIdxs = zoomIntersectingPageIdxs(docRect: docRect)
+        let stateKey = pageIdxs.isEmpty
             ? nil
-            : zoomNeighborStateKey(primaryIdx: primaryIdx, neighborIdxs: neighborIdxs, docRect: docRect)
+            : zoomSliceStateKey(docRect: docRect, pageIdxs: pageIdxs)
         zoomSliceRequestToken &+= 1
         let token = zoomSliceRequestToken
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
@@ -28901,6 +29040,10 @@ extension NotebookView: UITextViewDelegate {
             syncZoomOverviewOverlay()
             syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
             zoomViewPanel.setCommittedImageImmediate(zoomViewPanel.committedImageView.image)
+            // V153: The jump can carry the green box out of the visible upper
+            // overview — glide the MINIMAL distance that brings it back (smooth,
+            // never a jump), exactly like after a finished line.
+            ensureZoomBoxVisibleInOverview(animated: true)
         }
         zoomLastStrokeDocMaxX = nil
         // Determine which page this Zoom Area coordinate lands on (variable page sizes + gaps!).

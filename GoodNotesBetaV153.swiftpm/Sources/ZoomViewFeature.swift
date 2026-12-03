@@ -433,19 +433,25 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         marginLineMaxY = docMaxY
         overviewClipRect = overviewViewport
 
-        // V152 (P2 #5): The grips sit at the middle of the visible overview area. As
-        // long as that middle lies ON the actually drawn return line, this is correct.
-        // The moment it does not (the line only spans part of the overview), both grips
-        // snap to the line's maximum visible extent instead of floating in empty space.
+        // V153 (P2 #5 fix): The grips ALWAYS sit at the maximum visible extent of
+        // the return line — they never re-center when the focused page changes
+        // (V152 only snapped when the middle missed the line, so switching pages
+        // with the box near the bottom dropped the grips back into the middle).
+        // If the line is not visible in the overview at all, the grips snap to
+        // the viewport edge the line hides behind (below -> bottom edge, above
+        // -> top edge) instead of floating in empty space.
         let lineTop = max(overviewViewport.minY + 18, docMinY)
         let lineBottom = min(overviewViewport.maxY - 18, docMaxY)
-        let rawHandleY = max(overviewViewport.minY + 18,
-                             min(overviewViewport.maxY - 18, overviewViewport.midY))
         let handleY: CGFloat
         if lineBottom > lineTop {
-            handleY = min(lineBottom, max(lineTop, rawHandleY))
+            handleY = lineBottom
+        } else if docMinY > overviewViewport.maxY - 18 {
+            handleY = overviewViewport.maxY - 18 // Line lies below the viewport.
+        } else if docMaxY < overviewViewport.minY + 18 {
+            handleY = overviewViewport.minY + 18 // Line lies above the viewport.
         } else {
-            handleY = rawHandleY // Line not visible in the overview at all: keep center.
+            handleY = max(overviewViewport.minY + 18,
+                          min(overviewViewport.maxY - 18, overviewViewport.midY))
         }
         marginHandleCenter = CGPoint(x: marginX, y: handleY)
 
@@ -480,13 +486,18 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         // dashed segments clipped to the box — so it is always clear where a new line
         // must start (left line) and where the writable sheet ends (right line),
         // e.g. for the line break / Enter jump.
+        // V153 (P2 #1 fix): The marks are ALWAYS drawn inside the box — at the
+        // line's exact X when it lies inside, otherwise clamped to the nearest
+        // box edge, so the mark is visible at all times and reads as "the
+        // return line is on this side". (V152 only drew when the line was
+        // strictly inside the box — but the lines normally sit AT or OUTSIDE
+        // the box edges, so the marks were effectively never visible.)
         func boxMarkPath(at screenX: CGFloat) -> CGPath? {
-            guard greenBox.height >= 10,
-                  screenX >= greenBox.minX + 1.5,
-                  screenX <= greenBox.maxX - 1.5 else { return nil }
+            guard greenBox.height >= 10 else { return nil }
+            let clampedX = min(greenBox.maxX - 1.5, max(greenBox.minX + 1.5, screenX))
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: screenX, y: greenBox.minY + 3))
-            path.addLine(to: CGPoint(x: screenX, y: greenBox.maxY - 3))
+            path.move(to: CGPoint(x: clampedX, y: greenBox.minY + 3))
+            path.addLine(to: CGPoint(x: clampedX, y: greenBox.maxY - 3))
             return path.cgPath
         }
         boxMarginLineLayer.path = boxMarkPath(at: marginX)
