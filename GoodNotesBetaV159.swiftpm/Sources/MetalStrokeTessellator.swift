@@ -926,7 +926,7 @@ enum MetalStrokeTessellator {
             rawPoints[rawPoints.count - 1] = CGPoint(x: avgX, y: avgY)
         }
 
-        let points: [CGPoint]
+        var points: [CGPoint]
         if appearance.straightTape && stroke.tool == .tape && rawPoints.count > 1 {
             points = [rawPoints[0], rawPoints[rawPoints.count - 1]]
         } else if stroke.shape == nil && !stroke.wasPrecisionClipped &&
@@ -940,6 +940,53 @@ enum MetalStrokeTessellator {
 
         // A. Option-A Metal GPU Vector Crayon (`.pencil`)
         if stroke.tool == .pencil && !stroke.isClosedFragment {
+            // V159 (P7): the user reported that hatching (Schraffieren) with
+            // the Buntstift draws TWO lines back-to-back instead of ONE oval.
+            // The raw sample stream carries the pencil's micro-jitter plus the
+            // stabilization filter's lagging tail: consecutive samples can sit
+            // nearly on top of each other and then jump, and the crayon ribbon
+            // (left edge / centre / right edge per sample) renders every such
+            // pair as its own band — two overlapping lines instead of one
+            // continuous contact oval. Merge samples that are closer than
+            // ~35 % of the lead width (keeping the newest of each run, so the
+            // live tip never lags) BEFORE tessellating: the ribbon then
+            // interpolates one smooth oval band, exactly like the hover
+            // preview's single dab.
+            let mergeDist = max(0.35, width * 0.35)
+            var mergedPts: [CGPoint] = []
+            var mergedIdx: [Int] = []
+            mergedPts.reserveCapacity(points.count)
+            mergedIdx.reserveCapacity(points.count)
+            var runLast = 0
+            var lastKept = points[0]
+            for i in 1..<points.count {
+                if hypot(points[i].x - lastKept.x, points[i].y - lastKept.y) >= mergeDist {
+                    mergedPts.append(lastKept)
+                    mergedIdx.append(runLast)
+                    lastKept = points[i]
+                    runLast = i
+                }
+            }
+            mergedPts.append(lastKept)
+            mergedIdx.append(points.count - 1)
+            if mergedPts.count < points.count {
+                // Map every kept source index to the merged point it belongs
+                // to (the merged point whose ORIGINAL sample index is closest).
+                var newIndexFor = [Int](repeating: 0, count: sourceIndices.count)
+                for (m, srcIdx) in sourceIndices.enumerated() {
+                    var best = 0
+                    var bestD = Int.max
+                    for (mi, orig) in mergedIdx.enumerated() {
+                        let d = abs(orig - srcIdx)
+                        if d < bestD { bestD = d; best = mi }
+                    }
+                    newIndexFor[m] = best
+                }
+                return compileCrayon(
+                    stroke: stroke, points: mergedPts, sourceIndices: newIndexFor,
+                    baseWidth: width, color: color
+                )
+            }
             return compileCrayon(
                 stroke: stroke, points: points, sourceIndices: sourceIndices,
                 baseWidth: width, color: color
@@ -1330,8 +1377,8 @@ enum MetalStrokeTessellator {
             let cy = Float(points[0].y)
             let center = MetalCrayonVertex(
                 position: SIMD2<Float>(cx, cy), across: 0,
-                strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8
-            )
+                strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                    leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
             let segs = 16
             verts.reserveCapacity(segs * 3)
             for i in 0..<segs {
@@ -1344,12 +1391,12 @@ enum MetalStrokeTessellator {
                 verts.append(center)
                 verts.append(MetalCrayonVertex(
                     position: SIMD2<Float>(cx + cos(a0) * r0, cy + sin(a0) * r0),
-                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8
-                ))
+                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                        leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth)))
                 verts.append(MetalCrayonVertex(
                     position: SIMD2<Float>(cx + cos(a1) * r1, cy + sin(a1) * r1),
-                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8
-                ))
+                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                        leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth)))
             }
             let pad = maxR + 2
             let bounds = CGRect(x: points[0].x - pad, y: points[0].y - pad,
@@ -1417,28 +1464,28 @@ enum MetalStrokeTessellator {
             let s1 = crayonSamples[i + 1]
             let c0 = MetalCrayonVertex(
                 position: SIMD2<Float>(Float(points[i].x), Float(points[i].y)),
-                across: 0, strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8
-            )
+                across: 0, strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8,
+                    leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
             let c1 = MetalCrayonVertex(
                 position: SIMD2<Float>(Float(points[i + 1].x), Float(points[i + 1].y)),
-                across: 0, strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8
-            )
+                across: 0, strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8,
+                    leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
             let l0 = MetalCrayonVertex(
                 position: leftPts[i], across: 1.0,
-                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8
-            )
+                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8,
+                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
             let l1 = MetalCrayonVertex(
                 position: leftPts[i + 1], across: 1.0,
-                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8
-            )
+                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8,
+                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
             let r0 = MetalCrayonVertex(
                 position: rightPts[i], across: -1.0,
-                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8
-            )
+                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8,
+                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
             let r1 = MetalCrayonVertex(
                 position: rightPts[i + 1], across: -1.0,
-                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8
-            )
+                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8,
+                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
             // Left half quad
             verts.append(c0); verts.append(l0); verts.append(c1)
             verts.append(c1); verts.append(l0); verts.append(l1)
@@ -1462,8 +1509,8 @@ enum MetalStrokeTessellator {
             let baseAngle = atan2(outwardDir.y, outwardDir.x) - Float.pi * 0.5
             let center = MetalCrayonVertex(
                 position: p, across: 0,
-                strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8
-            )
+                strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8,
+                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
             let capSteps = 8
             for s in 0..<capSteps {
                 let a0 = baseAngle + Float(s) * Float.pi / Float(capSteps)
@@ -1473,12 +1520,12 @@ enum MetalStrokeTessellator {
                 verts.append(center)
                 verts.append(MetalCrayonVertex(
                     position: p + SIMD2<Float>(cos(a0) * r0, sin(a0) * r0),
-                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8
-                ))
+                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8,
+                        leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth)))
                 verts.append(MetalCrayonVertex(
                     position: p + SIMD2<Float>(cos(a1) * r1, sin(a1) * r1),
-                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8
-                ))
+                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8,
+                        leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth)))
             }
         }
         let dStart = SIMD2<Float>(Float(points[0].x - points[1].x), Float(points[0].y - points[1].y))

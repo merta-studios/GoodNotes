@@ -364,15 +364,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     /// Called when the user requests importing a custom template from Photos or Files.
     /// Parameters: `(source: AddPageImportSource, categoryID: String)`
     var onRequestImportTemplate: ((AddPageImportSource, String) -> Void)?
-    /// V158 (P6): Größe / Ausrichtung / Dicke open as REAL classic windows —
-    /// the NotebookView hosts the controller in the shared pen bubble (the
-    /// exact host of Haupt Stift / Lasso / "mal ansehen und kopieren": same
-    /// liquid-glass chrome, same intro/close animation, same pointer
-    /// placement above/below, same bottom-sheet slide-in at small app sizes).
-    /// Parameters: `(controller, anchor source view)`.
-    var onRequestHostedSettingsPanel: ((TemplateSettingsPanelController, UIView) -> Void)?
-    /// V158 (P6): routes the classic close animation into the NotebookView.
-    var onRequestHostedSettingsPanelClose: (() -> Void)?
+    /// V159 (P6): Größe / Ausrichtung / Dicke are the EXISTING classic
+    /// `TemplateSettingsWindow`s (backdrop + card + liquid-glass close),
+    /// presented right inside this overlay — duplicated, not re-hosted.
     /// Host view controller used to present native alerts & UIColorPickerViewController.
     weak var hostViewController: UIViewController?
 
@@ -1337,31 +1331,39 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                        makeWindow: @escaping (Bool) -> TemplateSettingsWindow) {
         dismissSettingsWindow(animated: false)
         guard bounds.width > 40, bounds.height > 40 else { return }
-        let window = makeWindow(true)
+        // V159 (P6): the user was "maßgeblich enttäuscht" by the hosted
+        // pen-bubble window (nothing clickable, dead close button, no hide
+        // animation, rises from the bottom, no swipe-down dismissal). The
+        // requested fix: DUPLICATE the EXISTING classic windows that are
+        // already nearby — `TemplateSettingsWindow` in its ORIGINAL
+        // (non-hosted) form: dimmed backdrop + rounded card + liquid-glass
+        // close button, presented right inside this overlay (above its panel)
+        // with the classic intro animation. No pen-bubble controller, no
+        // hosted mode, no second implementation.
+        let window = makeWindow(false)
         activeSettingsWindow = window
-        // The window's own liquid-glass close button routes into the classic
-        // hosted close: this clears the toggle state AND plays the app's one
-        // true close animation in the NotebookView.
         window.onClose = { [weak self] in
             self?.dismissSettingsWindow(animated: true)
         }
-        let controller = TemplateSettingsPanelController(window: window)
+        // Above the overlay panel: the classic card stays fully visible and
+        // clickable; its own backdrop dims the overlay behind it.
+        addSubview(window)
+        window.present(in: self)
         hostedPanelOpenedAt = CACurrentMediaTime()
-        onRequestHostedSettingsPanel?(controller, source)
     }
 
     private func dismissSettingsWindow(animated: Bool) {
-        guard activeSettingsWindow != nil else { return }
+        guard let window = activeSettingsWindow else { return }
         activeSettingsWindow = nil
-        // V158 (P6): teardown + close animation belong to the classic host —
-        // the overlay only asks. (`animated` is intentionally unused: the
-        // classic host always plays its exact close animation.)
-        onRequestHostedSettingsPanelClose?()
+        // V159 (P6): the classic window dismisses ITSELF (scale/fade out, then
+        // removes itself and fires `onClose` — re-entrancy-safe because
+        // `activeSettingsWindow` is already nil here).
+        window.dismiss(animated: animated)
     }
 
-    /// V158 (P6): sync the toggle state when the host tore the panel down on
-    /// its own (e.g. `dismissAllOpenPopovers`) — no callback: it is already
-    /// closed, and a stale tracker would make the next row tap a no-op.
+    /// V159 (P6): kept for the external-teardown call sites — the classic
+    /// window has no external host any more, so only the toggle state needs
+    /// resetting (the window itself is gone with the overlay).
     func hostedSettingsPanelClosedExternally() {
         activeSettingsWindow = nil
     }

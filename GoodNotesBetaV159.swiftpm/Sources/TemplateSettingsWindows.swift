@@ -85,6 +85,19 @@ class TemplateSettingsWindow: UIView {
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(backdropTapped(_:)))
         backdrop.addGestureRecognizer(tap)
+
+        // V159 (P6): "das Fenster geht von unten hoch, aber man kann es nicht
+        // wegwischen" — the classic window now ALSO dismisses on a downward
+        // swipe, on the backdrop AND on the card itself.
+        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swipeDismissed(_:)))
+        swipe.direction = .down
+        backdrop.addGestureRecognizer(swipe)
+        card.addGestureRecognizer(swipe)
+    }
+
+    @objc private func swipeDismissed(_ gesture: UISwipeGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        dismiss(animated: true)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:width:height:)") }

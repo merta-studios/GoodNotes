@@ -84,7 +84,20 @@ enum PencilGrain {
         let uprightAlpha = 0.36 + 0.60 * pow(strength, 0.62)
         let alpha = min(0.96, max(0.18, uprightAlpha * (1.0 - 0.30 * tilt)))
             * pressureVisibilityGate(strength)
-        let toothFill = max(0, min(1, (0.24 + 0.76 * strength) * (1.0 - 0.16 * tilt)))
+        // V159 (P7): thin leads show MORE open paper between the wax
+        // particles — the same direction as the Metal shader's thin-lead
+        // wax floor. The hover preview (and every CG grain surface) reads
+        // like a dense Vertigo line on thin Buntstifts otherwise, which is
+        // exactly the reported "Hover-Vorschau weicht vom Zeichnen ab" /
+        // "zu wenig Freiraum zwischen den Partikeln bei dünnen Stiften".
+        // `densityLevel` only feeds the CG tooth masks — the Metal path uses
+        // the shader's own lead-width floor, so this cannot double-apply.
+        // Same reference scale as the Metal shader: the Buntstift range is
+        // 0.1-2.0 mm (0.49-9.73 canonical units); thin leads open up, leads
+        // >= ~1.5 mm are untouched.
+        let thinLead = max(0, min(1, (7.0 - diameter) / 5.5))
+        let toothFill = max(0, min(1, (0.24 + 0.76 * strength) * (1.0 - 0.16 * tilt)
+                                   * (1.0 - 0.28 * thinLead)))
         let level = min(densityLevelCount - 1,
                         max(0, Int((toothFill * CGFloat(densityLevelCount - 1)).rounded())))
         return StampMetrics(majorRadius: majorRadius, minorRadius: minorRadius,

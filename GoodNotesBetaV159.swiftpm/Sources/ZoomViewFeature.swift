@@ -1338,6 +1338,20 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         // saw the green preview box WITHOUT its return lines until a second
         // stroke. The bounds check below is the real safety net: a container
         // with a valid frame always gets its solid lines.
+        //
+        // V159 (P2) — THE fix for the four versions of "BEIDE müssen in der
+        // grünen Box sichtbar sein": the old mapping drew a line ONLY when its
+        // document-X fell INSIDE the narrow preview slice — but the slice hugs
+        // the last written ink (or the next line's start), so in practice
+        // NEITHER margin ever fell inside it and the green box stayed empty
+        // ("in der Vorschub-Schreib-Kasten sind sie auch noch nicht!"). Now
+        // BOTH return lines are ALWAYS drawn, SOLID (never dashed): at their
+        // TRUE position when they fall inside the slice, otherwise anchored at
+        // the matching strip edge — the left line at the left edge when it
+        // lies behind the slice, the right line at the right edge when it lies
+        // ahead of it ("das Zeilenende liegt jenseits dieser Kante"). The
+        // next-line preview keeps its true left-margin position, and the right
+        // line slides to its true position as soon as the slice reaches it.
         guard isBluePreviewVisible,
               autoAdvanceReturnDocRect.width > 0.0001 else {
             autoAdvanceReturnLines.path = nil
@@ -1345,17 +1359,24 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         }
         let w = bluePreviewContainer.bounds.width
         let h = bluePreviewContainer.bounds.height
-        guard w > 1, h > 1 else {
+        guard w > 2.5, h > 1 else {
             autoAdvanceReturnLines.path = nil
             return
         }
+        let docW = autoAdvanceReturnDocRect.width
         let path = UIBezierPath()
-        for x in [autoAdvanceReturnLeftX, autoAdvanceReturnRightX] {
-            let px = (x - autoAdvanceReturnDocRect.minX) / autoAdvanceReturnDocRect.width * w
-            guard px >= 0, px <= w else { continue }
-            path.move(to: CGPoint(x: px, y: 0))
-            path.addLine(to: CGPoint(x: px, y: h))
+        func addSolidLine(documentX: CGFloat, liesBehind: Bool, liesAhead: Bool) {
+            let px = (documentX - autoAdvanceReturnDocRect.minX) / docW * w
+            guard liesBehind ? px <= w : px >= 0 else { return }
+            // Keep the 2.5 pt stroke fully inside the clipped container.
+            let x = min(max(px, 1.25), w - 1.25)
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: h))
         }
+        // LEFT line: true inside, else the left edge (it lies behind the slice).
+        addSolidLine(documentX: autoAdvanceReturnLeftX, liesBehind: true, liesAhead: false)
+        // RIGHT line: true inside, else the right edge (it lies ahead of the slice).
+        addSolidLine(documentX: autoAdvanceReturnRightX, liesBehind: false, liesAhead: true)
         autoAdvanceReturnLines.frame = bluePreviewContainer.bounds
         autoAdvanceReturnLines.path = path.cgPath
     }
