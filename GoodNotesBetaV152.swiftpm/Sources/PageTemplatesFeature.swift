@@ -460,6 +460,34 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
         CGSize(width: CGFloat(widthMillimeters), height: CGFloat(heightMillimeters))
     }
 
+    /// V152 (P2 #2): Standard margin (mm) from the paper edge where the Zoom-View
+    /// return lines (Rücksprunglinien) automatically sit on OUR OWN templates that
+    /// were switched to "Mit Rand". Mirrors the exact geometry `PageTemplateRenderer`
+    /// draws, so the lines land on the first real grid/ruling column. `nil` = the
+    /// template has no margin (Ohne Rand / foreign / blank) and the lines stay at
+    /// the page edge.
+    var standardWritingMarginMM: CGFloat? {
+        guard !isImported, pattern != .blank else { return nil }
+        guard !borderless else { return nil } // "Ohne Rand" (default): no margin at all.
+        let w = CGFloat(widthMillimeters)
+        let h = CGFloat(heightMillimeters)
+        switch pattern {
+        case .squared, .squaredLarge:
+            let step: CGFloat = pattern == .squaredLarge ? 7.0 : 5.0
+            let targetMarginMM = step * 1.5
+            let cols = max(1, Int(floor((w - 2 * targetMarginMM) / step)))
+            return max(0, (w - CGFloat(cols) * step) * 0.5)
+        case .millimeter:
+            let targetMarginMM = min(10.0 * 1.5, min(w, h) * 0.14)
+            let cols = max(1, Int(floor((w - 2 * targetMarginMM) / 10.0)))
+            return max(0, (w - CGFloat(cols) * 10.0) * 0.5)
+        case .lined, .linedWide:
+            return min(10.0, w * 0.07)
+        default:
+            return nil
+        }
+    }
+
     var displayTitle: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
         return pattern.title

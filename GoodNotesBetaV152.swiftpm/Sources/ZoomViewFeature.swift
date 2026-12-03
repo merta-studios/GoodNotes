@@ -296,6 +296,11 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
     private let boxLayer = CAShapeLayer()
     private let marginLineLayer = CAShapeLayer()
     private let rightMarginLineLayer = CAShapeLayer()
+    /// V152 (P2 #1): The two return lines ALSO marked INSIDE the green Zoom Box, so it
+    /// is instantly clear where a new line must start (left line) and where the sheet
+    /// ends (right line) — e.g. for the line break / Enter jump.
+    private let boxMarginLineLayer = CAShapeLayer()
+    private let boxRightMarginLineLayer = CAShapeLayer()
     private let marginHandleView = UIView()
     private let marginHandleIconView = UIImageView()
     private let rightMarginHandleView = UIView()
@@ -341,6 +346,19 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         boxLayer.lineWidth = 2.8
         boxLayer.lineJoin = .round
         layer.addSublayer(boxLayer)
+
+        // V152 (P2 #1): Return-line marks inside the green box (slightly narrower &
+        // brighter than the full-height overview lines so they read as box markings).
+        boxMarginLineLayer.strokeColor = Self.darkGreen.withAlphaComponent(0.95).cgColor
+        boxMarginLineLayer.lineWidth = 2.0
+        boxMarginLineLayer.fillColor = UIColor.clear.cgColor
+        boxMarginLineLayer.lineDashPattern = [5, 3.5]
+        layer.addSublayer(boxMarginLineLayer)
+        boxRightMarginLineLayer.strokeColor = Self.darkGreen.withAlphaComponent(0.95).cgColor
+        boxRightMarginLineLayer.lineWidth = 2.0
+        boxRightMarginLineLayer.fillColor = UIColor.clear.cgColor
+        boxRightMarginLineLayer.lineDashPattern = [5, 3.5]
+        layer.addSublayer(boxRightMarginLineLayer)
 
         marginHandleView.backgroundColor = Self.darkGreen
         marginHandleView.layer.cornerRadius = 13
@@ -415,8 +433,20 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
         marginLineMaxY = docMaxY
         overviewClipRect = overviewViewport
 
-        let handleY = max(overviewViewport.minY + 18,
-                          min(overviewViewport.maxY - 18, overviewViewport.midY))
+        // V152 (P2 #5): The grips sit at the middle of the visible overview area. As
+        // long as that middle lies ON the actually drawn return line, this is correct.
+        // The moment it does not (the line only spans part of the overview), both grips
+        // snap to the line's maximum visible extent instead of floating in empty space.
+        let lineTop = max(overviewViewport.minY + 18, docMinY)
+        let lineBottom = min(overviewViewport.maxY - 18, docMaxY)
+        let rawHandleY = max(overviewViewport.minY + 18,
+                             min(overviewViewport.maxY - 18, overviewViewport.midY))
+        let handleY: CGFloat
+        if lineBottom > lineTop {
+            handleY = min(lineBottom, max(lineTop, rawHandleY))
+        } else {
+            handleY = rawHandleY // Line not visible in the overview at all: keep center.
+        }
         marginHandleCenter = CGPoint(x: marginX, y: handleY)
 
         CATransaction.begin()
@@ -445,6 +475,22 @@ final class ZoomOverviewOverlayView: UIView, UIGestureRecognizerDelegate {
                                         y: marginHandleCenter.y - 13,
                                         width: 26, height: 26)
         marginHandleIconView.frame = marginHandleView.bounds.insetBy(dx: 4, dy: 4)
+
+        // V152 (P2 #1): ALSO mark the two return lines inside the green box itself —
+        // dashed segments clipped to the box — so it is always clear where a new line
+        // must start (left line) and where the writable sheet ends (right line),
+        // e.g. for the line break / Enter jump.
+        func boxMarkPath(at screenX: CGFloat) -> CGPath? {
+            guard greenBox.height >= 10,
+                  screenX >= greenBox.minX + 1.5,
+                  screenX <= greenBox.maxX - 1.5 else { return nil }
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: screenX, y: greenBox.minY + 3))
+            path.addLine(to: CGPoint(x: screenX, y: greenBox.maxY - 3))
+            return path.cgPath
+        }
+        boxMarginLineLayer.path = boxMarkPath(at: marginX)
+        boxRightMarginLineLayer.path = boxMarkPath(at: resolvedRight)
         CATransaction.commit()
     }
 
@@ -602,9 +648,26 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     static let lowerBarHeight: CGFloat = 32
     static let minZoomAreaHeight: CGFloat = 110
 
+    /// V152 (P2 #7): The two draggable bars (Upper Bar + Lower Bar) resize the Zoom
+    /// Area and the palm rest. Their heights ARE persisted across app restarts —
+    /// only the zoom LEVEL inside the Zoom Area stays session-only.
+    static let areaHeightDefaultsKey = "goodnotes.zoomPanelAreaHeight"
+    static let palmRestDefaultsKey = "goodnotes.zoomPanelPalmRestHeight"
+
     // Layout dimensions owned & persisted across drags during the session
     var zoomAreaHeight: CGFloat = 220
     var palmRestHeight: CGFloat = 56
+
+    /// V152 (P2 #7): Writes the CURRENT bar heights to app defaults. Called when a
+    /// bar drag FINISHES — never mid-trim during a window resize, so only heights
+    /// the user actually dragged to are remembered.
+    func persistBarHeightsIfValid() {
+        guard zoomAreaHeight >= Self.minZoomAreaHeight - 0.5,
+              zoomAreaHeight.isFinite,
+              palmRestHeight >= 0, palmRestHeight.isFinite else { return }
+        UserDefaults.standard.set(Double(zoomAreaHeight), forKey: Self.areaHeightDefaultsKey)
+        UserDefaults.standard.set(Double(palmRestHeight), forKey: Self.palmRestDefaultsKey)
+    }
 
     var totalHeight: CGFloat {
         Self.upperBarHeight + zoomAreaHeight + Self.lowerBarHeight + palmRestHeight
@@ -1248,7 +1311,9 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             palmRestHeight = newPalm
             onHeightChanged?(false)
         default:
-            break
+            // V152 (P2 #7): Remember how high the user dragged the two bars so the
+            // Zoom View restores exactly this layout after an app restart.
+            persistBarHeightsIfValid()
         }
     }
 
@@ -1269,7 +1334,8 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             zoomAreaHeight = newZoom
             onHeightChanged?(true)
         default:
-            break
+            // V152 (P2 #7): Persist the finished Lower-Bar drag (see Upper Bar).
+            persistBarHeightsIfValid()
         }
     }
 
