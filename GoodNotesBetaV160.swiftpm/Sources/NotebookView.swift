@@ -15938,7 +15938,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func horizontalOffsetRange(forVerticalOffset offsetY: CGFloat,
                                        zoomScale: CGFloat) -> (minX: CGFloat, maxX: CGFloat) {
-        let layout = documentLayout
+        // V160: der unbenutzte `layout`-Wert wurde entfernt (Compiler-Warnung);
+        // die Funktion rechnet ihren Span vollständig über `stableHorizontalSpan`.
         let invZoom = 1 / max(0.01, zoomScale)
         let visMinY = offsetY * invZoom
         let visMaxY = (offsetY + canvasRect.height) * invZoom
