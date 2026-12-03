@@ -225,6 +225,10 @@ enum VectorStrokeCache {
     private struct CacheKey: Hashable {
         let id: UUID
         let aspectMilli: Int
+        /// V151 (#4): the cached reference-space width depends on the page's
+        /// physical millimeter width, so mixed-format documents can never share
+        /// a stale entry between e.g. A5 (148 mm) and A4 (210 mm) pages.
+        let widthMilli: Int
         let includeDecorations: Bool
     }
 
@@ -271,6 +275,7 @@ enum VectorStrokeCache {
     ) {
         guard !pairs.isEmpty else { return }
         let aspectMilli = Int((aspect * 1000).rounded())
+        let widthMilli = Int((InkGeometry.pageWidthMM * 100).rounded())
         let refWidth = PencilKitProjectionView.referenceSize.width
         let delta = CGPoint(x: dx * refWidth, y: dy * refWidth * aspect)
 
@@ -278,10 +283,10 @@ enum VectorStrokeCache {
         defer { lock.unlock() }
         for (source, copy) in pairs {
             for inc in [true, false] {
-                let srcKey = CacheKey(id: source.id, aspectMilli: aspectMilli, includeDecorations: inc)
+                let srcKey = CacheKey(id: source.id, aspectMilli: aspectMilli, widthMilli: widthMilli, includeDecorations: inc)
                 guard let existing = entries[srcKey], existing.stroke == source else { continue }
                 clock &+= 1
-                let dstKey = CacheKey(id: copy.id, aspectMilli: aspectMilli, includeDecorations: inc)
+                let dstKey = CacheKey(id: copy.id, aspectMilli: aspectMilli, widthMilli: widthMilli, includeDecorations: inc)
                 let translated = existing.entry.translated(by: delta, newID: copy.id)
                 entries[dstKey] = CacheBox(stroke: copy, entry: translated, lastUse: clock)
             }
@@ -297,7 +302,8 @@ enum VectorStrokeCache {
     static func entry(
         for stroke: InkStroke,
         aspect: CGFloat,
-        includeShapeDecorations: Bool = true
+        includeShapeDecorations: Bool = true,
+        widthMM: CGFloat = InkGeometry.pageWidthMM
     ) -> CachedVectorStroke? {
         guard !stroke.isNote, !stroke.isImage, !stroke.isText, !stroke.isTable,
               stroke.tool != .eraser, stroke.tool != .lasso,
@@ -305,9 +311,11 @@ enum VectorStrokeCache {
 
         installMemoryWarningObserverIfNeeded()
         let aspectMilli = Int((aspect * 1000).rounded())
+        let widthMilli = Int((max(1.0, widthMM) * 100).rounded())
         let key = CacheKey(
             id: stroke.id,
             aspectMilli: aspectMilli,
+            widthMilli: widthMilli,
             includeDecorations: includeShapeDecorations
         )
 
@@ -324,7 +332,8 @@ enum VectorStrokeCache {
         guard let built = buildEntry(
             for: stroke,
             aspect: aspect,
-            includeShapeDecorations: includeShapeDecorations
+            includeShapeDecorations: includeShapeDecorations,
+            widthMM: widthMM
         ) else { return nil }
 
         lock.lock()
@@ -377,15 +386,19 @@ enum VectorStrokeCache {
     private static func buildEntry(
         for stroke: InkStroke,
         aspect: CGFloat,
-        includeShapeDecorations: Bool
+        includeShapeDecorations: Bool,
+        widthMM: CGFloat = InkGeometry.pageWidthMM
     ) -> CachedVectorStroke? {
         let refWidth = PencilKitProjectionView.referenceSize.width
         let refHeight = refWidth * aspect
         let appearance = stroke.appearance
         let color = PenPalette.color(appearance.color)
         let layer = stroke.tool == .highlighter ? 0 : 1
+        // V151 (#4): millimeters are converted against the page's physical
+        // width instead of the fixed A5 constant, so a 2 mm pen is 2 mm on every
+        // format. A5 stays byte-identical (widthMM == 148).
         let mm = max(0.1, appearance.widthMM)
-        let width = max(0.05, CGFloat(mm / 148.0) * refWidth)
+        let width = max(0.05, CGFloat(mm) / max(1.0, widthMM) * refWidth)
 
         // 1. Native Metal PencilKit Crayon (`.pencil`) — preserves waxy crayon texture 100%!
         if stroke.tool == .pencil && !stroke.isClosedFragment {

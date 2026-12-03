@@ -65,8 +65,9 @@ struct ZoomViewState {
 
     static let minBoxWidthNorm: CGFloat = 0.10
     static let maxBoxWidthNorm: CGFloat = 0.92
-    /// V105 (#10g): Zoom Area can extend up to 50% of its width/height beyond every page edge.
-    static let edgeOverhangFraction: CGFloat = 0.50
+    /// V105 (#10g) allowed 50%; V151 (#2) raised it so the green box can reach
+    /// further past the page edge and the user can write beyond the paper edge.
+    static let edgeOverhangFraction: CGFloat = 0.75
 
     func returnLineStepNorm(docWidthMM: CGFloat = 148.0) -> CGFloat {
         (returnLineHeightCM * 10.0) / max(10.0, docWidthMM)
@@ -192,9 +193,10 @@ struct ZoomViewState {
         clamp(aspect: aspect, docHeightNorm: docHeightNorm, docMinX: docMinX, docMaxX: docMaxX)
     }
 
-    /// Computes the preview doc rect shown in the left 35% blue zone (either continuing
-    /// right next to the user's last written ink at ~25% from the left edge, or previewing
-    /// the start of the next line when the user reached the right page edge).
+    /// Computes the preview doc rect shown in the left auto-advance zone (continuing
+    /// right next to the user's last written ink at ~15% from the left edge after
+    /// the advance — V151 #2 — or previewing the start of the next line when the
+    /// user reached the right page edge).
     func autoAdvancePreviewDocRect() -> CGRect {
         let previewW = zoomRectDoc.width * autoAdvancePreviewFraction
         return CGRect(x: autoAdvanceTargetXDoc,
@@ -203,8 +205,8 @@ struct ZoomViewState {
                       height: zoomRectDoc.height)
     }
 
-    /// V106 (#6): Called ONLY after a stroke finishes (never live mid-stroke!).
-    /// - Frames the trailing written ink at ~25% from the left edge of the blue box (75% free space!).
+    /// V106 (#6), V151 (#2): Called ONLY after a stroke finishes (never live mid-stroke!).
+    /// - Frames the trailing written ink at ~15% from the left edge of the green box (85% free space!).
     /// - When at the right edge of the active page, switches to a next-line preview (matching Enter).
     @discardableResult
     mutating func updateAutoAdvanceAfterStroke(lastWrittenMaxXDoc: CGFloat,
@@ -245,9 +247,10 @@ struct ZoomViewState {
             return false
         }
 
-        // V106 (#6): Place written ink end at ~25% from the left edge of the blue box
-        // so 25% shows the just-written stroke as an anchor and 75% is open space to write!
-        let desiredTarget = lastWrittenMaxXDoc - previewW * 0.25
+        // V151 (#2): written ink stays at ~15% from the left edge of the green
+        // box after the advance, so the continuation area on the right is wide
+        // and the ink is never squeezed into the box edge.
+        let desiredTarget = lastWrittenMaxXDoc - previewW * 0.15
         let minTarget = zoomRectDoc.minX + zoomRectDoc.width * 0.08
         let maxTarget = activePageMaxX - zoomRectDoc.width + zoomRectDoc.width * Self.edgeOverhangFraction
         let clampedTarget = min(maxTarget, max(minTarget, desiredTarget))

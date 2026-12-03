@@ -26,11 +26,11 @@ struct CGRect {
  var width:Double {size.width}; var height:Double {size.height}
 }
 struct ZoomViewState {
- static let edgeOverhangFraction:Double = 0.5
+ static let edgeOverhangFraction:Double = 0.75  // V151 (#2), mirrors ZoomViewFeature
  var zoomRectDoc=CGRect(x:0.6,y:0.2,width:0.3,height:0.15)
  var autoAdvanceEnabled=true, autoAdvancePreviewActive=false, autoAdvanceIsNextLine=false
  var autoAdvanceTargetXDoc:Double=0, autoAdvanceTargetYDoc:Double=0, marginXDoc:Double=0, autoAdvancePreviewFraction:Double=0.35
- func canShiftRight(docMaxX:Double)->Bool { zoomRectDoc.maxX < docMaxX + zoomRectDoc.width * 0.5 - 0.002 }
+ func canShiftRight(docMaxX:Double)->Bool { zoomRectDoc.maxX < docMaxX + zoomRectDoc.width * Self.edgeOverhangFraction - 0.002 }
  func effectiveReturnLineStepNorm(docWidthMM:Double, automaticStep:Double?)->Double { 0.1 }
 ''' + fn + '''
 }

@@ -742,6 +742,21 @@ enum InkGeometry {
     // on the active page's physical aspect ratio instead of an ellipse in screen coordinates.
     static let eraserRadius: CGFloat = 0.028
     static var pageAspect: CGFloat = 210 / 148
+    /// V151 (#4): Physical millimeter width of the ACTIVE page. All stored
+    /// millimeter sizes (pen widths, table lines, eraser/selection envelopes)
+    /// are resolved against this value so every page format renders them at the
+    /// same PHYSICAL size — A5 (148 mm) is the reference format where the
+    /// historic `/148` convention was already exact. Legacy data needs no
+    /// migration: only the render-time conversion changes.
+    static var pageWidthMM: CGFloat = 148
+
+    /// V151 (#4): The single sync point for the active page's physical metrics.
+    /// Always update `pageAspect` and `pageWidthMM` together via this helper so
+    /// mixed-format documents can never mix an A4 width with an A5 aspect.
+    static func setPage(_ template: PageTemplateDescriptor) {
+        pageAspect = template.aspectRatio
+        pageWidthMM = max(1.0, template.physicalSizeMM.width)
+    }
 
     // A named, explicitly typed predicate keeps the two canvas callers and
     // precision eraser consistent without asking the iPad compiler to infer

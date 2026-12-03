@@ -193,7 +193,8 @@ enum SelectionGeometry {
 
     static func paintedHalfWidth(for stroke: InkStroke) -> CGFloat {
         if stroke.isNote || stroke.isImage || stroke.isText { return 0 }
-        let base = CGFloat(max(0.1, stroke.appearance.widthMM) / 148) * 0.5
+        // V151 (#4): normalized painted width follows the active page's physical width.
+        let base = CGFloat(max(0.1, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM) * 0.5
         if stroke.tool == .tape { return max(base, 4.0 / 720.0) }
         if stroke.tool == .pencil { return max(base * 1.15, 1.4 / 720.0) }
         return base

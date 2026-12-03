@@ -562,6 +562,7 @@ final class MetalVectorCanvasView: UIView {
         strokes: [InkStroke],
         aspect: CGFloat,
         pixelSize: CGSize,
+        widthMM: CGFloat = InkGeometry.pageWidthMM,
         editingTextBoxID: UUID? = nil
     ) -> UIImage? {
         guard !strokes.isEmpty else { return nil }
@@ -572,6 +573,9 @@ final class MetalVectorCanvasView: UIView {
 
         let scene = MetalPageScene()
         scene.editingTextBoxID = editingTextBoxID
+        // V151 (#4): snapshots of non-active pages compile with THAT page's
+        // physical width, not the document-wide active-page value.
+        scene.pageWidthMMOverride = max(1.0, widthMM)
         scene.setCommittedStrokes(strokes, aspect: aspect)
         guard !scene.isEmpty else { return nil }
 

@@ -179,6 +179,10 @@ enum MetalStrokeGeometryCache {
     private struct CacheKey: Hashable {
         let id: UUID
         let aspectMilli: Int
+        /// V151 (#4): the compiled reference-space widths depend on the page's
+        /// physical millimeter width, so mixed-format documents can never share
+        /// a stale entry between e.g. A5 (148 mm) and A4 (210 mm) pages.
+        let widthMilli: Int
     }
 
     private struct CacheBox {
@@ -223,6 +227,7 @@ enum MetalStrokeGeometryCache {
     ) {
         guard !pairs.isEmpty else { return }
         let aspectMilli = Int((aspect * 1000).rounded())
+        let widthMilli = Int((max(1.0, InkGeometry.pageWidthMM) * 100).rounded())
         let refWidth = PencilKitProjectionView.referenceSize.width
         let delta = SIMD2<Float>(Float(dx * refWidth), Float(dy * refWidth * aspect))
 
@@ -230,10 +235,10 @@ enum MetalStrokeGeometryCache {
         defer { lock.unlock() }
         for (src, dst) in pairs {
             // Re-tessellate text boxes if their rect changed structurally; ink/shapes/images/notes translate in O(1).
-            let srcKey = CacheKey(id: src.id, aspectMilli: aspectMilli)
+            let srcKey = CacheKey(id: src.id, aspectMilli: aspectMilli, widthMilli: widthMilli)
             guard let existing = entries[srcKey], existing.stroke == src else { continue }
             clock &+= 1
-            let dstKey = CacheKey(id: dst.id, aspectMilli: aspectMilli)
+            let dstKey = CacheKey(id: dst.id, aspectMilli: aspectMilli, widthMilli: widthMilli)
             let moved = existing.compiled.translated(by: delta, newID: dst.id, updatedSource: dst)
             entries[dstKey] = CacheBox(stroke: dst, compiled: moved, lastUse: clock)
         }
@@ -242,9 +247,11 @@ enum MetalStrokeGeometryCache {
 
     /// Inserts a freshly tessellated stroke directly into the cache (used when lifting a live
     /// stroke so the committed scene reuses it in 0.00 ms with zero re-tessellation!).
-    static func store(_ compiled: MetalCompiledStroke, for stroke: InkStroke, aspect: CGFloat) {
+    static func store(_ compiled: MetalCompiledStroke, for stroke: InkStroke, aspect: CGFloat,
+                      widthMM: CGFloat = InkGeometry.pageWidthMM) {
         installObserverIfNeeded()
-        let key = CacheKey(id: stroke.id, aspectMilli: Int((aspect * 1000).rounded()))
+        let key = CacheKey(id: stroke.id, aspectMilli: Int((aspect * 1000).rounded()),
+                           widthMilli: Int((max(1.0, widthMM) * 100).rounded()))
         lock.lock()
         clock &+= 1
         entries[key] = CacheBox(stroke: stroke, compiled: compiled, lastUse: clock)
@@ -253,10 +260,12 @@ enum MetalStrokeGeometryCache {
     }
 
     /// Returns cached or freshly compiled GPU geometry for `stroke`.
-    static func compiled(for stroke: InkStroke, aspect: CGFloat) -> MetalCompiledStroke? {
+    static func compiled(for stroke: InkStroke, aspect: CGFloat,
+                         widthMM: CGFloat = InkGeometry.pageWidthMM) -> MetalCompiledStroke? {
         guard stroke.tool != .eraser, stroke.tool != .lasso else { return nil }
         installObserverIfNeeded()
-        let key = CacheKey(id: stroke.id, aspectMilli: Int((aspect * 1000).rounded()))
+        let key = CacheKey(id: stroke.id, aspectMilli: Int((aspect * 1000).rounded()),
+                           widthMilli: Int((max(1.0, widthMM) * 100).rounded()))
 
         lock.lock()
         if var hit = entries[key], hit.stroke == stroke {
@@ -268,7 +277,7 @@ enum MetalStrokeGeometryCache {
         }
         lock.unlock()
 
-        guard let built = MetalStrokeTessellator.compile(stroke, aspect: aspect) else {
+        guard let built = MetalStrokeTessellator.compile(stroke, aspect: aspect, widthMM: widthMM) else {
             return nil
         }
 
@@ -307,6 +316,9 @@ final class MetalTextureCache {
     private struct TextKey: Hashable {
         let strokeID: UUID
         let bucketScale: Int
+        /// V151 (#4): baked text textures carry the page's physical-width
+        /// correction, so a format change can never reuse a stale-scale texture.
+        let widthBucket: Int
     }
 
     private struct TexEntry {
@@ -458,7 +470,8 @@ final class MetalTextureCache {
         else if desiredScale <= 3.5 { bucketScale = 4 }
         else { bucketScale = 6 }
 
-        let key = TextKey(strokeID: stroke.id, bucketScale: bucketScale)
+        let key = TextKey(strokeID: stroke.id, bucketScale: bucketScale,
+                          widthBucket: Int((max(1.0, InkGeometry.pageWidthMM) * 100).rounded()))
         lock.lock()
         if var hit = textEntries[key], hit.strokeSnapshot == stroke {
             clock &+= 1
@@ -559,7 +572,9 @@ final class MetalTextureCache {
 enum MetalStrokeTessellator {
     /// Compiles any `InkStroke` (ink, shape, table, sticky note, image, text box) into immutable
     /// Metal GPU primitives in canonical reference coordinates (`720 × 720 * aspect`).
-    static func compile(_ stroke: InkStroke, aspect: CGFloat, isLive: Bool = false) -> MetalCompiledStroke? {
+    static func compile(_ stroke: InkStroke, aspect: CGFloat,
+                        widthMM: CGFloat = InkGeometry.pageWidthMM,
+                        isLive: Bool = false) -> MetalCompiledStroke? {
         guard stroke.tool != .eraser, stroke.tool != .lasso else { return nil }
         let refWidth = PencilKitProjectionView.referenceSize.width
         let refHeight = refWidth * aspect
@@ -567,7 +582,7 @@ enum MetalStrokeTessellator {
 
         // 1. Table (`TableData`) -> Razor-crisp SDF capsules (outer rounded border + inner grid lines).
         if stroke.isTable, let td = stroke.tableData {
-            return compileTable(stroke, table: td, refSize: refSize)
+            return compileTable(stroke, table: td, refSize: refSize, widthMM: widthMM)
         }
 
         // 2. Image -> Textured quad (Layer -1 if locked, Layer 1 if unlocked).
@@ -587,13 +602,14 @@ enum MetalStrokeTessellator {
 
         // 5. Ink Strokes (Ballpoint, Fountain, Brush, Highlighter, Tape, Crayon, Shapes, Closed Fragments)
         guard !stroke.samples.isEmpty else { return nil }
-        return compileInkStroke(stroke, aspect: aspect, refSize: refSize, isLive: isLive)
+        return compileInkStroke(stroke, aspect: aspect, refSize: refSize, isLive: isLive, widthMM: widthMM)
     }
 
     // MARK: - Table Compilation
 
     private static func compileTable(_ stroke: InkStroke, table: TableData,
-                                     refSize: CGSize) -> MetalCompiledStroke? {
+                                     refSize: CGSize,
+                                     widthMM: CGFloat = InkGeometry.pageWidthMM) -> MetalCompiledStroke? {
         guard table.rowCount >= 1, table.columnCount >= 1,
               let xMinN = table.columnPositions.first, let xMaxN = table.columnPositions.last,
               let yMinN = table.rowPositions.first, let yMaxN = table.rowPositions.last else {
@@ -603,7 +619,8 @@ enum MetalStrokeTessellator {
         let xMax = xMaxN * refSize.width
         let yMin = yMinN * refSize.height
         let yMax = yMaxN * refSize.height
-        let width = max(0.5, refSize.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / 148.0)
+        // V151 (#4): table line width in reference space follows the page's physical width.
+        let width = max(0.5, refSize.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / max(1.0, widthMM))
         let radius = Float(width * 0.5)
         let rgba8 = MetalColorPack.packRGBA8(PenPalette.color(stroke.appearance.color))
         let outerRect = CGRect(x: xMin, y: yMin, width: xMax - xMin, height: yMax - yMin)
@@ -877,13 +894,15 @@ enum MetalStrokeTessellator {
         _ stroke: InkStroke,
         aspect: CGFloat,
         refSize: CGSize,
-        isLive: Bool
+        isLive: Bool,
+        widthMM: CGFloat = InkGeometry.pageWidthMM
     ) -> MetalCompiledStroke? {
         let appearance = stroke.appearance
         let color = PenPalette.color(appearance.color)
         let layer = stroke.tool == .highlighter ? 0 : 1
         let mm = max(0.1, appearance.widthMM)
-        let width = max(0.05, CGFloat(mm / 148.0) * refSize.width)
+        // V151 (#4): mm resolve against the page's physical width (A5 = 148 stays exact).
+        let width = max(0.05, CGFloat(mm) / max(1.0, widthMM) * refSize.width)
         let alpha: CGFloat = stroke.tool == .highlighter ? CGFloat(appearance.markerOpacity) : 1.0
         let isHighlighter = stroke.tool == .highlighter
 
