@@ -115,6 +115,15 @@ assert "penBubble.hitTest(point, with: event) ?? penBubble" in notebook, \
     "the hosted bubble must stay touchable above a modal overlay"
 assert "dismissSettingsWindow(animated: false)" in overlay, \
     "the bubble must not outlive the overlay"
+# ---- V154 compile fix: no UIView lifecycle API on the UIViewController wrapper ----
+assert "override func viewDidMoveToWindow" not in settings, \
+    "UIViewController has no viewDidMoveToWindow — that is UIView.didMoveToWindow"
+assert "override func viewDidMoveToWindow" not in overlay
+assert "onDetached" not in settings and "onDetached" not in overlay, \
+    "detachment is pruned synchronously via superview, not via a lifecycle hook"
+assert "private func pruneStaleSettingsHost()" in overlay
+assert overlay.count("pruneStaleSettingsHost()") >= 4, \
+    "every opener and the dismiss path must prune stale hosts first"
 
 # ---- P7: gated hatching, endpoint floors, cap rim, tape ring shadow ----
 assert "static func pressureGatedTilt(" in grain

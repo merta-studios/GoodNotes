@@ -1373,13 +1373,24 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private var hostedSettingsPanel: TemplateSettingsBubblePanel?
 
+    /// V154 fix: the bubble wrapper cannot observe its own detachment
+    /// (`UIViewController` has no `viewDidMoveToWindow`), so staleness is
+    /// detected synchronously: once `closePenPanel` removed the panel view,
+    /// its superview is nil. Callers prune before reading the bookkeeping so
+    /// an externally dismissed bubble can never block a re-open.
+    private func pruneStaleSettingsHost() {
+        if let panel = hostedSettingsPanel, panel.view.superview == nil {
+            hostedSettingsPanel = nil
+            activeSettingsWindow = nil
+        }
+    }
+
     private func presentSettingsWindow(_ window: TemplateSettingsWindow, from source: UIView) {
         dismissSettingsWindow(animated: false)
         activeSettingsWindow = window
         if let host = settingsWindowHost {
             // V154 (P6): arrow-bubble presentation.
             let panel = TemplateSettingsBubblePanel(content: window)
-            panel.onDetached = { [weak self] in self?.hostedSettingsPanel = nil }
             hostedSettingsPanel = panel
             window.onClose = { [weak self] in
                 self?.activeSettingsWindow = nil
@@ -1393,6 +1404,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func dismissSettingsWindow(animated: Bool) {
+        pruneStaleSettingsHost()
         guard let window = activeSettingsWindow else { return }
         activeSettingsWindow = nil
         window.onClose = nil
@@ -1409,6 +1421,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func openSizeWindow() {
         guard !showsNoSettingsState else { return }
         // V154 (P6): tapping the same row again toggles its bubble closed.
+        pruneStaleSettingsHost()
         if activeSettingsWindow is TemplateSizeWindow {
             dismissSettingsWindow(animated: true)
             return
@@ -1444,6 +1457,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func openOrientationWindow() {
         guard !showsNoSettingsState else { return }
         // V154 (P6): toggle closed when this row's bubble is already open.
+        pruneStaleSettingsHost()
         if activeSettingsWindow is TemplateOrientationWindow {
             dismissSettingsWindow(animated: true)
             return
@@ -1473,6 +1487,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func openThicknessWindow() {
         guard showsLineThicknessSetting else { return }
         // V154 (P6): toggle closed when this row's bubble is already open.
+        pruneStaleSettingsHost()
         if activeSettingsWindow is TemplateThicknessWindow {
             dismissSettingsWindow(animated: true)
             return
