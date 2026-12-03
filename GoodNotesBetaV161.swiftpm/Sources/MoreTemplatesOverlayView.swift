@@ -1326,45 +1326,122 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     /// routing, cannot be covered by the overlay and cannot depend on any
     /// pen-panel state — it simply appears above or below the tapped row.
     private var hostedPanelOpenedAt: CFTimeInterval = 0
+    /// V161 (P6): the overlay's OWN arrow bubble again — the verdict on
+    /// V159's classic card was "überhaupt nicht das Verhalten der anderen
+    /// Fenster". Every other window in this app is an `AccessoryBubble`
+    /// speech bubble; Größe / Ausrichtung / Dicke ride the SAME chrome now.
+    private var settingsBubble: AccessoryBubble?
 
+    /// V161 (P6): arrow speech bubble above/below the tapped option row —
+    /// the V157 path, restored. Content = the transparent `hosted: true`
+    /// settings window (title + liquid-glass close button + tiles), so there
+    /// is one content implementation and the app's proven bubble chrome.
+    /// V157's one real defect — the DEAD close button (`onClose` was never
+    /// wired) — is fixed here: the Kreuz-Knopf dismisses the bubble with the
+    /// same fade. And when the content fits without scrolling, a downward
+    /// swipe closes it too ("Wisch-nach-unten zum Schließen" — without ever
+    /// hijacking a scroll view's pan).
     private func presentSettingsWindow(from source: UIView,
                                        makeWindow: @escaping (Bool) -> TemplateSettingsWindow) {
         dismissSettingsWindow(animated: false)
         guard bounds.width > 40, bounds.height > 40 else { return }
-        // V159 (P6): the user was "maßgeblich enttäuscht" by the hosted
-        // pen-bubble window (nothing clickable, dead close button, no hide
-        // animation, rises from the bottom, no swipe-down dismissal). The
-        // requested fix: DUPLICATE the EXISTING classic windows that are
-        // already nearby — `TemplateSettingsWindow` in its ORIGINAL
-        // (non-hosted) form: dimmed backdrop + rounded card + liquid-glass
-        // close button, presented right inside this overlay (above its panel)
-        // with the classic intro animation. No pen-bubble controller, no
-        // hosted mode, no second implementation.
-        let window = makeWindow(false)
+        let window = makeWindow(true)
         activeSettingsWindow = window
         window.onClose = { [weak self] in
             self?.dismissSettingsWindow(animated: true)
         }
-        // Above the overlay panel: the classic card stays fully visible and
-        // clickable; its own backdrop dims the overlay behind it.
-        addSubview(window)
-        window.present(in: self)
+
+        let bubble = AccessoryBubble(frame: .zero)
+        bubble.clipsContentToBody = true
+        bubble.isHidden = false
+        bubble.isUserInteractionEnabled = true
+        bubble.alpha = 0
+        bubble.contentView.contentInsetAdjustmentBehavior = .never
+        bubble.contentView.contentOffset = .zero
+        bubble.contentView.addSubview(window)
+
+        let contentSize = window.bounds.size
+        let width = min(contentSize.width + 8, bounds.width - 24)
+        let pointerReserve: CGFloat = 12
+        let bottomBreath: CGFloat = 4
+        let desiredHeight = contentSize.height + pointerReserve + bottomBreath
+        let anchor = source.convert(source.bounds, to: self)
+        let minY: CGFloat = 12
+        let bottomLimit = bounds.height - 12
+        let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
+        let spaceAbove = max(0, (anchor.minY - 9) - minY)
+        let below: Bool
+        if spaceBelow >= desiredHeight { below = true }
+        else if spaceAbove >= desiredHeight { below = false }
+        else { below = spaceBelow > spaceAbove }
+        let available = max(120, below ? spaceBelow : spaceAbove)
+        let height = min(desiredHeight, available)
+        let maxY = max(minY, bottomLimit - height)
+        let x = min(bounds.width - width - 12, max(12, anchor.midX - width * 0.5))
+        let y = min(maxY, max(minY, below ? anchor.maxY + 9 : anchor.minY - height - 9))
+        let target = CGRect(x: x, y: y, width: width, height: height)
+
+        bubble.pointerEdge = below ? .top : .bottom
+        bubble.pointerX = anchor.midX - target.minX
+        bubble.pointerY = 0
+        let bodyHeight = max(1, height - pointerReserve)
+        let panelWidth = max(1, width - 8)
+        let contentNeededH = bottomBreath + contentSize.height
+        let allowScroll = contentNeededH > bodyHeight + 1
+        bubble.contentView.contentSize = CGSize(width: width,
+                                                height: allowScroll ? contentNeededH : bodyHeight)
+        bubble.contentView.isScrollEnabled = allowScroll
+        bubble.contentView.alwaysBounceVertical = allowScroll
+        window.frame = CGRect(x: 4, y: 0, width: panelWidth, height: contentSize.height)
+        if !allowScroll {
+            let swipe = UISwipeGestureRecognizer(target: self,
+                                                 action: #selector(settingsBubbleSwipedDown(_:)))
+            swipe.direction = .down
+            bubble.contentView.addGestureRecognizer(swipe)
+        }
+        addSubview(bubble)
+        // V89 order: frame at identity transform BEFORE any scale animation.
+        bubble.setAnchorSafeFrame(target)
+        settingsBubble = bubble
         hostedPanelOpenedAt = CACurrentMediaTime()
+
+        bubble.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        UIView.animate(withDuration: 0.26, delay: 0,
+                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.06,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            bubble.alpha = 1
+            bubble.transform = .identity
+        }
+    }
+
+    @objc private func settingsBubbleSwipedDown(_ gesture: UISwipeGestureRecognizer) {
+        guard gesture.state == .ended, settingsBubble != nil else { return }
+        dismissSettingsWindow(animated: true)
     }
 
     private func dismissSettingsWindow(animated: Bool) {
-        guard let window = activeSettingsWindow else { return }
+        guard let bubble = settingsBubble else {
+            settingsBubble = nil
+            activeSettingsWindow = nil
+            return
+        }
+        settingsBubble = nil
         activeSettingsWindow = nil
-        // V159 (P6): the classic window dismisses ITSELF (scale/fade out, then
-        // removes itself and fires `onClose` — re-entrancy-safe because
-        // `activeSettingsWindow` is already nil here).
-        window.dismiss(animated: animated)
+        let finish = {
+            bubble.contentView.subviews.forEach { $0.removeFromSuperview() }
+            bubble.removeFromSuperview()
+        }
+        guard animated else { finish(); return }
+        UIView.animate(withDuration: 0.15, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            bubble.alpha = 0
+        } completion: { _ in finish() }
     }
 
-    /// V159 (P6): kept for the external-teardown call sites — the classic
-    /// window has no external host any more, so only the toggle state needs
-    /// resetting (the window itself is gone with the overlay).
+    /// V161: external teardown (overlay dismissed, pen panel closed) — the
+    /// bubble dies with the overlay, but the toggle state resets too.
     func hostedSettingsPanelClosedExternally() {
+        settingsBubble = nil
         activeSettingsWindow = nil
     }
 

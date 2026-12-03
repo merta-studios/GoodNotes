@@ -14312,7 +14312,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updatePencilKitSurfaceGeometry()
         updateLaserVisibleRegion()
         updateSelectionOverlay()
-        scheduleColdStartAnchorIfNeeded()
+        anchorPaperModelAtIdleIfNeeded()
         if let overlay = moreTemplatesOverlay, overlay.superview === self {
             overlay.frame = bounds
             bringSubviewToFront(overlay)
@@ -16280,6 +16280,88 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    // MARK: - V161 main system: THE one paper anchor
+
+    /// V161: true until the full anchor chain has succeeded at least once.
+    /// Replaces the V157/V159 `coldStartAnchorDone`/`coldStartAnchorInFlight`
+    /// pair with ONE pending flag and ONE retry gate. Every consumer funnels
+    /// through `anchorPaperModelCanonical` — there is no second anchor
+    /// implementation and no silent exception path that can stay unanchored
+    /// forever ("erst nach dem ersten Strich funktioniert alles" is over).
+    private var paperModelAnchorPending = true
+    private var paperModelAnchorRetryScheduled = false
+
+    /// THE canonical anchor chain — the exact sequence every proven path
+    /// (layout pass, stroke commit, gesture end) runs, consolidated into ONE
+    /// function: geometry sync → resting-inset settle → publish the live page
+    /// frame to `paperMotion` + the Metal base drawable → adopt the scroll
+    /// state. Returns true only when the WHOLE chain succeeded; the pending
+    /// flag flips off exclusively here, so a partial chain can never mark the
+    /// model anchored. `allowInsetSettle: false` is used at gesture entry,
+    /// where a drag already owns the offset and nothing may move under the
+    /// finger.
+    @discardableResult
+    private func anchorPaperModelCanonical(allowInsetSettle: Bool = true) -> Bool {
+        guard pageSize.width > 1, pageSize.height > 1,
+              canvasRect.width > 1, canvasRect.height > 1,
+              window != nil else { return false }
+        syncFingerScrollViewGeometry()
+        let gestureOwnsOffset = fingerScrollView.isDragging ||
+            fingerScrollView.isZooming || fingerScrollView.isDecelerating
+        if allowInsetSettle, !gestureOwnsOffset {
+            settleFingerScrollViewInsets(animated: false)
+        }
+        let frame = livePageScreenFrame()
+        guard frame.width > 1, frame.height > 1,
+              frame.minX.isFinite, frame.minY.isFinite else { return false }
+        paperMotion.setCurrent(frame, notify: false)
+        if isMetalEngineActive {
+            renderMetalPageRectInSelf(frame, syncWithTransaction: true)
+        }
+        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+        paperModelAnchorPending = false
+        return true
+    }
+
+    /// Gesture entry (owned pan AND owned pinch, both via
+    /// `beginOwnedNavigation`): no gesture may start on an unanchored model.
+    /// Runs the canonical chain SYNCHRONOUSLY — the inset settle is skipped
+    /// while the gesture already owns the offset, so nothing jumps; the
+    /// anchor only publishes the live geometry to `paperMotion`, the Metal
+    /// base drawable and the model consumers BEFORE the first owned frame is
+    /// computed. That removes the cold-start "springt extrem schnell zurück /
+    /// wird nicht abgefedert": the first owned pan already has a real anchor.
+    private func anchorPaperModelForGestureIfNeeded() {
+        guard paperModelAnchorPending else { return }
+        _ = anchorPaperModelCanonical(allowInsetSettle: false)
+        if paperModelAnchorPending { schedulePaperModelAnchorRetry() }
+    }
+
+    /// Idle/cold-start entry (layout pass): the FULL chain including the
+    /// resting-inset settle. Every bail re-arms the one retry gate — the
+    /// anchor can no longer vanish silently.
+    private func anchorPaperModelAtIdleIfNeeded() {
+        guard paperModelAnchorPending else { return }
+        guard !ownedNavigationActive,
+              !fingerScrollView.isDragging, !fingerScrollView.isZooming,
+              !fingerScrollView.isDecelerating else {
+            schedulePaperModelAnchorRetry()
+            return
+        }
+        if anchorPaperModelCanonical() { return }
+        schedulePaperModelAnchorRetry()
+    }
+
+    private func schedulePaperModelAnchorRetry() {
+        guard paperModelAnchorPending, !paperModelAnchorRetryScheduled else { return }
+        paperModelAnchorRetryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.paperModelAnchorRetryScheduled = false
+            self.anchorPaperModelAtIdleIfNeeded()
+        }
+    }
+
     // V142: UIScrollView is only a viewport. Gesture state, inertia and the
     // elastic return all use this single model, so paper and ink get the same
     // offset/zoom in the same transaction. The curves are approximations, not
@@ -16342,6 +16424,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // a second, separate gesture-start position.
             layoutIfNeeded()
             fingerScrollView.layoutIfNeeded()
+            // V161 main system: the gesture anchor below is only correct on
+            // an ANCHORED model. A cold start that was never anchored used to
+            // re-base from a stale/zero frame here — the first pan flew
+            // ("extrem zu schnell, wird nicht abgefedert"). Anchor
+            // synchronously now; nothing can move under the finger because
+            // the inset settle is skipped while the drag owns the offset.
+            anchorPaperModelForGestureIfNeeded()
             // V153 (#1 re-fix): NO presentation freeze here! V152's
             // `freezeFingerScrollViewAtPresentation` read `fingerScrollView.layer`
             // and wrote its (sometimes stale/bouncing) presentation value into the
@@ -16544,18 +16633,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     // Analytic critically damped spring: position and velocity remain
     // continuous, and the result is independent of 60/120 Hz step size.
-    /// V154 (P1): stiffness of the over-limit return spring. 14 was a violent
-    /// snap from large comfort-margin overshoots; 6.5 glided back too slowly.
-    /// V159 (P1): the user asked for the STRONGEST pull-back ("MAXH ... dass
-    /// sie staerker zurueckziehen") — 15 is still critically damped (no
-    /// overshoot, velocity-continuous), it simply returns ~2.3x faster than
-    /// the original 6.5 and ~36 % faster than 11.
-    /// V157 (P1): the user explicitly wants the limits to PULL BACK FASTER
-    /// ("generell die Verschiebe- und Zoom-Limits schneller zurückziehen") —
-    /// 11 is still critically damped (no overshoot, velocity-continuous) but
-    /// returns ~70 % faster than 6.5. The zoom spring keeps its 14.
-    private static let ownedOverLimitReturnOmega: CGFloat = 15
-
     private func ownedSpring(_ value: inout CGFloat, velocity: inout CGFloat,
                              target: CGFloat, dt: CGFloat,
                              omega: CGFloat = 17) {
@@ -16573,72 +16650,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         velocity = (velocity - omega * c * dt) * decay
     }
 
-    /// V157 (P1): one-shot cold-start anchor. On a fresh launch (empty page,
-    /// no stored data) the presentation anchor chain — `paperMotion.current`,
-    /// settled resting insets and the Metal base drawable — stayed
-    /// UNINITIALIZED until the first stroke accidentally synced it. That is
-    /// exactly why the first pan past a limit jumped on release and the first
-    /// zoom release flickered ("erst nach dem ersten Strich funktioniert
-    /// alles"). As soon as the geometry is real for the first time, anchor
-    /// everything once — BEFORE any gesture can grab an unanchored model.
-    private var coldStartAnchorDone = false
-    private var coldStartAnchorInFlight = false
-    private func scheduleColdStartAnchorIfNeeded() {
-        guard !coldStartAnchorDone, !coldStartAnchorInFlight,
-              pageSize.width > 1, pageSize.height > 1,
-              canvasRect.width > 1, canvasRect.height > 1,
-              window != nil else { return }
-        coldStartAnchorInFlight = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.coldStartAnchorInFlight = false
-            // V159 (P1) — THE cold-start root cause: this anchor used to set
-            // `coldStartAnchorDone = true` BEFORE the async body ran. If the
-            // body bailed out ONCE (a gesture that landed in the same runloop
-            // turn, momentarily zero geometry, a system animation on the
-            // scroll view), the flag stayed set and the model was NEVER
-            // anchored again — a silent, permanent exception. That is exactly
-            // why a fresh launch (empty page, no stored data) kept jumping on
-            // the first over-limit release and flickering on the first zoom
-            // release, while the very first stroke — which runs the FULL sync
-            // chain — "fixed everything". Now the flag is only set after the
-            // whole chain SUCCEEDED, and every bail re-arms a short retry:
-            // one system, no special case that can vanish.
-            guard !self.ownedNavigationActive,
-                  !self.fingerScrollView.isDragging, !self.fingerScrollView.isZooming,
-                  self.pageSize.width > 1, self.canvasRect.width > 1 else {
-                self.retryColdStartAnchor()
-                return
-            }
-            // The SAME full geometry sync every proven path runs (layout
-            // pass, stroke commit, gesture end) — never a partial chain.
-            self.syncFingerScrollViewGeometry()
-            self.settleFingerScrollViewInsets(animated: false)
-            let frame = self.livePageScreenFrame()
-            guard frame.width > 1, frame.height > 1,
-                  frame.minX.isFinite, frame.minY.isFinite else {
-                self.retryColdStartAnchor()
-                return
-            }
-            self.paperMotion.setCurrent(frame, notify: false)
-            if self.isMetalEngineActive {
-                self.renderMetalPageRectInSelf(frame, syncWithTransaction: true)
-            }
-            self.adoptFingerScrollViewState(self.fingerScrollView,
-                                            allowsHighResolutionRefresh: true)
-            self.coldStartAnchorDone = true
-        }
-    }
-
-    /// V159 (P1): re-arm the cold-start anchor after a bail-out. Chained with
-    /// a 0.25 s delay so even a launch where NO further layout pass happens
-    /// still anchors before (or right at) the first gesture.
-    private func retryColdStartAnchor() {
-        guard !coldStartAnchorDone else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.scheduleColdStartAnchorIfNeeded()
-        }
-    }
+    /// V154 (P1): stiffness of the over-limit return spring. 14 was a violent
+    /// snap from large comfort-margin overshoots; 6.5 glided back too slowly.
+    /// V159 (P1): the user asked for the STRONGEST pull-back ("MAXH ... dass
+    /// sie staerker zurueckziehen") — 15 is still critically damped (no
+    /// overshoot, velocity-continuous), it simply returns ~2.3x faster than
+    /// the original 6.5 and ~36 % faster than 11.
+    /// V157 (P1): the user explicitly wants the limits to PULL BACK FASTER
+    /// ("generell die Verschiebe- und Zoom-Limits schneller zurückziehen") —
+    /// 11 is still critically damped (no overshoot, velocity-continuous) but
+    /// returns ~70 % faster than 6.5. The zoom spring keeps its 14.
+    /// V161: declared INSIDE the physics-contract region (between
+    /// `ownedSpring` and `stepOwnedMotion`) so BOTH scroll-physics contract
+    /// scripts extract it together with the functions that use it. As long as
+    /// it sat before `ownedSpring`, the step harness referenced an
+    /// out-of-region symbol — "Run owned scroll physics contracts" has been
+    /// red since V157 because of exactly this.
+    private static let ownedOverLimitReturnOmega: CGFloat = 15
 
     @objc private func stepOwnedMotion(_ link: CADisplayLink) {
         guard ownedNavigationActive, (!isPencilCanvasLocked || ownedElasticPencilReturn), !externalDropActive else {
@@ -17212,6 +17240,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// return to V134's live path. The follower must never freeze a live drag.
     private func resumeLiveFingerMotionIfNeeded() {
         guard isFingerDrivingScrollView else { return }
+        // V161: a takeover must COMMIT what is on screen BEFORE the live
+        // consumers take over. The follower publishes the sampled
+        // presentation rect every tick, so `displayedRect` IS what the user
+        // sees; `setCurrent` cancels any in-flight paper animation
+        // atomically. The first live frame therefore renders exactly where
+        // the paper already is — a takeover can no longer flicker
+        // ("beim Zoomen flackert es beim Loslassen"). Landing stays the
+        // default path (`finishNativePaperMotion`); this only covers the
+        // case where a NEW finger lands mid-flight.
+        if let displayed = paperMotion.displayedRect {
+            paperMotion.setCurrent(displayed, notify: false)
+        }
         if nativePaperMotionActive {
             nativePaperMotionActive = false
             nativePaperMotionStableFrames = 0
@@ -17252,7 +17292,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         metalCompositingNavigation = true
         paperMotionOwnsConsumers = true
         guard !wasActive else { return }
-        let rect = nativePresentationPageFrame()
+        var rect = nativePresentationPageFrame()
+        if rect.width <= 1 || rect.height <= 1 ||
+           !rect.minX.isFinite || !rect.minY.isFinite {
+            // V161: a cold start that was never anchored has NO presentation
+            // truth to sample (the paper layer was never positioned). Publish
+            // the live geometry as the anchor FIRST, then follow it. Without
+            // this the follower ran with `paperMotionOwnsConsumers = true`
+            // on a stale/never-set base — the release flickered on a fresh
+            // empty page (first zoom on the empty A5).
+            _ = anchorPaperModelCanonical(allowInsetSettle: false)
+            rect = livePageScreenFrame()
+        }
         guard rect.width > 1, rect.height > 1,
               rect.minX.isFinite, rect.minY.isFinite else { return }
         nativePaperMotionLastRect = rect
@@ -17487,7 +17538,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               !fingerScrollView.isDecelerating else { return }
         guard let visible = paperMotion.displayedRect,
               visible.width > 1, visible.height > 1,
-              visible.minX.isFinite, visible.minY.isFinite else { return }
+              visible.minX.isFinite, visible.minY.isFinite else {
+            // V161: "never anchored" is no longer a silent skip. Publish the
+            // live geometry as the anchor (inset settle skipped — a gesture
+            // already owns the offset); the model then already sits at the
+            // live position, so there is nothing to move and the takeover
+            // proceeds on a REAL frame from the first owned tick.
+            _ = anchorPaperModelCanonical(allowInsetSettle: false)
+            return
+        }
         let local = documentLayout.localRect(forPage: activePageIndex)
         guard local.width > 1, local.height > 1 else { return }
         // Exact inverse of `pageFrame(forScrollOffset:zoomScale:)` and the same

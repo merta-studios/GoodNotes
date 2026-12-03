@@ -1291,21 +1291,51 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         guard docRect.width > 0, docRect.height > 0, w > 0, h > 0 else { lowerReturnLines.path = nil; return }
         let y1 = max(0, (pageMinY - docRect.minY) / docRect.height * h)
         let y2 = min(h, (pageMaxY - docRect.minY) / docRect.height * h)
+        // V161: a degenerate Y span (the box sits off the annotated line) must
+        // NOT wipe the lines — they draw at full height instead.
+        let lineTop = y2 > y1 ? y1 : 0
+        let lineBottom = y2 > y1 ? y2 : h
         let path = UIBezierPath()
-        if y2 > y1 {
-            for x in [left, right] {
-                let px = (x - docRect.minX) / docRect.width * w
-                if px >= 0 && px <= w {
-                    path.move(to: CGPoint(x: px, y: y1))
-                    path.addLine(to: CGPoint(x: px, y: y2))
-                }
-            }
+        // V161 — ONE mapping rule for EVERY return-line surface (visible-area
+        // canvas AND advance strip, shared via `solidReturnLineX`): true
+        // position inside the shown slice, otherwise pinned to the matching
+        // slice edge. Both lines are ALWAYS solid and ALWAYS visible here —
+        // "im Sichtbereichs-Kasten sind sie komplett weg ... da sollen sie
+        // bleiben ganz normal" is impossible by construction now.
+        if let px = solidReturnLineX(documentX: left, docRect: docRect, width: w, pinLeft: true) {
+            path.move(to: CGPoint(x: px, y: lineTop))
+            path.addLine(to: CGPoint(x: px, y: lineBottom))
+        }
+        if let px = solidReturnLineX(documentX: right, docRect: docRect, width: w, pinLeft: false) {
+            path.move(to: CGPoint(x: px, y: lineTop))
+            path.addLine(to: CGPoint(x: px, y: lineBottom))
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         lowerReturnLines.frame = zoomArea.bounds
         lowerReturnLines.path = path.cgPath
         CATransaction.commit()
+    }
+
+    /// V161: the single solid-line X mapping used by the visible-area canvas
+    /// and the advance strip. A line draws at its TRUE document position when
+    /// that position projects inside the shown slice; otherwise it pins to the
+    /// matching slice edge (a left line to the left edge, a right line to the
+    /// right edge). Never dashed, never missing. A line whose document X lies
+    /// on the far, wrong side of the slice (left line far RIGHT of it, or a
+    /// right line far LEFT of it) does not belong to this surface at all and
+    /// is skipped.
+    private func solidReturnLineX(documentX: CGFloat, docRect: CGRect, width: CGFloat,
+                                  pinLeft: Bool) -> CGFloat? {
+        guard width > 2.5, docRect.width > 0.0001 else { return nil }
+        let px = (documentX - docRect.minX) / docRect.width * width
+        if pinLeft {
+            guard px <= width else { return nil }
+        } else {
+            guard px >= 0 else { return nil }
+        }
+        // Keep the 2.5 pt stroke fully inside the clipped surface.
+        return min(max(px, 1.25), width - 1.25)
     }
 
     private func layoutBluePreview() {
@@ -1363,20 +1393,21 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             autoAdvanceReturnLines.path = nil
             return
         }
-        let docW = autoAdvanceReturnDocRect.width
         let path = UIBezierPath()
-        func addSolidLine(documentX: CGFloat, liesBehind: Bool, liesAhead: Bool) {
-            let px = (documentX - autoAdvanceReturnDocRect.minX) / docW * w
-            guard liesBehind ? px <= w : px >= 0 else { return }
-            // Keep the 2.5 pt stroke fully inside the clipped container.
-            let x = min(max(px, 1.25), w - 1.25)
+        // V161: the SAME shared rule as the visible-area canvas
+        // (`solidReturnLineX`) — one system for both boxes, no exceptions.
+        // LEFT line: true inside, else the left edge (it lies behind the
+        // slice). RIGHT line: true inside, else the right edge (it lies ahead
+        // of it) — including while the preview shows the NEXT line.
+        func addSolidLine(documentX: CGFloat, pinLeft: Bool) {
+            guard let x = solidReturnLineX(documentX: documentX,
+                                           docRect: autoAdvanceReturnDocRect,
+                                           width: w, pinLeft: pinLeft) else { return }
             path.move(to: CGPoint(x: x, y: 0))
             path.addLine(to: CGPoint(x: x, y: h))
         }
-        // LEFT line: true inside, else the left edge (it lies behind the slice).
-        addSolidLine(documentX: autoAdvanceReturnLeftX, liesBehind: true, liesAhead: false)
-        // RIGHT line: true inside, else the right edge (it lies ahead of the slice).
-        addSolidLine(documentX: autoAdvanceReturnRightX, liesBehind: false, liesAhead: true)
+        addSolidLine(documentX: autoAdvanceReturnLeftX, pinLeft: true)
+        addSolidLine(documentX: autoAdvanceReturnRightX, pinLeft: false)
         autoAdvanceReturnLines.frame = bluePreviewContainer.bounds
         autoAdvanceReturnLines.path = path.cgPath
     }
