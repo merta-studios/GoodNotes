@@ -34,7 +34,9 @@ insert('    private func stopOwnedMotion() {\n', '        v139Probe("owned-stop"
 insert('    private func startNativePaperMotionFollowing() {\n', '        v139Probe("release-start")\n')
 insert('    private func tickNativePaperMotion() {\n', '        v139Probe("release-tick")\n')
 insert('    private func finishNativePaperMotion() {\n', '        v139Probe("release-finish")\n')
-insert('    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {\n        guard scrollView === fingerScrollView else { return }\n', '        v139Probe("zoom-begin")\n')
+# V150 extended this guard (!ownedApplyingFrame, !syncingFingerScrollView);
+# the anchor must match the current source or the whole probe step dies.
+insert('    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {\n        guard scrollView === fingerScrollView, !ownedApplyingFrame, !syncingFingerScrollView else { return }\n', '        v139Probe("zoom-begin")\n')
 insert('    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {\n', '        if scrollView === fingerScrollView { v139Probe("drag-begin") }\n')
 insert('    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {\n', '        if scrollView === fingerScrollView { v139Probe("drag-end") }\n')
 insert('    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {\n', '        if scrollView === fingerScrollView { v139Probe("deceleration-end") }\n')
