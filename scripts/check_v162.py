@@ -159,7 +159,7 @@ assert tess.count("packLeadWidth(baseWidth)") == 12
 assert "let mergeDist = max(0.35, width * 0.35)" in tess
 assert "let thinLead = max(0, min(1, (7.0 - diameter) / 5.5))" in grain
 assert "return 0.38 + 0.62 * smooth" in grain
-assert "pressureEnabled: ink.pencilPressure" in notebook
-assert "tiltEnabled: ink.pencilTilt" in notebook
+assert "pressureEnabled: pencilPressureEnabled" in notebook
+assert "tiltEnabled: pencilTiltEnabled" in notebook
 
 print("check_v162: all V162 source contracts passed")

@@ -23964,6 +23964,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.fountainSharpness = mainOptions.subtype.sharpness
                 previewOverlay.pencilAltitude = hoverOverlay.altitude
                 previewOverlay.pencilAzimuth = hoverOverlay.azimuth
+                let pencilOptions = penSettings.options(.pencil)
+                previewOverlay.pencilPressureEnabled = pencilOptions.pencilPressure
+                previewOverlay.pencilTiltEnabled = pencilOptions.pencilTilt
                 previewOverlay.grainSeed = UInt64(bitPattern: Int64(hoverGrainSequence))
                 previewOverlay.grainZoom = zoom
                 previewOverlay.markerRectangular = tool == .highlighter &&
@@ -25171,6 +25174,8 @@ private final class ToolPreviewOverlay: UIView {
     var fullPage: CGRect = .zero
     var pencilAltitude: CGFloat = .pi / 2
     var pencilAzimuth: CGFloat = 0
+    var pencilPressureEnabled = true
+    var pencilTiltEnabled = true
     var grainSeed: UInt64 = 0
     var grainZoom: CGFloat = 1
     var tool: DrawingTool = .fineliner
@@ -25222,12 +25227,12 @@ private final class ToolPreviewOverlay: UIView {
                 ctx.setFillColor(inkColor.cgColor)
                 PencilGrain.draw(in: ctx, at: location, diameter: inkDiameter,
                     altitude: pencilAltitude,
-                    azimuth: ink.pencilTilt ? pencilAzimuth : 0,
-                    force: ink.pencilPressure ? 0.48 : 0.60,
+                    azimuth: pencilTiltEnabled ? pencilAzimuth : 0,
+                    force: pencilPressureEnabled ? 0.48 : 0.60,
                     seed: grainSeed, particleScale: grainZoom,
                     densityScale: CGFloat(renderQuality.pencilGrainScale),
-                    pressureEnabled: ink.pencilPressure,
-                    tiltEnabled: ink.pencilTilt,
+                    pressureEnabled: pencilPressureEnabled,
+                    tiltEnabled: pencilTiltEnabled,
                     pageFrame: fullPage.width > 1 ? fullPage : nil)
                 break
             }
