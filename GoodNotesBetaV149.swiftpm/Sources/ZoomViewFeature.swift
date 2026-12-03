@@ -796,7 +796,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         bluePreviewContainer.isHidden = true
         bluePreviewContainer.clipsToBounds = true
         bluePreviewContainer.layer.borderWidth = 2.2
-        bluePreviewContainer.layer.borderColor = UIColor.systemBlue.cgColor
+        bluePreviewContainer.layer.borderColor = UIColor.systemGreen.cgColor
         bluePreviewContainer.isUserInteractionEnabled = true
         zoomArea.addSubview(bluePreviewContainer)
 
@@ -804,16 +804,16 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         bluePreviewImageView.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(bluePreviewImageView)
 
-        blueTintOverlay.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.16)
+        blueTintOverlay.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.16)
         blueTintOverlay.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(blueTintOverlay)
 
         let closePreviewCfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
         bluePreviewCloseButton.setImage(UIImage(systemName: "xmark", withConfiguration: closePreviewCfg), for: .normal)
         bluePreviewCloseButton.tintColor = .white
-        bluePreviewCloseButton.restingColor = UIColor.systemBlue.withAlphaComponent(0.88)
-        bluePreviewCloseButton.hoverSurfaceColor = UIColor.systemBlue
-        bluePreviewCloseButton.pressedSurfaceColor = UIColor.systemBlue.withAlphaComponent(0.70)
+        bluePreviewCloseButton.restingColor = UIColor.systemGreen.withAlphaComponent(0.88)
+        bluePreviewCloseButton.hoverSurfaceColor = UIColor.systemGreen
+        bluePreviewCloseButton.pressedSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.70)
         bluePreviewCloseButton.layer.cornerRadius = 12
         bluePreviewCloseButton.animatePressScale = true
         bluePreviewCloseButton.accessibilityLabel = "Vorschau schließen"

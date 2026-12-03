@@ -197,7 +197,7 @@ final class PassivePageSlotView: UIView {
     /// V110 (#3): Native `CATiledLayer` paper template surface beneath the passive ink bitmap
     /// so lined/grid/dotted/staff/imported page templates stay razor-sharp at ALL zoom levels
     /// on unfocused pages and hairlines never vanish!
-    let templateView = PageTemplateBackgroundView(frame: .zero)
+    private(set) var templateView = PageTemplateBackgroundView(frame: .zero)
     let imageView = UIImageView()
 
     override init(frame: CGRect) {
@@ -229,13 +229,26 @@ final class PassivePageSlotView: UIView {
         imageView.frame = bounds
     }
 
+    // Retire the entire tiled backing when its template changes. Invalidating
+    // tiles alone can leave the previous page's background visible for a frame.
+    func setTemplateWithoutStaleTiles(_ template: PageTemplateDescriptor) {
+        guard templateView.template != template else { return }
+        let old = templateView
+        let fresh = PageTemplateBackgroundView(frame: old.frame)
+        fresh.template = template
+        insertSubview(fresh, belowSubview: old)
+        old.removeFromSuperview()
+        templateView = fresh
+    }
+
     func prepareForReuse() {
         pageIndex = -1
         renderedRevision = 0
         renderedBucketWidth = 0
         pendingRequestToken = 0
         imageView.image = nil
-        templateView.template = .defaultBlankA5
+        // Retain the template identity so the next assignment can retire
+        // its tiled layer if the recycled slot belongs to another template.
     }
 }
 

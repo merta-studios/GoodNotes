@@ -770,7 +770,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var bar2ScrollStartOffsetX: CGFloat = 0
     private var bar2ScrollMovedDuringDrag = false
     private let activePaperSheet = UIView()
-    private let activePaperTemplateView = PageTemplateBackgroundView(frame: .zero)
+    private var activePaperTemplateView = PageTemplateBackgroundView(frame: .zero)
     private var moreTemplatesOverlay: MoreTemplatesOverlayView?
     private var pendingPageImport: (source: AddPageImportSource, position: PageInsertPosition)?
     /// V106 (#18): Category ID when importing a custom template from "Mehr Vorlagen".
@@ -14142,7 +14142,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 pan = viewportPanForResize(anchor: anchor, page: page,
                                            docSize: layout.contentSize, zoom: z)
                 gesturePan = pan
-            } else if !chromeOnlyChanged && fingers.isEmpty {
+            } else if !chromeOnlyChanged && fingers.isEmpty && !ownedNavigationActive {
                 pan = constrained(pan)
                 gesturePan = pan
             }
@@ -14797,7 +14797,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 outgoingSlot.applyTheme(dark: dark)
                 let outgoingTemplate = pages[oldIndex].template
                 outgoingSlot.backgroundColor = outgoingTemplate.resolvedPaperUIColor
-                outgoingSlot.templateView.template = outgoingTemplate
+                outgoingSlot.setTemplateWithoutStaleTiles(outgoingTemplate)
                 outgoingSlot.isHidden = false
                 outgoingSlot.pageIndex = oldIndex
                 outgoingSlot.renderedRevision = outgoingSnapshotIsCurrent
@@ -14866,9 +14866,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             activePaperSheet.frame = newRect
             activePaperSheet.backgroundColor = newTemplate.resolvedPaperUIColor
             MultiPageShadowStyle.clear(from: activePaperSheet.layer)
-            activePaperTemplateView.template = newTemplate
-            activePaperTemplateView.frame = CGRect(origin: .zero, size: newRect.size)
-            activePaperTemplateView.setNeedsDisplay()
+            // CATiledLayer can still contain tiles from the previous page even
+            // after setNeedsDisplay: its redraw happens asynchronously. Never
+            // reuse those tiles for a different template/background.
+            if activePaperTemplateView.template != newTemplate {
+                let oldTemplateView = activePaperTemplateView
+                let fresh = PageTemplateBackgroundView(frame: CGRect(origin: .zero, size: newRect.size))
+                fresh.template = newTemplate
+                activePaperSheet.insertSubview(fresh, belowSubview: oldTemplateView)
+                oldTemplateView.removeFromSuperview()
+                activePaperTemplateView = fresh
+            } else {
+                activePaperTemplateView.frame = CGRect(origin: .zero, size: newRect.size)
+            }
             pencilKitProjection.setHostedPageSize(newRect.size)
             scrubPreviewOverlayView.frame = CGRect(origin: .zero, size: newRect.size)
             lassoTransformClipContainer.frame = CGRect(origin: .zero, size: newRect.size)
@@ -15354,7 +15364,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // CATiledLayer-backed `PageTemplateBackgroundView` as the active page so templates
             // remain razor-sharp at every zoom level (up to 600%), NEVER blurry raster bitmaps!
             if slot.templateView.template != template {
-                slot.templateView.template = template
+                slot.setTemplateWithoutStaleTiles(template)
             }
             if slot.templateView.frame != slot.bounds {
                 CATransaction.begin()
@@ -16017,7 +16027,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 syncZoomOverviewOverlay()
                 syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
             }
+            // Complete pending initial scroll-view layout before taking the
+            // gesture anchor. UIScrollView may otherwise finalize its content
+            // geometry on the first movement, after our anchor was captured.
+            // Finish layout before reading the live offset; do not calculate
+            // a second, separate gesture-start position.
+            layoutIfNeeded()
+            fingerScrollView.layoutIfNeeded()
             cancelPaperMotionForGesture()
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
             // Establish the drawable at the actual live paper frame before the
             // first gesture, including an initially empty scene. A pending
             // asynchronous startup frame must not become the compositing base.
