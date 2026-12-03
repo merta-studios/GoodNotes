@@ -168,7 +168,7 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
         self.orientation = orientation
         self.customWidthMM = customWidthMM
         self.customHeightMM = customHeightMM
-        super.init(title: "Größe", width: 372, height: 320, isHosted: hosted)
+        super.init(title: "Größe", width: 372, height: 400, isHosted: hosted)
 
         for preset in PagePaperSize.standardPresets + [.custom] {
             let cell = TemplateAspectCell(preset: preset)
@@ -202,11 +202,13 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
 
     override func layoutContent() {
         let w = contentView.bounds.width
-        let cols = 4
-        let gap: CGFloat = 10
+        // V155 (P6): the ratio examples are SQUARE tiles — 3 per row so each
+        // cell is noticeably larger than the old 4-column strip.
+        let cols = 3
+        let gap: CGFloat = 12
         let sideInset: CGFloat = 16
         let cellW = floor((w - sideInset * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
-        let cellH: CGFloat = 56
+        let cellH = cellW // square tiles
         let rows = Int(ceil(Double(cells.count) / Double(cols)))
         for (i, cell) in cells.enumerated() {
             let r = i / cols, c = i % cols
@@ -215,6 +217,12 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
                                 width: cellW, height: cellH)
         }
         let afterGrid = 8 + CGFloat(rows) * (cellH + gap) + 4
+        // V155 (P6): the custom cm-fields only appear while the user actually
+        // picked "Eigene Größe" — otherwise the square grid stays clean.
+        let showCustom = selected == .custom
+        customLabel.isHidden = !showCustom
+        widthField.isHidden = !showCustom
+        heightField.isHidden = !showCustom
         customLabel.frame = CGRect(x: sideInset, y: afterGrid, width: w - sideInset * 2, height: 18)
         let fieldW: CGFloat = 96
         widthField.frame = CGRect(x: sideInset, y: afterGrid + 22, width: fieldW, height: 34)
@@ -291,46 +299,39 @@ final class TemplateAspectCell: UIControl {
         caption.frame = CGRect(x: 0, y: bounds.height - 15, width: bounds.width, height: 13)
     }
 
+    // V155 (P6): press feedback on the ratio tiles (spring scale), matching
+    // the app's other option cells.
+    override func isHighlightedDidChange() {
+        super.isHighlightedDidChange()
+        let target = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
+                       usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+            self.transform = target
+        }
+    }
+
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let area = CGRect(x: 0, y: 0, width: bounds.width, height: max(8, bounds.height - 16))
+        // V155 (P6): the ratio examples are PLAIN boxes — no fill, no rounded
+        // corners, just a black border, and no lined "paper" hint lines. The
+        // tile itself is square (cell frame == cellH); the ratio reads from
+        // the box inside: long edge = area width, short edge follows aspect.
+        let area = CGRect(x: 0, y: 0, width: bounds.width, height: max(8, bounds.height - 18))
         let dims = preset.dimensions(for: orientation)
         let aspect = CGFloat(dims.height / max(1, dims.width))
-        var rw = area.width * 0.56
+        var rw = area.width
         var rh = rw * aspect
-        if rh > area.height - 4 {
-            rh = area.height - 4
+        if rh > area.height {
+            rh = area.height
             rw = rh / max(0.01, aspect)
         }
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
-        let path = UIBezierPath(roundedRect: box, cornerRadius: 3)
-        if isSelectedPreset {
-            AppTheme.penSelection.withAlphaComponent(0.22).setFill()
-            path.fill()
-            AppTheme.penSelection.setStroke()
-            ctx.setLineWidth(2)
-        } else {
-            UIColor.white.setFill()
-            path.fill()
-            AppTheme.border.setStroke()
-            ctx.setLineWidth(1)
-        }
-        ctx.addPath(path.cgPath)
-        ctx.strokePath()
-        // A couple of hint lines so the tile reads as paper at a glance.
-        ctx.setStrokeColor((isSelectedPreset ? AppTheme.penSelection : AppTheme.border)
-            .withAlphaComponent(0.55).cgColor)
-        ctx.setLineWidth(0.8)
-        let inset = box.insetBy(dx: max(2, rw * 0.18), dy: max(2, rh * 0.16))
-        if inset.width > 3, inset.height > 3 {
-            let lines = 3
-            for i in 0..<lines {
-                let y = inset.minY + inset.height * CGFloat(i + 1) / CGFloat(lines + 1)
-                ctx.move(to: CGPoint(x: inset.minX, y: y))
-                ctx.addLine(to: CGPoint(x: inset.maxX, y: y))
-            }
-            ctx.strokePath()
-        }
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.fill(box)
+        ctx.setStrokeColor(UIColor.black.cgColor)
+        ctx.setLineWidth(isSelectedPreset ? 2.6 : 1.4)
+        ctx.stroke(box)
     }
 }
 
@@ -413,13 +414,24 @@ final class TemplateOrientationCell: UIControl {
             rh = rw * aspect
         }
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
-        let path = UIBezierPath(roundedRect: box, cornerRadius: 4)
-        UIColor.white.setFill()
-        path.fill()
-        (isSelectedCell ? AppTheme.penSelection : AppTheme.border).setStroke()
-        ctx.setLineWidth(isSelectedCell ? 2.4 : 1.1)
-        ctx.addPath(path.cgPath)
-        ctx.strokePath()
+        // V155 (P6): plain unfilled box with a black border — exactly like
+        // the size-window ratio examples (no rounded corners, no fill).
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.fill(box)
+        ctx.setStrokeColor(UIColor.black.cgColor)
+        ctx.setLineWidth(isSelectedCell ? 2.6 : 1.4)
+        ctx.stroke(box)
+    }
+
+    // V155 (P6): press feedback on the orientation tiles.
+    override func isHighlightedDidChange() {
+        super.isHighlightedDidChange()
+        let target = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
+                       usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+            self.transform = target
+        }
     }
 }
 
@@ -437,10 +449,13 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
     init(value: Double, template: PageTemplateDescriptor, hosted: Bool = false) {
         self.value = max(0.1, min(2.0, value))
         self.template = template
-        super.init(title: "Dicke der Linien", width: 320, height: 288, isHosted: hosted)
+        super.init(title: "Dicke der Linien", width: 340, height: 336, isHosted: hosted)
 
         preview.backgroundColor = .clear
         preview.template = template
+        preview.layer.cornerRadius = 10
+        preview.layer.cornerCurve = .continuous
+        preview.clipsToBounds = true
         preview.isUserInteractionEnabled = false
         contentView.addSubview(preview)
 
@@ -463,7 +478,19 @@ final class TemplateThicknessWindow: TemplateSettingsWindow {
     override func layoutContent() {
         let inset: CGFloat = 16
         let w = contentView.bounds.width - inset * 2
-        preview.frame = CGRect(x: inset, y: 6, width: w, height: max(80, contentView.bounds.height - 74))
+        // V155 (P6): the example template reads as a clean zoomed crop — the
+        // preview keeps the page's aspect, is centred, and gets rounded clipped
+        // corners instead of an edge-to-edge stretched rectangle.
+        let previewH = max(80, contentView.bounds.height - 78)
+        let aspect = template.heightMillimeters / max(1.0, template.widthMillimeters)
+        var previewW = w
+        var previewH2 = previewW * aspect
+        if previewH2 > previewH {
+            previewH2 = previewH
+            previewW = previewH2 / max(0.01, aspect)
+        }
+        preview.frame = CGRect(x: inset + (w - previewW) / 2, y: 6 + (previewH - previewH2) / 2,
+                               width: previewW, height: previewH2)
         slider.frame = CGRect(x: inset, y: contentView.bounds.height - 62, width: max(60, w - 62), height: 34)
         valueLabel.frame = CGRect(x: contentView.bounds.width - inset - 58, y: contentView.bounds.height - 62,
                                   width: 58, height: 34)

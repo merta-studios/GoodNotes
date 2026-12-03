@@ -1385,8 +1385,19 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
-    private func presentSettingsWindow(_ window: TemplateSettingsWindow, from source: UIView) {
+    /// V155 (P6 regression): the user reported the Größe / Ausrichtung / Dicke
+    /// windows "open not at all" anymore after the V154 bubble rewire. The
+    /// hosted path can silently fail (the shared bubble shell refuses the
+    /// panel while another close animation is in flight, and the overlay's
+    /// modal-exclusive hit routing swallows the attach), so the presentation
+    /// is now VERIFIED: if the hosted panel has no superview on the next
+    /// main-loop turn, a non-hosted card window (same factory, `hosted: false`)
+    /// is presented inside the overlay instead. The option is never
+    /// unreachable again.
+    private func presentSettingsWindow(from source: UIView,
+                                       makeWindow: @escaping (Bool) -> TemplateSettingsWindow) {
         dismissSettingsWindow(animated: false)
+        let window = makeWindow(settingsWindowHost != nil)
         activeSettingsWindow = window
         if let host = settingsWindowHost {
             // V154 (P6): arrow-bubble presentation.
@@ -1397,6 +1408,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 self?.hostedSettingsPanel = nil
             }
             host(panel, source)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.hostedSettingsPanel === panel else { return }
+                if panel.view.superview == nil {
+                    self.hostedSettingsPanel = nil
+                    let fallback = makeWindow(false)
+                    self.activeSettingsWindow = fallback
+                    fallback.onClose = { [weak self] in self?.activeSettingsWindow = nil }
+                    fallback.present(in: self)
+                }
+            }
             return
         }
         window.onClose = { [weak self] in self?.activeSettingsWindow = nil }
@@ -1426,32 +1447,39 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             dismissSettingsWindow(animated: true)
             return
         }
-        let window = TemplateSizeWindow(selected: selectedSize,
-                                        orientation: selectedOrientation,
-                                        customWidthMM: customWidthMM,
-                                        customHeightMM: customHeightMM,
-                                        hosted: settingsWindowHost != nil)
-        window.onSelect = { [weak self] size, width, height, orientation in
-            guard let self else { return }
-            self.selectedSize = size
-            self.selectedOrientation = orientation
-            self.customWidthMM = width
-            self.customHeightMM = height
-            if size == .widescreen { self.selectedOrientation = .landscape }
-            self.refreshHeroAndSettings()
-            self.refreshAllCategoryPreviews()
-            self.setNeedsLayout()
+        presentSettingsWindow(from: sizeRowButton) { [weak self] hosted in
+            guard let self else {
+                return TemplateSizeWindow(selected: .a5, orientation: .portrait,
+                                          customWidthMM: 148, customHeightMM: 210,
+                                          hosted: hosted)
+            }
+            let window = TemplateSizeWindow(selected: self.selectedSize,
+                                            orientation: self.selectedOrientation,
+                                            customWidthMM: self.customWidthMM,
+                                            customHeightMM: self.customHeightMM,
+                                            hosted: hosted)
+            window.onSelect = { [weak self] size, width, height, orientation in
+                guard let self else { return }
+                self.selectedSize = size
+                self.selectedOrientation = orientation
+                self.customWidthMM = width
+                self.customHeightMM = height
+                if size == .widescreen { self.selectedOrientation = .landscape }
+                self.refreshHeroAndSettings()
+                self.refreshAllCategoryPreviews()
+                self.setNeedsLayout()
+            }
+            window.onCustomEdited = { [weak self] width, height in
+                guard let self else { return }
+                self.selectedSize = .custom
+                self.customWidthMM = width
+                self.customHeightMM = height
+                self.refreshHeroAndSettings()
+                self.refreshAllCategoryPreviews()
+                self.setNeedsLayout()
+            }
+            return window
         }
-        window.onCustomEdited = { [weak self] width, height in
-            guard let self else { return }
-            self.selectedSize = .custom
-            self.customWidthMM = width
-            self.customHeightMM = height
-            self.refreshHeroAndSettings()
-            self.refreshAllCategoryPreviews()
-            self.setNeedsLayout()
-        }
-        presentSettingsWindow(window, from: sizeRowButton)
     }
 
     @objc private func openOrientationWindow() {
@@ -1462,26 +1490,31 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             dismissSettingsWindow(animated: true)
             return
         }
-        let window = TemplateOrientationWindow(selected: selectedOrientation,
-                                               hosted: settingsWindowHost != nil)
-        window.onSelect = { [weak self] orient in
-            guard let self else { return }
-            self.selectedOrientation = orient
-            if self.selectedSize == .custom {
-                let lo = min(self.customWidthMM, self.customHeightMM)
-                let hi = max(self.customWidthMM, self.customHeightMM)
-                self.customWidthMM = (orient == .portrait) ? lo : hi
-                self.customHeightMM = (orient == .portrait) ? hi : lo
-            } else {
-                let d = self.selectedSize.dimensions(for: orient)
-                self.customWidthMM = d.width
-                self.customHeightMM = d.height
+        presentSettingsWindow(from: orientationRowButton) { [weak self] hosted in
+            guard let self else {
+                return TemplateOrientationWindow(selected: .portrait, hosted: hosted)
             }
-            self.refreshHeroAndSettings()
-            self.refreshAllCategoryPreviews()
-            self.setNeedsLayout()
+            let window = TemplateOrientationWindow(selected: self.selectedOrientation,
+                                                   hosted: hosted)
+            window.onSelect = { [weak self] orient in
+                guard let self else { return }
+                self.selectedOrientation = orient
+                if self.selectedSize == .custom {
+                    let lo = min(self.customWidthMM, self.customHeightMM)
+                    let hi = max(self.customWidthMM, self.customHeightMM)
+                    self.customWidthMM = (orient == .portrait) ? lo : hi
+                    self.customHeightMM = (orient == .portrait) ? hi : lo
+                } else {
+                    let d = self.selectedSize.dimensions(for: orient)
+                    self.customWidthMM = d.width
+                    self.customHeightMM = d.height
+                }
+                self.refreshHeroAndSettings()
+                self.refreshAllCategoryPreviews()
+                self.setNeedsLayout()
+            }
+            return window
         }
-        presentSettingsWindow(window, from: orientationRowButton)
     }
 
     @objc private func openThicknessWindow() {
@@ -1492,18 +1525,30 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             dismissSettingsWindow(animated: true)
             return
         }
-        var preview = templateFromSelection()
-        preview.lineWidthMultiplier = selectedLineWidthMultiplier
-        let window = TemplateThicknessWindow(value: selectedLineWidthMultiplier,
-                                             template: preview,
-                                             hosted: settingsWindowHost != nil)
-        window.onValueChanged = { [weak self] value in
-            guard let self else { return }
-            self.selectedLineWidthMultiplier = value
-            self.refreshHeroAndSettings(animated: false)
-            self.refreshAllCategoryPreviews()
+        presentSettingsWindow(from: lineThicknessRowButton) { [weak self] hosted in
+            guard let self else {
+                return TemplateThicknessWindow(value: 1.0,
+                                               template: PageTemplateDescriptor.standard(
+                                                   size: .a5, orientation: .portrait,
+                                                   pattern: .squared, paperColor: .white,
+                                                   customWidthMM: 148, customHeightMM: 210,
+                                                   customColorHex: nil, borderless: false,
+                                                   lineWidthMultiplier: 1.0),
+                                               hosted: hosted)
+            }
+            var preview = self.templateFromSelection()
+            preview.lineWidthMultiplier = self.selectedLineWidthMultiplier
+            let window = TemplateThicknessWindow(value: self.selectedLineWidthMultiplier,
+                                                 template: preview,
+                                                 hosted: hosted)
+            window.onValueChanged = { [weak self] value in
+                guard let self else { return }
+                self.selectedLineWidthMultiplier = value
+                self.refreshHeroAndSettings(animated: false)
+                self.refreshAllCategoryPreviews()
+            }
+            return window
         }
-        presentSettingsWindow(window, from: lineThicknessRowButton)
     }
 
     /// Builds the descriptor of the currently selected template (without committing it).
@@ -1606,6 +1651,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 ? (PaperHexColor.color(fromHex: customColorHex) ?? .white)
                 : selectedColor.backgroundColor
             colorRowButton.setLeadingSwatch(swatchColor)
+            // V155 (P6): the colour dot belongs BEFORE the value ("Weiß"),
+            // not before the option title ("Papierfarbe").
+            colorRowButton.swatchBeforeValue = true
             colorRowButton.isEnabled = true
             colorRowButton.menu = buildColorMenu()
 
@@ -2348,9 +2396,73 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
 
         if animated {
-            UIView.transition(with: panel, duration: 0.25,
-                              options: [.transitionCrossDissolve, .allowUserInteraction],
-                              animations: applyState)
+            // V155 (P6): Rich mode-switch animation — the flat 0.25 s
+            // cross-dissolve is replaced by a two-phase transition: the old
+            // header controls quickly fade/scale out, then the new ones spring
+            // in, the category cards pop in staggered, and the edit footer
+            // slides up. Entering AND leaving edit mode, and the import
+            // preview, all share this choreography ("hier hast du gar keine
+            // Animationen geändert" — now there is real motion everywhere).
+            let controls = [closeButton, confirmButton, editDoneButton,
+                            deleteSelectedButton, importBackButton, importConfirmButton]
+            UIView.animate(withDuration: 0.10, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseIn],
+                           animations: {
+                for control in controls {
+                    control.alpha = 0
+                    control.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+                }
+                self.titleLabel.alpha = 0
+            }, completion: { _ in
+                for control in controls { control.transform = .identity }
+                applyState()
+                let visible = controls.filter { !$0.isHidden }
+                for control in visible {
+                    control.alpha = 0
+                    control.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+                }
+                self.titleLabel.alpha = 0
+                UIView.animate(withDuration: 0.26, delay: 0,
+                               usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    for control in visible {
+                        control.alpha = 1
+                        control.transform = .identity
+                    }
+                    self.titleLabel.alpha = 1
+                }
+                // Staggered card pop (capped so huge libraries stay snappy).
+                var cardIndex = 0
+                for entry in self.categoryEntries {
+                    for card in entry.cards {
+                        if cardIndex >= 14 { break }
+                        card.alpha = 0
+                        card.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+                        let delay = 0.022 * Double(cardIndex)
+                        UIView.animate(withDuration: 0.24, delay: delay,
+                                       usingSpringWithDamping: 0.85,
+                                       initialSpringVelocity: 0,
+                                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+                            card.alpha = 1
+                            card.transform = .identity
+                        }
+                        cardIndex += 1
+                    }
+                }
+                // Edit footer slides up when entering edit mode.
+                if self.mode == .edit {
+                    self.editFooterContainer.alpha = 0
+                    self.editFooterContainer.transform =
+                        CGAffineTransform(translationX: 0, y: 16)
+                    UIView.animate(withDuration: 0.26, delay: 0.05,
+                                   usingSpringWithDamping: 0.85,
+                                   initialSpringVelocity: 0,
+                                   options: [.beginFromCurrentState, .allowUserInteraction]) {
+                        self.editFooterContainer.alpha = 1
+                        self.editFooterContainer.transform = .identity
+                    }
+                }
+            })
         } else {
             applyState()
         }

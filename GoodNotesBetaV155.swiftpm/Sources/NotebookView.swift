@@ -682,6 +682,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lassoLiveEditedStrokeIDs: Set<UUID> = []
     private var lastShapePreviewTime: TimeInterval = 0
     private var previewShape: InkShape?
+    /// V155 (P7 Draw Shape): close-confirmation state. A freehand contour that
+    /// returns to its start point is only closed after the user explicitly
+    /// confirms the "Geschlossene Form?" prompt — V154 and earlier closed it
+    /// automatically without asking. Strictly per-stroke; the live shape
+    /// preview and the recognition of all following strokes are unaffected.
+    private var shapeClosePromptStrokeID: UUID?
+    private var shapeCloseUserAnswer: Bool?
+    private var shapeClosePromptShown = false
     private var fingerDown: [UITouch: CGPoint] = [:]
     private var outsidePencilDown: [UITouch: CGPoint] = [:]
     private var fingerHoldTimer: Timer?
@@ -5145,6 +5153,64 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return false
     }
 
+    /// V155 (P7 Draw Shape): shows the "Geschlossene Form?" confirmation once
+    /// per stroke, exactly when the freehand contour satisfies the old
+    /// auto-close condition (end within 10 pt of the start, extent > 24 pt,
+    /// >= 8 samples) while no preset shape was recognised. The answer is
+    /// consumed by `recordCompletedGesture` at pen lift; an unanswered prompt
+    /// resolves as "keep open" — the genuine contour is never closed behind
+    /// the user's back again, and every following stroke is recognised as
+    /// usual.
+    private func maybePromptShapeCloseIfNeeded() {
+        guard tool == .drawShape,
+              !shapeClosePromptShown,
+              activePencil != nil,
+              pages.indices.contains(activePageIndex),
+              liveRawSamples.count >= 8 else { return }
+        guard let first = liveRawSamples.first?.point,
+              let last = liveRawSamples.last?.point else { return }
+        let frame = pageFrame
+        guard frame.width > 1 else { return }
+        let distance = hypot((last.x - first.x) * frame.width,
+                             (last.y - first.y) * frame.height)
+        guard distance < 10 else { return }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for sample in liveRawSamples {
+            minX = min(minX, sample.point.x)
+            maxX = max(maxX, sample.point.x)
+            minY = min(minY, sample.point.y)
+            maxY = max(maxY, sample.point.y)
+        }
+        let reach = max((maxX - minX) * frame.width, (maxY - minY) * frame.height)
+        guard reach > 24 else { return }
+        guard let lastIdx = pages[activePageIndex].strokes.indices.last else { return }
+        shapeClosePromptShown = true
+        shapeClosePromptStrokeID = pages[activePageIndex].strokes[lastIdx].id
+        shapeCloseUserAnswer = nil
+        let prompt = ShapeClosePromptViewController()
+        prompt.onAnswer = { [weak self] confirmed in
+            guard let self else { return }
+            self.shapeCloseUserAnswer = confirmed
+            if self.penPanel is ShapeClosePromptViewController {
+                self.closePenPanel(animated: true)
+            }
+        }
+        let anchor = CGPoint(x: frame.minX + first.x * frame.width,
+                             y: frame.minY + first.y * frame.height)
+        showPenPanel(prompt, from: self, anchorPointInSelf: anchor)
+    }
+
+    /// V155 (P7): resolve + tear down the close prompt (pen lift or a new
+    /// stroke always clears it — the question is strictly per-stroke).
+    private func dismissShapeClosePrompt() {
+        if penPanel is ShapeClosePromptViewController {
+            closePenPanel(animated: false)
+        }
+        shapeClosePromptStrokeID = nil
+        shapeCloseUserAnswer = nil
+        shapeClosePromptShown = false
+    }
+
     private func recordCompletedGesture() {
         guard let before = pendingHistoryBefore else { return }
         pendingHistoryBefore = nil
@@ -5179,10 +5245,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     connectedLinePairs: existingLinePairs))
             } else if nearStart, recognized == nil ||
                 recognized?.kind == .line || recognized?.kind == .curve {
-                // A narrow closed contour need not resemble a preset shape.
-                // Keep its genuine points and an implicit closing edge (no haptic).
-                page.strokes[index].isClosedFragment = true
-                page.strokes[index].wasPrecisionClipped = true
+                // V155 (P7): a narrow closed contour is ONLY closed after the
+                // user confirmed the "Geschlossene Form?" prompt. Unanswered or
+                // declined → the genuine open contour is kept, and later
+                // strokes keep being recognised as usual.
+                if shapeCloseUserAnswer == true,
+                   shapeClosePromptStrokeID == page.strokes[index].id {
+                    page.strokes[index].isClosedFragment = true
+                    page.strokes[index].wasPrecisionClipped = true
+                }
             } else if var recognized {
                 if recognized.kind == .polyline {
                     let corners = ShapeChains.strongCorners(recognized.vertices,
@@ -5239,6 +5310,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // A connected Draw Shape chain is committed as ONE undo step from
         // the pre-gesture snapshot; unrelated ink remains independent.
         previewShape = nil
+        // V155 (P7): the close question is resolved with this stroke.
+        dismissShapeClosePrompt()
         guard before != page.strokes else { return }
         // Keep the pre-gesture cache intact until touchesEnded can rebake the
         // eraser's dirty region. A rejected partial rebake still fully rebuilds.
@@ -15400,16 +15473,57 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// finger still drives), the PencilKit path gets a high-resolution
     /// `setPageFrame`, and the passive slots refresh. This kills the
     /// "new page shows only background until I move" symptom.
+    ///
+    /// V155 (P5): the user reported the symptom STILL occurs ("Klappt immer
+    /// noch nicht"). The synchronous pass above can be coalesced away when a
+    /// scroll/presentation frame is already in flight — so a one-shot safety
+    /// re-render on the next main-loop turn now guarantees the incoming page
+    /// can never sit on a bare background, and the geometry is re-synced to
+    /// the new page's frame before every render.
     private func refreshIncomingPageInkAfterFocusSwitch() {
         if isMetalEngineActive {
             metalPageScene.setCommittedStrokes(page.strokes,
                                                aspect: page.template.aspectRatio)
+            syncMetalCanvasGeometry(syncWithTransaction: true)
             renderMetalCanvases(syncWithTransaction: !isFingerNavigationActive)
+            let expectedPage = activePageIndex
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isMetalEngineActive,
+                      self.activePageIndex == expectedPage else { return }
+                self.metalPageScene.setCommittedStrokes(self.page.strokes,
+                                                        aspect: self.page.template.aspectRatio)
+                self.renderMetalCanvases(syncWithTransaction: !self.isFingerNavigationActive)
+            }
         } else if pencilKitProjection.superview != nil {
             pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
                                              allowsHighResolutionRefresh: !isFingerNavigationActive)
         }
         updateVisiblePassivePages(forceRefresh: true)
+    }
+
+    /// V155 (P5): The focused page changes DURING scrolling — not only after
+    /// it settles (V154's at-rest-only design was explicitly rejected). The
+    /// page with the largest share of the visible band becomes the active
+    /// page mid-gesture; `mostVisiblePageIndex` already carries the 120 pt /
+    /// 18 % overlap threshold, so the focus cannot flap between two pages at
+    /// a boundary. The incoming page's ink is refreshed immediately (with the
+    /// V155 one-shot safety re-render), and `switchActivePage`'s bridge
+    /// snapshot covers the very first frames.
+    private func updateActivePageFocusDuringScroll() {
+        guard pages.count > 1,
+              activePencil == nil,
+              selectedIDs.isEmpty,
+              editingTextStrokeID == nil,
+              !isZoomViewActive,
+              !fingerScrollView.isZooming,
+              !fingerScrollView.isZoomBouncing,
+              !isOverscrollOutOfRange,
+              pageSize.height > 0, canvasRect.height > 0 else { return }
+        let target = mostVisiblePageIndex()
+        if target != activePageIndex {
+            switchActivePage(to: target, scrollToVisible: false)
+            refreshIncomingPageInkAfterFocusSwitch()
+        }
     }
 
 
@@ -15830,13 +15944,46 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return max(centerInset, comfortMargin)
     }
 
+    /// V155 (P1 root cause): the horizontal limits used to be recomputed from
+    /// the LIVE vertical band on every single pan frame — `visibleHorizontalSpan`
+    /// shifts as the band grazes or crosses neighbouring pages, and at low zoom
+    /// it can collapse to a single MOVING centre point. The owned pan then
+    /// re-clamped against that oscillating limit every frame, which is exactly
+    /// the "obstruction in the middle the sheet resists / gets yanked sideways"
+    /// feeling at the start of a line.
+    ///
+    /// The span is now QUANTISED to the page at the band's centre: it is only
+    /// recomputed when that centre page changes, so between two page boundaries
+    /// the limits are piecewise CONSTANT — no per-frame oscillation, no moving
+    /// target, nothing to resist. The cache key carries a layout fingerprint so
+    /// page/template/gap changes invalidate it immediately.
+    private var stableHorizontalSpanCache:
+        (fingerprint: Int, centerPage: Int, span: (minX: CGFloat, maxX: CGFloat))?
+
+    private func stableHorizontalSpan(bandMinY: CGFloat, bandMaxY: CGFloat)
+        -> (minX: CGFloat, maxX: CGFloat) {
+        let layout = documentLayout
+        guard layout.pageCount > 0 else { return (0, layout.contentSize.width) }
+        let centerPage = layout.pageIndex(containingLocalY: (bandMinY + bandMaxY) * 0.5)
+        let fingerprint = layout.pageCount
+            &* 131 + Int(layout.contentSize.width.rounded()) &* 31
+            &* 7 + Int(layout.contentSize.height.rounded())
+        if let cached = stableHorizontalSpanCache,
+           cached.fingerprint == fingerprint, cached.centerPage == centerPage {
+            return cached.span
+        }
+        let span = layout.visibleHorizontalSpan(minY: bandMinY, maxY: bandMaxY)
+        stableHorizontalSpanCache = (fingerprint, centerPage, span)
+        return span
+    }
+
     private func horizontalOffsetRange(forVerticalOffset offsetY: CGFloat,
                                        zoomScale: CGFloat) -> (minX: CGFloat, maxX: CGFloat) {
         let layout = documentLayout
         let invZoom = 1 / max(0.01, zoomScale)
         let visMinY = offsetY * invZoom
         let visMaxY = (offsetY + canvasRect.height) * invZoom
-        let span = layout.visibleHorizontalSpan(minY: visMinY, maxY: visMaxY)
+        let span = stableHorizontalSpan(bandMinY: visMinY, maxY: visMaxY)
         let spanMinX = span.minX * zoomScale
         let spanMaxX = span.maxX * zoomScale
         let spanWidth = max(1, spanMaxX - spanMinX)
@@ -16276,6 +16423,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         syncingFingerScrollView = false
         ownedApplyingFrame = false
         adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+        // V155 (P5): owned pans bypass `scrollViewDidScroll` (the frame is
+        // applied with actions disabled), so the live focus switch needs its
+        // own call here — same guards, same hysteresis.
+        updateActivePageFocusDuringScroll()
         if isZoomViewActive { syncZoomOverviewOverlay() }
         CATransaction.commit()
     }
@@ -16654,12 +16805,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // "finger lifted" and "motion system landed" — and `switchActivePage`
         // (bridge overlay, tile/template swap, ink re-tessellation) stalled the
         // render loop for the whole glide: the recorded symptom was ink hanging
-        // frozen off the paper while the page kept moving. The focus now changes
-        // ONLY on a true finger lift with the motion settled: the at-rest paths
-        // (`activateCenteredVisiblePageIfIdle` from the owned-spring completion,
-        // the inset settle, and the paper-motion landing) all run it there — and
-        // each of them now also forces the incoming page's ink immediately
-        // (`refreshIncomingPageInkAfterFocusSwitch`, V154 P3).
+        // frozen off the paper while the page kept moving.
+        // V155 (P5): the at-rest-only restriction is REVERSED on user demand —
+        // the focus now follows the scroll LIVE (largest-share page wins, with
+        // the built-in overlap hysteresis), while the at-rest paths below stay
+        // as a final correction after the motion settles.
+        updateActivePageFocusDuringScroll()
         if isZoomViewActive { syncZoomOverviewOverlay() }
     }
 
@@ -17225,6 +17376,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         paperMotion.cancel()
         adoptFingerScrollViewState(
             fingerScrollView, allowsHighResolutionRefresh: false)
+        // V155 (P1): a pending settle was dropped when the retry timer was
+        // invalidated above. Re-arm it once so the resting insets converge
+        // even if no further gesture ever arrives (the retry loop bails out
+        // while the new gesture owns the motion and lands right after it).
+        if needsFingerInsetSettle {
+            fingerInsetSettleRetryCount = 0
+            scheduleFingerInsetSettleRetry()
+        }
     }
 
     /// V153 (#1 re-fix): Move the scroll view's MODEL to the position that is
@@ -17241,9 +17400,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// slots all share ONE frame from touch-down — the original ~1 ms flash
     /// stays fixed without ever corrupting the scroll state.
     private func anchorModelToVisiblePaperIfNeeded() {
-        // Never fight a finger/pinch that is actively driving right now, and
-        // never interrupt UIKit's own deceleration — there the model IS truth.
-        guard !fingerScrollView.isDragging, !fingerScrollView.isZooming,
+        // V155 (P1 root cause): this runs ONLY from `cancelPaperMotionForGesture`,
+        // i.e. only while the app's own motion owns the visuals — exactly when
+        // the model sits at a stale animation DESTINATION while the paper is
+        // still mid-flight. A finger that grabs at that moment is a TAKEOVER of
+        // the app's motion, not a fight for it: the bail-out on `isDragging`
+        // used to skip the anchor precisely in that case, leaving the model at
+        // the destination so the first owned-pan frame yanked the sheet sideways
+        // ("zuckt nach rechts"). Pinch and native deceleration keep their bail-out
+        // — there the scroll view (not an app animation) is truth.
+        guard !fingerScrollView.isZooming,
               !fingerScrollView.isDecelerating else { return }
         guard let visible = paperMotion.displayedRect,
               visible.width > 1, visible.height > 1,
@@ -18636,22 +18802,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let stroke = legacyLiveStroke, layer == nil || inkLayer(for: stroke) == layer {
             if activePencil != nil, stroke.tool == .drawShape {
-                // V88 (#14) + V116 (#12): Draw Shape shows raw live ink + prediction
-                // at 25% opacity until a shape is recognized, then ONLY the 50% shape
-                // so the two layers cannot composite into a darker double alpha.
-                if previewShape == nil {
-                    renderInk(stroke, in: context, frame: frame, preview: false,
-                              opacity: 0.25, stage: .liveCanvas)
-                    if let ghost = predictedGhostInk {
-                        renderInk(ghost, in: context, frame: frame, preview: false,
-                                  opacity: 0.25, stage: .predictedGhost)
-                    }
+                // V155 (P7): BOTH layers are ALWAYS visible while drawing —
+                // the raw stroke under the pencil and the recognized preview
+                // shape on top, each as a translucent line, the preview a
+                // little stronger than the raw stroke (direct user spec).
+                // V116 used to hide the raw stroke once a shape was
+                // recognized; that single-layer behaviour is reversed here.
+                renderInk(stroke, in: context, frame: frame, preview: false,
+                          opacity: 0.28, stage: .liveCanvas)
+                if let ghost = predictedGhostInk {
+                    renderInk(ghost, in: context, frame: frame, preview: false,
+                              opacity: 0.28, stage: .predictedGhost)
                 }
                 if let shape = previewShape {
                     var preview = stroke
                     preview.setShape(shape)
                     renderInk(preview, in: context, frame: frame, preview: false,
-                              opacity: 0.50, stage: .liveCanvas)
+                              opacity: 0.45, stage: .liveCanvas)
                 }
             } else if activePencil != nil,
                       stroke.tool == .highlighter,
@@ -21819,6 +21986,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         pages[activeIdx].strokes[lastIdx].samples, pageWidth: pageFrame.width)
                     // V88 (#14): Live Draw Shape preview without mid-stroke snapping or haptics.
                     previewShape = recognized
+                    // V155 (P7): ask BEFORE the lift decides — once the drawn
+                    // contour reaches its start point, the "Geschlossene Form?"
+                    // prompt appears (once per stroke) instead of the old
+                    // silent auto-close.
+                    maybePromptShapeCloseIfNeeded()
                 } else if allowShapeHold && tool != .drawShape && penSettings.options(activePenFamily).drawAndHold && tool != .tape {
                     scheduleShapeHold(at: update.location(in: self))
                 }
@@ -22401,6 +22573,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 heldShape = nil
                 previewShape = nil
                 lastShapePreviewTime = 0
+                // V155 (P7): a new stroke always clears a leftover close prompt.
+                dismissShapeClosePrompt()
                 lastSnapAnchor = nil
                 lastFeedbackSnapAnchor = nil
                 // V95: Never snap normal freehand fineliner touch-downs onto
@@ -27608,7 +27782,10 @@ extension NotebookView: UITextViewDelegate {
                     max(0, min(1, (normX - pageRect.minX) / pageRect.width))
             }
             let boundsX = self.zoomDocBoundsX
-            self.zoomViewState.clampMarginLine(docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+            // V155 (P2): the DRAGGED line stops at the constant spacing limit —
+            // the other line never moves (no more "one line drags the other").
+            self.zoomViewState.clampMarginLine(docMinX: boundsX.minX, docMaxX: boundsX.maxX,
+                                               moving: .left)
             self.syncZoomOverviewOverlay()
         }
         zoomOverviewOverlay.onDragRightMarginLineX = { [weak self] screenX in
@@ -27623,7 +27800,9 @@ extension NotebookView: UITextViewDelegate {
                     max(0, min(1, (pageRect.maxX - normX) / pageRect.width))
             }
             let boundsX = self.zoomDocBoundsX
-            self.zoomViewState.clampMarginLine(docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+            // V155 (P2): same constant limit, same direction-independent rule.
+            self.zoomViewState.clampMarginLine(docMinX: boundsX.minX, docMaxX: boundsX.maxX,
+                                               moving: .right)
             self.syncZoomOverviewOverlay()
         }
 
@@ -28159,8 +28338,17 @@ extension NotebookView: UITextViewDelegate {
 
         var dy: CGFloat = 0
         if greenBox.height >= (safeBottom - safeTop) {
-            let targetCenterY = (safeTop + safeBottom) * 0.5
-            dy = greenBox.midY - targetCenterY
+            // V155 (P2): the box is TALLER than the visible band (this is the
+            // case at full zoom-out, where the box is at its largest). V154
+            // CENTERED the box in the band — a big jump the user explicitly
+            // rejected ("nur so weit scrollen, wie nötig"), and at full
+            // zoom-out the collapsed scroll extent often could not even reach
+            // that centered target, so the correction simply failed. Now the
+            // NEAREST box edge is aligned to the band — the smallest possible
+            // scroll that makes the box visible again, at every zoom level.
+            let dyTop = greenBox.minY - safeTop
+            let dyBottom = greenBox.maxY - safeBottom
+            dy = abs(dyTop) <= abs(dyBottom) ? dyTop : dyBottom
         } else if greenBox.minY < safeTop + 2 {
             dy = greenBox.minY - safeTop
         } else if greenBox.maxY > safeBottom - 2 {
@@ -28169,8 +28357,10 @@ extension NotebookView: UITextViewDelegate {
 
         var dx: CGFloat = 0
         if greenBox.width >= (safeRight - safeLeft) {
-            let targetCenterX = (safeLeft + safeRight) * 0.5
-            dx = greenBox.midX - targetCenterX
+            // V155 (P2): same minimal-edge rule as the vertical case.
+            let dxLeft = greenBox.minX - safeLeft
+            let dxRight = greenBox.maxX - safeRight
+            dx = abs(dxLeft) <= abs(dxRight) ? dxLeft : dxRight
         } else if greenBox.minX < safeLeft {
             dx = greenBox.minX - safeLeft
         } else if greenBox.maxX > safeRight {
@@ -28270,13 +28460,31 @@ extension NotebookView: UITextViewDelegate {
             y: canvasRect.minY,
             width: max(1, bounds.width - activeSidebarWidth),
             height: max(1, zoomViewPanel.frame.minY - canvasRect.minY))
+        // V155 (P2, two-page fix): the return lines are drawn on EVERY page the
+        // green box intersects — before, only the dominant-overlap page showed
+        // a line, so in a two-page document the overview "showed only one page".
+        // The union span drives grips/hit-range, the per-page spans drive the
+        // line paths (each line stops at its page edge, never floating over
+        // the grey gap between pages).
+        let boxPageIdxs = zoomIntersectingPageIdxs(docRect: r)
+        let lineSpansY: [(minY: CGFloat, maxY: CGFloat)] = boxPageIdxs.isEmpty
+            ? [(doc.minY + linePage.minY * doc.width,
+                doc.minY + linePage.maxY * doc.width)]
+            : boxPageIdxs.map { idx in
+                let pRect = zoomPageDocRects[idx]
+                return (doc.minY + pRect.minY * doc.width,
+                        doc.minY + pRect.maxY * doc.width)
+              }
+        let unionMinY = lineSpansY.map(\.minY).min() ?? (doc.minY + linePage.minY * doc.width)
+        let unionMaxY = lineSpansY.map(\.maxY).max() ?? (doc.minY + linePage.maxY * doc.width)
         zoomOverviewOverlay.updateGeometry(
             greenBox: greenBox,
             marginX: marginX,
-            docMinY: doc.minY + linePage.minY * doc.width,
-            docMaxY: doc.minY + linePage.maxY * doc.width,
+            docMinY: unionMinY,
+            docMaxY: unionMaxY,
             overviewViewport: overviewViewport,
-            rightMarginX: rightMarginX)
+            rightMarginX: rightMarginX,
+            pageSpansY: lineSpansY)
         let edge = min(linePage.maxX, zoomViewState.rightMarginXDoc)
         let visible = min(1, max(0, (edge - r.minX) / max(0.00001, r.width)))
         zoomViewPanel.updateReturnLines(left: zoomViewState.marginXDoc, right: zoomViewState.rightMarginXDoc,
