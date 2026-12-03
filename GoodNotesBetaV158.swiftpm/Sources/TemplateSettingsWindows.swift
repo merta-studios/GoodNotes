@@ -9,11 +9,14 @@ import UIKit
 /// Shared chrome: dimmed backdrop + small rounded card with a title row and a
 /// liquid-glass close button. Subclasses fill `contentView`.
 ///
-/// V157 (P6): In hosted mode (`isHosted`) there is NO backdrop, card, or close
-/// button — MoreTemplatesOverlayView embeds the window into its OWN arrow
-/// bubble (`AccessoryBubble`, the same chrome as the app's other bubbles),
-/// anchored to the settings row that opened it. The title row stays so the
-/// panel is still self-explanatory.
+/// V158 (P6): In hosted mode (`isHosted`) there is NO backdrop or card — the
+/// window rides the app's REAL window host: `NotebookView.showPenPanel` adds
+/// it (wrapped in `TemplateSettingsPanelController`) into the shared
+/// `penBubble`, so Größe / Ausrichtung / Dicke get the exact classic window
+/// behavior of Haupt Stift / Lasso / "mal ansehen und kopieren": liquid-glass
+/// buttons, pointer-anchored placement, bottom-sheet slide-in at small app
+/// sizes and the one true intro/close animation. The title row + close button
+/// stay so the panel is self-explanatory.
 class TemplateSettingsWindow: UIView {
     var onClose: (() -> Void)?
 
@@ -40,17 +43,20 @@ class TemplateSettingsWindow: UIView {
         titleLabel.minimumScaleFactor = 0.8
 
         if isHosted {
-            // V154 (P6): bubble-hosted — transparent view, title + content only.
+            // V158 (P6): hosted in the classic pen bubble — transparent view,
+            // title + liquid-glass close button + content.
             backgroundColor = .clear
-            titleLabel.font = AppTheme.futuraDemi(15)
+            titleLabel.font = AppTheme.futuraDemi(18)
             addSubview(titleLabel)
+            closeButton.accessibilityLabel = "Schließen"
+            closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+            addSubview(closeButton)
             contentView.backgroundColor = .clear
             contentView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             addSubview(contentView)
             frame = CGRect(x: 0, y: 0, width: width, height: height)
             autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            titleLabel.frame = CGRect(x: 18, y: 10, width: max(60, width - 36), height: 30)
-            contentView.frame = CGRect(x: 0, y: 46, width: width, height: height - 46)
+            layoutHostedChrome()
             layoutContent()
             return
         }
@@ -85,12 +91,36 @@ class TemplateSettingsWindow: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // V154 (P6): the bubble may resize the hosted view (e.g. keyboard,
-        // compact widths) — re-run the subclass layout against the new bounds.
-        if isHosted { layoutContent() }
+        // V154 (P6): the host may resize the panel (e.g. keyboard,
+        // compact widths, bottom sheet) — re-run the classic chrome AND the
+        // subclass layout against the new bounds so the window stays
+        // responsive to every app-size change.
+        if isHosted {
+            layoutHostedChrome()
+            layoutContent()
+        }
+    }
+
+    /// V158 (P6): classic chrome layout for hosted mode — title left,
+    /// liquid-glass close button top-right (same 44pt target as every other
+    /// app window), content below the title row.
+    private func layoutHostedChrome() {
+        let w = bounds.width
+        let h = bounds.height
+        titleLabel.frame = CGRect(x: 18, y: 10,
+                                  width: max(60, w - 36 - 48), height: 30)
+        closeButton.frame = CGRect(x: w - 56, y: 4, width: 44, height: 44)
+        contentView.frame = CGRect(x: 0, y: 46, width: w, height: max(0, h - 46))
     }
 
     @objc private func closeTapped() {
+        if isHosted {
+            // V158 (P6): teardown + the exact classic close animation belong
+            // to the host (`closePenPanel`); `onClose` bridges the overlay's
+            // state (activeSettingsWindow) first.
+            onClose?()
+            return
+        }
         dismiss(animated: true)
     }
 
@@ -139,6 +169,46 @@ class TemplateSettingsWindow: UIView {
             self.card.alpha = 0
             self.card.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
         } completion: { _ in finish() }
+    }
+}
+
+// MARK: - V158 (P6): Classic hosted window wrapper
+
+/// The app's proven window host (`NotebookView.showPenPanel` + `penBubble`)
+/// only takes a `UIViewController & BubbleHostedPanel` — exactly like the
+/// Haupt Stift (`PenPaletteViewController`), Lasso and Sticky-Note windows.
+/// This tiny controller wraps the Größe / Ausrichtung / Dicke content view so
+/// all three settings windows ride the SAME host: identical liquid-glass
+/// chrome, pointer-anchored placement above/below the source row, bottom-sheet
+/// slide-in at small app sizes, responsiveness to app-size changes, and the
+/// one true intro/close animation. The V157 overlay-local arrow bubble is
+/// gone — it was a second-rate re-implementation of this very host.
+final class TemplateSettingsPanelController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+
+    private let settingsWindow: TemplateSettingsWindow
+
+    init(window: TemplateSettingsWindow) {
+        settingsWindow = window
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = CGSize(width: max(1, window.bounds.width),
+                                      height: max(1, window.bounds.height))
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(window:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        settingsWindow.frame = view.bounds
+        settingsWindow.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(settingsWindow)
+    }
+
+    /// Classic close path (same contract as `StickyNoteColorPanel.close()`).
+    @objc func close() {
+        onBubbleDismiss?()
     }
 }
 
