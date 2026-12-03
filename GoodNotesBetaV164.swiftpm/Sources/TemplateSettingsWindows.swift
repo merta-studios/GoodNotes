@@ -243,6 +243,9 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
     /// Called when the user edits the custom width/height (in mm).
     var onCustomEdited: ((Double, Double) -> Void)?
 
+    private static let minCM: Double = 2.0
+    private static let maxCM: Double = 60.0
+
     private var selected: PagePaperSize
     private var orientation: PageOrientation
     private var customWidthMM: Double
@@ -253,11 +256,9 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
     private let customTimesLabel = UILabel()
     private let widthField = UITextField()
     private let heightField = UITextField()
-
-    private static func preferredHeight(for selected: PagePaperSize) -> CGFloat {
-        // Header (54) + top pad (6) + 3*74 + 2*10 (242) + bottom pad (14) = 316; + 68 for custom fields.
-        selected == .custom ? 384 : 316
-    }
+    private let warningRow = UIView()
+    private let warningIcon = UIImageView()
+    private let warningLabel = UILabel()
 
     init(selected: PagePaperSize,
          orientation: PageOrientation,
@@ -268,9 +269,8 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
         self.orientation = orientation
         self.customWidthMM = customWidthMM
         self.customHeightMM = customHeightMM
-        super.init(title: "Größe", width: 316,
-                   height: Self.preferredHeight(for: selected),
-                   isHosted: hosted)
+        // V164: Always keep the "Eigene Größe" inputs visible below the grid (+ warning space).
+        super.init(title: "Größe", width: 316, height: 404, isHosted: hosted)
 
         for preset in PagePaperSize.standardPresets + [.custom] {
             let cell = TemplateAspectCell(preset: preset)
@@ -294,15 +294,36 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
             field.borderStyle = .none
             field.backgroundColor = AppTheme.modeRest
             field.layer.cornerRadius = 9
+            field.layer.borderWidth = 1.0
+            field.layer.borderColor = UIColor.clear.cgColor
             field.font = AppTheme.futuraDemi(14)
             field.textColor = AppTheme.ink
             field.textAlignment = .center
             field.keyboardType = .decimalPad
             field.delegate = self
+            field.addTarget(self, action: #selector(customFieldChanged), for: .editingChanged)
             contentView.addSubview(field)
         }
         widthField.text = String(format: "%.1f", customWidthMM / 10.0)
         heightField.text = String(format: "%.1f", customHeightMM / 10.0)
+
+        warningRow.isHidden = true
+        warningRow.alpha = 0
+        contentView.addSubview(warningRow)
+
+        let iconCfg = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        warningIcon.image = UIImage(systemName: "exclamationmark.circle.fill", withConfiguration: iconCfg)
+        warningIcon.tintColor = .systemRed
+        warningIcon.contentMode = .scaleAspectFit
+        warningRow.addSubview(warningIcon)
+
+        warningLabel.font = AppTheme.futuraMedium(11)
+        warningLabel.textColor = .systemRed
+        warningLabel.numberOfLines = 1
+        warningLabel.adjustsFontSizeToFitWidth = true
+        warningLabel.minimumScaleFactor = 0.8
+        warningRow.addSubview(warningLabel)
+
         refreshCells()
     }
 
@@ -323,18 +344,20 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
                                 y: 6 + CGFloat(r) * (cellH + gap),
                                 width: cellW, height: cellH)
         }
-        let afterGrid = 6 + CGFloat(rows) * cellH + CGFloat(max(0, rows - 1)) * gap + 12
-        let showCustom = selected == .custom
-        customLabel.isHidden = !showCustom
-        customTimesLabel.isHidden = !showCustom
-        widthField.isHidden = !showCustom
-        heightField.isHidden = !showCustom
+        let afterGrid = 6 + CGFloat(rows) * cellH + CGFloat(max(0, rows - 1)) * gap + 10
+        customLabel.isHidden = false
+        customTimesLabel.isHidden = false
+        widthField.isHidden = false
+        heightField.isHidden = false
         customLabel.frame = CGRect(x: sideInset, y: afterGrid, width: w - sideInset * 2, height: 18)
         let fieldW: CGFloat = 88
-        widthField.frame = CGRect(x: sideInset, y: afterGrid + 22, width: fieldW, height: 34)
-        customTimesLabel.frame = CGRect(x: sideInset + fieldW, y: afterGrid + 22, width: 24, height: 34)
-        heightField.frame = CGRect(x: sideInset + fieldW + 24, y: afterGrid + 22,
+        widthField.frame = CGRect(x: sideInset, y: afterGrid + 21, width: fieldW, height: 34)
+        customTimesLabel.frame = CGRect(x: sideInset + fieldW, y: afterGrid + 21, width: 24, height: 34)
+        heightField.frame = CGRect(x: sideInset + fieldW + 24, y: afterGrid + 21,
                                    width: fieldW, height: 34)
+        warningRow.frame = CGRect(x: sideInset, y: afterGrid + 59, width: w - sideInset * 2, height: 18)
+        warningIcon.frame = CGRect(x: 0, y: 1, width: 16, height: 16)
+        warningLabel.frame = CGRect(x: 21, y: 0, width: max(40, warningRow.bounds.width - 21), height: 18)
         refreshCells()
     }
 
@@ -346,7 +369,6 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
     }
 
     @objc private func cellTapped(_ cell: TemplateAspectCell) {
-        let oldCustom = (selected == .custom)
         selected = cell.preset
         if cell.preset == .custom {
             // Custom keeps the user's own measurements.
@@ -356,87 +378,216 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
             customHeightMM = dims.height
             widthField.text = String(format: "%.1f", customWidthMM / 10.0)
             heightField.text = String(format: "%.1f", customHeightMM / 10.0)
+            setWarning(nil, invalidWidth: false, invalidHeight: false)
         }
         refreshCells()
-        if (selected == .custom) != oldCustom {
-            updatePreferredWindowHeight(Self.preferredHeight(for: selected))
-        }
+        cell.animateSelectionPulse()
         onSelect?(selected, customWidthMM, customHeightMM, orientation)
+    }
+
+    private func parseCM(_ text: String?) -> Double? {
+        let cleaned = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard !cleaned.isEmpty, let v = Double(cleaned), v.isFinite else { return nil }
+        return v
+    }
+
+    private func setWarning(_ message: String?, invalidWidth: Bool, invalidHeight: Bool) {
+        widthField.layer.borderColor = invalidWidth ? UIColor.systemRed.withAlphaComponent(0.75).cgColor : UIColor.clear.cgColor
+        heightField.layer.borderColor = invalidHeight ? UIColor.systemRed.withAlphaComponent(0.75).cgColor : UIColor.clear.cgColor
+        if let message {
+            warningLabel.text = message
+            if warningRow.isHidden {
+                warningRow.isHidden = false
+                warningRow.alpha = 0
+                warningRow.transform = CGAffineTransform(translationX: 0, y: -3)
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+                    self.warningRow.alpha = 1
+                    self.warningRow.transform = .identity
+                }
+            }
+        } else if !warningRow.isHidden {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .curveEaseIn]) {
+                self.warningRow.alpha = 0
+            } completion: { _ in
+                if self.warningRow.alpha == 0 { self.warningRow.isHidden = true }
+            }
+        }
+    }
+
+    @objc private func customFieldChanged() {
+        let wCM = parseCM(widthField.text)
+        let hCM = parseCM(heightField.text)
+        let wTooSmall = (wCM ?? 0) < Self.minCM
+        let wTooLarge = (wCM ?? 0) > Self.maxCM
+        let hTooSmall = (hCM ?? 0) < Self.minCM
+        let hTooLarge = (hCM ?? 0) > Self.maxCM
+        let invalidW = (wCM == nil) || wTooSmall || wTooLarge
+        let invalidH = (hCM == nil) || hTooSmall || hTooLarge
+
+        if invalidW || invalidH {
+            let msg: String
+            if wTooSmall || hTooSmall {
+                msg = "Minimum ist 2,0 cm (Bereich: 2,0–60,0 cm)."
+            } else if wTooLarge || hTooLarge {
+                msg = "Maximum ist 60,0 cm (Bereich: 2,0–60,0 cm)."
+            } else {
+                msg = "Gültige Größe: 2,0 bis 60,0 cm."
+            }
+            setWarning(msg, invalidWidth: invalidW, invalidHeight: invalidH)
+            return
+        }
+
+        setWarning(nil, invalidWidth: false, invalidHeight: false)
+        guard let validW = wCM, let validH = hCM else { return }
+        let widthMM = validW * 10.0
+        let heightMM = validH * 10.0
+        customWidthMM = widthMM
+        customHeightMM = heightMM
+        let switchedToCustom = (selected != .custom)
+        selected = .custom
+        refreshCells()
+        if switchedToCustom, let customCell = cells.first(where: { $0.preset == .custom }) {
+            customCell.animateSelectionPulse()
+        }
+        onCustomEdited?(widthMM, heightMM)
+        onSelect?(.custom, widthMM, heightMM, orientation)
     }
 }
 
 extension TemplateSizeWindow: UITextFieldDelegate {
     func textFieldDidEndEditing(_ textField: UITextField) {
-        let width = (Double((widthField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
-        let height = (Double((heightField.text ?? "").replacingOccurrences(of: ",", with: ".")) ?? 0) * 10.0
-        guard width >= 20, height >= 20 else { return }
-        customWidthMM = width
-        customHeightMM = height
-        selected = .custom
-        refreshCells()
-        onCustomEdited?(width, height)
-        onSelect?(.custom, width, height, orientation)
+        customFieldChanged()
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
     }
 }
 
-/// A small aspect-ratio rectangle tile used by the size & orientation windows.
-// V155 fix: UIButton (not UIControl) — `isHighlighted`/`isHighlightedDidChange()`
-// are UIButton-only APIs, and only UIButton tracks touches natively so the
-// `.touchUpInside` target/action wired by the window actually fires.
+/// V164: Uniform-stroke aspect tile with green transparency selection backdrop and
+/// responsive spring hover / press / selection scale animations.
 final class TemplateAspectCell: UIButton {
     let preset: PagePaperSize
     var orientation: PageOrientation = .portrait {
         didSet { setNeedsDisplay() }
     }
     var isSelectedPreset = false {
-        didSet { setNeedsDisplay() }
+        didSet {
+            guard isSelectedPreset != oldValue else { return }
+            updateBackdropAppearance(animated: true)
+        }
     }
 
+    private var isHovered = false
+    private let backdropView = UIView()
     private let caption = UILabel()
 
     init(preset: PagePaperSize) {
         self.preset = preset
         super.init(frame: .zero)
         backgroundColor = .clear
+
+        backdropView.backgroundColor = AppTheme.penSelection
+        backdropView.layer.cornerRadius = 11
+        backdropView.layer.cornerCurve = .continuous
+        backdropView.alpha = 0
+        backdropView.isUserInteractionEnabled = false
+        addSubview(backdropView)
+
         caption.text = preset.title
         caption.font = AppTheme.futuraMedium(9.5)
         caption.textColor = AppTheme.muted
         caption.textAlignment = .center
         caption.isUserInteractionEnabled = false
         addSubview(caption)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(preset:)") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        caption.frame = CGRect(x: 0, y: bounds.height - 15, width: bounds.width, height: 13)
+        backdropView.frame = bounds
+        caption.frame = CGRect(x: 2, y: bounds.height - 15, width: max(1, bounds.width - 4), height: 13)
     }
 
-    // V155 (P6): press feedback on the ratio tiles (spring scale), matching
-    // the app's other option cells. V155 compile fix: `isHighlightedDidChange()`
-    // is not a reliable UIKit override point — the proven pattern in this
-    // codebase (EraserSizeButton) observes UIButton's native `isHighlighted`
-    // state with a property observer instead.
+    private func updateBackdropAppearance(animated: Bool) {
+        let targetAlpha: CGFloat
+        if isHighlighted {
+            targetAlpha = isSelectedPreset ? 0.30 : 0.18
+        } else if isSelectedPreset {
+            targetAlpha = isHovered ? 0.26 : 0.22
+        } else if isHovered {
+            targetAlpha = 0.12
+        } else {
+            targetAlpha = 0
+        }
+        let targetTextColor: UIColor = isSelectedPreset ? AppTheme.ink : AppTheme.muted
+        let apply = {
+            self.backdropView.alpha = targetAlpha
+            self.caption.textColor = targetTextColor
+        }
+        if animated {
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    private func updateScale(animated: Bool = true) {
+        let scale: CGFloat
+        if isHighlighted {
+            scale = 0.92
+        } else if isHovered {
+            scale = 1.05
+        } else {
+            scale = 1.0
+        }
+        let apply = { self.transform = CGAffineTransform(scaleX: scale, y: scale) }
+        if animated {
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.26, delay: 0,
+                           usingSpringWithDamping: 0.65, initialSpringVelocity: 0.2,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    func animateSelectionPulse() {
+        transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+        UIView.animate(withDuration: 0.34, delay: 0,
+                       usingSpringWithDamping: 0.56, initialSpringVelocity: 0.4,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            let resting: CGFloat = self.isHovered ? 1.05 : 1.0
+            self.transform = CGAffineTransform(scaleX: resting, y: resting)
+        }
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let nowHovered = (gesture.state == .began || gesture.state == .changed)
+        guard nowHovered != isHovered else { return }
+        isHovered = nowHovered
+        updateBackdropAppearance(animated: true)
+        updateScale()
+    }
+
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != oldValue else { return }
-            let target = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
-            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
-                           usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
-                self.transform = target
-            }
+            updateBackdropAppearance(animated: true)
+            updateScale()
         }
     }
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        // V155 (P6): the ratio examples are PLAIN boxes — no fill, no rounded
-        // corners, just a black border, and no lined "paper" hint lines. The
-        // tile itself is square (cell frame == cellH); the ratio reads from
-        // the box inside: long edge = area width, short edge follows aspect.
-        let area = CGRect(x: 0, y: 0, width: bounds.width, height: max(8, bounds.height - 18))
+        // V164: Uniform-thickness black border everywhere and generous breathing space
+        // above the label underneath.
+        let area = CGRect(x: 6, y: 5, width: max(8, bounds.width - 12), height: max(8, bounds.height - 26))
         let dims = preset.dimensions(for: orientation)
         let aspect = CGFloat(dims.height / max(1, dims.width))
         var rw = area.width
@@ -448,8 +599,8 @@ final class TemplateAspectCell: UIButton {
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
         ctx.setFillColor(UIColor.white.cgColor)
         ctx.fill(box)
-        ctx.setStrokeColor(UIColor.black.cgColor)
-        ctx.setLineWidth(isSelectedPreset ? 2.6 : 1.4)
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.88).cgColor)
+        ctx.setLineWidth(1.6)
         ctx.stroke(box)
     }
 }
@@ -465,7 +616,7 @@ final class TemplateOrientationWindow: TemplateSettingsWindow {
 
     init(selected: PageOrientation, hosted: Bool = false) {
         self.selected = selected
-        super.init(title: "Ausrichtung", width: 300, height: 190, isHosted: hosted)
+        super.init(title: "Ausrichtung", width: 280, height: 196, isHosted: hosted)
         portraitButton.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
         landscapeButton.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
         contentView.addSubview(portraitButton)
@@ -478,9 +629,9 @@ final class TemplateOrientationWindow: TemplateSettingsWindow {
     override func layoutContent() {
         let w = contentView.bounds.width
         let gap: CGFloat = 14
-        let inset: CGFloat = 16
+        let inset: CGFloat = 18
         let cellW = floor((w - inset * 2 - gap) / 2)
-        let cellH = max(80, contentView.bounds.height - 22)
+        let cellH = max(84, contentView.bounds.height - 18)
         portraitButton.frame = CGRect(x: inset, y: 4, width: cellW, height: cellH)
         landscapeButton.frame = CGRect(x: inset + cellW + gap, y: 4, width: cellW, height: cellH)
         refresh()
@@ -494,69 +645,359 @@ final class TemplateOrientationWindow: TemplateSettingsWindow {
     @objc private func tapped(_ cell: TemplateOrientationCell) {
         selected = cell.orientation
         refresh()
+        cell.animateSelectionPulse()
         onSelect?(selected)
     }
 }
 
-// V155 fix: UIButton (not UIControl) — same reason as TemplateAspectCell:
-// `isHighlightedDidChange()` is UIButton-only and the `.touchUpInside`
-// action only fires with UIButton's native touch tracking.
+/// V164: Uniform-stroke orientation tile matching `TemplateAspectCell`'s green
+/// transparency selection highlight and spring hover/press/selection animations.
 final class TemplateOrientationCell: UIButton {
     let orientation: PageOrientation
-    var isSelectedCell = false { didSet { setNeedsDisplay() } }
+    var isSelectedCell = false {
+        didSet {
+            guard isSelectedCell != oldValue else { return }
+            updateBackdropAppearance(animated: true)
+        }
+    }
+
+    private var isHovered = false
+    private let backdropView = UIView()
     private let caption = UILabel()
 
     init(orientation: PageOrientation) {
         self.orientation = orientation
         super.init(frame: .zero)
         backgroundColor = .clear
+
+        backdropView.backgroundColor = AppTheme.penSelection
+        backdropView.layer.cornerRadius = 12
+        backdropView.layer.cornerCurve = .continuous
+        backdropView.alpha = 0
+        backdropView.isUserInteractionEnabled = false
+        addSubview(backdropView)
+
         caption.text = orientation.title
         caption.font = AppTheme.futuraDemi(11.5)
         caption.textColor = AppTheme.ink
         caption.textAlignment = .center
         caption.isUserInteractionEnabled = false
         addSubview(caption)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(orientation:)") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        caption.frame = CGRect(x: 0, y: bounds.height - 18, width: bounds.width, height: 15)
+        backdropView.frame = bounds
+        caption.frame = CGRect(x: 4, y: bounds.height - 20, width: max(1, bounds.width - 8), height: 15)
+    }
+
+    private func updateBackdropAppearance(animated: Bool) {
+        let targetAlpha: CGFloat
+        if isHighlighted {
+            targetAlpha = isSelectedCell ? 0.30 : 0.18
+        } else if isSelectedCell {
+            targetAlpha = isHovered ? 0.26 : 0.22
+        } else if isHovered {
+            targetAlpha = 0.12
+        } else {
+            targetAlpha = 0
+        }
+        let apply = { self.backdropView.alpha = targetAlpha }
+        if animated {
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    private func updateScale(animated: Bool = true) {
+        let scale: CGFloat
+        if isHighlighted {
+            scale = 0.92
+        } else if isHovered {
+            scale = 1.05
+        } else {
+            scale = 1.0
+        }
+        let apply = { self.transform = CGAffineTransform(scaleX: scale, y: scale) }
+        if animated {
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.26, delay: 0,
+                           usingSpringWithDamping: 0.65, initialSpringVelocity: 0.2,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    func animateSelectionPulse() {
+        transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+        UIView.animate(withDuration: 0.34, delay: 0,
+                       usingSpringWithDamping: 0.56, initialSpringVelocity: 0.4,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            let resting: CGFloat = self.isHovered ? 1.05 : 1.0
+            self.transform = CGAffineTransform(scaleX: resting, y: resting)
+        }
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let nowHovered = (gesture.state == .began || gesture.state == .changed)
+        guard nowHovered != isHovered else { return }
+        isHovered = nowHovered
+        updateBackdropAppearance(animated: true)
+        updateScale()
     }
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let area = CGRect(x: 0, y: 0, width: bounds.width, height: max(8, bounds.height - 22))
+        let area = CGRect(x: 8, y: 6, width: max(8, bounds.width - 16), height: max(8, bounds.height - 30))
         let aspect: CGFloat = orientation == .portrait ? 1.414 : 0.707
-        var rh = area.height - 8
+        var rh = area.height - 6
         var rw = rh / aspect
-        if rw > area.width - 12 {
-            rw = area.width - 12
+        if rw > area.width - 10 {
+            rw = area.width - 10
             rh = rw * aspect
         }
         let box = CGRect(x: area.midX - rw / 2, y: area.midY - rh / 2, width: rw, height: rh)
         ctx.setFillColor(UIColor.white.cgColor)
         ctx.fill(box)
-        let strokeColor: UIColor = isSelectedCell ? AppTheme.penSelection : UIColor.label.withAlphaComponent(0.65)
-        ctx.setStrokeColor(strokeColor.resolvedColor(with: traitCollection).cgColor)
-        ctx.setLineWidth(isSelectedCell ? 2.4 : 1.3)
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.88).cgColor)
+        ctx.setLineWidth(1.6)
         ctx.stroke(box)
     }
 
-    // V155 (P6): press feedback on the orientation tiles. V155 compile fix:
-    // observe UIButton's native `isHighlighted` (proven EraserSizeButton
-    // pattern) instead of the unreliable `isHighlightedDidChange()` override.
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != oldValue else { return }
-            let target = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
-            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
-                           usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
-                self.transform = target
-            }
+            updateBackdropAppearance(animated: true)
+            updateScale()
         }
+    }
+}
+
+// MARK: - Papierfarbe: dedicated window with presets + custom color picker
+
+final class TemplatePaperColorWindow: TemplateSettingsWindow {
+    var onSelectPreset: ((PagePaperColor) -> Void)?
+    var onPickCustomColor: (() -> Void)?
+
+    private var selectedColor: PagePaperColor
+    private var customColor: UIColor
+    private var cells: [TemplatePaperColorCell] = []
+
+    init(selected: PagePaperColor, customColor: UIColor, hosted: Bool = false) {
+        self.selectedColor = selected
+        self.customColor = customColor
+        super.init(title: "Papierfarbe", width: 296, height: 224, isHosted: hosted)
+
+        for color in PagePaperColor.presetSwatches + [.custom] {
+            let cell = TemplatePaperColorCell(paperColor: color, customColor: customColor)
+            cell.addTarget(self, action: #selector(cellTapped(_:)), for: .touchUpInside)
+            contentView.addSubview(cell)
+            cells.append(cell)
+        }
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(selected:customColor:)") }
+
+    func updateSelection(selected: PagePaperColor, customColor: UIColor) {
+        self.selectedColor = selected
+        self.customColor = customColor
+        refresh()
+    }
+
+    override func layoutContent() {
+        let w = contentView.bounds.width
+        guard w > 20 else { return }
+        let inset: CGFloat = 18
+        let gap: CGFloat = 12
+        let cellW = floor((w - inset * 2 - gap) / 2)
+        let cellH: CGFloat = 70
+        for (i, cell) in cells.enumerated() {
+            let r = i / 2, c = i % 2
+            cell.frame = CGRect(x: inset + CGFloat(c) * (cellW + gap),
+                                y: 6 + CGFloat(r) * (cellH + gap),
+                                width: cellW, height: cellH)
+        }
+        refresh()
+    }
+
+    private func refresh() {
+        for cell in cells {
+            cell.isSelectedColor = (cell.paperColor == selectedColor)
+            cell.customColor = customColor
+        }
+    }
+
+    @objc private func cellTapped(_ cell: TemplatePaperColorCell) {
+        cell.animateSelectionPulse()
+        if cell.paperColor == .custom {
+            onPickCustomColor?()
+            return
+        }
+        selectedColor = cell.paperColor
+        refresh()
+        onSelectPreset?(cell.paperColor)
+    }
+}
+
+final class TemplatePaperColorCell: UIButton {
+    let paperColor: PagePaperColor
+    var customColor: UIColor {
+        didSet { updateSwatch() }
+    }
+    var isSelectedColor = false {
+        didSet {
+            guard isSelectedColor != oldValue else { return }
+            updateBackdropAppearance(animated: true)
+        }
+    }
+
+    private var isHovered = false
+    private let backdropView = UIView()
+    private let swatchView = UIView()
+    private let customIcon = UIImageView()
+    private let caption = UILabel()
+
+    init(paperColor: PagePaperColor, customColor: UIColor) {
+        self.paperColor = paperColor
+        self.customColor = customColor
+        super.init(frame: .zero)
+        backgroundColor = .clear
+
+        backdropView.backgroundColor = AppTheme.penSelection
+        backdropView.layer.cornerRadius = 12
+        backdropView.layer.cornerCurve = .continuous
+        backdropView.alpha = 0
+        backdropView.isUserInteractionEnabled = false
+        addSubview(backdropView)
+
+        swatchView.layer.cornerRadius = 15
+        swatchView.layer.borderWidth = 1.6
+        swatchView.layer.borderColor = UIColor.black.withAlphaComponent(0.85).cgColor
+        swatchView.isUserInteractionEnabled = false
+        addSubview(swatchView)
+
+        let iconCfg = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        customIcon.image = UIImage(systemName: "paintpalette", withConfiguration: iconCfg)
+        customIcon.tintColor = AppTheme.ink
+        customIcon.contentMode = .scaleAspectFit
+        customIcon.isHidden = paperColor != .custom
+        customIcon.isUserInteractionEnabled = false
+        swatchView.addSubview(customIcon)
+
+        caption.text = paperColor.title
+        caption.font = AppTheme.futuraDemi(11)
+        caption.textColor = AppTheme.ink
+        caption.textAlignment = .center
+        caption.isUserInteractionEnabled = false
+        addSubview(caption)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+        updateSwatch()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(paperColor:customColor:)") }
+
+    private func updateSwatch() {
+        if paperColor == .custom {
+            swatchView.backgroundColor = customColor
+            customIcon.isHidden = false
+            customIcon.tintColor = customColor.resolvedPaperIconColor
+        } else {
+            swatchView.backgroundColor = paperColor.backgroundColor
+            customIcon.isHidden = true
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdropView.frame = bounds
+        let sw: CGFloat = 30
+        swatchView.frame = CGRect(x: floor((bounds.width - sw) * 0.5), y: 9, width: sw, height: sw)
+        customIcon.frame = CGRect(x: 5, y: 5, width: sw - 10, height: sw - 10)
+        caption.frame = CGRect(x: 4, y: bounds.height - 21, width: max(1, bounds.width - 8), height: 15)
+    }
+
+    private func updateBackdropAppearance(animated: Bool) {
+        let targetAlpha: CGFloat
+        if isHighlighted {
+            targetAlpha = isSelectedColor ? 0.30 : 0.18
+        } else if isSelectedColor {
+            targetAlpha = isHovered ? 0.26 : 0.22
+        } else if isHovered {
+            targetAlpha = 0.12
+        } else {
+            targetAlpha = 0
+        }
+        let apply = { self.backdropView.alpha = targetAlpha }
+        if animated {
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    private func updateScale(animated: Bool = true) {
+        let scale: CGFloat
+        if isHighlighted {
+            scale = 0.92
+        } else if isHovered {
+            scale = 1.05
+        } else {
+            scale = 1.0
+        }
+        let apply = { self.transform = CGAffineTransform(scaleX: scale, y: scale) }
+        if animated {
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.26, delay: 0,
+                           usingSpringWithDamping: 0.65, initialSpringVelocity: 0.2,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    func animateSelectionPulse() {
+        transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+        UIView.animate(withDuration: 0.34, delay: 0,
+                       usingSpringWithDamping: 0.56, initialSpringVelocity: 0.4,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            let resting: CGFloat = self.isHovered ? 1.05 : 1.0
+            self.transform = CGAffineTransform(scaleX: resting, y: resting)
+        }
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let nowHovered = (gesture.state == .began || gesture.state == .changed)
+        guard nowHovered != isHovered else { return }
+        isHovered = nowHovered
+        updateBackdropAppearance(animated: true)
+        updateScale()
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            updateBackdropAppearance(animated: true)
+            updateScale()
+        }
+    }
+}
+
+private extension UIColor {
+    var resolvedPaperIconColor: UIColor {
+        var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
+        if getRed(&r, green: &g, blue: &b, alpha: &a) {
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b
+            return luma < 0.48 ? .white : .black
+        }
+        return .black
     }
 }
 
