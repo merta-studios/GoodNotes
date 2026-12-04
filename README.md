@@ -1,14 +1,19 @@
-# GoodNotesBetaV164 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV165 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV164.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV164.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV165.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV165.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 165
+
+- **Build-Fix (`TemplateSettingsWindows`):**
+  - Kollision mit `UIButton.isHovered` behoben: das private Hover-Flag in `TemplateAspectCell`, `TemplateOrientationCell` und `TemplatePaperColorCell` heißt nun `isHovering`, sodass keine Override-/Zugriffs- oder Mehrdeutigkeitsfehler mehr beim Kompilieren entstehen.
 
 ## Neu in Version 164
 

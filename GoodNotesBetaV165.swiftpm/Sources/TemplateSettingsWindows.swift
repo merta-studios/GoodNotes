@@ -480,7 +480,7 @@ final class TemplateAspectCell: UIButton {
         }
     }
 
-    private var isHovered = false
+    private var isHovering = false
     private let backdropView = UIView()
     private let caption = UILabel()
 
@@ -520,8 +520,8 @@ final class TemplateAspectCell: UIButton {
         if isHighlighted {
             targetAlpha = isSelectedPreset ? 0.30 : 0.18
         } else if isSelectedPreset {
-            targetAlpha = isHovered ? 0.26 : 0.22
-        } else if isHovered {
+            targetAlpha = isHovering ? 0.26 : 0.22
+        } else if isHovering {
             targetAlpha = 0.12
         } else {
             targetAlpha = 0
@@ -542,7 +542,7 @@ final class TemplateAspectCell: UIButton {
         let scale: CGFloat
         if isHighlighted {
             scale = 0.92
-        } else if isHovered {
+        } else if isHovering {
             scale = 1.05
         } else {
             scale = 1.0
@@ -562,15 +562,15 @@ final class TemplateAspectCell: UIButton {
         UIView.animate(withDuration: 0.34, delay: 0,
                        usingSpringWithDamping: 0.56, initialSpringVelocity: 0.4,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            let resting: CGFloat = self.isHovered ? 1.05 : 1.0
+            let resting: CGFloat = self.isHovering ? 1.05 : 1.0
             self.transform = CGAffineTransform(scaleX: resting, y: resting)
         }
     }
 
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
         let nowHovered = (gesture.state == .began || gesture.state == .changed)
-        guard nowHovered != isHovered else { return }
-        isHovered = nowHovered
+        guard nowHovered != isHovering else { return }
+        isHovering = nowHovered
         updateBackdropAppearance(animated: true)
         updateScale()
     }
@@ -661,7 +661,7 @@ final class TemplateOrientationCell: UIButton {
         }
     }
 
-    private var isHovered = false
+    private var isHovering = false
     private let backdropView = UIView()
     private let caption = UILabel()
 
@@ -701,8 +701,8 @@ final class TemplateOrientationCell: UIButton {
         if isHighlighted {
             targetAlpha = isSelectedCell ? 0.30 : 0.18
         } else if isSelectedCell {
-            targetAlpha = isHovered ? 0.26 : 0.22
-        } else if isHovered {
+            targetAlpha = isHovering ? 0.26 : 0.22
+        } else if isHovering {
             targetAlpha = 0.12
         } else {
             targetAlpha = 0
@@ -719,7 +719,7 @@ final class TemplateOrientationCell: UIButton {
         let scale: CGFloat
         if isHighlighted {
             scale = 0.92
-        } else if isHovered {
+        } else if isHovering {
             scale = 1.05
         } else {
             scale = 1.0
@@ -739,15 +739,15 @@ final class TemplateOrientationCell: UIButton {
         UIView.animate(withDuration: 0.34, delay: 0,
                        usingSpringWithDamping: 0.56, initialSpringVelocity: 0.4,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            let resting: CGFloat = self.isHovered ? 1.05 : 1.0
+            let resting: CGFloat = self.isHovering ? 1.05 : 1.0
             self.transform = CGAffineTransform(scaleX: resting, y: resting)
         }
     }
 
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
         let nowHovered = (gesture.state == .began || gesture.state == .changed)
-        guard nowHovered != isHovered else { return }
-        isHovered = nowHovered
+        guard nowHovered != isHovering else { return }
+        isHovering = nowHovered
         updateBackdropAppearance(animated: true)
         updateScale()
     }
@@ -858,7 +858,7 @@ final class TemplatePaperColorCell: UIButton {
         }
     }
 
-    private var isHovered = false
+    private var isHovering = false
     private let backdropView = UIView()
     private let swatchView = UIView()
     private let customIcon = UIImageView()
@@ -930,8 +930,8 @@ final class TemplatePaperColorCell: UIButton {
         if isHighlighted {
             targetAlpha = isSelectedColor ? 0.30 : 0.18
         } else if isSelectedColor {
-            targetAlpha = isHovered ? 0.26 : 0.22
-        } else if isHovered {
+            targetAlpha = isHovering ? 0.26 : 0.22
+        } else if isHovering {
             targetAlpha = 0.12
         } else {
             targetAlpha = 0
@@ -948,7 +948,7 @@ final class TemplatePaperColorCell: UIButton {
         let scale: CGFloat
         if isHighlighted {
             scale = 0.92
-        } else if isHovered {
+        } else if isHovering {
             scale = 1.05
         } else {
             scale = 1.0
@@ -968,15 +968,15 @@ final class TemplatePaperColorCell: UIButton {
         UIView.animate(withDuration: 0.34, delay: 0,
                        usingSpringWithDamping: 0.56, initialSpringVelocity: 0.4,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            let resting: CGFloat = self.isHovered ? 1.05 : 1.0
+            let resting: CGFloat = self.isHovering ? 1.05 : 1.0
             self.transform = CGAffineTransform(scaleX: resting, y: resting)
         }
     }
 
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
         let nowHovered = (gesture.state == .began || gesture.state == .changed)
-        guard nowHovered != isHovered else { return }
-        isHovered = nowHovered
+        guard nowHovered != isHovering else { return }
+        isHovering = nowHovered
         updateBackdropAppearance(animated: true)
         updateScale()
     }
