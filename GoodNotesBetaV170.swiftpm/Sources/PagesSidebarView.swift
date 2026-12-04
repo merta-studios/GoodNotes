@@ -310,11 +310,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         outlineBodyContainer.addSubview(outlineEmptyLabel)
 
         outlineTableView.backgroundColor = .clear
-        outlineTableView.separatorInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-        outlineTableView.separatorColor = AppTheme.border
         outlineTableView.dataSource = self
         outlineTableView.delegate = self
-        outlineTableView.tableFooterView = UIView()
         outlineTableView.isHidden = true
         outlineBodyContainer.addSubview(outlineTableView)
 
@@ -1315,17 +1312,24 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let reuseID = "OutlineRowCell"
-        let cell = tableView.dequeueReusableCell(withIdentifier: reuseID)
-            ?? UITableViewCell(style: .value1, reuseIdentifier: reuseID)
+        let cell = (tableView.dequeueReusableCell(withIdentifier: reuseID) as? OutlineRowCell)
+            ?? OutlineRowCell(reuseIdentifier: reuseID)
         let entry = outlineEntries[indexPath.row]
-        cell.backgroundColor = .clear
-        cell.textLabel?.text = entry.title
-        cell.textLabel?.font = AppTheme.futuraDemi(14.5)
-        cell.textLabel?.textColor = (entry.pageIndex == activePageIndex) ? AppTheme.penSelection : AppTheme.ink
-        cell.textLabel?.lineBreakMode = .byTruncatingTail
-        cell.detailTextLabel?.text = "S. \(entry.pageIndex + 1)"
-        cell.detailTextLabel?.font = AppTheme.futuraMedium(12.5)
-        cell.detailTextLabel?.textColor = AppTheme.muted
+        let menu = UIMenu(children: [
+            UIAction(title: "Umbenennen", image: UIImage(systemName: "pencil")) { [weak self] _ in
+                self?.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
+            },
+            UIAction(title: "Aus Gliederung entfernen",
+                     image: UIImage(systemName: "trash"),
+                     attributes: .destructive) { [weak self] _ in
+                self?.onDeleteOutline?(entry.pageIndex)
+            }
+        ])
+        cell.configure(
+            title: entry.title,
+            pageText: "S. \(entry.pageIndex + 1)",
+            isActive: entry.pageIndex == activePageIndex,
+            menu: menu)
         return cell
     }
 
@@ -1343,38 +1347,15 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         onSelectPage?(idx)
     }
 
-    func tableView(_ tableView: UITableView,
-                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard outlineEntries.indices.contains(indexPath.row) else { return nil }
-        let entry = outlineEntries[indexPath.row]
-        let deleteAct = UIContextualAction(style: .destructive, title: "Entfernen") { [weak self] _, _, done in
-            self?.onDeleteOutline?(entry.pageIndex)
-            done(true)
-        }
-        let renameAct = UIContextualAction(style: .normal, title: "Umbenennen") { [weak self] _, _, done in
-            self?.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
-            done(true)
-        }
-        renameAct.backgroundColor = AppTheme.penSelection
-        return UISwipeActionsConfiguration(actions: [deleteAct, renameAct])
+    func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+        .delete
     }
 
-    func tableView(_ tableView: UITableView,
-                   contextMenuConfigurationForRowAt indexPath: IndexPath,
-                   point: CGPoint) -> UIContextMenuConfiguration? {
-        guard outlineEntries.indices.contains(indexPath.row) else { return nil }
-        let entry = outlineEntries[indexPath.row]
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            let rename = UIAction(title: "Umbenennen", image: UIImage(systemName: "pencil")) { _ in
-                self?.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
-            }
-            let remove = UIAction(title: "Aus Gliederung entfernen",
-                                  image: UIImage(systemName: "trash"),
-                                  attributes: .destructive) { _ in
-                self?.onDeleteOutline?(entry.pageIndex)
-            }
-            return UIMenu(children: [rename, remove])
-        }
+    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
+                   forRowAt indexPath: IndexPath) {
+        guard editingStyle == .delete, outlineEntries.indices.contains(indexPath.row) else { return }
+        let idx = outlineEntries[indexPath.row].pageIndex
+        onDeleteOutline?(idx)
     }
 
     private func promptRenameOutline(pageIndex: Int, currentTitle: String) {
@@ -2310,5 +2291,58 @@ private final class SidebarAddPageTileView: UIControl {
             y: round((bounds.height - iconSide) * 0.5),
             width: iconSide,
             height: iconSide)
+    }
+}
+
+private final class OutlineRowCell: UITableViewCell {
+    private let titleLabel = UILabel()
+    private let pageLabel = UILabel()
+    private let menuButton = UIButton(type: .system)
+    private let hairline = UIView()
+
+    init(reuseIdentifier: String?) {
+        super.init(style: .default, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        titleLabel.font = AppTheme.futuraDemi(14.5)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        contentView.addSubview(titleLabel)
+
+        pageLabel.font = AppTheme.futuraMedium(12.5)
+        pageLabel.textColor = AppTheme.muted
+        pageLabel.textAlignment = .right
+        contentView.addSubview(pageLabel)
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        menuButton.setImage(UIImage(systemName: "ellipsis", withConfiguration: cfg), for: .normal)
+        menuButton.tintColor = AppTheme.muted
+        menuButton.showsMenuAsPrimaryAction = true
+        menuButton.accessibilityLabel = "Gliederungspunkt bearbeiten"
+        contentView.addSubview(menuButton)
+
+        hairline.backgroundColor = AppTheme.border
+        contentView.addSubview(hairline)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(reuseIdentifier:)") }
+
+    func configure(title: String, pageText: String, isActive: Bool, menu: UIMenu) {
+        titleLabel.text = title
+        titleLabel.textColor = isActive ? AppTheme.penSelection : AppTheme.ink
+        pageLabel.text = pageText
+        menuButton.menu = menu
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = contentView.bounds.width
+        let h = contentView.bounds.height
+        let menuW: CGFloat = 28
+        let pageW: CGFloat = 46
+        menuButton.frame = CGRect(x: w - 10 - menuW, y: (h - 28) * 0.5, width: menuW, height: 28)
+        pageLabel.frame = CGRect(x: menuButton.frame.minX - pageW - 4, y: 0, width: pageW, height: h)
+        titleLabel.frame = CGRect(x: 16, y: 0, width: max(40, pageLabel.frame.minX - 24), height: h)
+        hairline.frame = CGRect(x: 16, y: h - 0.5, width: max(0, w - 32), height: 0.5)
     }
 }
