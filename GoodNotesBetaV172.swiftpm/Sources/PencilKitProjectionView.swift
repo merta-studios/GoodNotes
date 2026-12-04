@@ -3273,8 +3273,8 @@ final class PencilKitProjectionView: UIView {
     }
 
     private static func layer(for stroke: InkStroke) -> Int {
-        // Only the highlighter keeps its own layer behind all normal ink.
-        if stroke.tool == .highlighter { return 0 }
+        // V172 (#4): Highlighters share Layer 1 with normal ink so z-order & front/back
+        // stay consistent with drawing/arrangement order.
         return 1
     }
 

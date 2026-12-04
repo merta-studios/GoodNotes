@@ -20,7 +20,7 @@ import UIKit
 /// through the exact same Metal pipelines, lifting the Apple Pencil produces **zero pixel shift**.
 final class MetalCompiledStroke: @unchecked Sendable {
     let sourceID: UUID
-    /// Semantic layer: `-1` = locked background image, `0` = highlighter, `1` = unified objects & ink.
+    /// Semantic layer: `-1` = locked background image, `1` = unified objects, highlighters & ink.
     let layer: Int
     let noteParent: UUID?
     let isNote: Bool
@@ -1029,7 +1029,7 @@ enum MetalStrokeTessellator {
     ) -> MetalCompiledStroke? {
         let appearance = stroke.appearance
         let color = PenPalette.color(appearance.color)
-        let layer = stroke.tool == .highlighter ? 0 : 1
+        let layer = 1
         let mm = max(0.1, appearance.widthMM)
         // V151 (#4): mm resolve against the page's physical width (A5 = 148 stays exact).
         let width = max(0.05, CGFloat(mm) / max(1.0, widthMM) * refSize.width)
@@ -2489,8 +2489,48 @@ enum MetalStrokeTessellator {
         return (dPoints, dWidths)
     }
 
-    /// V115: Analytical calligraphic ellipse-support ribbon matching `FountainNib.sweptPolygons`
-    /// width/pressure/taper physics 1:1 while emitting ~8x fewer triangles and zero self-overlap overdraw.
+    /// Solves the exact outer common tangent outward unit normal for two oriented ellipses
+    /// on the specified side (`sideSign`: `+1` left, `-1` right) via support-function duality.
+    /// Returns `nil` when one ellipse encloses the other along that side.
+    @inline(__always)
+    private static func ellipseOuterTangentNormal(
+        dx: CGFloat, dy: CGFloat,
+        maj0: CGFloat, min0: CGFloat, c0: CGFloat, s0: CGFloat,
+        maj1: CGFloat, min1: CGFloat, c1: CGFloat, s1: CGFloat,
+        sideSign: CGFloat
+    ) -> CGPoint? {
+        let theta0 = atan2(dy, dx) + sideSign * (.pi * 0.5)
+        let maxDelta: CGFloat = 1.42
+        var theta = theta0
+        for _ in 0..<7 {
+            let ux = cos(theta), uy = sin(theta)
+            let u = CGPoint(x: ux, y: uy)
+            let off0 = ellipseSupportOffset(normal: u, major: maj0, minor: min0, cosA: c0, sinA: s0)
+            let off1 = ellipseSupportOffset(normal: u, major: maj1, minor: min1, cosA: c1, sinA: s1)
+            let dOffX = off1.x - off0.x
+            let dOffY = off1.y - off0.y
+            let f = dx * ux + dy * uy + ux * dOffX + uy * dOffY
+            if abs(f) < 1e-4 {
+                return u
+            }
+            let tx = -uy, ty = ux
+            let fp = dx * tx + dy * ty + tx * dOffX + ty * dOffY
+            guard abs(fp) > 1e-5 else { return nil }
+            let step = max(-0.55, min(0.55, f / fp))
+            theta = max(theta0 - maxDelta, min(theta0 + maxDelta, theta - step))
+        }
+        let ux = cos(theta), uy = sin(theta)
+        let u = CGPoint(x: ux, y: uy)
+        let off0 = ellipseSupportOffset(normal: u, major: maj0, minor: min0, cosA: c0, sinA: s0)
+        let off1 = ellipseSupportOffset(normal: u, major: maj1, minor: min1, cosA: c1, sinA: s1)
+        let fEnd = dx * ux + dy * uy + ux * (off1.x - off0.x) + uy * (off1.y - off0.y)
+        let tol = max(0.08, min(maj0, maj1) * 0.03)
+        guard abs(fEnd) <= tol else { return nil }
+        return u
+    }
+
+    /// V115 / V172: Analytical calligraphic ellipse-support ribbon using exact outer common
+    /// tangents between consecutive nib ellipses (zero V-notches/gaps on width or roll changes).
     private static func buildFountainRibbon(
         points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
         baseWidth: CGFloat, pressure: Int, rounding: Int,
@@ -2575,13 +2615,14 @@ enum MetalStrokeTessellator {
             if pt.y + maj > maxY { maxY = pt.y + maj }
         }
 
-        tris.reserveCapacity(points.count * 10 + 96)
+        tris.reserveCapacity(points.count * 12 + 96)
         appendEllipseCap(
             center: points[0], major: majors[0], minor: minors[0],
             cosA: cosAngles[0], sinA: sinAngles[0], steps: 24, rgba8: rgba8, to: &tris
         )
 
-        var prevNormal: CGPoint? = nil
+        var prevNL: CGPoint? = nil
+        var prevNR: CGPoint? = nil
         var prevIdx = 0
         for i in 1..<points.count {
             let p0 = points[prevIdx]
@@ -2590,58 +2631,85 @@ enum MetalStrokeTessellator {
             let dy = p1.y - p0.y
             let dist = hypot(dx, dy)
             guard dist > 1e-4 else { continue }
-            let n = CGPoint(x: -dy / dist, y: dx / dist)
 
-            if let pn = prevNormal {
+            guard let nL = ellipseOuterTangentNormal(
+                    dx: dx, dy: dy,
+                    maj0: majors[prevIdx], min0: minors[prevIdx], c0: cosAngles[prevIdx], s0: sinAngles[prevIdx],
+                    maj1: majors[i], min1: minors[i], c1: cosAngles[i], s1: sinAngles[i],
+                    sideSign: 1),
+                  let nR = ellipseOuterTangentNormal(
+                    dx: dx, dy: dy,
+                    maj0: majors[prevIdx], min0: minors[prevIdx], c0: cosAngles[prevIdx], s0: sinAngles[prevIdx],
+                    maj1: majors[i], min1: minors[i], c1: cosAngles[i], s1: sinAngles[i],
+                    sideSign: -1) else {
+                appendEllipseCap(
+                    center: p0, major: majors[prevIdx], minor: minors[prevIdx],
+                    cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
+                    steps: 24, rgba8: rgba8, to: &tris
+                )
+                if majors[i] >= majors[prevIdx] {
+                    appendEllipseCap(
+                        center: p1, major: majors[i], minor: minors[i],
+                        cosA: cosAngles[i], sinA: sinAngles[i],
+                        steps: 24, rgba8: rgba8, to: &tris
+                    )
+                    prevIdx = i
+                }
+                prevNL = nil
+                prevNR = nil
+                continue
+            }
+
+            if let pNL = prevNL, let pNR = prevNR {
                 appendEllipseWedgeJoin(
-                    center: p0, fromNormal: pn, toNormal: n,
+                    center: p0, fromNormal: pNL, toNormal: nL,
                     major: majors[prevIdx], minor: minors[prevIdx],
                     cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
                     rgba8: rgba8, to: &tris
                 )
-                let invPrev = CGPoint(x: -pn.x, y: -pn.y)
-                let invCurr = CGPoint(x: -n.x, y: -n.y)
                 appendEllipseWedgeJoin(
-                    center: p0, fromNormal: invPrev, toNormal: invCurr,
+                    center: p0, fromNormal: pNR, toNormal: nR,
                     major: majors[prevIdx], minor: minors[prevIdx],
                     cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
                     rgba8: rgba8, to: &tris
                 )
-                let turnDot = pn.x * n.x + pn.y * n.y
-                let majorJump = abs(majors[i] - majors[prevIdx]) > max(0.15, min(majors[i], majors[prevIdx]) * 0.08)
-                let rollJump = abs(cosAngles[i] - cosAngles[prevIdx]) > 0.08 || abs(sinAngles[i] - sinAngles[prevIdx]) > 0.08
-                let tightTaper = dist <= abs(majors[i] - majors[prevIdx]) * 1.25 + 0.35
-                if turnDot < 0.985 || majorJump || rollJump || tightTaper {
+                let turnDot = min(pNL.x * nL.x + pNL.y * nL.y, pNR.x * nR.x + pNR.y * nR.y)
+                let majorJump = abs(majors[i] - majors[prevIdx]) > max(0.12, min(majors[i], majors[prevIdx]) * 0.06)
+                let rollJump = abs(cosAngles[i] - cosAngles[prevIdx]) > 0.06 || abs(sinAngles[i] - sinAngles[prevIdx]) > 0.06
+                if turnDot < 0.996 || majorJump || rollJump {
                     appendEllipseCap(
                         center: p0, major: majors[prevIdx], minor: minors[prevIdx],
                         cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
                         steps: 24, rgba8: rgba8, to: &tris
                     )
                 }
-            } else if dist <= abs(majors[i] - majors[prevIdx]) * 1.25 + 0.35 {
-                appendEllipseCap(
-                    center: p0, major: majors[prevIdx], minor: minors[prevIdx],
-                    cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
-                    steps: 24, rgba8: rgba8, to: &tris
-                )
             }
 
-            let off0 = ellipseSupportOffset(
-                normal: n, major: majors[prevIdx], minor: minors[prevIdx],
+            let off0L = ellipseSupportOffset(
+                normal: nL, major: majors[prevIdx], minor: minors[prevIdx],
                 cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx]
             )
-            let off1 = ellipseSupportOffset(
-                normal: n, major: majors[i], minor: minors[i],
+            let off0R = ellipseSupportOffset(
+                normal: nR, major: majors[prevIdx], minor: minors[prevIdx],
+                cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx]
+            )
+            let off1L = ellipseSupportOffset(
+                normal: nL, major: majors[i], minor: minors[i],
                 cosA: cosAngles[i], sinA: sinAngles[i]
             )
-            let l0 = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x + off0.x), Float(p0.y + off0.y)), rgba8: rgba8)
-            let r0 = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x - off0.x), Float(p0.y - off0.y)), rgba8: rgba8)
-            let l1 = MetalSolidVertex(position: SIMD2<Float>(Float(p1.x + off1.x), Float(p1.y + off1.y)), rgba8: rgba8)
-            let r1 = MetalSolidVertex(position: SIMD2<Float>(Float(p1.x - off1.x), Float(p1.y - off1.y)), rgba8: rgba8)
+            let off1R = ellipseSupportOffset(
+                normal: nR, major: majors[i], minor: minors[i],
+                cosA: cosAngles[i], sinA: sinAngles[i]
+            )
+            let l0 = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x + off0L.x), Float(p0.y + off0L.y)), rgba8: rgba8)
+            let r0 = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x + off0R.x), Float(p0.y + off0R.y)), rgba8: rgba8)
+            let l1 = MetalSolidVertex(position: SIMD2<Float>(Float(p1.x + off1L.x), Float(p1.y + off1L.y)), rgba8: rgba8)
+            let r1 = MetalSolidVertex(position: SIMD2<Float>(Float(p1.x + off1R.x), Float(p1.y + off1R.y)), rgba8: rgba8)
             tris.append(l0); tris.append(r0); tris.append(l1)
             tris.append(l1); tris.append(r0); tris.append(r1)
 
-            prevNormal = n
+            prevNL = nL
+            prevNR = nR
             prevIdx = i
         }
 
@@ -2654,8 +2722,8 @@ enum MetalStrokeTessellator {
         return (tris, bounds)
     }
 
-    /// V115: Exact outer circle-tangent ribbon for `BrushNib` — ~8x fewer triangles & 0 overdraw
-    /// compared to swept 24-gon convex hulls, with perfectly smooth tapered joins and end caps.
+    /// V115 / V172: Exact outer circle-tangent ribbon for `BrushNib` with full joint caps on
+    /// bends and rapid width changes so curves/tapers never show sliver gaps.
     private static func buildBrushRibbon(
         points: [CGPoint], widths: [CGFloat], rgba8: UInt32
     ) -> ([MetalSolidVertex], CGRect) {
@@ -2686,7 +2754,7 @@ enum MetalStrokeTessellator {
             if p.y + r > maxY { maxY = p.y + r }
         }
 
-        tris.reserveCapacity(points.count * 10 + 96)
+        tris.reserveCapacity(points.count * 12 + 96)
         appendEllipseCap(
             center: points[0], major: radii[0], minor: radii[0], cosA: 1, sinA: 0,
             steps: 24, rgba8: rgba8, to: &tris
@@ -2705,27 +2773,20 @@ enum MetalStrokeTessellator {
             let dist = hypot(dx, dy)
             guard dist > 1e-4 else { continue }
 
-            // If one circle fully contains the other, emit a full cap at the outer circle
-            // (and bridge the previous endpoint cleanly so no gap appears).
+            // If one circle fully contains the other, emit full caps and bridge cleanly.
             if dist <= abs(r0 - r1) + 1e-4 {
+                appendEllipseCap(
+                    center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
+                    steps: 24, rgba8: rgba8, to: &tris
+                )
                 if r1 >= r0 {
-                    appendEllipseCap(
-                        center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
-                        steps: 24, rgba8: rgba8, to: &tris
-                    )
                     appendEllipseCap(
                         center: p1, major: r1, minor: r1, cosA: 1, sinA: 0,
                         steps: 24, rgba8: rgba8, to: &tris
                     )
                     prevIdx = i
-                    prevNL = nil; prevNR = nil
-                } else {
-                    appendEllipseCap(
-                        center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
-                        steps: 24, rgba8: rgba8, to: &tris
-                    )
-                    prevNL = nil; prevNR = nil
                 }
+                prevNL = nil; prevNR = nil
                 continue
             }
 
@@ -2747,12 +2808,17 @@ enum MetalStrokeTessellator {
                     major: r0, minor: r0, cosA: 1, sinA: 0, rgba8: rgba8, to: &tris
                 )
                 let turnDot = min(pNL.x * nL.x + pNL.y * nL.y, pNR.x * nR.x + pNR.y * nR.y)
-                if turnDot < 0.985 || abs(sinPhi) > 0.25 {
+                if turnDot < 0.996 || abs(sinPhi) > 0.16 {
                     appendEllipseCap(
                         center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
                         steps: 24, rgba8: rgba8, to: &tris
                     )
                 }
+            } else if abs(sinPhi) > 0.16 {
+                appendEllipseCap(
+                    center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
+                    steps: 24, rgba8: rgba8, to: &tris
+                )
             }
 
             let l0 = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x + nL.x * r0), Float(p0.y + nL.y * r0)), rgba8: rgba8)

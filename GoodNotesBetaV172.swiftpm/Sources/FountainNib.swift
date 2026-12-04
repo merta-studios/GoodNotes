@@ -8,14 +8,16 @@ enum FountainNib {
     static let referencePageWidth: CGFloat = 768
 
     static func widthFactor(force: CGFloat, sensitivity: Int, baseWidthRef: CGFloat = 9.0) -> CGFloat {
-        // Make the full sensitivity range expressive on thin fountain nibs while keeping
-        // thick widths controlled and free of extreme pressure swell.
+        // Match BrushNib's expressive pressure response (saturating near 0.68 of
+        // Apple Pencil's maximumPossibleForce) while keeping thick nibs balanced.
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
-        let physicalForce = max(0, min(1, force))
+        let normalized = min(1, max(0, force) / 0.68)
+        let response = pow(normalized, 1.10)
         let wRef = max(0.5, baseWidthRef)
-        let sizeScale = max(0.42, min(2.65, pow(9.0 / wRef, 0.44)))
-        let positiveGain = (0.45 + 3.55 * level) * sizeScale
-        return 1 + physicalForce * positiveGain
+        let sizeScale = max(0.40, min(2.05, pow(9.0 / wRef, 0.42)))
+        let base = 1.0 - 0.35 * level
+        let gain = (1.2 + 9.8 * level) * sizeScale
+        return max(0.20, base + gain * response)
     }
 
     /// V98 (#2) / V105 (#3) / V106 (#1): Speed-to-force curve where `speedEffect` (0...100%)
@@ -49,11 +51,7 @@ enum FountainNib {
                                speedEffect: Int = 50) -> [CGFloat] {
         guard !samples.isEmpty else { return [] }
         if !speedPressure {
-            return samples.map { sample in
-                let raw = CGFloat(sample.force)
-                if raw <= 0.0001 { return 0.14 }
-                return max(0, min(1, raw))
-            }
+            return samples.map { max(0, min(1, CGFloat($0.force))) }
         }
         let scaleX = referencePageWidth
         let scaleY = referencePageWidth * InkGeometry.pageAspect
@@ -219,13 +217,13 @@ enum FountainNib {
             if i > 0 {
                 let travelRef = travel * referenceScale
                 if travelRef >= 0.02 {
-                    let smoothLength: CGFloat = max(5.5, min(11.5, baseWidthRef * 1.2 + 4.5))
+                    let smoothLength: CGFloat = max(6.5, min(11.5, baseWidthRef * 1.2 + 5.0))
                     let blend = 1.0 - exp(-travelRef / smoothLength)
                     easedForce += (targetForce - easedForce) * blend
                 }
             }
             let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure, baseWidthRef: baseWidthRef)
-            let pressureStep = max(0.01, travel * 0.72)
+            let pressureStep = max(0.01, travel * 0.80)
             let diameter = i == 0 ? desired :
                 max(previousDiameter - pressureStep,
                     min(previousDiameter + pressureStep, desired))

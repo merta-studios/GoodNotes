@@ -85,7 +85,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         displayButton.isEnabled = !locked
         displayButton.isUserInteractionEnabled = !locked
         displayButton.alpha = locked ? 0.38 : 1
-        displayButton.suppressMenu = locked
+        displayMenuTrigger.isEnabled = !locked
+        displayMenuTrigger.isUserInteractionEnabled = !locked
+        displayMenuTrigger.showsMenuAsPrimaryAction = !locked
     }
 
     var isSheetPresentation = false {
@@ -160,6 +162,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private let controlsRow = UIView()
     private let filterButton = GreenSidebarPillButton(title: "Alle Seiten", showsArrow: true)
     private let displayButton = GreenSidebarPillButton(title: "Darstellung", showsArrow: true)
+    /// Transparent menu trigger nested inside `displayButton` so UIKit portals only this
+    /// invisible trigger while the visible green pill stays stationary with zero lag.
+    private let displayMenuTrigger = UIButton(type: .custom)
     /// V116 (#9): Inside a forced bottom slide-in sheet the presentation cannot be
     /// changed, so "Darstellung" is dimmed & non-interactive.
     private var sidebarControlsLocked = false
@@ -247,8 +252,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         filterButton.menu = buildFilterMenu()
         controlsRow.addSubview(filterButton)
 
-        displayButton.showsMenuAsPrimaryAction = true
-        displayButton.menu = buildDisplayMenu()
+        displayButton.showsMenuAsPrimaryAction = false
+        displayMenuTrigger.backgroundColor = .clear
+        displayMenuTrigger.frame = displayButton.bounds
+        displayMenuTrigger.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        displayMenuTrigger.showsMenuAsPrimaryAction = true
+        displayMenuTrigger.menu = buildDisplayMenu()
+        displayMenuTrigger.accessibilityLabel = "Darstellung"
+        displayButton.addSubview(displayMenuTrigger)
         controlsRow.addSubview(displayButton)
 
         selectButton.addTarget(self, action: #selector(enterMultiSelectTapped), for: .touchUpInside)
@@ -386,7 +397,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         unbookmarkedWhileFiltered.removeAll()
         filterButton.menu = buildFilterMenu()
         updateFilterButtonTitle()
-        displayButton.menu = buildDisplayMenu()
+        displayMenuTrigger.menu = buildDisplayMenu()
         pendingCenterPageIndex = mostVisiblePageIndex
         updateModeVisibility()
         setNeedsLayout()
@@ -532,19 +543,15 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 guard self.displayMode != mode else { return }
                 self.displayMode = mode
                 PagesDisplayMode.persisted = mode
-                self.displayButton.menu = self.buildDisplayMenu()
-                // Defer reparenting to the next runloop so UIContextMenuInteraction finishes
-                // restoring `displayButton` from its portal before moving into/out of `.window`.
-                DispatchQueue.main.async {
-                    self.displayButton.alpha = self.sidebarControlsLocked ? 0.38 : 1
-                    self.displayButton.isHidden = false
-                    UIView.performWithoutAnimation {
-                        self.onDisplayModeChanged?(mode)
-                        self.refreshAllCards()
-                        self.setNeedsLayout()
-                        self.layoutIfNeeded()
-                        self.centerPageCard(at: self.activePageIndex, animated: false)
-                    }
+                self.displayMenuTrigger.menu = self.buildDisplayMenu()
+                self.displayButton.alpha = self.sidebarControlsLocked ? 0.38 : 1
+                self.displayButton.isHidden = false
+                self.onDisplayModeChanged?(mode)
+                UIView.performWithoutAnimation {
+                    self.refreshAllCards()
+                    self.setNeedsLayout()
+                    self.layoutIfNeeded()
+                    self.centerPageCard(at: self.activePageIndex, animated: false)
                 }
             }
         }
@@ -565,8 +572,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         sectionSegmented.isHidden = selecting
         sectionSegmented.alpha = selecting ? 0 : 1
         sectionSegmented.transform = .identity
-        controlsRow.isHidden = selecting
-        controlsRow.alpha = selecting ? 0 : 1
+        controlsRow.isHidden = selecting || isOutline
+        controlsRow.alpha = (selecting || isOutline) ? 0 : 1
         controlsRow.transform = .identity
 
         selectAllGlassButton.isHidden = !selecting
@@ -904,7 +911,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let isOutline = (sectionSegmented.selectedSegmentIndex == 1)
         let selecting = enabled && !isOutline
 
-        let normalViews: [UIView] = [titleLabel, closeButton, sectionSegmented]
+        let normalViews: [UIView] = [titleLabel, closeButton, sectionSegmented, controlsRow]
         let multiViews: [UIView] = [selectAllGlassButton, selectDoneButton, multiSelectActionsScroll]
 
         if selecting {
@@ -915,13 +922,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             }
         } else {
             for v in normalViews {
+                if v === controlsRow && isOutline { continue }
                 v.isHidden = false
                 v.alpha = 0
                 v.transform = CGAffineTransform(translationX: 0, y: -8)
-            }
-            if !isOutline {
-                controlsRow.isHidden = false
-                controlsRow.alpha = 0
             }
         }
 
@@ -1356,9 +1360,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private func layoutOutlineRows() {
         let w = outlineScrollView.bounds.width
         guard w > 1 else { return }
-        let rowH: CGFloat = 46
         var y: CGFloat = 6
         for row in outlineRowViews {
+            let rowH = row.requiredHeight(forWidth: w)
             row.frame = CGRect(x: 0, y: y, width: w, height: rowH)
             y += rowH
         }
@@ -2304,6 +2308,7 @@ private final class SidebarAddPageTileView: UIControl {
 private final class OutlineRowView: UIView {
     var onSelect: (() -> Void)?
 
+    private let activeHighlightView = UIView()
     private let titleLabel = UILabel()
     private let pageLabel = UILabel()
     private let menuButton = UIButton(type: .system)
@@ -2313,8 +2318,15 @@ private final class OutlineRowView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
 
+        activeHighlightView.layer.cornerRadius = 10
+        activeHighlightView.layer.cornerCurve = .continuous
+        activeHighlightView.isUserInteractionEnabled = false
+        activeHighlightView.isHidden = true
+        addSubview(activeHighlightView)
+
         titleLabel.font = AppTheme.futuraDemi(14.5)
-        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.numberOfLines = 0
+        titleLabel.lineBreakMode = .byWordWrapping
         addSubview(titleLabel)
 
         pageLabel.font = AppTheme.futuraMedium(12.5)
@@ -2342,7 +2354,24 @@ private final class OutlineRowView: UIView {
         titleLabel.text = title
         titleLabel.textColor = isActive ? AppTheme.penSelection : AppTheme.ink
         pageLabel.text = pageText
+        pageLabel.textColor = isActive ? AppTheme.penSelection : AppTheme.muted
+        menuButton.tintColor = isActive ? AppTheme.penSelection : AppTheme.muted
+        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.14)
+        activeHighlightView.isHidden = !isActive
         menuButton.menu = menu
+    }
+
+    func requiredHeight(forWidth width: CGFloat) -> CGFloat {
+        let menuW: CGFloat = 28
+        let pageW: CGFloat = 46
+        let titleAvailW = max(40, width - 16 - 10 - menuW - 4 - pageW - 8)
+        let measured = (titleLabel.text as NSString?)?.boundingRect(
+            with: CGSize(width: titleAvailW, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: titleLabel.font ?? AppTheme.futuraDemi(14.5)],
+            context: nil
+        ).height ?? 20
+        return max(46, ceil(measured) + 20)
     }
 
     @objc private func handleTap() {
@@ -2353,11 +2382,12 @@ private final class OutlineRowView: UIView {
         super.layoutSubviews()
         let w = bounds.width
         let h = bounds.height
+        activeHighlightView.frame = CGRect(x: 8, y: 2, width: max(0, w - 16), height: max(0, h - 4))
         let menuW: CGFloat = 28
         let pageW: CGFloat = 46
         menuButton.frame = CGRect(x: w - 10 - menuW, y: (h - 28) * 0.5, width: menuW, height: 28)
         pageLabel.frame = CGRect(x: menuButton.frame.minX - pageW - 4, y: 0, width: pageW, height: h)
-        titleLabel.frame = CGRect(x: 16, y: 0, width: max(40, pageLabel.frame.minX - 24), height: h)
+        titleLabel.frame = CGRect(x: 16, y: 8, width: max(40, pageLabel.frame.minX - 24), height: max(20, h - 16))
         hairline.frame = CGRect(x: 16, y: h - 0.5, width: max(0, w - 32), height: 0.5)
     }
 }
