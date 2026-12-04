@@ -1019,10 +1019,9 @@ enum MetalStrokeTessellator {
 
         // A. Option-A Metal GPU Vector Crayon (`.pencil`)
         if stroke.tool == .pencil && !stroke.isClosedFragment {
-            // V167: Merge jitter-clustered samples while preserving exact per-sample
-            // indices into `stroke.samples` (fixes corrupted tilt/force/azimuth on
-            // wide strokes and prevents bow-tie ribbon folding during hatching).
-            let mergeDist = max(0.35, width * 0.35)
+            // Merge stationary micro-jitter samples while preserving exact per-sample
+            // indices into `stroke.samples` and retaining full curve/hatch detail.
+            let mergeDist: CGFloat = 0.35
             var mergedPts: [CGPoint] = []
             var mergedSrc: [Int] = []
             mergedPts.reserveCapacity(points.count)
@@ -1171,13 +1170,29 @@ enum MetalStrokeTessellator {
                 speedEffect: appearance.speedEffect
             )
             let rolls = mappedSamples.map { -CGFloat($0.roll) }
-            let dense = densifyNibPoints(points, forces: forces, rolls: rolls)
+            var cleanPts: [CGPoint] = [points[0]]
+            var cleanForces: [CGFloat] = [forces[0]]
+            var cleanRolls: [CGFloat] = [rolls[0]]
+            for i in 1..<points.count {
+                let prev = cleanPts[cleanPts.count - 1]
+                if hypot(points[i].x - prev.x, points[i].y - prev.y) >= 0.12 {
+                    cleanPts.append(points[i])
+                    cleanForces.append(forces[i])
+                    cleanRolls.append(rolls[i])
+                } else if i == points.count - 1 {
+                    cleanPts[cleanPts.count - 1] = points[i]
+                    cleanForces[cleanForces.count - 1] = forces[i]
+                    cleanRolls[cleanRolls.count - 1] = rolls[i]
+                }
+            }
+            let dense = densifyNibPoints(cleanPts, forces: cleanForces, rolls: cleanRolls)
             let rgba = MetalColorPack.packRGBA8(color, alphaMultiplier: 1.0)
+            let refScale = 720.0 / max(1.0, refSize.width)
             let (solidTris, ribbonBounds) = buildFountainRibbon(
                 points: dense.points, forces: dense.forces, rolls: dense.rolls, baseWidth: width,
                 pressure: appearance.pressure, rounding: appearance.rounding,
                 sharpness: appearance.sharpness, rotates: appearance.fountainRotation,
-                taperStart: true, taperEnd: true, rgba8: rgba
+                taperStart: true, taperEnd: true, rgba8: rgba, referenceScale: refScale
             )
             let (fillFan, fillBounds, fillRGBA) = buildOptionalShapeFillFan(
                 stroke: stroke, points: points, color: color
@@ -1202,7 +1217,19 @@ enum MetalStrokeTessellator {
                 speedPressure: appearance.speedPressure,
                 speedEffect: appearance.speedEffect
             )
-            let denseW = densifyNibWidths(points, widths: widths)
+            var cleanPts: [CGPoint] = [points[0]]
+            var cleanWidths: [CGFloat] = [widths[0]]
+            for i in 1..<points.count {
+                let prev = cleanPts[cleanPts.count - 1]
+                if hypot(points[i].x - prev.x, points[i].y - prev.y) >= 0.12 {
+                    cleanPts.append(points[i])
+                    cleanWidths.append(widths[i])
+                } else if i == points.count - 1 {
+                    cleanPts[cleanPts.count - 1] = points[i]
+                    cleanWidths[cleanWidths.count - 1] = widths[i]
+                }
+            }
+            let denseW = densifyNibWidths(cleanPts, widths: cleanWidths)
             let rgba = MetalColorPack.packRGBA8(color, alphaMultiplier: 1.0)
             let (solidTris, ribbonBounds) = buildBrushRibbon(
                 points: denseW.points, widths: denseW.widths, rgba8: rgba
@@ -1372,6 +1399,7 @@ enum MetalStrokeTessellator {
             var phi: CGFloat
             var strength: Float
             var tilt: Float
+            var alphaScale: CGFloat
             var alpha8: UInt32
         }
 
@@ -1382,13 +1410,6 @@ enum MetalStrokeTessellator {
             let effForce = appearance.pencilPressure
                 ? (rawForce > 0.0001 ? rawForce : 0.24)
                 : 0.60
-            // V155: the ribbon cross-section IS the hover preview's oval —
-            // `stampMetrics` (raw tilt, no pressure gate on the SHAPE; the
-            // V154 gate made light hatching presses round while the preview
-            // stayed oval). The gate applies to the shader STRENGTH attribute
-            // AND — new in V158 — to the vertex pigment alpha, so a light
-            // touch fades in density on every surface exactly like the CG
-            // alpha gate and the PK opacity gate.
             let metrics = PencilGrain.stampMetrics(
                 diameter: baseWidth,
                 altitude: max(0.18, min(.pi / 2, CGFloat(s.altitude))),
@@ -1404,13 +1425,27 @@ enum MetalStrokeTessellator {
                 phi: appearance.pencilTilt ? CGFloat(s.azimuth) : 0,
                 strength: Float(gatedStrength),
                 tilt: Float(metrics.tilt),
+                alphaScale: alphaScale,
                 alpha8: MetalColorPack.packRGBA8(color, alphaMultiplier: alphaScale)
             )
         }
 
-        /// Support radius of the contact oval along direction (dx, dy):
-        /// the ellipse with semi-axes major/minor rotated to `phi` — exactly
-        /// the dab `PencilGrain.draw` stamps (major axis along the azimuth).
+        /// True ellipse boundary offset for outward normal (dx, dy): guaranteed to lie
+        /// strictly on the exact tilted oval `(major, minor, phi)`, eliminating the
+        /// pinched two-blob hippopede artifact on wide tilted hatching strokes.
+        func ellipseOffset(_ m: CrayonSample, _ dx: CGFloat, _ dy: CGFloat) -> SIMD2<Float> {
+            let off = ellipseSupportOffset(
+                normal: CGPoint(x: dx, y: dy),
+                major: max(0.75, m.major),
+                minor: max(0.75, m.minor),
+                cosA: cos(m.phi),
+                sinA: sin(m.phi)
+            )
+            return SIMD2<Float>(Float(off.x), Float(off.y))
+        }
+
+        /// Scalar support projection along unit direction (dx, dy), used strictly for
+        /// bisector miter-length clamping on inside turns.
         func support(_ m: CrayonSample, _ dx: CGFloat, _ dy: CGFloat) -> CGFloat {
             let ux = cos(m.phi), uy = sin(m.phi)
             let vx = -uy, vy = ux
@@ -1419,37 +1454,36 @@ enum MetalStrokeTessellator {
             return max(0.75, sqrt(m.major * m.major * un * un + m.minor * m.minor * vn * vn))
         }
 
+        func appendOvalDot(at p: SIMD2<Float>, sample m: CrayonSample) {
+            let packedW = MetalCrayonVertex.packLeadWidth(baseWidth)
+            let center = MetalCrayonVertex(
+                position: p, across: 0,
+                strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                leadWidthPacked: packedW)
+            let segs = 20
+            verts.reserveCapacity(segs * 3)
+            for i in 0..<segs {
+                let a0 = Float(i) * (2.0 * .pi / Float(segs))
+                let a1 = Float(i + 1) * (2.0 * .pi / Float(segs))
+                let o0 = ellipseOffset(m, CGFloat(cos(a0)), CGFloat(sin(a0)))
+                let o1 = ellipseOffset(m, CGFloat(cos(a1)), CGFloat(sin(a1)))
+                verts.append(center)
+                verts.append(MetalCrayonVertex(
+                    position: p + o0, across: 0.985, strength: m.strength, tilt: m.tilt,
+                    seed: strokeSeed, rgba8: m.alpha8, leadWidthPacked: packedW))
+                verts.append(MetalCrayonVertex(
+                    position: p + o1, across: 0.985, strength: m.strength, tilt: m.tilt,
+                    seed: strokeSeed, rgba8: m.alpha8, leadWidthPacked: packedW))
+            }
+        }
+
         var verts: [MetalCrayonVertex] = []
         var maxR: CGFloat = 1
 
         if points.count == 1 {
             let m = sampleAt(0)
             maxR = m.major
-            let cx = Float(points[0].x)
-            let cy = Float(points[0].y)
-            let center = MetalCrayonVertex(
-                position: SIMD2<Float>(cx, cy), across: 0,
-                strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                    leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
-            let segs = 16
-            verts.reserveCapacity(segs * 3)
-            for i in 0..<segs {
-                let a0 = Float(i) * (2.0 * .pi / Float(segs))
-                let a1 = Float(i + 1) * (2.0 * .pi / Float(segs))
-                // V158 (P7 #2): the dot is the contact OVAL, not a circle —
-                // per-angle support radius of the azimuth-aligned ellipse.
-                let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
-                let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
-                verts.append(center)
-                verts.append(MetalCrayonVertex(
-                    position: SIMD2<Float>(cx + cos(a0) * r0, cy + sin(a0) * r0),
-                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                        leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth)))
-                verts.append(MetalCrayonVertex(
-                    position: SIMD2<Float>(cx + cos(a1) * r1, cy + sin(a1) * r1),
-                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                        leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth)))
-            }
+            appendOvalDot(at: SIMD2<Float>(Float(points[0].x), Float(points[0].y)), sample: m)
             let pad = maxR + 2
             let bounds = CGRect(x: points[0].x - pad, y: points[0].y - pad,
                                 width: pad * 2, height: pad * 2)
@@ -1459,18 +1493,43 @@ enum MetalStrokeTessellator {
             )
         }
 
-        // Compute smoothed per-point tangents and ribbon edges
+        // Compute and bidirectionally smooth per-sample oval pose & pressure so
+        // touch-down never lags as a round dot and sudden force changes never
+        // draw hard transverse lines across the ribbon.
         let n = points.count
         var crayonSamples = [CrayonSample]()
         crayonSamples.reserveCapacity(n)
         for i in 0..<n { crayonSamples.append(sampleAt(i)) }
-        var strengths = [Float](repeating: 0.5, count: n)
-        var tilts = [Float](repeating: 0, count: n)
+        if n > 1 {
+            // Forward + backward pass for strength, alpha, tilt, major, minor, and circular azimuth.
+            var cosPhi = crayonSamples.map { cos($0.phi) }
+            var sinPhi = crayonSamples.map { sin($0.phi) }
+            let alphaPass: CGFloat = 0.48
+            for i in 1..<n {
+                crayonSamples[i].strength += (crayonSamples[i - 1].strength - crayonSamples[i].strength) * Float(alphaPass)
+                crayonSamples[i].tilt += (crayonSamples[i - 1].tilt - crayonSamples[i].tilt) * Float(alphaPass)
+                crayonSamples[i].alphaScale += (crayonSamples[i - 1].alphaScale - crayonSamples[i].alphaScale) * alphaPass
+                crayonSamples[i].major += (crayonSamples[i - 1].major - crayonSamples[i].major) * 0.35
+                crayonSamples[i].minor += (crayonSamples[i - 1].minor - crayonSamples[i].minor) * 0.35
+                cosPhi[i] += (cosPhi[i - 1] - cosPhi[i]) * 0.35
+                sinPhi[i] += (sinPhi[i - 1] - sinPhi[i]) * 0.35
+            }
+            for i in stride(from: n - 2, through: 0, by: -1) {
+                crayonSamples[i].strength += (crayonSamples[i + 1].strength - crayonSamples[i].strength) * Float(alphaPass)
+                crayonSamples[i].tilt += (crayonSamples[i + 1].tilt - crayonSamples[i].tilt) * Float(alphaPass)
+                crayonSamples[i].alphaScale += (crayonSamples[i + 1].alphaScale - crayonSamples[i].alphaScale) * alphaPass
+                crayonSamples[i].major += (crayonSamples[i + 1].major - crayonSamples[i].major) * 0.35
+                crayonSamples[i].minor += (crayonSamples[i + 1].minor - crayonSamples[i].minor) * 0.35
+                cosPhi[i] += (cosPhi[i + 1] - cosPhi[i]) * 0.35
+                sinPhi[i] += (sinPhi[i + 1] - sinPhi[i]) * 0.35
+            }
+            for i in 0..<n {
+                crayonSamples[i].phi = atan2(sinPhi[i], cosPhi[i])
+                crayonSamples[i].alpha8 = MetalColorPack.packRGBA8(color, alphaMultiplier: crayonSamples[i].alphaScale)
+            }
+        }
         for i in 0..<n {
-            let m = crayonSamples[i]
-            strengths[i] = m.strength
-            tilts[i] = m.tilt
-            if m.major > maxR { maxR = m.major }
+            if crayonSamples[i].major > maxR { maxR = crayonSamples[i].major }
         }
 
         // Filter consecutive near-identical points so every segment has a well-defined tangent.
@@ -1484,32 +1543,7 @@ enum MetalStrokeTessellator {
                 cleanPts.append(points[i])
                 cleanSamples.append(crayonSamples[i])
             } else if i == n - 1 && cleanPts.count == 1 {
-                // Degenerate single-point stroke after deduplication.
-                let m = crayonSamples[0]
-                let cx = Float(points[0].x)
-                let cy = Float(points[0].y)
-                let packedW = MetalCrayonVertex.packLeadWidth(baseWidth)
-                let center = MetalCrayonVertex(
-                    position: SIMD2<Float>(cx, cy), across: 0,
-                    strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                    leadWidthPacked: packedW)
-                let segs = 16
-                verts.reserveCapacity(segs * 3)
-                for s in 0..<segs {
-                    let a0 = Float(s) * (2.0 * .pi / Float(segs))
-                    let a1 = Float(s + 1) * (2.0 * .pi / Float(segs))
-                    let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
-                    let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
-                    verts.append(center)
-                    verts.append(MetalCrayonVertex(
-                        position: SIMD2<Float>(cx + cos(a0) * r0, cy + sin(a0) * r0),
-                        across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                        leadWidthPacked: packedW))
-                    verts.append(MetalCrayonVertex(
-                        position: SIMD2<Float>(cx + cos(a1) * r1, cy + sin(a1) * r1),
-                        across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                        leadWidthPacked: packedW))
-                }
+                appendOvalDot(at: SIMD2<Float>(Float(points[0].x), Float(points[0].y)), sample: crayonSamples[0])
                 let pad = maxR + 2
                 return MetalCompiledStroke(
                     sourceID: stroke.id, layer: 1, noteParent: stroke.noteParent,
@@ -1519,31 +1553,7 @@ enum MetalStrokeTessellator {
             }
         }
         if cleanPts.count == 1 {
-            let m = cleanSamples[0]
-            let cx = Float(cleanPts[0].x)
-            let cy = Float(cleanPts[0].y)
-            let packedW = MetalCrayonVertex.packLeadWidth(baseWidth)
-            let center = MetalCrayonVertex(
-                position: SIMD2<Float>(cx, cy), across: 0,
-                strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                leadWidthPacked: packedW)
-            let segs = 16
-            verts.reserveCapacity(segs * 3)
-            for s in 0..<segs {
-                let a0 = Float(s) * (2.0 * .pi / Float(segs))
-                let a1 = Float(s + 1) * (2.0 * .pi / Float(segs))
-                let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
-                let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
-                verts.append(center)
-                verts.append(MetalCrayonVertex(
-                    position: SIMD2<Float>(cx + cos(a0) * r0, cy + sin(a0) * r0),
-                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                    leadWidthPacked: packedW))
-                verts.append(MetalCrayonVertex(
-                    position: SIMD2<Float>(cx + cos(a1) * r1, cy + sin(a1) * r1),
-                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
-                    leadWidthPacked: packedW))
-            }
+            appendOvalDot(at: SIMD2<Float>(Float(cleanPts[0].x), Float(cleanPts[0].y)), sample: cleanSamples[0])
             let pad = maxR + 2
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: 1, noteParent: stroke.noteParent,
@@ -1597,13 +1607,11 @@ enum MetalStrokeTessellator {
             for s in 0..<steps {
                 let a0 = aStart + (aEnd - aStart) * (Float(s) / Float(steps))
                 let a1 = aStart + (aEnd - aStart) * (Float(s + 1) / Float(steps))
-                let r0 = Float(support(sample, CGFloat(cos(a0)), CGFloat(sin(a0))))
-                let r1 = Float(support(sample, CGFloat(cos(a1)), CGFloat(sin(a1))))
+                let o0 = ellipseOffset(sample, CGFloat(cos(a0)), CGFloat(sin(a0)))
+                let o1 = ellipseOffset(sample, CGFloat(cos(a1)), CGFloat(sin(a1)))
                 verts.append(centerV)
-                verts.append(makeVertex(p + SIMD2<Float>(cos(a0) * r0, sin(a0) * r0),
-                                        across: acrossRim, sample: sample))
-                verts.append(makeVertex(p + SIMD2<Float>(cos(a1) * r1, sin(a1) * r1),
-                                        across: acrossRim, sample: sample))
+                verts.append(makeVertex(p + o0, across: acrossRim, sample: sample))
+                verts.append(makeVertex(p + o1, across: acrossRim, sample: sample))
             }
         }
 
@@ -1621,12 +1629,12 @@ enum MetalStrokeTessellator {
             let p0 = SIMD2<Float>(Float(cleanPts[i].x), Float(cleanPts[i].y))
             let p1 = SIMD2<Float>(Float(cleanPts[i + 1].x), Float(cleanPts[i + 1].y))
             let nSeg = segNormals[i]
-            let r0 = Float(support(cleanSamples[i], CGFloat(nSeg.x), CGFloat(nSeg.y)))
-            let r1 = Float(support(cleanSamples[i + 1], CGFloat(nSeg.x), CGFloat(nSeg.y)))
-            segStartLeft[i] = p0 + nSeg * r0
-            segStartRight[i] = p0 - nSeg * r0
-            segEndLeft[i] = p1 + nSeg * r1
-            segEndRight[i] = p1 - nSeg * r1
+            let o0 = ellipseOffset(cleanSamples[i], CGFloat(nSeg.x), CGFloat(nSeg.y))
+            let o1 = ellipseOffset(cleanSamples[i + 1], CGFloat(nSeg.x), CGFloat(nSeg.y))
+            segStartLeft[i] = p0 + o0
+            segStartRight[i] = p0 - o0
+            segEndLeft[i] = p1 + o1
+            segEndRight[i] = p1 - o1
         }
 
         verts.reserveCapacity(max(32, segCount * 18 + 64))
@@ -1717,15 +1725,15 @@ enum MetalStrokeTessellator {
             let m = cleanSamples[index]
             let baseAngle = atan2(outwardDir.y, outwardDir.x) - Float.pi * 0.5
             let center = makeVertex(p, across: 0, sample: m)
-            let capSteps = 8
+            let capSteps = 10
             for s in 0..<capSteps {
                 let a0 = baseAngle + Float(s) * Float.pi / Float(capSteps)
                 let a1 = baseAngle + Float(s + 1) * Float.pi / Float(capSteps)
-                let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
-                let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
+                let o0 = ellipseOffset(m, CGFloat(cos(a0)), CGFloat(sin(a0)))
+                let o1 = ellipseOffset(m, CGFloat(cos(a1)), CGFloat(sin(a1)))
                 verts.append(center)
-                verts.append(makeVertex(p + SIMD2<Float>(cos(a0) * r0, sin(a0) * r0), across: 0.985, sample: m))
-                verts.append(makeVertex(p + SIMD2<Float>(cos(a1) * r1, sin(a1) * r1), across: 0.985, sample: m))
+                verts.append(makeVertex(p + o0, across: 0.985, sample: m))
+                verts.append(makeVertex(p + o1, across: 0.985, sample: m))
             }
         }
         appendCap(at: 0, outwardDir: -segTangents[0])
@@ -2294,7 +2302,7 @@ enum MetalStrokeTessellator {
         rgba8: UInt32, to out: inout [MetalSolidVertex]
     ) {
         let dot = max(-1.0, min(1.0, fromNormal.x * toNormal.x + fromNormal.y * toNormal.y))
-        if dot > 0.996 { return }
+        if dot > 0.9999 { return }
         let angle = acos(dot)
         let cross = fromNormal.x * toNormal.y - fromNormal.y * toNormal.x
         let signedAngle = cross >= 0 ? angle : -angle
@@ -2305,7 +2313,7 @@ enum MetalStrokeTessellator {
         var prevPos = SIMD2<Float>(Float(center.x + firstOff.x), Float(center.y + firstOff.y))
         for s in 1...steps {
             let a = a0 + signedAngle * (CGFloat(s) / CGFloat(steps))
-            let n = CGPoint(x: cos(a), y: sin(a))
+            let n = (s == steps) ? toNormal : CGPoint(x: cos(a), y: sin(a))
             let off = ellipseSupportOffset(normal: n, major: major, minor: minor, cosA: cosA, sinA: sinA)
             let currPos = SIMD2<Float>(Float(center.x + off.x), Float(center.y + off.y))
             out.append(cVert)
@@ -2381,7 +2389,7 @@ enum MetalStrokeTessellator {
         points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
         baseWidth: CGFloat, pressure: Int, rounding: Int,
         sharpness: Int, rotates: Bool, taperStart: Bool, taperEnd: Bool,
-        rgba8: UInt32
+        rgba8: UInt32, referenceScale: CGFloat = 1.0
     ) -> ([MetalSolidVertex], CGRect) {
         guard !points.isEmpty, points.count == forces.count, points.count == rolls.count else {
             return ([], .null)
@@ -2426,19 +2434,15 @@ enum MetalStrokeTessellator {
         var cosAngles = [CGFloat](repeating: 1, count: points.count)
         var sinAngles = [CGFloat](repeating: 0, count: points.count)
 
-        var easedForce = max(0, min(1, forces[0]))
-        var previousDiameter = baseWidth * FountainNib.widthFactor(force: easedForce, sensitivity: pressure)
+        let diameters = FountainNib.smoothedDiameters(
+            points: points, forces: forces, baseWidth: baseWidth,
+            pressure: pressure, referenceScale: referenceScale
+        )
         var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
         var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
 
         for i in points.indices {
-            easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.45
-            let desired = baseWidth * FountainNib.widthFactor(force: easedForce, sensitivity: pressure)
-            let travel = i == 0 ? 0 : hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
-            let pressureStep = max(0.85, travel * 0.95)
-            let diameter = i == 0 ? desired :
-                max(previousDiameter - pressureStep, min(previousDiameter + pressureStep, desired))
-            previousDiameter = diameter
+            let diameter = diameters[i]
 
             var factor: CGFloat = 1.0
             if taperStart {
@@ -2586,22 +2590,28 @@ enum MetalStrokeTessellator {
             let dist = hypot(dx, dy)
             guard dist > 1e-4 else { continue }
 
-            // If one circle fully contains the other, emit a quick cap for the larger and move on.
+            // If one circle fully contains the other, emit a full cap at the outer circle
+            // (and bridge the previous endpoint cleanly so no gap appears).
             if dist <= abs(r0 - r1) + 1e-4 {
-                if r1 > r0 {
+                if r1 >= r0 {
                     appendEllipseCap(
                         center: p1, major: r1, minor: r1, cosA: 1, sinA: 0,
-                        steps: 12, rgba8: rgba8, to: &tris
+                        steps: 14, rgba8: rgba8, to: &tris
                     )
                     prevIdx = i
                     prevNL = nil; prevNR = nil
+                } else {
+                    appendEllipseCap(
+                        center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
+                        steps: 14, rgba8: rgba8, to: &tris
+                    )
                 }
                 continue
             }
 
             let dirX = dx / dist
             let dirY = dy / dist
-            let sinPhi = max(-0.98, min(0.98, (r0 - r1) / dist))
+            let sinPhi = max(-0.9999, min(0.9999, (r0 - r1) / dist))
             let cosPhi = sqrt(max(0.0, 1.0 - sinPhi * sinPhi))
             // Exact outer common tangent normals for two circles of radii r0, r1.
             let nL = CGPoint(x: dirX * sinPhi - dirY * cosPhi, y: dirY * sinPhi + dirX * cosPhi)

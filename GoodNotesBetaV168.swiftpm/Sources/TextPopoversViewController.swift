@@ -2495,6 +2495,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     var onHideTopBars: (() -> Void)?
     /// V109 (#11): Opens the large centered square `"Einstellungen"` modal window.
     var onOpenSettings: (() -> Void)?
+    /// Toggles bookmark state of the active page without closing the More popover.
+    var onToggleBookmark: (() -> Bool)?
 
     private enum SubPage {
         case main
@@ -2505,6 +2507,7 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     private let maxAvailableHeight: CGFloat
     private let pagePreviewImage: UIImage?
     private let pageAspectRatio: CGFloat
+    private var isPageBookmarked: Bool
     private var currentSubPage: SubPage = .main
 
     private let titleLabel = UILabel()
@@ -2525,6 +2528,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     private let mainDivider1 = UIView()
     private let rotatePageButton = RoundedActionButton(frame: .zero)
     private let mainDivider2 = UIView()
+    private let bookmarkButton = RoundedActionButton(frame: .zero)
+    private let mainDivider3 = UIView()
     private let hideTopBarsButton = RoundedActionButton(frame: .zero)
     private let settingsButton = RoundedActionButton(frame: .zero)
 
@@ -2539,16 +2544,18 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     init(height: CGFloat,
          currentPageNumber: Int = 1,
          pagePreviewImage: UIImage? = nil,
-         pageAspectRatio: CGFloat = 1.414) {
+         pageAspectRatio: CGFloat = 1.414,
+         isBookmarked: Bool = false) {
         self.currentPageNumber = max(1, currentPageNumber)
         self.maxAvailableHeight = max(260, height)
         self.pagePreviewImage = pagePreviewImage
         self.pageAspectRatio = max(0.35, min(2.6, pageAspectRatio))
+        self.isPageBookmarked = isBookmarked
         super.init(nibName: nil, bundle: nil)
         // Slightly narrower than the Lasso popover (390 pt) and extending to the bottom screen edge.
         preferredContentSize = CGSize(width: 344, height: targetHeight(for: .main))
     }
-    required init?(coder: NSCoder) { fatalError("Use init(height:currentPageNumber:pagePreviewImage:pageAspectRatio:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(height:currentPageNumber:pagePreviewImage:pageAspectRatio:isBookmarked:)") }
 
     private func targetHeight(for subPage: SubPage) -> CGFloat {
         switch subPage {
@@ -2646,6 +2653,11 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         rotatePageButton.addTarget(self, action: #selector(openRotateSubpage), for: .touchUpInside)
         mainContainer.addSubview(rotatePageButton)
 
+        bookmarkButton.layer.maskedCorners = []
+        bookmarkButton.addTarget(self, action: #selector(toggleBookmarkTapped), for: .touchUpInside)
+        refreshBookmarkRow()
+        mainContainer.addSubview(bookmarkButton)
+
         hideTopBarsButton.setLabel("Obere Leiste ausblenden")
         hideTopBarsButton.setLeadingIcon(makeRowIcon(assetName: "G17CollapseGreen",
                                                      fallbackSymbol: "chevron.up.circle"))
@@ -2653,13 +2665,14 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         hideTopBarsButton.addTarget(self, action: #selector(hideTopBarsTapped), for: .touchUpInside)
         mainContainer.addSubview(hideTopBarsButton)
 
-        for div in [mainDivider0, mainDivider1, mainDivider2, rotateDivider1, rotateDivider2] {
+        for div in [mainDivider0, mainDivider1, mainDivider2, mainDivider3, rotateDivider1, rotateDivider2] {
             div.backgroundColor = AppTheme.border
             div.isUserInteractionEnabled = false
         }
         mainContainer.addSubview(mainDivider0)
         mainContainer.addSubview(mainDivider1)
         mainContainer.addSubview(mainDivider2)
+        mainContainer.addSubview(mainDivider3)
 
         // Group 2: Einstellungen (V109 #11: opens large centered square modal window)
         settingsButton.setLabel("Einstellungen")
@@ -2810,9 +2823,11 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         mainDivider1.frame = CGRect(x: 12, y: g1Start + rowH - 0.5, width: listW, height: 1)
         rotatePageButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH, width: listW, height: rowH))
         mainDivider2.frame = CGRect(x: 12, y: g1Start + rowH * 2 - 0.5, width: listW, height: 1)
-        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH * 2, width: listW, height: rowH))
+        bookmarkButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH * 2, width: listW, height: rowH))
+        mainDivider3.frame = CGRect(x: 12, y: g1Start + rowH * 3 - 0.5, width: listW, height: 1)
+        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH * 3, width: listW, height: rowH))
 
-        let settingsY = g1Start + rowH * 3 + 16
+        let settingsY = g1Start + rowH * 4 + 16
         settingsButton.setRestingFrame(CGRect(x: 12, y: settingsY, width: listW, height: rowH))
 
         // Rotate subpage rows
@@ -2861,6 +2876,28 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         onInteraction?(rotate180Button, rotate180Button.wasPressedByPencil)
         PopoverChrome.dismiss(self)
         onRotatePage?(.rotate180)
+    }
+
+    private func refreshBookmarkRow() {
+        if isPageBookmarked {
+            bookmarkButton.setLabel("Lesezeichen entfernen", destructive: true)
+            bookmarkButton.setLeadingIcon(makeRowIcon(assetName: "B01BookmarkDeleteRed",
+                                                      fallbackSymbol: "bookmark.slash.fill"))
+        } else {
+            bookmarkButton.setLabel("Lesezeichen hinzufügen", destructive: false)
+            bookmarkButton.setLeadingIcon(makeRowIcon(assetName: "B01BookmarkGreen",
+                                                      fallbackSymbol: "bookmark.fill"))
+        }
+    }
+
+    @objc private func toggleBookmarkTapped() {
+        onInteraction?(bookmarkButton, bookmarkButton.wasPressedByPencil)
+        if let updated = onToggleBookmark?() {
+            isPageBookmarked = updated
+        } else {
+            isPageBookmarked.toggle()
+        }
+        refreshBookmarkRow()
     }
 
     @objc private func hideTopBarsTapped() {

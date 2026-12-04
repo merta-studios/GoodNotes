@@ -96,8 +96,15 @@ enum BrushNib {
             if i == 0 {
                 easedForce = targetForce
             } else {
-                let blend: CGFloat = targetForce > easedForce ? 0.62 : 0.52
-                easedForce += (targetForce - easedForce) * blend
+                // Smooth pressure strictly while drawing (distance-gated exponential
+                // easing); while stationary (travelRef < 0.15), hold easedForce steady
+                // so resting/pausing never causes sudden width jumps.
+                let travelRef = distance * referenceScale
+                if travelRef >= 0.15 {
+                    let smoothLength: CGFloat = 11.5
+                    let blend = 1.0 - exp(-(travelRef - 0.15) / smoothLength)
+                    easedForce += (targetForce - easedForce) * blend
+                }
             }
             let desired = max(0.05, baseWidth * widthFactor(
                 pressure: easedForce, sensitivity: sensitivity))
@@ -105,7 +112,7 @@ enum BrushNib {
             if i == 0 {
                 width = desired
             } else {
-                let maxStep = max(baseWidth * 0.45, distance * 1.45)
+                let maxStep = max(0.01, distance * 0.80)
                 width = max(0.05, previousWidth + min(maxStep, max(-maxStep, desired - previousWidth)))
             }
             previousWidth = width

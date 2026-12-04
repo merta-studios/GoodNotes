@@ -1,14 +1,27 @@
-# GoodNotesBetaV167 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV168 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV167.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV167.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV168.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV168.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 168
+
+- **Seitenleiste, Navigation & Lesezeichen (`PagesSidebarView`, `NotebookView`, `Stroke`, `TextPopoversViewController`):**
+  - Erneutes Antippen der aktiven Seite in der Seitenleiste löst keinen unnötigen Sprung/Scroll aus; das Kachel-Raster nutzt ein festes A5-Seitenverhältnis (`210/148`).
+  - Schnelles Umschalten der Seitenleiste bricht laufende Glides ab und schützt den Animations-Abschluss über `sidebarAnimToken`, sodass Bar 1 und Seitenposition nie desynchronisieren; `hasTopLeftWindowControls()` verschiebt Bar 1 im Vollbildmodus nicht mehr fälschlich nach rechts.
+  - Der Segmentwechsel (`Seiten` ↔ `Gliederung`) übernimmt exakt die `0,34s` `.curveEaseInOut`-Slide-Transition; die „Seite hinzufügen“-Kachel am Rasterende ist transparent mit `cornerRadius = 3,5`, färbt sich beim Antippen dunkelgrau und schließt ihr Popover beim erneuten Antippen zuverlässig (`penSource`-Ausnahme in `outsideTouch`).
+  - Lesezeichen (`NotebookPage.isBookmarked`) lassen sich direkt in der rechten oberen Ecke jeder A5-Kachel (adaptiv Schwarz/Weiß je nach Thumbnail-Luminanz bzw. Dark/Light Mode, ohne Animations-Flackern) sowie im „Mehr“-Menü (`Lesezeichen hinzufügen` / `Lesezeichen entfernen`, ohne das Menü zu schließen) umschalten; der Filter `Nur Lesezeichen` behält frisch entfernte Seiten bis zum Verlassen sichtbar und zentriert beim Wechsel. Thumbnails laden erst bei Viewport-Sichtbarkeit für flüssiges Scrollen bei 500+ Seiten.
+- **Zoom, Zwischenablage, Buntstift, Pinsel & Füller (`NotebookView`, `ZoomViewFeature`, `PageTemplatesFeature`, `PencilGrain`, `MetalStrokeTessellator`, `MetalInkShaders`, `BrushNib`, `FountainNib`):**
+  - Dynamisches Rauszoomen (`effectiveMinimumZoom`) passt große Seiten bis 50×50 cm zentriert in den Viewport ein und zieht beim Scrollen auf kleinere Seiten nicht automatisch wieder rein; die maximale Zoom-Box-Breite übersteigt nie die aktuelle Seitenbreite.
+  - `Zwischenablage` steht sowohl in `AddPagePopoverViewController` (Bilder, Screenshots, Live-Photo-Standbilder, PDFs – ohne GIFs/Videos) als auch im `+`-Menü des Bild-Werkzeugs (einzelnes statisches Bild mit `B01Paste`) bereit.
+  - Der Buntstift (`compileCrayon` / `crayon_fragment` / `PencilGrain`) nutzt echte Ellipsen-Stützpunkte (`ellipseSupportOffset`) statt der fehlerhaften Doppelkreis-Kurve bei breiter Schraffur, bidirektionale Parameter-Glättung, neigungskompensierte Druckkurve sowie reine Wachspigment-Farbe ohne synthetischen Verlauf.
+  - Pinsel und Füller glätten Druckänderungen streckenabhängig ausschließlich während der Bewegung (keine Sprünge im Stillstand) und verhindern durch Punkt-Deduplizierung und `appendEllipseWedgeJoin`-Fix winzige Lücken in Metall-Bändern.
 
 ## Neu in Version 167
 

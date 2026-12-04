@@ -631,6 +631,7 @@ enum AddPageImportSource {
     case scanDocuments
     case takePhoto
     case importFile
+    case pasteboard
 }
 
 struct TemplateLibraryItem: Codable, Equatable, Hashable {
@@ -1749,8 +1750,8 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         self.selectedPosition = showsPositionControl ? PageTemplateStore.shared.insertPosition : .lastPage
         super.init(nibName: nil, bundle: nil)
         // V107 (#10): Larger popover window so title, Liquid Glass close button, and
-        // PenPalette-height 50pt grouped rows have comfortable breathing room!
-        preferredContentSize = CGSize(width: 384, height: showsPositionControl ? 568 : 518)
+        // PenPalette-height 50pt grouped rows (including Zwischenablage) have comfortable breathing room!
+        preferredContentSize = CGSize(width: 384, height: showsPositionControl ? 618 : 568)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(currentTemplate:)") }
@@ -1837,7 +1838,13 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
                 ?? UIImage(systemName: "square.and.arrow.down",
                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
                     .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal),
-             false, #selector(importFileTapped(_:)))
+             false, #selector(importFileTapped(_:))),
+            ("Zwischenablage",
+             Self.scaledAsset("B01Paste", size: 22)
+                ?? UIImage(systemName: "doc.on.clipboard",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
+                    .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal),
+             false, #selector(pasteFromClipboardTapped(_:)))
         ]
 
         for (i, def) in rowDefs.enumerated() {
@@ -1955,6 +1962,13 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         let pos = selectedPosition
         onBubbleDismiss?()
         onImportSource?(.importFile, pos)
+    }
+
+    @objc private func pasteFromClipboardTapped(_ sender: RoundedActionButton) {
+        onActivation?(sender, sender.wasPressedByPencil)
+        let pos = selectedPosition
+        onBubbleDismiss?()
+        onImportSource?(.pasteboard, pos)
     }
 
     @objc private func closeTapped() {

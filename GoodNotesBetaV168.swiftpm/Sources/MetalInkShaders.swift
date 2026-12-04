@@ -747,50 +747,35 @@ final class MetalInkContext {
         float gFine = grainTex.sample(grainSampler, uv2).r;
         float tooth = mix(gCoarse, gFine, 0.42f);
 
-        // Soft waxy edge crumble: center holds richer pigment, edges break organically on tooth.
-        float edgeProfile = 1.0f - smoothstep(0.45f, 1.0f, absAcross);
+        // Paper-tooth wax response: light pressure catches only paper peaks;
+        // pressing harder smoothly fills deeper paper valleys with pure pencil
+        // pigment (no artificial center-darkening gradient or sudden threshold cliff).
         float strength = clamp(in.strength, 0.0f, 1.0f);
         float tilt = clamp(in.tilt, 0.0f, 1.0f);
+        float press = pow(strength, 0.86f);
 
-        // V116 (#4): Denser, more evenly distributed wax. The previous curve left
-        // large paper valleys untouched so lines looked like torn tape with a few
-        // leftover pigment spots. Now light presses still show tooth, but mid and
-        // firm presses fill almost every valley with a continuous mid-tone.
-        // V159 (P7): the user reported the particles sit too close together on
-        // THIN pens (it reads like the Vertigo pen instead of a Buntstift) while
-        // thick pens already have enough room. The particle spacing follows the
-        // lead width in canonical reference units (720 = A5 width; the Buntstift
-        // range is 0.1-2.0 mm = 0.49-9.73 ref units): thin leads start from a
-        // much lower wax floor (more paper tooth between the grains) and reach
-        // full fill only under a firm press; leads >= ~1.5 mm keep the old
-        // curve completely unchanged.
         float leadWidth = clamp(in.leadWidth, 0.4f, 10.0f);
         float thinFloor = mix(0.28f, 0.52f, smoothstep(1.2f, 6.5f, leadWidth));
-        // V167: Preserve zero/light-pressure look (`heavyPress == 0` for strength <= 0.45),
-        // while allowing hard pressure to fill paper valleys and burnish realistically dark.
-        float heavyPress = smoothstep(0.45f, 1.0f, strength);
-        float tiltThin = mix(0.18f, 0.03f, heavyPress);
-        float waxFill = mix(thinFloor, 1.0f, pow(strength, 0.62f)) * (1.0f - tiltThin * tilt);
-        waxFill = mix(waxFill, 1.0f, heavyPress * 0.68f);
-        float effectiveDensity = waxFill * mix(mix(0.62f, 0.88f, heavyPress), 1.0f, edgeProfile);
-        float threshold = 1.0f - effectiveDensity;
-        float pigment = smoothstep(threshold - 0.30f, threshold + 0.12f, tooth);
+        float tiltAtten = mix(0.14f, 0.02f, press) * tilt;
+        float waxFill = clamp(mix(thinFloor, 0.98f, press) * (1.0f - tiltAtten), 0.0f, 0.99f);
 
-        // Secondary rich core density on firm presses (matches real colored-pencil wax buildup).
-        float coreBoost = smoothstep(0.30f, 1.0f, strength) * edgeProfile * mix(0.50f, 0.92f, heavyPress);
-        float coverage = clamp(
-            pigment * (0.72f + 0.28f * strength) + coreBoost * mix(tooth, 1.0f, heavyPress * 0.72f),
-            0.0f,
-            mix(0.97f, 1.0f, heavyPress)
-        );
-        coverage *= (1.0f - smoothstep(0.90f, 1.0f, absAcross));
+        // Gently compress paper valley contrast as wax packs in, while preserving
+        // realistic cold-press grain everywhere (never a flat synthetic gradient).
+        float valleyFill = mix(tooth, sqrt(max(0.0f, tooth)), press * 0.60f);
+        float threshold = 1.0f - waxFill;
+        float pigment = smoothstep(threshold - 0.28f, threshold + 0.14f, valleyFill);
 
-        float a = clamp(in.color.a * coverage * mix(1.0f, 1.18f, heavyPress), 0.0f, 1.0f);
+        // Organic grain-modulated edge crumble near the outer boundary only.
+        float grainJitter = (0.5f - tooth) * 0.14f;
+        float edgeMask = 1.0f - smoothstep(0.78f, 1.0f, absAcross + grainJitter);
+        edgeMask *= (1.0f - smoothstep(0.94f, 1.0f, absAcross));
+
+        float coverage = clamp(pigment * mix(0.76f, 0.99f, press), 0.0f, 0.99f) * edgeMask;
+        float a = clamp(in.color.a * coverage, 0.0f, 1.0f);
         if (a <= 0.004f) {
             discard_fragment();
         }
-        float3 burnishedRGB = in.color.rgb * mix(1.0f, 0.78f, heavyPress * 0.65f * edgeProfile);
-        return float4(burnishedRGB * a, a);
+        return float4(in.color.rgb * a, a);
     }
 
     // =========================================================================
