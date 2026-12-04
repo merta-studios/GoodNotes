@@ -19,6 +19,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let v = settingsModalOverlay, v.superview != nil { return v }
         if let v = pagesWindowOverlay, v.superview != nil { return v }
         if let v = moreTemplatesOverlay, v.superview != nil { return v }
+        if let v = documentEditOverlay, v.superview != nil { return v }
         if let v = handwritingConvertOverlay, v.superview != nil { return v }
         if let v = createObjectOverlay, v.superview != nil { return v }
         if let v = imageCropOverlay, v.superview != nil { return v }
@@ -142,6 +143,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let penBubble = AccessoryBubble(frame: .zero)
     private var penPanel: (UIViewController & BubbleHostedPanel)?
     private weak var penSource: UIView?
+    private var outsidePopoverPendingOpenerTouches: [ObjectIdentifier: CGPoint] = [:]
     private var penSelectionOnly = false
     private weak var closingPenView: UIView?
     private var penBubbleEpoch = 0
@@ -823,6 +825,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let activePaperSheet = UIView()
     private var activePaperTemplateView = PageTemplateBackgroundView(frame: .zero)
     private var moreTemplatesOverlay: MoreTemplatesOverlayView?
+    private var documentEditOverlay: DocumentEditModalOverlayView?
     private var pendingPageImport: (source: AddPageImportSource, position: PageInsertPosition)?
     /// V106 (#18): Category ID when importing a custom template from "Mehr Vorlagen".
     private var pendingCustomTemplateImportCategoryID: String?
@@ -1843,15 +1846,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self else { return }
             if !self.squeezeRing.isHidden {
                 if self.isSqueezeMoveDragging || self.squeezeRing.isHistoryScrubbing { return }
-                // V88 (#2, #11): Tapping directly on the Squeeze radial arc
-                // absorbs the touch and keeps the bar open.
                 let ringPt = self.squeezeRing.convert(point, from: self)
                 if self.squeezeRing.containsArcPoint(ringPt) {
                     return
                 }
-                // V98 (#1): Genuine finger taps outside the Squeeze Bar MUST always dismiss it!
-                // Only ignore genuinely massive resting-palm contacts (majorRadius >= 44) or
-                // incidental touches while the Apple Pencil tip is actively pressed on screen.
                 if touch.type != .pencil {
                     let isRestingPalm = touch.majorRadius >= 44 || self.activePencil != nil
                     if isRestingPalm {
@@ -1860,16 +1858,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 self.hideSqueezeRing()
             }
-            let onToolbar = [self.barContainer, self.compactStickyScroll, self.floatingBar,
-                             self.historyBar, self.timerBar, self.selectionBar].contains { surface in
-                !surface.isHidden && (surface !== self.compactStickyScroll || !self.compactStickyBar3.isHidden) &&
-                    (touch.view?.isDescendant(of: surface) == true ||
-                    surface.convert(surface.bounds, to: self).contains(point))
-            } || (self.penPanel != nil && self.penSource.map { source in
-                !source.isHidden &&
-                (touch.view?.isDescendant(of: source) == true ||
-                 source.convert(source.bounds, to: self).contains(point))
-            } == true)
             // V152 (P2 #8): An open bubble can cover the very button that opened it
             // (e.g. the Zoom View settings button in the panel's upper bar). A tap on
             // that button position must still act as a re-tap of the button and CLOSE
@@ -1915,22 +1903,58 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let hasTopPopup = self.penPanel != nil || self.openPopover != nil ||
                 self.preparedPanelKind != nil || self.arrowheadBarPopover != nil ||
                 self.activeSelectionSubmenuView != nil
-            if onToolbar || onOpenBubble || onArrowheadBar || onSubmenuFlyout { return } // UIKit button .touchUpInside owns ALL window toggles.
+            if onOpenBubble || onArrowheadBar || onSubmenuFlyout { return }
+            // V173: Only exempt the exact opener control that opened the current top popover
+            // (so tapping it again toggles cleanly on touchUpInside; dragging it dismisses in touchesMoved).
+            // Tapping ANY OTHER button/tab/area across Bar 1, Bar 2, Bar 3, sidebar, or canvas dismisses!
+            if hasTopPopup {
+                let openers: [UIView] = [
+                    self.penPanel != nil ? self.penSource : nil,
+                    self.openPopover.flatMap { kind -> UIView? in
+                        switch kind {
+                        case .laser: return self.preparedButtons.first(where: { $0.0 == .laser })?.1
+                        case .modes: return self.modeButton
+                        case .controls: return self.controlsButton
+                        case .lasso, .lassoAdvanced: return self.lassoButton
+                        }
+                    },
+                    self.preparedPanelKind.flatMap { kind in
+                        self.preparedButtons.first(where: { $0.0 == kind })?.1
+                    },
+                    self.arrowheadBarPopover != nil ? self.arrowheadBarAnchor : nil
+                ].compactMap { $0 }
+                let onExactOpener = openers.contains { opener in
+                    !opener.isHidden &&
+                    (touch.view?.isDescendant(of: opener) == true ||
+                     opener.convert(opener.bounds, to: self).contains(point))
+                }
+                if onExactOpener {
+                    self.outsidePopoverPendingOpenerTouches[ObjectIdentifier(touch)] = point
+                    return
+                }
+            }
             // If tapping inside the sheet sidebar while no top popover is open, keep the sheet sidebar interactive!
             if onSidebarSheet && !hasTopPopup { return }
-            // V104 (#14): Tapping ANYWHERE on the canvas (margins OR any page in multi-page view)
-            // with Apple Pencil or finger reliably closes all open popovers/windows/sheets!
+            // V104 (#14): Tapping ANYWHERE outside the active popover/opener closes it immediately!
             let hasAnyPopup = hasTopPopup || (self.isSidebarOpen && self.sidebarPresentedAsSheet)
+            guard hasAnyPopup else { return }
             let isSidebarPopup = self.penPanel is SidebarPageMenuPopoverViewController ||
                 self.penPanel is BubbleConfirmPopoverViewController ||
                 self.penPanel is BubbleTextInputPopoverViewController
-            if touch.type == .pencil && hasAnyPopup &&
-               (self.canvasRect.contains(point) || onSidebarSheet ||
-                ((self.isSidebarOpen || self.pagesWindowOverlay != nil) && isSidebarPopup)) &&
-               !self.draggingFloating {
-                self.consumedWindowTouches.insert(touch)
+            let onToolbar = [self.barContainer, self.compactStickyScroll, self.floatingBar,
+                             self.historyBar, self.timerBar, self.selectionBar].contains { surface in
+                !surface.isHidden && (surface !== self.compactStickyScroll || !self.compactStickyBar3.isHidden) &&
+                    (touch.view?.isDescendant(of: surface) == true ||
+                    surface.convert(surface.bounds, to: self).contains(point))
+            }
+            if touch.type == .pencil {
+                if !onToolbar &&
+                   (self.canvasRect.contains(point) || onSidebarSheet ||
+                    ((self.isSidebarOpen || self.pagesWindowOverlay != nil) && isSidebarPopup)) &&
+                   !self.draggingFloating {
+                    self.consumedWindowTouches.insert(touch)
+                }
                 if onSidebarSheet && hasTopPopup {
-                    // Dismiss only the top popover on top of the sheet sidebar so the sidebar stays open.
                     if self.penPanel != nil { self.closePenPanel(animated: true) }
                     if self.openPopover != nil { self.closePopover(animated: true) }
                     if self.preparedPanelKind != nil { self.closePreparedPanel(restoreTool: true) }
@@ -1940,33 +1964,45 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 } else {
                     self.dismissAllOpenPopovers(animated: true, restorePreparedTool: true)
                 }
-                self.suppressHoverUntilLift = true
-                self.windowDismissalLiftObserved = false
-                self.dismissedHoverPoint = point
-                self.hoverExpiry?.invalidate()
-                self.hoverActive = false
-                self.suppressWindowHoverImmediately()
-                self.updateHoverCursor()
+                if !onToolbar {
+                    self.suppressHoverUntilLift = true
+                    self.windowDismissalLiftObserved = false
+                    self.dismissedHoverPoint = point
+                    self.hoverExpiry?.invalidate()
+                    self.hoverActive = false
+                    self.suppressWindowHoverImmediately()
+                    self.updateHoverCursor()
+                }
                 return
             }
-            // A finger outside every interactive surface still dismisses any open popup
-            // without consuming navigation. Toolbar taps are already excluded above.
-            // V101 (#4): Reject resting palms while Apple Pencil is hovering right near the Pen Popover.
-            if touch.type != .pencil && hasAnyPopup {
-                let isPalmDuringPencilPopover = touch.majorRadius >= 34 || self.activePencil != nil ||
-                    (self.hoverActive && CACurrentMediaTime() < self.pencilIntentUntil &&
-                     self.penPanel != nil &&
-                     self.penBubble.frame.insetBy(dx: -54, dy: -54).contains(self.pencilPosition))
-                if isPalmDuringPencilPopover { return }
-                if onSidebarSheet && hasTopPopup {
-                    if self.penPanel != nil { self.closePenPanel(animated: true) }
-                    if self.openPopover != nil { self.closePopover(animated: true) }
-                    if self.preparedPanelKind != nil { self.closePreparedPanel(restoreTool: true) }
-                    if self.arrowheadBarPopover != nil { self.closeArrowheadBar(animated: true) }
-                    self.activeSelectionSubmenuView?.removeFromSuperview()
-                    self.activeSelectionSubmenuView = nil
-                } else {
-                    self.dismissAllOpenPopovers(animated: true, restorePreparedTool: true)
+            // Finger touch outside active popover & opener
+            let isPalmDuringPencilPopover = touch.majorRadius >= 34 || self.activePencil != nil ||
+                (self.hoverActive && CACurrentMediaTime() < self.pencilIntentUntil &&
+                 self.penPanel != nil &&
+                 self.penBubble.frame.insetBy(dx: -54, dy: -54).contains(self.pencilPosition))
+            if isPalmDuringPencilPopover { return }
+            if onSidebarSheet && hasTopPopup {
+                if self.penPanel != nil { self.closePenPanel(animated: true) }
+                if self.openPopover != nil { self.closePopover(animated: true) }
+                if self.preparedPanelKind != nil { self.closePreparedPanel(restoreTool: true) }
+                if self.arrowheadBarPopover != nil { self.closeArrowheadBar(animated: true) }
+                self.activeSelectionSubmenuView?.removeFromSuperview()
+                self.activeSelectionSubmenuView = nil
+            } else {
+                self.dismissAllOpenPopovers(animated: true, restorePreparedTool: true)
+            }
+        }
+        dismiss.outsideTouchMoved = { [weak self] touch, point in
+            guard let self else { return }
+            let key = ObjectIdentifier(touch)
+            guard let startPt = self.outsidePopoverPendingOpenerTouches[key] else { return }
+            if hypot(point.x - startPt.x, point.y - startPt.y) > 6 {
+                self.outsidePopoverPendingOpenerTouches.removeValue(forKey: key)
+                let hasTopPopup = self.penPanel != nil || self.openPopover != nil ||
+                    self.preparedPanelKind != nil || self.arrowheadBarPopover != nil ||
+                    self.activeSelectionSubmenuView != nil
+                if hasTopPopup {
+                    self.dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
                 }
             }
         }
@@ -4374,25 +4410,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func confirmAndDeletePage(at index: Int, from sourceView: UIView? = nil) {
-        guard pages.count > 1, pages.indices.contains(index) else { return }
+        guard pages.count > 1, pages.indices.contains(index),
+              let host = nearestViewController() ?? window?.rootViewController else { return }
         if penPanel != nil { closePenPanel(animated: false) }
         closePopover(animated: false)
         closeArrowheadBar(animated: false)
-        let panel = BubbleConfirmPopoverViewController(
+        let alert = UIAlertController(
             title: "Seite \(index + 1) in den Papierkorb?",
             message: "Du kannst diese Aktion jederzeit rückgängig machen.",
-            confirmTitle: "In den Papierkorb",
-            destructive: true)
-        panel.onFeedback = { [weak self] view, wasPencil in
-            self?.interactionFeedback(view, pencil: wasPencil)
-        }
-        panel.onConfirm = { [weak self] in
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "In den Papierkorb", style: .destructive) { [weak self] _ in
             self?.deletePage(at: index)
-        }
-        let anchor = sourceView ?? bar2Right[2]
-        let isDockedSidebar = sourceView != nil && isSidebarOpen && !sidebarPresentedAsSheet && !sidebarPresentedAsWindow
-        let edge: DockEdge? = isDockedSidebar ? .left : nil
-        showPenPanel(panel, from: anchor, forSelection: false, forBar2Anchor: sourceView == nil, preferredEdge: edge)
+        })
+        host.present(alert, animated: true)
     }
 
     @objc private func confirmResetEraser(_ sender: AccessoryButton) {
@@ -11432,6 +11463,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V104 (#15): Universal reliable dismissal of ALL open popovers, sheets, and flyout menus
     /// whenever another control, utility, tool, or outside canvas point is activated.
     private func dismissAllOpenPopovers(animated: Bool = true, restorePreparedTool: Bool = false) {
+        outsidePopoverPendingOpenerTouches.removeAll()
         if penPanel != nil { closePenPanel(animated: animated) }
         // V158 (P6): if the host tore down a classic hosted settings window,
         // keep the overlay's toggle state in sync (no callback — it is
@@ -11794,7 +11826,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
         }
         if !selectedIDs.isEmpty { clearSelection() }
-        let pageSnapshot = captureCanvasTransitionSnapshot()
+
+        let oldDeletedScreen = screenFrame(forPage: index)
+        let oldOffset = fingerScrollView.contentOffset
+        let deletedCrop = oldDeletedScreen.intersection(canvasRect)
+        let aboveRect = CGRect(
+            x: canvasRect.minX,
+            y: canvasRect.minY,
+            width: canvasRect.width,
+            height: max(0, min(canvasRect.maxY, oldDeletedScreen.minY) - canvasRect.minY))
+        let canCapture = canvasRect.width > 1 && canvasRect.height > 1 && window != nil
+        let aboveSnap: UIView? = (canCapture && aboveRect.height > 1)
+            ? resizableSnapshotView(from: aboveRect, afterScreenUpdates: false, withCapInsets: .zero)
+            : nil
+        let deletedSnap: UIView? = (canCapture && !deletedCrop.isNull && deletedCrop.width > 1 && deletedCrop.height > 1)
+            ? resizableSnapshotView(from: deletedCrop, afterScreenUpdates: false, withCapInsets: .zero)
+            : nil
+        let pageGapScreen = documentLayout.pageGap * zoom
 
         let removedPage = pages[index]
         let removedRev = pageRevisions[index]
@@ -11823,7 +11871,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         passivePageSlots.removeAll()
 
-        let nextActive = min(pages.count - 1, max(0, index <= activePageIndex ? activePageIndex - 1 : activePageIndex))
+        let nextActive = min(pages.count - 1, max(0, index < activePageIndex ? activePageIndex - 1 : activePageIndex))
         activePageIndex = nextActive
         lastDocumentPageCount = pages.count
         documentTemplateVersion &+= 1
@@ -11834,7 +11882,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let newActiveSize = displaySize(for: newTemplate)
         if newActiveSize.width > 1 { pageSize = newActiveSize }
         activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-        recomputePanForActivePage()
+
+        let layout = documentLayout
+        let docSize = layout.contentSize
+        let z = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
+        let insets = restingFingerScrollViewInsets(for: z, verticalOffset: oldOffset.y)
+        let clampedOffset = clampedFingerOffset(oldOffset, for: insets, zoomScale: z)
+        pan = CGPoint(
+            x: docSize.width * z * 0.5 - (canvasRect.width * 0.5 + clampedOffset.x),
+            y: docSize.height * z * 0.5 - (canvasRect.height * 0.5 + clampedOffset.y))
+        gesturePan = pan
         syncFingerScrollViewGeometry()
 
         pencilKitModelRevision &+= 1
@@ -11847,6 +11904,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             allowsHighResolutionRefresh: true)
         pencilKitProjectionRevision = pencilKitModelRevision
         if isMetalEngineActive {
+            metalPageScene.pageTemplate = newTemplate
             metalPageScene.setCommittedStrokes(page.strokes, aspect: newTemplate.aspectRatio)
             renderMetalCanvases(syncWithTransaction: true)
         }
@@ -11859,8 +11917,48 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             syncZoomOverviewOverlay()
             syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
         }
-        refreshPagesSidebar(scrollToActive: true)
-        animatePageCountTransition(snapshot: pageSnapshot, removing: true)
+        refreshPagesSidebar(scrollToActive: false)
+
+        let offsetDeltaY = oldOffset.y - clampedOffset.y
+        let placeSnapBelowAnchor: (UIView) -> Void = { v in
+            self.insertSubview(v, belowSubview: self.barContainer)
+            if self.isSidebarOpen && !self.sidebarPresentedAsSheet && !self.sidebarPresentedAsWindow &&
+                self.pagesSidebar.superview === self {
+                self.insertSubview(v, belowSubview: self.pagesSidebar)
+            }
+        }
+        if let deletedSnap {
+            deletedSnap.frame = deletedCrop
+            deletedSnap.isUserInteractionEnabled = false
+            placeSnapBelowAnchor(deletedSnap)
+        }
+        let useStaticAbove = aboveSnap != nil && abs(offsetDeltaY) < 2.0
+        if useStaticAbove, let aboveSnap {
+            aboveSnap.frame = aboveRect
+            aboveSnap.isUserInteractionEnabled = false
+            placeSnapBelowAnchor(aboveSnap)
+        }
+        let incomingViews: [UIView] = isMetalEngineActive
+            ? [fingerScrollView, metalCanvasView]
+            : [fingerScrollView]
+        let slideDy: CGFloat = useStaticAbove
+            ? (oldDeletedScreen.height + pageGapScreen)
+            : -offsetDeltaY
+        for v in incomingViews {
+            v.transform = CGAffineTransform(translationX: 0, y: slideDy)
+        }
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.90, initialSpringVelocity: 0.12,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            deletedSnap?.alpha = 0
+            deletedSnap?.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            for v in incomingViews {
+                v.transform = .identity
+            }
+        } completion: { _ in
+            deletedSnap?.removeFromSuperview()
+            aboveSnap?.removeFromSuperview()
+        }
     }
 
     /// V108 (#12): Reorders a page from `sourceIndex` to `destinationIndex` (sidebar drag & drop),
@@ -11904,12 +12002,39 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         documentTemplateVersion &+= 1
         syncFingerScrollViewGeometry()
+        // V173: Sync activePageIndex to the page actually visible in the main canvas after reorder
+        // so the sidebar's active green border and page numbers match what is on screen!
+        let visibleIdx = mostVisiblePageIndex()
+        if pages.indices.contains(visibleIdx) && visibleIdx != activePageIndex {
+            activePageIndex = visibleIdx
+            let tpl = pages[activePageIndex].template
+            InkGeometry.setPage(tpl)
+            activePaperTemplateView.template = tpl
+            let sz = displaySize(for: tpl)
+            if sz.width > 1 { pageSize = sz }
+            activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
+            pencilKitModelRevision &+= 1
+            rebuildStrokeIndex()
+            inkLayerCount = page.strokes.count
+            pencilKitProjection.setCommitted(
+                displayedPencilKitStrokes(),
+                revision: pencilKitModelRevision,
+                force: true,
+                allowsHighResolutionRefresh: true)
+            pencilKitProjectionRevision = pencilKitModelRevision
+            if isMetalEngineActive {
+                metalPageScene.pageTemplate = tpl
+                metalPageScene.setCommittedStrokes(page.strokes, aspect: tpl.aspectRatio)
+                renderMetalCanvases(syncWithTransaction: true)
+            }
+            updatePencilKitSurfaceGeometry()
+        }
         updateVisiblePassivePages(forceRefresh: true)
         if isZoomViewActive {
             syncZoomOverviewOverlay()
             syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
         }
-        refreshPagesSidebar()
+        refreshPagesSidebar(scrollToActive: false)
     }
 
     private func startPageImport(source: AddPageImportSource, position: PageInsertPosition) {
@@ -12367,6 +12492,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     insertSubview(pagesSidebar, belowSubview: barContainer)
                 } else {
                     insertSubview(pagesSidebar, belowSubview: barContainer)
+                }
+                if squeezeRing.superview === self && !squeezeRing.isHidden {
+                    bringSubviewToFront(squeezeRing)
+                    bringSubviewToFront(hoverOverlay)
                 }
                 // Ensure initial off-screen left placement directly under Bar 2 before animating in.
                 let statusInset = resolvedStatusInset()
@@ -13471,16 +13600,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let existing = pages[index].outlineTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let alert = UIAlertController(
             title: "Zur Gliederung hinzufügen",
-            message: "Gib einen Titel für Seite \(index + 1) ein.",
+            message: "Geben Sie einen Titel ein, um diese Seite zur Gliederung hinzuzufügen.",
             preferredStyle: .alert)
         alert.addTextField { tf in
-            tf.placeholder = "Unbenannt"
+            tf.placeholder = "Titel"
             tf.text = existing.isEmpty ? nil : existing
             tf.autocapitalizationType = .sentences
             tf.clearButtonMode = .whileEditing
         }
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(UIAlertAction(title: "Hinzufügen", style: .default) { [weak self, weak alert] _ in
             guard let self, self.pages.indices.contains(index) else { return }
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.pages[index].outlineTitle = raw.isEmpty ? "Unbenannt" : raw
@@ -17850,7 +17979,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if scrollView === bar1TabsScrollView || scrollView === compactStickyScroll ||
            scrollView === floatingBarScroll || scrollView === penDock.colorsScroll {
             lastToolbarScrollTime = CACurrentMediaTime()
-            if (scrollView === compactStickyScroll || scrollView === floatingBarScroll),
+            if (scrollView === bar1TabsScrollView || scrollView === compactStickyScroll || scrollView === floatingBarScroll),
                penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
                arrowheadBarPopover != nil || activeSelectionSubmenuView != nil {
                 dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
@@ -19797,6 +19926,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func syncMetalInteractiveStateAndRender() {
         guard isMetalEngineActive else { return }
         let aspect = page.template.aspectRatio
+        metalPageScene.pageTemplate = page.template
         metalPageScene.editingTextBoxID = editingTextStrokeID
 
         // 1. V115 Incremental O(1) Live Ink + Separate Predicted Ghost Tail + Forms/DrawShape Preview
@@ -22037,6 +22167,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if stroke.tool == .tape ||
                (stroke.tool == .highlighter && appearance.kind == "rounded") {
                 if stroke.tool == .highlighter {
+                    ctx.setBlendMode(.multiply)
                     // Default upright ("tower") nib orientation (+π/2).
                     let roll = (appearance.reactToRotation ? -CGFloat(stroke.samples[0].roll) : 0) + .pi / 2
                     ctx.addPath(MarkerNib.sweptPath(points: [first], inkWidth: diameter,
@@ -22067,6 +22198,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     referenceScale: refScale))
                 ctx.fillPath()
             } else {
+                if stroke.tool == .highlighter { ctx.setBlendMode(.multiply) }
                 ctx.fillEllipse(in: CGRect(x: first.x - diameter / 2,
                                            y: first.y - diameter / 2,
                                            width: diameter, height: diameter))
@@ -22074,7 +22206,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ctx.restoreGState()
             return
         }
-        if stroke.tool == .highlighter { ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
+        if stroke.tool == .highlighter {
+            ctx.setBlendMode(.multiply)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
         if stroke.tool == .tape {
             let rolls: [CGFloat] = sourceIndices.map { source in
                 appearance.reactToRotation ? -CGFloat(stroke.samples[source].roll) : 0
@@ -23820,6 +23955,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 activePencil = touch
                 updateGlobalPencilLock()
+                if tool != .eraser {
+                    previewOverlay.layer.removeAllAnimations()
+                    previewOverlay.alpha = 0
+                    previewTargetVisible = false
+                }
                 liveStrokeSpeedPtPerSec = 0
                 lastPencilSpeedPoint = rulerStartScreenOverride ?? location
                 lastPencilSpeedTime = touch.timestamp
@@ -25035,7 +25175,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // Keep the last drawn preview in place while fading OUT. Clearing the
         // drawing first would make the alpha animation visually instantaneous.
-        if (suppressPreview || (isZoomViewActive && !inZoomArea)) && !showPreview {
+        if ((suppressPreview || (isZoomViewActive && !inZoomArea) || activePencil != nil) && !showPreview) {
             previewOverlay.layer.removeAllAnimations()
             previewOverlay.alpha = 0
             previewTargetVisible = false
@@ -25761,8 +25901,8 @@ extension NotebookView: UIPencilInteractionDelegate {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let localArc = squeezeRing.visibleArcBoundingBox(includeOuterBar: squeezeRing.isOuterBarVisible)
         let topClearance = resolvedStatusInset() + 4
-        let allowed = CGRect(x: workspaceLeft + 2, y: topClearance,
-                             width: max(1, workspaceWidth - 4),
+        let allowed = CGRect(x: bounds.minX + 2, y: topClearance,
+                             width: max(1, bounds.width - 4),
                              height: max(1, bounds.height - topClearance - 4))
         let origin = squeezeRing.frame.origin
         let visibleInSelf = localArc.offsetBy(dx: origin.x, dy: origin.y)
@@ -29712,6 +29852,10 @@ extension NotebookView: UITextViewDelegate {
             if paperMotionOwnsConsumers || paperMotion.isAnimating || nativePaperMotionActive {
                 cancelPaperMotionForGesture()
             }
+            settlingFingerScrollInsets = false
+            fingerInsetSettleRetry?.invalidate()
+            fingerInsetSettleRetry = nil
+            isAnimatingPageJump = false
         }
         let motionBlocked = ownedNavigationActive || ownedMotionLink != nil ||
             fingerScrollView.isDragging || fingerScrollView.isZooming ||
@@ -30546,11 +30690,13 @@ extension NotebookView: UITextViewDelegate {
                 zoomViewPanel.metalZoomCanvasView.frame = areaBounds
             }
             if primaryIdx == activePageIndex {
+                metalPageScene.pageTemplate = template
                 if zoomViewPanel.metalZoomCanvasView.scene !== metalPageScene {
                     zoomViewPanel.metalZoomCanvasView.scene = metalPageScene
                 }
             } else {
                 let rev = pageRevisions[primaryIdx]
+                metalZoomAlternateScene.pageTemplate = template
                 if metalZoomAlternatePageIndex != primaryIdx || metalZoomAlternateRevision != rev {
                     metalZoomAlternateScene.setCommittedStrokes(
                         pages[primaryIdx].strokes, aspect: template.aspectRatio
@@ -30885,6 +31031,11 @@ extension NotebookView: UITextViewDelegate {
               !consumedWindowTouches.contains(touch) else { return }
         prepareZoomAreaForPencil()
         dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
+        if tool != .eraser {
+            previewOverlay.layer.removeAllAnimations()
+            previewOverlay.alpha = 0
+            previewTargetVisible = false
+        }
         // V107 (#4): Writing inside the left-35% Blue Auto-Advance box jumps IMMEDIATELY
         // with ZERO horizontal or vertical sliding animation so your stroke lands cleanly!
         if inBluePreview && zoomViewState.autoAdvancePreviewActive {
@@ -30901,6 +31052,10 @@ extension NotebookView: UITextViewDelegate {
             // V153: The jump can carry the green box out of the visible upper
             // overview — glide the MINIMAL distance that brings it back (smooth,
             // never a jump), exactly like after a finished line.
+            ensureZoomBoxVisibleInOverview(animated: true)
+        } else {
+            // V173: Starting ANY stroke in the Zoom Area when the user manually scrolled the
+            // green box out of the upper overview smoothly auto-scrolls the overview back to it!
             ensureZoomBoxVisibleInOverview(animated: true)
         }
         zoomLastStrokeDocMaxX = nil
@@ -32036,11 +32191,15 @@ extension NotebookView: UITextViewDelegate {
         bar1TabViews.removeAll()
         let showClose = bar1Tabs.count > 1
         for item in bar1Tabs {
+            let isActive = (item.id == activeBar1TabID)
             let tab = Bar1TabControl(itemID: item.id, title: item.title,
-                                     isActive: item.id == activeBar1TabID,
+                                     isActive: isActive,
                                      showsCloseButton: showClose)
-            // V172 (#7): Tab body & X button intentionally do not switch/close tabs yet.
-            tab.onTapBody = nil
+            tab.onTapBody = isActive ? { [weak self] control, wasPencil in
+                guard let self, !self.isAnyToolbarScrolling else { return }
+                self.interactionFeedback(control, pencil: wasPencil)
+                self.presentBar1TabMenu(for: control.itemID, from: control)
+            } : nil
             tab.onTapClose = nil
             tab.onTapArrow = { [weak self] control, arrowBtn, wasPencil in
                 guard let self, !self.isAnyToolbarScrolling else { return }
@@ -32055,6 +32214,10 @@ extension NotebookView: UITextViewDelegate {
 
     private func presentBar1TabMenu(for tabID: UUID, from sourceView: UIView) {
         guard let idx = bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        if penPanel is Bar1TabMenuPopoverViewController, penSource === sourceView {
+            closePenPanel(animated: true)
+            return
+        }
         if penPanel != nil { closePenPanel(animated: false) }
         closePopover(animated: false)
         closeArrowheadBar(animated: false)
@@ -32062,47 +32225,40 @@ extension NotebookView: UITextViewDelegate {
         panel.onFeedback = { [weak self] v, pencil in
             self?.interactionFeedback(v, pencil: pencil)
         }
-        panel.onRename = { [weak self] in
-            self?.promptRenameBar1Tab(id: tabID)
+        panel.onLiveTitleChange = { [weak self] newTitle in
+            guard let self,
+                  let targetIdx = self.bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
+            self.bar1Tabs[targetIdx].title = newTitle
+            if self.bar1TabViews.indices.contains(targetIdx) {
+                self.bar1TabViews[targetIdx].setTitle(newTitle)
+            }
+        }
+        panel.onEditDocument = { [weak self] in
+            self?.presentDocumentEditModal()
         }
         showPenPanel(panel, from: sourceView, forSelection: false, forBar2Anchor: true)
     }
 
-    private func promptRenameBar1Tab(id: UUID) {
-        guard let idx = bar1Tabs.firstIndex(where: { $0.id == id }),
-              let host = nearestViewController() ?? window?.rootViewController else { return }
-        let alert = UIAlertController(
-            title: "Dokument umbenennen",
-            message: nil,
-            preferredStyle: .alert)
-        alert.addTextField { [weak self] tf in
-            tf.placeholder = "Dokumenttitel"
-            tf.text = self?.bar1Tabs[idx].title
-            tf.autocapitalizationType = .sentences
-            tf.clearButtonMode = .whileEditing
+    private func presentDocumentEditModal() {
+        dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
+        hideSqueezeRing()
+        documentEditOverlay?.removeFromSuperview()
+        let overlay = DocumentEditModalOverlayView()
+        overlay.onDismiss = { [weak self] in
+            self?.documentEditOverlay = nil
         }
-        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self, weak alert] _ in
-            guard let self,
-                  let targetIdx = self.bar1Tabs.firstIndex(where: { $0.id == id }) else { return }
-            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !raw.isEmpty else { return }
-            self.bar1Tabs[targetIdx].title = raw
-            if self.bar1TabViews.indices.contains(targetIdx) {
-                self.bar1TabViews[targetIdx].setTitle(raw)
-            }
-        })
-        host.present(alert, animated: true)
+        documentEditOverlay = overlay
+        overlay.presentAnimated(in: self)
     }
 
     private func bar1UniformTabWidth(tabHeight: CGFloat) -> CGFloat {
         let tabBottomR: CGFloat = min(11, tabHeight * 0.36)
-        return max(192, 158 + tabBottomR * 2)
+        return max(166, 134 + tabBottomR * 2)
     }
 
     private func layoutBar1Tabs(tabHeight: CGFloat) {
         guard tabHeight > 4 else { return }
-        let gap: CGFloat = 4
+        let gap: CGFloat = 2
         let uniformW = bar1UniformTabWidth(tabHeight: tabHeight)
         var x: CGFloat = 0
         for (idx, _) in bar1Tabs.enumerated() where bar1TabViews.indices.contains(idx) {
@@ -32154,7 +32310,7 @@ extension NotebookView: UITextViewDelegate {
             let dragged = bar1TabViews[dragIdx]
             let halfW = dragged.bounds.width * 0.5
             let maxCenterX = max(halfW, bar1TabsScrollView.contentSize.width - halfW)
-            let clampedCenterX = min(maxCenterX, max(halfW, loc.x + bar1TabDragStartOffsetX))
+            let clampedCenterX = min(maxCenterX, max(0, loc.x + bar1TabDragStartOffsetX))
             dragged.center = CGPoint(x: clampedCenterX, y: tabH * 0.5)
 
             // Auto-scroll softly when dragging near left/right clip bounds
@@ -32169,12 +32325,16 @@ extension NotebookView: UITextViewDelegate {
                 bar1TabsScrollView.contentOffset.x = nextX
             }
 
-            // Determine swap slot based on dragged center against neighbor midX
+            let gap: CGFloat = 2
+            let slotStep = max(1, bar1UniformTabWidth(tabHeight: tabH) + gap)
             var targetIdx = dragIdx
-            if dragIdx > 0 && clampedCenterX < bar1TabViews[dragIdx - 1].center.x {
-                targetIdx = dragIdx - 1
-            } else if dragIdx + 1 < bar1TabViews.count && clampedCenterX > bar1TabViews[dragIdx + 1].center.x {
-                targetIdx = dragIdx + 1
+            for idx in bar1Tabs.indices where idx != dragIdx {
+                let slotMidX = CGFloat(idx) * slotStep + dragged.bounds.width * 0.5
+                if idx < dragIdx && clampedCenterX < slotMidX {
+                    targetIdx = min(targetIdx, idx)
+                } else if idx > dragIdx && clampedCenterX > slotMidX {
+                    targetIdx = max(targetIdx, idx)
+                }
             }
             if targetIdx != dragIdx {
                 let item = bar1Tabs.remove(at: dragIdx)
@@ -32233,10 +32393,13 @@ private final class Bar1TabControl: UIControl {
     var onTapArrow: ((Bar1TabControl, UIView, Bool) -> Void)?
 
     private let shapeLayer = CAShapeLayer()
+    private let bodyHighlightLayer = CAShapeLayer()
     private let titleLabel = UILabel()
     private let arrowButton = UIButton(type: .custom)
     private let closeButton = AccessoryButton(type: .custom)
     private var lastTouchWasPencil = false
+    private var isBodyHovered = false
+    private var isBodyPressed = false
     private var isArrowHovered = false
     private var isArrowPressed = false
     private var arrowTouchWasPencil = false
@@ -32247,6 +32410,7 @@ private final class Bar1TabControl: UIControl {
         self.showsCloseButton = showsCloseButton
         super.init(frame: .zero)
         layer.addSublayer(shapeLayer)
+        layer.addSublayer(bodyHighlightLayer)
 
         titleLabel.text = title
         titleLabel.font = AppTheme.futuraDemi(13.5)
@@ -32254,11 +32418,13 @@ private final class Bar1TabControl: UIControl {
         titleLabel.isUserInteractionEnabled = false
         addSubview(titleLabel)
 
-        let downCfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
+        let downCfg = UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
         let downTemplate = UIImage(systemName: "chevron.down", withConfiguration: downCfg)?
             .withRenderingMode(.alwaysTemplate)
         arrowButton.setImage(downTemplate, for: .normal)
         arrowButton.backgroundColor = .clear
+        arrowButton.layer.cornerRadius = 8
+        arrowButton.layer.cornerCurve = .continuous
         arrowButton.tintColor = .white
         arrowButton.imageView?.contentMode = .scaleAspectFit
         arrowButton.accessibilityLabel = "Dokumentoptionen"
@@ -32269,20 +32435,23 @@ private final class Bar1TabControl: UIControl {
         addSubview(arrowButton)
 
         let xImg = UIImage(systemName: "xmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold))?
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))?
             .withTintColor(UIColor.white.withAlphaComponent(0.92), renderingMode: .alwaysOriginal)
         closeButton.setImage(xImg, for: .normal)
         closeButton.restingColor = .clear
-        closeButton.hoverSurfaceColor = UIColor.white.withAlphaComponent(0.18)
-        closeButton.pressedSurfaceColor = UIColor.white.withAlphaComponent(0.28)
+        closeButton.hoverSurfaceColor = UIColor.black.withAlphaComponent(0.14)
+        closeButton.pressedSurfaceColor = UIColor.black.withAlphaComponent(0.24)
         closeButton.layer.cornerRadius = 9
         closeButton.isHidden = !showsCloseButton
         closeButton.accessibilityLabel = "Tab schließen"
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         addSubview(closeButton)
 
-        updateAppearance()
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleBodyHover(_:))))
+        addTarget(self, action: #selector(bodyTouchDown), for: .touchDown)
+        addTarget(self, action: #selector(bodyTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
         addTarget(self, action: #selector(bodyActivated), for: .touchUpInside)
+        updateAppearance()
     }
     required init?(coder: NSCoder) { fatalError("Use init(itemID:title:isActive:showsCloseButton:)") }
 
@@ -32299,15 +32468,50 @@ private final class Bar1TabControl: UIControl {
             shapeLayer.path = nil
         }
         titleLabel.textColor = isActive ? .white : UIColor.white.withAlphaComponent(0.90)
+        refreshBodyHighlight()
         refreshArrowTint()
     }
 
-    private func refreshArrowTint() {
-        if isArrowPressed || isArrowHovered {
-            arrowButton.tintColor = .black
+    private func refreshBodyHighlight() {
+        if isBodyPressed {
+            bodyHighlightLayer.fillColor = UIColor.black.withAlphaComponent(0.18).cgColor
+        } else if isBodyHovered {
+            bodyHighlightLayer.fillColor = UIColor.black.withAlphaComponent(0.10).cgColor
         } else {
+            bodyHighlightLayer.fillColor = UIColor.clear.cgColor
+        }
+    }
+
+    private func refreshArrowTint() {
+        if isArrowPressed {
+            arrowButton.backgroundColor = UIColor.black.withAlphaComponent(0.24)
+            arrowButton.tintColor = .white
+        } else if isArrowHovered {
+            arrowButton.backgroundColor = UIColor.black.withAlphaComponent(0.14)
+            arrowButton.tintColor = .white
+        } else {
+            arrowButton.backgroundColor = .clear
             arrowButton.tintColor = isActive ? .white : UIColor.white.withAlphaComponent(0.88)
         }
+    }
+
+    @objc private func handleBodyHover(_ gesture: UIHoverGestureRecognizer) {
+        let pt = gesture.location(in: self)
+        let onChild = arrowButton.frame.contains(pt) || (!closeButton.isHidden && closeButton.frame.contains(pt))
+        let hovered = !onChild && (gesture.state == .began || gesture.state == .changed)
+        guard hovered != isBodyHovered else { return }
+        isBodyHovered = hovered
+        refreshBodyHighlight()
+    }
+
+    @objc private func bodyTouchDown() {
+        isBodyPressed = true
+        refreshBodyHighlight()
+    }
+
+    @objc private func bodyTouchUp() {
+        isBodyPressed = false
+        refreshBodyHighlight()
     }
 
     @objc private func handleArrowHover(_ gesture: UIHoverGestureRecognizer) {
@@ -32347,28 +32551,31 @@ private final class Bar1TabControl: UIControl {
         let h = bounds.height
         guard w > 1, h > 1 else { return }
         shapeLayer.frame = bounds
+        bodyHighlightLayer.frame = bounds
         let bottomR = min(11, h * 0.36)
+        let tabPath = AppTheme.documentTabPath(width: w, height: h,
+                                               topRadius: 11, bottomRadius: bottomR).cgPath
+        bodyHighlightLayer.path = tabPath
         if isActive {
-            shapeLayer.path = AppTheme.documentTabPath(width: w, height: h,
-                                                       topRadius: 11, bottomRadius: bottomR).cgPath
+            shapeLayer.path = tabPath
         } else {
             shapeLayer.path = nil
         }
-        let bodyLeft = bottomR + 10
-        let bodyRight = w - bottomR - 8
-        let closeSide: CGFloat = showsCloseButton ? 20 : 0
+        let bodyLeft = bottomR + 6
+        let bodyRight = w - bottomR - 6
+        let closeSide: CGFloat = showsCloseButton ? 18 : 0
         closeButton.frame = CGRect(x: bodyRight - closeSide,
                                    y: (h - closeSide) * 0.5,
                                    width: closeSide, height: closeSide)
-        let arrowBtnW: CGFloat = 22
+        let arrowBtnW: CGFloat = 20
         let arrowGap: CGFloat = 2
         let maxLabelW = max(24, closeButton.frame.minX - (showsCloseButton ? 4 : 0) - arrowBtnW - arrowGap - bodyLeft)
         let measuredLabelW = ceil(titleLabel.sizeThatFits(CGSize(width: maxLabelW, height: h)).width)
         let labelW = min(maxLabelW, measuredLabelW)
         titleLabel.frame = CGRect(x: bodyLeft, y: 0, width: labelW, height: h)
         arrowButton.frame = CGRect(x: titleLabel.frame.maxX + arrowGap,
-                                   y: (h - 24) * 0.5,
-                                   width: arrowBtnW, height: 24)
+                                   y: (h - 20) * 0.5,
+                                   width: arrowBtnW, height: 20)
     }
 
     @objc private func bodyActivated() {
@@ -32377,6 +32584,107 @@ private final class Bar1TabControl: UIControl {
 
     @objc private func closeTapped() {
         onTapClose?(self, closeButton, closeButton.wasPressedByPencil)
+    }
+}
+
+/// V173: Empty modal window opened by "Dokument bearbeiten" in the Bar 1 tab menu,
+/// matching `MoreTemplatesOverlayView`'s exact chrome, shadow, and close button.
+private final class DocumentEditModalOverlayView: UIView {
+    var onDismiss: (() -> Void)?
+
+    private let backdropView = UIView()
+    private let panel = UIView()
+    private let headerBar = UIView()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let titleLabel = UILabel()
+    private let headerDivider = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        backdropView.isUserInteractionEnabled = true
+        backdropView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeTapped)))
+        addSubview(backdropView)
+
+        panel.backgroundColor = AppTheme.surface
+        panel.layer.cornerRadius = 26
+        panel.layer.borderWidth = 0.8
+        panel.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOpacity = 0.28
+        panel.layer.shadowRadius = 30
+        panel.layer.shadowOffset = CGSize(width: 0, height: 14)
+        panel.clipsToBounds = true
+        addSubview(panel)
+
+        headerBar.backgroundColor = AppTheme.surface
+        panel.addSubview(headerBar)
+
+        closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
+        closeButton.accessibilityLabel = "Schließen"
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        headerBar.addSubview(closeButton)
+
+        titleLabel.text = "Dokument bearbeiten"
+        titleLabel.font = AppTheme.futuraDemi(17)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        headerBar.addSubview(titleLabel)
+
+        headerDivider.backgroundColor = AppTheme.border
+        headerBar.addSubview(headerDivider)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdropView.frame = bounds
+        let panelW = min(bounds.width - 36, 760)
+        let panelH = min(bounds.height - 40, 740)
+        panel.frame = CGRect(
+            x: round((bounds.width - panelW) * 0.5),
+            y: round((bounds.height - panelH) * 0.5),
+            width: panelW, height: panelH)
+
+        let headerH: CGFloat = 58
+        headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
+        let btnSide: CGFloat = 38
+        closeButton.frame = CGRect(x: 14, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
+        titleLabel.frame = CGRect(x: 64, y: 0, width: max(120, panelW - 128), height: headerH)
+        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: panelW, height: 0.6)
+    }
+
+    func presentAnimated(in host: UIView) {
+        frame = host.bounds
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(self)
+        layoutIfNeeded()
+        backdropView.alpha = 0
+        panel.alpha = 0
+        panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.88, initialSpringVelocity: 0.14,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.backdropView.alpha = 1
+            self.panel.alpha = 1
+            self.panel.transform = .identity
+        }
+    }
+
+    @objc private func closeTapped() {
+        UIView.animate(withDuration: 0.20, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.backdropView.alpha = 0
+            self.panel.alpha = 0
+            self.panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        } completion: { [weak self] _ in
+            guard let self else { return }
+            self.removeFromSuperview()
+            self.onDismiss?()
+        }
     }
 }
 

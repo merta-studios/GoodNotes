@@ -479,14 +479,16 @@ enum PassivePageRenderer {
                     strokes: strokes,
                     aspect: template.aspectRatio,
                     pixelSize: pixelSize,
-                    widthMM: template.physicalSizeMM.width
+                    widthMM: template.physicalSizeMM.width,
+                    template: template
                 )
             }
             let metalInk = strokes.isEmpty ? nil : MetalVectorCanvasView.renderOffscreenSnapshot(
                 strokes: strokes,
                 aspect: template.aspectRatio,
                 pixelSize: pixelSize,
-                widthMM: template.physicalSizeMM.width
+                widthMM: template.physicalSizeMM.width,
+                template: template
             )
             let format = UIGraphicsImageRendererFormat()
             format.opaque = true

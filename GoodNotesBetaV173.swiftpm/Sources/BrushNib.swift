@@ -10,15 +10,15 @@ enum BrushNib {
     /// and firm presses unmistakable calligraphic swell at high sensitivity.
     static func widthFactor(pressure: CGFloat, sensitivity: Int, baseWidthRef: CGFloat = 9.0) -> CGFloat {
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
-        let normalized = min(1, max(0, pressure) / 0.68)
-        let response = pow(normalized, 1.10)
-        // Size-aware pressure scaling: amplify sensitivity contrast on thin strokes
-        // and rein in excessive swell on very thick strokes.
+        let normalized = min(1, max(0, pressure) / 0.70)
+        let response = pow(normalized, 1.24)
+        // Balanced size-aware scaling: expressive bristle range from hairline upstrokes
+        // (~0.32x–0.66x) to lush downstrokes (~2.2x–3.2x) without bloating thin strokes.
         let wRef = max(0.5, baseWidthRef)
-        let sizeScale = max(0.40, min(2.05, pow(9.0 / wRef, 0.42)))
-        let base = 1.0 - 0.35 * level
-        let gain = (1.2 + 9.8 * level) * sizeScale
-        return base + gain * response
+        let sizeScale = max(0.75, min(1.35, pow(7.5 / wRef, 0.26)))
+        let base = 1.0 - 0.68 * level
+        let gain = (0.45 + 2.45 * level) * sizeScale
+        return max(0.24, base + gain * response)
     }
 
     /// Computes identical pressure- and optional velocity-driven brush widths for both the
@@ -106,7 +106,7 @@ enum BrushNib {
                 let travelRef = distance * referenceScale
                 if travelRef >= 0.02 {
                     let baseWidthRef = baseWidth * referenceScale
-                    let smoothLength: CGFloat = max(6.5, min(11.5, baseWidthRef * 1.2 + 5.0))
+                    let smoothLength: CGFloat = max(4.0, min(8.0, baseWidthRef * 0.95 + 3.0))
                     let blend = 1.0 - exp(-travelRef / smoothLength)
                     easedForce += (targetForce - easedForce) * blend
                 }
@@ -124,10 +124,8 @@ enum BrushNib {
             previousWidth = width
             widths.append(width)
         }
-        // V116 (#6): Cap the very first samples at the HOVER size so a firm
-        // touch-down at max sensitivity/thickness no longer pops in thicker than
-        // the previewed nib. Ramp grows quadratically over ~1.6 nib widths and
-        // lives here so Core Graphics & Metal stay 1:1 identical.
+        // V116 (#6) + V173: Cap start at HOVER size and gently taper the bristle exit on
+        // real strokes (> ~1.4 nib widths long) so Brush Pen strokes finish with a crisp tail.
         if applyHoverStartRamp && widths.count > 1 {
             let baseWidthRef = baseWidth * referenceScale
             let hoverWidth = max(0.05, baseWidth * widthFactor(pressure: 0, sensitivity: sensitivity, baseWidthRef: baseWidthRef))
@@ -137,12 +135,26 @@ enum BrushNib {
                 arc.append(arc[i - 1] + hypot(points[i].x - points[i - 1].x,
                                               points[i].y - points[i - 1].y))
             }
-            let rampLen = max(2.0, min(baseWidth * 1.6, (arc.last ?? 0) * 0.42))
+            let totalArc = arc.last ?? 0
+            let rampLen = max(2.0, min(baseWidth * 1.6, totalArc * 0.42))
             for i in widths.indices where arc[i] < rampLen {
                 let p = max(0, min(1, arc[i] / rampLen))
                 let eased = p * p * (3 - 2 * p)
                 let allowed = hoverWidth + (max(widths[i], hoverWidth) - hoverWidth) * eased
                 widths[i] = max(0.05, min(widths[i], allowed))
+            }
+            let minExitStrokeLen = max(3.0, baseWidth * 1.4)
+            if totalArc > minExitStrokeLen {
+                let exitLen = max(2.0, min(baseWidth * 1.65, totalArc * 0.24))
+                let exitFloor = max(0.05, hoverWidth * 0.72)
+                for i in widths.indices {
+                    let rem = totalArc - arc[i]
+                    guard rem < exitLen else { continue }
+                    let p = max(0, min(1, rem / exitLen))
+                    let eased = p * p * (3 - 2 * p)
+                    let allowed = exitFloor + (max(widths[i], exitFloor) - exitFloor) * eased
+                    widths[i] = max(0.05, min(widths[i], allowed))
+                }
             }
         }
         return widths

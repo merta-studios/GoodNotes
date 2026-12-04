@@ -123,11 +123,13 @@ final class MetalInkContext {
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
     let sampleCount: Int
+    let supportsTileBlend: Bool
     let colorPixelFormat: MTLPixelFormat = .bgra8Unorm
     let stencilPixelFormat: MTLPixelFormat = .stencil8
 
     // Render pipeline states (4x On-Chip Memoryless MSAA)
     let solidTrianglePipeline: MTLRenderPipelineState
+    let highlighterMultiplyPipeline: MTLRenderPipelineState?
     let sdfCapsulePipeline: MTLRenderPipelineState
     let crayonRibbonPipeline: MTLRenderPipelineState
     let stencilOnlyPipeline: MTLRenderPipelineState
@@ -150,6 +152,8 @@ final class MetalInkContext {
 
     /// Seamless 256x256 procedural cold-pressed paper tooth texture for the Option-A Crayon shader.
     let paperGrainTexture: MTLTexture
+    /// 1x1 white fallback texture when no page template texture is bound.
+    let templateDefaultTexture: MTLTexture
     let linearRepeatSampler: MTLSamplerState
     let linearClampSampler: MTLSamplerState
 
@@ -159,15 +163,18 @@ final class MetalInkContext {
             return nil
         }
         let resolvedSampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
+        let tileBlendSupported = device.supportsFamily(.apple2)
         let colorFormat: MTLPixelFormat = .bgra8Unorm
         let stencilFormat: MTLPixelFormat = .stencil8
         self.device = device
         self.commandQueue = queue
         self.sampleCount = resolvedSampleCount
+        self.supportsTileBlend = tileBlendSupported
 
         let library: MTLLibrary
         do {
             let options = MTLCompileOptions()
+            options.preprocessorMacros = ["HAS_TILE_BLEND": tileBlendSupported ? NSNumber(value: 1) : NSNumber(value: 0)]
             library = try device.makeLibrary(source: Self.mslSource, options: options)
         } catch {
             NSLog("MetalInkContext shader compile error: %@", "\(error)")
@@ -218,6 +225,9 @@ final class MetalInkContext {
         }
 
         self.solidTrianglePipeline = solid
+        self.highlighterMultiplyPipeline = tileBlendSupported
+            ? makePipeline(vertex: "solid_vertex", fragment: "highlighter_multiply_fragment", blending: false)
+            : nil
         self.sdfCapsulePipeline = capsule
         self.crayonRibbonPipeline = crayon
         self.stencilOnlyPipeline = stencilOnly
@@ -386,6 +396,18 @@ final class MetalInkContext {
             return nil
         }
         self.paperGrainTexture = grainTex
+
+        let defDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false
+        )
+        defDesc.usage = [.shaderRead]
+        defDesc.storageMode = .shared
+        guard let defTex = device.makeTexture(descriptor: defDesc) else {
+            return nil
+        }
+        var whiteBGRA: [UInt8] = [255, 255, 255, 255]
+        defTex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &whiteBGRA, bytesPerRow: 4)
+        self.templateDefaultTexture = defTex
     }
 
     /// Generates a seamless tileable 256x256 multi-frequency cold-pressed paper tooth texture
@@ -507,6 +529,7 @@ final class MetalInkContext {
     struct SolidVertexOut {
         float4 position [[position]];
         float4 color;
+        float2 paperPos;
     };
 
     vertex SolidVertexOut solid_vertex(
@@ -521,12 +544,46 @@ final class MetalInkContext {
         float4 c = unpackRGBA8(v.rgba8);
         c.a *= u.extraAlpha;
         out.color = float4(c.rgb * c.a, c.a);
+        out.paperPos = world.xy;
         return out;
     }
 
     fragment float4 solid_fragment(SolidVertexOut in [[stage_in]]) {
         return in.color;
     }
+
+    #if HAS_TILE_BLEND
+    fragment half4 highlighter_multiply_fragment(
+        SolidVertexOut in [[stage_in]],
+        half4 dst [[color(0)]],
+        texture2d<half> templateTex [[texture(0)]],
+        sampler samp [[sampler(0)]],
+        constant Uniforms& u [[buffer(1)]]
+    ) {
+        half a = clamp(half(in.color.a), half(0.0h), half(1.0h));
+        if (a <= half(0.002h)) {
+            discard_fragment();
+        }
+        half3 srcRGB = clamp(half3(in.color.rgb) / a, half3(0.0h), half3(1.0h));
+
+        float2 uv = float2(in.paperPos.x * u.pad0, in.paperPos.y * u.pad1);
+        bool inPage = (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f);
+        half3 tplRGB = inPage ? templateTex.sample(samp, clamp(uv, 0.0f, 1.0f)).rgb : half3(1.0h);
+
+        half dstA = clamp(dst.a, half(0.0h), half(1.0h));
+        half3 baseRGB = dst.rgb + tplRGB * (half(1.0h) - dstA);
+
+        // True Multiply on light paper/PDFs/images/text so dark ink & text stay crisp & dark;
+        // smooth non-darkening lift on very dark paper templates so highlights remain visible.
+        half luma = dot(baseRGB, half3(0.299h, 0.587h, 0.114h));
+        half3 mulFactor = mix(half3(1.0h), srcRGB, a);
+        half3 multiplied = baseRGB * mulFactor;
+        half3 darkLift = baseRGB + srcRGB * a * (half(1.0h) - baseRGB);
+        half darkMix = smoothstep(half(0.18h), half(0.36h), luma);
+        half3 outRGB = mix(darkLift, multiplied, darkMix);
+        return half4(outRGB, half(1.0h));
+    }
+    #endif
 
     // =========================================================================
     // 2. Stencil-Only Position Pass (Sticky-Note Clip Mask & Stencil-and-Cover Winding)
@@ -730,26 +787,32 @@ final class MetalInkContext {
         return fract((p3.xx + p3.yz) * p3.zy);
     }
 
-    inline float crayonWaxBlotchLayer(float2 pos, float cellScale, float seedOffset, float press) {
+    inline float crayonWaxBlotchLayer(
+        float2 pos, float cellScale, float seedOffset, float press, float edgeKeep
+    ) {
         float2 p = pos / cellScale + float2(seedOffset * 1.37f, -seedOffset * 0.91f);
         float2 ip = floor(p);
         float2 fp = fract(p);
         float accum = 0.0f;
+        float keepProb = mix(0.68f, 0.94f, press) * edgeKeep;
         for (int dy = -1; dy <= 1; dy++) {
             for (int dx = -1; dx <= 1; dx++) {
                 float2 cell = ip + float2(float(dx), float(dy));
                 float2 h = crayonHash22(cell + float2(seedOffset * 7.13f, seedOffset * 3.71f));
                 float2 h2 = crayonHash22(cell.yx + float2(19.3f, 41.7f));
-                // Leave ~16% of cells sparse at light pressure so white paper pores show through
-                if (h2.x > mix(0.74f, 0.96f, press)) {
+                if (h2.x > keepProb) {
                     continue;
                 }
-                float2 center = float2(float(dx), float(dy)) + mix(0.15f, 0.85f, h);
+                float2 center = float2(float(dx), float(dy)) + mix(0.14f, 0.86f, h);
                 float d = length(fp - center);
-                float radius = mix(0.36f, 0.64f, h2.y) * mix(0.84f, 1.08f, press);
-                float blob = 1.0f - smoothstep(radius * 0.48f, radius, d);
-                float density = mix(0.42f, 0.84f, fract(h.x * 7.31f + h.y * 11.17f)) * mix(0.68f, 1.0f, press);
-                float layerAlpha = clamp(blob * density, 0.0f, 0.92f);
+                float radius = mix(0.40f, 0.58f, h2.y) * mix(0.88f, 1.05f, press);
+                // Crisp-but-soft wax dab disc so overlapping circle boundaries remain clearly visible
+                float blob = 1.0f - smoothstep(radius * 0.68f, radius, d);
+                // Translucent per-circle wax density (~0.18-0.32 light, ~0.30-0.50 heavy)
+                // so 2-4 overlapping dabs darken naturally without saturating into a flat block!
+                float density = mix(0.17f, 0.31f, fract(h.x * 7.31f + h.y * 11.17f))
+                              * mix(0.85f, 1.52f, press);
+                float layerAlpha = clamp(blob * density, 0.0f, 0.54f);
                 accum = 1.0f - (1.0f - accum) * (1.0f - layerAlpha);
             }
         }
@@ -767,66 +830,61 @@ final class MetalInkContext {
         }
 
         // Three-octave rotated paper tooth sampling in canonical paper space (720pt = A5 width).
-        // Constant physical grain size regardless of pen width or zoom level!
-        float2 uv1 = in.paperPos * (1.0f / 21.0f) + float2(in.seed * 0.13f, in.seed * 0.29f);
+        float2 uv1 = in.paperPos * (1.0f / 20.0f) + float2(in.seed * 0.13f, in.seed * 0.29f);
         float2 rotPos = float2(
             in.paperPos.x * 0.7986f - in.paperPos.y * 0.6018f,
             in.paperPos.x * 0.6018f + in.paperPos.y * 0.7986f
         );
-        float2 uv2 = rotPos * (1.0f / 9.2f) + float2(in.seed * 0.41f, -in.seed * 0.19f);
+        float2 uv2 = rotPos * (1.0f / 8.5f) + float2(in.seed * 0.41f, -in.seed * 0.19f);
         float2 rotPos3 = float2(
             in.paperPos.x * 0.4226f + in.paperPos.y * 0.9063f,
             -in.paperPos.x * 0.9063f + in.paperPos.y * 0.4226f
         );
-        float2 uv3 = rotPos3 * (1.0f / 4.6f) + float2(-in.seed * 0.27f, in.seed * 0.37f);
+        float2 uv3 = rotPos3 * (1.0f / 4.2f) + float2(-in.seed * 0.27f, in.seed * 0.37f);
 
         float gCoarse = grainTex.sample(grainSampler, uv1).r;
         float gFine = grainTex.sample(grainSampler, uv2).r;
         float gMicro = grainTex.sample(grainSampler, uv3).r;
 
-        // Fine pebble wax response for narrow strokes (KLEIN <= ~3.2 pt):
         float strength = clamp(in.strength, 0.0f, 1.0f);
         float tilt = clamp(in.tilt, 0.0f, 1.0f);
-        float press = pow(strength, 0.72f);
+        float press = pow(strength, 0.75f);
 
         float leadWidth = clamp(in.leadWidth, 0.4f, 12.0f);
-        float wideMask = smoothstep(3.2f, 7.2f, leadWidth);
-        float toothBase = mix(gCoarse, gFine, mix(0.50f, 0.66f, press));
-        float tooth = mix(toothBase, gMicro, mix(0.28f, 0.42f, press));
+        float wideMask = smoothstep(3.6f, 5.2f, leadWidth);
 
-        float thinFloor = mix(0.45f, 0.54f, smoothstep(1.2f, 6.5f, leadWidth));
-        float tiltAtten = mix(0.10f, 0.02f, press) * tilt;
-        float waxFill = clamp(mix(thinFloor, 0.94f, pow(press, 0.78f)) * (1.0f - tiltAtten), 0.0f, 0.96f);
-
-        float valleyFill = mix(tooth, sqrt(max(0.0f, tooth)), press * 0.24f);
+        // 1. KLEIN (<= ~3.6 pt): Crisp stippled paper-grain dots even at maximum pressure
+        // (NEVER turns into a solid Fineliner line when pressing hard!).
+        float tooth = gCoarse * 0.16f + gFine * 0.44f + gMicro * 0.40f;
+        float thinFloor = mix(0.28f, 0.36f, smoothstep(1.0f, 4.0f, leadWidth));
+        float tiltAtten = mix(0.10f, 0.03f, press) * tilt;
+        // Cap waxFill at 0.72 so crisp white paper pores ALWAYS remain visible at 100% press.
+        float waxFill = clamp(mix(thinFloor, 0.72f, pow(press, 0.82f)) * (1.0f - tiltAtten), 0.0f, 0.74f);
         float threshold = 1.0f - waxFill;
-        float soft = mix(0.105f, 0.055f, press);
-        float finePigment = smoothstep(threshold - soft, threshold + soft * 0.75f, valleyFill);
-        float fineCoverage = clamp(finePigment * mix(0.84f, 0.99f, press), 0.0f, 0.99f);
+        float soft = mix(0.085f, 0.042f, press);
+        float finePigment = smoothstep(threshold - soft, threshold + soft * 0.65f, tooth);
+        float fineEdgeCrumble = (0.54f - tooth) * mix(0.28f, 0.16f, press);
+        float fineEdgeMask = 1.0f - smoothstep(0.66f, 1.0f, absAcross + fineEdgeCrumble);
+        fineEdgeMask *= (1.0f - smoothstep(0.965f, 1.0f, absAcross));
+        float fineCoverage = clamp(finePigment * mix(0.54f, 0.96f, press), 0.0f, 0.96f) * fineEdgeMask;
 
-        // Wide wax-blotch response (GROSS >= ~7.2 pt): overlapping soft-edged circular
-        // wax blobs in canonical paper coordinates with darker translucent overlaps and
-        // organic scalloped boundaries.
-        float blotchScaleA = mix(3.2f, 4.1f, smoothstep(6.0f, 10.0f, leadWidth));
-        float blotchScaleB = blotchScaleA * 0.74f;
-        float blotchA = crayonWaxBlotchLayer(in.paperPos, blotchScaleA, in.seed * 0.11f, press);
-        float blotchB = crayonWaxBlotchLayer(rotPos, blotchScaleB, -in.seed * 0.17f + 5.3f, press);
-        float blotchStack = 1.0f - (1.0f - blotchA) * (1.0f - blotchB * 0.85f);
-        // Subtle inner paper tooth inside each wax blotch without breaking its round silhouette
-        float innerTooth = mix(0.76f, 1.06f, mix(gFine, gMicro, 0.40f));
-        float blotchCoverage = clamp(blotchStack * innerTooth * (1.0f - tiltAtten * 0.7f), 0.0f, 0.98f);
+        // 2. GROSS (>= ~5.2 pt): Field of overlapping translucent circular wax blotches with
+        // visibly darker lens intersections and organic circular scalloped edges.
+        float blotchScaleA = mix(3.5f, 4.3f, smoothstep(4.5f, 9.5f, leadWidth));
+        float blotchScaleB = blotchScaleA * 0.83f;
+        float blotchScaleC = blotchScaleA * 1.17f;
+        // Taper circle survival probability near the stroke edge so individual round dabs
+        // bulge organically without a hard flat ribbon clip.
+        float edgeKeep = 1.0f - smoothstep(0.38f, 0.92f, absAcross);
+        float blotchA = crayonWaxBlotchLayer(in.paperPos, blotchScaleA, in.seed * 0.11f, press, edgeKeep);
+        float blotchB = crayonWaxBlotchLayer(rotPos, blotchScaleB, -in.seed * 0.17f + 5.3f, press, edgeKeep);
+        float blotchC = crayonWaxBlotchLayer(rotPos3, blotchScaleC, in.seed * 0.23f + 11.7f, press, edgeKeep);
+        float blotchStack = 1.0f - (1.0f - blotchA) * (1.0f - blotchB) * (1.0f - blotchC * 0.78f);
+        float innerTooth = mix(0.84f, 1.05f, mix(gFine, gMicro, 0.45f));
+        float blotchSoftClip = 1.0f - smoothstep(0.95f, 1.0f, absAcross);
+        float blotchCoverage = clamp(blotchStack * innerTooth * (1.0f - tiltAtten * 0.6f), 0.0f, 0.94f) * blotchSoftClip;
 
-        float pigmentCoverage = mix(fineCoverage, blotchCoverage, wideMask);
-
-        // Organic edge crumble: crisp grain edge on narrow lines, scalloped wax-blob edge on wide lines.
-        float grainJitter = (0.5f - tooth) * mix(0.06f, 0.10f, smoothstep(0.8f, 4.0f, leadWidth));
-        float blobEdgeJitter = (0.45f - blotchStack) * 0.26f;
-        float edgeJitter = mix(grainJitter, blobEdgeJitter, wideMask);
-        float edgeStart = mix(0.92f, 0.78f, wideMask);
-        float edgeMask = 1.0f - smoothstep(edgeStart, 1.0f, absAcross + edgeJitter);
-        edgeMask *= (1.0f - smoothstep(0.975f, 1.0f, absAcross));
-
-        float coverage = clamp(pigmentCoverage, 0.0f, 0.99f) * edgeMask;
+        float coverage = mix(fineCoverage, blotchCoverage, wideMask);
         float a = clamp(in.color.a * coverage, 0.0f, 1.0f);
         if (a <= 0.004f) {
             discard_fragment();

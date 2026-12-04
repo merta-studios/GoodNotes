@@ -7,17 +7,26 @@ enum FountainNib {
     /// Canonical reference page width (points) used for zoom-invariant velocity calculations.
     static let referencePageWidth: CGFloat = 768
 
+    /// Classic calligraphic nib slant (~-34°) so downstrokes are rich and cross-strokes stay crisp.
+    static let restingNibAngle: CGFloat = -0.59
+
+    @inline(__always)
+    static func resolvedAngle(rotates: Bool, roll: CGFloat) -> CGFloat {
+        rotates ? (roll + restingNibAngle) : restingNibAngle
+    }
+
     static func widthFactor(force: CGFloat, sensitivity: Int, baseWidthRef: CGFloat = 9.0) -> CGFloat {
-        // Match BrushNib's expressive pressure response (saturating near 0.68 of
-        // Apple Pencil's maximumPossibleForce) while keeping thick nibs balanced.
-        let level = CGFloat(max(0, min(4, sensitivity))) / 4
-        let normalized = min(1, max(0, force) / 0.68)
-        let response = pow(normalized, 1.10)
+        // Real metal fountain pen nibs flex proportionally around the user's chosen mm size:
+        // feather-light upstrokes stay crisp (~0.64x–0.84x) and firm downstrokes swell expressively
+        // (~1.38x–2.05x) without ballooning thin nibs into bloated blobs.
+        let level = CGFloat(max(0, min(4, sensitivity))) / 4.0
+        let normalized = min(1, max(0, force) / 0.72)
+        let response = pow(normalized, 1.18)
         let wRef = max(0.5, baseWidthRef)
-        let sizeScale = max(0.40, min(2.05, pow(9.0 / wRef, 0.42)))
-        let base = 1.0 - 0.35 * level
-        let gain = (1.2 + 9.8 * level) * sizeScale
-        return max(0.20, base + gain * response)
+        let sizeScale = max(0.75, min(1.30, pow(6.0 / wRef, 0.25)))
+        let base = 1.0 - 0.36 * level
+        let gain = (0.28 + 1.05 * level) * sizeScale
+        return max(0.32, base + gain * response)
     }
 
     /// V98 (#2) / V105 (#3) / V106 (#1): Speed-to-force curve where `speedEffect` (0...100%)
@@ -111,18 +120,15 @@ enum FountainNib {
               points.count == rolls.count else { return [] }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
-        let minor: CGFloat = 1 - 0.62 * oval // Round to flat calligraphic ellipse, body AND caps.
-        // V116 (#6): Shorter, shallower tip taper. Previously a sharp tip (100 %)
-        // started at 18 % width and stayed thin for a long run-in, which made the
-        // hover look wrong and the first millimeters of ink far too thin.
-        let minEndTaper: CGFloat = max(0.52, 1.0 - tip * 0.42)
+        let minor: CGFloat = 1 - 0.68 * oval // Round to authentic chisel calligraphic ellipse.
+        let minEndTaper: CGFloat = max(0.32, 1.0 - tip * 0.62)
 
         if points.count == 1 {
             let initialTaper: CGFloat = taperStart ? minEndTaper : 1.0
             let baseWidthRef = baseWidth * referenceScale
             let diameter = baseWidth * widthFactor(force: forces[0], sensitivity: pressure, baseWidthRef: baseWidthRef) * initialTaper
             let radius = max(0.35, diameter) / 2
-            let angle = rotates ? rolls[0] : 0
+            let angle = resolvedAngle(rotates: rotates, roll: rolls[0])
             let c = cos(angle), s = sin(angle)
             var poly: [CGPoint] = []
             poly.reserveCapacity(24)
@@ -141,7 +147,7 @@ enum FountainNib {
                                                  points[i].y - points[i - 1].y))
         }
         let total = length[length.count - 1]
-        let nominalCapLength = max(1.6, baseWidth * (0.40 + tip * 0.85))
+        let nominalCapLength = max(1.8, baseWidth * (0.45 + tip * 0.95))
         let effectiveCapLength = taperEnd
             ? min(nominalCapLength, max(1.5, total * 0.35))
             : nominalCapLength
@@ -160,12 +166,12 @@ enum FountainNib {
                 var factor: CGFloat = 1.0
                 if taperStart {
                     let p = max(0, min(1, length[i] / max(0.5, effectiveCapLength)))
-                    let startFactor = minEndTaper + (1.0 - minEndTaper) * pow(p, 0.75)
+                    let startFactor = minEndTaper + (1.0 - minEndTaper) * pow(p, 0.72)
                     factor = min(factor, startFactor)
                 }
                 if taperEnd {
                     let p = max(0, min(1, (total - length[i]) / max(0.5, effectiveCapLength)))
-                    let endFactor = minEndTaper + (1.0 - minEndTaper) * pow(p, 0.75)
+                    let endFactor = minEndTaper + (1.0 - minEndTaper) * pow(p, 0.72)
                     factor = min(factor, endFactor)
                 }
                 taper = factor
@@ -173,7 +179,7 @@ enum FountainNib {
                 taper = 1
             }
             let major = max(0.35, diameter * taper) / 2
-            let angle = rotates ? rolls[i] : 0
+            let angle = resolvedAngle(rotates: rotates, roll: rolls[i])
             let c = cos(angle), s = sin(angle)
             var current: [CGPoint] = []
             current.reserveCapacity(24)
@@ -217,7 +223,7 @@ enum FountainNib {
             if i > 0 {
                 let travelRef = travel * referenceScale
                 if travelRef >= 0.02 {
-                    let smoothLength: CGFloat = max(6.5, min(11.5, baseWidthRef * 1.2 + 5.0))
+                    let smoothLength: CGFloat = max(3.5, min(7.0, baseWidthRef * 0.9 + 2.8))
                     let blend = 1.0 - exp(-travelRef / smoothLength)
                     easedForce += (targetForce - easedForce) * blend
                 }

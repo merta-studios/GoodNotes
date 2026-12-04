@@ -389,6 +389,14 @@ final class MetalPageScene {
     }
 
     private(set) var pageAspect: CGFloat = InkGeometry.pageAspect
+    /// V173: Active page template / PDF used by tile-memory Multiply highlighters.
+    var pageTemplate: PageTemplateDescriptor? {
+        didSet {
+            if oldValue != pageTemplate {
+                sceneVersion &+= 1
+            }
+        }
+    }
     /// V151 (#4): Physical page width (mm) used for every width conversion in this
     /// scene. Offscreen snapshots of non-active pages set an override; the main
     /// scene leaves it nil so it always follows the document's active page
@@ -1150,20 +1158,35 @@ final class MetalPageScene {
                 }
             }
 
-            // 6. Stencil-Protected Translucent Triangles (Highlighter & Revealed Tape — 0 double alpha!)
+            // 6. Stencil-Protected Translucent Triangles (Highlighter with True Multiply & Revealed Tape — 0 double alpha!)
             if !entry.stencilTriangles.isEmpty {
                 flushBatch()
+                let useMultiply = entry.isHighlighter && ctx.supportsTileBlend && ctx.highlighterMultiplyPipeline != nil
+                let pipeline = useMultiply ? ctx.highlighterMultiplyPipeline! : ctx.solidTrianglePipeline
+                let invRefW = Float(1.0 / max(1e-4, referenceSize.width))
+                let invRefH = Float(1.0 / max(1e-4, referenceSize.height))
+                let tplTex: MTLTexture? = useMultiply
+                    ? (pageTemplate.flatMap { MetalTextureCache.shared.templateTexture(for: $0, device: ctx.device) }
+                        ?? ctx.templateDefaultTexture)
+                    : nil
                 if clippedToNote {
                     // Ensure low bits inside this stroke's bounds are 0 (Bit 7 stays 1!).
                     clearLowStencilInRect(entry.bounds, model: modelMatrix)
                     if let (buf, off) = arena.appendSolidVertices(entry.stencilTriangles, translation: t) {
-                        enc.setRenderPipelineState(ctx.solidTrianglePipeline)
+                        enc.setRenderPipelineState(pipeline)
                         enc.setDepthStencilState(ctx.dsHighlighterClipped)
                         enc.setStencilReferenceValue(0x80)
                         baseUniforms.modelTransform = modelMatrix
                         baseUniforms.extraAlpha = extraAlpha
+                        baseUniforms.pad0 = invRefW
+                        baseUniforms.pad1 = invRefH
                         enc.setVertexBuffer(buf, offset: off, index: 0)
                         enc.setVertexBytes(&baseUniforms, length: MemoryLayout<MetalUniforms>.stride, index: 1)
+                        if let tplTex {
+                            enc.setFragmentBytes(&baseUniforms, length: MemoryLayout<MetalUniforms>.stride, index: 1)
+                            enc.setFragmentTexture(tplTex, index: 0)
+                            enc.setFragmentSamplerState(ctx.linearClampSampler, index: 0)
+                        }
                         enc.drawPrimitives(type: .triangle, vertexStart: 0,
                                            vertexCount: entry.stencilTriangles.count)
                     }
@@ -1175,13 +1198,20 @@ final class MetalPageScene {
                         highlighterStencilCounter = 1
                     }
                     if let (buf, off) = arena.appendSolidVertices(entry.stencilTriangles, translation: t) {
-                        enc.setRenderPipelineState(ctx.solidTrianglePipeline)
+                        enc.setRenderPipelineState(pipeline)
                         enc.setDepthStencilState(ctx.dsHighlighterUnclipped)
                         enc.setStencilReferenceValue(highlighterStencilCounter)
                         baseUniforms.modelTransform = modelMatrix
                         baseUniforms.extraAlpha = extraAlpha
+                        baseUniforms.pad0 = invRefW
+                        baseUniforms.pad1 = invRefH
                         enc.setVertexBuffer(buf, offset: off, index: 0)
                         enc.setVertexBytes(&baseUniforms, length: MemoryLayout<MetalUniforms>.stride, index: 1)
+                        if let tplTex {
+                            enc.setFragmentBytes(&baseUniforms, length: MemoryLayout<MetalUniforms>.stride, index: 1)
+                            enc.setFragmentTexture(tplTex, index: 0)
+                            enc.setFragmentSamplerState(ctx.linearClampSampler, index: 0)
+                        }
                         enc.drawPrimitives(type: .triangle, vertexStart: 0,
                                            vertexCount: entry.stencilTriangles.count)
                     }

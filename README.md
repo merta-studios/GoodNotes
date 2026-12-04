@@ -1,14 +1,31 @@
-# GoodNotesBetaV172 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV173 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV172.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV172.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV173.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV173.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 173
+
+- **Buntstift (`MetalInkShaders`, `PencilGrain`):**
+  - Schmale Striche bleiben auch bei vollem Druck fein gekörnt mit sichtbaren Papierporen (kein Fineliner-Effekt); breite Striche (`wideMask` ab `3.6–5.2 pt`) zeichnen über 3 Ebenen halbtransparente, sich überlappende runde Wachstupfer mit organischem Ausfransen am Rand.
+- **Füller & Pinsel (`FountainNib`, `BrushNib`, `MetalStrokeTessellator`):**
+  - Füller mit proportionalem Druck-Flex (`~0.64×–2.05×`), standardmäßiger kalligrafischer Federneigung (`restingNibAngle = -0.59`), schärferen Enden (`minEndTaper >= 0.32`), engerer Glättung und lückenlosen `Hull(prevPoly ∪ currPoly)`-Bändern (`appendConvexHullFan`); Pinsel mit ausgewogener Größenskalierung (`~0.32×–3.2×`) und Flick-Taper am Strichende.
+- **Textmarker (`MetalInkShaders`, `MetalStrokeTessellator`, `MetalPageScene`, `MetalVectorCanvasView`, `NotebookView`):**
+  - Echter Apple-Silicon-Tile-Memory-Multiply (`highlighterMultiplyPipeline` mit `[[color(0)]]`) über gecachte Papier-/PDF-Vorlagen (`MetalTextureCache.templateTexture`) und CG-`.multiply` in `renderInk`.
+- **Zoom-Ansicht, Hover, Squeeze & Formerkennung (`NotebookView`, `ShapeRecognition`):**
+  - `fitOrientedOval` erkennt Kreise bis `aspectRatio <= 1.22`.
+  - `beginZoomAreaPencilTouch` führt die grüne Box in der oberen Übersicht bei jedem Strichstart automatisch wieder ins Sichtfeld; `ensureZoomBoxVisibleInOverview` bereinigt veraltete Settle-/Jump-Flags bei `attempt == 0`.
+  - Die Stift-Hover-Vorschau verschwindet bei Strichbeginn sofort ohne Verzögerung; die Squeeze-Leiste bleibt über der geöffneten Seitenleiste (`bounds.minX`).
+- **Popovers, Bar-1-Tabs, Seiten & Gliederung (`EraserControls`, `NotebookView`, `DynamicPointDeletePopover`, `PagesSidebarView`):**
+  - Globales Schließen offener Popovers bei jedem Tap/Ziehen außerhalb von Popover und eigenem Öffner-Button.
+  - Bar-1-Tabs lassen sich nun auch vor Position `0` ziehen, nutzen kompaktere Abstände mit transparent-schwarzem Hover-/Klick-Feedback und öffnen beim Tippen auf den aktiven Tab oder Pfeil ein erweitertes Menü mit Live-Titel-Textfeld und leerem `Dokument bearbeiten`-Modal.
+  - Natives `UIAlertController` für Seitenlöschung mit sauberer Lösch-Animation (obere Seiten bleiben stehen, untere gleiten nach), korrigierte Gliederungs-Texte, linke Vorschaubilder mit grünem Tap-Blitz in `OutlineRowView`, sowie verlässliche Sidebar-Zentrierung und aktive Synchronisation nach Seitenverschiebung.
 
 ## Neu in Version 172
 
