@@ -738,9 +738,10 @@ struct NotebookPage: Codable {
     var template: PageTemplateDescriptor = .defaultBlankA5
     var strokes: [InkStroke] = []
     var isBookmarked: Bool = false
+    var outlineTitle: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, widthMillimeters, heightMillimeters, template, strokes, isBookmarked
+        case id, widthMillimeters, heightMillimeters, template, strokes, isBookmarked, outlineTitle
     }
 
     init(id: UUID = UUID(),
@@ -748,22 +749,25 @@ struct NotebookPage: Codable {
          heightMillimeters: Double = 210,
          template: PageTemplateDescriptor = .defaultBlankA5,
          strokes: [InkStroke] = [],
-         isBookmarked: Bool = false) {
+         isBookmarked: Bool = false,
+         outlineTitle: String? = nil) {
         self.id = id
         self.widthMillimeters = widthMillimeters
         self.heightMillimeters = heightMillimeters
         self.template = template
         self.strokes = strokes
         self.isBookmarked = isBookmarked
+        self.outlineTitle = outlineTitle
     }
 
-    init(id: UUID = UUID(), strokes: [InkStroke], template: PageTemplateDescriptor, isBookmarked: Bool = false) {
+    init(id: UUID = UUID(), strokes: [InkStroke], template: PageTemplateDescriptor, isBookmarked: Bool = false, outlineTitle: String? = nil) {
         self.id = id
         self.widthMillimeters = template.widthMillimeters
         self.heightMillimeters = template.heightMillimeters
         self.template = template
         self.strokes = strokes
         self.isBookmarked = isBookmarked
+        self.outlineTitle = outlineTitle
     }
 
     init(from decoder: Decoder) throws {
@@ -774,6 +778,7 @@ struct NotebookPage: Codable {
         template = (try? c.decodeIfPresent(PageTemplateDescriptor.self, forKey: .template)) ?? .defaultBlankA5
         strokes = (try? c.decodeIfPresent([InkStroke].self, forKey: .strokes)) ?? []
         isBookmarked = (try? c.decodeIfPresent(Bool.self, forKey: .isBookmarked)) ?? false
+        outlineTitle = try? c.decodeIfPresent(String.self, forKey: .outlineTitle)
     }
 
     static func make(from template: PageTemplateDescriptor) -> NotebookPage {

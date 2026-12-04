@@ -46,7 +46,7 @@ enum PagesDisplayMode: String, CaseIterable {
 /// - `PenPaletteViewController`-style long-press drag-and-drop reordering with live empty-gap spring animations
 /// - Dedicated Multi-Select mode with wide Liquid Glass "Alle auswählen"/"Alle abwählen" pill,
 ///   green checkmark exit button, placeholder icon+label action bar, and bottom-centered circular checkboxes.
-final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewDelegate {
+final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewDelegate, UITableViewDataSource, UITableViewDelegate {
     var onClose: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
     var onSelectPage: ((Int) -> Void)?
@@ -65,6 +65,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     var onChangeTemplate: ((Int) -> Void)?
     /// Opens the custom speech-bubble page menu anchored cleanly beside the card.
     var onRequestPageMenu: ((Int, UIView, UIView) -> Void)?
+    /// Dismisses any open popover when starting a drag reorder in the sidebar.
+    var onBeginDrag: (() -> Void)?
+    /// Renames or removes a page's outline entry from the "Gliederung" tab.
+    var onRenameOutline: ((Int, String) -> Void)?
+    var onDeleteOutline: ((Int) -> Void)?
 
     /// Host view controller used to present the delete confirmation alert.
     weak var hostViewController: UIViewController?
@@ -118,6 +123,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let template: PageTemplateDescriptor
         let strokes: [InkStroke]
         let isBookmarked: Bool
+        let outlineTitle: String?
     }
 
     private struct ThumbCacheKey: Hashable {
@@ -170,6 +176,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private let sectionBodyClipContainer = UIView()
     private let pagesBodyContainer = UIView()
     private let outlineBodyContainer = UIView()
+    private let outlineTableView = UITableView(frame: .zero, style: .plain)
+    private var outlineEntries: [(pageIndex: Int, title: String)] = []
     private let outlineEmptyLabel = UILabel()
     private var lastRenderedSegmentIndex: Int = 0
     private var sectionSlideToken: UInt64 = 0
@@ -301,6 +309,15 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         outlineEmptyLabel.numberOfLines = 0
         outlineBodyContainer.addSubview(outlineEmptyLabel)
 
+        outlineTableView.backgroundColor = .clear
+        outlineTableView.separatorInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        outlineTableView.separatorColor = AppTheme.border
+        outlineTableView.dataSource = self
+        outlineTableView.delegate = self
+        outlineTableView.tableFooterView = UIView()
+        outlineTableView.isHidden = true
+        outlineBodyContainer.addSubview(outlineTableView)
+
         // Scrollable Grid Container inside `pagesBodyContainer`
         gridScrollView.backgroundColor = .clear
         gridScrollView.alwaysBounceVertical = true
@@ -367,6 +384,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         filterMode = .allPages
         unbookmarkedWhileFiltered.removeAll()
         filterButton.menu = buildFilterMenu()
+        updateFilterButtonTitle()
         displayButton.menu = buildDisplayMenu()
         pendingCenterPageIndex = mostVisiblePageIndex
         updateModeVisibility()
@@ -387,7 +405,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 revision: rev,
                 template: pages[i].template,
                 strokes: pages[i].strokes,
-                isBookmarked: pages[i].isBookmarked))
+                isBookmarked: pages[i].isBookmarked,
+                outlineTitle: pages[i].outlineTitle))
         }
         pageSummaries = nextSummaries
         activePageIndex = clampedActive
@@ -395,6 +414,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let nextVisible = computeDisplayedModelIndices()
         let structureChanged = (nextVisible != displayedModelIndices) || (cardViews.count != nextVisible.count)
         displayedModelIndices = nextVisible
+        reloadOutlineEntries()
 
         if draggingCard == nil {
             if structureChanged {
@@ -455,6 +475,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         layer.shadowOpacity = (isSheetPresentation || isWindowPresentation) ? 0 : 0.08
     }
 
+    private func updateFilterButtonTitle() {
+        filterButton.setTitleText(filterMode.title)
+        setNeedsLayout()
+    }
+
     private func buildFilterMenu() -> UIMenu {
         let allAction = UIAction(
             title: FilterMode.allPages.title,
@@ -463,6 +488,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             guard let self else { return }
             self.filterMode = .allPages
             self.unbookmarkedWhileFiltered.removeAll()
+            self.updateFilterButtonTitle()
             self.filterButton.menu = self.buildFilterMenu()
             self.applyFilterChange()
         }
@@ -473,6 +499,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             guard let self else { return }
             self.filterMode = .bookmarksOnly
             self.unbookmarkedWhileFiltered.removeAll()
+            self.updateFilterButtonTitle()
             self.filterButton.menu = self.buildFilterMenu()
             self.applyFilterChange()
         }
@@ -505,13 +532,18 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 self.displayMode = mode
                 PagesDisplayMode.persisted = mode
                 self.displayButton.menu = self.buildDisplayMenu()
-                self.displayButton.menu = self.buildDisplayMenu()
-                UIView.performWithoutAnimation {
-                    self.onDisplayModeChanged?(mode)
-                    self.refreshAllCards()
-                    self.setNeedsLayout()
-                    self.layoutIfNeeded()
-                    self.centerPageCard(at: self.activePageIndex, animated: false)
+                // Defer reparenting to the next runloop so UIContextMenuInteraction finishes
+                // restoring `displayButton` from its portal before moving into/out of `.window`.
+                DispatchQueue.main.async {
+                    self.displayButton.alpha = self.sidebarControlsLocked ? 0.38 : 1
+                    self.displayButton.isHidden = false
+                    UIView.performWithoutAnimation {
+                        self.onDisplayModeChanged?(mode)
+                        self.refreshAllCards()
+                        self.setNeedsLayout()
+                        self.layoutIfNeeded()
+                        self.centerPageCard(at: self.activePageIndex, animated: false)
+                    }
                 }
             }
         }
@@ -621,7 +653,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             revision: s.revision,
             template: s.template,
             strokes: s.strokes,
-            isBookmarked: nextState
+            isBookmarked: nextState,
+            outlineTitle: s.outlineTitle
         )
         if let card = cardViews.first(where: { $0.pageIndex == modelIdx }) {
             card.isBookmarked = nextState
@@ -646,6 +679,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             card.pageIndex = modelIdx
             card.configure(
                 pageNumber: modelIdx + 1,
+                outlineTitle: summary.outlineTitle,
                 aspectRatio: summary.template.aspectRatio,
                 isActive: modelIdx == activePageIndex,
                 isMultiSelect: selecting,
@@ -991,6 +1025,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
         switch recognizer.state {
         case .began:
+            onBeginDrag?()
             guard let hitIdx = cardViews.firstIndex(where: { $0.frame.contains(locInScroll) }) else { return }
             let card = cardViews[hitIdx]
             dragOriginIndex = hitIdx
@@ -1255,8 +1290,115 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                                        width: max(80, w - (pad + 8) * 2), height: 48)
         outlineEmptyLabel.frame = CGRect(x: pad + 8, y: localBody.midY - 24,
                                          width: max(80, w - (pad + 8) * 2), height: 48)
+        outlineTableView.frame = localBody
 
         layoutGridCards()
+    }
+
+    // MARK: - Gliederung (Outline) Tab Table
+
+    private func reloadOutlineEntries() {
+        outlineEntries = pageSummaries.compactMap { summary in
+            guard let title = summary.outlineTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty else { return nil }
+            return (summary.index, title)
+        }
+        let hasEntries = !outlineEntries.isEmpty
+        outlineEmptyLabel.isHidden = hasEntries
+        outlineTableView.isHidden = !hasEntries
+        outlineTableView.reloadData()
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        outlineEntries.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let reuseID = "OutlineRowCell"
+        let cell = tableView.dequeueReusableCell(withIdentifier: reuseID)
+            ?? UITableViewCell(style: .value1, reuseIdentifier: reuseID)
+        let entry = outlineEntries[indexPath.row]
+        cell.backgroundColor = .clear
+        cell.textLabel?.text = entry.title
+        cell.textLabel?.font = AppTheme.futuraDemi(14.5)
+        cell.textLabel?.textColor = (entry.pageIndex == activePageIndex) ? AppTheme.penSelection : AppTheme.ink
+        cell.textLabel?.lineBreakMode = .byTruncatingTail
+        cell.detailTextLabel?.text = "S. \(entry.pageIndex + 1)"
+        cell.detailTextLabel?.font = AppTheme.futuraMedium(12.5)
+        cell.detailTextLabel?.textColor = AppTheme.muted
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        46
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard outlineEntries.indices.contains(indexPath.row) else { return }
+        let idx = outlineEntries[indexPath.row].pageIndex
+        if let cell = tableView.cellForRow(at: indexPath) {
+            onInteraction?(cell, false)
+        }
+        onSelectPage?(idx)
+    }
+
+    func tableView(_ tableView: UITableView,
+                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard outlineEntries.indices.contains(indexPath.row) else { return nil }
+        let entry = outlineEntries[indexPath.row]
+        let deleteAct = UIContextualAction(style: .destructive, title: "Entfernen") { [weak self] _, _, done in
+            self?.onDeleteOutline?(entry.pageIndex)
+            done(true)
+        }
+        let renameAct = UIContextualAction(style: .normal, title: "Umbenennen") { [weak self] _, _, done in
+            self?.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
+            done(true)
+        }
+        renameAct.backgroundColor = AppTheme.penSelection
+        return UISwipeActionsConfiguration(actions: [deleteAct, renameAct])
+    }
+
+    func tableView(_ tableView: UITableView,
+                   contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
+        guard outlineEntries.indices.contains(indexPath.row) else { return nil }
+        let entry = outlineEntries[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            let rename = UIAction(title: "Umbenennen", image: UIImage(systemName: "pencil")) { _ in
+                self?.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
+            }
+            let remove = UIAction(title: "Aus Gliederung entfernen",
+                                  image: UIImage(systemName: "trash"),
+                                  attributes: .destructive) { _ in
+                self?.onDeleteOutline?(entry.pageIndex)
+            }
+            return UIMenu(children: [rename, remove])
+        }
+    }
+
+    private func promptRenameOutline(pageIndex: Int, currentTitle: String) {
+        let presenter = hostViewController ?? nearestViewController()
+        let alert = UIAlertController(
+            title: "Gliederungspunkt umbenennen",
+            message: nil,
+            preferredStyle: .alert)
+        alert.addTextField { tf in
+            tf.placeholder = "Unbenannt"
+            tf.text = currentTitle
+            tf.autocapitalizationType = .sentences
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self, weak alert] _ in
+            let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if text.isEmpty {
+                self?.onDeleteOutline?(pageIndex)
+            } else {
+                self?.onRenameOutline?(pageIndex, text)
+            }
+        })
+        presenter?.present(alert, animated: true)
     }
 
     private func layoutGridCards() {
@@ -1366,6 +1508,14 @@ private final class GreenSidebarPillButton: UIButton {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:showsArrow:)") }
+
+    func setTitleText(_ title: String) {
+        var cfg = configuration
+        var titleAttr = AttributedString(title)
+        titleAttr.font = AppTheme.futuraDemi(11.5)
+        cfg?.attributedTitle = titleAttr
+        configuration = cfg
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
@@ -1601,6 +1751,7 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
     private let bookmarkButton = UIButton(type: .custom)
     private let bookmarkIconView = UIImageView()
     private let pageNumberLabel = UILabel()
+    private let outlineLabel = UILabel()
     private let menuChevronButton = UIButton(type: .system)
     private let selectBadge = SelectionCircleBadge(frame: .zero)
     private var cachedThumbPatchLuma: CGFloat?
@@ -1654,6 +1805,15 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         pageNumberLabel.isUserInteractionEnabled = false
         addSubview(pageNumberLabel)
 
+        outlineLabel.font = AppTheme.futuraMedium(9.5)
+        outlineLabel.textColor = AppTheme.muted
+        outlineLabel.textAlignment = .left
+        outlineLabel.lineBreakMode = .byTruncatingTail
+        outlineLabel.numberOfLines = 1
+        outlineLabel.isHidden = true
+        outlineLabel.isUserInteractionEnabled = false
+        addSubview(outlineLabel)
+
         // V116 (#9): Thin, chrome-free down arrow — no background tile, no press/hover
         // animation; it only turns blue on hover & touch (see `refreshChevronAppearance`).
         let chevronCfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .light)
@@ -1699,6 +1859,7 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func configure(pageNumber: Int,
+                   outlineTitle: String? = nil,
                    aspectRatio: CGFloat,
                    isActive: Bool,
                    isMultiSelect: Bool,
@@ -1708,6 +1869,9 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         self.aspectRatio = max(0.25, min(4.0, aspectRatio))
         self.canDelete = canDelete
         pageNumberLabel.text = "\(pageNumber)"
+        let trimmed = outlineTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        outlineLabel.text = trimmed
+        outlineLabel.isHidden = trimmed.isEmpty
         isActivePage = isActive
         isMultiSelectMode = isMultiSelect
         isMultiSelected = isSelected
@@ -2014,14 +2178,9 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         selectBadge.bounds = CGRect(origin: .zero, size: CGSize(width: badgeSide, height: badgeSide))
         selectBadge.center = CGPoint(x: round(thumbRect.midX), y: badgeY + badgeSide * 0.5)
 
-        // Page number & downward chevron sit cleanly underneath the invisible A5 frame
+        // Page number, optional tiny outline title, & downward chevron sit cleanly underneath the A5 frame
         let footerY = a5Box.maxY + borderGap
         let chevronW: CGFloat = 26
-        pageNumberLabel.frame = CGRect(
-            x: a5Box.minX,
-            y: footerY,
-            width: max(20, a5Box.width - chevronW - 2),
-            height: footerH)
         let chevRect = CGRect(
             x: a5Box.maxX - chevronW + 4,
             y: footerY - 2,
@@ -2029,6 +2188,25 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
             height: footerH + 4)
         menuChevronButton.bounds = CGRect(origin: .zero, size: chevRect.size)
         menuChevronButton.center = CGPoint(x: chevRect.midX, y: chevRect.midY)
+
+        if outlineLabel.isHidden {
+            pageNumberLabel.frame = CGRect(
+                x: a5Box.minX,
+                y: footerY,
+                width: max(20, a5Box.width - chevronW - 2),
+                height: footerH)
+        } else {
+            let numW = min(max(12, ceil(pageNumberLabel.sizeThatFits(CGSize(width: 60, height: footerH)).width)),
+                           max(12, a5Box.width - chevronW - 6))
+            pageNumberLabel.frame = CGRect(x: a5Box.minX, y: footerY, width: numW, height: footerH)
+            let outlineX = pageNumberLabel.frame.maxX + 4
+            let outlineMaxX = chevRect.minX - 2
+            let outlineW = outlineMaxX - outlineX
+            outlineLabel.font = AppTheme.futuraMedium(w < 100 ? 8.5 : 9.5)
+            outlineLabel.frame = outlineW > 8
+                ? CGRect(x: outlineX, y: footerY + 0.5, width: outlineW, height: footerH)
+                : .zero
+        }
     }
 }
 

@@ -75,15 +75,23 @@ final class BarContainerView: UIView {
     weak var preparedToolsScroll: UIScrollView?
     /// V102 (#14): Unified Bar 2 horizontal scroll view active in compact multitasking widths.
     weak var bar2ScrollView: UIScrollView?
+    /// V170 (#16): Bar 1 horizontal scrolling tabs container behind Home.
+    weak var bar1TabsScrollView: UIScrollView?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
         if let bar2Scroll = bar2ScrollView, !bar2Scroll.isHidden, bar2Scroll.isScrollEnabled {
-            // Check buttons OUTSIDE bar2Scroll (e.g. Bar 1 Home button) first, then let
-            // bar2Scroll clip and dispatch taps/scroll gestures cleanly inside its viewport.
+            // Check buttons OUTSIDE bar2Scroll (e.g. Bar 1 Home button) first, then Bar 1 tabs,
+            // then let bar2Scroll clip and dispatch taps/scroll gestures cleanly inside its viewport.
             for button in extraButtons where !button.isHidden && !button.isDescendant(of: bar2Scroll) {
                 let local = button.convert(point, from: self)
                 if button.bounds.contains(local) { return button.hitTest(local, with: event) }
+            }
+            if let tabsScroll = bar1TabsScrollView, !tabsScroll.isHidden {
+                let localTabs = tabsScroll.convert(point, from: self)
+                if tabsScroll.bounds.contains(localTabs) {
+                    return tabsScroll.hitTest(localTabs, with: event) ?? tabsScroll
+                }
             }
             let localScroll = bar2Scroll.convert(point, from: self)
             if bar2Scroll.bounds.contains(localScroll) {
@@ -94,6 +102,12 @@ final class BarContainerView: UIView {
         for button in ([lassoButton, penButton, eraserButton].compactMap({ $0 }) + extraButtons) where !button.isHidden {
             let local = button.convert(point, from: self)
             if button.bounds.contains(local) { return button.hitTest(local, with: event) }
+        }
+        if let tabsScroll = bar1TabsScrollView, !tabsScroll.isHidden {
+            let localTabs = tabsScroll.convert(point, from: self)
+            if tabsScroll.bounds.contains(localTabs) {
+                return tabsScroll.hitTest(localTabs, with: event) ?? tabsScroll
+            }
         }
         if let scroll = preparedToolsScroll, !scroll.isHidden {
             let local = scroll.convert(point, from: self)

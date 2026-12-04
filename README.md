@@ -1,14 +1,31 @@
-# GoodNotesBetaV169 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV170 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV169.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV169.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV170.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV170.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 170
+
+- **Buntstift, Füller & Pinsel (`PencilGrain`, `MetalInkShaders`, `MetalStrokeTessellator`, `FountainNib`, `BrushNib`):**
+  - Buntstift-Schraffuren mit dünner/leichter Mine wirken wieder spürbar luftiger und heller (`thinFloor`, weicheres `edgeMask`, angehobenes `pressureVisibilityGate`) und brechen auch in breiten, schnellen Kurven lückenfrei nicht ab (`mergeDist` + Outer-Wedge/BowTie-Brücke in `compileCrayon`).
+  - Füller und Pinsel schließen kleine Naht-Lücken bei schnellen Drehungen (`buildFountainRibbon` / `buildBrushRibbon` Ellipsen-Kappen) und skalieren sauber bis zu den feinsten und dicksten Größen (`sizeScale`).
+- **Tabellen: Zellen kombinieren, Linie wiederherstellen & Drag-to-Delete (`TableModel`, `MetalStrokeTessellator`, `DynamicPointDeletePopover`, `SelectionGeometry`, `NotebookView`):**
+  - Tippen auf eine innere Tabellenlinie im Resize-Modus blendet die Linie live gedimmt vor und öffnet die Sprechblase (`TableDividerActionPopoverViewController`) zum Kombinieren zweier benachbarter 1×1-Zellen (`removedDividers`, persistiert & drehbar via `rotatedDividers`) oder Wiederherstellen einer entfernten Linie.
+  - Drag-to-Delete einer Spalte/Zeile markiert bei Mindestbreite sofort rot, klemmt das rote Papierkorb-Badge am Vorgänger-Trenner und gibt beim Überschreiten Haptik (`UICanvasFeedbackGenerator.alignmentOccurred`).
+- **Navigation, Multitasking-Resize & Popovers (`NotebookView`, `PagesSidebarView`, `TextPopoversViewController`):**
+  - Seitensprünge (`switchActivePage` / `startCanvasOffsetAnimation` über `startOwnedGlide`) gleiten weich mit vorab gerenderter Zielseite ohne Springen; geöffnete Popovers schließen sofort bei Finger-Pan/-Pinch (`beginOwnedNavigation`) sowie beim Sidebar-Drag (`onBeginDrag`); beim Hinzufügen/Einfügen von Seiten bleibt die aktive Zoomstufe stabil (`insertNewPages`).
+  - Beim Multitasking-Resize werden `fingerScrollView`, `activePaperSheet` und `metalClipView`/`metalCanvasView` atomar synchronisiert.
+  - Sidebar-Filterknopf zeigt den aktiven Filtertext (`Alle Seiten` / `Nur Lesezeichen`); `Darstellung → Fenster` schaltet ohne verschwindenden Knopf um; `SidebarPageMenuPopoverViewController` und `MorePopoverViewController` erhalten die fehlenden `BlattwerkIcons`-Icons, korrigierte Reihenfolge (`Obere Leisten ausblenden` über `Einstellungen` mit `G17CollapseGreen`) und großzügigeren Außenabstand.
+- **Gliederung, Lasso-Umwandeln & Bar-1-Tabs (`Stroke`, `PagesSidebarView`, `SelectionControls`, `AppTheme`, `NotebookView`):**
+  - Seiten lassen sich per „Seite zur Gliederung hinzufügen“ (`B02AddToOutlineGreen`) benennen (`NotebookPage.outlineTitle`), im `Gliederung`-Tab der Seitenleiste (inkl. Umbenennen/Entfernen und Seitensprung) verwalten und unter den Kacheln gekürzt darstellen.
+  - Das Lasso-`…`-Menü zeigt den einzelnen Punkt `In Text umwandeln` (`G31ConvertHandwritingGreen`) mit Beta-Hinweis-Pill (`showNotice`).
+  - Bar 1 enthält neben „Betadokument“ 10 Platzhalter-Tabs (`Platzhalter 1`–`10`) in einem hinter dem Home-Button abgeschnittenen, horizontal scrollbaren und per Long-Press umsortierbaren Tab-Streifen mit funktionierenden `X`-Buttons und Tast-Haptik.
 
 ## Neu in Version 169
 

@@ -13,9 +13,9 @@ enum BrushNib {
         let normalized = min(1, max(0, pressure) / 0.68)
         let response = pow(normalized, 1.10)
         // Size-aware pressure scaling: amplify sensitivity contrast on thin strokes
-        // and gently rein in extreme swell on very thick strokes.
+        // and rein in excessive swell on very thick strokes.
         let wRef = max(0.5, baseWidthRef)
-        let sizeScale = max(0.70, min(1.65, pow(9.0 / wRef, 0.34)))
+        let sizeScale = max(0.40, min(2.05, pow(9.0 / wRef, 0.42)))
         let base = 1.0 - 0.35 * level
         let gain = (1.2 + 9.8 * level) * sizeScale
         return base + gain * response
@@ -104,7 +104,8 @@ enum BrushNib {
                 // hold steady during stationary resting jitter (< 0.02 ref-pt).
                 let travelRef = distance * referenceScale
                 if travelRef >= 0.02 {
-                    let smoothLength: CGFloat = 11.5
+                    let baseWidthRef = baseWidth * referenceScale
+                    let smoothLength: CGFloat = max(6.5, min(11.5, baseWidthRef * 1.2 + 5.0))
                     let blend = 1.0 - exp(-travelRef / smoothLength)
                     easedForce += (targetForce - easedForce) * blend
                 }

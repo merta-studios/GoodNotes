@@ -626,7 +626,8 @@ enum SelectionGeometry {
             let refX = td.columnPositions.first ?? 0
             let cols = td.columnPositions.map { f(CGPoint(x: $0, y: refY)).x }.sorted()
             let rows = td.rowPositions.map { f(CGPoint(x: refX, y: $0)).y }.sorted()
-            copy.tableData = TableData(columnPositions: cols, rowPositions: rows)
+            copy.tableData = TableData(columnPositions: cols, rowPositions: rows,
+                                       removedDividers: td.removedDividers)
             return copy
         }
         if let open = stroke.noteOpenShape {

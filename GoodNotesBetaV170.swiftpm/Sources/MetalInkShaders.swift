@@ -752,29 +752,31 @@ final class MetalInkContext {
         float gFine = grainTex.sample(grainSampler, uv2).r;
         float gMicro = grainTex.sample(grainSampler, uv3).r;
 
-        // Paper-tooth wax response: light pressure catches sparse paper peaks;
-        // pressing harder yields denser, sharper wax particles rather than blurry solid wash.
+        // Paper-tooth wax response: light pressure & thin leads still emit crisp,
+        // dense wax particles rather than starving into faint speckles.
         float strength = clamp(in.strength, 0.0f, 1.0f);
         float tilt = clamp(in.tilt, 0.0f, 1.0f);
-        float press = pow(strength, 0.88f);
-
-        float toothBase = mix(gCoarse, gFine, mix(0.42f, 0.56f, press));
-        float tooth = mix(toothBase, gMicro, mix(0.18f, 0.36f, press));
+        float press = pow(strength, 0.62f);
 
         float leadWidth = clamp(in.leadWidth, 0.4f, 10.0f);
-        float thinFloor = mix(0.28f, 0.48f, smoothstep(1.2f, 6.5f, leadWidth));
-        float tiltAtten = mix(0.12f, 0.02f, press) * tilt;
-        float waxFill = clamp(mix(thinFloor, 0.90f, pow(press, 0.92f)) * (1.0f - tiltAtten), 0.0f, 0.93f);
+        float wideMask = smoothstep(4.5f, 9.5f, leadWidth);
+        float toothBase = mix(gCoarse, gFine, mix(0.46f + 0.14f * wideMask, 0.62f + 0.12f * wideMask, press));
+        float tooth = mix(toothBase, gMicro, mix(0.22f, 0.38f, press));
 
-        float valleyFill = mix(tooth, sqrt(max(0.0f, tooth)), press * 0.20f);
+        float thinFloor = mix(0.62f, 0.66f, smoothstep(1.2f, 6.5f, leadWidth));
+        float tiltAtten = mix(0.10f, 0.02f, press) * tilt;
+        float waxFill = clamp(mix(thinFloor, 0.94f, pow(press, 0.75f)) * (1.0f - tiltAtten), 0.0f, 0.96f);
+
+        float valleyFill = mix(tooth, sqrt(max(0.0f, tooth)), press * 0.24f);
         float threshold = 1.0f - waxFill;
-        float soft = mix(0.13f, 0.065f, press);
+        float soft = mix(0.14f, 0.07f, press);
         float pigment = smoothstep(threshold - soft, threshold + soft * 0.75f, valleyFill);
 
         // Crisp organic grain-modulated edge crumble near the outer boundary only.
-        float grainJitter = (0.5f - tooth) * 0.15f;
-        float edgeMask = 1.0f - smoothstep(0.84f, 1.0f, absAcross + grainJitter);
-        edgeMask *= (1.0f - smoothstep(0.95f, 1.0f, absAcross));
+        float grainJitter = (0.5f - tooth) * mix(0.09f, 0.14f, smoothstep(0.8f, 4.0f, leadWidth));
+        float edgeStart = mix(0.90f, 0.85f, smoothstep(0.8f, 4.0f, leadWidth));
+        float edgeMask = 1.0f - smoothstep(edgeStart, 1.0f, absAcross + grainJitter);
+        edgeMask *= (1.0f - smoothstep(0.955f, 1.0f, absAcross));
 
         float coverage = clamp(pigment * mix(0.78f, 0.98f, press), 0.0f, 0.98f) * edgeMask;
         float a = clamp(in.color.a * coverage, 0.0f, 1.0f);
