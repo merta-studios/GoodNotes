@@ -36,7 +36,8 @@ enum BrushNib {
                              sensitivity: Int,
                              initialForce: CGFloat? = nil,
                              speedPressure: Bool = false,
-                             speedEffect: Int = 50) -> [CGFloat] {
+                             speedEffect: Int = 50,
+                             applyHoverStartRamp: Bool = true) -> [CGFloat] {
         guard !points.isEmpty, points.count == samples.count else { return [] }
         let referenceScale = pageWidth > 0 ? (720 / pageWidth) : 1
         let speedThreshold: CGFloat
@@ -127,7 +128,7 @@ enum BrushNib {
         // touch-down at max sensitivity/thickness no longer pops in thicker than
         // the previewed nib. Ramp grows quadratically over ~1.6 nib widths and
         // lives here so Core Graphics & Metal stay 1:1 identical.
-        if widths.count > 1 {
+        if applyHoverStartRamp && widths.count > 1 {
             let baseWidthRef = baseWidth * referenceScale
             let hoverWidth = max(0.05, baseWidth * widthFactor(pressure: 0, sensitivity: sensitivity, baseWidthRef: baseWidthRef))
             var arc: [CGFloat] = [0]

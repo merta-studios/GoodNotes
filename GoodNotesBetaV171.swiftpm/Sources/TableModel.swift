@@ -16,12 +16,38 @@ struct TableRemovedDivider: Codable, Equatable, Hashable {
     var spanIndex: Int
 }
 
-/// Effective rectangular cell region (either 1×1 or a combined rectangular group).
+/// Effective cell region (1×1, multi-cell horizontal/vertical strip, or block).
 struct TableCellGroup: Equatable {
+    struct CellCoord: Hashable {
+        let row: Int
+        let col: Int
+    }
+
     let rowRange: Range<Int>
     let colRange: Range<Int>
     let rect: CGRect
-    var isMerged: Bool { rowRange.count > 1 || colRange.count > 1 }
+    let cells: Set<CellCoord>
+
+    init(rowRange: Range<Int>, colRange: Range<Int>, rect: CGRect, cells: Set<CellCoord>? = nil) {
+        self.rowRange = rowRange
+        self.colRange = colRange
+        self.rect = rect
+        if let cells {
+            self.cells = cells
+        } else {
+            var all: Set<CellCoord> = []
+            for r in rowRange {
+                for c in colRange { all.insert(CellCoord(row: r, col: c)) }
+            }
+            self.cells = all
+        }
+    }
+
+    var isMerged: Bool { cells.count > 1 || rowRange.count > 1 || colRange.count > 1 }
+
+    func contains(row: Int, col: Int) -> Bool {
+        cells.contains(CellCoord(row: row, col: col))
+    }
 }
 
 /// V100 (#12): Normalized page-space grid geometry for an editable canvas table.
@@ -113,20 +139,17 @@ struct TableData: Codable, Equatable {
         return false
     }
 
-    /// Visible interior dividers adjacent to an already-combined cell cannot be combined
-    /// further (keeps every merged region strictly rectangular). Only removed dividers can be
-    /// tapped to restore them, or visible dividers between two unmerged 1×1 cells.
+    /// Any visible interior divider segment between two cells in the table can be
+    /// combined (supporting 3+ cells in a row, full rows/columns, and multi-row blocks).
     func canCombineDivider(_ divider: TableRemovedDivider) -> Bool {
         guard !isDividerRemoved(divider) else { return false }
         switch divider.axis {
         case .vertical:
             let c = divider.lineIndex, r = divider.spanIndex
-            guard c >= 1, c < columnCount, r >= 0, r < rowCount else { return false }
-            return !isCellMerged(row: r, column: c - 1) && !isCellMerged(row: r, column: c)
+            return c >= 1 && c < columnCount && r >= 0 && r < rowCount
         case .horizontal:
             let r = divider.lineIndex, c = divider.spanIndex
-            guard r >= 1, r < rowCount, c >= 0, c < columnCount else { return false }
-            return !isCellMerged(row: r - 1, column: c) && !isCellMerged(row: r, column: c)
+            return r >= 1 && r < rowCount && c >= 0 && c < columnCount
         }
     }
 
@@ -153,10 +176,12 @@ struct TableData: Codable, Equatable {
                 var queue: [(Int, Int)] = [(r, c)]
                 visited[r][c] = true
                 var minR = r, maxR = r, minC = c, maxC = c
+                var cellSet: Set<TableCellGroup.CellCoord> = []
                 var head = 0
                 while head < queue.count {
                     let (cr, cc) = queue[head]
                     head += 1
+                    cellSet.insert(TableCellGroup.CellCoord(row: cr, col: cc))
                     minR = min(minR, cr); maxR = max(maxR, cr)
                     minC = min(minC, cc); maxC = max(maxC, cc)
                     if cc + 1 < columnCount && !visited[cr][cc + 1],
@@ -184,7 +209,8 @@ struct TableData: Codable, Equatable {
                 groups.append(TableCellGroup(
                     rowRange: minR..<(maxR + 1),
                     colRange: minC..<(maxC + 1),
-                    rect: rect))
+                    rect: rect,
+                    cells: cellSet))
             }
         }
         return groups
@@ -678,7 +704,12 @@ enum TableGeometry {
                 var cStart: Int? = nil
                 for c in 0..<table.columnCount {
                     let seg = TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)
-                    let skip = table.isDividerRemoved(seg) || (divider != nil && seg != divider) || (divider == nil && table.dimmedDivider == seg)
+                    let skip: Bool
+                    if let target = divider {
+                        skip = (seg != target)
+                    } else {
+                        skip = table.isDividerRemoved(seg) || table.dimmedDivider == seg
+                    }
                     if !skip {
                         if cStart == nil { cStart = c }
                     } else if let s = cStart {
@@ -700,7 +731,12 @@ enum TableGeometry {
                 var rStart: Int? = nil
                 for r in 0..<table.rowCount {
                     let seg = TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)
-                    let skip = table.isDividerRemoved(seg) || (divider != nil && seg != divider) || (divider == nil && table.dimmedDivider == seg)
+                    let skip: Bool
+                    if let target = divider {
+                        skip = (seg != target)
+                    } else {
+                        skip = table.isDividerRemoved(seg) || table.dimmedDivider == seg
+                    }
                     if !skip {
                         if rStart == nil { rStart = r }
                     } else if let s = rStart {
@@ -737,9 +773,9 @@ enum TableGeometry {
         ctx.setLineDash(phase: 0, lengths: [])
         ctx.addPath(path)
         ctx.strokePath()
-        if let dimmed = table.dimmedDivider, !table.isDividerRemoved(dimmed) {
+        if let dimmed = table.dimmedDivider {
             let dimPath = gridPath(for: table, in: frame, excluding: dimmed)
-            ctx.setStrokeColor(baseColor.withAlphaComponent(0.28).cgColor)
+            ctx.setStrokeColor(baseColor.withAlphaComponent(0.30).cgColor)
             ctx.addPath(dimPath)
             ctx.strokePath()
         }
@@ -807,9 +843,10 @@ enum TableGeometry {
                 for r in 0..<table.rowCount {
                     let y0 = pageFrame.minY + table.rowPositions[r] * pageFrame.height
                     let y1 = pageFrame.minY + table.rowPositions[r + 1] * pageFrame.height
-                    if screenPoint.y >= y0 + 4 && screenPoint.y <= y1 - 4 {
+                    let margin = min(4.0, max(0, (y1 - y0) * 0.2))
+                    if screenPoint.y >= y0 + margin && screenPoint.y <= y1 - margin {
                         let div = TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)
-                        let anchorY = min(y1 - 4, max(y0 + 4, screenPoint.y))
+                        let anchorY = min(y1 - margin, max(y0 + margin, screenPoint.y))
                         bestDist = d
                         bestHit = (div, table.isDividerRemoved(div), CGPoint(x: x, y: anchorY))
                     }
@@ -824,9 +861,10 @@ enum TableGeometry {
                 for c in 0..<table.columnCount {
                     let x0 = pageFrame.minX + table.columnPositions[c] * pageFrame.width
                     let x1 = pageFrame.minX + table.columnPositions[c + 1] * pageFrame.width
-                    if screenPoint.x >= x0 + 4 && screenPoint.x <= x1 - 4 {
+                    let margin = min(4.0, max(0, (x1 - x0) * 0.2))
+                    if screenPoint.x >= x0 + margin && screenPoint.x <= x1 - margin {
                         let div = TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)
-                        let anchorX = min(x1 - 4, max(x0 + 4, screenPoint.x))
+                        let anchorX = min(x1 - margin, max(x0 + margin, screenPoint.x))
                         bestDist = d
                         bestHit = (div, table.isDividerRemoved(div), CGPoint(x: anchorX, y: y))
                     }
@@ -904,7 +942,7 @@ enum TableGeometry {
             for r in 0..<table.rowCount {
                 if p.y <= table.rowPositions[r + 1] { rIdx = r; break }
             }
-            if let gIdx = groups.firstIndex(where: { $0.rowRange.contains(rIdx) && $0.colRange.contains(cIdx) }) {
+            if let gIdx = groups.firstIndex(where: { $0.contains(row: rIdx, col: cIdx) }) {
                 insideCount += 1
                 groupCounts[gIdx, default: 0] += 1
             }

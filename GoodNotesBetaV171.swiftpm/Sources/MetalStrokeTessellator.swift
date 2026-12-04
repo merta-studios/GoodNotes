@@ -574,7 +574,8 @@ enum MetalStrokeTessellator {
     /// Metal GPU primitives in canonical reference coordinates (`720 × 720 * aspect`).
     static func compile(_ stroke: InkStroke, aspect: CGFloat,
                         widthMM: CGFloat = InkGeometry.pageWidthMM,
-                        isLive: Bool = false) -> MetalCompiledStroke? {
+                        isLive: Bool = false,
+                        isPredictedTail: Bool = false) -> MetalCompiledStroke? {
         guard stroke.tool != .eraser, stroke.tool != .lasso else { return nil }
         let refWidth = PencilKitProjectionView.referenceSize.width
         let refHeight = refWidth * aspect
@@ -602,7 +603,8 @@ enum MetalStrokeTessellator {
 
         // 5. Ink Strokes (Ballpoint, Fountain, Brush, Highlighter, Tape, Crayon, Shapes, Closed Fragments)
         guard !stroke.samples.isEmpty else { return nil }
-        return compileInkStroke(stroke, aspect: aspect, refSize: refSize, isLive: isLive, widthMM: widthMM)
+        return compileInkStroke(stroke, aspect: aspect, refSize: refSize, isLive: isLive,
+                                widthMM: widthMM, isPredictedTail: isPredictedTail)
     }
 
     // MARK: - Table Compilation
@@ -679,7 +681,7 @@ enum MetalStrokeTessellator {
                 for c in 0..<table.columnCount {
                     let seg = TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)
                     let isRemoved = table.isDividerRemoved(seg)
-                    let isDimmed = !isRemoved && table.dimmedDivider == seg
+                    let isDimmed = (table.dimmedDivider == seg)
                     if !isRemoved && !isDimmed {
                         if cStart == nil { cStart = c }
                     } else {
@@ -708,7 +710,7 @@ enum MetalStrokeTessellator {
                 for r in 0..<table.rowCount {
                     let seg = TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)
                     let isRemoved = table.isDividerRemoved(seg)
-                    let isDimmed = !isRemoved && table.dimmedDivider == seg
+                    let isDimmed = (table.dimmedDivider == seg)
                     if !isRemoved && !isDimmed {
                         if rStart == nil { rStart = r }
                     } else {
@@ -1022,7 +1024,8 @@ enum MetalStrokeTessellator {
         aspect: CGFloat,
         refSize: CGSize,
         isLive: Bool,
-        widthMM: CGFloat = InkGeometry.pageWidthMM
+        widthMM: CGFloat = InkGeometry.pageWidthMM,
+        isPredictedTail: Bool = false
     ) -> MetalCompiledStroke? {
         let appearance = stroke.appearance
         let color = PenPalette.color(appearance.color)
@@ -1239,7 +1242,7 @@ enum MetalStrokeTessellator {
                 points: dense.points, forces: dense.forces, rolls: dense.rolls, baseWidth: width,
                 pressure: appearance.pressure, rounding: appearance.rounding,
                 sharpness: appearance.sharpness, rotates: appearance.fountainRotation,
-                taperStart: true, taperEnd: true, rgba8: rgba, referenceScale: refScale
+                taperStart: !isPredictedTail, taperEnd: true, rgba8: rgba, referenceScale: refScale
             )
             let (fillFan, fillBounds, fillRGBA) = buildOptionalShapeFillFan(
                 stroke: stroke, points: points, color: color
@@ -1260,9 +1263,10 @@ enum MetalStrokeTessellator {
             let widths = BrushNib.strokeWidths(
                 points: points, samples: brushSamples, baseWidth: width,
                 pageWidth: refSize.width, sensitivity: appearance.pressure,
-                initialForce: 0,
+                initialForce: isPredictedTail ? nil : 0,
                 speedPressure: appearance.speedPressure,
-                speedEffect: appearance.speedEffect
+                speedEffect: appearance.speedEffect,
+                applyHoverStartRamp: !isPredictedTail
             )
             var cleanPts: [CGPoint] = [points[0]]
             var cleanWidths: [CGFloat] = [widths[0]]
@@ -1506,7 +1510,7 @@ enum MetalStrokeTessellator {
                 position: p, across: 0,
                 strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
                 leadWidthPacked: packedW)
-            let segs = 20
+            let segs = 24
             verts.reserveCapacity(segs * 3)
             for i in 0..<segs {
                 let a0 = Float(i) * (2.0 * .pi / Float(segs))
@@ -1515,10 +1519,10 @@ enum MetalStrokeTessellator {
                 let o1 = ellipseOffset(m, CGFloat(cos(a1)), CGFloat(sin(a1)))
                 verts.append(center)
                 verts.append(MetalCrayonVertex(
-                    position: p + o0, across: 0.985, strength: m.strength, tilt: m.tilt,
+                    position: p + o0, across: 0.995, strength: m.strength, tilt: m.tilt,
                     seed: strokeSeed, rgba8: m.alpha8, leadWidthPacked: packedW))
                 verts.append(MetalCrayonVertex(
-                    position: p + o1, across: 0.985, strength: m.strength, tilt: m.tilt,
+                    position: p + o1, across: 0.995, strength: m.strength, tilt: m.tilt,
                     seed: strokeSeed, rgba8: m.alpha8, leadWidthPacked: packedW))
             }
         }
@@ -1530,7 +1534,7 @@ enum MetalStrokeTessellator {
             let m = sampleAt(0)
             maxR = m.major
             appendOvalDot(at: SIMD2<Float>(Float(points[0].x), Float(points[0].y)), sample: m)
-            let pad = maxR + 2
+            let pad = maxR + max(6.0, maxR * 0.25)
             let bounds = CGRect(x: points[0].x - pad, y: points[0].y - pad,
                                 width: pad * 2, height: pad * 2)
             return MetalCompiledStroke(
@@ -1642,17 +1646,16 @@ enum MetalStrokeTessellator {
                        fromDir: SIMD2<Float>, toDir: SIMD2<Float>,
                        acrossRim: Float, clockwise: Bool) {
             let aStart = atan2(fromDir.y, fromDir.x)
-            var aEnd = atan2(toDir.y, toDir.x)
-            if clockwise {
-                while aEnd > aStart { aEnd -= 2.0 * .pi }
-                if aStart - aEnd > .pi * 1.99 { aEnd = aStart - .pi }
-            } else {
-                while aEnd < aStart { aEnd += 2.0 * .pi }
-                if aEnd - aStart > .pi * 1.99 { aEnd = aStart + .pi }
-            }
-            let sweep = abs(aEnd - aStart)
-            guard sweep > 0.015 else { return }
-            let steps = max(2, min(10, Int(ceil(sweep / 0.28))))
+            let rawEnd = atan2(toDir.y, toDir.x)
+            var delta = rawEnd - aStart
+            while delta > .pi { delta -= 2.0 * .pi }
+            while delta < -.pi { delta += 2.0 * .pi }
+            if clockwise && delta > 0 { delta -= 2.0 * .pi }
+            if !clockwise && delta < 0 { delta += 2.0 * .pi }
+            let sweep = abs(delta)
+            guard sweep > 0.015 && sweep < .pi * 1.995 else { return }
+            let aEnd = aStart + delta
+            let steps = max(2, min(14, Int(ceil(sweep / 0.24))))
             let centerV = makeVertex(p, across: 0, sample: sample)
             for s in 0..<steps {
                 let a0 = aStart + (aEnd - aStart) * (Float(s) / Float(steps))
@@ -1709,14 +1712,15 @@ enum MetalStrokeTessellator {
 
             if dotT <= -0.55 {
                 // True hairpin reversal (> ~123 deg): bridge the exact outer sector cleanly
-                // from prevSeg's outer edge to nextSeg's outer edge without overlap gaps.
+                // from prevSeg's outer edge to nextSeg's outer edge without overlap gaps,
+                // and cap the turning vertex so wide/tilted strokes never clip at the corner.
                 hairpinJoints[k] = true
                 if crossZ > 1e-4 {
-                    appendFan(center: p, sample: m, fromDir: -nPrev, toDir: -nNext, acrossRim: -0.985, clockwise: false)
+                    appendFan(center: p, sample: m, fromDir: -nPrev, toDir: -nNext, acrossRim: -0.995, clockwise: false)
                 } else if crossZ < -1e-4 {
-                    appendFan(center: p, sample: m, fromDir: nPrev, toDir: nNext, acrossRim: 0.985, clockwise: true)
+                    appendFan(center: p, sample: m, fromDir: nPrev, toDir: nNext, acrossRim: 0.995, clockwise: true)
                 } else {
-                    appendFan(center: p, sample: m, fromDir: -nPrev, toDir: nPrev, acrossRim: 0.985, clockwise: false)
+                    appendFan(center: p, sample: m, fromDir: -nPrev, toDir: nPrev, acrossRim: 0.995, clockwise: false)
                 }
                 continue
             }
@@ -1741,7 +1745,7 @@ enum MetalStrokeTessellator {
                 segEndLeftAcross[prevSeg] = innerAcross
                 segStartLeftAcross[nextSeg] = innerAcross
                 // Outside (right): wedge fan from -nPrev to -nNext
-                appendFan(center: p, sample: m, fromDir: -nPrev, toDir: -nNext, acrossRim: -0.985, clockwise: false)
+                appendFan(center: p, sample: m, fromDir: -nPrev, toDir: -nNext, acrossRim: -0.995, clockwise: false)
             } else if crossZ < -1e-4 {
                 // Turning RIGHT: RIGHT side is INSIDE, LEFT side is OUTSIDE.
                 let innerDir = -bisector
@@ -1756,7 +1760,7 @@ enum MetalStrokeTessellator {
                 segEndRightAcross[prevSeg] = innerAcross
                 segStartRightAcross[nextSeg] = innerAcross
                 // Outside (left): wedge fan from +nPrev to +nNext
-                appendFan(center: p, sample: m, fromDir: nPrev, toDir: nNext, acrossRim: 0.985, clockwise: true)
+                appendFan(center: p, sample: m, fromDir: nPrev, toDir: nNext, acrossRim: 0.995, clockwise: true)
             }
         }
 
@@ -1829,21 +1833,22 @@ enum MetalStrokeTessellator {
             let m = cleanSamples[index]
             let baseAngle = atan2(outwardDir.y, outwardDir.x) - Float.pi * 0.5
             let center = makeVertex(p, across: 0, sample: m)
-            let capSteps = 10
+            let capSteps = 16
             for s in 0..<capSteps {
                 let a0 = baseAngle + Float(s) * Float.pi / Float(capSteps)
                 let a1 = baseAngle + Float(s + 1) * Float.pi / Float(capSteps)
                 let o0 = ellipseOffset(m, CGFloat(cos(a0)), CGFloat(sin(a0)))
                 let o1 = ellipseOffset(m, CGFloat(cos(a1)), CGFloat(sin(a1)))
                 verts.append(center)
-                verts.append(makeVertex(p + o0, across: 0.985, sample: m))
-                verts.append(makeVertex(p + o1, across: 0.985, sample: m))
+                verts.append(makeVertex(p + o0, across: 0.995, sample: m))
+                verts.append(makeVertex(p + o1, across: 0.995, sample: m))
             }
         }
         appendCap(at: 0, outwardDir: -segTangents[0])
         appendCap(at: mCount - 1, outwardDir: segTangents[segCount - 1])
 
-        let bounds = pointsBounds(cleanPts).insetBy(dx: -(maxR + 3), dy: -(maxR + 3))
+        let pad = maxR + max(6.0, maxR * 0.25)
+        let bounds = pointsBounds(points).union(pointsBounds(cleanPts)).insetBy(dx: -pad, dy: -pad)
         return MetalCompiledStroke(
             sourceID: stroke.id, layer: 1, noteParent: stroke.noteParent,
             bounds: bounds, crayonVertices: verts
@@ -2015,12 +2020,9 @@ enum MetalStrokeTessellator {
             let chordMidX = 0.5 * (b.x + c.x)
             let chordMidY = 0.5 * (b.y + c.y)
             let sagitta = hypot(midX - chordMidX, midY - chordMidY)
-            let steps: Int
-            if sagitta < 0.14 {
-                steps = 1
-            } else {
-                steps = min(5, max(2, Int(ceil(sqrt(sagitta / 0.16)))))
-            }
+            let sagittaSteps = sagitta < 0.08 ? 1 : Int(ceil(sqrt(sagitta / 0.12)))
+            let chordSteps = segLen > 3.5 ? Int(ceil(segLen / 3.5)) : 1
+            let steps = min(20, max(1, max(sagittaSteps, chordSteps)))
             if steps == 1 {
                 out.append((c, i, 1))
             } else {
@@ -2412,6 +2414,13 @@ enum MetalStrokeTessellator {
     ) {
         let dot = max(-1.0, min(1.0, fromNormal.x * toNormal.x + fromNormal.y * toNormal.y))
         if dot > 0.9999 { return }
+        if dot < -0.94 {
+            appendEllipseCap(
+                center: center, major: major, minor: minor,
+                cosA: cosA, sinA: sinA, steps: 20, rgba8: rgba8, to: &out
+            )
+            return
+        }
         let angle = acos(dot)
         let cross = fromNormal.x * toNormal.y - fromNormal.y * toNormal.x
         let signedAngle = cross >= 0 ? angle : -angle
@@ -2441,7 +2450,7 @@ enum MetalStrokeTessellator {
             return (points, forces, rolls)
         }
         let indexed = subdivideCatmullRomIndexed(points)
-        guard indexed.count > points.count, indexed.count < 24000 else { return (points, forces, rolls) }
+        guard indexed.count > points.count, indexed.count < 48000 else { return (points, forces, rolls) }
         var dPoints: [CGPoint] = []
         var dForces: [CGFloat] = []
         var dRolls: [CGFloat] = []
@@ -2465,7 +2474,7 @@ enum MetalStrokeTessellator {
         -> (points: [CGPoint], widths: [CGFloat]) {
         guard points.count >= 3, points.count == widths.count else { return (points, widths) }
         let indexed = subdivideCatmullRomIndexed(points)
-        guard indexed.count > points.count, indexed.count < 24000 else { return (points, widths) }
+        guard indexed.count > points.count, indexed.count < 48000 else { return (points, widths) }
         var dPoints: [CGPoint] = []
         var dWidths: [CGFloat] = []
         dPoints.reserveCapacity(indexed.count)
@@ -2599,10 +2608,10 @@ enum MetalStrokeTessellator {
                     rgba8: rgba8, to: &tris
                 )
                 let turnDot = pn.x * n.x + pn.y * n.y
-                let majorJump = abs(majors[i] - majors[prevIdx]) > max(0.25, min(majors[i], majors[prevIdx]) * 0.16)
-                let rollJump = abs(cosAngles[i] - cosAngles[prevIdx]) > 0.16 || abs(sinAngles[i] - sinAngles[prevIdx]) > 0.16
+                let majorJump = abs(majors[i] - majors[prevIdx]) > max(0.15, min(majors[i], majors[prevIdx]) * 0.08)
+                let rollJump = abs(cosAngles[i] - cosAngles[prevIdx]) > 0.08 || abs(sinAngles[i] - sinAngles[prevIdx]) > 0.08
                 let tightTaper = dist <= abs(majors[i] - majors[prevIdx]) * 1.25 + 0.35
-                if turnDot < 0.94 || majorJump || rollJump || tightTaper {
+                if turnDot < 0.985 || majorJump || rollJump || tightTaper {
                     appendEllipseCap(
                         center: p0, major: majors[prevIdx], minor: minors[prevIdx],
                         cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
@@ -2715,6 +2724,7 @@ enum MetalStrokeTessellator {
                         center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
                         steps: 24, rgba8: rgba8, to: &tris
                     )
+                    prevNL = nil; prevNR = nil
                 }
                 continue
             }
@@ -2737,7 +2747,7 @@ enum MetalStrokeTessellator {
                     major: r0, minor: r0, cosA: 1, sinA: 0, rgba8: rgba8, to: &tris
                 )
                 let turnDot = min(pNL.x * nL.x + pNL.y * nL.y, pNR.x * nR.x + pNR.y * nR.y)
-                if turnDot < 0.94 || abs(sinPhi) > 0.45 {
+                if turnDot < 0.985 || abs(sinPhi) > 0.25 {
                     appendEllipseCap(
                         center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
                         steps: 24, rgba8: rgba8, to: &tris
@@ -2778,6 +2788,7 @@ enum MetalStrokeTessellator {
 final class MetalLiveStrokeCompiler {
     private var cachedStrokeID: UUID?
     private var cachedAspect: CGFloat = 0
+    private var cachedWidthMM: CGFloat = InkGeometry.pageWidthMM
     private var cachedStroke: InkStroke?
     private var cachedCompiled: MetalCompiledStroke?
 
@@ -2787,9 +2798,11 @@ final class MetalLiveStrokeCompiler {
         cachedCompiled = nil
     }
 
-    func compileLive(_ stroke: InkStroke, aspect: CGFloat) -> MetalCompiledStroke? {
+    func compileLive(_ stroke: InkStroke, aspect: CGFloat,
+                     widthMM: CGFloat = InkGeometry.pageWidthMM) -> MetalCompiledStroke? {
         if let prev = cachedStroke, let comp = cachedCompiled,
            cachedStrokeID == stroke.id, abs(cachedAspect - aspect) < 1e-4,
+           abs(cachedWidthMM - widthMM) < 1e-4,
            prev == stroke {
             return comp
         }
@@ -2818,9 +2831,12 @@ final class MetalLiveStrokeCompiler {
         // and its five cache fields were the only reason the warning could not be silenced by
         // deleting a single line. Behaviour is identical: this path already always took the full
         // compile below.
-        let compiled = MetalStrokeTessellator.compile(stroke, aspect: aspect, isLive: true)
+        let compiled = MetalStrokeTessellator.compile(
+            stroke, aspect: aspect, widthMM: widthMM, isLive: true
+        )
         cachedStrokeID = stroke.id
         cachedAspect = aspect
+        cachedWidthMM = widthMM
         cachedStroke = stroke
         cachedCompiled = compiled
         return compiled
@@ -2831,16 +2847,27 @@ final class MetalLiveStrokeCompiler {
     static func compilePredictedTail(
         from stroke: InkStroke,
         predictedSamples: [StrokeSample],
-        aspect: CGFloat
+        aspect: CGFloat,
+        widthMM: CGFloat = InkGeometry.pageWidthMM
     ) -> MetalCompiledStroke? {
         guard !predictedSamples.isEmpty, !stroke.samples.isEmpty else { return nil }
         guard stroke.shape == nil, !stroke.isNote, !stroke.isImage, !stroke.isText, !stroke.isTable else {
             return nil
         }
-        // Carry up to 3 confirmed trailing samples so nib direction/force/width transitions seamlessly.
-        let tailAnchorCount = min(stroke.samples.count, (stroke.appearance.kind == "ballpoint") ? 2 : 3)
+        // Carry trailing confirmed samples so nib direction/force/width transitions seamlessly
+        // without pinching or re-applying the stroke-start taper/hover ramp.
+        let tailAnchorCount: Int
+        if stroke.appearance.kind == "ballpoint" {
+            tailAnchorCount = min(stroke.samples.count, 2)
+        } else if stroke.appearance.kind == "fountain" || stroke.appearance.kind == "brush" {
+            tailAnchorCount = min(stroke.samples.count, 5)
+        } else {
+            tailAnchorCount = min(stroke.samples.count, 3)
+        }
         var tail = stroke
         tail.samples = Array(stroke.samples.suffix(tailAnchorCount)) + predictedSamples
-        return MetalStrokeTessellator.compile(tail, aspect: aspect, isLive: true)
+        return MetalStrokeTessellator.compile(
+            tail, aspect: aspect, widthMM: widthMM, isLive: true, isPredictedTail: true
+        )
     }
 }
