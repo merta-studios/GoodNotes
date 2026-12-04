@@ -1792,13 +1792,13 @@ enum MetalStrokeTessellator {
             let m = cleanSamples[k]
             let cV = makeVertex(p, across: 0, sample: m)
             if (bowTieLeft[k - 1] || bowTieLeft[k]),
-               simd_distance(segEndLeft[k - 1], segStartLeft[k]) > 0.02 {
+               simd_length(segEndLeft[k - 1] - segStartLeft[k]) > 0.02 {
                 verts.append(cV)
                 verts.append(makeVertex(segEndLeft[k - 1], across: segEndLeftAcross[k - 1], sample: m))
                 verts.append(makeVertex(segStartLeft[k], across: segStartLeftAcross[k], sample: m))
             }
             if (bowTieRight[k - 1] || bowTieRight[k]),
-               simd_distance(segEndRight[k - 1], segStartRight[k]) > 0.02 {
+               simd_length(segEndRight[k - 1] - segStartRight[k]) > 0.02 {
                 verts.append(cV)
                 verts.append(makeVertex(segEndRight[k - 1], across: segEndRightAcross[k - 1], sample: m))
                 verts.append(makeVertex(segStartRight[k], across: segStartRightAcross[k], sample: m))
