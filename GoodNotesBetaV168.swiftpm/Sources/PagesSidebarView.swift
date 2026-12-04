@@ -1591,6 +1591,7 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
     private let shadowContainer = UIView()
     private let thumbnailImageView = UIImageView()
     private let bookmarkButton = UIButton(type: .custom)
+    private let bookmarkIconView = UIImageView()
     private let pageNumberLabel = UILabel()
     private let menuChevronButton = UIButton(type: .system)
     private let selectBadge = SelectionCircleBadge(frame: .zero)
@@ -1632,10 +1633,11 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         shadowContainer.addSubview(thumbnailImageView)
 
         bookmarkButton.backgroundColor = .clear
-        bookmarkButton.contentMode = .scaleAspectFit
-        bookmarkButton.imageView?.contentMode = .scaleAspectFit
         bookmarkButton.accessibilityLabel = "Lesezeichen umschalten"
         bookmarkButton.addTarget(self, action: #selector(bookmarkTapped), for: .touchUpInside)
+        bookmarkIconView.contentMode = .scaleAspectFit
+        bookmarkIconView.isUserInteractionEnabled = false
+        bookmarkButton.addSubview(bookmarkIconView)
         addSubview(bookmarkButton)
 
         pageNumberLabel.font = AppTheme.futuraDemi(12)
@@ -1760,8 +1762,7 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         }
         let img = UIImage(named: name, in: .module, compatibleWith: nil)?
             .withRenderingMode(.alwaysOriginal)
-        bookmarkButton.setImage(img, for: .normal)
-        bookmarkButton.setImage(img, for: .highlighted)
+        bookmarkIconView.image = img
     }
 
     private static func sampledPatchLuminance(image: UIImage, thumbRect: CGRect, patchRectInSameSpace: CGRect) -> CGFloat {
@@ -2023,7 +2024,7 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
             height: bmSide
         )
         let bmPad: CGFloat = w < 100 ? 3 : 3.5
-        bookmarkButton.imageEdgeInsets = UIEdgeInsets(top: bmPad, left: bmPad, bottom: bmPad, right: bmPad)
+        bookmarkIconView.frame = bookmarkButton.bounds.insetBy(dx: bmPad, dy: bmPad)
         refreshBookmarkIcon()
 
         // V110 (#6): Larger green selection circle positioned cleanly HIGHER inside the paper preview,

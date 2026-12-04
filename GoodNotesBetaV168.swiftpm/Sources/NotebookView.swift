@@ -11282,7 +11282,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             picker.delegate = self
             picker.presentationController?.delegate = self
             host.present(picker, animated: true)
-        case .takePhoto, .scanDocuments:
+        case .takePhoto, .scanDocuments, .pasteboard:
             pendingCustomTemplateImportCategoryID = nil
         }
     }
