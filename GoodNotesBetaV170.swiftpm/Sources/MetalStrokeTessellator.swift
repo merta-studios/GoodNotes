@@ -622,7 +622,9 @@ enum MetalStrokeTessellator {
         // V151 (#4): table line width in reference space follows the page's physical width.
         let width = max(0.5, refSize.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / max(1.0, widthMM))
         let radius = Float(width * 0.5)
-        let rgba8 = MetalColorPack.packRGBA8(PenPalette.color(stroke.appearance.color))
+        let baseColor = PenPalette.color(stroke.appearance.color)
+        let rgba8 = MetalColorPack.packRGBA8(baseColor)
+        let dimRgba8 = MetalColorPack.packRGBA8(baseColor, alphaMultiplier: 0.28)
         let outerRect = CGRect(x: xMin, y: yMin, width: xMax - xMin, height: yMax - yMin)
         guard outerRect.width > 0.2, outerRect.height > 0.2 else { return nil }
         let cornerR = TableGeometry.outerCornerRadius(for: table, in: CGRect(origin: .zero, size: refSize))
@@ -630,12 +632,12 @@ enum MetalStrokeTessellator {
         var capsules: [MetalCapsuleInstance] = []
         capsules.reserveCapacity((table.rowCount + table.columnCount + 2) + 32)
 
-        @inline(__always) func addSeg(_ a: CGPoint, _ b: CGPoint) {
+        @inline(__always) func addSeg(_ a: CGPoint, _ b: CGPoint, colorPacked: UInt32 = rgba8) {
             capsules.append(MetalCapsuleInstance(
                 p0: SIMD2<Float>(Float(a.x), Float(a.y)),
                 p1: SIMD2<Float>(Float(b.x), Float(b.y)),
                 r0: radius, r1: radius,
-                arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: rgba8
+                arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: colorPacked
             ))
         }
 
@@ -669,17 +671,63 @@ enum MetalStrokeTessellator {
             addSeg(CGPoint(x: xMin, y: yMax), CGPoint(x: xMin, y: yMin))
         }
 
-        // Interior horizontal & vertical grid lines
+        // Interior horizontal & vertical grid lines (skipping removed dividers, dimming preview divider)
         if table.rowCount > 1 {
             for r in 1..<table.rowCount {
                 let y = table.rowPositions[r] * refSize.height
-                addSeg(CGPoint(x: xMin, y: y), CGPoint(x: xMax, y: y))
+                var cStart: Int? = nil
+                for c in 0..<table.columnCount {
+                    let seg = TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)
+                    let isRemoved = table.isDividerRemoved(seg)
+                    let isDimmed = !isRemoved && table.dimmedDivider == seg
+                    if !isRemoved && !isDimmed {
+                        if cStart == nil { cStart = c }
+                    } else {
+                        if let s = cStart {
+                            addSeg(CGPoint(x: table.columnPositions[s] * refSize.width, y: y),
+                                   CGPoint(x: table.columnPositions[c] * refSize.width, y: y))
+                            cStart = nil
+                        }
+                        if isDimmed {
+                            addSeg(CGPoint(x: table.columnPositions[c] * refSize.width, y: y),
+                                   CGPoint(x: table.columnPositions[c + 1] * refSize.width, y: y),
+                                   colorPacked: dimRgba8)
+                        }
+                    }
+                }
+                if let s = cStart {
+                    addSeg(CGPoint(x: table.columnPositions[s] * refSize.width, y: y),
+                           CGPoint(x: xMax, y: y))
+                }
             }
         }
         if table.columnCount > 1 {
             for c in 1..<table.columnCount {
                 let x = table.columnPositions[c] * refSize.width
-                addSeg(CGPoint(x: x, y: yMin), CGPoint(x: x, y: yMax))
+                var rStart: Int? = nil
+                for r in 0..<table.rowCount {
+                    let seg = TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)
+                    let isRemoved = table.isDividerRemoved(seg)
+                    let isDimmed = !isRemoved && table.dimmedDivider == seg
+                    if !isRemoved && !isDimmed {
+                        if rStart == nil { rStart = r }
+                    } else {
+                        if let s = rStart {
+                            addSeg(CGPoint(x: x, y: table.rowPositions[s] * refSize.height),
+                                   CGPoint(x: x, y: table.rowPositions[r] * refSize.height))
+                            rStart = nil
+                        }
+                        if isDimmed {
+                            addSeg(CGPoint(x: x, y: table.rowPositions[r] * refSize.height),
+                                   CGPoint(x: x, y: table.rowPositions[r + 1] * refSize.height),
+                                   colorPacked: dimRgba8)
+                        }
+                    }
+                }
+                if let s = rStart {
+                    addSeg(CGPoint(x: x, y: table.rowPositions[s] * refSize.height),
+                           CGPoint(x: x, y: yMax))
+                }
             }
         }
 
@@ -1415,8 +1463,8 @@ enum MetalStrokeTessellator {
                 pressureEnabled: appearance.pencilPressure,
                 tiltEnabled: appearance.pencilTilt)
             let gate = PencilGrain.pressureVisibilityGate(metrics.strength)
-            let gatedStrength = metrics.strength * (0.35 + 0.65 * gate)
-            let alphaScale = 0.42 + 0.58 * gate
+            let gatedStrength = metrics.strength * (0.55 + 0.45 * gate)
+            let alphaScale = 0.65 + 0.35 * gate
             return CrayonSample(
                 major: max(0.75, metrics.majorRadius),
                 minor: max(0.75, metrics.minorRadius),
@@ -1532,7 +1580,7 @@ enum MetalStrokeTessellator {
 
         // Filter consecutive near-identical points with width-proportional spacing
         // so micro-jitter inside wide tilted hatching strokes never twists or notches quads.
-        let mergeDist = max(0.35, min(2.2, maxR * 0.12))
+        let mergeDist = max(0.45, min(3.4, maxR * 0.16))
         var cleanPts: [CGPoint] = [points[0]]
         var cleanSamples: [CrayonSample] = [crayonSamples[0]]
         cleanPts.reserveCapacity(n)
@@ -1646,6 +1694,7 @@ enum MetalStrokeTessellator {
         // - Inside of turn shares a bisector point clamped to never cross adjacent segments,
         //   with proportional `across` so tight curves never pinch or darken.
         // - Sharp hatch reversals (> ~81 deg) emit one clean turnaround cap instead of twisting.
+        var hairpinJoints = [Bool](repeating: false, count: mCount)
         for k in 1..<(mCount - 1) {
             let prevSeg = k - 1
             let nextSeg = k
@@ -1659,8 +1708,16 @@ enum MetalStrokeTessellator {
             let crossZ = tPrev.x * tNext.y - tPrev.y * tNext.x
 
             if dotT <= -0.55 {
-                // True hairpin reversal (> ~123 deg): emit clean turnaround cap fan.
-                appendFan(center: p, sample: m, fromDir: -nPrev, toDir: nPrev, acrossRim: 0.985, clockwise: false)
+                // True hairpin reversal (> ~123 deg): bridge the exact outer sector cleanly
+                // from prevSeg's outer edge to nextSeg's outer edge without overlap gaps.
+                hairpinJoints[k] = true
+                if crossZ > 1e-4 {
+                    appendFan(center: p, sample: m, fromDir: -nPrev, toDir: -nNext, acrossRim: -0.985, clockwise: false)
+                } else if crossZ < -1e-4 {
+                    appendFan(center: p, sample: m, fromDir: nPrev, toDir: nNext, acrossRim: 0.985, clockwise: true)
+                } else {
+                    appendFan(center: p, sample: m, fromDir: -nPrev, toDir: nPrev, acrossRim: 0.985, clockwise: false)
+                }
                 continue
             }
 
@@ -1703,7 +1760,9 @@ enum MetalStrokeTessellator {
             }
         }
 
-        // Prevent bow-tie crossing on tight short inside turns.
+        // Prevent bow-tie crossing on tight short inside turns, and seal any split joint seam.
+        var bowTieLeft = [Bool](repeating: false, count: segCount)
+        var bowTieRight = [Bool](repeating: false, count: segCount)
         for i in 0..<segCount {
             let tSeg = segTangents[i]
             let p0 = SIMD2<Float>(Float(cleanPts[i].x), Float(cleanPts[i].y))
@@ -1716,6 +1775,7 @@ enum MetalStrokeTessellator {
                 segEndLeft[i] = p1 + o1
                 segStartLeftAcross[i] = 1.0
                 segEndLeftAcross[i] = 1.0
+                bowTieLeft[i] = true
             }
             if simd_dot(segEndRight[i] - segStartRight[i], tSeg) < 0 {
                 let o0 = ellipseOffset(cleanSamples[i], CGFloat(nSeg.x), CGFloat(nSeg.y))
@@ -1724,6 +1784,24 @@ enum MetalStrokeTessellator {
                 segEndRight[i] = p1 - o1
                 segStartRightAcross[i] = -1.0
                 segEndRightAcross[i] = -1.0
+                bowTieRight[i] = true
+            }
+        }
+        for k in 1..<(mCount - 1) where !hairpinJoints[k] {
+            let p = SIMD2<Float>(Float(cleanPts[k].x), Float(cleanPts[k].y))
+            let m = cleanSamples[k]
+            let cV = makeVertex(p, across: 0, sample: m)
+            if (bowTieLeft[k - 1] || bowTieLeft[k]),
+               simd_length(segEndLeft[k - 1] - segStartLeft[k]) > 0.02 {
+                verts.append(cV)
+                verts.append(makeVertex(segEndLeft[k - 1], across: segEndLeftAcross[k - 1], sample: m))
+                verts.append(makeVertex(segStartLeft[k], across: segStartLeftAcross[k], sample: m))
+            }
+            if (bowTieRight[k - 1] || bowTieRight[k]),
+               simd_length(segEndRight[k - 1] - segStartRight[k]) > 0.02 {
+                verts.append(cV)
+                verts.append(makeVertex(segEndRight[k - 1], across: segEndRightAcross[k - 1], sample: m))
+                verts.append(makeVertex(segStartRight[k], across: segStartRightAcross[k], sample: m))
             }
         }
 
@@ -2521,15 +2599,22 @@ enum MetalStrokeTessellator {
                     rgba8: rgba8, to: &tris
                 )
                 let turnDot = pn.x * n.x + pn.y * n.y
-                let majorJump = abs(majors[i] - majors[prevIdx]) > max(0.35, min(majors[i], majors[prevIdx]) * 0.25)
-                let rollJump = abs(cosAngles[i] - cosAngles[prevIdx]) > 0.25
-                if turnDot < 0.82 || majorJump || rollJump {
+                let majorJump = abs(majors[i] - majors[prevIdx]) > max(0.25, min(majors[i], majors[prevIdx]) * 0.16)
+                let rollJump = abs(cosAngles[i] - cosAngles[prevIdx]) > 0.16 || abs(sinAngles[i] - sinAngles[prevIdx]) > 0.16
+                let tightTaper = dist <= abs(majors[i] - majors[prevIdx]) * 1.25 + 0.35
+                if turnDot < 0.94 || majorJump || rollJump || tightTaper {
                     appendEllipseCap(
                         center: p0, major: majors[prevIdx], minor: minors[prevIdx],
                         cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
                         steps: 24, rgba8: rgba8, to: &tris
                     )
                 }
+            } else if dist <= abs(majors[i] - majors[prevIdx]) * 1.25 + 0.35 {
+                appendEllipseCap(
+                    center: p0, major: majors[prevIdx], minor: minors[prevIdx],
+                    cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
+                    steps: 24, rgba8: rgba8, to: &tris
+                )
             }
 
             let off0 = ellipseSupportOffset(
@@ -2652,7 +2737,7 @@ enum MetalStrokeTessellator {
                     major: r0, minor: r0, cosA: 1, sinA: 0, rgba8: rgba8, to: &tris
                 )
                 let turnDot = min(pNL.x * nL.x + pNL.y * nL.y, pNR.x * nR.x + pNR.y * nR.y)
-                if turnDot < 0.84 || abs(sinPhi) > 0.72 {
+                if turnDot < 0.94 || abs(sinPhi) > 0.45 {
                     appendEllipseCap(
                         center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
                         steps: 24, rgba8: rgba8, to: &tris

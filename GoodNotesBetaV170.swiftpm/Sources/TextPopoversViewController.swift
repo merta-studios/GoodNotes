@@ -2503,6 +2503,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     var onDeletePage: (() -> Void)?
     /// Hides the top navigation bars (along with any open sidebar).
     var onHideTopBars: (() -> Void)?
+    /// Prompts adding/editing the active page's outline entry ("Gliederung").
+    var onAddToOutline: (() -> Void)?
     /// V109 (#11): Opens the large centered square `"Einstellungen"` modal window.
     var onOpenSettings: (() -> Void)?
     /// Toggles bookmark state of the active page without closing the More popover.
@@ -2747,8 +2749,9 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         mainContainer.addSubview(rotatePageButton)
 
         addToOutlineButton.setLabel("Seite zur Gliederung hinzufügen")
-        addToOutlineButton.setLeadingIcon(nil)
+        addToOutlineButton.setLeadingIcon(makeRowIcon(assetName: "B02AddToOutlineGreen", fallbackSymbol: "list.bullet.indent"))
         addToOutlineButton.layer.maskedCorners = []
+        addToOutlineButton.addTarget(self, action: #selector(addToOutlineTapped), for: .touchUpInside)
         mainContainer.addSubview(addToOutlineButton)
 
         changeTemplateButton.setLabel("Vorlage wechseln")
@@ -2802,7 +2805,7 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         goToPageRow.addSubview(goToPageField)
 
         openInNewWindowButton.setLabel("Seite in neuem Fenster öffnen")
-        openInNewWindowButton.setLeadingIcon(nil)
+        openInNewWindowButton.setLeadingIcon(makeRowIcon(assetName: "B03OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"))
         openInNewWindowButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         mainContainer.addSubview(openInNewWindowButton)
 
@@ -2841,21 +2844,19 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         settingsSectionLabel.textColor = AppTheme.muted
         mainContainer.addSubview(settingsSectionLabel)
 
+        hideTopBarsButton.setLabel("Obere Leisten ausblenden")
+        hideTopBarsButton.setLeadingIcon(makeRowIcon(assetName: "G17CollapseGreen", fallbackSymbol: "arrow.up.left.and.arrow.down.right"))
+        hideTopBarsButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        hideTopBarsButton.addTarget(self, action: #selector(hideTopBarsTapped), for: .touchUpInside)
+        mainContainer.addSubview(hideTopBarsButton)
+
         settingsButton.setLabel("Einstellungen")
         settingsButton.setLeadingIcon(makeRowIcon(assetName: "G15SettingsGreen", fallbackSymbol: "gearshape"))
         settingsButton.showsArrow = true
         settingsButton.arrowTintColor = AppTheme.muted
-        settingsButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        settingsButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         settingsButton.addTarget(self, action: #selector(openSettingsTapped), for: .touchUpInside)
         mainContainer.addSubview(settingsButton)
-
-        hideTopBarsButton.setLabel("Obere Leisten ausblenden")
-        hideTopBarsButton.setLeadingIcon(UIImage(systemName: "arrow.up.left.and.arrow.down.right",
-                                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
-            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal))
-        hideTopBarsButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        hideTopBarsButton.addTarget(self, action: #selector(hideTopBarsTapped), for: .touchUpInside)
-        mainContainer.addSubview(hideTopBarsButton)
 
         for div in [mainDivider0, mainDivider1, mainDivider2, mainDivider3, mainDivider4, mainDivider5,
                     clearDivider1, clearDivider2, settingsDivider, rotateDivider1, rotateDivider2] {
@@ -3122,9 +3123,9 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         let settingsHeaderY = g2Start + rowH * 3 + 14
         settingsSectionLabel.frame = CGRect(x: 18, y: settingsHeaderY, width: listW - 12, height: 18)
         let g3Start = settingsHeaderY + 22
-        settingsButton.setRestingFrame(CGRect(x: 12, y: g3Start, width: listW, height: rowH))
+        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: g3Start, width: listW, height: rowH))
         settingsDivider.frame = CGRect(x: 12, y: g3Start + rowH - 0.5, width: listW, height: 1)
-        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: g3Start + rowH, width: listW, height: rowH))
+        settingsButton.setRestingFrame(CGRect(x: 12, y: g3Start + rowH, width: listW, height: rowH))
 
         let mainTotalH = g3Start + rowH * 2 + 16
         mainContainer.contentSize = CGSize(width: w, height: mainTotalH)
@@ -3168,6 +3169,12 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         onInteraction?(copyPageButton, copyPageButton.wasPressedByPencil)
         PopoverChrome.dismiss(self)
         onCopyPage?()
+    }
+
+    @objc private func addToOutlineTapped() {
+        onInteraction?(addToOutlineButton, addToOutlineButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onAddToOutline?()
     }
 
     @objc private func changeTemplateTapped() {
@@ -3357,6 +3364,7 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
     var onCopyPage: (() -> Void)?
     var onDuplicatePage: (() -> Void)?
     var onRotateRight: (() -> Void)?
+    var onAddToOutline: (() -> Void)?
     var onClearPage: (() -> Void)?
     var onTrashPage: (() -> Void)?
 
@@ -3375,9 +3383,9 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
         self.maxAvailableHeight = max(240, maxAvailableHeight)
         super.init(nibName: nil, bundle: nil)
         let rowH: CGFloat = 46
-        // 11 rows (506) + 2 group gaps (20) + top/bottom padding (16) = 542 pt
-        let idealH = rowH * 11 + 20 + 16
-        preferredContentSize = CGSize(width: 274, height: min(self.maxAvailableHeight, idealH))
+        // 11 rows (506) + 2 group gaps (20) + top/bottom padding (24) = 550 pt
+        let idealH = rowH * 11 + 20 + 24
+        preferredContentSize = CGSize(width: 286, height: min(self.maxAvailableHeight, idealH))
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(canPastePage:canDeletePage:maxAvailableHeight:)") }
@@ -3414,9 +3422,13 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
 
         let specs: [[RowSpec]] = [
             [
-                RowSpec(title: "Seite oberhalb einfügen", icon: nil, destructive: false,
+                RowSpec(title: "Seite oberhalb einfügen",
+                        icon: makeRowIcon(assetName: "B01InsertPageAboveGreen", fallbackSymbol: "doc.badge.plus"),
+                        destructive: false,
                         enabled: canPastePage, action: #selector(pasteAboveTapped)),
-                RowSpec(title: "Seite unterhalb einfügen", icon: nil, destructive: false,
+                RowSpec(title: "Seite unterhalb einfügen",
+                        icon: makeRowIcon(assetName: "B01InsertPageBelowGreen", fallbackSymbol: "doc.badge.plus"),
+                        destructive: false,
                         enabled: canPastePage, action: #selector(pasteBelowTapped))
             ],
             [
@@ -3429,10 +3441,18 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
                 RowSpec(title: "Drehen",
                         icon: makeRowIcon(assetName: "G13RotateRightGreen", fallbackSymbol: "rotate.right"),
                         destructive: false, enabled: true, action: #selector(rotateTapped)),
-                RowSpec(title: "Bewegen in…", icon: nil, destructive: false, enabled: true, action: nil),
-                RowSpec(title: "Seite zur Gliederung hinzufügen", icon: nil, destructive: false, enabled: true, action: nil),
-                RowSpec(title: "Exportieren", icon: nil, destructive: false, enabled: true, action: nil),
-                RowSpec(title: "In neuem Fenster öffnen", icon: nil, destructive: false, enabled: true, action: nil)
+                RowSpec(title: "Bewegen in…",
+                        icon: makeRowIcon(assetName: "B01MoveToGreen", fallbackSymbol: "folder"),
+                        destructive: false, enabled: true, action: nil),
+                RowSpec(title: "Seite zur Gliederung hinzufügen",
+                        icon: makeRowIcon(assetName: "B02AddToOutlineGreen", fallbackSymbol: "list.bullet.indent"),
+                        destructive: false, enabled: true, action: #selector(addToOutlineTapped)),
+                RowSpec(title: "Exportieren",
+                        icon: makeRowIcon(assetName: "G15ExportPageGreen", fallbackSymbol: "square.and.arrow.up"),
+                        destructive: false, enabled: true, action: nil),
+                RowSpec(title: "In neuem Fenster öffnen",
+                        icon: makeRowIcon(assetName: "B03OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"),
+                        destructive: false, enabled: true, action: nil)
             ],
             [
                 RowSpec(title: "Seite leeren",
@@ -3489,17 +3509,18 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
         guard w > 1, h > 1 else { return }
 
         scrollView.frame = view.bounds
-        let listW = max(120, w - 16)
+        let pad: CGFloat = 14
+        let listW = max(120, w - pad * 2)
         let rowH: CGFloat = 46
-        var y: CGFloat = 8
+        var y: CGFloat = 12
         var divIdx = 0
 
         for (gIdx, range) in groupRanges.enumerated() {
             for idx in range {
-                rowButtons[idx].setRestingFrame(CGRect(x: 8, y: y, width: listW, height: rowH))
+                rowButtons[idx].setRestingFrame(CGRect(x: pad, y: y, width: listW, height: rowH))
                 y += rowH
                 if idx + 1 < range.upperBound && divIdx < dividers.count {
-                    dividers[divIdx].frame = CGRect(x: 8, y: y - 0.5, width: listW, height: 1)
+                    dividers[divIdx].frame = CGRect(x: pad, y: y - 0.5, width: listW, height: 1)
                     divIdx += 1
                 }
             }
@@ -3507,7 +3528,7 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
                 y += 10
             }
         }
-        let totalH = y + 8
+        let totalH = y + 12
         scrollView.contentSize = CGSize(width: w, height: totalH)
         scrollView.isScrollEnabled = totalH > h + 1
     }
@@ -3542,6 +3563,12 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
         onInteraction?(sender, sender.wasPressedByPencil)
         PopoverChrome.dismiss(self)
         onRotateRight?()
+    }
+
+    @objc private func addToOutlineTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onAddToOutline?()
     }
 
     @objc private func clearTapped(_ sender: RoundedActionButton) {

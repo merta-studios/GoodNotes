@@ -2,11 +2,58 @@ import CoreGraphics
 import Foundation
 import UIKit
 
+/// Identifies one removed (or dimmed) interior gridline segment between two adjacent cells.
+struct TableRemovedDivider: Codable, Equatable, Hashable {
+    enum Axis: String, Codable, Equatable, Hashable {
+        case vertical
+        case horizontal
+    }
+
+    var axis: Axis
+    /// Interior line index (`1..<columnCount` for vertical, `1..<rowCount` for horizontal).
+    var lineIndex: Int
+    /// Segment span index (`0..<rowCount` for vertical, `0..<columnCount` for horizontal).
+    var spanIndex: Int
+}
+
+/// Effective rectangular cell region (either 1×1 or a combined rectangular group).
+struct TableCellGroup: Equatable {
+    let rowRange: Range<Int>
+    let colRange: Range<Int>
+    let rect: CGRect
+    var isMerged: Bool { rowRange.count > 1 || colRange.count > 1 }
+}
+
 /// V100 (#12): Normalized page-space grid geometry for an editable canvas table.
 /// Minimum grid size is 1×1, maximum is 25×25. Outer corners are always softly rounded.
 struct TableData: Codable, Equatable {
     var columnPositions: [CGFloat]
     var rowPositions: [CGFloat]
+    var removedDividers: [TableRemovedDivider] = []
+    /// Transient UI preview divider dimmed while a combine-cell popover is open (never persisted).
+    var dimmedDivider: TableRemovedDivider? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case columnPositions, rowPositions, removedDividers
+    }
+
+    init(columnPositions: [CGFloat],
+         rowPositions: [CGFloat],
+         removedDividers: [TableRemovedDivider] = [],
+         dimmedDivider: TableRemovedDivider? = nil) {
+        self.columnPositions = columnPositions
+        self.rowPositions = rowPositions
+        self.removedDividers = removedDividers
+        self.dimmedDivider = dimmedDivider
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        columnPositions = (try? c.decode([CGFloat].self, forKey: .columnPositions)) ?? [0, 1]
+        rowPositions = (try? c.decode([CGFloat].self, forKey: .rowPositions)) ?? [0, 1]
+        removedDividers = (try? c.decodeIfPresent([TableRemovedDivider].self, forKey: .removedDividers)) ?? []
+        dimmedDivider = nil
+    }
 
     var columnCount: Int { max(0, columnPositions.count - 1) }
     var rowCount: Int { max(0, rowPositions.count - 1) }
@@ -45,10 +92,160 @@ struct TableData: Codable, Equatable {
         return CGRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
     }
 
+    func isDividerRemoved(_ divider: TableRemovedDivider) -> Bool {
+        removedDividers.contains(divider)
+    }
+
+    /// True if `(row, column)` participates in any merged cell (has at least one removed border).
+    func isCellMerged(row: Int, column: Int) -> Bool {
+        for d in removedDividers {
+            switch d.axis {
+            case .vertical:
+                if d.spanIndex == row && (d.lineIndex == column || d.lineIndex == column + 1) {
+                    return true
+                }
+            case .horizontal:
+                if d.spanIndex == column && (d.lineIndex == row || d.lineIndex == row + 1) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Visible interior dividers adjacent to an already-combined cell cannot be combined
+    /// further (keeps every merged region strictly rectangular). Only removed dividers can be
+    /// tapped to restore them, or visible dividers between two unmerged 1×1 cells.
+    func canCombineDivider(_ divider: TableRemovedDivider) -> Bool {
+        guard !isDividerRemoved(divider) else { return false }
+        switch divider.axis {
+        case .vertical:
+            let c = divider.lineIndex, r = divider.spanIndex
+            guard c >= 1, c < columnCount, r >= 0, r < rowCount else { return false }
+            return !isCellMerged(row: r, column: c - 1) && !isCellMerged(row: r, column: c)
+        case .horizontal:
+            let r = divider.lineIndex, c = divider.spanIndex
+            guard r >= 1, r < rowCount, c >= 0, c < columnCount else { return false }
+            return !isCellMerged(row: r - 1, column: c) && !isCellMerged(row: r, column: c)
+        }
+    }
+
+    func effectiveCellGroups() -> [TableCellGroup] {
+        guard rowCount > 0, columnCount > 0 else { return [] }
+        if removedDividers.isEmpty {
+            var groups: [TableCellGroup] = []
+            groups.reserveCapacity(rowCount * columnCount)
+            for r in 0..<rowCount {
+                for c in 0..<columnCount {
+                    groups.append(TableCellGroup(
+                        rowRange: r..<(r + 1),
+                        colRange: c..<(c + 1),
+                        rect: cellRect(row: r, column: c)))
+                }
+            }
+            return groups
+        }
+        let removedSet = Set(removedDividers)
+        var visited = [[Bool]](repeating: [Bool](repeating: false, count: columnCount), count: rowCount)
+        var groups: [TableCellGroup] = []
+        for r in 0..<rowCount {
+            for c in 0..<columnCount where !visited[r][c] {
+                var queue: [(Int, Int)] = [(r, c)]
+                visited[r][c] = true
+                var minR = r, maxR = r, minC = c, maxC = c
+                var head = 0
+                while head < queue.count {
+                    let (cr, cc) = queue[head]
+                    head += 1
+                    minR = min(minR, cr); maxR = max(maxR, cr)
+                    minC = min(minC, cc); maxC = max(maxC, cc)
+                    if cc + 1 < columnCount && !visited[cr][cc + 1],
+                       removedSet.contains(TableRemovedDivider(axis: .vertical, lineIndex: cc + 1, spanIndex: cr)) {
+                        visited[cr][cc + 1] = true; queue.append((cr, cc + 1))
+                    }
+                    if cc > 0 && !visited[cr][cc - 1],
+                       removedSet.contains(TableRemovedDivider(axis: .vertical, lineIndex: cc, spanIndex: cr)) {
+                        visited[cr][cc - 1] = true; queue.append((cr, cc - 1))
+                    }
+                    if cr + 1 < rowCount && !visited[cr + 1][cc],
+                       removedSet.contains(TableRemovedDivider(axis: .horizontal, lineIndex: cr + 1, spanIndex: cc)) {
+                        visited[cr + 1][cc] = true; queue.append((cr + 1, cc))
+                    }
+                    if cr > 0 && !visited[cr - 1][cc],
+                       removedSet.contains(TableRemovedDivider(axis: .horizontal, lineIndex: cr, spanIndex: cc)) {
+                        visited[cr - 1][cc] = true; queue.append((cr - 1, cc))
+                    }
+                }
+                let rect = CGRect(
+                    x: columnPositions[minC],
+                    y: rowPositions[minR],
+                    width: max(0, columnPositions[maxC + 1] - columnPositions[minC]),
+                    height: max(0, rowPositions[maxR + 1] - rowPositions[minR]))
+                groups.append(TableCellGroup(
+                    rowRange: minR..<(maxR + 1),
+                    colRange: minC..<(maxC + 1),
+                    rect: rect))
+            }
+        }
+        return groups
+    }
+
+    func removingColumn(at colIndex: Int) -> [TableRemovedDivider] {
+        removedDividers.compactMap { d in
+            switch d.axis {
+            case .vertical:
+                if d.lineIndex == colIndex || d.lineIndex == colIndex + 1 { return nil }
+                let shiftedLine = d.lineIndex > colIndex + 1 ? d.lineIndex - 1 : d.lineIndex
+                return TableRemovedDivider(axis: .vertical, lineIndex: shiftedLine, spanIndex: d.spanIndex)
+            case .horizontal:
+                if d.spanIndex == colIndex { return nil }
+                let shiftedSpan = d.spanIndex > colIndex ? d.spanIndex - 1 : d.spanIndex
+                return TableRemovedDivider(axis: .horizontal, lineIndex: d.lineIndex, spanIndex: shiftedSpan)
+            }
+        }
+    }
+
+    func removingRow(at rowIndex: Int) -> [TableRemovedDivider] {
+        removedDividers.compactMap { d in
+            switch d.axis {
+            case .horizontal:
+                if d.lineIndex == rowIndex || d.lineIndex == rowIndex + 1 { return nil }
+                let shiftedLine = d.lineIndex > rowIndex + 1 ? d.lineIndex - 1 : d.lineIndex
+                return TableRemovedDivider(axis: .horizontal, lineIndex: shiftedLine, spanIndex: d.spanIndex)
+            case .vertical:
+                if d.spanIndex == rowIndex { return nil }
+                let shiftedSpan = d.spanIndex > rowIndex ? d.spanIndex - 1 : d.spanIndex
+                return TableRemovedDivider(axis: .vertical, lineIndex: d.lineIndex, spanIndex: shiftedSpan)
+            }
+        }
+    }
+
+    func rotatedDividers(by direction: PageRotationDirection) -> [TableRemovedDivider] {
+        let R = rowCount, C = columnCount
+        return removedDividers.map { d in
+            switch (direction, d.axis) {
+            case (.clockwise90, .vertical):
+                return TableRemovedDivider(axis: .horizontal, lineIndex: d.lineIndex, spanIndex: R - 1 - d.spanIndex)
+            case (.clockwise90, .horizontal):
+                return TableRemovedDivider(axis: .vertical, lineIndex: R - d.lineIndex, spanIndex: d.spanIndex)
+            case (.counterClockwise90, .vertical):
+                return TableRemovedDivider(axis: .horizontal, lineIndex: C - d.lineIndex, spanIndex: d.spanIndex)
+            case (.counterClockwise90, .horizontal):
+                return TableRemovedDivider(axis: .vertical, lineIndex: d.lineIndex, spanIndex: C - 1 - d.spanIndex)
+            case (.rotate180, .vertical):
+                return TableRemovedDivider(axis: .vertical, lineIndex: C - d.lineIndex, spanIndex: R - 1 - d.spanIndex)
+            case (.rotate180, .horizontal):
+                return TableRemovedDivider(axis: .horizontal, lineIndex: R - d.lineIndex, spanIndex: C - 1 - d.spanIndex)
+            }
+        }
+    }
+
     func translated(dx: CGFloat, dy: CGFloat) -> TableData {
         TableData(
             columnPositions: columnPositions.map { $0 + dx },
-            rowPositions: rowPositions.map { $0 + dy }
+            rowPositions: rowPositions.map { $0 + dy },
+            removedDividers: removedDividers,
+            dimmedDivider: dimmedDivider
         )
     }
 }
@@ -91,8 +288,8 @@ struct TableDragSession {
     let initialTable: TableData
     let initialWidthMM: Double
     let initialStrokes: [InkStroke]
-    /// Maps each cell-owned stroke ID -> `(row, col, initialNormBounds)`.
-    let cellContents: [UUID: (row: Int, col: Int, bounds: CGRect)]
+    /// Maps each cell-owned stroke ID -> `(rowRange, colRange, initialNormBounds)`.
+    let cellContents: [UUID: (rowRange: Range<Int>, colRange: Range<Int>, bounds: CGRect)]
     /// Bounding boxes (normalized page coordinates) of all outside compatible obstacles
     /// (including other tables, excluding Sticky Notes and note children).
     let obstacleBounds: [CGRect]
@@ -405,25 +602,56 @@ enum TableGeometry {
                           corner: CGPoint(x: xMin, y: yMax),
                           end: CGPoint(x: xMin, y: yMax - ry)) // Bottom-Left
 
-        // 3. All Interior Horizontal Dividers
+        // 3. All Visible Interior Horizontal Dividers
         if table.rowCount > 1 {
             for r in 1..<table.rowCount {
                 let y = table.rowPositions[r]
-                appendLine(CGPoint(x: xMin, y: y), CGPoint(x: xMax, y: y))
+                var cStart: Int? = nil
+                for c in 0..<table.columnCount {
+                    let removed = table.isDividerRemoved(
+                        TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c))
+                    if !removed {
+                        if cStart == nil { cStart = c }
+                    } else if let s = cStart {
+                        appendLine(CGPoint(x: table.columnPositions[s], y: y),
+                                   CGPoint(x: table.columnPositions[c], y: y))
+                        cStart = nil
+                    }
+                }
+                if let s = cStart {
+                    appendLine(CGPoint(x: table.columnPositions[s], y: y),
+                               CGPoint(x: xMax, y: y))
+                }
             }
         }
-        // 4. All Interior Vertical Dividers
+        // 4. All Visible Interior Vertical Dividers
         if table.columnCount > 1 {
             for c in 1..<table.columnCount {
                 let x = table.columnPositions[c]
-                appendLine(CGPoint(x: x, y: yMin), CGPoint(x: x, y: yMax))
+                var rStart: Int? = nil
+                for r in 0..<table.rowCount {
+                    let removed = table.isDividerRemoved(
+                        TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r))
+                    if !removed {
+                        if rStart == nil { rStart = r }
+                    } else if let s = rStart {
+                        appendLine(CGPoint(x: x, y: table.rowPositions[s]),
+                                   CGPoint(x: x, y: table.rowPositions[r]))
+                        rStart = nil
+                    }
+                }
+                if let s = rStart {
+                    appendLine(CGPoint(x: x, y: table.rowPositions[s]),
+                               CGPoint(x: x, y: yMax))
+                }
             }
         }
         return result
     }
 
     /// Builds the vector `CGPath` of a table with softly rounded 4 outer corners and crisp interior dividers.
-    static func gridPath(for table: TableData, in frame: CGRect) -> CGPath {
+    static func gridPath(for table: TableData, in frame: CGRect,
+                         excluding divider: TableRemovedDivider? = nil) -> CGPath {
         let path = CGMutablePath()
         guard table.rowCount >= 1, table.columnCount >= 1,
               let xMinN = table.columnPositions.first, let xMaxN = table.columnPositions.last,
@@ -437,24 +665,54 @@ enum TableGeometry {
         let outerRect = CGRect(x: xMin, y: yMin, width: max(0.5, xMax - xMin), height: max(0.5, yMax - yMin))
         let cr = outerCornerRadius(for: table, in: frame)
 
-        // 1. Rounded outer border rectangle
-        let rounded = UIBezierPath(roundedRect: outerRect, cornerRadius: cr)
-        path.addPath(rounded.cgPath)
+        // 1. Rounded outer border rectangle (only when not drawing a single isolated divider)
+        if divider == nil {
+            let rounded = UIBezierPath(roundedRect: outerRect, cornerRadius: cr)
+            path.addPath(rounded.cgPath)
+        }
 
         // 2. Interior horizontal dividers (1 ..< rowCount)
         if table.rowCount > 1 {
             for r in 1..<table.rowCount {
                 let y = frame.minY + table.rowPositions[r] * frame.height
-                path.move(to: CGPoint(x: xMin, y: y))
-                path.addLine(to: CGPoint(x: xMax, y: y))
+                var cStart: Int? = nil
+                for c in 0..<table.columnCount {
+                    let seg = TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)
+                    let skip = table.isDividerRemoved(seg) || (divider != nil && seg != divider) || (divider == nil && table.dimmedDivider == seg)
+                    if !skip {
+                        if cStart == nil { cStart = c }
+                    } else if let s = cStart {
+                        path.move(to: CGPoint(x: frame.minX + table.columnPositions[s] * frame.width, y: y))
+                        path.addLine(to: CGPoint(x: frame.minX + table.columnPositions[c] * frame.width, y: y))
+                        cStart = nil
+                    }
+                }
+                if let s = cStart {
+                    path.move(to: CGPoint(x: frame.minX + table.columnPositions[s] * frame.width, y: y))
+                    path.addLine(to: CGPoint(x: xMax, y: y))
+                }
             }
         }
         // 3. Interior vertical dividers (1 ..< columnCount)
         if table.columnCount > 1 {
             for c in 1..<table.columnCount {
                 let x = frame.minX + table.columnPositions[c] * frame.width
-                path.move(to: CGPoint(x: x, y: yMin))
-                path.addLine(to: CGPoint(x: x, y: yMax))
+                var rStart: Int? = nil
+                for r in 0..<table.rowCount {
+                    let seg = TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)
+                    let skip = table.isDividerRemoved(seg) || (divider != nil && seg != divider) || (divider == nil && table.dimmedDivider == seg)
+                    if !skip {
+                        if rStart == nil { rStart = r }
+                    } else if let s = rStart {
+                        path.move(to: CGPoint(x: x, y: frame.minY + table.rowPositions[s] * frame.height))
+                        path.addLine(to: CGPoint(x: x, y: frame.minY + table.rowPositions[r] * frame.height))
+                        rStart = nil
+                    }
+                }
+                if let s = rStart {
+                    path.move(to: CGPoint(x: x, y: frame.minY + table.rowPositions[s] * frame.height))
+                    path.addLine(to: CGPoint(x: x, y: yMax))
+                }
             }
         }
         return path
@@ -470,18 +728,25 @@ enum TableGeometry {
         // V151 (#4): grid line width follows the ACTIVE page's physical width,
         // not the fixed 148 mm A5 constant — identical physical line on A4/Letter.
         let width = max(0.5, frame.width * CGFloat(max(minWidthMM, appearance.widthMM)) / max(1.0, widthMM))
+        let baseColor = PenPalette.color(appearance.color)
         ctx.saveGState()
-        ctx.setStrokeColor(PenPalette.color(appearance.color).cgColor)
+        ctx.setStrokeColor(baseColor.cgColor)
         ctx.setLineWidth(width)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.setLineDash(phase: 0, lengths: [])
         ctx.addPath(path)
         ctx.strokePath()
+        if let dimmed = table.dimmedDivider, !table.isDividerRemoved(dimmed) {
+            let dimPath = gridPath(for: table, in: frame, excluding: dimmed)
+            ctx.setStrokeColor(baseColor.withAlphaComponent(0.28).cgColor)
+            ctx.addPath(dimPath)
+            ctx.strokePath()
+        }
         ctx.restoreGState()
     }
 
-    /// Hit-tests whether a screen point lies directly on any outer or interior line of `table`.
+    /// Hit-tests whether a screen point lies directly on any outer or visible interior line of `table`.
     static func hitTestLine(screenPoint: CGPoint,
                             table: TableData,
                             pageFrame: CGRect,
@@ -501,19 +766,74 @@ enum TableGeometry {
         }
         for r in 0...table.rowCount {
             let y = pageFrame.minY + table.rowPositions[r] * pageFrame.height
-            if abs(screenPoint.y - y) <= tolerancePt &&
-               screenPoint.x >= xMin - tolerancePt && screenPoint.x <= xMax + tolerancePt {
-                return true
+            guard abs(screenPoint.y - y) <= tolerancePt else { continue }
+            if r == 0 || r == table.rowCount { return true }
+            for c in 0..<table.columnCount {
+                if table.isDividerRemoved(TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)) { continue }
+                let x0 = pageFrame.minX + table.columnPositions[c] * pageFrame.width
+                let x1 = pageFrame.minX + table.columnPositions[c + 1] * pageFrame.width
+                if screenPoint.x >= x0 - tolerancePt && screenPoint.x <= x1 + tolerancePt { return true }
             }
         }
         for c in 0...table.columnCount {
             let x = pageFrame.minX + table.columnPositions[c] * pageFrame.width
-            if abs(screenPoint.x - x) <= tolerancePt &&
-               screenPoint.y >= yMin - tolerancePt && screenPoint.y <= yMax + tolerancePt {
-                return true
+            guard abs(screenPoint.x - x) <= tolerancePt else { continue }
+            if c == 0 || c == table.columnCount { return true }
+            for r in 0..<table.rowCount {
+                if table.isDividerRemoved(TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)) { continue }
+                let y0 = pageFrame.minY + table.rowPositions[r] * pageFrame.height
+                let y1 = pageFrame.minY + table.rowPositions[r + 1] * pageFrame.height
+                if screenPoint.y >= y0 - tolerancePt && screenPoint.y <= y1 + tolerancePt { return true }
             }
         }
         return false
+    }
+
+    /// Hit-tests ONLY interior divider segments (both visible and already-removed invisible segments)
+    /// for combining/restoring cells in Table Resize mode.
+    static func hitTestInteriorDivider(screenPoint: CGPoint,
+                                       table: TableData,
+                                       pageFrame: CGRect,
+                                       tolerancePt: CGFloat = 13.0) -> (divider: TableRemovedDivider, isRemoved: Bool, screenAnchor: CGPoint)? {
+        guard table.rowCount >= 1, table.columnCount >= 1 else { return nil }
+        var bestDist = tolerancePt
+        var bestHit: (TableRemovedDivider, Bool, CGPoint)? = nil
+
+        if table.columnCount > 1 {
+            for c in 1..<table.columnCount {
+                let x = pageFrame.minX + table.columnPositions[c] * pageFrame.width
+                let d = abs(screenPoint.x - x)
+                guard d <= bestDist else { continue }
+                for r in 0..<table.rowCount {
+                    let y0 = pageFrame.minY + table.rowPositions[r] * pageFrame.height
+                    let y1 = pageFrame.minY + table.rowPositions[r + 1] * pageFrame.height
+                    if screenPoint.y >= y0 + 4 && screenPoint.y <= y1 - 4 {
+                        let div = TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)
+                        let anchorY = min(y1 - 4, max(y0 + 4, screenPoint.y))
+                        bestDist = d
+                        bestHit = (div, table.isDividerRemoved(div), CGPoint(x: x, y: anchorY))
+                    }
+                }
+            }
+        }
+        if table.rowCount > 1 {
+            for r in 1..<table.rowCount {
+                let y = pageFrame.minY + table.rowPositions[r] * pageFrame.height
+                let d = abs(screenPoint.y - y)
+                guard d <= bestDist else { continue }
+                for c in 0..<table.columnCount {
+                    let x0 = pageFrame.minX + table.columnPositions[c] * pageFrame.width
+                    let x1 = pageFrame.minX + table.columnPositions[c + 1] * pageFrame.width
+                    if screenPoint.x >= x0 + 4 && screenPoint.x <= x1 - 4 {
+                        let div = TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)
+                        let anchorX = min(x1 - 4, max(x0 + 4, screenPoint.x))
+                        bestDist = d
+                        bestHit = (div, table.isDividerRemoved(div), CGPoint(x: anchorX, y: y))
+                    }
+                }
+            }
+        }
+        return bestHit
     }
 
     // MARK: - Compatible Content, Obstacles & Cell Ownership
@@ -535,32 +855,32 @@ enum TableGeometry {
         return SelectionGeometry.bounds(of: [stroke], visualTextBounds: true)
     }
 
-    /// Determines if `stroke` belongs inside a specific cell `(row, col)` of `table`
+    /// Determines if `stroke` belongs inside a specific effective cell group `(rowRange, colRange)` of `table`
     /// using a strict majority-inside rule (other tables are NEVER owned as cell contents —
     /// tables always act as solid outside obstacles to one another).
-    static func ownedCell(of stroke: InkStroke, in table: TableData) -> (row: Int, col: Int)? {
+    static func ownedCellGroup(of stroke: InkStroke, in table: TableData) -> (rowRange: Range<Int>, colRange: Range<Int>)? {
         if stroke.isTable { return nil }
         let tBounds = table.bounds
         guard tBounds.width > 1e-6, tBounds.height > 1e-6 else { return nil }
+        let groups = table.effectiveCellGroups()
+        guard !groups.isEmpty else { return nil }
 
         if stroke.isImage || stroke.isText {
             guard let sBounds = strokeBounds(stroke), sBounds.intersects(tBounds) else { return nil }
             let totalArea = max(1e-7, sBounds.width * sBounds.height)
-            var bestCell: (Int, Int)?
+            var bestGroup: TableCellGroup?
             var bestArea: CGFloat = 0
             var insideArea: CGFloat = 0
-            for r in 0..<table.rowCount {
-                for c in 0..<table.columnCount {
-                    let inter = sBounds.intersection(table.cellRect(row: r, column: c))
-                    if !inter.isNull && !inter.isEmpty {
-                        let a = inter.width * inter.height
-                        insideArea += a
-                        if a > bestArea { bestArea = a; bestCell = (r, c) }
-                    }
+            for group in groups {
+                let inter = sBounds.intersection(group.rect)
+                if !inter.isNull && !inter.isEmpty {
+                    let a = inter.width * inter.height
+                    insideArea += a
+                    if a > bestArea { bestArea = a; bestGroup = group }
                 }
             }
-            if insideArea >= totalArea * 0.50, let best = bestCell {
-                return best
+            if insideArea >= totalArea * 0.50, let best = bestGroup {
+                return (best.rowRange, best.colRange)
             }
             return nil
         }
@@ -572,7 +892,7 @@ enum TableGeometry {
             pts = stroke.samples.map(\.point)
         }
         guard !pts.isEmpty else { return nil }
-        var cellCounts: [Int: Int] = [:]
+        var groupCounts: [Int: Int] = [:]
         var insideCount = 0
         for p in pts {
             guard tBounds.contains(p) else { continue }
@@ -584,14 +904,22 @@ enum TableGeometry {
             for r in 0..<table.rowCount {
                 if p.y <= table.rowPositions[r + 1] { rIdx = r; break }
             }
-            insideCount += 1
-            cellCounts[rIdx * 64 + cIdx, default: 0] += 1
+            if let gIdx = groups.firstIndex(where: { $0.rowRange.contains(rIdx) && $0.colRange.contains(cIdx) }) {
+                insideCount += 1
+                groupCounts[gIdx, default: 0] += 1
+            }
         }
         guard insideCount * 2 >= pts.count,
-              let best = cellCounts.max(by: { $0.value < $1.value }) else {
+              let best = groupCounts.max(by: { $0.value < $1.value }) else {
             return nil
         }
-        return (best.key / 64, best.key % 64)
+        let g = groups[best.key]
+        return (g.rowRange, g.colRange)
+    }
+
+    static func ownedCell(of stroke: InkStroke, in table: TableData) -> (row: Int, col: Int)? {
+        guard let g = ownedCellGroup(of: stroke, in: table) else { return nil }
+        return (g.rowRange.lowerBound, g.colRange.lowerBound)
     }
 
     /// Captures a drag session snapshot for resizing or moving a table.
@@ -601,12 +929,12 @@ enum TableGeometry {
                                  strokes: [InkStroke]) -> TableDragSession? {
         guard let tableStroke = strokes.first(where: { $0.id == tableID }),
               let table = tableStroke.tableData else { return nil }
-        var cellContents: [UUID: (row: Int, col: Int, bounds: CGRect)] = [:]
+        var cellContents: [UUID: (rowRange: Range<Int>, colRange: Range<Int>, bounds: CGRect)] = [:]
         var obstacles: [CGRect] = []
         for s in strokes where isTableCompatible(s, excludingTableID: tableID) {
             guard let b = strokeBounds(s) else { continue }
-            if let cell = ownedCell(of: s, in: table) {
-                cellContents[s.id] = (cell.row, cell.col, b)
+            if let group = ownedCellGroup(of: s, in: table) {
+                cellContents[s.id] = (group.rowRange, group.colRange, b)
             } else {
                 obstacles.append(b)
             }
@@ -646,36 +974,40 @@ enum TableGeometry {
     }
 
     /// Minimum required width for column `c` so none of its cell contents exceed the right cell edge
-    /// when cell contents remain rigidly top-left anchored.
-    /// V101 (#6f): NEVER exceed the drag-start column width (`initColW`) so starting a drag on an
-    /// already over-tight table (e.g. a stroke crossing a table line) NEVER jumps larger!
+    /// when cell contents remain rigidly top-left anchored (respecting merged cell spans cleanly).
     private static func minimumWidthForColumn(_ c: Int, session: TableDragSession) -> CGFloat {
         let initColLeft = session.initialTable.columnPositions[c]
-        let initColWidth = max(1e-5, session.initialTable.columnPositions[c + 1] - initColLeft)
+        let initColRight = session.initialTable.columnPositions[c + 1]
+        let initColWidth = max(1e-5, initColRight - initColLeft)
         var req = minColumnWidthNorm
-        for (_, info) in session.cellContents where info.col == c {
-            let rightExtent = (info.bounds.maxX - initColLeft) + contentCellPaddingNorm
-            if rightExtent > req { req = rightExtent }
+        for (_, info) in session.cellContents where info.colRange.upperBound == c + 1 {
+            let groupLeft = session.initialTable.columnPositions[info.colRange.lowerBound]
+            let rightFromGroup = (info.bounds.maxX - groupLeft) + contentCellPaddingNorm
+            let precedingColsW = initColLeft - groupLeft
+            let neededInColC = rightFromGroup - precedingColsW
+            if neededInColC > req { req = neededInColC }
         }
         return min(req, initColWidth)
     }
 
     /// Minimum required height for row `r` so none of its cell contents exceed the bottom cell edge
-    /// when cell contents remain rigidly top-left anchored.
-    /// V101 (#6f): NEVER exceed the drag-start row height (`initRowH`) so an already over-tight
-    /// table NEVER jumps larger on drag start!
+    /// when cell contents remain rigidly top-left anchored (respecting merged cell spans cleanly).
     private static func minimumHeightForRow(_ r: Int, session: TableDragSession) -> CGFloat {
         let initRowTop = session.initialTable.rowPositions[r]
-        let initRowHeight = max(1e-5, session.initialTable.rowPositions[r + 1] - initRowTop)
+        let initRowBottom = session.initialTable.rowPositions[r + 1]
+        let initRowHeight = max(1e-5, initRowBottom - initRowTop)
         var req = minRowHeightNorm
-        for (_, info) in session.cellContents where info.row == r {
-            let bottomExtent = (info.bounds.maxY - initRowTop) + contentCellPaddingNorm
-            if bottomExtent > req { req = bottomExtent }
+        for (_, info) in session.cellContents where info.rowRange.upperBound == r + 1 {
+            let groupTop = session.initialTable.rowPositions[info.rowRange.lowerBound]
+            let bottomFromGroup = (info.bounds.maxY - groupTop) + contentCellPaddingNorm
+            let precedingRowsH = initRowTop - groupTop
+            let neededInRowR = bottomFromGroup - precedingRowsH
+            if neededInRowR > req { req = neededInRowR }
         }
         return min(req, initRowHeight)
     }
 
-    /// Translates every owned cell stroke rigidly by its cell's top-left delta (ZERO scaling of contents!)
+    /// Translates every owned cell stroke rigidly by its cell group's top-left delta (ZERO scaling!)
     /// and writes the updated `TableData` + `widthMM` onto the table stroke.
     private static func applyTableAndCellShifts(newTable: TableData,
                                                 newWidthMM: Double,
@@ -686,9 +1018,10 @@ enum TableGeometry {
                 strokes[i].tableData = newTable
                 strokes[i].appearance.widthMM = max(minWidthMM, min(maxWidthMM, newWidthMM))
             } else if let info = session.cellContents[strokes[i].id],
-                      info.col < newTable.columnCount, info.row < newTable.rowCount {
-                let dx = newTable.columnPositions[info.col] - session.initialTable.columnPositions[info.col]
-                let dy = newTable.rowPositions[info.row] - session.initialTable.rowPositions[info.row]
+                      info.colRange.lowerBound < newTable.columnCount,
+                      info.rowRange.lowerBound < newTable.rowCount {
+                let dx = newTable.columnPositions[info.colRange.lowerBound] - session.initialTable.columnPositions[info.colRange.lowerBound]
+                let dy = newTable.rowPositions[info.rowRange.lowerBound] - session.initialTable.rowPositions[info.rowRange.lowerBound]
                 if abs(dx) > 1e-6 || abs(dy) > 1e-6 {
                     strokes[i] = SelectionGeometry.translated(strokes[i], dx: dx, dy: dy)
                 }
@@ -735,7 +1068,7 @@ enum TableGeometry {
         let movesTop = (handleIndex == 0 || handleIndex == 1 || handleIndex == 4)
         let movesBottom = (handleIndex == 2 || handleIndex == 3 || handleIndex == 5)
 
-        // Compute minimum uniform scaleX & scaleY allowed by cell contents (no cell content may overflow).
+        // Compute minimum uniform scaleX & scaleY allowed by cell contents (including combined groups).
         var minScaleX: CGFloat = 0.01
         for c in 0..<initT.columnCount {
             let initW = max(1e-5, initT.columnPositions[c + 1] - initT.columnPositions[c])
@@ -747,6 +1080,17 @@ enum TableGeometry {
             let initH = max(1e-5, initT.rowPositions[r + 1] - initT.rowPositions[r])
             let reqH = minimumHeightForRow(r, session: session)
             minScaleY = max(minScaleY, reqH / initH)
+        }
+        for (_, info) in session.cellContents {
+            let initGroupLeft = initT.columnPositions[info.colRange.lowerBound]
+            let initGroupW = max(1e-5, initT.columnPositions[info.colRange.upperBound] - initGroupLeft)
+            let reqGroupW = min(initGroupW, (info.bounds.maxX - initGroupLeft) + contentCellPaddingNorm)
+            minScaleX = max(minScaleX, reqGroupW / initGroupW)
+
+            let initGroupTop = initT.rowPositions[info.rowRange.lowerBound]
+            let initGroupH = max(1e-5, initT.rowPositions[info.rowRange.upperBound] - initGroupTop)
+            let reqGroupH = min(initGroupH, (info.bounds.maxY - initGroupTop) + contentCellPaddingNorm)
+            minScaleY = max(minScaleY, reqGroupH / initGroupH)
         }
 
         // Compute raw desired target bounds clamped to page & inside-content limits.
@@ -824,7 +1168,8 @@ enum TableGeometry {
         let scaleY = validRect.height / max(1e-5, initB.height)
         let newCols = initT.columnPositions.map { validRect.minX + ($0 - initB.minX) * scaleX }
         let newRows = initT.rowPositions.map { validRect.minY + ($0 - initB.minY) * scaleY }
-        let newTable = TableData(columnPositions: newCols, rowPositions: newRows)
+        let newTable = TableData(columnPositions: newCols, rowPositions: newRows,
+                                 removedDividers: initT.removedDividers)
         let newWidthMM: Double
         if scalesThickness {
             let uniformScale = Double(sqrt(max(0.01, scaleX * scaleY)))
@@ -864,19 +1209,6 @@ enum TableGeometry {
             let initLineX = initT.columnPositions[c]
             let rawX = initLineX + (currentNormPoint.x - session.startNormPoint.x)
 
-            // Drag-to-Delete trigger: dragging past the previous vertical line when > 1 column!
-            if initT.canRemoveColumn && rawX < prevX {
-                let colRect = CGRect(x: prevX, y: initB.minY,
-                                     width: initLineX - prevX, height: initB.height)
-                return TableDragOutcome(
-                    updatedStrokes: session.initialStrokes,
-                    updatedTable: initT,
-                    updatedWidthMM: session.initialWidthMM,
-                    deleteHighlightRect: colRect,
-                    deleteAxis: .vertical,
-                    deleteCellIndex: c - 1)
-            }
-
             let minW = minimumWidthForColumn(c - 1, session: session)
             let minTargetX = prevX + minW
             let maxDeltaByPage = (1 - pageMarginNorm) - initB.maxX
@@ -885,7 +1217,8 @@ enum TableGeometry {
             func buildTable(delta: CGFloat) -> TableData {
                 var cols = initT.columnPositions
                 for i in c...initT.columnCount { cols[i] += delta }
-                return TableData(columnPositions: cols, rowPositions: initT.rowPositions)
+                return TableData(columnPositions: cols, rowPositions: initT.rowPositions,
+                                 removedDividers: initT.removedDividers)
             }
 
             // Clamp expansion cleanly against outside obstacles!
@@ -908,13 +1241,19 @@ enum TableGeometry {
             let updated = applyTableAndCellShifts(newTable: newTable,
                                                   newWidthMM: session.initialWidthMM,
                                                   session: session)
+            // Drag-to-Delete trigger: as soon as the column reaches its minimum width (and > 1 col),
+            // keep the column at minW and highlight it red; releasing there deletes the column.
+            let triggersDelete = initT.canRemoveColumn && rawX <= minTargetX + 1e-5
+            let deleteRect: CGRect? = triggersDelete
+                ? CGRect(x: prevX, y: initB.minY, width: minW, height: initB.height)
+                : nil
             return TableDragOutcome(
                 updatedStrokes: updated,
                 updatedTable: newTable,
                 updatedWidthMM: session.initialWidthMM,
-                deleteHighlightRect: nil,
-                deleteAxis: nil,
-                deleteCellIndex: nil)
+                deleteHighlightRect: deleteRect,
+                deleteAxis: triggersDelete ? .vertical : nil,
+                deleteCellIndex: triggersDelete ? (c - 1) : nil)
 
         case .horizontal:
             let r = dot.lineIndex // 1...rowCount
@@ -927,19 +1266,6 @@ enum TableGeometry {
             let initLineY = initT.rowPositions[r]
             let rawY = initLineY + (currentNormPoint.y - session.startNormPoint.y)
 
-            // Drag-to-Delete trigger: dragging past the previous horizontal line when > 1 row!
-            if initT.canRemoveRow && rawY < prevY {
-                let rowRect = CGRect(x: initB.minX, y: prevY,
-                                     width: initB.width, height: initLineY - prevY)
-                return TableDragOutcome(
-                    updatedStrokes: session.initialStrokes,
-                    updatedTable: initT,
-                    updatedWidthMM: session.initialWidthMM,
-                    deleteHighlightRect: rowRect,
-                    deleteAxis: .horizontal,
-                    deleteCellIndex: r - 1)
-            }
-
             let minH = minimumHeightForRow(r - 1, session: session)
             let minTargetY = prevY + minH
             let maxDeltaByPage = (1 - pageMarginNorm) - initB.maxY
@@ -948,7 +1274,8 @@ enum TableGeometry {
             func buildTable(delta: CGFloat) -> TableData {
                 var rows = initT.rowPositions
                 for i in r...initT.rowCount { rows[i] += delta }
-                return TableData(columnPositions: initT.columnPositions, rowPositions: rows)
+                return TableData(columnPositions: initT.columnPositions, rowPositions: rows,
+                                 removedDividers: initT.removedDividers)
             }
 
             var finalDelta = desiredDelta
@@ -970,13 +1297,17 @@ enum TableGeometry {
             let updated = applyTableAndCellShifts(newTable: newTable,
                                                   newWidthMM: session.initialWidthMM,
                                                   session: session)
+            let triggersDelete = initT.canRemoveRow && rawY <= minTargetY + 1e-5
+            let deleteRect: CGRect? = triggersDelete
+                ? CGRect(x: initB.minX, y: prevY, width: initB.width, height: minH)
+                : nil
             return TableDragOutcome(
                 updatedStrokes: updated,
                 updatedTable: newTable,
                 updatedWidthMM: session.initialWidthMM,
-                deleteHighlightRect: nil,
-                deleteAxis: nil,
-                deleteCellIndex: nil)
+                deleteHighlightRect: deleteRect,
+                deleteAxis: triggersDelete ? .horizontal : nil,
+                deleteCellIndex: triggersDelete ? (r - 1) : nil)
         }
     }
 
@@ -1100,7 +1431,8 @@ enum TableGeometry {
         var newCols = table.columnPositions
         newCols.append(curB.maxX + addW)
         var updated = strokes
-        updated[idx].tableData = TableData(columnPositions: newCols, rowPositions: table.rowPositions)
+        updated[idx].tableData = TableData(columnPositions: newCols, rowPositions: table.rowPositions,
+                                           removedDividers: table.removedDividers)
         return updated
     }
 
@@ -1132,7 +1464,8 @@ enum TableGeometry {
         var newRows = table.rowPositions
         newRows.append(curB.maxY + addH)
         var updated = strokes
-        updated[idx].tableData = TableData(columnPositions: table.columnPositions, rowPositions: newRows)
+        updated[idx].tableData = TableData(columnPositions: table.columnPositions, rowPositions: newRows,
+                                           removedDividers: table.removedDividers)
         return updated
     }
 
@@ -1147,7 +1480,8 @@ enum TableGeometry {
             if i == colIndex + 1 { continue }
             newCols.append(i > colIndex + 1 ? initT.columnPositions[i] - removedW : initT.columnPositions[i])
         }
-        let newTable = TableData(columnPositions: newCols, rowPositions: initT.rowPositions)
+        let newTable = TableData(columnPositions: newCols, rowPositions: initT.rowPositions,
+                                 removedDividers: initT.removingColumn(at: colIndex))
 
         var result: [InkStroke] = []
         result.reserveCapacity(session.initialStrokes.count)
@@ -1157,9 +1491,11 @@ enum TableGeometry {
                 copy.tableData = newTable
                 result.append(copy)
             } else if let info = session.cellContents[s.id] {
-                if info.col == colIndex {
+                if info.colRange == colIndex..<(colIndex + 1) {
                     continue // Delete contents inside the removed column
-                } else if info.col > colIndex {
+                } else if info.colRange.contains(colIndex) && info.bounds.midX < initT.columnPositions[colIndex + 1] {
+                    continue
+                } else if info.colRange.lowerBound > colIndex || (info.colRange.contains(colIndex) && info.bounds.midX >= initT.columnPositions[colIndex + 1]) {
                     result.append(SelectionGeometry.translated(s, dx: -removedW, dy: 0))
                 } else {
                     result.append(s)
@@ -1182,7 +1518,8 @@ enum TableGeometry {
             if i == rowIndex + 1 { continue }
             newRows.append(i > rowIndex + 1 ? initT.rowPositions[i] - removedH : initT.rowPositions[i])
         }
-        let newTable = TableData(columnPositions: initT.columnPositions, rowPositions: newRows)
+        let newTable = TableData(columnPositions: initT.columnPositions, rowPositions: newRows,
+                                 removedDividers: initT.removingRow(at: rowIndex))
 
         var result: [InkStroke] = []
         result.reserveCapacity(session.initialStrokes.count)
@@ -1192,9 +1529,11 @@ enum TableGeometry {
                 copy.tableData = newTable
                 result.append(copy)
             } else if let info = session.cellContents[s.id] {
-                if info.row == rowIndex {
+                if info.rowRange == rowIndex..<(rowIndex + 1) {
                     continue // Delete contents inside the removed row
-                } else if info.row > rowIndex {
+                } else if info.rowRange.contains(rowIndex) && info.bounds.midY < initT.rowPositions[rowIndex + 1] {
+                    continue
+                } else if info.rowRange.lowerBound > rowIndex || (info.rowRange.contains(rowIndex) && info.bounds.midY >= initT.rowPositions[rowIndex + 1]) {
                     result.append(SelectionGeometry.translated(s, dx: 0, dy: -removedH))
                 } else {
                     result.append(s)

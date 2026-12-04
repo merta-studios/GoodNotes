@@ -8,12 +8,12 @@ enum FountainNib {
     static let referencePageWidth: CGFloat = 768
 
     static func widthFactor(force: CGFloat, sensitivity: Int, baseWidthRef: CGFloat = 9.0) -> CGFloat {
-        // Make the full sensitivity range visible: boost sensitivity response on thin
-        // fountain nibs while keeping extreme thick widths controlled and predictable.
+        // Make the full sensitivity range expressive on thin fountain nibs while keeping
+        // thick widths controlled and free of extreme pressure swell.
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
         let physicalForce = max(0, min(1, force))
         let wRef = max(0.5, baseWidthRef)
-        let sizeScale = max(0.72, min(1.80, pow(9.0 / wRef, 0.36)))
+        let sizeScale = max(0.42, min(2.65, pow(9.0 / wRef, 0.44)))
         let positiveGain = (0.45 + 3.55 * level) * sizeScale
         return 1 + physicalForce * positiveGain
     }
@@ -219,7 +219,7 @@ enum FountainNib {
             if i > 0 {
                 let travelRef = travel * referenceScale
                 if travelRef >= 0.02 {
-                    let smoothLength: CGFloat = 11.5
+                    let smoothLength: CGFloat = max(5.5, min(11.5, baseWidthRef * 1.2 + 4.5))
                     let blend = 1.0 - exp(-travelRef / smoothLength)
                     easedForce += (targetForce - easedForce) * blend
                 }

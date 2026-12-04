@@ -7,7 +7,7 @@ enum SelectionAction: Equatable, Hashable {
          pointsMode, duplicate, delete, resize, menu,
          cut, front, back, copy, paste, screenshot, fold, unfold, cropImage,
          lockImages, unlockSelection, createObject,
-         convertMenu, convertToText, convertToMath, convertTableToLines
+         convertMenu, convertToText, convertToMath, convertToHandwriting, convertTableToLines
 }
 
 // Small original glyphs for the selection bar. The edit menu itself is UIKit's
@@ -49,7 +49,8 @@ enum SelectionGlyph {
             .lineEndArrow: "B10LineEndGreen",
             .convertMenu: "B02ConvertMenuGreen",
             .convertToText: "B02ConvertTextGreen",
-            .convertToMath: "B02ConvertMathGreen"
+            .convertToMath: "B02ConvertMathGreen",
+            .convertToHandwriting: "G31ConvertHandwritingGreen"
         ]
         if let name = names[action], let image = UIImage(named: name, in: .module,
                                                            compatibleWith: nil) {

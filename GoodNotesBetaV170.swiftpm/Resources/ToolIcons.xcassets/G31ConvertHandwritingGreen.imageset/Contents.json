@@ -1,0 +1,13 @@
+{
+  "images" : [
+    {
+      "filename" : "g31-konvertieren-handschrift-gruen.png",
+      "idiom" : "universal",
+      "scale" : "1x"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
