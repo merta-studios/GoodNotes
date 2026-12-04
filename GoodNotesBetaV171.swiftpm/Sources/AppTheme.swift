@@ -121,8 +121,12 @@ final class BarContainerView: UIView {
 /// to smoothly cancel the button press and scroll, while preserving sliders, switches, and pickers.
 final class ButtonScrollView: UIScrollView {
     override func touchesShouldCancel(in view: UIView) -> Bool {
-        if view is UISlider || view is UISwitch || view is UIPickerView { return false }
-        if view is UIControl && !(view is UIButton) { return false }
+        if view is UISlider || view is UISwitch || view is UIPickerView || view is PencilSwitch {
+            return false
+        }
+        if view is UIControl && !(view is UIButton) && String(describing: type(of: view)) != "Bar1TabControl" {
+            return false
+        }
         return true
     }
 }

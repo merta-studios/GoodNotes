@@ -52,9 +52,9 @@ enum PencilGrain {
     /// strong; only a real press now reaches full pigment. Preview and pressed
     /// output stay identical because every surface shares this one gate.
     static func pressureVisibilityGate(_ strength: CGFloat) -> CGFloat {
-        let t = max(0, min(1, (strength - 0.04) / 0.52))
+        let t = max(0, min(1, (strength - 0.02) / 0.56))
         let smooth = t * t * (3 - 2 * t)
-        return 0.62 + 0.38 * smooth
+        return 0.38 + 0.62 * smooth
     }
 
     struct StampMetrics {
@@ -109,7 +109,7 @@ enum PencilGrain {
         // 0.1-2.0 mm (0.49-9.73 canonical units); thin leads open up, leads
         // >= ~1.5 mm are untouched.
         let thinLead = max(0, min(1, (7.0 - diameter) / 5.5))
-        let thinBoost = 1.0 + 0.16 * thinLead
+        let thinBoost = 1.0 - 0.16 * thinLead
         let toothFill = max(0, min(1, (0.52 + 0.48 * pow(strength, 0.72)) * (1.0 - 0.12 * tilt) * thinBoost))
         let level = min(densityLevelCount - 1,
                         max(0, Int((toothFill * CGFloat(densityLevelCount - 1)).rounded())))

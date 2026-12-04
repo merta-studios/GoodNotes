@@ -1,14 +1,34 @@
-# GoodNotesBetaV170 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV171 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV170.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV170.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV171.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV171.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 171
+
+- **Buntstift, Füller & Pinsel (`PencilGrain`, `MetalInkShaders`, `BrushNib`, `MetalStrokeTessellator`, `MetalPageScene`):**
+  - Buntstift erreicht wieder volle Deckung und Kräftigkeit bis zum V169-Niveau (`strength = pow(raw, 0.72)`), korrigierter `appendFan`-Wrap-Around schließt breite Kurven ohne Dreieckslücken, 16-Schritt-Endkappen und großzügige Strich-Bounds verhindern jedes Abschneiden am Rand.
+  - Füller und Pinsel unterteilen auch schnell gezeichnete Kurven engmaschig (Catmull-Rom-Chord-Subdivision), füllen schnelle Drehungen mit größeren Kreis-Wedges (`turnDot < 0.99`) und korrektem Normal-Reset ohne Löcher, und kompilieren den Live-Predicted-Tail (`isPredictedTail = true`, `widthMM`) nahtlos ohne abruptes Spitz-Zulaufen während des Schreibens.
+- **UI-Übergänge, Benachrichtigungen & Viewport-Glide (`NotebookView`):**
+  - Seitenlöschen sowie `Undo`/`Redo` von Seitenlöschungen animieren den Arbeitsbereich mit einem weichen Spring-Fade-/Slide-Übergang (`captureCanvasTransitionSnapshot` / `animatePageCountTransition`).
+  - Benachrichtigungen wie „Kopiert“ / „Gedreht“ (`showNotice` & `layoutSubviews`) sind stets mittig im Gesamtfenster zentriert.
+  - „Obere Leisten ausblenden“ bei gleichzeitig geöffneter angedockter Seitenleiste nutzt `pendingViewportShiftKind = .sidebar`, sodass die Seite flüssig mitgleitet statt zu springen.
+- **Popovers, Sheets, „Mehr“-Menü & App-Popups (`TextPopoversViewController`, `DynamicPointDeletePopover`, `PagesSidebarView`, `NotebookView`, `AppTheme`):**
+  - `MorePopoverViewController` stellt die V169-Lesezeichen-Zeile am oberen Rand von Gruppe 1 wieder her, ersetzt die Kategorie-Umschalter durch `PencilSwitch`, zeigt eigene Werkzeug-Icons (`categoryIconSpec`) pro Kategorie und löst Finger-Haptik auf allen Buttons aus.
+  - `activeBottomSheetView`, `OutsidePopoverTouch`, `hideSheetBackdropIfNoSheet` und `handleSheetBackdropTap` richten Z-Order, Backdrop und Pencil-/Finger-Outside-Dismiss korrekt aufeinander aus (inkl. Popovers innerhalb der Sheet-Seitenleiste, `usesBottomSheetPopovers`-Schwellwert `< 600` und `SidebarPageMenuPopoverViewController`-Volle-Höhe-Clamp); horizontales Scrollen in Bar 2 / Bar 3 schließt offene Popovers.
+  - App-eigene Sprechblasen-Popups (`BubbleConfirmPopoverViewController`, `BubbleTextInputPopoverViewController`) ersetzen System-`UIAlertController` für „Seite löschen“, „Seite leeren“, „Zur Gliederung hinzufügen“ und „Gliederungspunkt umbenennen“ inklusive Finger-Haptik.
+- **Tabellen, Handschrift-Konvertierung, Textboxen, Bar-1-Tabs & Multitasking-Resize (`TableModel`, `MetalStrokeTessellator`, `NotebookView`):**
+  - `TableCellGroup` unterstützt echte Zell-Mengen (`cells: Set<CellCoord>`), sodass auch größere verbundene Bereiche (z. B. 2×1 + 1×1) kombiniert und entfernte Innenlinien bei erneuter Auswahl gedimmt in Metal & CoreGraphics vorgeschaut werden (`interactionFeedback` beim Linientippen).
+  - `In Text umwandeln` (`.convertToHandwriting`) öffnet wieder den vollständigen `HandwritingConvertOverlayView`-Flow statt der alten Beta-Meldung.
+  - Neue Textboxen erscheinen und fokussieren die Tastatur sofort (`becomeFirstResponder()` vor dem Tool-Wechsel, ohne synchrones Vordergrund-Rebake bei Neu-Anlage).
+  - Bar 1 verwaltet echte unabhängige Notiz-Tabs (jeweils eigene Seiten, Undo-/Redo-Verlauf, Pan/Zoom) inklusive `+`-Button für neue Tabs, Tab-Wechsel mit aktiver Ausbuchtung und `X`-Schließen.
+  - Beim Multitasking-Resize werden `activePaperTemplateView`, `fingerScrollView`, passive Seiten, Schatten und Metal-Canvas synchron in `UIView.performWithoutAnimation` + `renderMetalPageRectInSelf(..., syncWithTransaction: true)` gehalten.
 
 ## Neu in Version 170
 

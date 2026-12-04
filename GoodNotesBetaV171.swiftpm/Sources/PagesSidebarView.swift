@@ -70,6 +70,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     /// Renames or removes a page's outline entry from the "Gliederung" tab.
     var onRenameOutline: ((Int, String) -> Void)?
     var onDeleteOutline: ((Int) -> Void)?
+    /// Requests app-style bubble confirmation/text-input popovers from `NotebookView`.
+    var onRequestConfirmDeletePage: ((Int, UIView) -> Void)?
+    var onRequestRenameOutline: ((Int, String, UIView) -> Void)?
 
     /// Host view controller used to present the delete confirmation alert.
     weak var hostViewController: UIViewController?
@@ -619,8 +622,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             card.onTap = { [weak self] tappedIdx in
                 self?.handleCardTapped(at: tappedIdx)
             }
-            card.onRequestDelete = { [weak self] delIdx in
-                self?.confirmAndDeletePage(at: delIdx)
+            card.onRequestDelete = { [weak self, weak card] delIdx in
+                guard let self else { return }
+                if let card, let handler = self.onRequestConfirmDeletePage {
+                    handler(delIdx, card)
+                } else {
+                    self.confirmAndDeletePage(at: delIdx)
+                }
             }
             card.onRequestMenu = { [weak self] idx, cardView, chevronView in
                 self?.onRequestPageMenu?(idx, cardView, chevronView)
@@ -1317,8 +1325,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         for (idx, entry) in outlineEntries.enumerated() {
             let row = outlineRowViews[idx]
             let menu = UIMenu(children: [
-                UIAction(title: "Umbenennen", image: UIImage(systemName: "pencil")) { [weak self] _ in
-                    self?.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
+                UIAction(title: "Umbenennen", image: UIImage(systemName: "pencil")) { [weak self, weak row] _ in
+                    guard let self else { return }
+                    if let row, let handler = self.onRequestRenameOutline {
+                        handler(entry.pageIndex, entry.title, row)
+                    } else {
+                        self.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
+                    }
                 },
                 UIAction(title: "Aus Gliederung entfernen",
                          image: UIImage(systemName: "trash"),

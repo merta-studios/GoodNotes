@@ -642,7 +642,7 @@ final class MetalPageScene {
         lastLiveCompiled = nil
         for item in items {
             let compiled: MetalCompiledStroke? = item.cacheAsPrimary
-                ? liveCompiler.compileLive(item.stroke, aspect: pageAspect)
+                ? liveCompiler.compileLive(item.stroke, aspect: pageAspect, widthMM: pageWidthMM)
                 : MetalStrokeTessellator.compile(item.stroke, aspect: pageAspect, widthMM: pageWidthMM, isLive: true)
             if let compiled {
                 if item.cacheAsPrimary {
@@ -668,14 +668,14 @@ final class MetalPageScene {
         lastLiveSourceStroke = nil
         lastLiveCompiled = nil
         if let active = confirmedStroke {
-            if let compiled = liveCompiler.compileLive(active, aspect: pageAspect) {
+            if let compiled = liveCompiler.compileLive(active, aspect: pageAspect, widthMM: pageWidthMM) {
                 lastLiveSourceStroke = active
                 lastLiveCompiled = compiled
                 liveEntries.append((entry: compiled, alpha: 1.0))
             }
             if !predictedSamples.isEmpty,
                let predTail = MetalLiveStrokeCompiler.compilePredictedTail(
-                   from: active, predictedSamples: predictedSamples, aspect: pageAspect
+                   from: active, predictedSamples: predictedSamples, aspect: pageAspect, widthMM: pageWidthMM
                ) {
                 liveEntries.append((entry: predTail, alpha: predictedAlpha))
             }
