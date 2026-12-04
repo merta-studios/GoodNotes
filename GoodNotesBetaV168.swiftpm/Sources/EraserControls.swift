@@ -181,9 +181,9 @@ final class RoundedActionButton: AccessoryButton {
         }
     }
 
-    func setLabel(_ title: String, destructive: Bool = false) {
+    func setLabel(_ title: String, destructive: Bool = false, color: UIColor? = nil) {
         titleText.text = title
-        titleText.textColor = destructive ? .systemRed : AppTheme.ink
+        titleText.textColor = color ?? (destructive ? .systemRed : AppTheme.ink)
         accessibilityLabel = title
         setNeedsLayout()
     }

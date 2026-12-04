@@ -46,12 +46,13 @@ enum PagesDisplayMode: String, CaseIterable {
 /// - `PenPaletteViewController`-style long-press drag-and-drop reordering with live empty-gap spring animations
 /// - Dedicated Multi-Select mode with wide Liquid Glass "Alle auswählen"/"Alle abwählen" pill,
 ///   green checkmark exit button, placeholder icon+label action bar, and bottom-centered circular checkboxes.
-final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
+final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     var onClose: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
     var onSelectPage: ((Int) -> Void)?
     var onDeletePage: ((Int) -> Void)?
     var onMovePage: ((Int, Int) -> Void)?
+    var onToggleBookmark: ((Int) -> Void)?
     /// Fires whenever the user switches `"Darstellung"` (`Klein` / `Groß` / `Fenster`).
     var onDisplayModeChanged: ((PagesDisplayMode) -> Void)?
     /// Fires when tapping the dashed photo-style "Add Page" box at the end of the grid.
@@ -106,15 +107,19 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    private static let fixedA5Aspect: CGFloat = 210.0 / 148.0
+
     private struct PageSummary {
+        let id: UUID
         let index: Int
         let revision: UInt64
         let template: PageTemplateDescriptor
         let strokes: [InkStroke]
+        let isBookmarked: Bool
     }
 
     private struct ThumbCacheKey: Hashable {
-        let index: Int
+        let id: UUID
         let revision: UInt64
         let aspectKey: Int
         let widthBucket: Int
@@ -122,11 +127,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
     // Data & Thumbnail Cache
     private var pageSummaries: [PageSummary] = []
+    private var displayedModelIndices: [Int] = []
+    private var unbookmarkedWhileFiltered: Set<UUID> = []
     private var activePageIndex: Int = 0
     private var filterMode: FilterMode = .allPages
     private var isMultiSelectMode: Bool = false
     private var selectedPageIndices: Set<Int> = []
     private var thumbCache: [ThumbCacheKey: UIImage] = [:]
+    private var thumbCacheOrder: [ThumbCacheKey] = []
     private var inFlightKeys: Set<ThumbCacheKey> = []
     private let renderQueue = DispatchQueue(
         label: "de.mertastudios.goodnotes.sidebarthumbs.v109",
@@ -296,6 +304,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         gridScrollView.showsVerticalScrollIndicator = true
         gridScrollView.delaysContentTouches = true
         gridScrollView.canCancelContentTouches = true
+        gridScrollView.delegate = self
         pagesBodyContainer.addSubview(gridScrollView)
 
         addPageEndTile.onTap = { [weak self] tile in
@@ -353,6 +362,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         controlsRow.transform = .identity
         controlsRow.alpha = 1
         filterMode = .allPages
+        unbookmarkedWhileFiltered.removeAll()
         filterButton.menu = buildFilterMenu()
         displayButton.menu = buildDisplayMenu()
         pendingCenterPageIndex = mostVisiblePageIndex
@@ -364,27 +374,32 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
     func update(pages: [NotebookPage], revisions: [UInt64], activeIndex: Int, scrollToActive: Bool = false) {
         let clampedActive = pages.isEmpty ? 0 : max(0, min(pages.count - 1, activeIndex))
-        let countChanged = pages.count != pageSummaries.count
         var nextSummaries: [PageSummary] = []
         nextSummaries.reserveCapacity(pages.count)
         for i in pages.indices {
             let rev = revisions.indices.contains(i) ? revisions[i] : 0
             nextSummaries.append(PageSummary(
+                id: pages[i].id,
                 index: i,
                 revision: rev,
                 template: pages[i].template,
-                strokes: pages[i].strokes))
+                strokes: pages[i].strokes,
+                isBookmarked: pages[i].isBookmarked))
         }
         pageSummaries = nextSummaries
         activePageIndex = clampedActive
         selectedPageIndices = selectedPageIndices.filter { $0 >= 0 && $0 < pages.count }
+        let nextVisible = computeDisplayedModelIndices()
+        let structureChanged = (nextVisible != displayedModelIndices) || (cardViews.count != nextVisible.count)
+        displayedModelIndices = nextVisible
 
         if draggingCard == nil {
-            if countChanged || cardViews.count != pages.count {
+            if structureChanged {
                 rebuildCards()
             } else {
                 refreshAllCards()
             }
+            updateModeVisibility()
             updateSelectAllButtonTitle()
             setNeedsLayout()
             if let centerIdx = pendingCenterPageIndex {
@@ -398,22 +413,36 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    private func computeDisplayedModelIndices() -> [Int] {
+        switch filterMode {
+        case .allPages:
+            return Array(pageSummaries.indices)
+        case .bookmarksOnly:
+            return pageSummaries.indices.filter {
+                pageSummaries[$0].isBookmarked || unbookmarkedWhileFiltered.contains(pageSummaries[$0].id)
+            }
+        }
+    }
+
     func invalidateAllThumbnails() {
         thumbCache.removeAll()
+        thumbCacheOrder.removeAll()
         inFlightKeys.removeAll()
         refreshAllCards()
     }
 
     func centerPageCard(at index: Int, animated: Bool) {
-        guard cardViews.indices.contains(index),
-              cardFramesCache.indices.contains(index),
+        guard let slot = displayedModelIndices.firstIndex(of: index),
+              cardViews.indices.contains(slot),
+              cardFramesCache.indices.contains(slot),
               gridScrollView.bounds.height > 1 else { return }
-        let frame = cardFramesCache[index]
+        let frame = cardFramesCache[slot]
         let viewH = gridScrollView.bounds.height
         let contentH = gridScrollView.contentSize.height
         let maxOffsetY = max(0, contentH - viewH)
         let targetY = min(maxOffsetY, max(0, frame.midY - viewH * 0.5))
         gridScrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: animated)
+        loadVisibleThumbnails()
     }
 
     // MARK: - Menus & Mode State
@@ -430,9 +459,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         ) { [weak self] _ in
             guard let self else { return }
             self.filterMode = .allPages
+            self.unbookmarkedWhileFiltered.removeAll()
             self.filterButton.menu = self.buildFilterMenu()
-            self.updateModeVisibility()
-            self.setNeedsLayout()
+            self.applyFilterChange()
         }
         let bookmarkAction = UIAction(
             title: FilterMode.bookmarksOnly.title,
@@ -440,11 +469,26 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         ) { [weak self] _ in
             guard let self else { return }
             self.filterMode = .bookmarksOnly
+            self.unbookmarkedWhileFiltered.removeAll()
             self.filterButton.menu = self.buildFilterMenu()
-            self.updateModeVisibility()
-            self.setNeedsLayout()
+            self.applyFilterChange()
         }
         return UIMenu(children: [allAction, bookmarkAction])
+    }
+
+    private func applyFilterChange() {
+        displayedModelIndices = computeDisplayedModelIndices()
+        rebuildCards()
+        updateModeVisibility()
+        updateSelectAllButtonTitle()
+        setNeedsLayout()
+        layoutIfNeeded()
+        if displayedModelIndices.contains(activePageIndex) {
+            centerPageCard(at: activePageIndex, animated: true)
+        } else if gridScrollView.contentOffset.y > 0 {
+            gridScrollView.setContentOffset(.zero, animated: true)
+        }
+        loadVisibleThumbnails()
     }
 
     private func buildDisplayMenu() -> UIMenu {
@@ -499,28 +543,32 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         pagesBodyContainer.isHidden = isOutline
         outlineBodyContainer.isHidden = !isOutline
 
-        if filterMode == .bookmarksOnly {
+        if filterMode == .bookmarksOnly && displayedModelIndices.isEmpty {
             gridScrollView.isHidden = true
             addPageEndTile.isHidden = true
             emptyStateLabel.text = "Keine Lesezeichen vorhanden."
             emptyStateLabel.isHidden = false
         } else {
             gridScrollView.isHidden = false
-            addPageEndTile.isHidden = selecting
-            addPageEndTile.alpha = selecting ? 0 : 1
+            let showAdd = !selecting && filterMode == .allPages
+            addPageEndTile.isHidden = !showAdd
+            addPageEndTile.alpha = showAdd ? 1 : 0
             emptyStateLabel.isHidden = true
         }
 
-        for (i, card) in cardViews.enumerated() {
+        for card in cardViews {
+            let modelIdx = card.pageIndex
             card.setMultiSelectMode(selecting, animated: false)
-            card.isMultiSelected = selectedPageIndices.contains(i)
-            card.isActivePage = (i == activePageIndex)
+            card.isMultiSelected = selectedPageIndices.contains(modelIdx)
+            card.isActivePage = (modelIdx == activePageIndex)
         }
         updateSelectAllButtonTitle()
     }
 
     private func updateSelectAllButtonTitle() {
-        let allSelected = !pageSummaries.isEmpty && selectedPageIndices.count >= pageSummaries.count
+        let total = displayedModelIndices.count
+        let selectedVisible = displayedModelIndices.filter { selectedPageIndices.contains($0) }.count
+        let allSelected = total > 0 && selectedVisible >= total
         selectAllGlassButton.setTitleText(allSelected ? "Alle abwählen" : "Alle auswählen")
     }
 
@@ -529,9 +577,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     private func rebuildCards() {
         for c in cardViews { c.removeFromSuperview() }
         cardViews.removeAll()
-        for i in pageSummaries.indices {
+        for modelIdx in displayedModelIndices {
             let card = SidebarPageCardView(frame: .zero)
-            card.pageIndex = i
+            card.pageIndex = modelIdx
             card.onTap = { [weak self] tappedIdx in
                 self?.handleCardTapped(at: tappedIdx)
             }
@@ -541,10 +589,38 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             card.onRequestDuplicate = { [weak self] dupIdx in
                 self?.requestDuplicatePage(at: dupIdx)
             }
+            card.onToggleBookmark = { [weak self] bmIdx in
+                self?.handleBookmarkToggled(at: bmIdx)
+            }
             gridScrollView.addSubview(card)
             cardViews.append(card)
         }
         refreshAllCards()
+    }
+
+    private func handleBookmarkToggled(at modelIdx: Int) {
+        guard pageSummaries.indices.contains(modelIdx) else { return }
+        let s = pageSummaries[modelIdx]
+        let nextState = !s.isBookmarked
+        if filterMode == .bookmarksOnly {
+            if !nextState {
+                unbookmarkedWhileFiltered.insert(s.id)
+            } else {
+                unbookmarkedWhileFiltered.remove(s.id)
+            }
+        }
+        pageSummaries[modelIdx] = PageSummary(
+            id: s.id,
+            index: s.index,
+            revision: s.revision,
+            template: s.template,
+            strokes: s.strokes,
+            isBookmarked: nextState
+        )
+        if let card = cardViews.first(where: { $0.pageIndex == modelIdx }) {
+            card.isBookmarked = nextState
+        }
+        onToggleBookmark?(modelIdx)
     }
 
     /// V116 (#9): Duplicate directly from the card menu, then slide to the copy just
@@ -557,17 +633,44 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     private func refreshAllCards() {
         let canDelete = pageSummaries.count > 1
         let selecting = isMultiSelectMode && sectionSegmented.selectedSegmentIndex == 0
-        for (i, card) in cardViews.enumerated() where pageSummaries.indices.contains(i) {
-            let summary = pageSummaries[i]
-            card.pageIndex = i
+        for (slot, card) in cardViews.enumerated() where displayedModelIndices.indices.contains(slot) {
+            let modelIdx = displayedModelIndices[slot]
+            guard pageSummaries.indices.contains(modelIdx) else { continue }
+            let summary = pageSummaries[modelIdx]
+            card.pageIndex = modelIdx
             card.configure(
-                pageNumber: i + 1,
+                pageNumber: modelIdx + 1,
                 aspectRatio: summary.template.aspectRatio,
-                isActive: i == activePageIndex,
+                isActive: modelIdx == activePageIndex,
                 isMultiSelect: selecting,
-                isSelected: selectedPageIndices.contains(i),
-                canDelete: canDelete)
-            loadThumbnail(for: summary, into: card)
+                isSelected: selectedPageIndices.contains(modelIdx),
+                canDelete: canDelete,
+                isBookmarked: summary.isBookmarked)
+        }
+        loadVisibleThumbnails()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === gridScrollView else { return }
+        loadVisibleThumbnails()
+    }
+
+    private func loadVisibleThumbnails() {
+        guard !cardViews.isEmpty else { return }
+        let viewport = gridScrollView.bounds
+        let preloadRect = viewport.height > 1
+            ? viewport.insetBy(dx: 0, dy: -viewport.height * 0.75)
+            : CGRect(x: 0, y: 0, width: max(320, bounds.width), height: 1200)
+        for (slot, card) in cardViews.enumerated() where displayedModelIndices.indices.contains(slot) {
+            let frame = cardFramesCache.indices.contains(slot) ? cardFramesCache[slot] : card.frame
+            if viewport.height <= 1 {
+                guard slot < 12 else { break }
+            } else if !frame.isEmpty && !frame.intersects(preloadRect) {
+                continue
+            }
+            let modelIdx = displayedModelIndices[slot]
+            guard pageSummaries.indices.contains(modelIdx) else { continue }
+            loadThumbnail(for: pageSummaries[modelIdx], into: card)
         }
     }
 
@@ -575,7 +678,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         let aspect = summary.template.aspectRatio
         let widthBucket = displayMode == .large ? 480 : 300
         let key = ThumbCacheKey(
-            index: summary.index,
+            id: summary.id,
             revision: summary.revision,
             aspectKey: Int(round(aspect * 100)),
             widthBucket: widthBucket)
@@ -583,7 +686,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             card.setThumbnailImage(cached)
             return
         }
-        let targetIdx = summary.index
+        let targetID = summary.id
         let targetRev = summary.revision
         let template = summary.template
         let strokes = summary.strokes
@@ -603,10 +706,15 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                 self.inFlightKeys.remove(key)
                 guard let image else { return }
                 self.thumbCache[key] = image
-                if self.cardViews.indices.contains(targetIdx),
-                   self.pageSummaries.indices.contains(targetIdx),
-                   self.pageSummaries[targetIdx].revision == targetRev {
-                    self.cardViews[targetIdx].setThumbnailImage(image)
+                self.thumbCacheOrder.append(key)
+                if self.thumbCacheOrder.count > 180 {
+                    let evicted = self.thumbCacheOrder.removeFirst()
+                    self.thumbCache.removeValue(forKey: evicted)
+                }
+                if let matchSummary = self.pageSummaries.first(where: { $0.id == targetID }),
+                   matchSummary.revision == targetRev,
+                   let card = self.cardViews.first(where: { $0.pageIndex == matchSummary.index }) {
+                    card.setThumbnailImage(image)
                 }
             }
         }
@@ -620,19 +728,23 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             } else {
                 selectedPageIndices.insert(index)
             }
-            if cardViews.indices.contains(index) {
-                cardViews[index].isMultiSelected = selectedPageIndices.contains(index)
+            if let card = cardViews.first(where: { $0.pageIndex == index }) {
+                card.isMultiSelected = selectedPageIndices.contains(index)
             }
             updateSelectAllButtonTitle()
             UISelectionFeedbackGenerator().selectionChanged()
             return
         }
-        activePageIndex = index
-        for (i, card) in cardViews.enumerated() {
-            card.isActivePage = (i == index)
+        // Re-tapping the already-active page (green border) must perform no jump or scroll.
+        if index == activePageIndex {
+            return
         }
-        if cardViews.indices.contains(index) {
-            onInteraction?(cardViews[index], false)
+        activePageIndex = index
+        for card in cardViews {
+            card.isActivePage = (card.pageIndex == index)
+        }
+        if let card = cardViews.first(where: { $0.pageIndex == index }) {
+            onInteraction?(card, false)
         }
         onSelectPage?(index)
     }
@@ -683,8 +795,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             selectedPageIndices.removeAll()
         }
 
-        // V167: True side-by-side tab slide transition between "Seiten" (0) and "Gliederung" (1)
-        // without fading out into a swap.
+        // Exact PenSettingsViewController slide transition (`0.34s`, `.curveEaseInOut`,
+        // full-width transform slide) between "Seiten" (0) and "Gliederung" (1).
         let toOutline = (newIdx == 1)
         let outgoing = toOutline ? pagesBodyContainer : outlineBodyContainer
         let incoming = toOutline ? outlineBodyContainer : pagesBodyContainer
@@ -710,11 +822,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         }
 
         UIView.animate(
-            withDuration: 0.30,
+            withDuration: 0.34,
             delay: 0,
-            usingSpringWithDamping: 0.90,
-            initialSpringVelocity: 0.14,
-            options: [.beginFromCurrentState, .allowUserInteraction]
+            options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
         ) {
             outgoing.transform = CGAffineTransform(translationX: exitOffset, y: 0)
             incoming.transform = .identity
@@ -784,9 +894,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             }
         }
 
-        for (i, card) in cardViews.enumerated() {
+        for card in cardViews {
             card.isMultiSelected = false
-            card.isActivePage = (i == activePageIndex)
+            card.isActivePage = (card.pageIndex == activePageIndex)
             card.setMultiSelectMode(selecting, animated: true)
         }
 
@@ -853,14 +963,15 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func toggleSelectAllTapped() {
         onInteraction?(selectAllGlassButton, selectAllGlassButton.wasPressedByPencil)
-        let allSelected = !pageSummaries.isEmpty && selectedPageIndices.count >= pageSummaries.count
+        let visibleSet = Set(displayedModelIndices)
+        let allSelected = !visibleSet.isEmpty && visibleSet.isSubset(of: selectedPageIndices)
         if allSelected {
-            selectedPageIndices.removeAll()
+            selectedPageIndices.subtract(visibleSet)
         } else {
-            selectedPageIndices = Set(pageSummaries.indices)
+            selectedPageIndices.formUnion(visibleSet)
         }
-        for (i, card) in cardViews.enumerated() {
-            card.isMultiSelected = selectedPageIndices.contains(i)
+        for card in cardViews {
+            card.isMultiSelected = selectedPageIndices.contains(card.pageIndex)
         }
         updateSelectAllButtonTitle()
         UISelectionFeedbackGenerator().selectionChanged()
@@ -1163,7 +1274,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         let originX = max(sidePad, floor((w - usedRowW) * 0.5))
 
         let boxW = max(24, cellW - borderGap * 2)
-        let boxH = round(boxW * InkGeometry.pageAspect)
+        let boxH = round(boxW * Self.fixedA5Aspect)
         let rowH = boxH + borderGap * 2 + footerH
 
         cardFramesCache = []
@@ -1194,6 +1305,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
         let totalH = max(gridScrollView.bounds.height, y - rowGap + bottomPad)
         gridScrollView.contentSize = CGSize(width: w, height: totalH)
+        loadVisibleThumbnails()
     }
 }
 
@@ -1437,7 +1549,7 @@ private final class MultiSelectPlaceholderActionButton: UIControl {
 
 // MARK: - V109 (#12) / V110 (#12) Sharp-Cornered Shadow Page Thumbnail Card with Dark Green Active Border
 
-private final class SidebarPageCardView: UIView {
+private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
     /// V110 (#12): Dark green border & active page accent color.
     private static let activeDarkGreen = UIColor { trait in
         trait.userInterfaceStyle == .dark
@@ -1450,6 +1562,7 @@ private final class SidebarPageCardView: UIView {
     var onRequestDelete: ((Int) -> Void)?
     /// V116 (#9): Duplicate this page right below itself, then slide to the copy.
     var onRequestDuplicate: ((Int) -> Void)?
+    var onToggleBookmark: ((Int) -> Void)?
 
     var isActivePage: Bool = false {
         didSet { updateBorderState(animated: false) }
@@ -1461,6 +1574,9 @@ private final class SidebarPageCardView: UIView {
         didSet {
             selectBadge.isChecked = isMultiSelected
         }
+    }
+    var isBookmarked: Bool = false {
+        didSet { refreshBookmarkIcon() }
     }
 
     private var aspectRatio: CGFloat = 1.414
@@ -1474,9 +1590,15 @@ private final class SidebarPageCardView: UIView {
     private let activeBorderView = UIView()
     private let shadowContainer = UIView()
     private let thumbnailImageView = UIImageView()
+    private let bookmarkButton = UIButton(type: .custom)
+    private let bookmarkIconView = UIImageView()
     private let pageNumberLabel = UILabel()
     private let menuChevronButton = UIButton(type: .system)
     private let selectBadge = SelectionCircleBadge(frame: .zero)
+    private var cachedThumbPatchLuma: CGFloat?
+    private var cachedThumbRef: UIImage?
+    private var cachedThumbRect: CGRect = .zero
+    private var cachedBookmarkRect: CGRect = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1509,6 +1631,14 @@ private final class SidebarPageCardView: UIView {
         thumbnailImageView.clipsToBounds = true
         thumbnailImageView.isUserInteractionEnabled = false
         shadowContainer.addSubview(thumbnailImageView)
+
+        bookmarkButton.backgroundColor = .clear
+        bookmarkButton.accessibilityLabel = "Lesezeichen umschalten"
+        bookmarkButton.addTarget(self, action: #selector(bookmarkTapped), for: .touchUpInside)
+        bookmarkIconView.contentMode = .scaleAspectFit
+        bookmarkIconView.isUserInteractionEnabled = false
+        bookmarkButton.addSubview(bookmarkIconView)
+        addSubview(bookmarkButton)
 
         pageNumberLabel.font = AppTheme.futuraDemi(12)
         pageNumberLabel.textColor = AppTheme.muted
@@ -1544,6 +1674,7 @@ private final class SidebarPageCardView: UIView {
         addSubview(selectBadge)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(cardTapped))
+        tap.delegate = self
         addGestureRecognizer(tap)
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleCardHover(_:))))
 
@@ -1552,6 +1683,7 @@ private final class SidebarPageCardView: UIView {
             self.updateBorderState(animated: false)
             let dark = self.traitCollection.userInterfaceStyle == .dark
             self.shadowContainer.layer.shadowOpacity = dark ? 0.36 : 0.20
+            self.refreshBookmarkIcon()
         }
     }
 
@@ -1562,13 +1694,15 @@ private final class SidebarPageCardView: UIView {
                    isActive: Bool,
                    isMultiSelect: Bool,
                    isSelected: Bool,
-                   canDelete: Bool) {
+                   canDelete: Bool,
+                   isBookmarked: Bool) {
         self.aspectRatio = max(0.25, min(4.0, aspectRatio))
         self.canDelete = canDelete
         pageNumberLabel.text = "\(pageNumber)"
         isActivePage = isActive
         isMultiSelectMode = isMultiSelect
         isMultiSelected = isSelected
+        self.isBookmarked = isBookmarked
         rebuildMenu()
         setNeedsLayout()
     }
@@ -1584,6 +1718,86 @@ private final class SidebarPageCardView: UIView {
 
     func setThumbnailImage(_ image: UIImage) {
         thumbnailImageView.image = image
+        cachedThumbRef = nil
+        cachedThumbPatchLuma = nil
+        refreshBookmarkIcon()
+    }
+
+    @objc private func bookmarkTapped() {
+        onToggleBookmark?(pageIndex)
+    }
+
+    private func refreshBookmarkIcon() {
+        let useWhite: Bool
+        let thumbInSelf = shadowContainer.frame
+        let bmRect = bookmarkButton.frame
+        if !thumbInSelf.isEmpty, !bmRect.isEmpty,
+           bmRect.intersects(thumbInSelf),
+           let img = thumbnailImageView.image {
+            let luma: CGFloat
+            if cachedThumbRef === img, cachedThumbRect == thumbInSelf, cachedBookmarkRect == bmRect,
+               let cached = cachedThumbPatchLuma {
+                luma = cached
+            } else {
+                luma = Self.sampledPatchLuminance(
+                    image: img,
+                    thumbRect: thumbInSelf,
+                    patchRectInSameSpace: bmRect.insetBy(dx: 4, dy: 4)
+                )
+                cachedThumbRef = img
+                cachedThumbRect = thumbInSelf
+                cachedBookmarkRect = bmRect
+                cachedThumbPatchLuma = luma
+            }
+            useWhite = luma < 0.52
+        } else {
+            useWhite = traitCollection.userInterfaceStyle == .dark
+        }
+
+        let name: String
+        if isBookmarked {
+            name = useWhite ? "B01BookmarkFilledWhite" : "B01BookmarkFilledBlack"
+        } else {
+            name = useWhite ? "B01BookmarkOutlineWhite" : "B01BookmarkOutlineBlack"
+        }
+        let img = UIImage(named: name, in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
+        bookmarkIconView.image = img
+    }
+
+    private static func sampledPatchLuminance(image: UIImage, thumbRect: CGRect, patchRectInSameSpace: CGRect) -> CGFloat {
+        let overlap = thumbRect.intersection(patchRectInSameSpace)
+        guard !overlap.isNull, overlap.width > 0.5, overlap.height > 0.5,
+              thumbRect.width > 1, thumbRect.height > 1,
+              let cg = image.cgImage else { return 1.0 }
+        let uMin = max(0, min(1, (overlap.minX - thumbRect.minX) / thumbRect.width))
+        let uMax = max(0, min(1, (overlap.maxX - thumbRect.minX) / thumbRect.width))
+        let vMin = max(0, min(1, (overlap.minY - thumbRect.minY) / thumbRect.height))
+        let vMax = max(0, min(1, (overlap.maxY - thumbRect.minY) / thumbRect.height))
+        let cropRect = CGRect(
+            x: floor(uMin * CGFloat(cg.width)),
+            y: floor(vMin * CGFloat(cg.height)),
+            width: max(1, ceil((uMax - uMin) * CGFloat(cg.width))),
+            height: max(1, ceil((vMax - vMin) * CGFloat(cg.height)))
+        )
+        guard let sub = cg.cropping(to: cropRect) else { return 1.0 }
+        var rgba = [UInt8](repeating: 255, count: 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return 1.0 }
+        ctx.interpolationQuality = .low
+        ctx.draw(sub, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let r = CGFloat(rgba[0]) / 255.0
+        let g = CGFloat(rgba[1]) / 255.0
+        let b = CGFloat(rgba[2]) / 255.0
+        return 0.299 * r + 0.587 * g + 0.114 * b
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -1661,6 +1875,7 @@ private final class SidebarPageCardView: UIView {
     private func updateSelectionBadgeState(animated: Bool) {
         selectBadge.isChecked = isMultiSelected
         let selecting = isMultiSelectMode
+        bookmarkButton.isUserInteractionEnabled = !selecting
         if selecting {
             selectBadge.isHidden = false
             if animated {
@@ -1749,6 +1964,13 @@ private final class SidebarPageCardView: UIView {
         refreshChevronAppearance()
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let v = touch.view, v.isDescendant(of: bookmarkButton) || v.isDescendant(of: menuChevronButton) {
+            return false
+        }
+        return true
+    }
+
     @objc private func cardTapped() {
         onTap?(pageIndex)
     }
@@ -1792,6 +2014,19 @@ private final class SidebarPageCardView: UIView {
         activeBorderView.bounds = CGRect(origin: .zero, size: borderRect.size)
         activeBorderView.center = CGPoint(x: borderRect.midX, y: borderRect.midY)
 
+        // Top-right bookmark button anchored inside the A5 slot (no hover/press animation).
+        let bmSide: CGFloat = w < 100 ? 22 : 24
+        let bmInset: CGFloat = 2
+        bookmarkButton.frame = CGRect(
+            x: round(a5Box.maxX - bmSide - bmInset),
+            y: round(a5Box.minY + bmInset),
+            width: bmSide,
+            height: bmSide
+        )
+        let bmPad: CGFloat = w < 100 ? 3 : 3.5
+        bookmarkIconView.frame = bookmarkButton.bounds.insetBy(dx: bmPad, dy: bmPad)
+        refreshBookmarkIcon()
+
         // V110 (#6): Larger green selection circle positioned cleanly HIGHER inside the paper preview,
         // consistent with MoreTemplates browse & edit cards!
         let badgeSide: CGFloat = w < 100 ? 24 : 30
@@ -1827,15 +2062,11 @@ private final class SidebarAddPageTileView: UIControl {
     private let dashedBorder = CAShapeLayer()
     private let iconView = UIImageView()
     private var isHovered = false
-    private let cornerRadius: CGFloat = 15
+    private let cornerRadius: CGFloat = 3.5
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor { trait in
-            trait.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.06)
-                : UIColor.black.withAlphaComponent(0.035)
-        }
+        backgroundColor = .clear
         layer.cornerRadius = cornerRadius
         clipsToBounds = false
 
@@ -1887,6 +2118,12 @@ private final class SidebarAddPageTileView: UIControl {
 
     private func updateInteractionScale() {
         let scale: CGFloat = isHighlighted ? 0.94 : (isHovered ? 1.05 : 1.0)
+        let pressedBg = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.18)
+                : UIColor.black.withAlphaComponent(0.14)
+        }
+        let targetBg: UIColor = isHighlighted ? pressedBg : .clear
         UIView.animate(
             withDuration: 0.18,
             delay: 0,
@@ -1894,6 +2131,7 @@ private final class SidebarAddPageTileView: UIControl {
             initialSpringVelocity: 0.35,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
+            self.backgroundColor = targetBg
             self.transform = CGAffineTransform(scaleX: scale, y: scale)
         }
     }

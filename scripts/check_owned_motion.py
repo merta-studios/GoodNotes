@@ -24,7 +24,7 @@ zoom = extract('    private func rubberBandZoom(', '    private func rubberBand(
 pinch = extract('    private func ownedPinchOffset(', '    @objc private func handleOwnedPinch(')
 wasm = bool(os.environ.get('SWIFT_WASM_COMPILER'))
 imports = 'import WASILibc\ntypealias CGFloat = Double\nstruct CGPoint { var x: CGFloat; var y: CGFloat }\n' if wasm else 'import Foundation\n'
-test = imports + 'final class MathProbe {\n    var effectiveMaximumZoom: CGFloat = 4\n' + helpers + spring + zoom + pinch + '''
+test = imports + 'final class MathProbe {\n    var effectiveMinimumZoom: CGFloat = 1\n    var effectiveMaximumZoom: CGFloat = 4\n' + helpers + spring + zoom + pinch + '''
 }
 let p = MathProbe()
 let values: [CGFloat] = [-500, -100, -1, 0, 1, 100, 500]

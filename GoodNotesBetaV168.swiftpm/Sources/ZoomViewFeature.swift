@@ -97,11 +97,13 @@ struct ZoomViewState {
     }
 
     mutating func clamp(aspect: CGFloat, docHeightNorm: CGFloat,
-                        docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0) {
+                        docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0,
+                        maxWidthNorm: CGFloat? = nil) {
         let safeAspect = max(0.25, aspect)
         let docSpanX = max(0.2, docMaxX - docMinX)
         let maxWByHeight = max(Self.minBoxWidthNorm, docHeightNorm * safeAspect)
-        let maxW = min(Self.maxBoxWidthNorm * docSpanX, docSpanX, maxWByHeight)
+        let pageCap = maxWidthNorm.map { max(Self.minBoxWidthNorm, $0) } ?? .greatestFiniteMagnitude
+        let maxW = min(Self.maxBoxWidthNorm * docSpanX, docSpanX, maxWByHeight, pageCap)
         let w = max(Self.minBoxWidthNorm, min(maxW, zoomRectDoc.width))
         let h = min(docHeightNorm * 1.5, w / safeAspect)
         let finalW = min(docSpanX, h * safeAspect)
@@ -126,10 +128,12 @@ struct ZoomViewState {
     /// reachable band the generic clamp uses, and the margin-line spacing
     /// invariant is repaired as usual.
     mutating func clampTwoLineBoxPosition(aspect: CGFloat, docHeightNorm: CGFloat,
-                                          docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0) {
+                                          docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0,
+                                          maxWidthNorm: CGFloat? = nil) {
         let safeAspect = max(0.25, aspect)
         let docSpanX = max(0.2, docMaxX - docMinX)
-        let w = min(zoomRectDoc.width, docSpanX)
+        let pageCap = maxWidthNorm ?? .greatestFiniteMagnitude
+        let w = min(zoomRectDoc.width, docSpanX, pageCap)
         let h = w / safeAspect
         let overX = w * Self.edgeOverhangFraction
         let overY = h * Self.edgeOverhangFraction

@@ -25,11 +25,16 @@ enum PencilGrain {
     /// - Zero / very light force (0.00–0.08): clearly visible, shaded pencil line
     /// - Normal writing force (0.15–0.40): classic rich textured colored pencil
     /// - Firm press (0.65–1.00): bold, deep, saturated wax pigment
-    static func pressureStrength(force: CGFloat, pressureEnabled: Bool = true) -> CGFloat {
+    /// When tilted for shading (`tilt > 0`), Apple Pencil reports lower raw force
+    /// on the side of the tip, so the full-press ceiling scales smoothly with tilt
+    /// to make firm pressing while hatching responsive and natural.
+    static func pressureStrength(force: CGFloat, tilt: CGFloat = 0, pressureEnabled: Bool = true) -> CGFloat {
         guard pressureEnabled else { return 0.60 }
         let clamped = max(0, min(1, force))
-        let normalized = max(0, min(1, clamped / 0.82))
-        return CGFloat(pow(Double(normalized), 1.15))
+        let clampedTilt = max(0, min(1, tilt))
+        let ceiling = 0.82 - 0.34 * clampedTilt
+        let normalized = max(0, min(1, clamped / max(0.32, ceiling)))
+        return CGFloat(pow(Double(normalized), 1.12))
     }
 
     /// Smooth tilt ramp (0 upright above ~64°, 1 flat around ~16°) for broad
@@ -66,12 +71,12 @@ enum PencilGrain {
     static func stampMetrics(diameter: CGFloat, altitude: CGFloat, force: CGFloat,
                              pressureEnabled: Bool = true,
                              tiltEnabled: Bool = true) -> StampMetrics {
-        let strength = pressureStrength(force: force, pressureEnabled: pressureEnabled)
         // V155: the tilt oval uses the RAW tilt ramp — exactly the formula the
         // hover preview stamps with, so preview and every render surface share
         // one shape (the V154 pressure-gated tilt made drawn lines rounder than
         // their preview and was reverted on user report).
         let tilt = tiltAmount(altitude: altitude, tiltEnabled: tiltEnabled)
+        let strength = pressureStrength(force: force, tilt: tilt, pressureEnabled: pressureEnabled)
         let baseRadius = max(0.55, diameter * 0.50)
         // Subtle width breath with pressure; wide leads stay crisp without halo bloat.
         let uprightScale = 0.86 + 0.28 * sqrt(strength)

@@ -624,6 +624,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var zoomAnchorTouchCount: Int = 0
     private var lastMultiTouchZoomOffset: CGPoint?
     private var lastMultiTouchZoomScale: CGFloat?
+    private var sidebarAnimToken: UInt64 = 0
+    private var zoomOutFloorRatchet: CGFloat = 1.0
     private var isMetalEngineActive: Bool { MetalInkContext.shared != nil }
     private let selectionOverlay = SelectionOverlay(frame: .zero)
     private let selectionBar = SelectionActionBar(frame: .zero)
@@ -1283,6 +1285,51 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard pageSize.width > 0, canvasRect.width > 0 else { return 1 / 0.30 }
         return max(1 / 0.30, canvasRect.width / (pageSize.width * 0.30))
     }
+
+    private func visibleFitMinimumZoom(forZoom z: CGFloat? = nil, offsetY: CGFloat? = nil) -> CGFloat {
+        let layout = documentLayout
+        guard layout.pageCount > 0, canvasRect.width > 40, canvasRect.height > 40 else { return 1.0 }
+        let activeZ = max(0.15, z ?? fingerScrollView.zoomScale)
+        let offY = offsetY ?? fingerScrollView.contentOffset.y
+        let visMinY = offY / activeZ
+        let visMaxY = (offY + canvasRect.height) / activeZ
+        var maxW: CGFloat = 0
+        var maxH: CGFloat = 0
+        var found = false
+        for i in 0..<layout.pageCount {
+            let r = layout.localRect(forPage: i)
+            if r.maxY >= visMinY && r.minY <= visMaxY {
+                maxW = max(maxW, r.width)
+                maxH = max(maxH, r.height)
+                found = true
+            }
+        }
+        if !found {
+            let r = layout.localRect(forPage: max(0, min(layout.pageCount - 1, activePageIndex)))
+            maxW = r.width
+            maxH = r.height
+        }
+        guard maxW > 1, maxH > 1 else { return 1.0 }
+        let fitW = (canvasRect.width - 24) / maxW
+        let fitH = (canvasRect.height - 24) / maxH
+        return max(0.18, min(1.0, min(fitW, fitH)))
+    }
+
+    /// Dynamic zoom-out floor: scales down so large formats (up to 50×50 cm) fit centered
+    /// in the viewport, while never auto-zooming in when scrolling onto smaller pages;
+    /// ratchets back up to 1.0 only as the user manually zooms back in.
+    private var effectiveMinimumZoom: CGFloat {
+        min(visibleFitMinimumZoom(), zoomOutFloorRatchet)
+    }
+
+    private func updateZoomOutFloorRatchet(forSettledOrRisingZoom z: CGFloat) {
+        let visMin = visibleFitMinimumZoom(forZoom: z)
+        if visMin < zoomOutFloorRatchet {
+            zoomOutFloorRatchet = max(visMin, min(1.0, z))
+        } else if z > zoomOutFloorRatchet {
+            zoomOutFloorRatchet = min(1.0, z)
+        }
+    }
     private var pan: CGPoint = .zero {
         didSet { if !syncingFingerScrollView && canvasGeometryLayoutDepth == 0 { updatePencilKitSurfaceGeometry() } }
     }
@@ -1467,8 +1514,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V97 (#13): Detects iPad windowed / Stage Manager / iPadOS 26 traffic-light controls
     /// occupying top-left so the Home button shifts cleanly to their right.
     private func hasTopLeftWindowControls() -> Bool {
-        let topSafe = max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0)
-        if topSafe >= 28 { return true }
         if let win = window {
             let screenBounds = win.screen.bounds
             if win.bounds.width < screenBounds.width - 2 ||
@@ -1476,7 +1521,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return true
             }
         }
-        return false
+        let topSafe = max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0)
+        return topSafe >= 44
     }
     // Compact eraser dock: contiguous size rings instead of three huge cells.
     private var dockSize: CGSize { dockSize(for: floatingDock) }
@@ -1800,7 +1846,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 !surface.isHidden && (surface !== self.compactStickyScroll || !self.compactStickyBar3.isHidden) &&
                     (touch.view?.isDescendant(of: surface) == true ||
                     surface.convert(surface.bounds, to: self).contains(point))
-            }
+            } || (self.penPanel != nil && self.penSource.map { source in
+                !source.isHidden &&
+                (touch.view?.isDescendant(of: source) == true ||
+                 source.convert(source.bounds, to: self).contains(point))
+            } == true)
             // V152 (P2 #8): An open bubble can cover the very button that opened it
             // (e.g. the Zoom View settings button in the panel's upper bar). A tap on
             // that button position must still act as a re-tap of the button and CLOSE
@@ -2327,7 +2377,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.alwaysBounceHorizontal = true
         fingerScrollView.alwaysBounceVertical = true
         fingerScrollView.decelerationRate = .normal
-        fingerScrollView.minimumZoomScale = 0.5
+        fingerScrollView.minimumZoomScale = 0.15
         fingerScrollView.scrollsToTop = false // V105 (#2): Tapping Bar 1 / status bar must NEVER scroll page to top!
         fingerScrollView.delegate = self
         fingerScrollView.panGestureRecognizer.isEnabled = false
@@ -3359,6 +3409,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIAction(title: "Dateien",
                      image: scaledMenuAsset("B03FileGreen", fallbackSymbol: "folder")) { [weak self] _ in
                 self?.openFilesImagePicker()
+            },
+            UIAction(title: "Zwischenablage",
+                     image: scaledMenuAsset("B01Paste", fallbackSymbol: "doc.on.clipboard")) { [weak self] _ in
+                self?.insertImageFromClipboard()
             }
         ]
         #if canImport(ImagePlayground)
@@ -3961,6 +4015,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         pagesSidebar.onMovePage = { [weak self] fromIndex, toIndex in
             self?.movePage(from: fromIndex, to: toIndex)
+        }
+        pagesSidebar.onToggleBookmark = { [weak self] index in
+            self?.toggleBookmark(at: index)
         }
         insertSubview(pagesSidebar, belowSubview: barContainer)
         bringSubviewToFront(hoverOverlay)
@@ -10684,6 +10741,75 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         root.present(picker, animated: true)
     }
 
+    private static func isGIFData(_ data: Data) -> Bool {
+        guard data.count >= 6 else { return false }
+        let prefix = String(data: data.prefix(6), encoding: .ascii)
+        return prefix == "GIF87a" || prefix == "GIF89a"
+    }
+
+    private static func clipboardItemHasVideo(_ item: [String: Any]) -> Bool {
+        for key in item.keys {
+            if let ut = UTType(key),
+               ut.conforms(to: .movie) || ut.conforms(to: .video) || ut.conforms(to: .audiovisualContent) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func clipboardItemHasGIF(_ item: [String: Any]) -> Bool {
+        for (key, value) in item {
+            if let ut = UTType(key), ut.conforms(to: .gif) {
+                return true
+            }
+            if let data = value as? Data, isGIFData(data) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func extractStaticImage(from item: [String: Any]) -> UIImage? {
+        guard !clipboardItemHasVideo(item), !clipboardItemHasGIF(item) else { return nil }
+        let preferredTypes: [UTType] = [.png, .jpeg, .heic, .tiff, .bmp, .webP, .image]
+        for ut in preferredTypes {
+            for (key, value) in item {
+                guard let keyUT = UTType(key), keyUT.conforms(to: ut), !keyUT.conforms(to: .gif) else { continue }
+                if let img = value as? UIImage { return img }
+                if let data = value as? Data, !isGIFData(data), let img = UIImage(data: data) {
+                    return img
+                }
+                if let url = value as? URL, url.isFileURL, url.pathExtension.lowercased() != "gif",
+                   let data = try? Data(contentsOf: url), !isGIFData(data), let img = UIImage(data: data) {
+                    return img
+                }
+            }
+        }
+        return nil
+    }
+
+    private func insertImageFromClipboard() {
+        let pb = UIPasteboard.general
+        let items = pb.items
+        guard items.count == 1, pb.itemProviders.count <= 1 else {
+            showNotice(items.count > 1 ? "Bitte nur ein einzelnes Bild einfügen" : "Kein unterstütztes Bild in der Zwischenablage")
+            return
+        }
+        let item = items[0]
+        if Self.clipboardItemHasVideo(item) || Self.clipboardItemHasGIF(item) || item[UTType.pdf.identifier] != nil {
+            showNotice("GIFs, Videos und PDFs werden hier nicht unterstützt")
+            return
+        }
+        let resolvedImage = Self.extractStaticImage(from: item) ?? pb.image
+        guard let image = resolvedImage else {
+            showNotice("Kein unterstütztes Bild in der Zwischenablage")
+            return
+        }
+        let anchor = imageInsertionAnchorScreenPoint()
+        closePreparedPanel(restoreTool: false)
+        insertCanvasImage(image, atScreenPoint: anchor)
+    }
+
     private func openImagePlayground() {
         #if canImport(ImagePlayground)
         if #available(iOS 18.2, *), ImagePlaygroundViewController.isAvailable {
@@ -11156,7 +11282,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             picker.delegate = self
             picker.presentationController?.delegate = self
             host.present(picker, animated: true)
-        case .takePhoto, .scanDocuments:
+        case .takePhoto, .scanDocuments, .pasteboard:
             pendingCustomTemplateImportCategoryID = nil
         }
     }
@@ -11242,6 +11368,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             switchActivePage(to: index, scrollToVisible: false)
         }
         insertNewPages([NotebookPage(strokes: clonedStrokes, template: source.template)], at: .afterCurrent)
+    }
+
+    @discardableResult
+    private func toggleBookmark(at index: Int) -> Bool {
+        guard pages.indices.contains(index) else { return false }
+        pages[index].isBookmarked.toggle()
+        refreshPagesSidebar(scrollToActive: false)
+        return pages[index].isBookmarked
     }
 
     /// V108 (#12) / V109 (#12): Undoably deletes page at `index` (when at least 2 pages exist),
@@ -11408,12 +11542,60 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             picker.delegate = self
             picker.presentationController?.delegate = self
             host.present(picker, animated: true)
+        case .pasteboard:
+            pendingPageImport = nil
+            importPagesFromClipboard(at: position)
         }
+    }
+
+    private func importPagesFromClipboard(at position: PageInsertPosition) {
+        let pb = UIPasteboard.general
+        var pagesToInsert: [NotebookPage] = []
+        for item in pb.items {
+            if Self.clipboardItemHasVideo(item) || Self.clipboardItemHasGIF(item) { continue }
+            if let pdfData = item[UTType.pdf.identifier] as? Data {
+                let pdfPages = loadImportedPDFPages(fromData: pdfData)
+                if !pdfPages.isEmpty {
+                    pagesToInsert.append(contentsOf: pdfPages)
+                    continue
+                }
+            }
+            if let pdfURL = item[UTType.pdf.identifier] as? URL, pdfURL.isFileURL {
+                let pdfPages = loadImportedPDFPages(from: pdfURL)
+                if !pdfPages.isEmpty {
+                    pagesToInsert.append(contentsOf: pdfPages)
+                    continue
+                }
+            }
+            if let img = Self.extractStaticImage(from: item) {
+                pagesToInsert.append(NotebookPage(strokes: [], template: .importedImage(from: img)))
+            }
+        }
+        if pagesToInsert.isEmpty,
+           pb.items.allSatisfy({ !Self.clipboardItemHasVideo($0) && !Self.clipboardItemHasGIF($0) }),
+           let fallbackImage = pb.image {
+            pagesToInsert.append(NotebookPage(strokes: [], template: .importedImage(from: fallbackImage)))
+        }
+        guard !pagesToInsert.isEmpty else {
+            showNotice("Keine unterstützte Grafik oder PDF in der Zwischenablage")
+            return
+        }
+        insertNewPages(pagesToInsert, at: position)
+    }
+
+    private func loadImportedPDFPages(fromData data: Data) -> [NotebookPage] {
+        guard let provider = CGDataProvider(data: data as CFData),
+              let doc = CGPDFDocument(provider), doc.numberOfPages > 0 else { return [] }
+        return renderPDFDocumentPages(doc)
     }
 
     /// Renders every page of a PDF URL into exact-aspect imported page descriptors.
     private func loadImportedPDFPages(from url: URL) -> [NotebookPage] {
         guard let doc = CGPDFDocument(url as CFURL), doc.numberOfPages > 0 else { return [] }
+        return renderPDFDocumentPages(doc)
+    }
+
+    private func renderPDFDocumentPages(_ doc: CGPDFDocument) -> [NotebookPage] {
         var result: [NotebookPage] = []
         result.reserveCapacity(doc.numberOfPages)
         for p in 1...doc.numberOfPages {
@@ -11792,6 +11974,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
 
+        // Cancel any in-flight programmatic glide before computing the pre-layout screen origin
+        // so rapid sidebar toggle spam never skips `syncFingerScrollViewGeometry` or corrupts pan.
+        if ownedGlideLink != nil {
+            stopOwnedGlide()
+            metalCompositingNavigation = false
+            if metalCanvasView.transform != .identity { setMetalCanvasTransform(.identity) }
+            if !fingerScrollView.clipsToBounds { fingerScrollView.clipsToBounds = true }
+            layoutMetalCanvasHost()
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+        }
+        sidebarAnimToken &+= 1
+        let animToken = sidebarAnimToken
+
         // V107 (#5): Capture exact screen-space document origin before sidebar animates
         // so vertical offset NEVER shifts and horizontal accommodation glides without jumping!
         if pageSize.width > 0, canvasRect.width > 0 {
@@ -11809,7 +12004,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
             } completion: { [weak self] _ in
-                guard let self else { return }
+                guard let self, self.sidebarAnimToken == animToken else { return }
                 if self.ownedGlideLink == nil {
                     self.fingerScrollView.clipsToBounds = true
                     self.layoutMetalCanvasHost()
@@ -12758,13 +12953,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let panel = MorePopoverViewController(height: availHeight,
                                               currentPageNumber: activePageIndex + 1,
                                               pagePreviewImage: previewThumb,
-                                              pageAspectRatio: activeTpl.aspectRatio)
+                                              pageAspectRatio: activeTpl.aspectRatio,
+                                              isBookmarked: page.isBookmarked)
         panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
         panel.onChangeTemplate = { [weak self] in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: true)
         }
         panel.onRotatePage = { [weak self] direction in
             self?.rotateActivePage(by: direction)
+        }
+        panel.onToggleBookmark = { [weak self] in
+            guard let self else { return false }
+            return self.toggleBookmark(at: self.activePageIndex)
         }
         panel.onHideTopBars = { [weak self] in
             self?.setTopBarsHidden(true, animated: true)
@@ -14406,15 +14606,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let current = fingerScrollView.contentOffset
             let z = fingerScrollView.zoomScale
             let limit = ownedLimits(z, current)
+            let minZ = effectiveMinimumZoom
             let elastic = ownedNavigationActive &&
-                (z < 1 - 0.0003 || z > effectiveMaximumZoom + 0.0003 ||
+                (z < minZ - 0.0003 || z > effectiveMaximumZoom + 0.0003 ||
                  hypot(current.x - limit.x, current.y - limit.y) > 0.2)
             ownedElasticPencilReturn = elastic
             if elastic {
                 if ownedMotionLink == nil { ownedVelocity = .zero; ownedZoomVelocity = 0; startOwnedMotion() }
                 if abs(current.x - limit.x) < 0.2 { ownedVelocity.x = 0 }
                 if abs(current.y - limit.y) < 0.2 { ownedVelocity.y = 0 }
-                if z >= 1 && z <= effectiveMaximumZoom { ownedZoomVelocity = 0 }
+                if z >= minZ && z <= effectiveMaximumZoom { ownedZoomVelocity = 0 }
             } else {
                 stopOwnedMotion()
                 finishMetalCompositingNavigation()
@@ -14592,7 +14793,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     zoomViewState.clamp(aspect: zoomAreaAspect,
                                         docHeightNorm: zoomDocHeightNorm,
                                         docMinX: boundsX.minX,
-                                        docMaxX: boundsX.maxX)
+                                        docMaxX: boundsX.maxX,
+                                        maxWidthNorm: zoomMaxPageWidthNorm)
                     if tappedPageIdx != activePageIndex {
                         switchActivePage(to: tappedPageIdx, scrollToVisible: false, suppressBridgeOverlay: false)
                     }
@@ -15181,7 +15383,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         if scrollToVisible && pageSize.width > 0 && canvasRect.height > 0 {
-            let curZoom = max(1, fingerScrollView.zoomScale)
+            let curZoom = max(effectiveMinimumZoom, fingerScrollView.zoomScale)
             let localRect = documentLayout.localRect(forPage: clamped)
             let targetCenterY = localRect.midY * curZoom
             let rawOffsetY = targetCenterY - canvasRect.height * 0.5
@@ -15226,7 +15428,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Stop the independent frame driver before changing page arrays and
         // document bounds; it must not animate against a partially rebuilt stack.
         if ownedNavigationActive {
-            let safeZoom = min(effectiveMaximumZoom, max(1, fingerScrollView.zoomScale))
+            let safeZoom = min(effectiveMaximumZoom, max(effectiveMinimumZoom, fingerScrollView.zoomScale))
             let safeOffset = ownedLimits(safeZoom, fingerScrollView.contentOffset)
             applyOwnedFrame(offset: safeOffset, zoom: safeZoom)
             stopOwnedMotion()
@@ -15239,7 +15441,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !selectedIDs.isEmpty { clearSelection() }
 
         let oldOffset = fingerScrollView.contentOffset
-        let oldZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let oldZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let oldActiveLocalY = (basePageWidth > 0 && pages.indices.contains(activePageIndex))
             ? documentLayout.localRect(forPage: activePageIndex).minY
             : 0
@@ -15776,7 +15978,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Reconfigure UIScrollView geometry only when canvasRect, pageSize, pageCount, or template
         // genuinely changes (launch, rotation, split view, add page, template change), never mid-gesture.
         syncingFingerScrollView = true
-        let currentZoom = min(max(1, zoom), effectiveMaximumZoom)
+        let currentZoom = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
         let contentSizeChanged = lastFingerContentSize != docSize ||
             fingerScrollContent.bounds.size != docSize ||
             lastDocumentPageCount != pages.count ||
@@ -15819,7 +16021,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     fingerScrollView.clipsToBounds = false
                 }
                 fingerScrollView.frame = canvasRect
-                fingerScrollView.minimumZoomScale = 0.5
+                fingerScrollView.minimumZoomScale = 0.15
                 fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
                 fingerScrollView.panGestureRecognizer.isEnabled = false
                 fingerScrollView.pinchGestureRecognizer?.isEnabled = false
@@ -15873,7 +16075,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     fingerScrollView.clipsToBounds = false
                 }
                 fingerScrollView.frame = canvasRect
-                fingerScrollView.minimumZoomScale = 0.5
+                fingerScrollView.minimumZoomScale = 0.15
                 fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
                 fingerScrollView.panGestureRecognizer.isEnabled = false
                 fingerScrollView.pinchGestureRecognizer?.isEnabled = false
@@ -15908,7 +16110,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         fingerScrollView.frame = canvasRect
-        fingerScrollView.minimumZoomScale = 0.5
+        fingerScrollView.minimumZoomScale = 0.15
         fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
         fingerScrollView.panGestureRecognizer.isEnabled = false
         fingerScrollView.pinchGestureRecognizer?.isEnabled = false
@@ -16192,7 +16394,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         needsFingerInsetSettle = false
         fingerInsetSettleRetryCount = 0
-        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let currentOffset = fingerScrollView.contentOffset
         let targetInsets = restingFingerScrollViewInsets(for: currentZoom,
                                                          verticalOffset: currentOffset.y)
@@ -16487,7 +16689,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         ownedGlideStartOffset = fingerScrollView.contentOffset
         ownedGlideTargetOffset = target
-        ownedGlideStartZoom = max(0.5, fingerScrollView.zoomScale)
+        ownedGlideStartZoom = max(0.15, fingerScrollView.zoomScale)
         ownedGlideTargetZoom = zoom
         ownedGlideStartTime = 0
         ownedGlideDuration = max(0.12, duration)
@@ -16590,7 +16792,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 stopZoomAreaSettle()
                 let bx = zoomDocBoundsX
                 zoomViewState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
-                                    docMinX: bx.minX, docMaxX: bx.maxX)
+                                    docMinX: bx.minX, docMaxX: bx.maxX,
+                                    maxWidthNorm: zoomMaxPageWidthNorm)
                 syncZoomOverviewOverlay()
                 syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
             }
@@ -16698,7 +16901,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                (pinch.state == .began || pinch.state == .changed),
                pinch.numberOfTouches >= 2 { return }
             let z = max(0.05, fingerScrollView.zoomScale)
-            if !ownedHasPinchAnchor && (z < 1 - 0.0005 || z > effectiveMaximumZoom + 0.0005) {
+            let minZ = effectiveMinimumZoom
+            if !ownedHasPinchAnchor && (z < minZ - 0.0005 || z > effectiveMaximumZoom + 0.0005) {
                 let pt = gesture.location(in: self)
                 let local = (pt.x.isFinite && pt.y.isFinite && bounds.contains(pt))
                     ? CGPoint(x: pt.x - canvasRect.minX, y: pt.y - canvasRect.minY)
@@ -16749,20 +16953,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             let point = gesture.location(in: self)
             let local = CGPoint(x: point.x - canvasRect.minX, y: point.y - canvasRect.minY)
-            let z = max(0.5, min(fingerScrollView.maximumZoomScale,
-                                 rubberBandZoom(ownedPinchStartZoom * gesture.scale)))
+            let minZ = effectiveMinimumZoom
+            let z = max(0.15, min(fingerScrollView.maximumZoomScale,
+                                  rubberBandZoom(ownedPinchStartZoom * gesture.scale)))
             let raw = ownedPinchOffset(anchor: ownedPinchAnchorDocument, center: local, zoom: z)
             // During a pinch the centroid is the authority, not a moving edge.
             // Recompressing this offset on every zoom frame shifts the page even
             // when the fingers stay still; settle excess only after release.
             applyOwnedFrame(offset: raw, zoom: z)
-            // V159 (P4): latch the over-limit fact on EVERY fingers-driven
-            // frame (z beyond the app's comfort limits 1 ... effectiveMaximumZoom).
-            // Without this the release latch depended on a scroll callback that
-            // can arrive one beat too late — the release then started with no
-            // elastic evidence and the affine compositor and the paper fought
-            // for one frame (the "Zoom FLACKERT beim Loslassen" flicker).
-            if z < 1 - 0.0005 || z > effectiveMaximumZoom + 0.0005 {
+            if z >= minZ - 0.0005 {
+                updateZoomOutFloorRatchet(forSettledOrRisingZoom: z)
+            }
+            if z < minZ - 0.0005 || z > effectiveMaximumZoom + 0.0005 {
                 fingerGestureExceededLimits = true
             }
         case .ended, .cancelled, .failed:
@@ -16780,9 +16982,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let actualZoom = fingerScrollView.zoomScale
             let rawZoom = ownedPinchStartZoom * gesture.scale
             let rawVelocity = gesture.velocity * ownedPinchStartZoom
-            if gesture.state == .ended && (actualZoom < 1 || actualZoom > effectiveMaximumZoom) {
-                let resistance: CGFloat = actualZoom < 1 ? 0.28 : max(0.28, effectiveMaximumZoom * 0.30)
-                let boundary: CGFloat = actualZoom < 1 ? 1 : effectiveMaximumZoom
+            let minZ = effectiveMinimumZoom
+            if gesture.state == .ended && (actualZoom < minZ || actualZoom > effectiveMaximumZoom) {
+                let resistance: CGFloat = actualZoom < minZ ? max(0.08, minZ * 0.28) : max(0.28, effectiveMaximumZoom * 0.30)
+                let boundary: CGFloat = actualZoom < minZ ? minZ : effectiveMaximumZoom
                 let excess = abs(rawZoom - boundary)
                 let derivative = resistance * resistance / ((resistance + excess) * (resistance + excess))
                 ownedZoomVelocity = min(2, max(-2, rawVelocity * derivative))
@@ -16817,7 +17020,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // old spring (14) was too weak to feel ("Zoom-Limits ziehen nicht
         // zurück"), not the target wrong.
         ownedTargetZoom = min(effectiveMaximumZoom,
-                              max(1, fingerScrollView.zoomScale))
+                              max(effectiveMinimumZoom, fingerScrollView.zoomScale))
         ownedMotionLastTime = 0
         let link = CADisplayLink(target: self, selector: #selector(stepOwnedMotion(_:)))
         if #available(iOS 15.0, *) {
@@ -16880,14 +17083,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // settle keeps the softer 17. The native zoom bounce never fought this
         // spring any more (the native pinch recognizers stay disabled — the
         // owned system is the single owner), so the release cannot flicker.
-        let targetZoom = min(effectiveMaximumZoom, max(1, ownedTargetZoom))
-        let zoomOutOfRange = z < 1 - 0.0005 || z > effectiveMaximumZoom + 0.0005
+        let minZ = effectiveMinimumZoom
+        let targetZoom = min(effectiveMaximumZoom, max(minZ, ownedTargetZoom))
+        let zoomOutOfRange = z < minZ - 0.0005 || z > effectiveMaximumZoom + 0.0005
         if abs(z - targetZoom) > 0.00001 || abs(ownedZoomVelocity) > 0.001 {
             let oldZ = z
             let zoomOmega = zoomOutOfRange ? CGFloat(19) : CGFloat(17)
             ownedSpring(&z, velocity: &ownedZoomVelocity, target: targetZoom, dt: dt,
                         omega: zoomOmega)
-            z = max(0.5, min(fingerScrollView.maximumZoomScale, z))
+            z = max(0.15, min(fingerScrollView.maximumZoomScale, z))
             if ownedHasPinchAnchor {
                 offset.x += ownedPinchAnchorDocument.x * (z - oldZ)
                 offset.y += ownedPinchAnchorDocument.y * (z - oldZ)
@@ -18620,7 +18824,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isOverscrollOutOfRange: Bool {
         let z = fingerScrollView.zoomScale
         if z.isFinite, z > 0 {
-            if z < 1 - 0.0005 { return true }
+            if z < effectiveMinimumZoom - 0.0005 { return true }
             if z > effectiveMaximumZoom + 0.0005 { return true }
         }
         let offset = fingerScrollView.contentOffset
@@ -23685,12 +23889,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let resistance = max(0.28, effectiveMaximumZoom * 0.30)
             return effectiveMaximumZoom + resistance * excess / (resistance + excess)
         }
-        guard requested < 1 else { return requested }
+        let minZ = effectiveMinimumZoom
+        guard requested < minZ else { return requested }
         // Same diminishing resistance as dragging past a page boundary: the
         // whole sheet can compress a little, but cannot be zoomed out freely.
-        let excess = 1 - requested
-        let resistance: CGFloat = 0.28
-        return 1 - resistance * excess / (resistance + excess)
+        let excess = minZ - requested
+        let resistance = max(0.08, minZ * 0.28)
+        return minZ - resistance * excess / (resistance + excess)
     }
 
     /// Inverse of rubberBandZoom for grabbing an already-elastic frame. Without
@@ -23701,10 +23906,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let excess = min(displayed - effectiveMaximumZoom, resistance * 0.999)
             return effectiveMaximumZoom + resistance * excess / (resistance - excess)
         }
-        if displayed < 1 {
-            let resistance: CGFloat = 0.28
-            let excess = min(1 - displayed, resistance * 0.999)
-            return 1 - resistance * excess / (resistance - excess)
+        let minZ = effectiveMinimumZoom
+        if displayed < minZ {
+            let resistance = max(0.08, minZ * 0.28)
+            let excess = min(minZ - displayed, resistance * 0.999)
+            return minZ - resistance * excess / (resistance - excess)
         }
         return displayed
     }
@@ -23746,7 +23952,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func startSpring() {
         guard fingerScrollView.superview == nil else { return }
-        let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
+        let targetZoom = min(effectiveMaximumZoom, max(effectiveMinimumZoom, zoom))
         springFreezePanTarget = abs(targetZoom - zoom) > 0.0003
         if springFreezePanTarget {
             // Keep the point under the fingers fixed while the zoom settles.
@@ -23802,7 +24008,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             dt = min(1.0 / 30.0, max(1.0 / 240.0, elapsed))
         }
         springLastTimestamp = now
-        let targetZoom = min(effectiveMaximumZoom, max(1, zoom))
+        let targetZoom = min(effectiveMaximumZoom, max(effectiveMinimumZoom, zoom))
         zoom += (targetZoom - zoom) * 0.12
         let target: CGPoint
         if springFreezePanTarget, let anchored = anchoredPan(at: zoom) {
@@ -28026,6 +28232,17 @@ extension NotebookView: UITextViewDelegate {
         return (lo, max(lo + 0.1, hi))
     }
 
+    private var zoomMaxPageWidthNorm: CGFloat {
+        let rects = zoomPageDocRects
+        guard !rects.isEmpty else { return 1.0 }
+        let r = zoomViewState.zoomRectDoc
+        let intersecting = rects.filter { $0.maxY >= r.minY && $0.minY <= r.maxY }
+        if let minW = intersecting.map(\.width).min(), minW > 0.05 {
+            return minW
+        }
+        return max(0.1, activeZoomPageDocRect.width)
+    }
+
     /// V107 (#4): Index of the page occupying the center/largest overlap of the Zoom Area.
     private func zoomPrimaryPageIndex() -> Int {
         let rects = zoomPageDocRects
@@ -28162,7 +28379,8 @@ extension NotebookView: UITextViewDelegate {
             let boundsX = self.zoomDocBoundsX
             self.zoomViewState.clamp(aspect: self.zoomAreaAspect,
                                      docHeightNorm: self.zoomDocHeightNorm,
-                                     docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+                                     docMinX: boundsX.minX, docMaxX: boundsX.maxX,
+                                     maxWidthNorm: self.zoomMaxPageWidthNorm)
             self.syncZoomOverviewOverlay()
             self.refreshZoomViewSlice(immediate: false)
         }
@@ -28550,7 +28768,8 @@ extension NotebookView: UITextViewDelegate {
                 height: oldRect.height)
             let boundsX = zoomDocBoundsX
             zoomViewState.clamp(aspect: newAspect, docHeightNorm: zoomDocHeightNorm,
-                                docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+                                docMinX: boundsX.minX, docMaxX: boundsX.maxX,
+                                maxWidthNorm: zoomMaxPageWidthNorm)
         }
         zoomOverviewOverlay.frame = bounds
         syncZoomOverviewOverlay()
@@ -28615,20 +28834,15 @@ extension NotebookView: UITextViewDelegate {
         zoomViewState.autoAdvancePreviewActive = false
         let boundsX = zoomDocBoundsX
         if twoLineDerived {
-            // V158 (P2d): position-only clamp. The generic `clamp` enforces
-            // `minBoxWidthNorm` (0.10) as a HARD floor — on wide documents
-            // (A4/A3, wide custom templates) and fine grids (millimeter) the
-            // derived two-line box is narrower than that floor, so the clamp
-            // inflated it and the user saw four lines instead of two. The
-            // exact two-line geometry (width, height, aspect) now survives;
-            // only the origin is clamped into the reachable band.
             zoomViewState.clampTwoLineBoxPosition(aspect: aspect,
                                                   docHeightNorm: zoomDocHeightNorm,
                                                   docMinX: boundsX.minX,
-                                                  docMaxX: boundsX.maxX)
+                                                  docMaxX: boundsX.maxX,
+                                                  maxWidthNorm: zoomMaxPageWidthNorm)
         } else {
             zoomViewState.clamp(aspect: aspect, docHeightNorm: zoomDocHeightNorm,
-                                docMinX: boundsX.minX, docMaxX: boundsX.maxX)
+                                docMinX: boundsX.minX, docMaxX: boundsX.maxX,
+                                maxWidthNorm: zoomMaxPageWidthNorm)
         }
     }
 
@@ -28705,11 +28919,11 @@ extension NotebookView: UITextViewDelegate {
         let safeLeft = activeSidebarWidth + margin
         let safeRight = max(safeLeft + 20, bounds.width - margin)
 
-        // V167: Snap zoom to >= 1.0 FIRST and project the final greenBox size about
+        // V167: Snap zoom to >= effectiveMinimumZoom FIRST and project the final greenBox size about
         // its center before clamping into [safeLeft..safeRight] / [safeTop..safeBottom]
-        // so zoomed-out (< 100%) auto-scroll lands the full 100% green box cleanly inside.
-        let curZoom = max(0.5, fingerScrollView.zoomScale)
-        let finalZoom = min(effectiveMaximumZoom, max(1.0, curZoom))
+        // so zoomed-out (< 100%) auto-scroll lands the full green box cleanly inside.
+        let curZoom = max(0.15, fingerScrollView.zoomScale)
+        let finalZoom = min(effectiveMaximumZoom, max(effectiveMinimumZoom, curZoom))
         let zoomNeedsSnap = abs(finalZoom - curZoom) > 0.002
         let scaleRatio = finalZoom / curZoom
         let finalDocWidth = doc.width * scaleRatio
@@ -28874,7 +29088,8 @@ extension NotebookView: UITextViewDelegate {
 
     private func zoomAreaWidthLimits() -> (min: CGFloat, max: CGFloat) {
         let span = max(0.2, zoomDocBoundsX.maxX - zoomDocBoundsX.minX)
-        let maxWidth = min(ZoomViewState.maxBoxWidthNorm * span, span,
+        let pageCap = zoomMaxPageWidthNorm
+        let maxWidth = min(ZoomViewState.maxBoxWidthNorm * pageCap, span, pageCap,
                            max(ZoomViewState.minBoxWidthNorm, zoomDocHeightNorm * max(0.25, zoomAreaAspect)))
         return (min(ZoomViewState.minBoxWidthNorm, maxWidth), maxWidth)
     }
@@ -28945,7 +29160,7 @@ extension NotebookView: UITextViewDelegate {
         zoomAreaGestureRect = raw
         if first {
             if ownedNavigationActive {
-                let z = min(effectiveMaximumZoom, max(1, fingerScrollView.zoomScale))
+                let z = min(effectiveMaximumZoom, max(effectiveMinimumZoom, fingerScrollView.zoomScale))
                 let offset = ownedLimits(z, fingerScrollView.contentOffset)
                 applyOwnedFrame(offset: offset, zoom: z)
             }
@@ -29127,7 +29342,8 @@ extension NotebookView: UITextViewDelegate {
         if done {
             zoomViewState.zoomRectDoc = rect
             zoomViewState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
-                                docMinX: bx.minX, docMaxX: bx.maxX)
+                                docMinX: bx.minX, docMaxX: bx.maxX,
+                                maxWidthNorm: zoomMaxPageWidthNorm)
             stopZoomAreaSettle()
         } else { zoomViewState.zoomRectDoc = rect }
         syncZoomOverviewOverlay()
@@ -30599,7 +30815,7 @@ extension NotebookView: UITextViewDelegate {
             overlap = (touchesBottom && dockedWidth && clipped.height > 20) ? clipped.height : 0
         }
         activeKeyboardHeight = overlap
-        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let updatedInsets = restingFingerScrollViewInsets(for: currentZoom)
         syncingFingerScrollView = true
         UIView.performWithoutAnimation {
@@ -30658,7 +30874,7 @@ extension NotebookView: UITextViewDelegate {
         let shiftY = min(rawShiftY, maxShiftKeepingTopVisible)
         guard shiftY > 0.5 else { return }
 
-        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let insets = restingFingerScrollViewInsets(for: currentZoom)
         if paperMotionOwnsConsumers || paperMotion.isAnimating {
             paperMotionOwnsConsumers = false
@@ -30738,7 +30954,7 @@ extension NotebookView: UITextViewDelegate {
 
         guard abs(dx) > 0.5 || abs(dy) > 0.5 else { return }
 
-        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let rawTarget = CGPoint(
             x: fingerScrollView.contentOffset.x + dx,
             y: fingerScrollView.contentOffset.y + dy)

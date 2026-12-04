@@ -148,18 +148,10 @@ enum FountainNib {
         var previous: [CGPoint] = []
         var firstCap: [CGPoint]?
         var lastCap: [CGPoint]?
-        var easedForce = max(0, min(1, forces[0]))
-        var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
+        let diameters = smoothedDiameters(points: points, forces: forces,
+                                          baseWidth: baseWidth, pressure: pressure)
         for i in points.indices {
-            easedForce += (max(0, min(1, forces[i])) - easedForce) * 0.45
-            let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
-            let travel = i == 0 ? 0 : hypot(points[i].x - points[i - 1].x,
-                                            points[i].y - points[i - 1].y)
-            let pressureStep = max(0.85, travel * 0.95)
-            let diameter = i == 0 ? desired :
-                max(previousDiameter - pressureStep,
-                    min(previousDiameter + pressureStep, desired))
-            previousDiameter = diameter
+            let diameter = diameters[i]
             let taper: CGFloat
             if taperStart || taperEnd {
                 var factor: CGFloat = 1.0
@@ -201,5 +193,39 @@ enum FountainNib {
         if let firstCap, firstCap.count >= 3 { polygons.append(firstCap) }
         if let lastCap, lastCap.count >= 3 { polygons.append(lastCap) }
         return polygons
+    }
+
+    /// Balanced distance-gated pressure smoothing shared 1:1 by Core Graphics and Metal:
+    /// pressure adapts smoothly while drawing along the stroke and holds steady while
+    /// stationary so resting or pausing never causes sudden width jumps.
+    static func smoothedDiameters(points: [CGPoint], forces: [CGFloat],
+                                  baseWidth: CGFloat, pressure: Int,
+                                  referenceScale: CGFloat = 1.0) -> [CGFloat] {
+        guard !points.isEmpty, points.count == forces.count else { return [] }
+        var diameters: [CGFloat] = []
+        diameters.reserveCapacity(points.count)
+        var easedForce = max(0, min(1, forces[0]))
+        var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
+        for i in points.indices {
+            let targetForce = max(0, min(1, forces[i]))
+            let travel = i == 0 ? 0 : hypot(points[i].x - points[i - 1].x,
+                                            points[i].y - points[i - 1].y)
+            if i > 0 {
+                let travelRef = travel * referenceScale
+                if travelRef >= 0.15 {
+                    let smoothLength: CGFloat = 11.5
+                    let blend = 1.0 - exp(-(travelRef - 0.15) / smoothLength)
+                    easedForce += (targetForce - easedForce) * blend
+                }
+            }
+            let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
+            let pressureStep = max(0.01, travel * 0.72)
+            let diameter = i == 0 ? desired :
+                max(previousDiameter - pressureStep,
+                    min(previousDiameter + pressureStep, desired))
+            previousDiameter = diameter
+            diameters.append(diameter)
+        }
+        return diameters
     }
 }
