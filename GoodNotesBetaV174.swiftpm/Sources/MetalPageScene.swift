@@ -775,10 +775,13 @@ final class MetalPageScene {
     }
 
     /// Live override for non-affine interactive transforms (Edit Points, live width/color slider,
-    /// sticky-note/text-box handle resize where geometry changes dynamically at 120 Hz).
+    /// sticky-note/text-box handle resize, and live table drag/resize at 120 Hz).
+    /// Only bumps `sceneVersion`/`structureEpoch` when the set of hidden IDs or clip note changes,
+    /// keeping the GPU backdrop texture valid across every frame of interactive drag!
     func setLiveOverride(hiddenIDs: Set<UUID>, strokes: [InkStroke],
                          clipNoteID: UUID? = nil, aspect: CGFloat) {
         setPageAspect(aspect)
+        let structureChanged = (liveOverrideHiddenIDs != hiddenIDs || selectionClipNoteID != clipNoteID)
         liveOverrideHiddenIDs = hiddenIDs
         selectionClipNoteID = clipNoteID
         liveOverrideEntries.removeAll(keepingCapacity: true)
@@ -788,8 +791,10 @@ final class MetalPageScene {
                 liveOverrideEntries.append(compiled)
             }
         }
-        sceneVersion &+= 1
-        structureEpoch &+= 1
+        if structureChanged {
+            sceneVersion &+= 1
+            structureEpoch &+= 1
+        }
     }
 
     func clearLiveOverride() {
@@ -1325,7 +1330,17 @@ final class MetalPageScene {
             if let cullRect, !note.bounds.intersects(cullRect) { return }
 
             setNoteClipMask(note: note, model: modelMatrix)
-            // Render child highlighters first (under child pen ink), then child Layer-1 items.
+            // Render locked background images first, then child highlighters (under pen ink), then child Layer-1 items.
+            for kid in kids where kid.layer < 0 {
+                if let ov = overrideChildrenByID?[kid.sourceID] {
+                    drawEntry(ov, clippedToNote: true, modelMatrix: modelMatrix,
+                              cullRect: cullRect, effectivePixelsPerRefUnit: effectivePPU)
+                    continue
+                }
+                if !includeSelectionChildren && isHiddenInCommitted(kid.sourceID) { continue }
+                drawEntry(kid, clippedToNote: true, modelMatrix: modelMatrix,
+                          cullRect: cullRect, effectivePixelsPerRefUnit: effectivePPU)
+            }
             for kid in kids where kid.layer == 0 {
                 if let ov = overrideChildrenByID?[kid.sourceID] {
                     drawEntry(ov, clippedToNote: true, modelMatrix: modelMatrix,
@@ -1336,7 +1351,7 @@ final class MetalPageScene {
                 drawEntry(kid, clippedToNote: true, modelMatrix: modelMatrix,
                           cullRect: cullRect, effectivePixelsPerRefUnit: effectivePPU)
             }
-            for kid in kids where kid.layer != 0 {
+            for kid in kids where kid.layer > 0 {
                 if let ov = overrideChildrenByID?[kid.sourceID] {
                     drawEntry(ov, clippedToNote: true, modelMatrix: modelMatrix,
                               cullRect: cullRect, effectivePixelsPerRefUnit: effectivePPU)

@@ -73,6 +73,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     /// Requests app-style bubble confirmation/text-input popovers from `NotebookView`.
     var onRequestConfirmDeletePage: ((Int, UIView) -> Void)?
     var onRequestRenameOutline: ((Int, String, UIView) -> Void)?
+    /// Multi-select action bar callbacks (Duplizieren, Drehen, Exportieren, Löschen).
+    var onDuplicateSelectedPages: (([Int]) -> Void)?
+    var onRotateSelectedPages: (([Int]) -> Void)?
+    var onExportSelectedPages: (([Int], UIView) -> Void)?
+    var onDeleteSelectedPages: (([Int], UIView) -> Void)?
 
     /// Host view controller used to present the delete confirmation alert.
     weak var hostViewController: UIViewController?
@@ -280,22 +285,30 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         multiSelectActionsScroll.showsHorizontalScrollIndicator = false
         multiSelectActionsScroll.showsVerticalScrollIndicator = false
         multiSelectActionsScroll.alwaysBounceHorizontal = true
+        multiSelectActionsScroll.delaysContentTouches = false
+        multiSelectActionsScroll.canCancelContentTouches = true
         multiSelectActionsScroll.isHidden = true
         addSubview(multiSelectActionsScroll)
 
-        let placeholderSpecs: [(symbol: String, title: String)] = [
-            ("wand.and.stars", "Aktion 1"),
-            ("wand.and.stars", "Aktion 2"),
-            ("wand.and.stars", "Aktion 3"),
-            ("wand.and.stars", "Aktion 4")
+        let actionSpecs: [(asset: String, fallback: String, title: String, destructive: Bool)] = [
+            ("B01DuplicateGreen", "square.on.square", "Duplizieren", false),
+            ("G13RotatePageGreen", "rotate.right", "Drehen", false),
+            ("G15ExportPageGreen", "square.and.arrow.up", "Exportieren", false),
+            ("G08DeleteRed", "trash", "Löschen", true)
         ]
-        for (idx, spec) in placeholderSpecs.enumerated() {
-            let btn = MultiSelectPlaceholderActionButton(symbolName: spec.symbol, title: spec.title)
+        for (idx, spec) in actionSpecs.enumerated() {
+            let btn = MultiSelectPlaceholderActionButton(
+                assetName: spec.asset,
+                fallbackSymbol: spec.fallback,
+                title: spec.title,
+                isDestructive: spec.destructive
+            )
             btn.tag = idx
             btn.addTarget(self, action: #selector(placeholderActionTapped(_:)), for: .touchUpInside)
             multiSelectActionsScroll.addSubview(btn)
             multiSelectActionButtons.append(btn)
         }
+        updateMultiSelectActionButtonsState()
 
         headerDivider.backgroundColor = AppTheme.border
         headerDivider.isUserInteractionEnabled = false
@@ -619,6 +632,18 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let selectedVisible = displayedModelIndices.filter { selectedPageIndices.contains($0) }.count
         let allSelected = total > 0 && selectedVisible >= total
         selectAllGlassButton.setTitleText(allSelected ? "Alle abwählen" : "Alle auswählen")
+        updateMultiSelectActionButtonsState()
+    }
+
+    private func updateMultiSelectActionButtonsState() {
+        let count = selectedPageIndices.count
+        let hasSelection = count > 0
+        let canDelete = hasSelection && (pageSummaries.count - count >= 1)
+        for btn in multiSelectActionButtons {
+            let enabled = (btn.tag == 3) ? canDelete : hasSelection
+            btn.isEnabled = enabled
+            btn.alpha = enabled ? 1.0 : 0.36
+        }
     }
 
     // MARK: - Cards Management & Async Live Thumbnails
@@ -1025,6 +1050,22 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     @objc private func placeholderActionTapped(_ sender: UIControl) {
         let wasPencil = (sender as? MultiSelectPlaceholderActionButton)?.wasPressedByPencil ?? false
         onInteraction?(sender, wasPencil)
+        let sorted = selectedPageIndices.filter { pageSummaries.indices.contains($0) }.sorted()
+        guard !sorted.isEmpty else { return }
+        switch sender.tag {
+        case 0:
+            onDuplicateSelectedPages?(sorted)
+            setMultiSelectMode(false, animated: true)
+        case 1:
+            onRotateSelectedPages?(sorted)
+        case 2:
+            onExportSelectedPages?(sorted, sender)
+        case 3:
+            guard pageSummaries.count - sorted.count >= 1 else { return }
+            onDeleteSelectedPages?(sorted, sender)
+        default:
+            break
+        }
     }
 
     // MARK: - Long-Press Drag-and-Drop Reordering (PenPaletteViewController-style Live Empty Gap)
@@ -1314,6 +1355,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         layoutOutlineRows()
 
         layoutGridCards()
+        if let pending = pendingCenterPageIndex, gridScrollView.bounds.height > 1 {
+            if centerPageCard(at: pending, animated: false) {
+                pendingCenterPageIndex = nil
+            }
+        }
     }
 
     // MARK: - Gliederung (Outline) Tab List
@@ -1653,22 +1699,29 @@ private final class MultiSelectPlaceholderActionButton: UIControl {
     private let iconView = UIImageView()
     private let label = UILabel()
 
-    init(symbolName: String, title: String) {
+    init(assetName: String, fallbackSymbol: String, title: String, isDestructive: Bool = false) {
         super.init(frame: .zero)
         layer.cornerRadius = 11
         layer.cornerCurve = .continuous
         backgroundColor = .clear
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-        iconView.image = UIImage(systemName: symbolName, withConfiguration: cfg)
-        iconView.tintColor = AppTheme.penSelection
+        let iconSize: CGFloat = 22
+        if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
+            iconView.image = UIGraphicsImageRenderer(size: CGSize(width: iconSize, height: iconSize)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: iconSize, height: iconSize))
+            }.withRenderingMode(.alwaysOriginal)
+        } else {
+            let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+            iconView.image = UIImage(systemName: fallbackSymbol, withConfiguration: cfg)
+            iconView.tintColor = isDestructive ? .systemRed : AppTheme.penSelection
+        }
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
         addSubview(iconView)
 
         label.text = title
         label.font = AppTheme.futuraMedium(11)
-        label.textColor = AppTheme.ink
+        label.textColor = isDestructive ? .systemRed : AppTheme.ink
         label.textAlignment = .center
         label.lineBreakMode = .byTruncatingTail
         label.isUserInteractionEnabled = false
@@ -1677,7 +1730,7 @@ private final class MultiSelectPlaceholderActionButton: UIControl {
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
     }
 
-    required init?(coder: NSCoder) { fatalError("Use init(symbolName:title:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(assetName:fallbackSymbol:title:isDestructive:)") }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }

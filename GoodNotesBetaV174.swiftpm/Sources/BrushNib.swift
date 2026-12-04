@@ -44,9 +44,8 @@ enum BrushNib {
         let speedSpan: CGFloat
         let minAttenuation: CGFloat
         if speedPressure {
-            let effect = CGFloat(max(0, min(100, speedEffect))) / 100.0
-            // 10x speed-threshold range across 0%...100% while keeping full thinning depth constant.
-            let speedDivisor: CGFloat = pow(10.0, effect)
+            // V174: Fixed balanced speed curve (no separate "Stärke des Effekts" slider).
+            let speedDivisor: CGFloat = pow(10.0, 0.55)
             speedThreshold = 700.0 / speedDivisor
             speedSpan = 3600.0 / speedDivisor
             minAttenuation = 0.08
@@ -124,8 +123,8 @@ enum BrushNib {
             previousWidth = width
             widths.append(width)
         }
-        // V116 (#6) + V173: Cap start at HOVER size and gently taper the bristle exit on
-        // real strokes (> ~1.4 nib widths long) so Brush Pen strokes finish with a crisp tail.
+        // V174: Taper entry softly from delicate bristle touch-down (prevents the start dot/bulb
+        // before movement velocity develops) and keep a crisp bristle exit tail.
         if applyHoverStartRamp && widths.count > 1 {
             let baseWidthRef = baseWidth * referenceScale
             let hoverWidth = max(0.05, baseWidth * widthFactor(pressure: 0, sensitivity: sensitivity, baseWidthRef: baseWidthRef))
@@ -136,17 +135,18 @@ enum BrushNib {
                                               points[i].y - points[i - 1].y))
             }
             let totalArc = arc.last ?? 0
-            let rampLen = max(2.0, min(baseWidth * 1.6, totalArc * 0.42))
+            let startFloor = max(0.05, hoverWidth * 0.44)
+            let rampLen = max(3.5, min(baseWidth * 2.4, totalArc * 0.45))
             for i in widths.indices where arc[i] < rampLen {
                 let p = max(0, min(1, arc[i] / rampLen))
                 let eased = p * p * (3 - 2 * p)
-                let allowed = hoverWidth + (max(widths[i], hoverWidth) - hoverWidth) * eased
+                let allowed = startFloor + (max(widths[i], startFloor) - startFloor) * eased
                 widths[i] = max(0.05, min(widths[i], allowed))
             }
             let minExitStrokeLen = max(3.0, baseWidth * 1.4)
             if totalArc > minExitStrokeLen {
-                let exitLen = max(2.0, min(baseWidth * 1.65, totalArc * 0.24))
-                let exitFloor = max(0.05, hoverWidth * 0.72)
+                let exitLen = max(2.2, min(baseWidth * 1.75, totalArc * 0.26))
+                let exitFloor = max(0.05, hoverWidth * 0.34)
                 for i in widths.indices {
                     let rem = totalArc - arc[i]
                     guard rem < exitLen else { continue }

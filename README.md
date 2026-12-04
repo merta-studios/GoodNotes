@@ -1,14 +1,32 @@
-# GoodNotesBetaV173 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV174 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV173.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV173.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV174.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV174.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 174
+
+- **Buntstift (`MetalInkShaders`, `PencilGrain`):**
+  - Gleichmäßige feine Papierkörnung über alle Strichbreiten ohne vergröberte `wideMask`-Wachstupfer-Skalierung bei großen Durchmessern.
+- **Füller & Pinsel (`FountainNib`, `BrushNib`, `MetalStrokeTessellator`, `PenSettingsViewController`):**
+  - Regler „Stärke des Effekts“ für Füller und Pinsel entfernt; Pinsel-Startpunkt ohne überdicken Klecks (`hoverWidth * 0.44` Einstiegsrampe), Füller-Druck-/Geschwindigkeitskurve an den Pinsel angeglichen und spitze Enden beim schnellen Schreiben/Abheben ermöglicht (`minEndTaper >= 0.04`).
+- **Textmarker über Bildern (`MetalInkShaders`, `MetalPageScene`):**
+  - Echter Tile-Multiply über importierten Bildern (`darkMix` berücksichtigt `max(luma, tplLuma)`) sowie geordnete Sticky-Note-Ebenenreihenfolge.
+- **Zoom-Ansicht, Hover, Low-Latency & Tabellen (`NotebookView`, `ZoomViewFeature`, `MetalPageScene`, `PencilKitProjectionView`):**
+  - Dunkleres Grün auf der Auto-Advance-Vorschau (`ZoomViewFeature`); zuverlässiges Zurückscrollen in der Übersicht nach manuellem Wegscrollen (`ensureZoomBoxVisibleInOverview`, kein Seitenfokus-Wechsel während aktivem Zoom-Area-Strich); Auto-Advance-Vorschau aktualisiert sich bei Undo/Redo.
+  - Kein unerwünschter Viewport-Sprung bei Undo/Redo; keine verbleibende Vorwärtsextrapolation/Geisterspitze beim Abheben des Apple Pencil; Hover-Vorschau bleibt während schnellem Schreiben unterdrückt (`0.12 s` Cooldown).
+  - Flüssiges 120-Hz-Ziehen/Vergrößern von Tabellen über gecachten GPU-Backdrop + Live-Override (`interactive: true` in `updateTablesOnly`) statt vollständigem Szenen-Neuaufbau pro Frame.
+- **Popovers, Bar-1-Tabs, Dokument-Modal, Seitenleiste & Export (`TextPopoversViewController`, `DynamicPointDeletePopover`, `PagesSidebarView`, `NotebookView`):**
+  - Bar-1-Tabs mit mehr Innenabstand, größerer Breite, feinen vertikalen Trennern zwischen nicht-aktiven Tabs sowie Blattwerk-Icons und Trennlinien im Tab-Menü; `DocumentEditModalOverlayView` ohne Backdrop-Tap-Dismiss und ohne Skalier-Animation (analog `MoreTemplatesOverlayView`).
+  - „Mehr“-Popover behält beim Tippen/Scrollen seine Scroll-Position (`contentOffset` bleibt in `viewDidLayoutSubviews` erhalten); Seitenleiste bricht laufende Scroll-/Bewegungs-Links beim Öffnen ab und vermeidet Seitensprünge.
+  - Mehrfachauswahl-Leiste in der Seitenleiste mit direktem Tippen (`delaysContentTouches = false`), Blattwerk-Icons und echten Aktionen („Duplizieren“, „Drehen“, „Exportieren“, „Löschen“).
+  - Funktionaler Teilen-/Export-Dialog (`SharePopoverViewController`) für aktuelle Seite / alle Seiten als PDF oder Bild sowie „Seite als Bild kopieren“ über `MetalVectorCanvasView.renderOffscreenSnapshot` / `PassivePageRenderer`.
 
 ## Neu in Version 173
 

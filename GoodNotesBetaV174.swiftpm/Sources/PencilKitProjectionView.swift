@@ -2355,13 +2355,17 @@ final class PencilKitProjectionView: UIView {
 
     /// V101 (#6b): Ultra-fast vector-only table update during 120 Hz table drag/resize.
     /// Touches ZERO PencilKit drawings and ZERO raster tiles!
-    func updateTablesOnly(_ strokes: [InkStroke], revision: UInt64) {
+    func updateTablesOnly(_ strokes: [InkStroke], revision: UInt64, interactive: Bool = false) {
         committedRevision = revision
         committedSourceStrokes = strokes
         committedSourceCount = strokes.count
         if let metalScene {
-            metalScene.setCommittedStrokes(strokes, aspect: activePageAspect)
-            onMetalSceneNeedsRender?(false)
+            if interactive {
+                onMetalLiveStateSyncRequested?()
+            } else {
+                metalScene.setCommittedStrokes(strokes, aspect: activePageAspect)
+                onMetalSceneNeedsRender?(false)
+            }
             return
         }
         refreshTableOverlay()

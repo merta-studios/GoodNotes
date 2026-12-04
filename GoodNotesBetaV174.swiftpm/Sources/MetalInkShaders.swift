@@ -576,10 +576,13 @@ final class MetalInkContext {
         // True Multiply on light paper/PDFs/images/text so dark ink & text stay crisp & dark;
         // smooth non-darkening lift on very dark paper templates so highlights remain visible.
         half luma = dot(baseRGB, half3(0.299h, 0.587h, 0.114h));
+        half tplLuma = dot(tplRGB, half3(0.299h, 0.587h, 0.114h));
         half3 mulFactor = mix(half3(1.0h), srcRGB, a);
         half3 multiplied = baseRGB * mulFactor;
         half3 darkLift = baseRGB + srcRGB * a * (half(1.0h) - baseRGB);
-        half darkMix = smoothstep(half(0.18h), half(0.36h), luma);
+        // Use template luminance as well so dark lines/text inside photos & screenshots on
+        // light paper keep crisp True Multiply instead of washing out with `darkLift`.
+        half darkMix = smoothstep(half(0.18h), half(0.36h), max(luma, tplLuma));
         half3 outRGB = mix(darkLift, multiplied, darkMix);
         return half4(outRGB, half(1.0h));
     }
@@ -851,10 +854,9 @@ final class MetalInkContext {
         float press = pow(strength, 0.75f);
 
         float leadWidth = clamp(in.leadWidth, 0.4f, 12.0f);
-        float wideMask = smoothstep(3.6f, 5.2f, leadWidth);
 
-        // 1. KLEIN (<= ~3.6 pt): Crisp stippled paper-grain dots even at maximum pressure
-        // (NEVER turns into a solid Fineliner line when pressing hard!).
+        // V174: Uniform fine paper-tooth texture across EVERY width (no coarse blotch switch
+        // when increasing stroke size — grain particle size stays fixed in canonical paper space).
         float tooth = gCoarse * 0.16f + gFine * 0.44f + gMicro * 0.40f;
         float thinFloor = mix(0.28f, 0.36f, smoothstep(1.0f, 4.0f, leadWidth));
         float tiltAtten = mix(0.10f, 0.03f, press) * tilt;
@@ -866,25 +868,7 @@ final class MetalInkContext {
         float fineEdgeCrumble = (0.54f - tooth) * mix(0.28f, 0.16f, press);
         float fineEdgeMask = 1.0f - smoothstep(0.66f, 1.0f, absAcross + fineEdgeCrumble);
         fineEdgeMask *= (1.0f - smoothstep(0.965f, 1.0f, absAcross));
-        float fineCoverage = clamp(finePigment * mix(0.54f, 0.96f, press), 0.0f, 0.96f) * fineEdgeMask;
-
-        // 2. GROSS (>= ~5.2 pt): Field of overlapping translucent circular wax blotches with
-        // visibly darker lens intersections and organic circular scalloped edges.
-        float blotchScaleA = mix(3.5f, 4.3f, smoothstep(4.5f, 9.5f, leadWidth));
-        float blotchScaleB = blotchScaleA * 0.83f;
-        float blotchScaleC = blotchScaleA * 1.17f;
-        // Taper circle survival probability near the stroke edge so individual round dabs
-        // bulge organically without a hard flat ribbon clip.
-        float edgeKeep = 1.0f - smoothstep(0.38f, 0.92f, absAcross);
-        float blotchA = crayonWaxBlotchLayer(in.paperPos, blotchScaleA, in.seed * 0.11f, press, edgeKeep);
-        float blotchB = crayonWaxBlotchLayer(rotPos, blotchScaleB, -in.seed * 0.17f + 5.3f, press, edgeKeep);
-        float blotchC = crayonWaxBlotchLayer(rotPos3, blotchScaleC, in.seed * 0.23f + 11.7f, press, edgeKeep);
-        float blotchStack = 1.0f - (1.0f - blotchA) * (1.0f - blotchB) * (1.0f - blotchC * 0.78f);
-        float innerTooth = mix(0.84f, 1.05f, mix(gFine, gMicro, 0.45f));
-        float blotchSoftClip = 1.0f - smoothstep(0.95f, 1.0f, absAcross);
-        float blotchCoverage = clamp(blotchStack * innerTooth * (1.0f - tiltAtten * 0.6f), 0.0f, 0.94f) * blotchSoftClip;
-
-        float coverage = mix(fineCoverage, blotchCoverage, wideMask);
+        float coverage = clamp(finePigment * mix(0.54f, 0.96f, press), 0.0f, 0.96f) * fineEdgeMask;
         float a = clamp(in.color.a * coverage, 0.0f, 1.0f);
         if (a <= 0.004f) {
             discard_fragment();

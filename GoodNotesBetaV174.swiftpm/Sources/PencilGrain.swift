@@ -336,11 +336,8 @@ enum PencilGrain {
               !seamlessToothMasks.isEmpty else { return 0 }
         let metrics = stampMetrics(diameter: diameter, altitude: altitude, force: force,
                                    pressureEnabled: pressureEnabled, tiltEnabled: tiltEnabled)
-        let refWidth = max(1.0, pageFrame?.width ?? 720.0)
-        let canonicalDiameter = diameter * (720.0 / refWidth)
-        let useBlotchMask = canonicalDiameter >= 4.4 && !seamlessBlotchMasks.isEmpty
-        let maskSource = useBlotchMask ? seamlessBlotchMasks : seamlessToothMasks
-        let toothMask = maskSource[min(metrics.densityLevel, maskSource.count - 1)]
+        // V174: Keep fine paper-grain tooth consistent across all stroke diameters.
+        let toothMask = seamlessToothMasks[min(metrics.densityLevel, seamlessToothMasks.count - 1)]
         let jitter = (CGFloat((seed >> 8) & 0xFF) / 255.0 - 0.5) * (1.0 - metrics.tilt * 0.85) * 0.45
         // V91 (#1): Align tilted contact ellipse along the Apple Pencil's azimuth
         // shaft directly (previously rotated 90° off by `+ .pi / 2`).

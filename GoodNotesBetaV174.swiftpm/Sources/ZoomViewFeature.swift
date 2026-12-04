@@ -977,11 +977,12 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         lowerReturnLines.fillColor = UIColor.clear.cgColor
         zoomArea.layer.addSublayer(lowerReturnLines)
 
-        // Left-35% Green Auto-Advance Preview Overlay
+        // Left-35% Darker Green Auto-Advance Preview Overlay (matches overview zoom box)
+        let previewDarkGreen = UIColor(red: 0.08, green: 0.44, blue: 0.24, alpha: 1)
         bluePreviewContainer.isHidden = true
         bluePreviewContainer.clipsToBounds = true
         bluePreviewContainer.layer.borderWidth = 2.2
-        bluePreviewContainer.layer.borderColor = UIColor.systemGreen.cgColor
+        bluePreviewContainer.layer.borderColor = previewDarkGreen.cgColor
         bluePreviewContainer.isUserInteractionEnabled = true
         zoomArea.addSubview(bluePreviewContainer)
 
@@ -989,7 +990,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         bluePreviewImageView.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(bluePreviewImageView)
 
-        blueTintOverlay.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.16)
+        blueTintOverlay.backgroundColor = previewDarkGreen.withAlphaComponent(0.16)
         blueTintOverlay.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(blueTintOverlay)
 
@@ -1004,9 +1005,9 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         let closePreviewCfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
         bluePreviewCloseButton.setImage(UIImage(systemName: "xmark", withConfiguration: closePreviewCfg), for: .normal)
         bluePreviewCloseButton.tintColor = .white
-        bluePreviewCloseButton.restingColor = UIColor.systemGreen.withAlphaComponent(0.88)
-        bluePreviewCloseButton.hoverSurfaceColor = UIColor.systemGreen
-        bluePreviewCloseButton.pressedSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.70)
+        bluePreviewCloseButton.restingColor = previewDarkGreen.withAlphaComponent(0.88)
+        bluePreviewCloseButton.hoverSurfaceColor = previewDarkGreen
+        bluePreviewCloseButton.pressedSurfaceColor = previewDarkGreen.withAlphaComponent(0.70)
         bluePreviewCloseButton.layer.cornerRadius = 12
         bluePreviewCloseButton.layer.zPosition = 60
         bluePreviewCloseButton.animatePressScale = true
