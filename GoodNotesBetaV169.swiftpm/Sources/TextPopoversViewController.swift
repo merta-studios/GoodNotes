@@ -2501,6 +2501,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     var onClearPage: (() -> Void)?
     /// Moves the active page to trash (same undoable delete as sidebar).
     var onDeletePage: (() -> Void)?
+    /// Hides the top navigation bars (along with any open sidebar).
+    var onHideTopBars: (() -> Void)?
     /// V109 (#11): Opens the large centered square `"Einstellungen"` modal window.
     var onOpenSettings: (() -> Void)?
     /// Toggles bookmark state of the active page without closing the More popover.
@@ -2563,6 +2565,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
 
     private let settingsSectionLabel = UILabel()
     private let settingsButton = RoundedActionButton(frame: .zero)
+    private let settingsDivider = UIView()
+    private let hideTopBarsButton = RoundedActionButton(frame: .zero)
 
     // "Seite drehen" subpage
     private let rotateContainer = UIView()
@@ -2612,8 +2616,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         let rowH: CGFloat = 50
         let pageHeaderH: CGFloat = rowH * 2
         // Top header (100) + 6 rows in Group 1 (300) + section gap (14) + header (22) +
-        // 3 rows in Group 2 (150) + section gap (14) + header (22) + 1 row in Group 3 (50) + bottom pad (16)
-        return 4 + pageHeaderH + rowH * 6 + 14 + 22 + rowH * 3 + 14 + 22 + rowH + 16
+        // 3 rows in Group 2 (150) + section gap (14) + header (22) + 2 rows in Group 3 (100) + bottom pad (16)
+        return 4 + pageHeaderH + rowH * 6 + 14 + 22 + rowH * 3 + 14 + 22 + rowH * 2 + 16
     }
 
     private var deleteObjectsContentHeight: CGFloat {
@@ -2841,20 +2845,25 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         settingsButton.setLeadingIcon(makeRowIcon(assetName: "G15SettingsGreen", fallbackSymbol: "gearshape"))
         settingsButton.showsArrow = true
         settingsButton.arrowTintColor = AppTheme.muted
-        settingsButton.layer.maskedCorners = [
-            .layerMinXMinYCorner, .layerMaxXMinYCorner,
-            .layerMinXMaxYCorner, .layerMaxXMaxYCorner
-        ]
+        settingsButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         settingsButton.addTarget(self, action: #selector(openSettingsTapped), for: .touchUpInside)
         mainContainer.addSubview(settingsButton)
 
+        hideTopBarsButton.setLabel("Obere Leisten ausblenden")
+        hideTopBarsButton.setLeadingIcon(UIImage(systemName: "arrow.up.left.and.arrow.down.right",
+                                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal))
+        hideTopBarsButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        hideTopBarsButton.addTarget(self, action: #selector(hideTopBarsTapped), for: .touchUpInside)
+        mainContainer.addSubview(hideTopBarsButton)
+
         for div in [mainDivider0, mainDivider1, mainDivider2, mainDivider3, mainDivider4, mainDivider5,
-                    clearDivider1, clearDivider2, rotateDivider1, rotateDivider2] {
+                    clearDivider1, clearDivider2, settingsDivider, rotateDivider1, rotateDivider2] {
             div.backgroundColor = AppTheme.border
             div.isUserInteractionEnabled = false
         }
         for div in [mainDivider0, mainDivider1, mainDivider2, mainDivider3, mainDivider4, mainDivider5,
-                    clearDivider1, clearDivider2] {
+                    clearDivider1, clearDivider2, settingsDivider] {
             mainContainer.addSubview(div)
         }
 
@@ -3114,8 +3123,10 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         settingsSectionLabel.frame = CGRect(x: 18, y: settingsHeaderY, width: listW - 12, height: 18)
         let g3Start = settingsHeaderY + 22
         settingsButton.setRestingFrame(CGRect(x: 12, y: g3Start, width: listW, height: rowH))
+        settingsDivider.frame = CGRect(x: 12, y: g3Start + rowH - 0.5, width: listW, height: 1)
+        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: g3Start + rowH, width: listW, height: rowH))
 
-        let mainTotalH = g3Start + rowH + 16
+        let mainTotalH = g3Start + rowH * 2 + 16
         mainContainer.contentSize = CGSize(width: w, height: mainTotalH)
         mainContainer.isScrollEnabled = mainTotalH > clipFrame.height + 1
 
@@ -3325,6 +3336,12 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     @objc private func closeTapped() {
         onInteraction?(closeButton, closeButton.wasPressedByPencil)
         PopoverChrome.dismiss(self)
+    }
+
+    @objc private func hideTopBarsTapped() {
+        onInteraction?(hideTopBarsButton, hideTopBarsButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onHideTopBars?()
     }
 }
 

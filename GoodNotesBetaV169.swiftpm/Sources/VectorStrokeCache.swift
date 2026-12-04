@@ -459,7 +459,7 @@ enum VectorStrokeCache {
         let isHighlighter = stroke.tool == .highlighter
 
         // 2. Single-point tap marks.
-        let refScale = pageFrame.width > 0 ? (720.0 / pageFrame.width) : 1.0
+        let refScale = refWidth > 0 ? (720.0 / refWidth) : 1.0
         if points.count == 1 {
             let diameter: CGFloat
             if stroke.tool == .tape {

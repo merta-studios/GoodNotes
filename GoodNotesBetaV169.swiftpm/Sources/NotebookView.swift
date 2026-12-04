@@ -4245,7 +4245,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ? Set(before.filter(\.isNote).map(\.id))
             : []
         let after = before.filter { stroke in
-            if categories.contains(PageObjectCategory.category(of: stroke)) { return false }
+            if let cat = PageObjectCategory.category(of: stroke), categories.contains(cat) { return false }
             if let parent = stroke.noteParent, removedNoteIDs.contains(parent) { return false }
             return true
         }
@@ -13228,7 +13228,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         var counts: [PageObjectCategory: Int] = [:]
         for s in page.strokes {
-            counts[PageObjectCategory.category(of: s), default: 0] += 1
+            if let cat = PageObjectCategory.category(of: s) {
+                counts[cat, default: 0] += 1
+            }
         }
         let targetPageIndex = activePageIndex
         let panel = MorePopoverViewController(height: availHeight,
@@ -13283,62 +13285,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
         let canPaste = hasActiveCopiedPage() || AddPagePopoverViewController.canImportFromPasteboard()
+        let maxAvailH = max(240, bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - 32)
         let panel = SidebarPageMenuPopoverViewController(
-            pageNumber: index + 1,
-            isBookmarked: pages[index].isBookmarked,
-            canPaste: canPaste,
-            canDelete: pages.count > 1)
+            canPastePage: canPaste,
+            canDeletePage: pages.count > 1,
+            maxAvailableHeight: maxAvailH)
         panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
-        panel.onCopyPage = { [weak self] in
-            self?.copyPage(at: index)
-        }
         panel.onPasteAbove = { [weak self] in
             self?.pastePage(relativeTo: index, position: .beforeCurrent)
         }
         panel.onPasteBelow = { [weak self] in
             self?.pastePage(relativeTo: index, position: .afterCurrent)
         }
+        panel.onCopyPage = { [weak self] in
+            self?.copyPage(at: index)
+        }
         panel.onDuplicatePage = { [weak self] in
             self?.duplicatePage(at: index)
         }
-        panel.onAddPageAbove = { [weak self] in
-            guard let self, self.pages.indices.contains(index) else { return }
-            let tpl = self.pages[index].template
-            if index != self.activePageIndex {
-                self.switchActivePage(to: index, scrollToVisible: false)
-            }
-            self.insertNewPages([NotebookPage(strokes: [], template: tpl)], at: .beforeCurrent)
-        }
-        panel.onAddPageBelow = { [weak self] in
-            guard let self, self.pages.indices.contains(index) else { return }
-            let tpl = self.pages[index].template
-            if index != self.activePageIndex {
-                self.switchActivePage(to: index, scrollToVisible: false)
-            }
-            self.insertNewPages([NotebookPage(strokes: [], template: tpl)], at: .afterCurrent)
-        }
-        panel.onToggleBookmark = { [weak self] in
-            guard let self else { return false }
-            return self.toggleBookmark(at: index)
-        }
-        panel.onRotatePage = { [weak self] in
+        panel.onRotateRight = { [weak self] in
             guard let self, self.pages.indices.contains(index) else { return }
             if index != self.activePageIndex {
                 self.switchActivePage(to: index, scrollToVisible: false)
             }
             self.rotateActivePage(by: .clockwise90)
         }
-        panel.onChangeTemplate = { [weak self] in
-            guard let self, self.pages.indices.contains(index) else { return }
-            if index != self.activePageIndex {
-                self.switchActivePage(to: index, scrollToVisible: false)
-            }
-            self.presentMoreTemplatesOverlay(changeCurrentPage: true)
-        }
         panel.onClearPage = { [weak self] in
             self?.confirmAndClearPage(at: index)
         }
-        panel.onDeletePage = { [weak self] in
+        panel.onTrashPage = { [weak self] in
             self?.confirmAndDeletePage(at: index)
         }
 
