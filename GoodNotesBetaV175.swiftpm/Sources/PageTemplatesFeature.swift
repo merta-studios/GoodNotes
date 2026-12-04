@@ -1151,7 +1151,7 @@ enum PageTemplateRenderer {
         let isTinyPreview = frame.width < 150
         let baseHair = isTinyPreview
             ? max(0.32, min(0.55, ptsPerMM * 0.14))
-            : max(0.42, min(0.95, ptsPerMM * 0.145))
+            : max(0.42, ptsPerMM * 0.145)
         let hair = max(0.12, baseHair * thicknessScale)
         let baseLine = template.resolvedLineUIColor
         let lineColor = baseLine.cgColor
@@ -1179,7 +1179,7 @@ enum PageTemplateRenderer {
             let originYMM = (CGFloat(heightMM) - spanH) * 0.5
             let baseRadius = isTinyPreview
                 ? max(0.38, min(0.65, ptsPerMM * 0.18))
-                : max(0.50, min(1.05, ptsPerMM * 0.19))
+                : max(0.50, ptsPerMM * 0.19)
             let r = max(0.16, baseRadius * thicknessScale)
             ctx.setFillColor(baseLine.withAlphaComponent(min(0.62, baseLine.cgColor.alpha * 1.25)).cgColor)
             for row in 0...rows {

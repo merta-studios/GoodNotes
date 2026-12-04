@@ -511,7 +511,8 @@ final class BubbleTextInputPopoverViewController: UIViewController, BubbleHosted
     }
 }
 
-/// V172 (#7) / V173: Popover opened when tapping the active Bar 1 tab or tab chevron.
+/// V172 (#7) / V173 / V175: Popover opened when tapping the active Bar 1 tab or tab chevron.
+/// Uses typical `RoundedActionButton` option rows in rounded groups with NO divider lines.
 final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPanel, UITextFieldDelegate {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
@@ -521,16 +522,14 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
 
     private let initialTitle: String
     private let titleField = UITextField()
-    private let divider1 = UIView()
-    private let newWindowButton = AccessoryButton(type: .custom)
-    private let editDocButton = AccessoryButton(type: .custom)
-    private let divider2 = UIView()
-    private let closeOthersButton = AccessoryButton(type: .custom)
+    private let newWindowButton = RoundedActionButton(frame: .zero)
+    private let editDocButton = RoundedActionButton(frame: .zero)
+    private let closeOthersButton = RoundedActionButton(frame: .zero)
 
     init(tabTitle: String) {
         self.initialTitle = tabTitle
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 268, height: 222)
+        preferredContentSize = CGSize(width: 274, height: 222)
     }
     required init?(coder: NSCoder) { fatalError("Use init(tabTitle:)") }
 
@@ -556,34 +555,38 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         titleField.addTarget(self, action: #selector(titleEditingChanged), for: .editingChanged)
         view.addSubview(titleField)
 
-        divider1.backgroundColor = AppTheme.border
-        view.addSubview(divider1)
+        newWindowButton.setLabel("In neuem Fenster öffnen")
+        newWindowButton.setLeadingIcon(scaledBlattwerkIcon(
+            "B03OpenInNewWindowGreen", fallbackSymbol: "macwindow.badge.plus", color: AppTheme.penSelection))
+        newWindowButton.usesFullPillCorners = false
+        newWindowButton.customCornerRadius = 20
+        newWindowButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        newWindowButton.showsArrow = false
+        newWindowButton.addTarget(self, action: #selector(tappedNewWindow), for: .touchUpInside)
+        view.addSubview(newWindowButton)
 
-        configureActionButton(
-            newWindowButton,
-            title: "In neuem Fenster öffnen",
-            assetName: "B03OpenInNewWindowGreen",
-            fallbackSymbol: "macwindow.badge.plus",
-            color: AppTheme.ink,
-            action: #selector(tappedNewWindow))
-        configureActionButton(
-            editDocButton,
-            title: "Dokument bearbeiten",
-            assetName: "G15SettingsGreen",
-            fallbackSymbol: "slider.horizontal.3",
-            color: AppTheme.ink,
-            action: #selector(tappedEditDocument))
+        editDocButton.setLabel("Dokument bearbeiten")
+        editDocButton.setLeadingIcon(scaledBlattwerkIcon(
+            "G15SettingsGreen", fallbackSymbol: "slider.horizontal.3", color: AppTheme.penSelection))
+        editDocButton.usesFullPillCorners = false
+        editDocButton.customCornerRadius = 20
+        editDocButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        editDocButton.showsArrow = false
+        editDocButton.addTarget(self, action: #selector(tappedEditDocument), for: .touchUpInside)
+        view.addSubview(editDocButton)
 
-        divider2.backgroundColor = AppTheme.border
-        view.addSubview(divider2)
-
-        configureActionButton(
-            closeOthersButton,
-            title: "Andere Tabs schließen",
-            assetName: "G08DeleteRed",
-            fallbackSymbol: "xmark.circle",
-            color: .systemRed,
-            action: #selector(tappedCloseOthers))
+        closeOthersButton.setLabel("Andere Tabs schließen", destructive: true)
+        closeOthersButton.setLeadingIcon(scaledBlattwerkIcon(
+            "G08DeleteRed", fallbackSymbol: "xmark.circle", color: .systemRed))
+        closeOthersButton.usesFullPillCorners = false
+        closeOthersButton.customCornerRadius = 20
+        closeOthersButton.layer.maskedCorners = [
+            .layerMinXMinYCorner, .layerMaxXMinYCorner,
+            .layerMinXMaxYCorner, .layerMaxXMaxYCorner
+        ]
+        closeOthersButton.showsArrow = false
+        closeOthersButton.addTarget(self, action: #selector(tappedCloseOthers), for: .touchUpInside)
+        view.addSubview(closeOthersButton)
     }
 
     private func scaledBlattwerkIcon(_ assetName: String, fallbackSymbol: String, color: UIColor) -> UIImage? {
@@ -598,43 +601,17 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
             .withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
-    private func configureActionButton(
-        _ button: AccessoryButton,
-        title: String,
-        assetName: String,
-        fallbackSymbol: String,
-        color: UIColor,
-        action: Selector
-    ) {
-        var cfg = UIButton.Configuration.plain()
-        cfg.baseForegroundColor = color
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
-        var attr = AttributedString(title)
-        attr.font = AppTheme.futuraMedium(14)
-        cfg.attributedTitle = attr
-        cfg.image = scaledBlattwerkIcon(assetName, fallbackSymbol: fallbackSymbol, color: color)
-        cfg.imagePadding = 10
-        button.configuration = cfg
-        button.contentHorizontalAlignment = .leading
-        button.restingColor = .clear
-        button.hoverSurfaceColor = AppTheme.hover
-        button.pressedSurfaceColor = AppTheme.pressed
-        button.layer.cornerRadius = 10
-        button.layer.cornerCurve = .continuous
-        button.animatePressScale = true
-        button.addTarget(self, action: action, for: .touchUpInside)
-        view.addSubview(button)
-    }
-
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
-        titleField.frame = CGRect(x: 12, y: 12, width: max(60, w - 24), height: 38)
-        divider1.frame = CGRect(x: 12, y: 58, width: max(20, w - 24), height: 0.75)
-        newWindowButton.setRestingFrame(CGRect(x: 8, y: 64, width: max(40, w - 16), height: 42))
-        editDocButton.setRestingFrame(CGRect(x: 8, y: 108, width: max(40, w - 16), height: 42))
-        divider2.frame = CGRect(x: 12, y: 156, width: max(20, w - 24), height: 0.75)
-        closeOthersButton.setRestingFrame(CGRect(x: 8, y: 162, width: max(40, w - 16), height: 42))
+        let pad: CGFloat = 12
+        let listW = max(60, w - pad * 2)
+        let rowH: CGFloat = 44
+        titleField.frame = CGRect(x: pad, y: 12, width: listW, height: 38)
+        let g1Y: CGFloat = 60
+        newWindowButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
+        editDocButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH, width: listW, height: rowH))
+        closeOthersButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH * 2 + 10, width: listW, height: rowH))
     }
 
     @objc private func titleEditingChanged() {
