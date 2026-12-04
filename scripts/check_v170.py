@@ -46,7 +46,7 @@ assert "dismissAllOpenPopovers(animated: true, restorePreparedTool: true)" in no
 assert "var outlineTitle: String? = nil" in stroke
 assert "updateFilterButtonTitle()" in sidebar
 assert "var onBeginDrag: (() -> Void)?" in sidebar
-assert "outlineTableView" in sidebar and "outlineLabel" in sidebar
+assert "outlineScrollView" in sidebar and "outlineLabel" in sidebar
 assert "B02AddToOutlineGreen" in popovers
 assert "B03OpenInNewWindowGreen" in popovers
 assert "G15ExportPageGreen" in popovers

@@ -31858,11 +31858,25 @@ private final class Bar1TabControl: UIControl {
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         addSubview(closeButton)
 
-        addTarget(self, action: #selector(bodyTouchDown(_:with:)), for: .touchDown)
-        addTarget(self, action: #selector(bodyTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         addTarget(self, action: #selector(bodyActivated), for: .touchUpInside)
     }
     required init?(coder: NSCoder) { fatalError("Use init(itemID:title:isDocument:)") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        lastTouchWasPencil = touches.contains { $0.type == .pencil }
+        UIView.animate(withDuration: 0.12) { self.alpha = 0.82 }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        UIView.animate(withDuration: 0.16) { self.alpha = 1.0 }
+        super.touchesEnded(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        UIView.animate(withDuration: 0.16) { self.alpha = 1.0 }
+        super.touchesCancelled(touches, with: event)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -31901,15 +31915,6 @@ private final class Bar1TabControl: UIControl {
                                      y: (h - arrowSide) * 0.5 + 0.5,
                                      width: arrowSide, height: arrowSide)
         }
-    }
-
-    @objc private func bodyTouchDown(_ sender: UIControl, with event: UIEvent?) {
-        lastTouchWasPencil = event?.allTouches?.contains(where: { $0.type == .pencil }) ?? false
-        UIView.animate(withDuration: 0.12) { self.alpha = 0.82 }
-    }
-
-    @objc private func bodyTouchUp() {
-        UIView.animate(withDuration: 0.16) { self.alpha = 1.0 }
     }
 
     @objc private func bodyActivated() {

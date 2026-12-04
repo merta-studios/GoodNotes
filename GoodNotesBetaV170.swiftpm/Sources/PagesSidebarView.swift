@@ -46,7 +46,7 @@ enum PagesDisplayMode: String, CaseIterable {
 /// - `PenPaletteViewController`-style long-press drag-and-drop reordering with live empty-gap spring animations
 /// - Dedicated Multi-Select mode with wide Liquid Glass "Alle auswählen"/"Alle abwählen" pill,
 ///   green checkmark exit button, placeholder icon+label action bar, and bottom-centered circular checkboxes.
-final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewDelegate, UITableViewDataSource, UITableViewDelegate {
+final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     var onClose: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
     var onSelectPage: ((Int) -> Void)?
@@ -176,7 +176,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private let sectionBodyClipContainer = UIView()
     private let pagesBodyContainer = UIView()
     private let outlineBodyContainer = UIView()
-    private let outlineTableView = UITableView(frame: .zero, style: .plain)
+    private let outlineScrollView = ButtonScrollView()
+    private var outlineRowViews: [OutlineRowView] = []
     private var outlineEntries: [(pageIndex: Int, title: String)] = []
     private let outlineEmptyLabel = UILabel()
     private var lastRenderedSegmentIndex: Int = 0
@@ -309,11 +310,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         outlineEmptyLabel.numberOfLines = 0
         outlineBodyContainer.addSubview(outlineEmptyLabel)
 
-        outlineTableView.backgroundColor = .clear
-        outlineTableView.dataSource = self
-        outlineTableView.delegate = self
-        outlineTableView.isHidden = true
-        outlineBodyContainer.addSubview(outlineTableView)
+        outlineScrollView.backgroundColor = .clear
+        outlineScrollView.alwaysBounceVertical = true
+        outlineScrollView.showsVerticalScrollIndicator = true
+        outlineScrollView.isHidden = true
+        outlineBodyContainer.addSubview(outlineScrollView)
 
         // Scrollable Grid Container inside `pagesBodyContainer`
         gridScrollView.backgroundColor = .clear
@@ -1287,12 +1288,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                                        width: max(80, w - (pad + 8) * 2), height: 48)
         outlineEmptyLabel.frame = CGRect(x: pad + 8, y: localBody.midY - 24,
                                          width: max(80, w - (pad + 8) * 2), height: 48)
-        outlineTableView.frame = localBody
+        outlineScrollView.frame = localBody
+        layoutOutlineRows()
 
         layoutGridCards()
     }
 
-    // MARK: - Gliederung (Outline) Tab Table
+    // MARK: - Gliederung (Outline) Tab List
 
     private func reloadOutlineEntries() {
         outlineEntries = pageSummaries.compactMap { summary in
@@ -1302,60 +1304,52 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         }
         let hasEntries = !outlineEntries.isEmpty
         outlineEmptyLabel.isHidden = hasEntries
-        outlineTableView.isHidden = !hasEntries
-        outlineTableView.reloadData()
-    }
+        outlineScrollView.isHidden = !hasEntries
 
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        outlineEntries.count
-    }
-
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let reuseID = "OutlineRowCell"
-        let cell = (tableView.dequeueReusableCell(withIdentifier: reuseID) as? OutlineRowCell)
-            ?? OutlineRowCell(reuseIdentifier: reuseID)
-        let entry = outlineEntries[indexPath.row]
-        let menu = UIMenu(children: [
-            UIAction(title: "Umbenennen", image: UIImage(systemName: "pencil")) { [weak self] _ in
-                self?.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
-            },
-            UIAction(title: "Aus Gliederung entfernen",
-                     image: UIImage(systemName: "trash"),
-                     attributes: .destructive) { [weak self] _ in
-                self?.onDeleteOutline?(entry.pageIndex)
-            }
-        ])
-        cell.configure(
-            title: entry.title,
-            pageText: "S. \(entry.pageIndex + 1)",
-            isActive: entry.pageIndex == activePageIndex,
-            menu: menu)
-        return cell
-    }
-
-    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        46
-    }
-
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard outlineEntries.indices.contains(indexPath.row) else { return }
-        let idx = outlineEntries[indexPath.row].pageIndex
-        if let cell = tableView.cellForRow(at: indexPath) {
-            onInteraction?(cell, false)
+        while outlineRowViews.count < outlineEntries.count {
+            let row = OutlineRowView(frame: .zero)
+            outlineScrollView.addSubview(row)
+            outlineRowViews.append(row)
         }
-        onSelectPage?(idx)
+        while outlineRowViews.count > outlineEntries.count {
+            outlineRowViews.popLast()?.removeFromSuperview()
+        }
+        for (idx, entry) in outlineEntries.enumerated() {
+            let row = outlineRowViews[idx]
+            let menu = UIMenu(children: [
+                UIAction(title: "Umbenennen", image: UIImage(systemName: "pencil")) { [weak self] _ in
+                    self?.promptRenameOutline(pageIndex: entry.pageIndex, currentTitle: entry.title)
+                },
+                UIAction(title: "Aus Gliederung entfernen",
+                         image: UIImage(systemName: "trash"),
+                         attributes: .destructive) { [weak self] _ in
+                    self?.onDeleteOutline?(entry.pageIndex)
+                }
+            ])
+            row.configure(
+                title: entry.title,
+                pageText: "S. \(entry.pageIndex + 1)",
+                isActive: entry.pageIndex == activePageIndex,
+                menu: menu)
+            row.onSelect = { [weak self, weak row] in
+                guard let self else { return }
+                if let row { self.onInteraction?(row, false) }
+                self.onSelectPage?(entry.pageIndex)
+            }
+        }
+        layoutOutlineRows()
     }
 
-    func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
-        .delete
-    }
-
-    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
-                   forRowAt indexPath: IndexPath) {
-        guard editingStyle == .delete, outlineEntries.indices.contains(indexPath.row) else { return }
-        let idx = outlineEntries[indexPath.row].pageIndex
-        onDeleteOutline?(idx)
+    private func layoutOutlineRows() {
+        let w = outlineScrollView.bounds.width
+        guard w > 1 else { return }
+        let rowH: CGFloat = 46
+        var y: CGFloat = 6
+        for row in outlineRowViews {
+            row.frame = CGRect(x: 0, y: y, width: w, height: rowH)
+            y += rowH
+        }
+        outlineScrollView.contentSize = CGSize(width: w, height: y + 12)
     }
 
     private func promptRenameOutline(pageIndex: Int, currentTitle: String) {
@@ -2294,38 +2288,42 @@ private final class SidebarAddPageTileView: UIControl {
     }
 }
 
-private final class OutlineRowCell: UITableViewCell {
+private final class OutlineRowView: UIView {
+    var onSelect: (() -> Void)?
+
     private let titleLabel = UILabel()
     private let pageLabel = UILabel()
     private let menuButton = UIButton(type: .system)
     private let hairline = UIView()
 
-    init(reuseIdentifier: String?) {
-        super.init(style: .default, reuseIdentifier: reuseIdentifier)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         backgroundColor = .clear
-        contentView.backgroundColor = .clear
 
         titleLabel.font = AppTheme.futuraDemi(14.5)
         titleLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(titleLabel)
+        addSubview(titleLabel)
 
         pageLabel.font = AppTheme.futuraMedium(12.5)
         pageLabel.textColor = AppTheme.muted
         pageLabel.textAlignment = .right
-        contentView.addSubview(pageLabel)
+        addSubview(pageLabel)
 
         let cfg = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
         menuButton.setImage(UIImage(systemName: "ellipsis", withConfiguration: cfg), for: .normal)
         menuButton.tintColor = AppTheme.muted
         menuButton.showsMenuAsPrimaryAction = true
         menuButton.accessibilityLabel = "Gliederungspunkt bearbeiten"
-        contentView.addSubview(menuButton)
+        addSubview(menuButton)
 
         hairline.backgroundColor = AppTheme.border
-        contentView.addSubview(hairline)
+        addSubview(hairline)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        addGestureRecognizer(tap)
     }
 
-    required init?(coder: NSCoder) { fatalError("Use init(reuseIdentifier:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func configure(title: String, pageText: String, isActive: Bool, menu: UIMenu) {
         titleLabel.text = title
@@ -2334,10 +2332,14 @@ private final class OutlineRowCell: UITableViewCell {
         menuButton.menu = menu
     }
 
+    @objc private func handleTap() {
+        onSelect?()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        let w = contentView.bounds.width
-        let h = contentView.bounds.height
+        let w = bounds.width
+        let h = bounds.height
         let menuW: CGFloat = 28
         let pageW: CGFloat = 46
         menuButton.frame = CGRect(x: w - 10 - menuW, y: (h - 28) * 0.5, width: menuW, height: 28)
