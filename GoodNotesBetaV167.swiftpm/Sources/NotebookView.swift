@@ -28647,10 +28647,8 @@ extension NotebookView: UITextViewDelegate {
             if fingerScrollView.isDecelerating {
                 fingerScrollView.setContentOffset(fingerScrollView.contentOffset, animated: false)
             }
-            if paperMotion.isAnimating || nativePaperMotionActive {
-                paperMotion.cancel()
-                nativePaperMotionActive = false
-                if paperMotionOwnsConsumers { releasePaperMotionConsumers() }
+            if paperMotionOwnsConsumers || paperMotion.isAnimating || nativePaperMotionActive {
+                cancelPaperMotionForGesture()
             }
         }
         let motionBlocked = ownedNavigationActive || ownedMotionLink != nil ||
