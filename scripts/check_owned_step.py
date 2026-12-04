@@ -28,7 +28,7 @@ class Harness {
  var ownedNavigationActive = true, isPencilCanvasLocked = false, externalDropActive = false, ownedElasticPencilReturn = false
  var ownedMotionLastTime: Double = 0, ownedZoomVelocity: Double = 0, ownedTargetZoom: Double = 1
  var ownedVelocity = CGPoint(), ownedHasPinchAnchor = false, ownedPinchAnchorDocument = CGPoint()
- var effectiveMaximumZoom: Double = 4, fingerScrollView = UIScrollView()
+ var effectiveMinimumZoom: Double = 1, effectiveMaximumZoom: Double = 4, fingerScrollView = UIScrollView()
  func stopOwnedMotion() { ownedNavigationActive = false }
  func ownedLimits(_ z: Double, _ p: CGPoint) -> CGPoint { CGPoint(x: min(100,max(-100,p.x)), y: min(100,max(-100,p.y))) }
  func applyOwnedFrame(offset: CGPoint, zoom: Double) { fingerScrollView.contentOffset = offset; fingerScrollView.zoomScale = zoom }
