@@ -8,7 +8,7 @@
     <string>Ausgewählte Ausschnitte der Notiz in Fotos sichern.</string>
     <key>NSCameraUsageDescription</key>
     <string>Fotos aufnehmen und Dokumente direkt in deine Notizen scannen.</string>
-    <key>UIStatusBarHidden</key>
-    <true/>
+	<key>UIStatusBarHidden</key>
+	<false/>
 </dict>
 </plist>

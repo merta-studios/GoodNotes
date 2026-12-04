@@ -152,9 +152,9 @@ struct ZoomViewState {
     /// way, right line yields.
     mutating func clampMarginLine(docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0,
                                   moving: MarginLine? = nil) {
-        let maxMargin = max(docMinX, docMaxX - zoomRectDoc.width * 0.5)
-        marginXDoc = max(docMinX, min(maxMargin, marginXDoc))
         let gap = Self.minMarginLineSpacingNorm
+        let safeMaxLeft = max(docMinX, docMaxX - gap)
+        marginXDoc = max(docMinX, min(safeMaxLeft, marginXDoc))
         switch moving {
         case .left:
             // Stop at the constant distance LEFT of the right line.
