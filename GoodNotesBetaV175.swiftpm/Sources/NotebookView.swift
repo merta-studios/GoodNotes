@@ -15583,6 +15583,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Never recompute/recenter the page because the accessory has moved.
         // Only a real viewport/safe-area/sidebar change may alter the paper geometry.
         var didSizeChange = false
+        var didChromeOnlyChange = false
         if canvasLayoutSize != bounds.size || canvasLayoutStatusInset != statusInset ||
            canvasLayoutBottomInset != safeAreaInsets.bottom ||
            canvasLayoutSidebarWidth != activeSidebarWidth ||
@@ -15594,6 +15595,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let chromeOnlyChanged = !sizeChanged &&
                 (canvasLayoutSidebarWidth != activeSidebarWidth ||
                  canvasLayoutTopBarsHidden != isTopBarsHidden)
+            didChromeOnlyChange = chromeOnlyChanged
             if chromeOnlyChanged && lastDocumentScreenOriginBeforeLayout == nil &&
                pageSize.width > 0 && canvasRect.width > 0 {
                 lastDocumentScreenOriginBeforeLayout =
@@ -15664,7 +15666,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.updateSelectionOverlay()
             self.anchorPaperModelAtIdleIfNeeded()
         }
-        if didSizeChange || chromeOnlyChanged {
+        if didSizeChange || didChromeOnlyChange {
             // During iPadOS multitasking split-screen/Stage Manager live resize or
             // sidebar/top-bar chrome transitions, keep paper, passive pages, shadows,
             // templates, and Metal ink locked 1:1 without inheriting UIKit's spring curve.
