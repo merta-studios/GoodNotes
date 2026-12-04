@@ -1723,7 +1723,8 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     var onActivation: ((UIView, Bool) -> Void)?
 
     private let currentTemplate: PageTemplateDescriptor
-    private var selectedPosition: PageInsertPosition = PageTemplateStore.shared.insertPosition
+    private let showsPositionControl: Bool
+    private var selectedPosition: PageInsertPosition
     private var recommendedCards: [PageTemplateStore.RecommendationCard] = []
 
     // Header
@@ -1742,12 +1743,14 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     private var actionRows: [RoundedActionButton] = []
     private var actionDividers: [UIView] = []
 
-    init(currentTemplate: PageTemplateDescriptor) {
+    init(currentTemplate: PageTemplateDescriptor, showsPositionControl: Bool = true) {
         self.currentTemplate = currentTemplate
+        self.showsPositionControl = showsPositionControl
+        self.selectedPosition = showsPositionControl ? PageTemplateStore.shared.insertPosition : .lastPage
         super.init(nibName: nil, bundle: nil)
         // V107 (#10): Larger popover window so title, Liquid Glass close button, and
         // PenPalette-height 50pt grouped rows have comfortable breathing room!
-        preferredContentSize = CGSize(width: 384, height: 568)
+        preferredContentSize = CGSize(width: 384, height: showsPositionControl ? 568 : 518)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(currentTemplate:)") }
@@ -1770,6 +1773,7 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
 
         positionSegmented.selectedSegmentIndex = selectedPosition.rawValue
         positionSegmented.addTarget(self, action: #selector(segmentChanged(_:)), for: .valueChanged)
+        positionSegmented.isHidden = !showsPositionControl
         view.addSubview(positionSegmented)
 
         recommendedTitleLabel.text = "Empfohlen"
@@ -1875,7 +1879,7 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         let segH: CGFloat = 36
         positionSegmented.frame = CGRect(x: pad, y: segY, width: w - pad * 2, height: segH)
 
-        let recLabelY = segY + segH + 14
+        let recLabelY = showsPositionControl ? (segY + segH + 14) : segY
         recommendedTitleLabel.frame = CGRect(x: pad + 2, y: recLabelY, width: w - pad * 2, height: 18)
 
         let cardsY = recLabelY + 20

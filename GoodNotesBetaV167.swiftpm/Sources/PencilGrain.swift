@@ -82,8 +82,15 @@ enum PencilGrain {
         // grain pattern stays continuous rather than breaking into isolated spots.
         // V155: the visibility gate keeps a light touch faint; the wax only opens
         // up under a real press (gate == 1 at preview/press force).
-        let uprightAlpha = 0.36 + 0.60 * pow(strength, 0.62)
-        let alpha = min(0.96, max(0.18, uprightAlpha * (1.0 - 0.30 * tilt)))
+        // V167: Keep light/zero-pressure baseline untouched (`heavyPress == 0` for
+        // strength <= 0.45) while letting firm pressure build full opaque wax even
+        // when tilted.
+        let heavyT = max(0, min(1, (strength - 0.45) / 0.55))
+        let heavyPress = heavyT * heavyT * (3 - 2 * heavyT)
+        let uprightAlpha = 0.36 + (0.60 + 0.04 * heavyPress) * pow(strength, 0.62)
+        let tiltAttenuation = 0.30 * (1.0 - 0.78 * heavyPress)
+        let maxAlpha: CGFloat = 0.96 + 0.04 * heavyPress
+        let alpha = min(maxAlpha, max(0.18, uprightAlpha * (1.0 - tiltAttenuation * tilt)))
             * pressureVisibilityGate(strength)
         // V159 (P7): thin leads show MORE open paper between the wax
         // particles — the same direction as the Metal shader's thin-lead

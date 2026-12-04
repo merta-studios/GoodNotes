@@ -785,7 +785,7 @@ enum MetalStrokeTessellator {
         )
     }
 
-    // MARK: - Sticky Note Compilation (100% Parity with Design/Notizzettel-Regeln.md)
+    // MARK: - Sticky Note Compilation (Pre-Metal Design Parity)
 
     private static func compileStickyNote(_ stroke: InkStroke, refSize: CGSize) -> MetalCompiledStroke? {
         let normRect = StickyNoteGeometry.rect(stroke)
@@ -794,46 +794,145 @@ enum MetalStrokeTessellator {
                           width: normRect.width * refSize.width, height: normRect.height * refSize.height)
         let baseColor = PenPalette.color(stroke.appearance.color)
         let collapsed = stroke.noteCollapsed
-        let r = StickyNoteGeometry.cornerRadius(in: rect, collapsed: collapsed, frameWidth: refSize.width)
-        let fold = StickyNoteGeometry.foldSize(in: rect, collapsed: collapsed, frameWidth: refSize.width)
 
-        // Build unfolded/collapsed note body polygon (continuous paper sheet with rounded corners,
-        // matching V52 rule: full bottom-right sheet with dark fold triangle overlay + soft shadow).
-        let outline = roundedRectPolygon(in: rect, cornerRadius: r)
-        guard outline.count >= 3 else { return nil }
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        if !baseColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha) {
+            var white: CGFloat = 0.8
+            baseColor.getWhite(&white, alpha: &alpha)
+            red = white; green = white; blue = white
+        }
+        let foldedColor = UIColor(red: red * 0.74, green: green * 0.74, blue: blue * 0.74, alpha: 1.0)
+        let outlineColor = UIColor(red: red * 0.52, green: green * 0.52, blue: blue * 0.52, alpha: 1.0)
 
-        // Darker shade for the bottom-right fold triangle & collapsed border
-        var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, alp: CGFloat = 1
-        let foldColor: UIColor
-        if baseColor.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alp) {
-            foldColor = UIColor(hue: hue, saturation: min(1, sat * 1.18),
-                                brightness: max(0, bri * 0.80), alpha: 1.0)
-        } else {
-            foldColor = UIColor(white: 0.72, alpha: 1.0)
+        if collapsed {
+            // Exact pre-Metal collapsed folded-document icon with top-right dog-ear & 3 lines (no shadow).
+            let metricScale = max(0.25, refSize.width / 720.0)
+            let strokeW = max(1.0, 1.8 * metricScale)
+            let docRect = rect.insetBy(dx: strokeW * 0.6, dy: strokeW * 0.6)
+            guard docRect.width > 1, docRect.height > 1 else { return nil }
+            let fold = min(docRect.width * 0.34, docRect.height * 0.30)
+            let cr = max(0, min(2.2 * metricScale, docRect.width / 6, docRect.height / 6))
+
+            var outline: [CGPoint] = []
+            outline.reserveCapacity(24)
+            func appendArc(center: CGPoint, startAngle: CGFloat, endAngle: CGFloat, steps: Int = 4) {
+                guard cr >= 0.2 else {
+                    outline.append(CGPoint(x: center.x + cr * cos(startAngle),
+                                           y: center.y + cr * sin(startAngle)))
+                    return
+                }
+                for s in 0...steps {
+                    let a = startAngle + (endAngle - startAngle) * CGFloat(s) / CGFloat(steps)
+                    outline.append(CGPoint(x: center.x + cr * cos(a), y: center.y + cr * sin(a)))
+                }
+            }
+            // Top-right dog-ear cut, then rounded BR, BL, TL corners.
+            outline.append(CGPoint(x: docRect.maxX - fold, y: docRect.minY))
+            outline.append(CGPoint(x: docRect.maxX, y: docRect.minY + fold))
+            appendArc(center: CGPoint(x: docRect.maxX - cr, y: docRect.maxY - cr), startAngle: 0, endAngle: .pi / 2)
+            appendArc(center: CGPoint(x: docRect.minX + cr, y: docRect.maxY - cr), startAngle: .pi / 2, endAngle: .pi)
+            appendArc(center: CGPoint(x: docRect.minX + cr, y: docRect.minY + cr), startAngle: .pi, endAngle: 1.5 * .pi)
+
+            let fillRGBA = MetalColorPack.packRGBA8(baseColor, alphaMultiplier: 0.32)
+            let strokeRGBA = MetalColorPack.packRGBA8(outlineColor, alphaMultiplier: 1.0)
+
+            var solidTris: [MetalSolidVertex] = []
+            appendConvexFan(outline, rgba8: fillRGBA, to: &solidTris)
+
+            var capsules: [MetalCapsuleInstance] = []
+            let halfW = Float(strokeW * 0.5)
+            for i in outline.indices {
+                let a = outline[i]
+                let b = outline[(i + 1) % outline.count]
+                capsules.append(MetalCapsuleInstance(
+                    p0: SIMD2<Float>(Float(a.x), Float(a.y)),
+                    p1: SIMD2<Float>(Float(b.x), Float(b.y)),
+                    r0: halfW, r1: halfW,
+                    arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0,
+                    rgba8: strokeRGBA
+                ))
+            }
+            // Dog-ear fold crease
+            let earCorner = SIMD2<Float>(Float(docRect.maxX - fold), Float(docRect.minY + fold))
+            let earTop = SIMD2<Float>(Float(docRect.maxX - fold), Float(docRect.minY))
+            let earRight = SIMD2<Float>(Float(docRect.maxX), Float(docRect.minY + fold))
+            capsules.append(MetalCapsuleInstance(
+                p0: earTop, p1: earCorner, r0: halfW, r1: halfW,
+                arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: strokeRGBA))
+            capsules.append(MetalCapsuleInstance(
+                p0: earCorner, p1: earRight, r0: halfW, r1: halfW,
+                arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: strokeRGBA))
+
+            // 3 horizontal note lines (matching pre-Metal design)
+            let lineInsetX = docRect.width * 0.22
+            let lineX0 = docRect.minX + lineInsetX
+            let lineX1 = docRect.maxX - lineInsetX
+            let lineHalfW = Float(max(0.8, strokeW * 0.78) * 0.5)
+            let lineYs: [CGFloat] = [
+                docRect.minY + docRect.height * 0.50,
+                docRect.minY + docRect.height * 0.66,
+                docRect.minY + docRect.height * 0.80
+            ]
+            for (i, ly) in lineYs.enumerated() {
+                let endX = i == 2 ? (lineX0 + (lineX1 - lineX0) * 0.62) : lineX1
+                capsules.append(MetalCapsuleInstance(
+                    p0: SIMD2<Float>(Float(lineX0), Float(ly)),
+                    p1: SIMD2<Float>(Float(endX), Float(ly)),
+                    r0: lineHalfW, r1: lineHalfW,
+                    arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0,
+                    rgba8: strokeRGBA
+                ))
+            }
+
+            return MetalCompiledStroke(
+                sourceID: stroke.id,
+                layer: 1,
+                noteParent: nil,
+                isNote: true,
+                noteCollapsed: true,
+                bounds: rect.insetBy(dx: -4, dy: -4),
+                shadowTriangles: [],
+                solidTriangles: solidTris,
+                capsules: capsules,
+                noteClipPositions: []
+            )
         }
 
-        let bodyRGBA = MetalColorPack.packRGBA8(baseColor, alphaMultiplier: 1.0)
-        let foldRGBA = MetalColorPack.packRGBA8(foldColor, alphaMultiplier: 1.0)
-        let shadowRGBA = MetalColorPack.packRGBA8(r: 0, g: 0, b: 0, a: 0.14)
-        let foldShadowRGBA = MetalColorPack.packRGBA8(r: 0, g: 0, b: 0, a: 0.18)
+        // Unfolded sticky note: crisp 45° diagonal bottom-right cut, NO shadow, NO outer border,
+        // and ONE clean inward-folded darker triangle.
+        let r = StickyNoteGeometry.cornerRadius(in: rect, collapsed: false, frameWidth: refSize.width)
+        let fold = StickyNoteGeometry.foldSize(in: rect, collapsed: false, frameWidth: refSize.width)
+        let cr = max(0, min(r, min(rect.width, rect.height) * 0.5))
 
-        var shadowTris: [MetalSolidVertex] = []
-        let shadowOffset = SIMD2<Float>(0, collapsed ? 1.4 : 2.2)
-        appendConvexFan(outline, rgba8: shadowRGBA, offset: shadowOffset, to: &shadowTris)
+        var outline: [CGPoint] = []
+        outline.reserveCapacity(24)
+        func appendUnfoldedArc(center: CGPoint, startAngle: CGFloat, endAngle: CGFloat, steps: Int = 5) {
+            guard cr >= 0.2 else {
+                outline.append(CGPoint(x: center.x + cr * cos(startAngle),
+                                       y: center.y + cr * sin(startAngle)))
+                return
+            }
+            for s in 0...steps {
+                let a = startAngle + (endAngle - startAngle) * CGFloat(s) / CGFloat(steps)
+                outline.append(CGPoint(x: center.x + cr * cos(a), y: center.y + cr * sin(a)))
+            }
+        }
+        appendUnfoldedArc(center: CGPoint(x: rect.maxX - cr, y: rect.minY + cr), startAngle: -.pi / 2, endAngle: 0)
+        outline.append(CGPoint(x: rect.maxX, y: rect.maxY - fold))
+        outline.append(CGPoint(x: rect.maxX - fold, y: rect.maxY))
+        appendUnfoldedArc(center: CGPoint(x: rect.minX + cr, y: rect.maxY - cr), startAngle: .pi / 2, endAngle: .pi)
+        appendUnfoldedArc(center: CGPoint(x: rect.minX + cr, y: rect.minY + cr), startAngle: .pi, endAngle: 1.5 * .pi)
+        guard outline.count >= 3 else { return nil }
+
+        let bodyRGBA = MetalColorPack.packRGBA8(baseColor, alphaMultiplier: 1.0)
+        let foldRGBA = MetalColorPack.packRGBA8(foldedColor, alphaMultiplier: 1.0)
 
         var solidTris: [MetalSolidVertex] = []
         appendConvexFan(outline, rgba8: bodyRGBA, to: &solidTris)
 
-        // Subtle fold shadow & darker inward fold triangle (V51/V52 orientation)
+        // Single clean inward-folded bottom-right triangle (no duplicate shadow triangle)
         let triPts = StickyNoteGeometry.foldTriangle(in: rect, size: fold)
         if triPts.count == 3 {
-            let sOff = SIMD2<Float>(-0.9, 1.1)
-            for p in triPts {
-                solidTris.append(MetalSolidVertex(
-                    position: SIMD2<Float>(Float(p.x), Float(p.y)) + sOff,
-                    rgba8: foldShadowRGBA
-                ))
-            }
             for p in triPts {
                 solidTris.append(MetalSolidVertex(
                     position: SIMD2<Float>(Float(p.x), Float(p.y)),
@@ -842,36 +941,16 @@ enum MetalStrokeTessellator {
             }
         }
 
-        // Border stroke: subtle on unfolded note, bolder on collapsed icon (sparing the fold triangle)
-        var capsules: [MetalCapsuleInstance] = []
-        let borderW: Float = collapsed ? 1.55 : 0.75
-        let borderRGBA = collapsed
-            ? MetalColorPack.packRGBA8(foldColor, alphaMultiplier: 0.92)
-            : MetalColorPack.packRGBA8(foldColor, alphaMultiplier: 0.45)
+        // Clip mask positions (triangle fan for Bit-7 GPU stencil clipping of note children)
+        var clipPositions: [SIMD2<Float>] = []
+        let center = SIMD2<Float>(Float(rect.midX), Float(rect.midY))
+        clipPositions.reserveCapacity(outline.count * 3)
         for i in outline.indices {
             let a = outline[i]
             let b = outline[(i + 1) % outline.count]
-            capsules.append(MetalCapsuleInstance(
-                p0: SIMD2<Float>(Float(a.x), Float(a.y)),
-                p1: SIMD2<Float>(Float(b.x), Float(b.y)),
-                r0: borderW * 0.5, r1: borderW * 0.5,
-                arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0,
-                rgba8: borderRGBA
-            ))
-        }
-
-        // Clip mask positions (triangle fan for Bit-7 GPU stencil clipping of note children)
-        var clipPositions: [SIMD2<Float>] = []
-        if !collapsed {
-            let center = SIMD2<Float>(Float(rect.midX), Float(rect.midY))
-            clipPositions.reserveCapacity(outline.count * 3)
-            for i in outline.indices {
-                let a = outline[i]
-                let b = outline[(i + 1) % outline.count]
-                clipPositions.append(center)
-                clipPositions.append(SIMD2<Float>(Float(a.x), Float(a.y)))
-                clipPositions.append(SIMD2<Float>(Float(b.x), Float(b.y)))
-            }
+            clipPositions.append(center)
+            clipPositions.append(SIMD2<Float>(Float(a.x), Float(a.y)))
+            clipPositions.append(SIMD2<Float>(Float(b.x), Float(b.y)))
         }
 
         return MetalCompiledStroke(
@@ -879,11 +958,11 @@ enum MetalStrokeTessellator {
             layer: 1,
             noteParent: nil,
             isNote: true,
-            noteCollapsed: collapsed,
-            bounds: rect.insetBy(dx: -6, dy: -6),
-            shadowTriangles: shadowTris,
+            noteCollapsed: false,
+            bounds: rect.insetBy(dx: -4, dy: -4),
+            shadowTriangles: [],
             solidTriangles: solidTris,
-            capsules: capsules,
+            capsules: [],
             noteClipPositions: clipPositions
         )
     }
@@ -940,55 +1019,28 @@ enum MetalStrokeTessellator {
 
         // A. Option-A Metal GPU Vector Crayon (`.pencil`)
         if stroke.tool == .pencil && !stroke.isClosedFragment {
-            // V159 (P7): the user reported that hatching (Schraffieren) with
-            // the Buntstift draws TWO lines back-to-back instead of ONE oval.
-            // The raw sample stream carries the pencil's micro-jitter plus the
-            // stabilization filter's lagging tail: consecutive samples can sit
-            // nearly on top of each other and then jump, and the crayon ribbon
-            // (left edge / centre / right edge per sample) renders every such
-            // pair as its own band — two overlapping lines instead of one
-            // continuous contact oval. Merge samples that are closer than
-            // ~35 % of the lead width (keeping the newest of each run, so the
-            // live tip never lags) BEFORE tessellating: the ribbon then
-            // interpolates one smooth oval band, exactly like the hover
-            // preview's single dab.
+            // V167: Merge jitter-clustered samples while preserving exact per-sample
+            // indices into `stroke.samples` (fixes corrupted tilt/force/azimuth on
+            // wide strokes and prevents bow-tie ribbon folding during hatching).
             let mergeDist = max(0.35, width * 0.35)
             var mergedPts: [CGPoint] = []
-            var mergedIdx: [Int] = []
+            var mergedSrc: [Int] = []
             mergedPts.reserveCapacity(points.count)
-            mergedIdx.reserveCapacity(points.count)
+            mergedSrc.reserveCapacity(points.count)
             var runLast = 0
             var lastKept = points[0]
             for i in 1..<points.count {
                 if hypot(points[i].x - lastKept.x, points[i].y - lastKept.y) >= mergeDist {
                     mergedPts.append(lastKept)
-                    mergedIdx.append(runLast)
+                    mergedSrc.append(sourceIndices.indices.contains(runLast) ? sourceIndices[runLast] : 0)
                     lastKept = points[i]
                     runLast = i
                 }
             }
             mergedPts.append(lastKept)
-            mergedIdx.append(points.count - 1)
-            if mergedPts.count < points.count {
-                // Map every kept source index to the merged point it belongs
-                // to (the merged point whose ORIGINAL sample index is closest).
-                var newIndexFor = [Int](repeating: 0, count: sourceIndices.count)
-                for (m, srcIdx) in sourceIndices.enumerated() {
-                    var best = 0
-                    var bestD = Int.max
-                    for (mi, orig) in mergedIdx.enumerated() {
-                        let d = abs(orig - srcIdx)
-                        if d < bestD { bestD = d; best = mi }
-                    }
-                    newIndexFor[m] = best
-                }
-                return compileCrayon(
-                    stroke: stroke, points: mergedPts, sourceIndices: newIndexFor,
-                    baseWidth: width, color: color
-                )
-            }
+            mergedSrc.append(sourceIndices.last ?? 0)
             return compileCrayon(
-                stroke: stroke, points: points, sourceIndices: sourceIndices,
+                stroke: stroke, points: mergedPts, sourceIndices: mergedSrc,
                 baseWidth: width, color: color
             )
         }
@@ -1421,71 +1473,236 @@ enum MetalStrokeTessellator {
             if m.major > maxR { maxR = m.major }
         }
 
-        var leftPts = [SIMD2<Float>](repeating: .zero, count: n)
-        var rightPts = [SIMD2<Float>](repeating: .zero, count: n)
-        var normals = [SIMD2<Float>](repeating: SIMD2<Float>(0, 1), count: n)
-
-        for i in 0..<n {
-            let prev = points[max(0, i - 1)]
-            let next = points[min(n - 1, i + 1)]
-            let dx = Float(next.x - prev.x)
-            let dy = Float(next.y - prev.y)
-            let len = hypot(dx, dy)
-            let nx: Float
-            let ny: Float
-            if len > 1e-4 {
-                nx = -dy / len
-                ny = dx / len
-            } else if i > 0 {
-                nx = normals[i - 1].x
-                ny = normals[i - 1].y
-            } else {
-                nx = 0; ny = 1
+        // Filter consecutive near-identical points so every segment has a well-defined tangent.
+        var cleanPts: [CGPoint] = [points[0]]
+        var cleanSamples: [CrayonSample] = [crayonSamples[0]]
+        cleanPts.reserveCapacity(n)
+        cleanSamples.reserveCapacity(n)
+        for i in 1..<n {
+            let prev = cleanPts[cleanPts.count - 1]
+            if hypot(points[i].x - prev.x, points[i].y - prev.y) > 0.05 {
+                cleanPts.append(points[i])
+                cleanSamples.append(crayonSamples[i])
+            } else if i == n - 1 && cleanPts.count == 1 {
+                // Degenerate single-point stroke after deduplication.
+                let m = crayonSamples[0]
+                let cx = Float(points[0].x)
+                let cy = Float(points[0].y)
+                let packedW = MetalCrayonVertex.packLeadWidth(baseWidth)
+                let center = MetalCrayonVertex(
+                    position: SIMD2<Float>(cx, cy), across: 0,
+                    strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                    leadWidthPacked: packedW)
+                let segs = 16
+                verts.reserveCapacity(segs * 3)
+                for s in 0..<segs {
+                    let a0 = Float(s) * (2.0 * .pi / Float(segs))
+                    let a1 = Float(s + 1) * (2.0 * .pi / Float(segs))
+                    let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
+                    let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
+                    verts.append(center)
+                    verts.append(MetalCrayonVertex(
+                        position: SIMD2<Float>(cx + cos(a0) * r0, cy + sin(a0) * r0),
+                        across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                        leadWidthPacked: packedW))
+                    verts.append(MetalCrayonVertex(
+                        position: SIMD2<Float>(cx + cos(a1) * r1, cy + sin(a1) * r1),
+                        across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                        leadWidthPacked: packedW))
+                }
+                let pad = maxR + 2
+                return MetalCompiledStroke(
+                    sourceID: stroke.id, layer: 1, noteParent: stroke.noteParent,
+                    bounds: CGRect(x: points[0].x - pad, y: points[0].y - pad, width: pad * 2, height: pad * 2),
+                    crayonVertices: verts
+                )
             }
-            normals[i] = SIMD2<Float>(nx, ny)
-            let p = SIMD2<Float>(Float(points[i].x), Float(points[i].y))
-            // V158 (P7 #2): the ribbon edge is the contact OVAL's support in
-            // the normal direction — the same ellipse the hover preview dabs —
-            // instead of a bare circle around `majorRadius`.
-            let r = Float(support(crayonSamples[i], CGFloat(nx), CGFloat(ny)))
-            leftPts[i] = p + SIMD2<Float>(nx * r, ny * r)
-            rightPts[i] = p - SIMD2<Float>(nx * r, ny * r)
+        }
+        if cleanPts.count == 1 {
+            let m = cleanSamples[0]
+            let cx = Float(cleanPts[0].x)
+            let cy = Float(cleanPts[0].y)
+            let packedW = MetalCrayonVertex.packLeadWidth(baseWidth)
+            let center = MetalCrayonVertex(
+                position: SIMD2<Float>(cx, cy), across: 0,
+                strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                leadWidthPacked: packedW)
+            let segs = 16
+            verts.reserveCapacity(segs * 3)
+            for s in 0..<segs {
+                let a0 = Float(s) * (2.0 * .pi / Float(segs))
+                let a1 = Float(s + 1) * (2.0 * .pi / Float(segs))
+                let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
+                let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
+                verts.append(center)
+                verts.append(MetalCrayonVertex(
+                    position: SIMD2<Float>(cx + cos(a0) * r0, cy + sin(a0) * r0),
+                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                    leadWidthPacked: packedW))
+                verts.append(MetalCrayonVertex(
+                    position: SIMD2<Float>(cx + cos(a1) * r1, cy + sin(a1) * r1),
+                    across: 0.985, strength: m.strength, tilt: m.tilt, seed: strokeSeed, rgba8: m.alpha8,
+                    leadWidthPacked: packedW))
+            }
+            let pad = maxR + 2
+            return MetalCompiledStroke(
+                sourceID: stroke.id, layer: 1, noteParent: stroke.noteParent,
+                bounds: CGRect(x: cleanPts[0].x - pad, y: cleanPts[0].y - pad, width: pad * 2, height: pad * 2),
+                crayonVertices: verts
+            )
         }
 
-        verts.reserveCapacity(max(32, (n - 1) * 12 + 48))
+        let mCount = cleanPts.count
+        let segCount = mCount - 1
+        var segTangents = [SIMD2<Float>](repeating: SIMD2<Float>(1, 0), count: segCount)
+        var segNormals = [SIMD2<Float>](repeating: SIMD2<Float>(0, 1), count: segCount)
+        var segLengths = [Float](repeating: 0, count: segCount)
+        for i in 0..<segCount {
+            let dx = Float(cleanPts[i + 1].x - cleanPts[i].x)
+            let dy = Float(cleanPts[i + 1].y - cleanPts[i].y)
+            let len = max(1e-4, hypot(dx, dy))
+            let tx = dx / len
+            let ty = dy / len
+            segTangents[i] = SIMD2<Float>(tx, ty)
+            segNormals[i] = SIMD2<Float>(-ty, tx)
+            segLengths[i] = len
+        }
 
-        // Build centerline-split ribbon (left edge -> center -> right edge) so `abs(across)`
-        // interpolates linearly from 1 -> 0 -> 1 without canceling out across the quad!
-        for i in 0..<(n - 1) {
-            // V158 (P7 #3): per-sample pigment alpha — the visibility gate
-            // scales the vertex color so light touches fade like every other
-            // surface instead of hitting the shader's wax-fill floor.
-            let s0 = crayonSamples[i]
-            let s1 = crayonSamples[i + 1]
-            let c0 = MetalCrayonVertex(
-                position: SIMD2<Float>(Float(points[i].x), Float(points[i].y)),
-                across: 0, strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8,
-                    leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
-            let c1 = MetalCrayonVertex(
-                position: SIMD2<Float>(Float(points[i + 1].x), Float(points[i + 1].y)),
-                across: 0, strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8,
-                    leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
-            let l0 = MetalCrayonVertex(
-                position: leftPts[i], across: 1.0,
-                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8,
-                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
-            let l1 = MetalCrayonVertex(
-                position: leftPts[i + 1], across: 1.0,
-                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8,
-                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
-            let r0 = MetalCrayonVertex(
-                position: rightPts[i], across: -1.0,
-                strength: strengths[i], tilt: tilts[i], seed: strokeSeed, rgba8: s0.alpha8,
-                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
-            let r1 = MetalCrayonVertex(
-                position: rightPts[i + 1], across: -1.0,
-                strength: strengths[i + 1], tilt: tilts[i + 1], seed: strokeSeed, rgba8: s1.alpha8,
-                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
+        let packedW = MetalCrayonVertex.packLeadWidth(baseWidth)
+        @inline(__always)
+        func makeVertex(_ pos: SIMD2<Float>, across: Float, sample: CrayonSample) -> MetalCrayonVertex {
+            MetalCrayonVertex(
+                position: pos, across: across,
+                strength: sample.strength, tilt: sample.tilt,
+                seed: strokeSeed, rgba8: sample.alpha8,
+                leadWidthPacked: packedW)
+        }
+
+        func appendFan(center p: SIMD2<Float>, sample: CrayonSample,
+                       fromDir: SIMD2<Float>, toDir: SIMD2<Float>,
+                       acrossRim: Float, clockwise: Bool) {
+            let aStart = atan2(fromDir.y, fromDir.x)
+            var aEnd = atan2(toDir.y, toDir.x)
+            if clockwise {
+                while aEnd > aStart { aEnd -= 2.0 * .pi }
+                if aStart - aEnd > .pi * 1.99 { aEnd = aStart - .pi }
+            } else {
+                while aEnd < aStart { aEnd += 2.0 * .pi }
+                if aEnd - aStart > .pi * 1.99 { aEnd = aStart + .pi }
+            }
+            let sweep = abs(aEnd - aStart)
+            guard sweep > 0.015 else { return }
+            let steps = max(2, min(10, Int(ceil(sweep / 0.28))))
+            let centerV = makeVertex(p, across: 0, sample: sample)
+            for s in 0..<steps {
+                let a0 = aStart + (aEnd - aStart) * (Float(s) / Float(steps))
+                let a1 = aStart + (aEnd - aStart) * (Float(s + 1) / Float(steps))
+                let r0 = Float(support(sample, CGFloat(cos(a0)), CGFloat(sin(a0))))
+                let r1 = Float(support(sample, CGFloat(cos(a1)), CGFloat(sin(a1))))
+                verts.append(centerV)
+                verts.append(makeVertex(p + SIMD2<Float>(cos(a0) * r0, sin(a0) * r0),
+                                        across: acrossRim, sample: sample))
+                verts.append(makeVertex(p + SIMD2<Float>(cos(a1) * r1, sin(a1) * r1),
+                                        across: acrossRim, sample: sample))
+            }
+        }
+
+        // Per-segment start/end edge points and across values (zero folding or double-blend overlaps).
+        var segStartLeft = [SIMD2<Float>](repeating: .zero, count: segCount)
+        var segStartRight = [SIMD2<Float>](repeating: .zero, count: segCount)
+        var segEndLeft = [SIMD2<Float>](repeating: .zero, count: segCount)
+        var segEndRight = [SIMD2<Float>](repeating: .zero, count: segCount)
+        var segStartLeftAcross = [Float](repeating: 1.0, count: segCount)
+        var segStartRightAcross = [Float](repeating: -1.0, count: segCount)
+        var segEndLeftAcross = [Float](repeating: 1.0, count: segCount)
+        var segEndRightAcross = [Float](repeating: -1.0, count: segCount)
+
+        for i in 0..<segCount {
+            let p0 = SIMD2<Float>(Float(cleanPts[i].x), Float(cleanPts[i].y))
+            let p1 = SIMD2<Float>(Float(cleanPts[i + 1].x), Float(cleanPts[i + 1].y))
+            let nSeg = segNormals[i]
+            let r0 = Float(support(cleanSamples[i], CGFloat(nSeg.x), CGFloat(nSeg.y)))
+            let r1 = Float(support(cleanSamples[i + 1], CGFloat(nSeg.x), CGFloat(nSeg.y)))
+            segStartLeft[i] = p0 + nSeg * r0
+            segStartRight[i] = p0 - nSeg * r0
+            segEndLeft[i] = p1 + nSeg * r1
+            segEndRight[i] = p1 - nSeg * r1
+        }
+
+        verts.reserveCapacity(max(32, segCount * 18 + 64))
+
+        // Resolve interior joints cleanly:
+        // - Outside of turn gets an exact non-overlapping elliptical wedge fan.
+        // - Inside of turn shares a bisector point clamped to never cross adjacent segments,
+        //   with proportional `across` so tight curves never pinch or darken.
+        // - Sharp hatch reversals (> ~81 deg) emit one clean turnaround cap instead of twisting.
+        for k in 1..<(mCount - 1) {
+            let prevSeg = k - 1
+            let nextSeg = k
+            let p = SIMD2<Float>(Float(cleanPts[k].x), Float(cleanPts[k].y))
+            let m = cleanSamples[k]
+            let tPrev = segTangents[prevSeg]
+            let tNext = segTangents[nextSeg]
+            let nPrev = segNormals[prevSeg]
+            let nNext = segNormals[nextSeg]
+            let dotT = simd_dot(tPrev, tNext)
+            let crossZ = tPrev.x * tNext.y - tPrev.y * tNext.x
+
+            if dotT < 0.15 {
+                // Sharp hatch turnaround: keep straight square segment ends + single outer cap fan.
+                appendFan(center: p, sample: m, fromDir: -nPrev, toDir: nPrev, acrossRim: 0.985, clockwise: false)
+                continue
+            }
+
+            let sumN = nPrev + nNext
+            let sumLen = simd_length(sumN)
+            guard sumLen > 1e-4 else { continue }
+            let bisector = sumN / sumLen
+            let halfCos = max(0.35, simd_dot(bisector, nPrev))
+            let sinHalf = sqrt(max(0.0, 1.0 - min(1.0, halfCos * halfCos)))
+
+            if crossZ > 1e-4 {
+                // Turning LEFT: LEFT side is INSIDE, RIGHT side is OUTSIDE.
+                let rSup = Float(support(m, CGFloat(bisector.x), CGFloat(bisector.y)))
+                let rIdeal = rSup / halfCos
+                let maxNonOverlap = min(segLengths[prevSeg], segLengths[nextSeg]) * 0.48 / max(1e-4, sinHalf)
+                let rClamped = min(rIdeal, maxNonOverlap)
+                let innerPos = p + bisector * rClamped
+                let innerAcross = Float(min(1.0, max(0.0, rClamped / max(0.5, rSup))))
+                segEndLeft[prevSeg] = innerPos
+                segStartLeft[nextSeg] = innerPos
+                segEndLeftAcross[prevSeg] = innerAcross
+                segStartLeftAcross[nextSeg] = innerAcross
+                // Outside (right): wedge fan from -nPrev to -nNext
+                appendFan(center: p, sample: m, fromDir: -nPrev, toDir: -nNext, acrossRim: -0.985, clockwise: false)
+            } else if crossZ < -1e-4 {
+                // Turning RIGHT: RIGHT side is INSIDE, LEFT side is OUTSIDE.
+                let innerDir = -bisector
+                let rSup = Float(support(m, CGFloat(innerDir.x), CGFloat(innerDir.y)))
+                let rIdeal = rSup / halfCos
+                let maxNonOverlap = min(segLengths[prevSeg], segLengths[nextSeg]) * 0.48 / max(1e-4, sinHalf)
+                let rClamped = min(rIdeal, maxNonOverlap)
+                let innerPos = p + innerDir * rClamped
+                let innerAcross = -Float(min(1.0, max(0.0, rClamped / max(0.5, rSup))))
+                segEndRight[prevSeg] = innerPos
+                segStartRight[nextSeg] = innerPos
+                segEndRightAcross[prevSeg] = innerAcross
+                segStartRightAcross[nextSeg] = innerAcross
+                // Outside (left): wedge fan from +nPrev to +nNext
+                appendFan(center: p, sample: m, fromDir: nPrev, toDir: nNext, acrossRim: 0.985, clockwise: true)
+            }
+        }
+
+        // Emit each segment's non-overlapping centerline-split ribbon
+        for i in 0..<segCount {
+            let s0 = cleanSamples[i]
+            let s1 = cleanSamples[i + 1]
+            let c0 = makeVertex(SIMD2<Float>(Float(cleanPts[i].x), Float(cleanPts[i].y)), across: 0, sample: s0)
+            let c1 = makeVertex(SIMD2<Float>(Float(cleanPts[i + 1].x), Float(cleanPts[i + 1].y)), across: 0, sample: s1)
+            let l0 = makeVertex(segStartLeft[i], across: segStartLeftAcross[i], sample: s0)
+            let l1 = makeVertex(segEndLeft[i], across: segEndLeftAcross[i], sample: s1)
+            let r0 = makeVertex(segStartRight[i], across: segStartRightAcross[i], sample: s0)
+            let r1 = makeVertex(segEndRight[i], across: segEndRightAcross[i], sample: s1)
             // Left half quad
             verts.append(c0); verts.append(l0); verts.append(c1)
             verts.append(c1); verts.append(l0); verts.append(l1)
@@ -1495,22 +1712,11 @@ enum MetalStrokeTessellator {
         }
 
         // Oval start & end caps
-        // V154 (P7): the cap rim uses across = 0.985 instead of 1.0 — the
-        // fragment shader HARD-discards |across| >= 1.0, which shaved the
-        // outermost ring off the caps and made both line ends look clipped
-        // from the inside. The soft waxy-edge fade still applies below 1.0.
-        // V158 (P7 #2): the rim follows the contact OVAL's support per angle
-        // (a half-ellipse) instead of a bare circle, so the ends match the
-        // hovered preview exactly and the rim stays continuous with the
-        // ribbon edges (support at ±normal == the ribbon half-width).
         func appendCap(at index: Int, outwardDir: SIMD2<Float>) {
-            let p = SIMD2<Float>(Float(points[index].x), Float(points[index].y))
-            let m = crayonSamples[index]
+            let p = SIMD2<Float>(Float(cleanPts[index].x), Float(cleanPts[index].y))
+            let m = cleanSamples[index]
             let baseAngle = atan2(outwardDir.y, outwardDir.x) - Float.pi * 0.5
-            let center = MetalCrayonVertex(
-                position: p, across: 0,
-                strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8,
-                leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth))
+            let center = makeVertex(p, across: 0, sample: m)
             let capSteps = 8
             for s in 0..<capSteps {
                 let a0 = baseAngle + Float(s) * Float.pi / Float(capSteps)
@@ -1518,22 +1724,14 @@ enum MetalStrokeTessellator {
                 let r0 = Float(support(m, CGFloat(cos(a0)), CGFloat(sin(a0))))
                 let r1 = Float(support(m, CGFloat(cos(a1)), CGFloat(sin(a1))))
                 verts.append(center)
-                verts.append(MetalCrayonVertex(
-                    position: p + SIMD2<Float>(cos(a0) * r0, sin(a0) * r0),
-                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8,
-                        leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth)))
-                verts.append(MetalCrayonVertex(
-                    position: p + SIMD2<Float>(cos(a1) * r1, sin(a1) * r1),
-                    across: 0.985, strength: strengths[index], tilt: tilts[index], seed: strokeSeed, rgba8: m.alpha8,
-                        leadWidthPacked: MetalCrayonVertex.packLeadWidth(baseWidth)))
+                verts.append(makeVertex(p + SIMD2<Float>(cos(a0) * r0, sin(a0) * r0), across: 0.985, sample: m))
+                verts.append(makeVertex(p + SIMD2<Float>(cos(a1) * r1, sin(a1) * r1), across: 0.985, sample: m))
             }
         }
-        let dStart = SIMD2<Float>(Float(points[0].x - points[1].x), Float(points[0].y - points[1].y))
-        if simd_length(dStart) > 1e-4 { appendCap(at: 0, outwardDir: simd_normalize(dStart)) }
-        let dEnd = SIMD2<Float>(Float(points[n - 1].x - points[n - 2].x), Float(points[n - 1].y - points[n - 2].y))
-        if simd_length(dEnd) > 1e-4 { appendCap(at: n - 1, outwardDir: simd_normalize(dEnd)) }
+        appendCap(at: 0, outwardDir: -segTangents[0])
+        appendCap(at: mCount - 1, outwardDir: segTangents[segCount - 1])
 
-        let bounds = pointsBounds(points).insetBy(dx: -(maxR + 3), dy: -(maxR + 3))
+        let bounds = pointsBounds(cleanPts).insetBy(dx: -(maxR + 3), dy: -(maxR + 3))
         return MetalCompiledStroke(
             sourceID: stroke.id, layer: 1, noteParent: stroke.noteParent,
             bounds: bounds, crayonVertices: verts

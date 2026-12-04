@@ -54,6 +54,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     var onMovePage: ((Int, Int) -> Void)?
     /// Fires whenever the user switches `"Darstellung"` (`Klein` / `Groß` / `Fenster`).
     var onDisplayModeChanged: ((PagesDisplayMode) -> Void)?
+    /// Fires when tapping the dashed photo-style "Add Page" box at the end of the grid.
+    var onAddPageFromEndSlot: ((UIView) -> Void)?
     /// Optional legacy callbacks kept for compatibility.
     var onAddPageAtEnd: (() -> Void)?
     var onAddPageRelative: ((Int, PageInsertPosition) -> Void)?
@@ -164,6 +166,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
     // Scrollable Page Grid + Empty/Outline Views
     private let gridScrollView = ButtonScrollView()
     private var cardViews: [SidebarPageCardView] = []
+    private let addPageEndTile = SidebarAddPageTileView(frame: .zero)
     private let emptyStateLabel = UILabel()
 
     // Long-Press Drag-and-Drop State (PenPaletteViewController-style live empty gap)
@@ -294,6 +297,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         gridScrollView.delaysContentTouches = true
         gridScrollView.canCancelContentTouches = true
         pagesBodyContainer.addSubview(gridScrollView)
+
+        addPageEndTile.onTap = { [weak self] tile in
+            guard let self else { return }
+            self.onInteraction?(tile, tile.wasPressedByPencil)
+            self.onAddPageFromEndSlot?(tile)
+        }
+        gridScrollView.addSubview(addPageEndTile)
 
         emptyStateLabel.font = AppTheme.futuraMedium(14)
         emptyStateLabel.textColor = AppTheme.muted
@@ -491,10 +501,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
 
         if filterMode == .bookmarksOnly {
             gridScrollView.isHidden = true
+            addPageEndTile.isHidden = true
             emptyStateLabel.text = "Keine Lesezeichen vorhanden."
             emptyStateLabel.isHidden = false
         } else {
             gridScrollView.isHidden = false
+            addPageEndTile.isHidden = selecting
+            addPageEndTile.alpha = selecting ? 0 : 1
             emptyStateLabel.isHidden = true
         }
 
@@ -575,7 +588,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         let template = summary.template
         let strokes = summary.strokes
         let pixelW = CGFloat(widthBucket)
-        let pixelH = max(120, min(920, ceil(pixelW * aspect)))
+        let pixelH = max(40, min(920, ceil(pixelW * aspect)))
 
         guard !inFlightKeys.contains(key) else { return }
         inFlightKeys.insert(key)
@@ -670,13 +683,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             selectedPageIndices.removeAll()
         }
 
-        // V110 (#12): Smooth left/right slide animation between "Seiten" (0) and "Gliederung" (1)!
+        // V167: True side-by-side tab slide transition between "Seiten" (0) and "Gliederung" (1)
+        // without fading out into a swap.
         let toOutline = (newIdx == 1)
         let outgoing = toOutline ? pagesBodyContainer : outlineBodyContainer
         let incoming = toOutline ? outlineBodyContainer : pagesBodyContainer
         let slideWidth = max(120, sectionBodyClipContainer.bounds.width > 1 ? sectionBodyClipContainer.bounds.width : bounds.width)
         let enterOffset: CGFloat = toOutline ? slideWidth : -slideWidth
-        let exitOffset: CGFloat = toOutline ? -slideWidth * 0.42 : slideWidth * 0.42
+        let exitOffset: CGFloat = toOutline ? -slideWidth : slideWidth
 
         UIView.transition(with: titleLabel, duration: 0.22, options: .transitionCrossDissolve) {
             self.titleLabel.text = toOutline ? "Gliederung" : "Seiten"
@@ -685,29 +699,28 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         incoming.layer.removeAllAnimations()
         outgoing.layer.removeAllAnimations()
         incoming.isHidden = false
-        incoming.alpha = 0
+        incoming.alpha = 1
+        outgoing.alpha = 1
         incoming.transform = CGAffineTransform(translationX: enterOffset, y: 0)
 
         if !toOutline {
             controlsRow.isHidden = false
             controlsRow.alpha = 0
-            controlsRow.transform = CGAffineTransform(translationX: -22, y: 0)
+            controlsRow.transform = CGAffineTransform(translationX: -24, y: 0)
         }
 
         UIView.animate(
             withDuration: 0.30,
             delay: 0,
-            usingSpringWithDamping: 0.88,
+            usingSpringWithDamping: 0.90,
             initialSpringVelocity: 0.14,
             options: [.beginFromCurrentState, .allowUserInteraction]
         ) {
             outgoing.transform = CGAffineTransform(translationX: exitOffset, y: 0)
-            outgoing.alpha = 0
             incoming.transform = .identity
-            incoming.alpha = 1
             if toOutline {
                 self.controlsRow.alpha = 0
-                self.controlsRow.transform = CGAffineTransform(translationX: -22, y: 0)
+                self.controlsRow.transform = CGAffineTransform(translationX: -24, y: 0)
             } else {
                 self.controlsRow.alpha = 1
                 self.controlsRow.transform = .identity
@@ -777,6 +790,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
             card.setMultiSelectMode(selecting, animated: true)
         }
 
+        if !selecting && filterMode == .allPages {
+            addPageEndTile.isHidden = false
+            addPageEndTile.alpha = 0
+        }
         UIView.animate(
             withDuration: 0.28,
             delay: 0,
@@ -793,6 +810,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                     v.alpha = 1
                     v.transform = .identity
                 }
+                self.addPageEndTile.alpha = 0
             } else {
                 for v in multiViews {
                     v.alpha = 0
@@ -806,6 +824,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                         v.transform = .identity
                     }
                 }
+                if self.filterMode == .allPages {
+                    self.addPageEndTile.alpha = 1
+                }
             }
             self.setNeedsLayout()
             self.layoutIfNeeded()
@@ -816,6 +837,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
                     v.isHidden = true
                     v.transform = .identity
                 }
+                self.addPageEndTile.isHidden = true
             } else {
                 for v in multiViews {
                     v.isHidden = true
@@ -1123,40 +1145,51 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate {
         guard w > 1 else { return }
 
         let cols = isWindowPresentation ? 4 : displayMode.columnCount
-        let sidePad: CGFloat = isWindowPresentation ? 24 : (cols == 3 ? 10 : 14)
-        let colGap: CGFloat = isWindowPresentation ? 20 : (cols == 3 ? 8 : 12)
-        let rowGap: CGFloat = isWindowPresentation ? 22 : (cols == 3 ? 12 : 16)
+        let sidePad: CGFloat = isWindowPresentation ? 30 : (cols == 3 ? 13 : 20)
+        let colGap: CGFloat = isWindowPresentation ? 24 : (cols == 3 ? 10 : 16)
+        let rowGap: CGFloat = isWindowPresentation ? 20 : (cols == 3 ? 12 : 14)
         let topPad: CGFloat = isWindowPresentation ? 20 : 14
         let bottomPad: CGFloat = 24
-        let footerH: CGFloat = cols == 3 ? 22 : 26
+        let footerH: CGFloat = cols == 3 ? 22 : 24
+        let borderGap: CGFloat = 4.5
 
-        let cellW = max(56, floor((w - sidePad * 2 - colGap * CGFloat(cols - 1)) / CGFloat(cols)))
+        // Smaller uniform cell slots using a fixed invisible A5-ratio container box
+        // (`InkGeometry.pageAspect`) so every page regardless of aspect ratio fits
+        // centered inside the same box and all rows keep identical vertical spacing.
+        let rawCellW = max(52, floor((w - sidePad * 2 - colGap * CGFloat(cols - 1)) / CGFloat(cols)))
+        let maxBoxW: CGFloat = isWindowPresentation ? 148 : (cols == 3 ? 84 : 118)
+        let cellW = min(rawCellW, maxBoxW + borderGap * 2)
+        let usedRowW = CGFloat(cols) * cellW + CGFloat(cols - 1) * colGap
+        let originX = max(sidePad, floor((w - usedRowW) * 0.5))
+
+        let boxW = max(24, cellW - borderGap * 2)
+        let boxH = round(boxW * InkGeometry.pageAspect)
+        let rowH = boxH + borderGap * 2 + footerH
 
         cardFramesCache = []
         cardFramesCache.reserveCapacity(cardViews.count)
 
+        let showAddTile = !isMultiSelectMode && filterMode == .allPages
+        let totalSlots = cardViews.count + (showAddTile ? 1 : 0)
+
         var y = topPad
-        var rowStart = 0
-        while rowStart < cardViews.count {
-            let rowEnd = min(cardViews.count, rowStart + cols)
-            var maxThumbH: CGFloat = 0
-            for idx in rowStart..<rowEnd {
-                let aspect = pageSummaries.indices.contains(idx) ? pageSummaries[idx].template.aspectRatio : 1.414
-                let clampedAspect = max(0.55, min(1.85, aspect))
-                let innerW = max(36, cellW - 10)
-                let thumbH = round(innerW * clampedAspect) + 10
-                maxThumbH = max(maxThumbH, thumbH)
-            }
-            let rowH = maxThumbH + footerH
-            for idx in rowStart..<rowEnd {
-                let col = idx - rowStart
-                let cx = sidePad + CGFloat(col) * (cellW + colGap)
+        var slotIdx = 0
+        while slotIdx < totalSlots {
+            let rowEnd = min(totalSlots, slotIdx + cols)
+            for idx in slotIdx..<rowEnd {
+                let col = idx - slotIdx
+                let cx = originX + CGFloat(col) * (cellW + colGap)
                 let rect = CGRect(x: cx, y: y, width: cellW, height: rowH)
-                cardFramesCache.append(rect)
-                cardViews[idx].frame = rect
+                if idx < cardViews.count {
+                    cardFramesCache.append(rect)
+                    cardViews[idx].frame = rect
+                } else {
+                    addPageEndTile.frame = CGRect(x: cx + borderGap, y: y + borderGap,
+                                                  width: boxW, height: boxH)
+                }
             }
             y += rowH + rowGap
-            rowStart = rowEnd
+            slotIdx = rowEnd
         }
 
         let totalH = max(gridScrollView.bounds.height, y - rowGap + bottomPad)
@@ -1530,7 +1563,7 @@ private final class SidebarPageCardView: UIView {
                    isMultiSelect: Bool,
                    isSelected: Bool,
                    canDelete: Bool) {
-        self.aspectRatio = max(0.35, min(2.4, aspectRatio))
+        self.aspectRatio = max(0.25, min(4.0, aspectRatio))
         self.canDelete = canDelete
         pageNumberLabel.text = "\(pageNumber)"
         isActivePage = isActive
@@ -1724,27 +1757,28 @@ private final class SidebarPageCardView: UIView {
         super.layoutSubviews()
         let w = bounds.width
         let h = bounds.height
-        let footerH: CGFloat = w < 100 ? 22 : 26
+        let footerH: CGFloat = w < 100 ? 22 : 24
         let borderGap: CGFloat = 4.5
-        let previewSlot = CGRect(
+        // Fixed invisible A5-ratio container box; every page fits centered to its edges.
+        let a5Box = CGRect(
             x: borderGap,
             y: borderGap,
             width: max(20, w - borderGap * 2),
             height: max(20, h - footerH - borderGap * 2))
 
-        // True page aspect ratio fit inside `previewSlot`
+        // True page aspect ratio centered & fitted up to the edges of `a5Box`
         let fitW: CGFloat
         let fitH: CGFloat
-        if previewSlot.width * aspectRatio <= previewSlot.height {
-            fitW = previewSlot.width
+        if a5Box.width * aspectRatio <= a5Box.height {
+            fitW = a5Box.width
             fitH = round(fitW * aspectRatio)
         } else {
-            fitH = previewSlot.height
+            fitH = a5Box.height
             fitW = round(fitH / aspectRatio)
         }
         let thumbRect = CGRect(
-            x: round(previewSlot.midX - fitW * 0.5),
-            y: round(previewSlot.maxY - fitH),
+            x: round(a5Box.midX - fitW * 0.5),
+            y: round(a5Box.midY - fitH * 0.5),
             width: fitW,
             height: fitH)
 
@@ -1760,25 +1794,126 @@ private final class SidebarPageCardView: UIView {
 
         // V110 (#6): Larger green selection circle positioned cleanly HIGHER inside the paper preview,
         // consistent with MoreTemplates browse & edit cards!
-        let badgeSide: CGFloat = w < 100 ? 26 : 32
-        let insetFromBottom: CGFloat = w < 100 ? 7 : 10
+        let badgeSide: CGFloat = w < 100 ? 24 : 30
+        let insetFromBottom: CGFloat = w < 100 ? 6 : 9
         let badgeY = round(max(thumbRect.minY + 4, thumbRect.maxY - badgeSide - insetFromBottom))
         selectBadge.bounds = CGRect(origin: .zero, size: CGSize(width: badgeSide, height: badgeSide))
         selectBadge.center = CGPoint(x: round(thumbRect.midX), y: badgeY + badgeSide * 0.5)
 
-        let footerY = h - footerH
+        // Page number & downward chevron sit cleanly underneath the invisible A5 frame
+        let footerY = a5Box.maxY + borderGap
         let chevronW: CGFloat = 26
         pageNumberLabel.frame = CGRect(
-            x: max(2, thumbRect.minX),
+            x: a5Box.minX,
             y: footerY,
-            width: max(20, w - chevronW - 4),
+            width: max(20, a5Box.width - chevronW - 2),
             height: footerH)
         let chevRect = CGRect(
-            x: min(w - chevronW, max(thumbRect.maxX - chevronW + 4, w - chevronW)),
+            x: a5Box.maxX - chevronW + 4,
             y: footerY - 2,
             width: chevronW,
             height: footerH + 4)
         menuChevronButton.bounds = CGRect(origin: .zero, size: chevRect.size)
         menuChevronButton.center = CGPoint(x: chevRect.midX, y: chevRect.midY)
+    }
+}
+
+// MARK: - End-of-Sidebar Dashed Add-Page Tile (Matching ImagePickerGridView PhotoLibraryTileCell)
+
+private final class SidebarAddPageTileView: UIControl {
+    var wasPressedByPencil = false
+    var onTap: ((SidebarAddPageTileView) -> Void)?
+
+    private let dashedBorder = CAShapeLayer()
+    private let iconView = UIImageView()
+    private var isHovered = false
+    private let cornerRadius: CGFloat = 15
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.06)
+                : UIColor.black.withAlphaComponent(0.035)
+        }
+        layer.cornerRadius = cornerRadius
+        clipsToBounds = false
+
+        dashedBorder.fillColor = UIColor.clear.cgColor
+        dashedBorder.lineWidth = 1.6
+        dashedBorder.lineDashPattern = [5, 4]
+        dashedBorder.lineCap = .round
+        layer.addSublayer(dashedBorder)
+
+        iconView.image = UIImage(named: "B03ImageGreen", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal) ??
+            UIImage(systemName: "photo.on.rectangle.angled",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .medium))
+        iconView.contentMode = .scaleAspectFit
+        iconView.tintColor = AppTheme.ink.withAlphaComponent(0.82)
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        accessibilityLabel = "Seite hinzufügen"
+        addTarget(self, action: #selector(handleTap), for: .touchUpInside)
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.setNeedsLayout()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            updateInteractionScale()
+        }
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = (gesture.state == .began || gesture.state == .changed)
+        guard hovered != isHovered else { return }
+        isHovered = hovered
+        layer.zPosition = hovered ? 12 : 0
+        updateInteractionScale()
+    }
+
+    private func updateInteractionScale() {
+        let scale: CGFloat = isHighlighted ? 0.94 : (isHovered ? 1.05 : 1.0)
+        UIView.animate(
+            withDuration: 0.18,
+            delay: 0,
+            usingSpringWithDamping: 0.78,
+            initialSpringVelocity: 0.35,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.transform = CGAffineTransform(scaleX: scale, y: scale)
+        }
+    }
+
+    @objc private func handleTap() {
+        onTap?(self)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let r = max(1, cornerRadius - 1)
+        let inset = bounds.insetBy(dx: 1.2, dy: 1.2)
+        dashedBorder.frame = bounds
+        dashedBorder.path = UIBezierPath(roundedRect: inset, cornerRadius: r).cgPath
+        dashedBorder.strokeColor = AppTheme.ink.withAlphaComponent(0.38).cgColor
+        let iconSide = min(40, max(24, min(bounds.width, bounds.height) * 0.42))
+        iconView.frame = CGRect(
+            x: round((bounds.width - iconSide) * 0.5),
+            y: round((bounds.height - iconSide) * 0.5),
+            width: iconSide,
+            height: iconSide)
     }
 }

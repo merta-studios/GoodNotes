@@ -766,21 +766,31 @@ final class MetalInkContext {
         // curve completely unchanged.
         float leadWidth = clamp(in.leadWidth, 0.4f, 10.0f);
         float thinFloor = mix(0.28f, 0.52f, smoothstep(1.2f, 6.5f, leadWidth));
-        float waxFill = mix(thinFloor, 1.0f, pow(strength, 0.62f)) * (1.0f - 0.18f * tilt);
-        float effectiveDensity = waxFill * mix(0.62f, 1.0f, edgeProfile);
+        // V167: Preserve zero/light-pressure look (`heavyPress == 0` for strength <= 0.45),
+        // while allowing hard pressure to fill paper valleys and burnish realistically dark.
+        float heavyPress = smoothstep(0.45f, 1.0f, strength);
+        float tiltThin = mix(0.18f, 0.03f, heavyPress);
+        float waxFill = mix(thinFloor, 1.0f, pow(strength, 0.62f)) * (1.0f - tiltThin * tilt);
+        waxFill = mix(waxFill, 1.0f, heavyPress * 0.68f);
+        float effectiveDensity = waxFill * mix(mix(0.62f, 0.88f, heavyPress), 1.0f, edgeProfile);
         float threshold = 1.0f - effectiveDensity;
         float pigment = smoothstep(threshold - 0.30f, threshold + 0.12f, tooth);
 
         // Secondary rich core density on firm presses (matches real colored-pencil wax buildup).
-        float coreBoost = smoothstep(0.30f, 1.0f, strength) * edgeProfile * 0.50f;
-        float coverage = clamp(pigment * (0.72f + 0.28f * strength) + coreBoost * tooth, 0.0f, 0.97f);
+        float coreBoost = smoothstep(0.30f, 1.0f, strength) * edgeProfile * mix(0.50f, 0.92f, heavyPress);
+        float coverage = clamp(
+            pigment * (0.72f + 0.28f * strength) + coreBoost * mix(tooth, 1.0f, heavyPress * 0.72f),
+            0.0f,
+            mix(0.97f, 1.0f, heavyPress)
+        );
         coverage *= (1.0f - smoothstep(0.90f, 1.0f, absAcross));
 
-        float a = in.color.a * coverage;
+        float a = clamp(in.color.a * coverage * mix(1.0f, 1.18f, heavyPress), 0.0f, 1.0f);
         if (a <= 0.004f) {
             discard_fragment();
         }
-        return float4(in.color.rgb * a, a);
+        float3 burnishedRGB = in.color.rgb * mix(1.0f, 0.78f, heavyPress * 0.65f * edgeProfile);
+        return float4(burnishedRGB * a, a);
     }
 
     // =========================================================================

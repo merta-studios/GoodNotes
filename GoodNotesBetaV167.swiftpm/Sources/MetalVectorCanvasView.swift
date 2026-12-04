@@ -128,7 +128,6 @@ final class MetalVectorCanvasView: UIView {
     /// is momentarily unavailable.
     @discardableResult
     func updatePageScreenFrame(_ frameInSelf: CGRect, syncWithTransaction: Bool) -> Bool {
-        let previous = pageScreenFrame
         let changed = abs(frameInSelf.minX - pageScreenFrame.minX) > 0.01 ||
                       abs(frameInSelf.minY - pageScreenFrame.minY) > 0.01 ||
                       abs(frameInSelf.width - pageScreenFrame.width) > 0.01 ||
@@ -140,10 +139,7 @@ final class MetalVectorCanvasView: UIView {
         if syncWithTransaction {
             let rendered = renderNow(syncWithTransaction: true)
             if !rendered {
-                if previous.width > 1 && previous.height > 1 {
-                    pageScreenFrame = previous
-                    backdropValid = false
-                }
+                requestRender(syncWithTransaction: false)
             }
             return rendered
         }
