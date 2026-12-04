@@ -31855,10 +31855,7 @@ private final class Bar1TabControl: UIControl {
         closeButton.pressedSurfaceColor = UIColor.white.withAlphaComponent(0.28)
         closeButton.layer.cornerRadius = 9
         closeButton.accessibilityLabel = "Tab schließen"
-        closeButton.onActivation = { [weak self] btn, pencil in
-            guard let self else { return }
-            self.onTapClose?(self, btn, pencil)
-        }
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         addSubview(closeButton)
 
         addTarget(self, action: #selector(bodyTouchDown(_:with:)), for: .touchDown)
@@ -31917,6 +31914,10 @@ private final class Bar1TabControl: UIControl {
 
     @objc private func bodyActivated() {
         onTapBody?(self, lastTouchWasPencil)
+    }
+
+    @objc private func closeTapped() {
+        onTapClose?(self, closeButton, closeButton.wasPressedByPencil)
     }
 }
 
