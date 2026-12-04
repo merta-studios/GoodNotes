@@ -2375,13 +2375,24 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func updatePaperDropFeedback(atPanelPoint dropPt: CGPoint) {
         guard let source = draggingPaperSource else { return }
-        // Templates in "Vorlagen bearbeiten" reorder strictly within their own category:
-        // dragging into/over another category must NOT move or drop them there, and must
-        // allow continuing to hold and reorder smoothly along X inside their category.
-        if highlightedDropCategoryID != nil {
-            highlightedDropCategoryID = nil
+        guard let destEntry = categoryEntry(atPanelPoint: dropPt) else {
+            if highlightedDropCategoryID != nil {
+                highlightedDropCategoryID = nil
+                for entry in categoryEntries {
+                    entry.containerView.backgroundColor = .clear
+                }
+            }
+            paperDropIndicatorView.isHidden = true
+            return
+        }
+
+        let destCatID = destEntry.categoryID
+        if highlightedDropCategoryID != destCatID {
+            highlightedDropCategoryID = destCatID
             for entry in categoryEntries {
-                entry.containerView.backgroundColor = .clear
+                entry.containerView.backgroundColor = (entry.categoryID == destCatID && destCatID != source.categoryID)
+                    ? AppTheme.penSelection.withAlphaComponent(0.06)
+                    : .clear
             }
         }
         paperDropIndicatorView.isHidden = true
@@ -2395,22 +2406,48 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // Compute target slot index using slot geometry (cardW + gap) for flicker-free hysteresis.
         let sidePad: CGFloat = 22
         let slotStride: CGFloat = 112 + 12
-        let ptInScroll = panel.convert(dropPt, to: srcEntry.cardsScroll)
+        let ptInScroll = panel.convert(dropPt, to: destEntry.cardsScroll)
         let rawSlot = Int(floor((ptInScroll.x - sidePad + slotStride * 0.5) / slotStride))
-        let clampedDest = max(0, min(max(0, srcEntry.cards.count - 1), rawSlot))
-        guard clampedDest != srcIdx else { return }
-        let movedCard = srcEntry.cards.remove(at: srcIdx)
-        srcEntry.cards.insert(movedCard, at: clampedDest)
-        PageTemplateStore.shared.moveTemplate(
-            itemID: source.itemID,
-            fromCategory: currentCatID,
-            toCategory: currentCatID,
-            atIndex: clampedDest)
-        UISelectionFeedbackGenerator().selectionChanged()
-        UIView.animate(withDuration: 0.24, delay: 0,
-                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.2,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.layoutCardsHorizontally(in: srcEntry)
+
+        if destCatID == currentCatID {
+            let clampedDest = max(0, min(max(0, srcEntry.cards.count - 1), rawSlot))
+            guard clampedDest != srcIdx else { return }
+            let movedCard = srcEntry.cards.remove(at: srcIdx)
+            srcEntry.cards.insert(movedCard, at: clampedDest)
+            PageTemplateStore.shared.moveTemplate(
+                itemID: source.itemID,
+                fromCategory: currentCatID,
+                toCategory: currentCatID,
+                atIndex: clampedDest)
+            UISelectionFeedbackGenerator().selectionChanged()
+            updateResetButtonState()
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.2,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutCardsHorizontally(in: srcEntry)
+            }
+        } else {
+            let clampedDest = max(0, min(destEntry.cards.count, rawSlot))
+            let movedCard = srcEntry.cards.remove(at: srcIdx)
+            let frameInDest = srcEntry.cardsScroll.convert(movedCard.frame, to: destEntry.cardsScroll)
+            movedCard.categoryID = destCatID
+            destEntry.cardsScroll.addSubview(movedCard)
+            movedCard.frame = frameInDest
+            destEntry.cards.insert(movedCard, at: clampedDest)
+            draggingPaperSource = (destCatID, source.itemID, source.card)
+            PageTemplateStore.shared.moveTemplate(
+                itemID: source.itemID,
+                fromCategory: currentCatID,
+                toCategory: destCatID,
+                atIndex: clampedDest)
+            UISelectionFeedbackGenerator().selectionChanged()
+            updateResetButtonState()
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.2,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutCardsHorizontally(in: srcEntry)
+                self.layoutCardsHorizontally(in: destEntry)
+            }
         }
     }
 

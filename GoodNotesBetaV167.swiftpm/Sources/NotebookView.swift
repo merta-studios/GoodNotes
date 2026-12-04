@@ -407,6 +407,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var penBar2Anchor = false
     /// V100 (#8): Optional explicit screen anchor point for speech-bubble popovers (e.g. Dynamic Point deletion).
     private var penAnchorPointInSelf: CGPoint?
+    private var penPreferredEdge: DockEdge?
+    private var addPageOpenedFromSidebar = false
 
     // V96 (#12) & V97 (#15): Live Forms shape & dynamic line creation state
     private weak var activeFormsTouch: UITouch?
@@ -3925,6 +3927,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         pagesSidebar.onAddPageAtEnd = { [weak self] in
             self?.appendNewPage()
+        }
+        pagesSidebar.onAddPageFromEndSlot = { [weak self] sourceView in
+            self?.presentAddPagePopoverFromSidebarEndTile(sourceView)
         }
         pagesSidebar.onAddPageRelative = { [weak self] index, position in
             guard let self, self.pages.indices.contains(index) else { return }
@@ -10927,7 +10932,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func updateAddPageTilePress() {
-        guard penPanel is AddPagePopoverViewController else {
+        guard penPanel is AddPagePopoverViewController, !addPageOpenedFromSidebar else {
             addPageSelectedTile.transform = .identity
             return
         }
@@ -10997,7 +11002,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V104 (#8/#9) / V105 (#20): Updates Bar 2 left & right B01 icons AND white square selection
     /// tiles for Sidebar, Read-Only, Add Page (`B01AddPageColor`), Share, and More (`B01MoreColor`)!
     private func updateBar2NavIcons() {
-        let addPageOpen = (penPanel is AddPagePopoverViewController)
+        let addPageOpen = (penPanel is AddPagePopoverViewController) && !addPageOpenedFromSidebar
         let shareOpen = (penPanel is SharePopoverViewController)
         let moreOpen = (penPanel is MorePopoverViewController)
         let sidebarName = isSidebarOpen ? "B01SidebarColor" : "B01SidebarBlack"
@@ -11033,7 +11038,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
-        let panel = AddPagePopoverViewController(currentTemplate: page.template)
+        addPageOpenedFromSidebar = false
+        let panel = AddPagePopoverViewController(currentTemplate: page.template, showsPositionControl: true)
         panel.onActivation = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
         panel.onInsertTemplate = { [weak self] descriptor, position in
             guard let self else { return }
@@ -11047,6 +11053,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self?.startPageImport(source: source, position: position)
         }
         showPenPanel(panel, from: bar2Right[0], forSelection: false, forBar2Anchor: true)
+    }
+
+    private func presentAddPagePopoverFromSidebarEndTile(_ sourceView: UIView) {
+        if penPanel is AddPagePopoverViewController {
+            closePenPanel(animated: true)
+            return
+        }
+        dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
+        hideSqueezeRing()
+        addPageOpenedFromSidebar = true
+        let panel = AddPagePopoverViewController(currentTemplate: page.template, showsPositionControl: false)
+        panel.onActivation = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+        panel.onInsertTemplate = { [weak self] descriptor, _ in
+            guard let self else { return }
+            PageTemplateStore.shared.recordUsed(descriptor)
+            self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: .lastPage)
+        }
+        panel.onOpenMoreTemplates = { [weak self] _ in
+            self?.presentMoreTemplatesOverlay(changeCurrentPage: false, insertPosition: .lastPage)
+        }
+        panel.onImportSource = { [weak self] source, _ in
+            self?.startPageImport(source: source, position: .lastPage)
+        }
+        let edge: DockEdge? = (sidebarPresentedAsWindow || sidebarPresentedAsSheet) ? nil : .left
+        showPenPanel(panel, from: sourceView, forSelection: false, forBar2Anchor: false, preferredEdge: edge)
     }
 
     private func presentMoreTemplatesOverlay(changeCurrentPage: Bool,
@@ -11779,12 +11810,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.layoutIfNeeded()
             } completion: { [weak self] _ in
                 guard let self else { return }
-                self.fingerScrollView.clipsToBounds = true
+                if self.ownedGlideLink == nil {
+                    self.fingerScrollView.clipsToBounds = true
+                    self.layoutMetalCanvasHost()
+                    self.adoptFingerScrollViewState(self.fingerScrollView,
+                                                    allowsHighResolutionRefresh: true)
+                }
                 if !self.isSidebarOpen {
                     self.pagesSidebar.isHidden = true
                 }
-                self.adoptFingerScrollViewState(self.fingerScrollView,
-                                                allowsHighResolutionRefresh: true)
             }
         } else {
             sidebarSelectedTile.alpha = open ? 1 : 0
@@ -12457,7 +12491,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func showPenPanel(_ panel: UIViewController & BubbleHostedPanel,
                               from source: UIView, forSelection: Bool = false,
                               forBar2Anchor: Bool = false,
-                              anchorPointInSelf: CGPoint? = nil) -> Bool {
+                              anchorPointInSelf: CGPoint? = nil,
+                              preferredEdge: DockEdge? = nil) -> Bool {
         guard penPanel == nil,
               let owner = nearestViewController() ?? window?.rootViewController else { return false }
         closePopover(animated: false)
@@ -12468,6 +12503,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penSelectionOnly = forSelection
         penBar2Anchor = forBar2Anchor
         penAnchorPointInSelf = anchorPointInSelf
+        penPreferredEdge = preferredEdge
         panel.onBubbleDismiss = { [weak self] in self?.closePenPanel() }
         owner.addChild(panel)
         panel.loadViewIfNeeded() // Resolve the actual height before showing.
@@ -12572,7 +12608,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             anchor = source.convert(source.bounds, to: self)
         }
         // V108 (#10): In compact sticky mode Bar 3 sits at the top edge regardless of `floatingDock`.
-        let edge = (penSelectionOnly || penBar2Anchor || penAnchorPointInSelf != nil || compactStickyActive) ? DockEdge.top : floatingDock
+        let edge = penPreferredEdge ?? ((penSelectionOnly || penBar2Anchor || penAnchorPointInSelf != nil || compactStickyActive) ? DockEdge.top : floatingDock)
         let side = edge == .left || edge == .right
         let width = min(panel.preferredContentSize.width + (side ? 16 : 8), bounds.width - 24)
         // V108 (#10): Reserve exact pointer height (12pt for top/bottom pointers) plus matching
@@ -12581,7 +12617,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pointerReserve: CGFloat = side ? 0 : 12
         let bottomBreath: CGFloat = (panel is SelectionListViewController) ? 0 : 4
         let desiredHeight = panel.preferredContentSize.height + pointerReserve + bottomBreath
-        let minY = (penSelectionOnly || penBar2Anchor || penAnchorPointInSelf != nil) ? max(canvasRect.minY + 4, safeAreaInsets.top + 5) :
+        let minY = (penSelectionOnly || penBar2Anchor || penAnchorPointInSelf != nil || penPreferredEdge != nil) ? max(canvasRect.minY + 4, safeAreaInsets.top + 5) :
             max(12, safeAreaInsets.top + 5)
         let effectiveKB: CGFloat = (editingTextStrokeID != nil || textEditorView.isFirstResponder) ? activeKeyboardHeight : 0
         let bottomLimit = bounds.height - max(safeAreaInsets.bottom, effectiveKB) - 12
@@ -12592,7 +12628,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             height = min(desiredHeight, max(160, bottomLimit - minY))
             let maxY = max(minY, bottomLimit - height)
             pointer = .left
-            x = min(bounds.width - width - 12, max(workspaceLeft + 12, anchor.maxX + 10))
+            let minXBound = penPreferredEdge == .left ? 12 : (workspaceLeft + 12)
+            x = min(bounds.width - width - 12, max(minXBound, anchor.maxX + 10))
             y = min(maxY, max(minY, anchor.midY - height / 2))
         case .right:
             height = min(desiredHeight, max(160, bottomLimit - minY))
@@ -13274,6 +13311,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penSource = nil
         penBar2Anchor = false
         penAnchorPointInSelf = nil
+        penPreferredEdge = nil
+        addPageOpenedFromSidebar = false
         updateBar2NavIcons()
         if selectionOverlay.tappedDynamicPointIndex != nil {
             selectionOverlay.tappedDynamicPointIndex = nil
@@ -13830,7 +13869,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 addPageSelectedTile.layer.cornerRadius = 13
                 addPageSelectedTile.frame = bar2Right[0].frame.insetBy(dx: 1, dy: 1)
-                addPageSelectedTile.alpha = (penPanel is AddPagePopoverViewController) ? 1 : 0
+                addPageSelectedTile.alpha = (penPanel is AddPagePopoverViewController && !addPageOpenedFromSidebar) ? 1 : 0
                 shareSelectedTile.layer.cornerRadius = 13
                 shareSelectedTile.frame = bar2Right[1].frame.insetBy(dx: 1, dy: 1)
                 shareSelectedTile.alpha = (penPanel is SharePopoverViewController) ? 1 : 0
@@ -13850,7 +13889,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 addPageSelectedTile.layer.cornerRadius = 13
                 addPageSelectedTile.frame = bar2Right[0].frame.insetBy(dx: 1, dy: 1)
-                addPageSelectedTile.alpha = (penPanel is AddPagePopoverViewController) ? 1 : 0
+                addPageSelectedTile.alpha = (penPanel is AddPagePopoverViewController && !addPageOpenedFromSidebar) ? 1 : 0
                 shareSelectedTile.layer.cornerRadius = 13
                 shareSelectedTile.frame = bar2Right[1].frame.insetBy(dx: 1, dy: 1)
                 shareSelectedTile.alpha = (penPanel is SharePopoverViewController) ? 1 : 0
@@ -13962,7 +14001,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 addPageSelectedTile.layer.cornerRadius = 13
                 addPageSelectedTile.frame = bar2Right[0].frame.insetBy(dx: 1, dy: 1)
-                addPageSelectedTile.alpha = (penPanel is AddPagePopoverViewController) ? 1 : 0
+                addPageSelectedTile.alpha = (penPanel is AddPagePopoverViewController && !addPageOpenedFromSidebar) ? 1 : 0
                 shareSelectedTile.layer.cornerRadius = 13
                 shareSelectedTile.frame = bar2Right[1].frame.insetBy(dx: 1, dy: 1)
                 shareSelectedTile.alpha = (penPanel is SharePopoverViewController) ? 1 : 0
@@ -14031,7 +14070,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             addPageSelectedTile.layer.cornerRadius = 13
             addPageSelectedTile.frame = bar2Right[0].frame.insetBy(dx: 1, dy: 1)
-            addPageSelectedTile.alpha = (penPanel is AddPagePopoverViewController) ? 1 : 0
+            addPageSelectedTile.alpha = (penPanel is AddPagePopoverViewController && !addPageOpenedFromSidebar) ? 1 : 0
             shareSelectedTile.layer.cornerRadius = 13
             shareSelectedTile.frame = bar2Right[1].frame.insetBy(dx: 1, dy: 1)
             shareSelectedTile.alpha = (penPanel is SharePopoverViewController) ? 1 : 0
@@ -15768,6 +15807,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let targetOffset = clampedFingerOffset(desiredShiftOffset, for: insets, zoomScale: currentZoom)
             let shouldGlide = hasNativeLayoutAnimation &&
                 hypot(targetOffset.x - preservedOffset.x, targetOffset.y - preservedOffset.y) > 0.5
+            // Pad glide insets around `preservedOffset` so UIScrollView.layoutSubviews
+            // never clamps `preservedOffset` or attaches a rogue Core Animation on bounds.
+            let glideInsets = UIEdgeInsets(
+                top: max(insets.top, -preservedOffset.y),
+                left: max(insets.left, -preservedOffset.x),
+                bottom: max(insets.bottom, preservedOffset.y + canvasRect.height - docSize.height * currentZoom),
+                right: max(insets.right, preservedOffset.x + canvasRect.width - docSize.width * currentZoom))
             UIView.performWithoutAnimation {
                 if shouldGlide {
                     fingerScrollView.clipsToBounds = false
@@ -15777,8 +15823,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
                 fingerScrollView.panGestureRecognizer.isEnabled = false
                 fingerScrollView.pinchGestureRecognizer?.isEnabled = false
-                fingerScrollView.contentInset = insets
+                fingerScrollView.contentInset = shouldGlide ? glideInsets : insets
                 fingerScrollView.contentOffset = shouldGlide ? preservedOffset : targetOffset
+                fingerScrollView.layoutIfNeeded()
             }
             lastFingerCanvasRect = canvasRect
             lastFingerContentSize = docSize
@@ -16475,10 +16522,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if !fingerScrollView.clipsToBounds {
                 fingerScrollView.clipsToBounds = true
             }
-            finishMetalCompositingNavigation()
+            // Clear affine compositing transform BEFORE `layoutMetalCanvasHost()`
+            // so `metalClipView.frame` & `metalCanvasView.frame` resize to final `canvasRect`,
+            // then render Metal cleanly in the final resting geometry.
+            metalCompositingNavigation = false
+            if metalCanvasView.transform != .identity {
+                setMetalCanvasTransform(.identity)
+            }
             layoutMetalCanvasHost()
-            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             settleFingerScrollViewInsets(animated: false)
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             restoreSelectionAfterNavigationIfSettled()
             // V164: While Zoom View is active, do not bounce activePageIndex away
             // from the page the user is actively writing on in the Zoom Area.
@@ -18338,7 +18391,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// actual drag/pinch, ordinary deceleration, or an elastic zoom. This is
     /// the V134 live compositing path, NOT a finger-contact test.
     private var isFingerNavigationActive: Bool {
-        ownedNavigationActive || fingerScrollView.isTracking || fingerScrollView.isDragging ||
+        ownedNavigationActive || ownedGlideLink != nil || fingerScrollView.isTracking || fingerScrollView.isDragging ||
         fingerScrollView.isZooming || fingerScrollView.isDecelerating
     }
 
@@ -18401,6 +18454,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             metalCanvasView.frame = target
+            metalCanvasView.layoutIfNeeded()
             CATransaction.commit()
         }
     }
@@ -20923,19 +20977,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                       controlPoint: CGPoint(x: docRect.minX, y: docRect.minY))
                 bodyPath.close()
 
-                ctx.setShadow(offset: CGSize(width: 0, height: 1.5 * metricScale),
-                              blur: 3.5 * metricScale,
-                              color: UIColor.black.withAlphaComponent(0.14).cgColor)
-                // Soft paper-tinted fill inside the outlined folded document icon.
-                color.withAlphaComponent(0.32).setFill()
-                bodyPath.fill()
-                ctx.setShadow(offset: .zero, blur: 0)
-
-                // Clean thin outline + top-right dog-ear fold crease + subtle note lines.
-                outlineColor.setStroke()
                 bodyPath.lineWidth = strokeW
                 bodyPath.lineJoinStyle = .round
                 bodyPath.lineCapStyle = .round
+                bodyPath.stroke()
+
+                // Soft paper-tinted fill inside the outlined folded document icon (no shadow).
+                color.withAlphaComponent(0.32).setFill()
+                bodyPath.fill()
+
+                // Clean thin outline + top-right dog-ear fold crease + subtle note lines.
+                outlineColor.setStroke()
                 bodyPath.stroke()
 
                 let dogEar = UIBezierPath()
@@ -20967,25 +21019,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return
             }
             // Unfolded sticky note: crisp diagonal bottom-right cut, fixed
-            // page-size rounded corners, subtle drop shadow, and inward-folded
-            // darker triangle.
+            // page-size rounded corners, and inward-folded darker triangle (no shadows).
             let silhouette = notePath(noteRect, collapsed: false, frameWidth: frame.width)
-            ctx.setShadow(offset: CGSize(width: 0, height: 2.5 * metricScale),
-                          blur: 6.5 * metricScale,
-                          color: UIColor.black.withAlphaComponent(0.16).cgColor)
             color.setFill()
             silhouette.fill()
-            ctx.setShadow(offset: .zero, blur: 0)
 
             let fold = noteFoldSize(noteRect, collapsed: false, frameWidth: frame.width)
             let triangle = StickyNoteGeometry.foldTriangle(in: noteRect, size: fold)
             ctx.saveGState()
             ctx.addPath(silhouette.cgPath)
             ctx.clip(using: .evenOdd)
-            ctx.setShadow(offset: CGSize(width: -1.0 * metricScale,
-                                          height: 1.5 * metricScale),
-                          blur: 3.5 * metricScale,
-                          color: UIColor.black.withAlphaComponent(0.24).cgColor)
             ctx.setFillColor(foldedColor.cgColor)
             if triangle.count == 3 {
                 ctx.move(to: triangle[0])
@@ -20995,7 +21038,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 ctx.fillPath()
             }
             ctx.restoreGState()
-            ctx.setShadow(offset: .zero, blur: 0)
             return
         }
         let mm = max(0.1, appearance.widthMM)
@@ -28596,6 +28638,21 @@ extension NotebookView: UITextViewDelegate {
     private func ensureZoomBoxVisibleInOverview(animated: Bool, attempt: Int = 0) {
         guard isZoomViewActive else { return }
         if animated { zoomBoxPendingVisibilityAnimated = true }
+        // V167: If residual inertia / paper motion is winding down while the user
+        // is NOT touching the screen, stop it immediately so auto-scroll runs reliably.
+        let userActivelyTouching = ownedNavigationActive || fingerScrollView.isDragging ||
+            fingerScrollView.isZooming || (attempt > 0 && isZoomAreaDrawing)
+        if attempt == 0, !userActivelyTouching {
+            if ownedMotionLink != nil { stopOwnedMotion() }
+            if fingerScrollView.isDecelerating {
+                fingerScrollView.setContentOffset(fingerScrollView.contentOffset, animated: false)
+            }
+            if paperMotion.isAnimating || nativePaperMotionActive {
+                paperMotion.cancel()
+                nativePaperMotionActive = false
+                if paperMotionOwnsConsumers { releasePaperMotionConsumers() }
+            }
+        }
         let motionBlocked = ownedNavigationActive || ownedMotionLink != nil ||
             fingerScrollView.isDragging || fingerScrollView.isZooming ||
             fingerScrollView.isDecelerating || paperMotion.isAnimating ||
@@ -28650,34 +28707,44 @@ extension NotebookView: UITextViewDelegate {
         let safeLeft = activeSidebarWidth + margin
         let safeRight = max(safeLeft + 20, bounds.width - margin)
 
-        var dy: CGFloat = 0
-        if greenBox.height >= (safeBottom - safeTop) {
-            let dyTop = greenBox.minY - safeTop
-            let dyBottom = greenBox.maxY - safeBottom
-            dy = abs(dyTop) <= abs(dyBottom) ? dyTop : dyBottom
-        } else if greenBox.minY < safeTop + 2 {
-            dy = greenBox.minY - safeTop
-        } else if greenBox.maxY > safeBottom - 2 {
-            dy = greenBox.maxY - safeBottom
-        }
-
-        var dx: CGFloat = 0
-        if greenBox.width >= (safeRight - safeLeft) {
-            let dxLeft = greenBox.minX - safeLeft
-            let dxRight = greenBox.maxX - safeRight
-            dx = abs(dxLeft) <= abs(dxRight) ? dxLeft : dxRight
-        } else if greenBox.minX < safeLeft {
-            dx = greenBox.minX - safeLeft
-        } else if greenBox.maxX > safeRight {
-            dx = greenBox.maxX - safeRight
-        }
-
+        // V167: Snap zoom to >= 1.0 FIRST and project the final greenBox size about
+        // its center before clamping into [safeLeft..safeRight] / [safeTop..safeBottom]
+        // so zoomed-out (< 100%) auto-scroll lands the full 100% green box cleanly inside.
         let curZoom = max(0.5, fingerScrollView.zoomScale)
         let finalZoom = min(effectiveMaximumZoom, max(1.0, curZoom))
         let zoomNeedsSnap = abs(finalZoom - curZoom) > 0.002
+        let scaleRatio = finalZoom / curZoom
+        let finalDocWidth = doc.width * scaleRatio
+        let newGreenBox = CGRect(
+            x: greenBox.midX - (r.width * finalDocWidth) * 0.5,
+            y: greenBox.midY - (r.height * finalDocWidth) * 0.5,
+            width: r.width * finalDocWidth,
+            height: r.height * finalDocWidth)
+
+        var dy: CGFloat = 0
+        if newGreenBox.height >= (safeBottom - safeTop) {
+            let dyTop = newGreenBox.minY - safeTop
+            let dyBottom = newGreenBox.maxY - safeBottom
+            dy = abs(dyTop) <= abs(dyBottom) ? dyTop : dyBottom
+        } else if newGreenBox.minY < safeTop + 2 {
+            dy = newGreenBox.minY - safeTop
+        } else if newGreenBox.maxY > safeBottom - 2 {
+            dy = newGreenBox.maxY - safeBottom
+        }
+
+        var dx: CGFloat = 0
+        if newGreenBox.width >= (safeRight - safeLeft) {
+            let dxLeft = newGreenBox.minX - safeLeft
+            let dxRight = newGreenBox.maxX - safeRight
+            dx = abs(dxLeft) <= abs(dxRight) ? dxLeft : dxRight
+        } else if newGreenBox.minX < safeLeft {
+            dx = newGreenBox.minX - safeLeft
+        } else if newGreenBox.maxX > safeRight {
+            dx = newGreenBox.maxX - safeRight
+        }
+
         guard abs(dx) >= 1.5 || abs(dy) >= 1.5 || zoomNeedsSnap else { return }
 
-        let scaleRatio = finalZoom / curZoom
         let zoomShiftX = r.midX * doc.width * (scaleRatio - 1)
         let zoomShiftY = r.midY * doc.width * (scaleRatio - 1)
         let rawTarget = CGPoint(

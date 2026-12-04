@@ -1,14 +1,27 @@
-# GoodNotesBetaV166 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV167 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV166.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV166.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV167.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV167.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 167
+
+- **Vorlagen-Drag & Drop (`MoreTemplatesOverlayView`):**
+  - Drag-Sortierung in „Vorlagen bearbeiten“ (`updatePaperDropFeedback`) erlaubt wieder den nahtlosen Wechsel von Vorlagenkarten über Kategorie-Grenzen hinweg.
+- **Offene Sidebar & Seiten-Vorschauen (`NotebookView`, `MetalVectorCanvasView`, `PagesSidebarView`, `PageTemplatesFeature`):**
+  - `syncFingerScrollViewGeometry` polstert `glideInsets` rund um `preservedOffset` mit synchronem `layoutIfNeeded()`, `stepOwnedGlide` beendet die affine Metal-Komposit-Transformation vor `layoutMetalCanvasHost()`, `isFingerNavigationActive` schließt laufende Glides ein und `MetalVectorCanvasView` behält `pageScreenFrame` auch bei synchroner Semaphore-Kollision und rendert asynchron sauber nach.
+  - Tab-Wechsel in der Sidebar (`All Pages` / `Bookmarks` / `Outline`) animiert um die volle Breite (`±slideWidth`) ohne Verblassen; kompakte Seitenkacheln bleiben einheitlich im Hochformat-Raster mit `pixelH >= 40`-Mindesthöhe für schmale Formate und zentrierter Seitenzahl/Chevron-Zeile.
+  - Am Ende von `All Pages` erscheint eine gestrichelte „Seite hinzufügen“-Kachel, deren Blase direkt daneben ohne Position-Auswahl öffnet und neue Seiten am Dokumentende anfügt.
+- **Zoom-Ansicht & Werkzeuge (`NotebookView`, `MetalStrokeTessellator`, `MetalInkShaders`, `PencilGrain`):**
+  - `ensureZoomBoxVisibleInOverview` bricht auslaufende Restträgheit ohne Berührung sofort ab und projiziert den auf `>= 100 %` gesnappten grünen Kasten vor der Viewport-Klemmung, sodass auch beim Herauszoomen exakt an den sichtbaren Rand gescrollt wird.
+  - Buntstift (`compileInkStroke` / `compileCrayon` / `crayon_fragment` / `PencilGrain`): korrigierte `mergedSrc`-Indizes nach Punkt-Deduplizierung, saubere Gehrungen/Fächer/Endkappen ohne Überschneidungsartefakte sowie volle Wachs-Deckung und Abdunklung bei starkem Druck (`strength > 0,45`).
+  - Haftnotiz (`compileStickyNote` & CoreGraphics-Fallback): ohne Schatten und ohne vergrößerten Rahmen; gefaltete Notizen zeigen einheitlich das umgeknickte 3-Zeilen-Dokument-Symbol.
 
 ## Neu in Version 166
 
