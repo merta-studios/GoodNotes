@@ -734,43 +734,49 @@ final class MetalInkContext {
             discard_fragment();
         }
 
-        // Two-octave rotated paper tooth sampling in canonical paper space (720pt = A5 width).
+        // Three-octave rotated paper tooth sampling in canonical paper space (720pt = A5 width).
         // Constant physical grain size regardless of pen width or zoom level!
-        float2 uv1 = in.paperPos * (1.0f / 22.0f) + float2(in.seed * 0.13f, in.seed * 0.29f);
+        float2 uv1 = in.paperPos * (1.0f / 21.0f) + float2(in.seed * 0.13f, in.seed * 0.29f);
         float2 rotPos = float2(
             in.paperPos.x * 0.7986f - in.paperPos.y * 0.6018f,
             in.paperPos.x * 0.6018f + in.paperPos.y * 0.7986f
         );
-        float2 uv2 = rotPos * (1.0f / 9.5f) + float2(in.seed * 0.41f, -in.seed * 0.19f);
+        float2 uv2 = rotPos * (1.0f / 9.2f) + float2(in.seed * 0.41f, -in.seed * 0.19f);
+        float2 rotPos3 = float2(
+            in.paperPos.x * 0.4226f + in.paperPos.y * 0.9063f,
+            -in.paperPos.x * 0.9063f + in.paperPos.y * 0.4226f
+        );
+        float2 uv3 = rotPos3 * (1.0f / 4.6f) + float2(-in.seed * 0.27f, in.seed * 0.37f);
 
         float gCoarse = grainTex.sample(grainSampler, uv1).r;
         float gFine = grainTex.sample(grainSampler, uv2).r;
-        float tooth = mix(gCoarse, gFine, 0.42f);
+        float gMicro = grainTex.sample(grainSampler, uv3).r;
 
-        // Paper-tooth wax response: light pressure catches only paper peaks;
-        // pressing harder smoothly fills deeper paper valleys with pure pencil
-        // pigment (no artificial center-darkening gradient or sudden threshold cliff).
+        // Paper-tooth wax response: light pressure catches sparse paper peaks;
+        // pressing harder yields denser, sharper wax particles rather than blurry solid wash.
         float strength = clamp(in.strength, 0.0f, 1.0f);
         float tilt = clamp(in.tilt, 0.0f, 1.0f);
-        float press = pow(strength, 0.86f);
+        float press = pow(strength, 0.88f);
+
+        float toothBase = mix(gCoarse, gFine, mix(0.42f, 0.56f, press));
+        float tooth = mix(toothBase, gMicro, mix(0.18f, 0.36f, press));
 
         float leadWidth = clamp(in.leadWidth, 0.4f, 10.0f);
-        float thinFloor = mix(0.28f, 0.52f, smoothstep(1.2f, 6.5f, leadWidth));
-        float tiltAtten = mix(0.14f, 0.02f, press) * tilt;
-        float waxFill = clamp(mix(thinFloor, 0.98f, press) * (1.0f - tiltAtten), 0.0f, 0.99f);
+        float thinFloor = mix(0.28f, 0.48f, smoothstep(1.2f, 6.5f, leadWidth));
+        float tiltAtten = mix(0.12f, 0.02f, press) * tilt;
+        float waxFill = clamp(mix(thinFloor, 0.90f, pow(press, 0.92f)) * (1.0f - tiltAtten), 0.0f, 0.93f);
 
-        // Gently compress paper valley contrast as wax packs in, while preserving
-        // realistic cold-press grain everywhere (never a flat synthetic gradient).
-        float valleyFill = mix(tooth, sqrt(max(0.0f, tooth)), press * 0.60f);
+        float valleyFill = mix(tooth, sqrt(max(0.0f, tooth)), press * 0.20f);
         float threshold = 1.0f - waxFill;
-        float pigment = smoothstep(threshold - 0.28f, threshold + 0.14f, valleyFill);
+        float soft = mix(0.13f, 0.065f, press);
+        float pigment = smoothstep(threshold - soft, threshold + soft * 0.75f, valleyFill);
 
-        // Organic grain-modulated edge crumble near the outer boundary only.
-        float grainJitter = (0.5f - tooth) * 0.14f;
-        float edgeMask = 1.0f - smoothstep(0.78f, 1.0f, absAcross + grainJitter);
-        edgeMask *= (1.0f - smoothstep(0.94f, 1.0f, absAcross));
+        // Crisp organic grain-modulated edge crumble near the outer boundary only.
+        float grainJitter = (0.5f - tooth) * 0.15f;
+        float edgeMask = 1.0f - smoothstep(0.84f, 1.0f, absAcross + grainJitter);
+        edgeMask *= (1.0f - smoothstep(0.95f, 1.0f, absAcross));
 
-        float coverage = clamp(pigment * mix(0.76f, 0.99f, press), 0.0f, 0.99f) * edgeMask;
+        float coverage = clamp(pigment * mix(0.78f, 0.98f, press), 0.0f, 0.98f) * edgeMask;
         float a = clamp(in.color.a * coverage, 0.0f, 1.0f);
         if (a <= 0.004f) {
             discard_fragment();

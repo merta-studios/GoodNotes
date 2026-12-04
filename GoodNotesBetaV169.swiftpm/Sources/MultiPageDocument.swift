@@ -923,6 +923,7 @@ enum PassivePageRenderer {
                 speedPressure: appearance.speedPressure,
                 speedEffect: appearance.speedEffect)
             let rolls = samples.map { -CGFloat($0.roll) }
+            let refScale = pixelSize.width > 0 ? (720.0 / pixelSize.width) : 1.0
             ctx.setFillColor(color.cgColor)
             ctx.addPath(FountainNib.sweptPath(
                 points: allPoints,
@@ -934,7 +935,8 @@ enum PassivePageRenderer {
                 sharpness: appearance.sharpness,
                 rotates: appearance.fountainRotation,
                 taperStart: true,
-                taperEnd: true))
+                taperEnd: true,
+                referenceScale: refScale))
             ctx.fillPath()
             return
         }

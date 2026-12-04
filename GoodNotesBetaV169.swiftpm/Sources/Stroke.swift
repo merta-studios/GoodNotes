@@ -514,6 +514,51 @@ struct InkShape: Codable, Equatable {
     }
 }
 
+enum PageObjectCategory: String, CaseIterable {
+    case pen
+    case highlighter
+    case crayon
+    case tape
+    case shapes
+    case text
+    case images
+    case notes
+    case tables
+
+    var title: String {
+        switch self {
+        case .pen: return "Stift"
+        case .highlighter: return "Textmarker"
+        case .crayon: return "Buntstift"
+        case .tape: return "Tape"
+        case .shapes: return "Formen"
+        case .text: return "Text"
+        case .images: return "Bilder"
+        case .notes: return "Notizzettel"
+        case .tables: return "Tabellen"
+        }
+    }
+
+    static func category(of stroke: InkStroke) -> PageObjectCategory? {
+        if stroke.isNote { return .notes }
+        if stroke.isImage { return .images }
+        if stroke.isText { return .text }
+        if stroke.isTable { return .tables }
+        if stroke.tool == .tape { return .tape }
+        if stroke.tool == .drawShape || stroke.shape != nil || stroke.wasShapeFragment {
+            return .shapes
+        }
+        switch stroke.tool {
+        case .fineliner: return .pen
+        case .highlighter: return .highlighter
+        case .pencil: return .crayon
+        case .drawShape: return .shapes
+        case .tape: return .tape
+        case .eraser, .lasso: return nil
+        }
+    }
+}
+
 struct InkStroke: Codable, Identifiable, Equatable {
     var id = UUID()
     var tool: DrawingTool = .fineliner

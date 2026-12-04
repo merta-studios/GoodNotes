@@ -1180,7 +1180,6 @@ enum MetalStrokeTessellator {
                     cleanForces.append(forces[i])
                     cleanRolls.append(rolls[i])
                 } else if i == points.count - 1 {
-                    cleanPts[cleanPts.count - 1] = points[i]
                     cleanForces[cleanForces.count - 1] = forces[i]
                     cleanRolls[cleanRolls.count - 1] = rolls[i]
                 }
@@ -1225,7 +1224,6 @@ enum MetalStrokeTessellator {
                     cleanPts.append(points[i])
                     cleanWidths.append(widths[i])
                 } else if i == points.count - 1 {
-                    cleanPts[cleanPts.count - 1] = points[i]
                     cleanWidths[cleanWidths.count - 1] = widths[i]
                 }
             }
@@ -1532,14 +1530,18 @@ enum MetalStrokeTessellator {
             if crayonSamples[i].major > maxR { maxR = crayonSamples[i].major }
         }
 
-        // Filter consecutive near-identical points so every segment has a well-defined tangent.
+        // Filter consecutive near-identical points with width-proportional spacing
+        // so micro-jitter inside wide tilted hatching strokes never twists or notches quads.
+        let mergeDist = max(0.35, min(2.2, maxR * 0.12))
         var cleanPts: [CGPoint] = [points[0]]
         var cleanSamples: [CrayonSample] = [crayonSamples[0]]
         cleanPts.reserveCapacity(n)
         cleanSamples.reserveCapacity(n)
         for i in 1..<n {
             let prev = cleanPts[cleanPts.count - 1]
-            if hypot(points[i].x - prev.x, points[i].y - prev.y) > 0.05 {
+            let d = hypot(points[i].x - prev.x, points[i].y - prev.y)
+            let isFinalEndpoint = (i == n - 1 && d > 0.08)
+            if d > mergeDist || isFinalEndpoint {
                 cleanPts.append(points[i])
                 cleanSamples.append(crayonSamples[i])
             } else if i == n - 1 && cleanPts.count == 1 {
@@ -1656,8 +1658,8 @@ enum MetalStrokeTessellator {
             let dotT = simd_dot(tPrev, tNext)
             let crossZ = tPrev.x * tNext.y - tPrev.y * tNext.x
 
-            if dotT < 0.15 {
-                // Sharp hatch turnaround: keep straight square segment ends + single outer cap fan.
+            if dotT <= -0.55 {
+                // True hairpin reversal (> ~123 deg): emit clean turnaround cap fan.
                 appendFan(center: p, sample: m, fromDir: -nPrev, toDir: nPrev, acrossRim: 0.985, clockwise: false)
                 continue
             }
@@ -1674,7 +1676,7 @@ enum MetalStrokeTessellator {
                 let rSup = Float(support(m, CGFloat(bisector.x), CGFloat(bisector.y)))
                 let rIdeal = rSup / halfCos
                 let maxNonOverlap = min(segLengths[prevSeg], segLengths[nextSeg]) * 0.48 / max(1e-4, sinHalf)
-                let rClamped = min(rIdeal, maxNonOverlap)
+                let rClamped = min(rIdeal, max(rSup * 0.25, maxNonOverlap))
                 let innerPos = p + bisector * rClamped
                 let innerAcross = Float(min(1.0, max(0.0, rClamped / max(0.5, rSup))))
                 segEndLeft[prevSeg] = innerPos
@@ -1689,7 +1691,7 @@ enum MetalStrokeTessellator {
                 let rSup = Float(support(m, CGFloat(innerDir.x), CGFloat(innerDir.y)))
                 let rIdeal = rSup / halfCos
                 let maxNonOverlap = min(segLengths[prevSeg], segLengths[nextSeg]) * 0.48 / max(1e-4, sinHalf)
-                let rClamped = min(rIdeal, maxNonOverlap)
+                let rClamped = min(rIdeal, max(rSup * 0.25, maxNonOverlap))
                 let innerPos = p + innerDir * rClamped
                 let innerAcross = -Float(min(1.0, max(0.0, rClamped / max(0.5, rSup))))
                 segEndRight[prevSeg] = innerPos
@@ -1698,6 +1700,30 @@ enum MetalStrokeTessellator {
                 segStartRightAcross[nextSeg] = innerAcross
                 // Outside (left): wedge fan from +nPrev to +nNext
                 appendFan(center: p, sample: m, fromDir: nPrev, toDir: nNext, acrossRim: 0.985, clockwise: true)
+            }
+        }
+
+        // Prevent bow-tie crossing on tight short inside turns.
+        for i in 0..<segCount {
+            let tSeg = segTangents[i]
+            let p0 = SIMD2<Float>(Float(cleanPts[i].x), Float(cleanPts[i].y))
+            let p1 = SIMD2<Float>(Float(cleanPts[i + 1].x), Float(cleanPts[i + 1].y))
+            let nSeg = segNormals[i]
+            if simd_dot(segEndLeft[i] - segStartLeft[i], tSeg) < 0 {
+                let o0 = ellipseOffset(cleanSamples[i], CGFloat(nSeg.x), CGFloat(nSeg.y))
+                let o1 = ellipseOffset(cleanSamples[i + 1], CGFloat(nSeg.x), CGFloat(nSeg.y))
+                segStartLeft[i] = p0 + o0
+                segEndLeft[i] = p1 + o1
+                segStartLeftAcross[i] = 1.0
+                segEndLeftAcross[i] = 1.0
+            }
+            if simd_dot(segEndRight[i] - segStartRight[i], tSeg) < 0 {
+                let o0 = ellipseOffset(cleanSamples[i], CGFloat(nSeg.x), CGFloat(nSeg.y))
+                let o1 = ellipseOffset(cleanSamples[i + 1], CGFloat(nSeg.x), CGFloat(nSeg.y))
+                segStartRight[i] = p0 - o0
+                segEndRight[i] = p1 - o1
+                segStartRightAcross[i] = -1.0
+                segEndRightAcross[i] = -1.0
             }
         }
 
@@ -1763,13 +1789,14 @@ enum MetalStrokeTessellator {
             diameter = max(7, width)
         } else if stroke.tool == .fineliner && appearance.kind == "brush" {
             diameter = max(0.7, width * BrushNib.widthFactor(
-                pressure: CGFloat(stroke.samples[0].force), sensitivity: appearance.pressure
+                pressure: CGFloat(stroke.samples[0].force), sensitivity: appearance.pressure,
+                baseWidthRef: width
             ))
         } else if stroke.tool == .fineliner && appearance.kind == "fountain" {
             let force = appearance.speedPressure ? CGFloat(0.28) :
                 max(0.05, min(1, CGFloat(stroke.samples[0].force)))
             diameter = max(0.7, width * FountainNib.widthFactor(
-                force: force, sensitivity: appearance.pressure
+                force: force, sensitivity: appearance.pressure, baseWidthRef: width
             ))
         } else {
             diameter = width
@@ -1876,9 +1903,11 @@ enum MetalStrokeTessellator {
 
     /// Adaptive Catmull-Rom subdivision with backward hairpin cusp guard matching `renderInk`.
     /// Produces ultra-smooth sub-segments so curves stay razor smooth even at 1000% zoom.
-    private static func subdivideCatmullRom(_ points: [CGPoint]) -> [CGPoint] {
-        guard points.count >= 2 else { return points }
-        var out: [CGPoint] = [points[0]]
+    private static func subdivideCatmullRomIndexed(_ points: [CGPoint]) -> [(point: CGPoint, seg: Int, t: CGFloat)] {
+        guard points.count >= 2 else {
+            return points.map { ($0, 0, 0) }
+        }
+        var out: [(point: CGPoint, seg: Int, t: CGFloat)] = [(points[0], 0, 0)]
         out.reserveCapacity(points.count * 3)
         for i in 0..<(points.count - 1) {
             let a = points[max(0, i - 1)]
@@ -1903,8 +1932,6 @@ enum MetalStrokeTessellator {
             let p1 = CGPoint(x: b.x + t1x, y: b.y + t1y)
             let p2 = CGPoint(x: c.x - t2x, y: c.y - t2y)
 
-            // V115: Balanced Catmull-Rom tolerance (0.14 ref-pt sagitta -> ~3x fewer GPU capsules
-            // while remaining subpixel-smooth even at 800%+ zoom with 4x MSAA).
             let midX = 0.125 * b.x + 0.375 * p1.x + 0.375 * p2.x + 0.125 * c.x
             let midY = 0.125 * b.y + 0.375 * p1.y + 0.375 * p2.y + 0.125 * c.y
             let chordMidX = 0.5 * (b.x + c.x)
@@ -1917,7 +1944,7 @@ enum MetalStrokeTessellator {
                 steps = min(5, max(2, Int(ceil(sqrt(sagitta / 0.16)))))
             }
             if steps == 1 {
-                out.append(c)
+                out.append((c, i, 1))
             } else {
                 for s in 1...steps {
                     let t = CGFloat(s) / CGFloat(steps)
@@ -1925,11 +1952,15 @@ enum MetalStrokeTessellator {
                     let u2 = u * u, t2 = t * t
                     let x = u2 * u * b.x + 3 * u2 * t * p1.x + 3 * u * t2 * p2.x + t2 * t * c.x
                     let y = u2 * u * b.y + 3 * u2 * t * p1.y + 3 * u * t2 * p2.y + t2 * t * c.y
-                    out.append(CGPoint(x: x, y: y))
+                    out.append((CGPoint(x: x, y: y), i, t))
                 }
             }
         }
         return out
+    }
+
+    private static func subdivideCatmullRom(_ points: [CGPoint]) -> [CGPoint] {
+        subdivideCatmullRomIndexed(points).map(\.point)
     }
 
     private static func appendPolylineCapsules(
@@ -2306,7 +2337,7 @@ enum MetalStrokeTessellator {
         let angle = acos(dot)
         let cross = fromNormal.x * toNormal.y - fromNormal.y * toNormal.x
         let signedAngle = cross >= 0 ? angle : -angle
-        let steps = max(1, min(4, Int(ceil(angle / 0.55))))
+        let steps = max(1, min(12, Int(ceil(angle / 0.24))))
         let a0 = atan2(fromNormal.y, fromNormal.x)
         let cVert = MetalSolidVertex(position: SIMD2<Float>(Float(center.x), Float(center.y)), rgba8: rgba8)
         let firstOff = ellipseSupportOffset(normal: fromNormal, major: major, minor: minor, cosA: cosA, sinA: sinA)
@@ -2331,56 +2362,44 @@ enum MetalStrokeTessellator {
         guard points.count >= 3, points.count == forces.count, points.count == rolls.count else {
             return (points, forces, rolls)
         }
-        let dense = subdivideCatmullRom(points)
-        guard dense.count > points.count, dense.count < 4000 else { return (points, forces, rolls) }
+        let indexed = subdivideCatmullRomIndexed(points)
+        guard indexed.count > points.count, indexed.count < 24000 else { return (points, forces, rolls) }
+        var dPoints: [CGPoint] = []
         var dForces: [CGFloat] = []
         var dRolls: [CGFloat] = []
-        dForces.reserveCapacity(dense.count)
-        dRolls.reserveCapacity(dense.count)
-        var seg = 0
-        for dp in dense {
-            while seg < points.count - 2 {
-                let a = points[seg], b = points[seg + 1]
-                let dA = hypot(dp.x - a.x, dp.y - a.y)
-                let dB = hypot(dp.x - b.x, dp.y - b.y)
-                let dNext = hypot(dp.x - points[seg + 2].x, dp.y - points[seg + 2].y)
-                if dB <= dA && dB <= dNext { break }
-                seg += 1
-            }
-            let a = points[seg], b = points[min(points.count - 1, seg + 1)]
-            let segLen = max(0.0001, hypot(b.x - a.x, b.y - a.y))
-            let t = max(0, min(1, hypot(dp.x - a.x, dp.y - a.y) / segLen))
-            dForces.append(forces[seg] + (forces[min(forces.count - 1, seg + 1)] - forces[seg]) * t)
-            let r0 = rolls[seg], r1 = rolls[min(rolls.count - 1, seg + 1)]
+        dPoints.reserveCapacity(indexed.count)
+        dForces.reserveCapacity(indexed.count)
+        dRolls.reserveCapacity(indexed.count)
+        for item in indexed {
+            let seg = min(points.count - 2, max(0, item.seg))
+            let nextIdx = seg + 1
+            let t = max(0, min(1, item.t))
+            dPoints.append(item.point)
+            dForces.append(forces[seg] + (forces[nextIdx] - forces[seg]) * t)
+            let r0 = rolls[seg], r1 = rolls[nextIdx]
             let dr = atan2(sin(r1 - r0), cos(r1 - r0))
             dRolls.append(r0 + dr * t)
         }
-        return (dense, dForces, dRolls)
+        return (dPoints, dForces, dRolls)
     }
 
     private static func densifyNibWidths(_ points: [CGPoint], widths: [CGFloat])
         -> (points: [CGPoint], widths: [CGFloat]) {
         guard points.count >= 3, points.count == widths.count else { return (points, widths) }
-        let dense = subdivideCatmullRom(points)
-        guard dense.count > points.count, dense.count < 4000 else { return (points, widths) }
+        let indexed = subdivideCatmullRomIndexed(points)
+        guard indexed.count > points.count, indexed.count < 24000 else { return (points, widths) }
+        var dPoints: [CGPoint] = []
         var dWidths: [CGFloat] = []
-        dWidths.reserveCapacity(dense.count)
-        var seg = 0
-        for dp in dense {
-            while seg < points.count - 2 {
-                let a = points[seg], b = points[seg + 1]
-                let dA = hypot(dp.x - a.x, dp.y - a.y)
-                let dB = hypot(dp.x - b.x, dp.y - b.y)
-                let dNext = hypot(dp.x - points[seg + 2].x, dp.y - points[seg + 2].y)
-                if dB <= dA && dB <= dNext { break }
-                seg += 1
-            }
-            let a = points[seg], b = points[min(points.count - 1, seg + 1)]
-            let segLen = max(0.0001, hypot(b.x - a.x, b.y - a.y))
-            let t = max(0, min(1, hypot(dp.x - a.x, dp.y - a.y) / segLen))
-            dWidths.append(widths[seg] + (widths[min(widths.count - 1, seg + 1)] - widths[seg]) * t)
+        dPoints.reserveCapacity(indexed.count)
+        dWidths.reserveCapacity(indexed.count)
+        for item in indexed {
+            let seg = min(points.count - 2, max(0, item.seg))
+            let nextIdx = seg + 1
+            let t = max(0, min(1, item.t))
+            dPoints.append(item.point)
+            dWidths.append(widths[seg] + (widths[nextIdx] - widths[seg]) * t)
         }
-        return (dense, dWidths)
+        return (dPoints, dWidths)
     }
 
     /// V115: Analytical calligraphic ellipse-support ribbon matching `FountainNib.sweptPolygons`
@@ -2403,14 +2422,16 @@ enum MetalStrokeTessellator {
         var tris: [MetalSolidVertex] = []
         if points.count == 1 {
             let initialTaper: CGFloat = taperStart ? minEndTaper : 1.0
-            let diameter = baseWidth * FountainNib.widthFactor(force: forces[0], sensitivity: pressure) * initialTaper
+            let diameter = baseWidth * FountainNib.widthFactor(
+                force: forces[0], sensitivity: pressure, baseWidthRef: baseWidth * referenceScale
+            ) * initialTaper
             let major = max(0.35, diameter) * 0.5
             let minor = major * minorRatio
             let angle = rotates ? rolls[0] : 0
-            tris.reserveCapacity(16 * 3)
+            tris.reserveCapacity(24 * 3)
             appendEllipseCap(
                 center: points[0], major: major, minor: minor,
-                cosA: cos(angle), sinA: sin(angle), steps: 16, rgba8: rgba8, to: &tris
+                cosA: cos(angle), sinA: sin(angle), steps: 24, rgba8: rgba8, to: &tris
             )
             let b = CGRect(x: points[0].x - major, y: points[0].y - major, width: major * 2, height: major * 2)
             return (tris, b)
@@ -2470,7 +2491,7 @@ enum MetalStrokeTessellator {
         tris.reserveCapacity(points.count * 10 + 96)
         appendEllipseCap(
             center: points[0], major: majors[0], minor: minors[0],
-            cosA: cosAngles[0], sinA: sinAngles[0], steps: 14, rgba8: rgba8, to: &tris
+            cosA: cosAngles[0], sinA: sinAngles[0], steps: 24, rgba8: rgba8, to: &tris
         )
 
         var prevNormal: CGPoint? = nil
@@ -2499,14 +2520,14 @@ enum MetalStrokeTessellator {
                     cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
                     rgba8: rgba8, to: &tris
                 )
-                // V116: Sharp hairpin (e.g. "h" downstroke) gets a full round cap
-                // so the turn never looks angular/cut off.
                 let turnDot = pn.x * n.x + pn.y * n.y
-                if turnDot < 0.88 {
+                let majorJump = abs(majors[i] - majors[prevIdx]) > max(0.35, min(majors[i], majors[prevIdx]) * 0.25)
+                let rollJump = abs(cosAngles[i] - cosAngles[prevIdx]) > 0.25
+                if turnDot < 0.82 || majorJump || rollJump {
                     appendEllipseCap(
                         center: p0, major: majors[prevIdx], minor: minors[prevIdx],
                         cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
-                        steps: 14, rgba8: rgba8, to: &tris
+                        steps: 24, rgba8: rgba8, to: &tris
                     )
                 }
             }
@@ -2533,7 +2554,7 @@ enum MetalStrokeTessellator {
         let last = points.count - 1
         appendEllipseCap(
             center: points[last], major: majors[last], minor: minors[last],
-            cosA: cosAngles[last], sinA: sinAngles[last], steps: 14, rgba8: rgba8, to: &tris
+            cosA: cosAngles[last], sinA: sinAngles[last], steps: 24, rgba8: rgba8, to: &tris
         )
         let bounds = CGRect(x: minX, y: minY, width: max(0.01, maxX - minX), height: max(0.01, maxY - minY))
         return (tris, bounds)
@@ -2548,10 +2569,10 @@ enum MetalStrokeTessellator {
         var tris: [MetalSolidVertex] = []
         if points.count == 1 {
             let r = max(0.35, widths[0]) * 0.5
-            tris.reserveCapacity(16 * 3)
+            tris.reserveCapacity(24 * 3)
             appendEllipseCap(
                 center: points[0], major: r, minor: r, cosA: 1, sinA: 0,
-                steps: 16, rgba8: rgba8, to: &tris
+                steps: 24, rgba8: rgba8, to: &tris
             )
             return (tris, CGRect(x: points[0].x - r, y: points[0].y - r, width: r * 2, height: r * 2))
         }
@@ -2574,7 +2595,7 @@ enum MetalStrokeTessellator {
         tris.reserveCapacity(points.count * 10 + 96)
         appendEllipseCap(
             center: points[0], major: radii[0], minor: radii[0], cosA: 1, sinA: 0,
-            steps: 14, rgba8: rgba8, to: &tris
+            steps: 24, rgba8: rgba8, to: &tris
         )
 
         var prevNL: CGPoint? = nil
@@ -2595,15 +2616,19 @@ enum MetalStrokeTessellator {
             if dist <= abs(r0 - r1) + 1e-4 {
                 if r1 >= r0 {
                     appendEllipseCap(
+                        center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
+                        steps: 24, rgba8: rgba8, to: &tris
+                    )
+                    appendEllipseCap(
                         center: p1, major: r1, minor: r1, cosA: 1, sinA: 0,
-                        steps: 14, rgba8: rgba8, to: &tris
+                        steps: 24, rgba8: rgba8, to: &tris
                     )
                     prevIdx = i
                     prevNL = nil; prevNR = nil
                 } else {
                     appendEllipseCap(
                         center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
-                        steps: 14, rgba8: rgba8, to: &tris
+                        steps: 24, rgba8: rgba8, to: &tris
                     )
                 }
                 continue
@@ -2626,12 +2651,11 @@ enum MetalStrokeTessellator {
                     center: p0, fromNormal: pNR, toNormal: nR,
                     major: r0, minor: r0, cosA: 1, sinA: 0, rgba8: rgba8, to: &tris
                 )
-                // V116: Sharp hairpin gets a full round cap (never angular/cut).
-                let turnDot = pNL.x * nL.x + pNL.y * nL.y
-                if turnDot < 0.88 {
+                let turnDot = min(pNL.x * nL.x + pNL.y * nL.y, pNR.x * nR.x + pNR.y * nR.y)
+                if turnDot < 0.84 || abs(sinPhi) > 0.72 {
                     appendEllipseCap(
                         center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
-                        steps: 14, rgba8: rgba8, to: &tris
+                        steps: 24, rgba8: rgba8, to: &tris
                     )
                 }
             }
@@ -2651,7 +2675,7 @@ enum MetalStrokeTessellator {
         let last = points.count - 1
         appendEllipseCap(
             center: points[last], major: radii[last], minor: radii[last], cosA: 1, sinA: 0,
-            steps: 14, rgba8: rgba8, to: &tris
+            steps: 24, rgba8: rgba8, to: &tris
         )
         let bounds = CGRect(x: minX, y: minY, width: max(0.01, maxX - minX), height: max(0.01, maxY - minY))
         return (tris, bounds)

@@ -1,14 +1,29 @@
-# GoodNotesBetaV168 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV169 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV168.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV168.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV169.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV169.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 169
+
+- **Seitenleiste, Fenster-Modus & Seitenaktions-Menü (`PagesSidebarView`, `NotebookView`, `TextPopoversViewController`):**
+  - Beim Ausblenden der oberen Leisten („Obere Leisten ausblenden“) wird auch die geöffnete Seitenleiste (angedockt, als Sheet oder als Modal-Fenster) synchron mit ausgeblendet.
+  - Der Tab-Wechsel (`Seiten` ↔ `Gliederung`) schiebt die drei grünen Steuer-Pills (`controlsRow`) gemeinsam mit dem Seitenraster unter einer ruhenden Trennlinie (`0,34s` `.curveEaseInOut`, `sectionSlideToken`), exakt wie in den Stift-Einstellungen; die grünen Buttons sind kompakter (`28 pt`) und linksbündig, das Lesezeichen-Symbol auf Seitenkarten größer (`27/31 pt`), und das Kartenraster nutzt engere Ränder für größere Vorschauen in `Klein`/`Groß`.
+  - Das Fenster-Overlay (`Darstellung == .window`) öffnet als quadratisches Modal (`side × side`) mit layout-vorbereiteten Buttons ohne Verzögerungsanimation.
+  - Das Chevron-Menü (`v`) jeder Seitenkarte öffnet nun eine eigene Sprechblase (`SidebarPageMenuPopoverViewController` über `AccessoryBubble`) mit allen 11 Seitenaktionen (`Seite kopieren`, `Davor`/`Danach einsetzen`, `Seite duplizieren`, `Seite oberhalb`/`unterhalb hinzufügen`, `Lesezeichen`, `Seite drehen`, `Vorlage ändern`, `Seite leeren`, `Seite löschen`).
+- **„Mehr“-Menü (`MorePopoverViewController`, `Stroke`, `NotebookView`):**
+  - Vollständig überarbeitet mit Seitenvorschau + Lesezeichen-Knopf im Header, `Seite kopieren`, `Seite hinzufügen`-Aktionsblock, direktem `Gehe zu Seite`-Eingabefeld ohne Animationssprung, Subseite `Bestimmte Objekte löschen` (9 Objekt-Kategorien mit `Alle auswählen`/`Alle abwählen` und Live-Zähler-CTA, rückgängig machbar), `Vorlage ändern`, `Seite drehen` (90° rechts/links, 180°), `Seite leeren`, `Seite in den Papierkorb legen`, `Obere Leisten ausblenden` und `Einstellungen`.
+- **Seitenwechsel, Löschen/Undo/Redo, Zwischenablage & Stifte (`NotebookView`, `PageTemplatesFeature`, `MetalStrokeTessellator`, `MetalInkShaders`, `BrushNib`, `FountainNib`):**
+  - `switchActivePage(scrollToVisible: true)` rendert die Zielseite im Metal-Canvas vorab am On-Screen-Zielframe (`startCanvasOffsetAnimation`), sodass keine Tinte beim Seitensprung abgeschnitten wird; `updateActivePageFocusDuringScroll` und `finishPaperMotionIfNeeded` verhindern Fokus-Kämpfe während Sprüngen.
+  - `deletePage`, `performUndo`, `performRedo`, `applyTemplateToActivePage` und `rotateActivePage` brechen laufende Scroll-/Glide-Animationen sauber ab, berechnen `pan` neu, halten `syncFingerScrollViewGeometry` vor `switchActivePage` aktuell und synchronisieren `metalPageScene`.
+  - Live-Zwischenablage im `+`-Menü des Bild-Werkzeugs (`UIDeferredMenuElement.uncached`), im `AddPagePopoverViewController` (`UIPasteboard.changedNotification` + kopierte Notizbuch-Seiten) sowie beim seitenübergreifenden Kopieren/Einfügen.
+  - Buntstift ohne Kappen-/Gehrungs-Überlappungen und ohne dunklen Winkelverlauf; zoom-invariantes `widthFactor`-Bezugsmaß (`baseWidthRef = 9.0`, `referenceScale = 1.0`) für Füller & Pinsel auf allen Seitenformaten.
 
 ## Neu in Version 168
 
