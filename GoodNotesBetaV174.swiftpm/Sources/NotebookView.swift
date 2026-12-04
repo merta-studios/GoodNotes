@@ -298,11 +298,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var activeBar1TabID: UUID = UUID()
     private var bar1Tabs: [Bar1TabItem] = []
     private var bar1TabViews: [Bar1TabControl] = []
+    private var bar1TabDividers: [UIView] = []
     private var bar1TabReorderRecognizer: UILongPressGestureRecognizer?
     private var bar1DraggingTabIndex: Int?
     private var bar1TabDragStartOffsetX: CGFloat = 0
     private var bar1TabCanvasFeedbackStorage: UIFeedbackGenerator?
     private var tableDeleteHapticActive = false
+    private var lastNonEraserPencilEndTime: CFTimeInterval = 0
+    private var hoverRevealWorkItem: DispatchWorkItem?
     /// V102 (#14) / V103 (#3): Unified horizontal ButtonScrollView & edge dividers for Bar 2.
     private let bar2ScrollView = ButtonScrollView()
     private let bar2CompactLeftDivider = UIView()
@@ -4156,6 +4159,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pagesSidebar.onRequestRenameOutline = { [weak self] index, currentTitle, sourceView in
             self?.promptRenameOutline(forPageAt: index, currentTitle: currentTitle, from: sourceView)
         }
+        pagesSidebar.onDuplicateSelectedPages = { [weak self] indices in
+            self?.duplicatePages(at: indices)
+        }
+        pagesSidebar.onRotateSelectedPages = { [weak self] indices in
+            self?.rotatePages(at: indices, by: .clockwise90)
+        }
+        pagesSidebar.onExportSelectedPages = { [weak self] indices, sourceView in
+            self?.exportPages(indices: indices, format: .pdf, from: sourceView)
+        }
+        pagesSidebar.onDeleteSelectedPages = { [weak self] indices, sourceView in
+            self?.confirmAndDeletePages(indices: indices, from: sourceView)
+        }
         insertSubview(pagesSidebar, belowSubview: barContainer)
         bringSubviewToFront(hoverOverlay)
     }
@@ -6395,7 +6410,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let newActiveSize = displaySize(for: tpl)
             if newActiveSize.width > 1 { pageSize = newActiveSize }
             activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-            recomputePanForActivePage()
             syncFingerScrollViewGeometry()
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
@@ -6417,15 +6431,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if isZoomViewActive {
                 syncZoomOverviewOverlay()
                 syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
+                refreshZoomBluePreviewAfterDocumentMutation()
             }
-            refreshPagesSidebar(scrollToActive: true)
+            refreshPagesSidebar(scrollToActive: false)
             animatePageCountTransition(snapshot: pageSnapshot, removing: false)
             return
         }
         pageSnapshot?.removeFromSuperview()
         if targetPage != activePageIndex {
             if templateChanged { syncFingerScrollViewGeometry() }
-            switchActivePage(to: targetPage, scrollToVisible: true)
+            switchActivePage(to: targetPage, scrollToVisible: false)
         } else {
             if templateChanged {
                 let tpl = pages[activePageIndex].template
@@ -6434,7 +6449,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let newActiveSize = displaySize(for: tpl)
                 if newActiveSize.width > 1 { pageSize = newActiveSize }
                 activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-                recomputePanForActivePage()
                 syncFingerScrollViewGeometry()
             }
             pencilKitModelRevision &+= 1
@@ -6482,7 +6496,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         updateHistoryButtons()
         updateHoverCursor()
-        if isZoomViewActive { refreshZoomViewSlice(immediate: true) }
+        if isZoomViewActive {
+            syncZoomOverviewOverlay()
+            refreshZoomViewSlice(immediate: true)
+            refreshZoomBluePreviewAfterDocumentMutation()
+        }
         refreshPagesSidebar()
     }
 
@@ -6558,7 +6576,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let newActiveSize = displaySize(for: tpl)
             if newActiveSize.width > 1 { pageSize = newActiveSize }
             activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-            recomputePanForActivePage()
             syncFingerScrollViewGeometry()
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
@@ -6580,15 +6597,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if isZoomViewActive {
                 syncZoomOverviewOverlay()
                 syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
+                refreshZoomBluePreviewAfterDocumentMutation()
             }
-            refreshPagesSidebar(scrollToActive: true)
+            refreshPagesSidebar(scrollToActive: false)
             animatePageCountTransition(snapshot: pageSnapshot, removing: true)
             return
         }
         pageSnapshot?.removeFromSuperview()
         if targetPage != activePageIndex {
             if templateChanged { syncFingerScrollViewGeometry() }
-            switchActivePage(to: targetPage, scrollToVisible: true)
+            switchActivePage(to: targetPage, scrollToVisible: false)
         } else {
             if templateChanged {
                 let tpl = pages[activePageIndex].template
@@ -6597,7 +6615,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let newActiveSize = displaySize(for: tpl)
                 if newActiveSize.width > 1 { pageSize = newActiveSize }
                 activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-                recomputePanForActivePage()
                 syncFingerScrollViewGeometry()
             }
             pencilKitModelRevision &+= 1
@@ -6645,7 +6662,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         updateHistoryButtons()
         updateHoverCursor()
-        if isZoomViewActive { refreshZoomViewSlice(immediate: true) }
+        if isZoomViewActive {
+            syncZoomOverviewOverlay()
+            refreshZoomViewSlice(immediate: true)
+            refreshZoomBluePreviewAfterDocumentMutation()
+        }
         refreshPagesSidebar()
     }
 
@@ -11498,8 +11519,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
-        let panel = SharePopoverViewController()
+        let panel = SharePopoverViewController(
+            currentPageNumber: activePageIndex + 1,
+            totalPages: pages.count
+        )
         panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+        panel.onExportCurrentPage = { [weak self] format, _ in
+            guard let self else { return }
+            self.exportPages(indices: [self.activePageIndex], format: format, from: self.bar2Right[1])
+        }
+        panel.onExportAllPages = { [weak self] format, _ in
+            guard let self else { return }
+            self.exportPages(indices: Array(self.pages.indices), format: format, from: self.bar2Right[1])
+        }
+        panel.onCopyCurrentPageImage = { [weak self] in
+            self?.copyCurrentPageImageToPasteboard()
+        }
         showPenPanel(panel, from: bar2Right[1], forSelection: false, forBar2Anchor: true)
     }
 
@@ -12424,6 +12459,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func setSidebarOpen(_ open: Bool, animated: Bool) {
         guard isSidebarOpen != open else { return }
+        // Cancel any active scroll/inertia/glide BEFORE capturing mostVisiblePageIndex and
+        // screen origin so opening the sidebar never triggers a delayed page jump.
+        if ownedMotionLink != nil { stopOwnedMotion() }
+        if ownedGlideLink != nil {
+            stopOwnedGlide()
+            metalCompositingNavigation = false
+            if metalCanvasView.transform != .identity { setMetalCanvasTransform(.identity) }
+            if !fingerScrollView.clipsToBounds { fingerScrollView.clipsToBounds = true }
+            layoutMetalCanvasHost()
+        }
+        if fingerScrollView.isDecelerating {
+            fingerScrollView.setContentOffset(fingerScrollView.contentOffset, animated: false)
+        }
+        if paperMotionOwnsConsumers || paperMotion.isAnimating || nativePaperMotionActive {
+            cancelPaperMotionForGesture()
+            nativePaperMotionActive = false
+            paperMotionOwnsConsumers = false
+        }
+        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
         isSidebarOpen = open
         updateBar2NavIcons()
         let asWindow = (pagesSidebar.displayMode == .window)
@@ -13966,6 +14020,138 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         refreshPagesSidebar()
         // V109 (#9) / V110 (#10): Show crisp `"✓  Gedreht"` toast with white checkmark matching `"✓  Kopiert"`.
         showNotice("✓  Gedreht")
+    }
+
+    // MARK: - Multi-Page Sidebar Actions & Export / Share (V174)
+
+    private func duplicatePages(at indices: [Int]) {
+        let valid = indices.filter { pages.indices.contains($0) }.sorted()
+        guard let anchor = valid.last else { return }
+        let clones = valid.map { clonedPageCopy(from: pages[$0]) }
+        if anchor != activePageIndex {
+            switchActivePage(to: anchor, scrollToVisible: false)
+        }
+        insertNewPages(clones, at: .afterCurrent)
+        showNotice(clones.count == 1 ? "✓  Seite dupliziert" : "✓  \(clones.count) Seiten dupliziert")
+    }
+
+    private func rotatePages(at indices: [Int], by direction: PageRotationDirection) {
+        let valid = indices.filter { pages.indices.contains($0) }.sorted()
+        guard !valid.isEmpty else { return }
+        let originalActive = activePageIndex
+        for idx in valid {
+            if idx != activePageIndex {
+                switchActivePage(to: idx, scrollToVisible: false)
+            }
+            rotateActivePage(by: direction)
+        }
+        if pages.indices.contains(originalActive), originalActive != activePageIndex {
+            switchActivePage(to: originalActive, scrollToVisible: false)
+        }
+    }
+
+    private func confirmAndDeletePages(indices: [Int], from sourceView: UIView? = nil) {
+        let valid = indices.filter { pages.indices.contains($0) }.sorted()
+        guard !valid.isEmpty, pages.count - valid.count >= 1,
+              let host = nearestViewController() ?? window?.rootViewController else { return }
+        if valid.count == 1 {
+            confirmAndDeletePage(at: valid[0], from: sourceView)
+            return
+        }
+        if penPanel != nil { closePenPanel(animated: false) }
+        closePopover(animated: false)
+        closeArrowheadBar(animated: false)
+        let alert = UIAlertController(
+            title: "\(valid.count) Seiten in den Papierkorb?",
+            message: "Du kannst diese Aktion jederzeit rückgängig machen.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "In den Papierkorb", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            for idx in valid.sorted(by: >) where self.pages.count > 1 && self.pages.indices.contains(idx) {
+                self.deletePage(at: idx)
+            }
+        })
+        host.present(alert, animated: true)
+    }
+
+    private func renderExportPageImage(at index: Int, scaleFactor: CGFloat = 2.0) -> UIImage? {
+        guard pages.indices.contains(index) else { return nil }
+        let p = pages[index]
+        let baseSize = displaySize(for: p.template)
+        let pixelSize = CGSize(
+            width: max(64, round(baseSize.width * scaleFactor)),
+            height: max(64, round(baseSize.height * scaleFactor))
+        )
+        return PassivePageRenderer.render(
+            strokes: p.strokes,
+            template: p.template,
+            pixelSize: pixelSize,
+            includeTemplate: true
+        )
+    }
+
+    private func copyCurrentPageImageToPasteboard() {
+        guard let img = renderExportPageImage(at: activePageIndex, scaleFactor: 2.0) else { return }
+        UIPasteboard.general.image = img
+        showNotice("✓  Seite \(activePageIndex + 1) als Bild kopiert")
+    }
+
+    private func exportPages(
+        indices: [Int],
+        format: SharePopoverViewController.ExportFormat,
+        from sourceView: UIView
+    ) {
+        let valid = indices.filter { pages.indices.contains($0) }.sorted()
+        guard !valid.isEmpty,
+              let host = nearestViewController() ?? window?.rootViewController else { return }
+        let rawTitle = bar1Tabs.first(where: { $0.id == activeBar1TabID })?.title ?? "Notizen"
+        let safeName = rawTitle
+            .components(separatedBy: CharacterSet(charactersIn: "/:\\?%*|\"<>"))
+            .joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = safeName.isEmpty ? "Notizen" : safeName
+
+        let itemsToShare: [Any]
+        switch format {
+        case .pdf:
+            let pageSnapshots: [(size: CGSize, image: UIImage)] = valid.compactMap { idx in
+                let sz = displaySize(for: pages[idx].template)
+                guard let img = renderExportPageImage(at: idx, scaleFactor: 2.0) else { return nil }
+                return (size: sz, image: img)
+            }
+            guard !pageSnapshots.isEmpty else { return }
+            let pdfData = UIGraphicsPDFRenderer(
+                bounds: CGRect(origin: .zero, size: pageSnapshots[0].size)
+            ).pdfData { ctx in
+                for snap in pageSnapshots {
+                    let pageRect = CGRect(origin: .zero, size: snap.size)
+                    ctx.beginPage(withBounds: pageRect, pageInfo: [:])
+                    snap.image.draw(in: pageRect)
+                }
+            }
+            let suffix = valid.count == 1 ? "-Seite-\(valid[0] + 1)" : ""
+            let pdfURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(baseName)\(suffix).pdf")
+            do {
+                try pdfData.write(to: pdfURL, options: .atomic)
+                itemsToShare = [pdfURL]
+            } catch {
+                return
+            }
+        case .image:
+            let images = valid.compactMap { renderExportPageImage(at: $0, scaleFactor: 2.0) }
+            guard !images.isEmpty else { return }
+            itemsToShare = images
+        }
+
+        let activity = UIActivityViewController(activityItems: itemsToShare, applicationActivities: nil)
+        if let pop = activity.popoverPresentationController {
+            pop.sourceView = sourceView
+            pop.sourceRect = sourceView.bounds
+            pop.permittedArrowDirections = [.up, .down, .left, .right]
+        }
+        host.present(activity, animated: true)
     }
 
     /// V105 (#24): Smoothly hides or restores Bar 1, Bar 2, and Bar 3 off-screen.
@@ -17667,8 +17853,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
         // V155 (P5): owned pans bypass `scrollViewDidScroll` (the frame is
         // applied with actions disabled), so the live focus switch needs its
-        // own call here — same guards, same hysteresis.
-        updateActivePageFocusDuringScroll()
+        // own call here — same guards, same hysteresis. Skip mid-stroke in Zoom Area
+        // so overview auto-scroll never steals activePageIndex mid-stroke.
+        if !isZoomAreaDrawing {
+            updateActivePageFocusDuringScroll()
+        }
         if isZoomViewActive { syncZoomOverviewOverlay() }
         CATransaction.commit()
     }
@@ -20033,6 +20222,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if overrideHidden.insert(s.id).inserted {
                     overrideStrokes.append(s)
                 }
+            }
+        }
+        if let activeTableID = tableDragSession?.tableID, tableTouchMoved,
+           let tableStroke = indexedStroke(withID: activeTableID) {
+            if overrideHidden.insert(tableStroke.id).inserted {
+                overrideStrokes.append(tableStroke)
             }
         }
 
@@ -23118,27 +23313,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              reactToRotation: options.reactToRotation)
     }
 
-    /// V91 (#6): Very slightly adapt Apple Pencil prediction depth to drawing speed —
-    /// keep slow handwriting tight (no overshoot) while giving fast strokes full
-    /// prediction plus a subtle sub-frame tip lead (<= 3.5 pt).
     private func speedAdaptivePredictedSamples(from predictions: [UITouch]) -> [StrokeSample] {
         let speedFactor = max(0.0, min(1.0, (liveStrokeSpeedPtPerSec - 180.0) / 1400.0))
-        let kept = speedFactor < 0.22 ? Array(predictions.prefix(2)) : predictions
-        var ghosts = kept.map { sample($0) }
-        if speedFactor >= 0.35, let tail = ghosts.last,
-           let prev = (ghosts.count >= 2 ? ghosts[ghosts.count - 2] : page.strokes.last?.samples.last) {
-            let dx = tail.x - prev.x
-            let dy = tail.y - prev.y
-            let stepPt = hypot(dx * Double(pageFrame.width), dy * Double(pageFrame.height))
-            if stepPt > 0.5 && stepPt < 28 {
-                let lead = min(0.22 * Double(speedFactor), 3.5 / max(1.0, stepPt))
-                var extended = tail
-                extended.x = tail.x + dx * lead
-                extended.y = tail.y + dy * lead
-                ghosts.append(extended)
-            }
-        }
-        return ghosts
+        let kept = speedFactor < 0.22 ? Array(predictions.prefix(1)) : Array(predictions.prefix(2))
+        return kept.map { sample($0) }
     }
 
     private func drawPencil(_ touch: UITouch, event: UIEvent?, allowShapeHold: Bool = true) {
@@ -23369,9 +23547,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.location = last.location(in: self)
             }
         }
-        let predictions = event?.predictedTouches(for: touch) ?? []
+        let isEndingLift = (touch.phase == .ended || touch.phase == .cancelled || !allowShapeHold)
+        let predictions = isEndingLift ? [] : (event?.predictedTouches(for: touch) ?? [])
         performanceDiagnostics.increment(.predictedPencilSamples, by: predictions.count)
-        predictedGhostSamples = tool == .eraser ? [] : rulerConstrainedPredictedSamples(from: predictions)
+        predictedGhostSamples = (tool == .eraser || isEndingLift) ? [] : rulerConstrainedPredictedSamples(from: predictions)
         updatePredictedGhost()
         let predictionDirty = previousPrediction.isNull ? predictedGhostRect :
             predictedGhostRect.isNull ? previousPrediction :
@@ -23408,7 +23587,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-        updateHoverCursor() // The topmost Pencil shadow follows contact, too.
+        if tool == .eraser {
+            updateHoverCursor() // Eraser contact needs live eraser-circle tracking.
+        }
     }
 
     private func effectiveStabilization(for stroke: InkStroke) -> Int {
@@ -24581,8 +24762,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 updateHistoryButtons()
                 lastEraserPoint = nil
                 eraserNoteID = nil
-                // Hover recognition may pause briefly during contact. Show a short
-                // provisional cursor bridge on lift without ever sticking in place.
+                hoverRevealWorkItem?.cancel()
+                hoverRevealWorkItem = nil
+                if endedTool != .eraser {
+                    lastNonEraserPencilEndTime = CACurrentMediaTime()
+                }
+                // Hover recognition may pause briefly during contact. Suppress preview during
+                // rapid consecutive strokes and only reveal after a brief pause on lift.
                 if hasSeenPencilHover && !suppressHoverUntilLift {
                     hoverActive = true
                     hoverOverlay.location = touch.location(in: self)
@@ -24590,6 +24776,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
                         self?.hoverActive = false
                         self?.updateHoverCursor()
+                    }
+                    if endedTool != .eraser {
+                        let work = DispatchWorkItem { [weak self] in
+                            self?.updateHoverCursor()
+                        }
+                        hoverRevealWorkItem = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: work)
                     }
                 }
                 updateHoverCursor() // Never fade the shadow between touch and hover.
@@ -25102,8 +25295,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let allowedPreviewSurface = isZoomViewActive
             ? (inZoomArea && !formsHoverDot)
             : containsPage(previewPosition)
+        let inFastStrokeCooldown = (CACurrentMediaTime() - lastNonEraserPencilEndTime) < 0.12 &&
+            preparedTool == nil && tool != .lasso && tool != .eraser
         let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
-            !suppressPreview && allowedPreviewSurface &&
+            !suppressPreview && !inFastStrokeCooldown && allowedPreviewSurface &&
             (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
         if showPreview {
             previewOverlay.location = previewPosition
@@ -28580,8 +28775,8 @@ extension NotebookView: UITextViewDelegate {
         page.strokes = outcome.updatedStrokes
         suppressPencilKitModelSync = prevSuppress
         pencilKitModelRevision &+= 1
-        // V101 (#6b): Vector-only table overlay update (0.05 ms, ZERO raster tile rebuilds!).
-        pencilKitProjection.updateTablesOnly(page.strokes, revision: pencilKitModelRevision)
+        // V101 (#6b) / V174: Interactive vector-only + live-override table update (ZERO full-scene rebuilds!).
+        pencilKitProjection.updateTablesOnly(page.strokes, revision: pencilKitModelRevision, interactive: true)
         pencilKitProjectionRevision = pencilKitModelRevision
         if !tableMovedCellIDs.isEmpty {
             updateLiveOverlayTipRectForCurrentState()
@@ -28735,6 +28930,9 @@ extension NotebookView: UITextViewDelegate {
             }
         }
         syncActiveLiveOverlayLayers()
+        if isMetalEngineActive && wasMoved {
+            syncMetalInteractiveStateAndRender()
+        }
         if !desiredLiveOverlayLayers().isEmpty {
             updateLiveOverlayTipRectForCurrentState()
             pencilKitProjection.invalidateLiveInk()
@@ -29843,7 +30041,10 @@ extension NotebookView: UITextViewDelegate {
         // V167: If residual inertia / paper motion is winding down while the user
         // is NOT touching the screen, stop it immediately so auto-scroll runs reliably.
         let userActivelyTouching = ownedNavigationActive || fingerScrollView.isDragging ||
-            fingerScrollView.isZooming || (attempt > 0 && isZoomAreaDrawing)
+            fingerScrollView.isZooming
+        if attempt == 0 {
+            zoomBoxVisibilityRetryPending = false
+        }
         if attempt == 0, !userActivelyTouching {
             if ownedMotionLink != nil { stopOwnedMotion() }
             if fingerScrollView.isDecelerating {
@@ -29860,11 +30061,10 @@ extension NotebookView: UITextViewDelegate {
         let motionBlocked = ownedNavigationActive || ownedMotionLink != nil ||
             fingerScrollView.isDragging || fingerScrollView.isZooming ||
             fingerScrollView.isDecelerating || paperMotion.isAnimating ||
-            nativePaperMotionActive || settlingFingerScrollInsets ||
-            (attempt > 0 && isZoomAreaDrawing)
+            nativePaperMotionActive || settlingFingerScrollInsets
         guard !motionBlocked, pageSize.width > 0, canvasRect.height > 0 else {
             if motionBlocked, attempt < 80 {
-                let nextAttempt = isZoomAreaDrawing ? attempt : (attempt + 1)
+                let nextAttempt = attempt + 1
                 if !zoomBoxVisibilityRetryPending {
                     zoomBoxVisibilityRetryPending = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
@@ -29963,9 +30163,19 @@ extension NotebookView: UITextViewDelegate {
         if useAnimation {
             // V163 / V164: Use the unified DisplayLink glide (`applyOwnedFrame`) so overview
             // auto-scroll never fights UIKit/PaperMotionCoordinator or fails at full zoom-out.
+            let startOffset = fingerScrollView.contentOffset
+            let glideInsets = UIEdgeInsets(
+                top: max(finalInsets.top, -startOffset.y, -finalTarget.y),
+                left: max(finalInsets.left, -startOffset.x, -finalTarget.x),
+                bottom: max(finalInsets.bottom,
+                            startOffset.y + canvasRect.height - documentLayout.contentSize.height * min(curZoom, finalZoom),
+                            finalTarget.y + canvasRect.height - documentLayout.contentSize.height * finalZoom),
+                right: max(finalInsets.right,
+                           startOffset.x + canvasRect.width - documentLayout.contentSize.width * min(curZoom, finalZoom),
+                           finalTarget.x + canvasRect.width - documentLayout.contentSize.width * finalZoom))
             syncingFingerScrollView = true
             UIView.performWithoutAnimation {
-                self.fingerScrollView.contentInset = finalInsets
+                self.fingerScrollView.contentInset = glideInsets
             }
             syncingFingerScrollView = false
             startOwnedGlide(toOffset: finalTarget, zoom: finalZoom, duration: 0.26)
@@ -30940,6 +31150,11 @@ extension NotebookView: UITextViewDelegate {
                                    panDeltaPoints: panDelta)
     }
 
+    private func refreshZoomBluePreviewAfterDocumentMutation() {
+        guard isZoomViewActive, zoomViewState.autoAdvancePreviewActive else { return }
+        renderZoomBluePreviewImage(animated: false)
+    }
+
     private func renderZoomBluePreviewImage(animated: Bool = true, slideDirection: CGPoint = .zero,
                                             panDeltaPoints: CGPoint = .zero) {
         guard isZoomViewActive, zoomViewState.autoAdvancePreviewActive else { return }
@@ -31092,6 +31307,7 @@ extension NotebookView: UITextViewDelegate {
         if resolvedPage != activePageIndex {
             zoomLineRightmostDocX = nil
             switchActivePage(to: resolvedPage, scrollToVisible: false, suppressBridgeOverlay: true)
+            ensureZoomBoxVisibleInOverview(animated: true)
         }
         // V154 (P2): Decide the live-overlay visibility the moment the pencil
         // lands — `syncZoomAreaProjection` may not run again before the first
@@ -32189,8 +32405,10 @@ extension NotebookView: UITextViewDelegate {
     private func rebuildBar1TabViews() {
         for v in bar1TabViews { v.removeFromSuperview() }
         bar1TabViews.removeAll()
+        for d in bar1TabDividers { d.removeFromSuperview() }
+        bar1TabDividers.removeAll()
         let showClose = bar1Tabs.count > 1
-        for item in bar1Tabs {
+        for (idx, item) in bar1Tabs.enumerated() {
             let isActive = (item.id == activeBar1TabID)
             let tab = Bar1TabControl(itemID: item.id, title: item.title,
                                      isActive: isActive,
@@ -32208,6 +32426,14 @@ extension NotebookView: UITextViewDelegate {
             }
             bar1TabsScrollView.addSubview(tab)
             bar1TabViews.append(tab)
+            if idx + 1 < bar1Tabs.count {
+                let divider = UIView()
+                divider.backgroundColor = UIColor.white.withAlphaComponent(0.30)
+                divider.layer.cornerRadius = 0.5
+                divider.isUserInteractionEnabled = false
+                bar1TabsScrollView.addSubview(divider)
+                bar1TabDividers.append(divider)
+            }
         }
         setNeedsLayout()
     }
@@ -32253,13 +32479,14 @@ extension NotebookView: UITextViewDelegate {
 
     private func bar1UniformTabWidth(tabHeight: CGFloat) -> CGFloat {
         let tabBottomR: CGFloat = min(11, tabHeight * 0.36)
-        return max(166, 134 + tabBottomR * 2)
+        return max(192, 158 + tabBottomR * 2)
     }
 
     private func layoutBar1Tabs(tabHeight: CGFloat) {
         guard tabHeight > 4 else { return }
-        let gap: CGFloat = 2
+        let gap: CGFloat = 6
         let uniformW = bar1UniformTabWidth(tabHeight: tabHeight)
+        let activeIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID })
         var x: CGFloat = 0
         for (idx, _) in bar1Tabs.enumerated() where bar1TabViews.indices.contains(idx) {
             let v = bar1TabViews[idx]
@@ -32268,6 +32495,15 @@ extension NotebookView: UITextViewDelegate {
                 v.layoutTabContent()
             } else {
                 v.frame = CGRect(x: x, y: 0, width: uniformW, height: tabHeight)
+            }
+            if bar1TabDividers.indices.contains(idx) {
+                let div = bar1TabDividers[idx]
+                let divH = min(18, max(12, tabHeight * 0.56))
+                let divX = round(x + uniformW + (gap - 1.0) * 0.5)
+                div.frame = CGRect(x: divX, y: round((tabHeight - divH) * 0.5), width: 1.0, height: divH)
+                let adjacentToActive = (activeIdx == idx || activeIdx == idx + 1)
+                let adjacentToDrag = (bar1DraggingTabIndex == idx || bar1DraggingTabIndex == idx + 1)
+                div.isHidden = adjacentToActive || adjacentToDrag
             }
             x += uniformW + gap
         }
@@ -32325,7 +32561,7 @@ extension NotebookView: UITextViewDelegate {
                 bar1TabsScrollView.contentOffset.x = nextX
             }
 
-            let gap: CGFloat = 2
+            let gap: CGFloat = 6
             let slotStep = max(1, bar1UniformTabWidth(tabHeight: tabH) + gap)
             var targetIdx = dragIdx
             for idx in bar1Tabs.indices where idx != dragIdx {
@@ -32561,15 +32797,15 @@ private final class Bar1TabControl: UIControl {
         } else {
             shapeLayer.path = nil
         }
-        let bodyLeft = bottomR + 6
-        let bodyRight = w - bottomR - 6
+        let bodyLeft = bottomR + 12
+        let bodyRight = w - bottomR - 12
         let closeSide: CGFloat = showsCloseButton ? 18 : 0
         closeButton.frame = CGRect(x: bodyRight - closeSide,
                                    y: (h - closeSide) * 0.5,
                                    width: closeSide, height: closeSide)
         let arrowBtnW: CGFloat = 20
-        let arrowGap: CGFloat = 2
-        let maxLabelW = max(24, closeButton.frame.minX - (showsCloseButton ? 4 : 0) - arrowBtnW - arrowGap - bodyLeft)
+        let arrowGap: CGFloat = 4
+        let maxLabelW = max(24, closeButton.frame.minX - (showsCloseButton ? 6 : 0) - arrowBtnW - arrowGap - bodyLeft)
         let measuredLabelW = ceil(titleLabel.sizeThatFits(CGSize(width: maxLabelW, height: h)).width)
         let labelW = min(maxLabelW, measuredLabelW)
         titleLabel.frame = CGRect(x: bodyLeft, y: 0, width: labelW, height: h)
@@ -32605,7 +32841,6 @@ private final class DocumentEditModalOverlayView: UIView {
 
         backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.42)
         backdropView.isUserInteractionEnabled = true
-        backdropView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeTapped)))
         addSubview(backdropView)
 
         panel.backgroundColor = AppTheme.surface
@@ -32664,22 +32899,19 @@ private final class DocumentEditModalOverlayView: UIView {
         layoutIfNeeded()
         backdropView.alpha = 0
         panel.alpha = 0
-        panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.88, initialSpringVelocity: 0.14,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        panel.transform = .identity
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
-            self.panel.transform = .identity
         }
     }
 
     @objc private func closeTapped() {
-        UIView.animate(withDuration: 0.20, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
             self.backdropView.alpha = 0
             self.panel.alpha = 0
-            self.panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
         } completion: { [weak self] _ in
             guard let self else { return }
             self.removeFromSuperview()

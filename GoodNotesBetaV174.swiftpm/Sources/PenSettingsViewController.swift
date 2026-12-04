@@ -583,19 +583,6 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                     if let caption = row.subviews.compactMap({ $0 as? UILabel }).first {
                         caption.text = "Deckkraft  \(options.fillOpacity * 10)%"
                     }
-                } else if let control = subview as? FeedbackSlider,
-                          control.accessibilityLabel == "Stärke des Effekts" {
-                    // V105 (#3): Immediately sync enabled state, dim alpha, value, and caption
-                    // when toggling speed-based width on Brush OR Fountain!
-                    let speedOn = options.subtype.speedPressure
-                    control.isEnabled = speedOn
-                    row.alpha = speedOn ? 1.0 : 0.42
-                    if !control.isTracking {
-                        control.value = Float(options.subtype.speedEffect)
-                    }
-                    if let caption = row.subviews.compactMap({ $0 as? UILabel }).first {
-                        caption.text = "Stärke des Effekts  \(options.subtype.speedEffect)%"
-                    }
                 }
             }
         }
@@ -737,19 +724,11 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
 
     private func detailOptions(_ options: PenFamilyOptions) {
         if family == .main && options.activeKind == "brush" {
-            // V104 (#1): Brush speed-based width option + 10-step effect slider bracketed by dividers.
+            // V174: Brush speed-based width toggle (fixed balanced curve; slider removed).
             separatorLine()
             toggle("Stärke nach Geschwindigkeit anpassen",
                    value: options.subtype.speedPressure) { [weak self] on in
                 self?.edit { $0.updateSubtype { $0.speedPressure = on } }
-            }
-            slider("Stärke des Effekts",
-                   value: Double(options.subtype.speedEffect),
-                   range: 0...100,
-                   steps: 10,
-                   enabled: options.subtype.speedPressure) { [weak self] v in
-                let snapped = max(0, min(100, Int((v / 10).rounded()) * 10))
-                self?.edit { $0.updateSubtype { $0.speedEffect = snapped } }
             }
             separatorLine()
             toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
@@ -765,20 +744,11 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
                 self?.edit { $0.updateSubtype { $0.fountainRotation = on } }
             }
             shortExplanation("Nur mit kompatiblem Apple Pencil Pro")
-            // V105 (#3): Fountain also provides the 10-step "Stärke des Effekts" slider
-            // directly underneath its speed-based width toggle, bracketed by dividers.
+            // V174: Fountain speed-based width toggle (fixed balanced curve; slider removed).
             separatorLine()
             toggle("Stärke nach Geschwindigkeit anpassen",
                    value: options.subtype.speedPressure) { [weak self] on in
                 self?.edit { $0.updateSubtype { $0.speedPressure = on } }
-            }
-            slider("Stärke des Effekts",
-                   value: Double(options.subtype.speedEffect),
-                   range: 0...100,
-                   steps: 10,
-                   enabled: options.subtype.speedPressure) { [weak self] v in
-                let snapped = max(0, min(100, Int((v / 10).rounded()) * 10))
-                self?.edit { $0.updateSubtype { $0.speedEffect = snapped } }
             }
             separatorLine()
             toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in

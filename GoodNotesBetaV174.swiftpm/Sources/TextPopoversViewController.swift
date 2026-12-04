@@ -3052,7 +3052,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         let clipFrame = CGRect(x: 0, y: clipY, width: w, height: max(1, h - clipY))
         pageClipContainer.frame = clipFrame
         for sub in [mainContainer, rotateContainer, deleteObjectsContainer] as [UIView] {
-            sub.bounds = CGRect(origin: .zero, size: clipFrame.size)
+            let preservedOrigin = (sub as? UIScrollView)?.contentOffset ?? .zero
+            sub.bounds = CGRect(origin: preservedOrigin, size: clipFrame.size)
             sub.center = CGPoint(x: clipFrame.width * 0.5, y: clipFrame.height * 0.5)
         }
 
@@ -3607,42 +3608,181 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
     }
 }
 
-// MARK: - 8. Bar 2 "Teilen" Empty Popover (V105 #20)
+// MARK: - 8. Bar 2 "Teilen" Export & Share Popover (V174)
 
 final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
+    enum ExportFormat: Int {
+        case pdf = 0
+        case image = 1
+    }
+
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
+    var onExportCurrentPage: ((ExportFormat, UIView) -> Void)?
+    var onExportAllPages: ((ExportFormat, UIView) -> Void)?
+    var onCopyCurrentPageImage: (() -> Void)?
+
+    private let currentPageNumber: Int
+    private let totalPages: Int
 
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
+    private let formatSegmented = UISegmentedControl(items: ["PDF", "Bild"])
+    private let exportCurrentButton = RoundedActionButton(frame: .zero)
+    private let divider1 = UIView()
+    private let exportAllButton = RoundedActionButton(frame: .zero)
+    private let divider2 = UIView()
+    private let copyImageButton = RoundedActionButton(frame: .zero)
 
-    override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
-        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
-        preferredContentSize = CGSize(width: 316, height: 220)
+    init(currentPageNumber: Int = 1, totalPages: Int = 1) {
+        self.currentPageNumber = max(1, currentPageNumber)
+        self.totalPages = max(1, totalPages)
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = CGSize(width: 344, height: 290)
     }
-    required init?(coder: NSCoder) { fatalError("Use init()") }
+    required init?(coder: NSCoder) { fatalError("Use init(currentPageNumber:totalPages:)") }
+
+    private func makeRowIcon(assetName: String, fallbackSymbol: String, size: CGFloat = 22) -> UIImage? {
+        if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
+            return UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: size, height: size))
+            }.withRenderingMode(.alwaysOriginal)
+        }
+        return UIImage(systemName: fallbackSymbol,
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.72, weight: .medium))?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
-        titleLabel.text = "Teilen"
-        titleLabel.font = AppTheme.futuraDemi(20)
+        titleLabel.text = "Teilen & Exportieren"
+        titleLabel.font = AppTheme.futuraDemi(18.5)
         titleLabel.textColor = AppTheme.ink
         titleLabel.textAlignment = .center
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.75
         view.addSubview(titleLabel)
 
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(closeButton)
+
+        formatSegmented.selectedSegmentIndex = 0
+        formatSegmented.setTitleTextAttributes([
+            .font: AppTheme.futuraMedium(13.5),
+            .foregroundColor: AppTheme.ink
+        ], for: .normal)
+        formatSegmented.setTitleTextAttributes([
+            .font: AppTheme.futuraDemi(13.5),
+            .foregroundColor: AppTheme.ink
+        ], for: .selected)
+        formatSegmented.addTarget(self, action: #selector(formatChanged), for: .valueChanged)
+        view.addSubview(formatSegmented)
+
+        exportCurrentButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        exportCurrentButton.addTarget(self, action: #selector(exportCurrentTapped), for: .touchUpInside)
+        view.addSubview(exportCurrentButton)
+
+        divider1.backgroundColor = AppTheme.border
+        view.addSubview(divider1)
+
+        exportAllButton.layer.maskedCorners = []
+        exportAllButton.addTarget(self, action: #selector(exportAllTapped), for: .touchUpInside)
+        view.addSubview(exportAllButton)
+
+        divider2.backgroundColor = AppTheme.border
+        view.addSubview(divider2)
+
+        copyImageButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        copyImageButton.addTarget(self, action: #selector(copyImageTapped), for: .touchUpInside)
+        view.addSubview(copyImageButton)
+
+        updateRowTitles()
+    }
+
+    private func selectedFormat() -> ExportFormat {
+        ExportFormat(rawValue: formatSegmented.selectedSegmentIndex) ?? .pdf
+    }
+
+    private func updateRowTitles() {
+        let fmtLabel = selectedFormat() == .pdf ? "PDF" : "Bild"
+        let currentAsset = selectedFormat() == .pdf ? "G15PDFGreen" : "G15ExportPageGreen"
+        exportCurrentButton.configure(
+            title: "Seite \(currentPageNumber) als \(fmtLabel) exportieren",
+            icon: makeRowIcon(assetName: currentAsset, fallbackSymbol: "doc.richtext"),
+            titleColor: AppTheme.ink,
+            showsChevron: false,
+            cornerRadius: 20
+        )
+        let allTitle = totalPages > 1
+            ? "Alle \(totalPages) Seiten als \(fmtLabel) exportieren"
+            : "Dokument als \(fmtLabel) exportieren"
+        exportAllButton.configure(
+            title: allTitle,
+            icon: makeRowIcon(assetName: "G15ExportAllGreen", fallbackSymbol: "square.stack"),
+            titleColor: AppTheme.ink,
+            showsChevron: false,
+            cornerRadius: 0
+        )
+        copyImageButton.configure(
+            title: "Seite \(currentPageNumber) als Bild kopieren",
+            icon: makeRowIcon(assetName: "G08CopyGreen", fallbackSymbol: "doc.on.doc"),
+            titleColor: AppTheme.ink,
+            showsChevron: false,
+            cornerRadius: 20
+        )
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
         guard w > 1 else { return }
-        titleLabel.frame = CGRect(x: 66, y: 15, width: max(1, w - 132), height: 38)
+        titleLabel.frame = CGRect(x: 60, y: 15, width: max(1, w - 120), height: 38)
         closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
+
+        let pad: CGFloat = 14
+        let listW = max(120, w - pad * 2)
+        formatSegmented.frame = CGRect(x: pad, y: 64, width: listW, height: 34)
+
+        let rowH: CGFloat = 52
+        let y0: CGFloat = 112
+        exportCurrentButton.setRestingFrame(CGRect(x: pad, y: y0, width: listW, height: rowH))
+        divider1.frame = CGRect(x: pad + 18, y: y0 + rowH - 0.5, width: max(20, listW - 36), height: 0.6)
+        exportAllButton.setRestingFrame(CGRect(x: pad, y: y0 + rowH, width: listW, height: rowH))
+        divider2.frame = CGRect(x: pad + 18, y: y0 + rowH * 2 - 0.5, width: max(20, listW - 36), height: 0.6)
+        copyImageButton.setRestingFrame(CGRect(x: pad, y: y0 + rowH * 2, width: listW, height: rowH))
+    }
+
+    @objc private func formatChanged() {
+        onInteraction?(formatSegmented, false)
+        updateRowTitles()
+    }
+
+    @objc private func exportCurrentTapped() {
+        onInteraction?(exportCurrentButton, exportCurrentButton.wasPressedByPencil)
+        let format = selectedFormat()
+        let anchor = exportCurrentButton
+        let cb = onExportCurrentPage
+        PopoverChrome.dismiss(self)
+        cb?(format, anchor)
+    }
+
+    @objc private func exportAllTapped() {
+        onInteraction?(exportAllButton, exportAllButton.wasPressedByPencil)
+        let format = selectedFormat()
+        let anchor = exportAllButton
+        let cb = onExportAllPages
+        PopoverChrome.dismiss(self)
+        cb?(format, anchor)
+    }
+
+    @objc private func copyImageTapped() {
+        onInteraction?(copyImageButton, copyImageButton.wasPressedByPencil)
+        let cb = onCopyCurrentPageImage
+        PopoverChrome.dismiss(self)
+        cb?()
     }
 
     @objc private func closeTapped() {

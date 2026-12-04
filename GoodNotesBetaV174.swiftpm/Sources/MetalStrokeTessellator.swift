@@ -2699,7 +2699,7 @@ enum MetalStrokeTessellator {
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
         let minorRatio: CGFloat = 1 - 0.68 * oval
-        let minEndTaper: CGFloat = max(0.32, 1.0 - tip * 0.62)
+        let minEndTaper: CGFloat = max(0.04, 1.0 - tip * 0.96)
 
         var tris: [MetalSolidVertex] = []
         if points.count == 1 {
@@ -2727,7 +2727,7 @@ enum MetalStrokeTessellator {
                                                  points[i].y - points[i - 1].y))
         }
         let total = length[length.count - 1]
-        let nominalCapLength = max(1.8, baseWidth * (0.45 + tip * 0.95))
+        let nominalCapLength = max(2.2, baseWidth * (0.55 + tip * 1.45))
         let effectiveCapLength = taperEnd
             ? min(nominalCapLength, max(1.5, total * 0.35))
             : nominalCapLength

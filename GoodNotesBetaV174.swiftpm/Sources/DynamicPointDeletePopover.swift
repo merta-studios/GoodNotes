@@ -530,7 +530,7 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     init(tabTitle: String) {
         self.initialTitle = tabTitle
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 248, height: 206)
+        preferredContentSize = CGSize(width: 268, height: 222)
     }
     required init?(coder: NSCoder) { fatalError("Use init(tabTitle:)") }
 
@@ -562,13 +562,15 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         configureActionButton(
             newWindowButton,
             title: "In neuem Fenster öffnen",
-            symbol: "macwindow.badge.plus",
+            assetName: "B03OpenInNewWindowGreen",
+            fallbackSymbol: "macwindow.badge.plus",
             color: AppTheme.ink,
             action: #selector(tappedNewWindow))
         configureActionButton(
             editDocButton,
             title: "Dokument bearbeiten",
-            symbol: "slider.horizontal.3",
+            assetName: "G15SettingsGreen",
+            fallbackSymbol: "slider.horizontal.3",
             color: AppTheme.ink,
             action: #selector(tappedEditDocument))
 
@@ -578,15 +580,29 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         configureActionButton(
             closeOthersButton,
             title: "Andere Tabs schließen",
-            symbol: "xmark.circle",
+            assetName: "G08DeleteRed",
+            fallbackSymbol: "xmark.circle",
             color: .systemRed,
             action: #selector(tappedCloseOthers))
+    }
+
+    private func scaledBlattwerkIcon(_ assetName: String, fallbackSymbol: String, color: UIColor) -> UIImage? {
+        let size: CGFloat = 20
+        if let raw = UIImage(named: assetName, in: .module, compatibleWith: traitCollection) {
+            return UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: size, height: size))
+            }.withRenderingMode(.alwaysOriginal)
+        }
+        return UIImage(systemName: fallbackSymbol,
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))?
+            .withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
     private func configureActionButton(
         _ button: AccessoryButton,
         title: String,
-        symbol: String,
+        assetName: String,
+        fallbackSymbol: String,
         color: UIColor,
         action: Selector
     ) {
@@ -596,9 +612,8 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         var attr = AttributedString(title)
         attr.font = AppTheme.futuraMedium(14)
         cfg.attributedTitle = attr
-        cfg.image = UIImage(systemName: symbol,
-                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold))
-        cfg.imagePadding = 9
+        cfg.image = scaledBlattwerkIcon(assetName, fallbackSymbol: fallbackSymbol, color: color)
+        cfg.imagePadding = 10
         button.configuration = cfg
         button.contentHorizontalAlignment = .leading
         button.restingColor = .clear
@@ -614,12 +629,12 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
-        titleField.frame = CGRect(x: 10, y: 10, width: max(60, w - 20), height: 38)
-        divider1.frame = CGRect(x: 10, y: 56, width: max(20, w - 20), height: 0.6)
-        newWindowButton.setRestingFrame(CGRect(x: 8, y: 62, width: max(40, w - 16), height: 40))
-        editDocButton.setRestingFrame(CGRect(x: 8, y: 104, width: max(40, w - 16), height: 40))
-        divider2.frame = CGRect(x: 10, y: 150, width: max(20, w - 20), height: 0.6)
-        closeOthersButton.setRestingFrame(CGRect(x: 8, y: 156, width: max(40, w - 16), height: 40))
+        titleField.frame = CGRect(x: 12, y: 12, width: max(60, w - 24), height: 38)
+        divider1.frame = CGRect(x: 12, y: 58, width: max(20, w - 24), height: 0.75)
+        newWindowButton.setRestingFrame(CGRect(x: 8, y: 64, width: max(40, w - 16), height: 42))
+        editDocButton.setRestingFrame(CGRect(x: 8, y: 108, width: max(40, w - 16), height: 42))
+        divider2.frame = CGRect(x: 12, y: 156, width: max(20, w - 24), height: 0.75)
+        closeOthersButton.setRestingFrame(CGRect(x: 8, y: 162, width: max(40, w - 16), height: 42))
     }
 
     @objc private func titleEditingChanged() {
