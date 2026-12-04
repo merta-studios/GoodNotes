@@ -1,14 +1,31 @@
-# GoodNotesBetaV165 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV166 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV165.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV165.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV166.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV166.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 166
+
+- **Statusleiste & Kaltstart-Navigation (`Info.plist`, `GoodNotesBetaV166App`, `NotebookView`):**
+  - Die System-Statusleiste (`UIStatusBarHidden = false`, `prefersStatusBarHidden = false`, kein `.statusBarHidden()`) ist wieder sichtbar.
+  - `FingerCanvasScrollView` hält UIKit-eigenes Pan/Pinch dauerhaft deaktiviert (`gestureRecognizerShouldBegin`, `didMoveToWindow`, `syncFingerScrollViewGeometry`, `shouldRecognizeSimultaneouslyWith`), sodass Zweifinger-Pan/Pinch ab dem allerersten Touch konsistent über `ownedPan`/`ownedPinch` läuft.
+- **Zoom-Ansicht (`ZoomViewFeature`, `NotebookView`, `MetalVectorCanvasView`):**
+  - Linke Rücksprunglinie (`clampMarginLine`) lässt sich über die gesamte Seitenbreite bis an den Mindestabstand zur rechten Linie verschieben.
+  - `restingFingerScrollViewInsets` und `ensureZoomBoxVisibleInOverview` führen auch bei voll herausgezoomtem Blatt zuverlässig nach; `metalZoomCanvasView` und `syncZoomAreaProjection` verhindern verfrühte Frame-Resets und Transaktions-Blanking.
+- **Textbox-Editing & Sidebar (`NotebookView`):**
+  - `ensureEditingCaretVisible` hält den Schreibcursor beim Tippen, Löschen und Bewegen in X und Y im sichtbaren Viewport.
+  - Schließen der Tastatur (`keyboardWillHideNotification`) übernimmt laufende Texteingaben direkt in `.textBoxEdit`.
+  - Sidebar-Öffnen/-Schließen richtet `metalClipView` und Lineal nach `canvasRect` aus und gleitet die Arbeitsfläche weich per `startOwnedGlide` ohne vorzeitiges Clipping.
+- **Vorlagen & Einstellungen (`TemplateSettingsWindows`, `MoreTemplatesOverlayView`, `EraserControls`):**
+  - Zulässiger Custom-Größenbereich `7,0–50,0 cm`; „Eigene Größe (cm)“-Felder sitzen zentriert unten und heben sich bei Warnungen weich an.
+  - `bodyScrollView` und `importScrollView` setzen `delaysContentTouches = false`, `AccessoryButton` hält kurzes Tap-Feedback mindestens `0,065 s` sichtbar.
+  - Drag-Sortierung in „Vorlagen bearbeiten“ (`updatePaperDropFeedback`) bleibt strikt innerhalb der jeweiligen Ursprungskategorie.
 
 ## Neu in Version 165
 

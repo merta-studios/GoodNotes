@@ -243,8 +243,9 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
     /// Called when the user edits the custom width/height (in mm).
     var onCustomEdited: ((Double, Double) -> Void)?
 
-    private static let minCM: Double = 2.0
-    private static let maxCM: Double = 60.0
+    private static let minCM: Double = 7.0
+    private static let maxCM: Double = 50.0
+    private var isWarningActive = false
 
     private var selected: PagePaperSize
     private var orientation: PageOrientation
@@ -282,6 +283,7 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
         customLabel.text = "Eigene Größe (cm)"
         customLabel.font = AppTheme.futuraMedium(12)
         customLabel.textColor = AppTheme.muted
+        customLabel.textAlignment = .center
         contentView.addSubview(customLabel)
 
         customTimesLabel.text = "×"
@@ -344,20 +346,35 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
                                 y: 6 + CGFloat(r) * (cellH + gap),
                                 width: cellW, height: cellH)
         }
-        let afterGrid = 6 + CGFloat(rows) * cellH + CGFloat(max(0, rows - 1)) * gap + 10
+        let afterGrid = 6 + CGFloat(rows) * cellH + CGFloat(max(0, rows - 1)) * gap + 8
+        let h = contentView.bounds.height
         customLabel.isHidden = false
         customTimesLabel.isHidden = false
         widthField.isHidden = false
         heightField.isHidden = false
-        customLabel.frame = CGRect(x: sideInset, y: afterGrid, width: w - sideInset * 2, height: 18)
         let fieldW: CGFloat = 88
-        widthField.frame = CGRect(x: sideInset, y: afterGrid + 21, width: fieldW, height: 34)
-        customTimesLabel.frame = CGRect(x: sideInset + fieldW, y: afterGrid + 21, width: 24, height: 34)
-        heightField.frame = CGRect(x: sideInset + fieldW + 24, y: afterGrid + 21,
+        let timesW: CGFloat = 24
+        let rowTotalW = fieldW * 2 + timesW
+        let rowStartX = floor((w - rowTotalW) * 0.5)
+        let warningReserve: CGFloat = isWarningActive ? 22 : 0
+        let bottomPad: CGFloat = 12
+        let fieldsY = max(afterGrid + 21, h - bottomPad - 34 - warningReserve)
+        let labelY = fieldsY - 21
+        customLabel.frame = CGRect(x: sideInset, y: labelY, width: w - sideInset * 2, height: 18)
+        widthField.frame = CGRect(x: rowStartX, y: fieldsY, width: fieldW, height: 34)
+        customTimesLabel.frame = CGRect(x: rowStartX + fieldW, y: fieldsY, width: timesW, height: 34)
+        heightField.frame = CGRect(x: rowStartX + fieldW + timesW, y: fieldsY,
                                    width: fieldW, height: 34)
-        warningRow.frame = CGRect(x: sideInset, y: afterGrid + 59, width: w - sideInset * 2, height: 18)
-        warningIcon.frame = CGRect(x: 0, y: 1, width: 16, height: 16)
-        warningLabel.frame = CGRect(x: 21, y: 0, width: max(40, warningRow.bounds.width - 21), height: 18)
+        let warnIconW: CGFloat = 16
+        let warnGap: CGFloat = 5
+        let maxWarnTextW = max(40, (w - sideInset * 2) - warnIconW - warnGap)
+        let measuredWarnW = ceil(warningLabel.sizeThatFits(CGSize(width: maxWarnTextW, height: 18)).width)
+        let warnContentW = min(w - sideInset * 2, warnIconW + warnGap + measuredWarnW)
+        warningRow.frame = CGRect(x: floor((w - warnContentW) * 0.5), y: fieldsY + 38,
+                                  width: warnContentW, height: 18)
+        warningIcon.frame = CGRect(x: 0, y: 1, width: warnIconW, height: 16)
+        warningLabel.frame = CGRect(x: warnIconW + warnGap, y: 0,
+                                    width: max(40, warnContentW - warnIconW - warnGap), height: 18)
         refreshCells()
     }
 
@@ -395,22 +412,34 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
     private func setWarning(_ message: String?, invalidWidth: Bool, invalidHeight: Bool) {
         widthField.layer.borderColor = invalidWidth ? UIColor.systemRed.withAlphaComponent(0.75).cgColor : UIColor.clear.cgColor
         heightField.layer.borderColor = invalidHeight ? UIColor.systemRed.withAlphaComponent(0.75).cgColor : UIColor.clear.cgColor
+        let wantsWarning = (message != nil)
+        let shiftChanged = (wantsWarning != isWarningActive)
+        isWarningActive = wantsWarning
         if let message {
             warningLabel.text = message
+            if shiftChanged {
+                contentView.setNeedsLayout()
+            }
             if warningRow.isHidden {
                 warningRow.isHidden = false
                 warningRow.alpha = 0
-                warningRow.transform = CGAffineTransform(translationX: 0, y: -3)
-                UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
-                    self.warningRow.alpha = 1
-                    self.warningRow.transform = .identity
-                }
+                warningRow.transform = CGAffineTransform(translationX: 0, y: 3)
             }
-        } else if !warningRow.isHidden {
-            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .curveEaseIn]) {
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.1,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutContent()
+                self.warningRow.alpha = 1
+                self.warningRow.transform = .identity
+            }
+        } else if !warningRow.isHidden || shiftChanged {
+            UIView.animate(withDuration: 0.20, delay: 0,
+                           usingSpringWithDamping: 0.88, initialSpringVelocity: 0.1,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutContent()
                 self.warningRow.alpha = 0
             } completion: { _ in
-                if self.warningRow.alpha == 0 { self.warningRow.isHidden = true }
+                if !self.isWarningActive { self.warningRow.isHidden = true }
             }
         }
     }
@@ -428,11 +457,11 @@ final class TemplateSizeWindow: TemplateSettingsWindow {
         if invalidW || invalidH {
             let msg: String
             if wTooSmall || hTooSmall {
-                msg = "Minimum ist 2,0 cm (Bereich: 2,0–60,0 cm)."
+                msg = "Minimum ist 7,0 cm (Bereich: 7,0–50,0 cm)."
             } else if wTooLarge || hTooLarge {
-                msg = "Maximum ist 60,0 cm (Bereich: 2,0–60,0 cm)."
+                msg = "Maximum ist 50,0 cm (Bereich: 7,0–50,0 cm)."
             } else {
-                msg = "Gültige Größe: 2,0 bis 60,0 cm."
+                msg = "Gültige Größe: 7,0 bis 50,0 cm."
             }
             setWarning(msg, invalidWidth: invalidW, invalidHeight: invalidH)
             return

@@ -760,7 +760,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // --- Single Vertical Scroll View (Browse & Edit) ---
         bodyScrollView.showsVerticalScrollIndicator = true
         bodyScrollView.alwaysBounceVertical = true
-        bodyScrollView.delaysContentTouches = true
+        bodyScrollView.delaysContentTouches = false
         bodyScrollView.canCancelContentTouches = true
         bodyScrollView.keyboardDismissMode = .onDrag
         bodyScrollView.delegate = self
@@ -936,6 +936,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         importScrollView.backgroundColor = AppTheme.surface
         importScrollView.showsVerticalScrollIndicator = true
         importScrollView.alwaysBounceVertical = true
+        importScrollView.delaysContentTouches = false
+        importScrollView.canCancelContentTouches = true
         importScrollView.keyboardDismissMode = .onDrag
         importScrollView.isHidden = true
         panel.addSubview(importScrollView)
@@ -2373,25 +2375,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func updatePaperDropFeedback(atPanelPoint dropPt: CGPoint) {
         guard let source = draggingPaperSource else { return }
-        let destEntry = categoryEntry(atPanelPoint: dropPt)
-        let targetCatID = destEntry?.categoryID
-        if targetCatID != highlightedDropCategoryID {
-            highlightedDropCategoryID = targetCatID
+        // Templates in "Vorlagen bearbeiten" reorder strictly within their own category:
+        // dragging into/over another category must NOT move or drop them there, and must
+        // allow continuing to hold and reorder smoothly along X inside their category.
+        if highlightedDropCategoryID != nil {
+            highlightedDropCategoryID = nil
             for entry in categoryEntries {
-                let isTarget = (entry.categoryID == targetCatID)
-                entry.containerView.backgroundColor = isTarget
-                    ? AppTheme.penSelection.withAlphaComponent(0.07)
-                    : .clear
+                entry.containerView.backgroundColor = .clear
             }
         }
         paperDropIndicatorView.isHidden = true
-        guard let destEntry else { return }
-
-        // Compute target slot index using slot geometry (cardW + gap) for flicker-free hysteresis.
-        let sidePad: CGFloat = 22
-        let slotStride: CGFloat = 112 + 12
-        let ptInScroll = panel.convert(dropPt, to: destEntry.cardsScroll)
-        let rawSlot = Int(floor((ptInScroll.x - sidePad + slotStride * 0.5) / slotStride))
 
         let currentCatID = source.categoryID
         guard let srcEntry = categoryEntries.first(where: { $0.categoryID == currentCatID }),
@@ -2399,47 +2392,25 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             return
         }
 
-        if destEntry.categoryID == currentCatID {
-            let clampedDest = max(0, min(max(0, destEntry.cards.count - 1), rawSlot))
-            guard clampedDest != srcIdx else { return }
-            let movedCard = destEntry.cards.remove(at: srcIdx)
-            destEntry.cards.insert(movedCard, at: clampedDest)
-            PageTemplateStore.shared.moveTemplate(
-                itemID: source.itemID,
-                fromCategory: currentCatID,
-                toCategory: currentCatID,
-                atIndex: clampedDest)
-            UISelectionFeedbackGenerator().selectionChanged()
-            UIView.animate(withDuration: 0.24, delay: 0,
-                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.2,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.layoutCardsHorizontally(in: destEntry)
-            }
-        } else {
-            // Live cross-category shift: immediately open an empty gap slot in `destEntry`
-            // and collapse the vacated gap in `srcEntry` with spring animation!
-            let clampedDest = max(0, min(destEntry.cards.count, rawSlot))
-            let movedCard = srcEntry.cards.remove(at: srcIdx)
-            movedCard.categoryID = destEntry.categoryID
-            movedCard.removeFromSuperview()
-            destEntry.cardsScroll.addSubview(movedCard)
-            destEntry.cards.insert(movedCard, at: clampedDest)
-            draggingPaperSource = (destEntry.categoryID, source.itemID, movedCard)
-            PageTemplateStore.shared.moveTemplate(
-                itemID: source.itemID,
-                fromCategory: currentCatID,
-                toCategory: destEntry.categoryID,
-                atIndex: clampedDest)
-            if selectedEditItemsByCategory[currentCatID]?.remove(source.itemID) != nil {
-                selectedEditItemsByCategory[destEntry.categoryID, default: []].insert(source.itemID)
-            }
-            UISelectionFeedbackGenerator().selectionChanged()
-            UIView.animate(withDuration: 0.24, delay: 0,
-                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.2,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.layoutCardsHorizontally(in: srcEntry)
-                self.layoutCardsHorizontally(in: destEntry)
-            }
+        // Compute target slot index using slot geometry (cardW + gap) for flicker-free hysteresis.
+        let sidePad: CGFloat = 22
+        let slotStride: CGFloat = 112 + 12
+        let ptInScroll = panel.convert(dropPt, to: srcEntry.cardsScroll)
+        let rawSlot = Int(floor((ptInScroll.x - sidePad + slotStride * 0.5) / slotStride))
+        let clampedDest = max(0, min(max(0, srcEntry.cards.count - 1), rawSlot))
+        guard clampedDest != srcIdx else { return }
+        let movedCard = srcEntry.cards.remove(at: srcIdx)
+        srcEntry.cards.insert(movedCard, at: clampedDest)
+        PageTemplateStore.shared.moveTemplate(
+            itemID: source.itemID,
+            fromCategory: currentCatID,
+            toCategory: currentCatID,
+            atIndex: clampedDest)
+        UISelectionFeedbackGenerator().selectionChanged()
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.2,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutCardsHorizontally(in: srcEntry)
         }
     }
 
@@ -3271,7 +3242,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func importCustomDimEdited() {
         func parseCM(_ text: String?) -> Double? {
             guard let t = text?.replacingOccurrences(of: ",", with: "."),
-                  let v = Double(t), v >= 2.0, v <= 60.0 else { return nil }
+                  let v = Double(t), v >= 7.0, v <= 50.0 else { return nil }
             return v * 10.0
         }
         if let w = parseCM(importCustomWField.text) { pendingImportDraft?.customWidthMM = w }
@@ -3299,7 +3270,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     @objc private func customDimensionEdited() {
         func parseCM(_ text: String?) -> Double? {
             guard let t = text?.replacingOccurrences(of: ",", with: "."),
-                  let v = Double(t), v >= 2.0, v <= 60.0 else { return nil }
+                  let v = Double(t), v >= 7.0, v <= 50.0 else { return nil }
             return v * 10.0
         }
         var changed = false

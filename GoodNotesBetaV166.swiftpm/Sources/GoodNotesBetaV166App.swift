@@ -2,12 +2,11 @@ import SwiftUI
 import UIKit
 
 @main
-struct GoodNotesBetaV165App: App {
+struct GoodNotesBetaV166App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
                 .ignoresSafeArea()
-                .statusBarHidden()
         }
     }
 }
@@ -26,7 +25,7 @@ private final class NotebookHostViewController: UIViewController {
     }
 
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
-    override var prefersStatusBarHidden: Bool { true }
+    override var prefersStatusBarHidden: Bool { false }
 }
 
 private struct NotebookSurface: UIViewControllerRepresentable {

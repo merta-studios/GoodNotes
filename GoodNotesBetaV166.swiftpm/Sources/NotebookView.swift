@@ -13542,11 +13542,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         if (gestureRecognizer === ownedPan && other === ownedPinch) ||
            (gestureRecognizer === ownedPinch && other === ownedPan) { return true }
-        if gestureRecognizer.view === fingerScrollView &&
-           (other === fingerScrollView.panGestureRecognizer ||
-            other === fingerScrollView.pinchGestureRecognizer) {
-            return true
-        }
         if let dockHold = dockHoldRecognizer,
            (gestureRecognizer === dockHold || other === dockHold) {
             let partner = (gestureRecognizer === dockHold) ? other : gestureRecognizer
@@ -14175,8 +14170,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if arrowheadBarPopover != nil { positionArrowheadBar() }
         refreshFloatingIcon()
         selectionOverlay.frame = bounds
-        layoutMetalCanvasHost()
-        syncRulerOverlayGeometry()
         screenshotOverlay?.frame = bounds
         imageCropOverlay?.frame = bounds
         createObjectOverlay?.frame = bounds
@@ -14320,6 +14313,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateHoverCursor()
         }
         syncFingerScrollViewGeometry()
+        layoutMetalCanvasHost()
+        syncRulerOverlayGeometry()
         updatePencilKitSurfaceGeometry()
         updateLaserVisibleRegion()
         updateSelectionOverlay()
@@ -15133,6 +15128,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateVisiblePassivePages(forceRefresh: false)
             updateHoverCursor()
             scheduleAdjacentPagePrewarm()
+            if isZoomViewActive {
+                syncZoomOverviewOverlay()
+                syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: true)
+            }
 
             if !isMetalEngineActive && incomingBridgeImage != nil && !isActivelyScrolling {
                 // V113 Zero-Flicker Safety Timer: Keep the bridge visible until the multi-core
@@ -15760,20 +15759,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                           y: canvasRect.minY - previousOrigin.y)
             let insets = restingFingerScrollViewInsets(for: currentZoom,
                                                        verticalOffset: preservedOffset.y)
-            let legalOffset = clampedFingerOffset(preservedOffset, for: insets, zoomScale: currentZoom)
+            // Keep the paper's horizontal alignment relative to the visible workspace
+            // center (`canvasRect.midX`): opening the left sidebar shifts the paper
+            // RIGHT by `+sidebarWidth / 2`; closing shifts it LEFT back to center.
+            let deltaMidX = canvasRect.midX - lastFingerCanvasRect.midX
+            let desiredShiftOffset = CGPoint(x: preservedOffset.x - deltaMidX,
+                                             y: preservedOffset.y)
+            let targetOffset = clampedFingerOffset(desiredShiftOffset, for: insets, zoomScale: currentZoom)
+            let shouldGlide = hasNativeLayoutAnimation &&
+                hypot(targetOffset.x - preservedOffset.x, targetOffset.y - preservedOffset.y) > 0.5
             UIView.performWithoutAnimation {
+                if shouldGlide {
+                    fingerScrollView.clipsToBounds = false
+                }
                 fingerScrollView.frame = canvasRect
+                fingerScrollView.minimumZoomScale = 0.5
+                fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
+                fingerScrollView.panGestureRecognizer.isEnabled = false
+                fingerScrollView.pinchGestureRecognizer?.isEnabled = false
                 fingerScrollView.contentInset = insets
-                fingerScrollView.contentOffset = legalOffset
+                fingerScrollView.contentOffset = shouldGlide ? preservedOffset : targetOffset
             }
             lastFingerCanvasRect = canvasRect
             lastFingerContentSize = docSize
             lastDocumentPageCount = pages.count
             lastSyncedTemplateVersion = documentTemplateVersion
             syncingFingerScrollView = false
-            // The normal live-state adopter updates paper, ink and overlays
-            // from one rectangle; there is no separate sidebar page animation.
-            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+            layoutMetalCanvasHost()
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: !shouldGlide)
+            if shouldGlide {
+                startOwnedGlide(toOffset: targetOffset, zoom: currentZoom, duration: 0.28)
+            }
             return
         }
         if !contentSizeChanged, shiftKind != .none, let oldOrigin = preservedScreenOrigin {
@@ -15812,6 +15828,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 fingerScrollView.frame = canvasRect
                 fingerScrollView.minimumZoomScale = 0.5
                 fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
+                fingerScrollView.panGestureRecognizer.isEnabled = false
+                fingerScrollView.pinchGestureRecognizer?.isEnabled = false
                 fingerScrollView.contentInset = insets
                 fingerScrollView.contentOffset = preservedOffset
             }
@@ -15845,6 +15863,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.frame = canvasRect
         fingerScrollView.minimumZoomScale = 0.5
         fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
+        fingerScrollView.panGestureRecognizer.isEnabled = false
+        fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         if contentSizeChanged {
             let activeLocal = layout.localRect(forPage: activePageIndex)
             pageSize = activeLocal.size
@@ -16033,11 +16053,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             zoomPanelCoverage = 0
         }
-        let botY = max(minBotY, edgeY + extra) + zoomPanelCoverage
-        // V163 / V164: When Zoom View is active, guarantee enough top/bottom reach
+        let botY = max(minBotY, edgeY + extra) + (zoomPanelCoverage > 0 ? zoomPanelCoverage + 48 : 0)
+        // V163 / V164 / V166: When Zoom View is active, guarantee enough top/bottom reach
         // so `ensureZoomBoxVisibleInOverview` can always glide any page's top or
-        // bottom line cleanly into the overview band above the Zoom View panel.
-        let zoomOverviewTopMin: CGFloat = zoomPanelCoverage > 0 ? max(0, (canvasRect.height - zoomPanelCoverage) * 0.55) : 0
+        // bottom line cleanly into the overview band above the Zoom View panel even when zoomed out.
+        let zoomOverviewTopMin: CGFloat = zoomPanelCoverage > 0
+            ? max(0, (canvasRect.height - zoomPanelCoverage) * 0.90)
+            : 0
         let finalTopY = max(topY, zoomOverviewTopMin)
         // V89: Reserve keyboard height in bottom inset so Text editing can pan
         // the canvas upward without EVER zooming.
@@ -16450,7 +16472,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         applyOwnedFrame(offset: cur, zoom: curZ)
         if rawT >= 1.0 {
             stopOwnedGlide()
+            if !fingerScrollView.clipsToBounds {
+                fingerScrollView.clipsToBounds = true
+            }
             finishMetalCompositingNavigation()
+            layoutMetalCanvasHost()
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
             settleFingerScrollViewInsets(animated: false)
             restoreSelectionAfterNavigationIfSettled()
@@ -16871,6 +16897,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         guard scrollView === fingerScrollView else { return }
+        if ownedNavigationActive || ownedMotionLink != nil || ownedGlideLink != nil {
+            scrollView.panGestureRecognizer.isEnabled = false
+            scrollView.pinchGestureRecognizer?.isEnabled = false
+            return
+        }
         // A new gesture always wins: any pending settle is simply forgotten.
         cancelPaperMotionForGesture()
         fingerGestureExceededLimits = false
@@ -16897,6 +16928,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         guard scrollView === fingerScrollView, !ownedApplyingFrame, !syncingFingerScrollView else { return }
+        if ownedNavigationActive || ownedMotionLink != nil || ownedGlideLink != nil {
+            scrollView.panGestureRecognizer.isEnabled = false
+            scrollView.pinchGestureRecognizer?.isEnabled = false
+            return
+        }
         // A new gesture always wins: any pending settle is simply forgotten.
         cancelPaperMotionForGesture()
         fingerGestureExceededLimits = false
@@ -18342,7 +18378,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// canvas at a fixed overscan frame. Neither value changes during a gesture.
     private func layoutMetalCanvasHost() {
         guard isMetalEngineActive else { return }
-        let clip = canvasRect
+        let clip: CGRect
+        if !fingerScrollView.clipsToBounds {
+            clip = CGRect(x: 0, y: canvasRect.minY, width: bounds.width, height: canvasRect.height)
+        } else {
+            clip = canvasRect
+        }
         if metalClipView.frame != clip {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -18777,7 +18818,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             metalCanvasView.requestRender(syncWithTransaction: syncWithTransaction)
         }
         if isZoomViewActive && zoomViewPanel.metalZoomCanvasView.scene === metalPageScene {
-            zoomViewPanel.metalZoomCanvasView.requestRender(syncWithTransaction: syncWithTransaction)
+            zoomViewPanel.metalZoomCanvasView.requestRender(syncWithTransaction: false)
         }
     }
 
@@ -25148,10 +25189,16 @@ private final class FingerCanvasScrollView: UIScrollView {
     var allowsPencilScrolling = false
     var shouldClaimDirectTouchAtPoint: ((CGPoint) -> Bool)?
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        panGestureRecognizer.isEnabled = false
+        pinchGestureRecognizer?.isEnabled = false
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer ||
            gestureRecognizer === pinchGestureRecognizer {
-            if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return false }
+            return false
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
@@ -28555,7 +28602,7 @@ extension NotebookView: UITextViewDelegate {
             nativePaperMotionActive || settlingFingerScrollInsets ||
             (attempt > 0 && isZoomAreaDrawing)
         guard !motionBlocked, pageSize.width > 0, canvasRect.height > 0 else {
-            if motionBlocked, attempt < 40 {
+            if motionBlocked, attempt < 80 {
                 let nextAttempt = isZoomAreaDrawing ? attempt : (attempt + 1)
                 if !zoomBoxVisibilityRetryPending {
                     zoomBoxVisibilityRetryPending = true
@@ -28571,6 +28618,8 @@ extension NotebookView: UITextViewDelegate {
             return
         }
         zoomBoxVisibilityRetryPending = false
+        let useAnimation = animated || zoomBoxPendingVisibilityAnimated
+        zoomBoxPendingVisibilityAnimated = false
         layoutIfNeeded()
         zoomViewPanel.layoutIfNeeded()
 
@@ -28640,7 +28689,7 @@ extension NotebookView: UITextViewDelegate {
               hypot(finalTarget.x - fingerScrollView.contentOffset.x,
                     finalTarget.y - fingerScrollView.contentOffset.y) >= 1.0 else { return }
 
-        if animated {
+        if useAnimation {
             // V163 / V164: Use the unified DisplayLink glide (`applyOwnedFrame`) so overview
             // auto-scroll never fights UIKit/PaperMotionCoordinator or fails at full zoom-out.
             syncingFingerScrollView = true
@@ -29387,8 +29436,9 @@ extension NotebookView: UITextViewDelegate {
             zoomProjectionPageIndex = primaryIdx
             zoomProjectionRevision = targetRev
             zoomProjectionStrokeCount = pages[primaryIdx].strokes.count
+            let syncZoomTx = zoomOverviewGestureActive || zoomPanelGestureActive || zoomAreaSettleLink != nil
             zoomViewPanel.metalZoomCanvasView.updatePageScreenFrame(
-                pageScreenRect, syncWithTransaction: true
+                pageScreenRect, syncWithTransaction: syncZoomTx
             )
             return
         }
@@ -30234,7 +30284,7 @@ extension NotebookView: UITextViewDelegate {
         } else {
             textEditorView.selectedRange = NSRange(location: textLen, length: 0)
         }
-        ensureEditingTextBoxVisibleAboveKeyboard(animated: true)
+        ensureEditingCaretVisible(animated: true)
     }
 
     private func syncLiveTextEditorStyle(from stroke: InkStroke, preserveRange: Bool) {
@@ -30491,17 +30541,25 @@ extension NotebookView: UITextViewDelegate {
             fingerScrollView.contentInset = updatedInsets
         }
         syncingFingerScrollView = false
-        if editingTextStrokeID != nil && overlap > 0 {
-            ensureEditingTextBoxVisibleAboveKeyboard(animated: true)
+        if editingTextStrokeID != nil {
+            ensureEditingCaretVisible(animated: true)
         }
         if !selectedIDs.isEmpty { layoutSelectionControls() }
         if penPanel != nil { layoutPenPanel(animated: true) }
     }
 
     @objc private func handleKeyboardWillHide(_ notification: Notification) {
-        guard activeKeyboardHeight > 0 else { return }
-        activeKeyboardHeight = 0
-        settleFingerScrollViewInsets(animated: true)
+        let wasEditingText = (editingTextStrokeID != nil)
+        if activeKeyboardHeight > 0 {
+            activeKeyboardHeight = 0
+            settleFingerScrollViewInsets(animated: true)
+        }
+        if wasEditingText && notification.name == UIResponder.keyboardWillHideNotification {
+            // Closing the keyboard during Lasso text editing automatically switches to
+            // `.textBoxEdit` (Textfeld-verändern-Modus).
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+            return
+        }
         if !selectedIDs.isEmpty { layoutSelectionControls() }
         if penPanel != nil { layoutPenPanel(animated: true) }
     }
@@ -30558,16 +30616,96 @@ extension NotebookView: UITextViewDelegate {
             y: pageSize.height * currentZoom / 2 - (canvasRect.height / 2 + targetPanY))
         let clamped = clampedFingerOffset(desiredOffset, for: insets, zoomScale: currentZoom)
         if animated {
-            UIView.animate(withDuration: 0.25, delay: 0,
-                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-                self.fingerScrollView.contentOffset = clamped
-                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: false)
-            } completion: { [weak self] _ in
-                guard let self else { return }
-                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
+            startOwnedGlide(toOffset: clamped, zoom: currentZoom, duration: 0.24)
+        } else {
+            applyOwnedFrame(offset: clamped, zoom: currentZoom)
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+        }
+    }
+
+    /// Scrolls `fingerScrollView` minimally in X and Y so the active text box's
+    /// typing cursor (caret) remains comfortably inside the visible unobstructed
+    /// viewport on every keystroke, deletion, or selection move.
+    private func ensureEditingCaretVisible(animated: Bool) {
+        guard let id = editingTextStrokeID,
+              indexOfStroke(withID: id) != nil,
+              !textEditorContainer.isHidden,
+              pageSize.width > 0, canvasRect.height > 0 else { return }
+        textEditorContainer.layoutIfNeeded()
+        textEditorView.layoutIfNeeded()
+        let caretRectInSelf: CGRect
+        if let sel = textEditorView.selectedTextRange {
+            let localCaret = textEditorView.caretRect(for: sel.end)
+            if !localCaret.isNull && !localCaret.isInfinite &&
+               localCaret.minX.isFinite && localCaret.minY.isFinite &&
+               localCaret.height > 0 {
+                caretRectInSelf = textEditorView.convert(localCaret, to: self)
+            } else {
+                caretRectInSelf = textEditorContainer.frame
             }
         } else {
-            fingerScrollView.setContentOffset(clamped, animated: false)
+            caretRectInSelf = textEditorContainer.frame
+        }
+        guard caretRectInSelf.minX.isFinite && caretRectInSelf.minY.isFinite else { return }
+
+        let safeLeft = activeSidebarWidth + 20
+        let safeRight = max(safeLeft + 40, bounds.width - 20)
+        let topBarPad = compactStickyActive ? barHeight : 0
+        let safeTop = canvasRect.minY + topBarPad + 18
+        let bottomBound = activeKeyboardHeight > 0
+            ? (bounds.maxY - activeKeyboardHeight - 24)
+            : (bounds.maxY - max(safeAreaInsets.bottom, 18) - 24)
+        let safeBottom = max(safeTop + 32, bottomBound)
+
+        var dx: CGFloat = 0
+        if caretRectInSelf.minX < safeLeft {
+            dx = caretRectInSelf.minX - safeLeft
+        } else if caretRectInSelf.maxX > safeRight {
+            dx = caretRectInSelf.maxX - safeRight
+        }
+
+        var dy: CGFloat = 0
+        if caretRectInSelf.minY < safeTop {
+            dy = caretRectInSelf.minY - safeTop
+        } else if caretRectInSelf.maxY > safeBottom {
+            dy = caretRectInSelf.maxY - safeBottom
+        }
+
+        guard abs(dx) > 0.5 || abs(dy) > 0.5 else { return }
+
+        let currentZoom = min(max(1, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let rawTarget = CGPoint(
+            x: fingerScrollView.contentOffset.x + dx,
+            y: fingerScrollView.contentOffset.y + dy)
+        let insets = restingFingerScrollViewInsets(for: currentZoom, verticalOffset: rawTarget.y)
+        let clamped = clampedFingerOffset(rawTarget, for: insets, zoomScale: currentZoom)
+        guard hypot(clamped.x - fingerScrollView.contentOffset.x,
+                    clamped.y - fingerScrollView.contentOffset.y) > 0.5 else { return }
+        if animated, ownedGlideLink != nil,
+           hypot(ownedGlideTargetOffset.x - clamped.x,
+                 ownedGlideTargetOffset.y - clamped.y) < 1.0 {
+            return
+        }
+
+        if paperMotionOwnsConsumers || paperMotion.isAnimating {
+            paperMotionOwnsConsumers = false
+            paperMotionPageJump = false
+            isAnimatingPageJump = false
+            settlingFingerScrollInsets = false
+            fingerInsetSettleRetry?.invalidate()
+            fingerInsetSettleRetry = nil
+            fingerInsetSettleRetryCount = 0
+            paperMotion.cancel()
+        }
+        syncingFingerScrollView = true
+        UIView.performWithoutAnimation {
+            fingerScrollView.contentInset = insets
+        }
+        syncingFingerScrollView = false
+        if animated {
+            startOwnedGlide(toOffset: clamped, zoom: currentZoom, duration: 0.20)
+        } else {
+            applyOwnedFrame(offset: clamped, zoom: currentZoom)
             adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
         }
     }
@@ -30579,7 +30717,7 @@ extension NotebookView: UITextViewDelegate {
         recomputeEditingTextBoxGeometry()
         layoutActiveTextEditor()
         selectionBar.setColors(selectedColorsForSelectionBar())
-        ensureEditingTextBoxVisibleAboveKeyboard(animated: true)
+        ensureEditingCaretVisible(animated: true)
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
@@ -30588,6 +30726,9 @@ extension NotebookView: UITextViewDelegate {
               let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
               let data = page.strokes[idx].textData else { return }
         let sel = textView.selectedRange
+        if sel.length == 0 {
+            ensureEditingCaretVisible(animated: true)
+        }
         let totalLen = (data.text as NSString).length
         if sel.length == 0 {
             // Sync active typing formatting from the character immediately preceding the caret.

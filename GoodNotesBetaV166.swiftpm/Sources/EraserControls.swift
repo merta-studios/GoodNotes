@@ -20,6 +20,8 @@ class AccessoryButton: UIButton {
     /// so pill buttons stay perfectly rounded during hover, highlight, and press-scale animations!
     var usesCapsuleCorners = false { didSet { setNeedsLayout() } }
     var onPressedChange: (() -> Void)?
+    private var lastPressAnimationTime: CFTimeInterval = 0
+    private var pendingReleaseWork: DispatchWorkItem?
 
     /// Transform-safe layout setter: updates `bounds` and `center` instead of
     /// `frame`, so laying out a superview while `transform != .identity` (e.g.
@@ -76,6 +78,31 @@ class AccessoryButton: UIButton {
     }
 
     private func refreshSurface(animated: Bool = false) {
+        let now = CACurrentMediaTime()
+        if isHighlighted {
+            pendingReleaseWork?.cancel()
+            pendingReleaseWork = nil
+            lastPressAnimationTime = now
+        } else if animated && animatePressScale && window != nil && pendingReleaseWork == nil {
+            let elapsed = now - lastPressAnimationTime
+            let minHold: CFTimeInterval = 0.065
+            if elapsed < minHold {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.pendingReleaseWork = nil
+                    if !self.isHighlighted {
+                        self.applySurfaceState(animated: true)
+                    }
+                }
+                pendingReleaseWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + (minHold - elapsed), execute: work)
+                return
+            }
+        }
+        applySurfaceState(animated: animated)
+    }
+
+    private func applySurfaceState(animated: Bool) {
         let color: UIColor = !highlightsSurface ? restingColor :
             isHighlighted ? (pressedSurfaceColor ?? AppTheme.pressed) :
             isSelectedMode ? (selectedSurfaceColor ?? AppTheme.selected) :

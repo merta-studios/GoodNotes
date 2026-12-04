@@ -140,8 +140,10 @@ final class MetalVectorCanvasView: UIView {
         if syncWithTransaction {
             let rendered = renderNow(syncWithTransaction: true)
             if !rendered {
-                pageScreenFrame = previous
-                backdropValid = false
+                if previous.width > 1 && previous.height > 1 {
+                    pageScreenFrame = previous
+                    backdropValid = false
+                }
             }
             return rendered
         }
