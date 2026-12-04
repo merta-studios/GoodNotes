@@ -67,7 +67,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // locked to the modal.
         if penPanel != nil, !penBubble.isHidden, penBubble.frame.contains(point),
            activeModalOverlay != nil {
-            return penBubble.hitTest(point, with: event) ?? penBubble
+            let localBubble = penBubble.convert(point, from: self)
+            return penBubble.hitTest(localBubble, with: event) ?? penBubble
         }
         // V99 (#7): While a large modal overlay is open, route ALL hit-tests exclusively
         // inside that modal so ZERO background bars, tools, or canvas can respond.
@@ -409,6 +410,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var penAnchorPointInSelf: CGPoint?
     private var penPreferredEdge: DockEdge?
     private var addPageOpenedFromSidebar = false
+    private var copiedPage: NotebookPage?
+    private var copiedPagePasteboardGen: Int = -1
+    private static let copiedPagePasteboardType = "de.mertastudios.goodnotes.copied-page"
 
     // V96 (#12) & V97 (#15): Live Forms shape & dynamic line creation state
     private weak var activeFormsTouch: UITouch?
@@ -1898,7 +1902,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.activeSelectionSubmenuView != nil ||
                 (self.isSidebarOpen && self.sidebarPresentedAsSheet)
             if touch.type == .pencil && hasAnyPopup &&
-               self.canvasRect.contains(point) &&
+               (self.canvasRect.contains(point) || (self.pagesWindowOverlay != nil && self.penPanel is SidebarPageMenuPopoverViewController)) &&
                !self.draggingFloating {
                 self.consumedWindowTouches.insert(touch)
                 self.dismissAllOpenPopovers(animated: true, restorePreparedTool: true)
@@ -3392,38 +3396,57 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return UIImage(systemName: fallbackSymbol)
     }
 
-    private func refreshImageAddMenu() {
-        var actions: [UIAction] = [
-            UIAction(title: "Fotos",
-                     image: scaledMenuAsset("B03ImageGreen", fallbackSymbol: "photo.on.rectangle")) { [weak self] _ in
-                self?.openSystemPhotoPicker()
-            },
-            UIAction(title: "Kamera",
-                     image: scaledMenuAsset("B03CameraGreen", fallbackSymbol: "camera")) { [weak self] _ in
-                self?.openSystemCamera()
-            },
-            UIAction(title: "Dokument scannen",
-                     image: scaledMenuAsset("B03ScanDocumentGreen", fallbackSymbol: "doc.viewfinder")) { [weak self] _ in
-                self?.openDocumentScanner()
-            },
-            UIAction(title: "Dateien",
-                     image: scaledMenuAsset("B03FileGreen", fallbackSymbol: "folder")) { [weak self] _ in
-                self?.openFilesImagePicker()
-            },
-            UIAction(title: "Zwischenablage",
-                     image: scaledMenuAsset("B01Paste", fallbackSymbol: "doc.on.clipboard")) { [weak self] _ in
-                self?.insertImageFromClipboard()
-            }
-        ]
-        #if canImport(ImagePlayground)
-        if #available(iOS 18.2, *), ImagePlaygroundViewController.isAvailable {
-            let icon = scaledMenuAsset("B03AIImagePlaygroundGreen", fallbackSymbol: "sparkles")
-            actions.append(UIAction(title: "Playground", image: icon) { [weak self] _ in
-                self?.openImagePlayground()
-            })
+    private func canInsertImageFromClipboard() -> Bool {
+        let pb = UIPasteboard.general
+        let items = pb.items
+        guard items.count == 1, pb.itemProviders.count <= 1 else { return false }
+        let item = items[0]
+        if Self.clipboardItemHasVideo(item) || Self.clipboardItemHasGIF(item) || item[UTType.pdf.identifier] != nil {
+            return false
         }
-        #endif
-        preparedPanelAdd.menu = UIMenu(title: "", children: actions)
+        return Self.extractStaticImage(from: item) != nil || pb.image != nil
+    }
+
+    private func refreshImageAddMenu() {
+        let deferred = UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self else {
+                completion([])
+                return
+            }
+            var actions: [UIAction] = [
+                UIAction(title: "Fotos",
+                         image: self.scaledMenuAsset("B03ImageGreen", fallbackSymbol: "photo.on.rectangle")) { [weak self] _ in
+                    self?.openSystemPhotoPicker()
+                },
+                UIAction(title: "Kamera",
+                         image: self.scaledMenuAsset("B03CameraGreen", fallbackSymbol: "camera")) { [weak self] _ in
+                    self?.openSystemCamera()
+                },
+                UIAction(title: "Dokument scannen",
+                         image: self.scaledMenuAsset("B03ScanDocumentGreen", fallbackSymbol: "doc.viewfinder")) { [weak self] _ in
+                    self?.openDocumentScanner()
+                },
+                UIAction(title: "Dateien",
+                         image: self.scaledMenuAsset("B03FileGreen", fallbackSymbol: "folder")) { [weak self] _ in
+                    self?.openFilesImagePicker()
+                },
+                UIAction(title: "Zwischenablage",
+                         image: self.scaledMenuAsset("B01Paste", fallbackSymbol: "doc.on.clipboard"),
+                         attributes: self.canInsertImageFromClipboard() ? [] : [.disabled]) { [weak self] _ in
+                    self?.insertImageFromClipboard()
+                }
+            ]
+            #if canImport(ImagePlayground)
+            if #available(iOS 18.2, *), ImagePlaygroundViewController.isAvailable {
+                let icon = self.scaledMenuAsset("B03AIImagePlaygroundGreen", fallbackSymbol: "sparkles")
+                actions.append(UIAction(title: "Playground", image: icon) { [weak self] _ in
+                    self?.openImagePlayground()
+                })
+            }
+            #endif
+            completion(actions)
+        }
+        preparedPanelAdd.menu = UIMenu(title: "", children: [deferred])
         preparedPanelAdd.showsMenuAsPrimaryAction = true
     }
 
@@ -4019,6 +4042,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pagesSidebar.onToggleBookmark = { [weak self] index in
             self?.toggleBookmark(at: index)
         }
+        pagesSidebar.onRequestPageMenu = { [weak self] index, cardView, chevronView in
+            self?.presentSidebarPageMenu(for: index, cardView: cardView, chevronView: chevronView)
+        }
         insertSubview(pagesSidebar, belowSubview: barContainer)
         bringSubviewToFront(hoverOverlay)
     }
@@ -4152,26 +4178,128 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if visibleTarget != activePageIndex {
             switchActivePage(to: visibleTarget, scrollToVisible: false)
         }
-        confirm("Seite leeren", detail: "Möchtest du wirklich alles auf dieser Seite entfernen? Das kannst rückgängig gemacht werden!") { [weak self] in
+        confirmAndClearPage(at: visibleTarget) { [weak self] in
+            self?.closePopover()
+        }
+    }
+
+    private func confirmAndClearPage(at index: Int, onCleared: (() -> Void)? = nil) {
+        guard pages.indices.contains(index) else { return }
+        confirm("Seite leeren", detail: "Möchtest du wirklich alles auf dieser Seite entfernen? Das kann rückgängig gemacht werden!") { [weak self] in
             guard let self else { return }
-            let clearIdx = self.mostVisiblePageIndex()
-            if clearIdx != self.activePageIndex {
-                self.switchActivePage(to: clearIdx, scrollToVisible: false)
+            self.clearPage(at: index)
+            onCleared?()
+        }
+    }
+
+    private func clearPage(at index: Int) {
+        guard pages.indices.contains(index), !pages[index].strokes.isEmpty else { return }
+        if editingTextStrokeID != nil {
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+        }
+        if !selectedIDs.isEmpty { clearSelection() }
+        let before = pages[index].strokes
+        pages[index].strokes.removeAll()
+        pageRevisions[index] &+= 1
+        pageRenderCache.invalidate(pageIndex: index)
+        zoomBakedPageCache.removeValue(forKey: index)
+        undoStack.append(HistoryEntry(pageIndex: index, before: before, after: []))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        if index == activePageIndex {
+            pencilKitModelRevision &+= 1
+            rebuildStrokeIndex()
+            inkLayerCount = 0
+            invalidateInkLayers()
+            if pencilKitProjection.superview != nil {
+                pencilKitProjection.setCommitted(
+                    [],
+                    revision: pencilKitModelRevision,
+                    force: true,
+                    allowsHighResolutionRefresh: true)
+                pencilKitProjectionRevision = pencilKitModelRevision
+                updatePencilKitSurfaceGeometry()
             }
-            guard !self.page.strokes.isEmpty else { return }
-            let before = self.page.strokes
-            self.page.strokes.removeAll()
-            self.invalidateInkLayers()
-            self.rebuildInkLayers()
-            self.clearSelection()
-            self.undoStack.append(HistoryEntry(pageIndex: self.activePageIndex, before: before, after: []))
-            if self.undoStack.count > 30 { self.undoStack.removeFirst() }
-            self.redoStack.removeAll()
-            self.updateHistoryButtons()
-            self.invalidateInk(self.bounds)
-            self.updateHoverCursor()
-            self.closePopover()
-            if self.isZoomViewActive { self.refreshZoomViewSlice(immediate: true) }
+            if isMetalEngineActive {
+                metalPageScene.setCommittedStrokes([], aspect: page.template.aspectRatio)
+                renderMetalCanvases(syncWithTransaction: true)
+            }
+            invalidateInk(bounds)
+            if isZoomViewActive { refreshZoomViewSlice(immediate: true) }
+        } else {
+            updateVisiblePassivePages(forceRefresh: true)
+        }
+        updateHistoryButtons()
+        updateHoverCursor()
+        refreshPagesSidebar(scrollToActive: false)
+    }
+
+    private func deleteObjects(in categories: Set<PageObjectCategory>, onPageAt index: Int) {
+        guard !categories.isEmpty, pages.indices.contains(index) else { return }
+        if editingTextStrokeID != nil {
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+        }
+        if !selectedIDs.isEmpty { clearSelection() }
+        let before = pages[index].strokes
+        let removedNoteIDs: Set<UUID> = categories.contains(.notes)
+            ? Set(before.filter(\.isNote).map(\.id))
+            : []
+        let after = before.filter { stroke in
+            if let cat = PageObjectCategory.category(of: stroke), categories.contains(cat) { return false }
+            if let parent = stroke.noteParent, removedNoteIDs.contains(parent) { return false }
+            return true
+        }
+        guard after.count != before.count else { return }
+        pages[index].strokes = after
+        pageRevisions[index] &+= 1
+        pageRenderCache.invalidate(pageIndex: index)
+        zoomBakedPageCache.removeValue(forKey: index)
+        undoStack.append(HistoryEntry(pageIndex: index, before: before, after: after))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        if index == activePageIndex {
+            pencilKitModelRevision &+= 1
+            rebuildStrokeIndex()
+            inkLayerCount = after.count
+            invalidateInkLayers()
+            if pencilKitProjection.superview != nil {
+                pencilKitProjection.setCommitted(
+                    displayedPencilKitStrokes(),
+                    revision: pencilKitModelRevision,
+                    force: true,
+                    allowsHighResolutionRefresh: true)
+                pencilKitProjectionRevision = pencilKitModelRevision
+                updatePencilKitSurfaceGeometry()
+            }
+            if isMetalEngineActive {
+                metalPageScene.setCommittedStrokes(after, aspect: page.template.aspectRatio)
+                renderMetalCanvases(syncWithTransaction: true)
+            }
+            invalidateInk(bounds)
+            if isZoomViewActive { refreshZoomViewSlice(immediate: true) }
+        } else {
+            updateVisiblePassivePages(forceRefresh: true)
+        }
+        updateHistoryButtons()
+        updateHoverCursor()
+        refreshPagesSidebar(scrollToActive: false)
+    }
+
+    private func confirmAndDeletePage(at index: Int) {
+        guard pages.count > 1, pages.indices.contains(index) else { return }
+        let presenter = hostViewController ?? window?.rootViewController
+        let alert = UIAlertController(
+            title: "Seite \(index + 1) in den Papierkorb legen?",
+            message: "Du kannst diese Aktion jederzeit rückgängig machen.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "In den Papierkorb", style: .destructive) { [weak self] _ in
+            self?.deletePage(at: index)
+        })
+        if let presenter {
+            presenter.present(alert, animated: true)
+        } else {
+            deletePage(at: index)
         }
     }
 
@@ -6002,10 +6130,50 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return true
     }
 
+    private func cancelActiveScrollAnimationsForDocumentMutation() {
+        if ownedNavigationActive {
+            let safeZoom = min(effectiveMaximumZoom, max(effectiveMinimumZoom, fingerScrollView.zoomScale))
+            let safeOffset = ownedLimits(safeZoom, fingerScrollView.contentOffset)
+            applyOwnedFrame(offset: safeOffset, zoom: safeZoom)
+            stopOwnedMotion()
+            finishMetalCompositingNavigation()
+        } else if ownedMotionLink != nil {
+            stopOwnedMotion()
+        }
+        if ownedGlideLink != nil {
+            stopOwnedGlide()
+            metalCompositingNavigation = false
+            if metalCanvasView.transform != .identity { setMetalCanvasTransform(.identity) }
+            if !fingerScrollView.clipsToBounds { fingerScrollView.clipsToBounds = true }
+            layoutMetalCanvasHost()
+        }
+        cancelPaperMotionForGesture()
+        stopMetalPresentationTracking()
+        metalCompositingNavigation = false
+    }
+
+    private func recomputePanForActivePage() {
+        guard basePageWidth > 0, canvasRect.width > 0, pages.indices.contains(activePageIndex) else { return }
+        let layout = documentLayout
+        let docSize = layout.contentSize
+        let z = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
+        let localRect = layout.localRect(forPage: activePageIndex)
+        let targetCenterY = localRect.midY * z
+        let rawOffsetY = targetCenterY - canvasRect.height * 0.5
+        let desiredX = docSize.width * z * 0.5 - (canvasRect.width * 0.5 + pan.x)
+        let insets = restingFingerScrollViewInsets(for: z, verticalOffset: rawOffsetY)
+        let clamped = clampedFingerOffset(CGPoint(x: desiredX, y: rawOffsetY), for: insets, zoomScale: z)
+        pan = CGPoint(
+            x: docSize.width * z * 0.5 - (canvasRect.width * 0.5 + clamped.x),
+            y: docSize.height * z * 0.5 - (canvasRect.height * 0.5 + clamped.y))
+        gesturePan = pan
+    }
+
     private func performUndo(steps: Int) {
         guard activePencil == nil, steps > 0, !undoStack.isEmpty else { return }
         dismissBar3Windows()
         clearSelection()
+        cancelActiveScrollAnimationsForDocumentMutation()
         var targetPage = activePageIndex
         let beforeActive = page.strokes
         var affectedPages: Set<Int> = []
@@ -6064,6 +6232,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let newActiveSize = displaySize(for: tpl)
             if newActiveSize.width > 1 { pageSize = newActiveSize }
             activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
+            recomputePanForActivePage()
             syncFingerScrollViewGeometry()
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
@@ -6074,6 +6243,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 force: true,
                 allowsHighResolutionRefresh: true)
             pencilKitProjectionRevision = pencilKitModelRevision
+            if isMetalEngineActive {
+                metalPageScene.setCommittedStrokes(page.strokes, aspect: tpl.aspectRatio)
+                renderMetalCanvases(syncWithTransaction: true)
+            }
             updatePencilKitSurfaceGeometry()
             updateVisiblePassivePages(forceRefresh: true)
             updateHistoryButtons()
@@ -6086,8 +6259,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         if targetPage != activePageIndex {
-            switchActivePage(to: targetPage, scrollToVisible: true)
             if templateChanged { syncFingerScrollViewGeometry() }
+            switchActivePage(to: targetPage, scrollToVisible: true)
         } else {
             if templateChanged {
                 let tpl = pages[activePageIndex].template
@@ -6096,6 +6269,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let newActiveSize = displaySize(for: tpl)
                 if newActiveSize.width > 1 { pageSize = newActiveSize }
                 activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
+                recomputePanForActivePage()
                 syncFingerScrollViewGeometry()
             }
             pencilKitModelRevision &+= 1
@@ -6122,6 +6296,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if templateChanged {
                     pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
                                                      allowsHighResolutionRefresh: true)
+                }
+                if isMetalEngineActive {
+                    if templateChanged {
+                        metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
+                    }
+                    renderMetalCanvases(syncWithTransaction: true)
                 }
             } else {
                 let dirty = changedRegion(before: beforeActive, after: page.strokes)
@@ -6151,6 +6331,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard activePencil == nil, steps > 0, !redoStack.isEmpty else { return }
         dismissBar3Windows()
         clearSelection()
+        cancelActiveScrollAnimationsForDocumentMutation()
         var targetPage = activePageIndex
         let beforeActive = page.strokes
         var affectedPages: Set<Int> = []
@@ -6210,6 +6391,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let newActiveSize = displaySize(for: tpl)
             if newActiveSize.width > 1 { pageSize = newActiveSize }
             activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
+            recomputePanForActivePage()
             syncFingerScrollViewGeometry()
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
@@ -6220,6 +6402,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 force: true,
                 allowsHighResolutionRefresh: true)
             pencilKitProjectionRevision = pencilKitModelRevision
+            if isMetalEngineActive {
+                metalPageScene.setCommittedStrokes(page.strokes, aspect: tpl.aspectRatio)
+                renderMetalCanvases(syncWithTransaction: true)
+            }
             updatePencilKitSurfaceGeometry()
             updateVisiblePassivePages(forceRefresh: true)
             updateHistoryButtons()
@@ -6232,8 +6418,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         if targetPage != activePageIndex {
-            switchActivePage(to: targetPage, scrollToVisible: true)
             if templateChanged { syncFingerScrollViewGeometry() }
+            switchActivePage(to: targetPage, scrollToVisible: true)
         } else {
             if templateChanged {
                 let tpl = pages[activePageIndex].template
@@ -6242,6 +6428,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let newActiveSize = displaySize(for: tpl)
                 if newActiveSize.width > 1 { pageSize = newActiveSize }
                 activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
+                recomputePanForActivePage()
                 syncFingerScrollViewGeometry()
             }
             pencilKitModelRevision &+= 1
@@ -6268,6 +6455,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if templateChanged {
                     pencilKitProjection.setPageFrame(pageFrame, viewport: canvasRect,
                                                      allowsHighResolutionRefresh: true)
+                }
+                if isMetalEngineActive {
+                    if templateChanged {
+                        metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
+                    }
+                    renderMetalCanvases(syncWithTransaction: true)
                 }
             } else {
                 let dirty = changedRegion(before: beforeActive, after: page.strokes)
@@ -11165,7 +11358,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
         addPageOpenedFromSidebar = false
-        let panel = AddPagePopoverViewController(currentTemplate: page.template, showsPositionControl: true)
+        let panel = AddPagePopoverViewController(
+            currentTemplate: page.template,
+            showsPositionControl: true,
+            hasCopiedNotebookPage: hasActiveCopiedPage())
         panel.onActivation = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
         panel.onInsertTemplate = { [weak self] descriptor, position in
             guard let self else { return }
@@ -11189,7 +11385,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
         addPageOpenedFromSidebar = true
-        let panel = AddPagePopoverViewController(currentTemplate: page.template, showsPositionControl: false)
+        let panel = AddPagePopoverViewController(
+            currentTemplate: page.template,
+            showsPositionControl: false,
+            hasCopiedNotebookPage: hasActiveCopiedPage())
         panel.onActivation = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
         panel.onInsertTemplate = { [weak self] descriptor, _ in
             guard let self else { return }
@@ -11294,7 +11493,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func applyTemplateToActivePage(_ descriptor: PageTemplateDescriptor,
                                           scaleExistingContent: Bool = false) {
         guard pages.indices.contains(activePageIndex) else { return }
+        cancelActiveScrollAnimationsForDocumentMutation()
         let oldTemplate = pages[activePageIndex].template
+        var contentScaled = false
         if scaleExistingContent {
             let oldW = max(10, oldTemplate.effectiveWidthMM)
             let oldH = max(10, oldTemplate.effectiveHeightMM)
@@ -11302,6 +11503,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let newH = max(10, descriptor.effectiveHeightMM)
             let uniform = min(newW / oldW, newH / oldH)
             if abs(uniform - 1) > 0.002 {
+                contentScaled = true
                 pages[activePageIndex].strokes = pages[activePageIndex].strokes.map { stroke in
                     var scaled = stroke
                     scaled.appearance.widthMM = max(0.1, min(30, stroke.appearance.widthMM * uniform))
@@ -11326,7 +11528,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pageSize = newActiveSize
         }
         activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
+        recomputePanForActivePage()
         syncFingerScrollViewGeometry()
+        if contentScaled {
+            pencilKitModelRevision &+= 1
+            rebuildStrokeIndex()
+            inkLayerCount = page.strokes.count
+            if pencilKitProjection.superview != nil {
+                pencilKitProjection.setCommitted(
+                    displayedPencilKitStrokes(),
+                    revision: pencilKitModelRevision,
+                    force: true,
+                    allowsHighResolutionRefresh: true)
+                pencilKitProjectionRevision = pencilKitModelRevision
+            }
+        }
+        if isMetalEngineActive {
+            metalPageScene.setCommittedStrokes(page.strokes, aspect: descriptor.aspectRatio)
+            renderMetalCanvases(syncWithTransaction: true)
+        }
         updatePencilKitSurfaceGeometry()
         updateVisiblePassivePages(forceRefresh: true)
         if isZoomViewActive {
@@ -11347,11 +11567,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             scrollToActive: scrollToActive)
     }
 
-    /// V108 (#12): Duplicates page at `index` (cloning every stroke/object with fresh UUIDs and
-    /// preserving sticky note parent links) directly after `index`.
-    private func duplicatePage(at index: Int) {
-        guard pages.indices.contains(index) else { return }
-        let source = pages[index]
+    private func clonedPageCopy(from source: NotebookPage) -> NotebookPage {
         var idMap: [UUID: UUID] = [:]
         for s in source.strokes { idMap[s.id] = UUID() }
         let clonedStrokes: [InkStroke] = source.strokes.map { s in
@@ -11360,14 +11576,51 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             copy.noteParent = s.noteParent.flatMap { idMap[$0] ?? $0 }
             return copy
         }
-        // V111: Seed zero-delta PKStroke cache for cloned page so switching to it hits O(1) cache!
         PencilKitProjectionView.seedTranslatedStrokes(
             Array(zip(source.strokes, clonedStrokes)),
             dx: 0, dy: 0, aspect: source.template.aspectRatio)
+        return NotebookPage(strokes: clonedStrokes, template: source.template, isBookmarked: false)
+    }
+
+    private func hasActiveCopiedPage() -> Bool {
+        guard copiedPage != nil else { return false }
+        if UIPasteboard.general.changeCount != copiedPagePasteboardGen {
+            copiedPage = nil
+            copiedPagePasteboardGen = -1
+            return false
+        }
+        return true
+    }
+
+    private func copyPage(at index: Int) {
+        guard pages.indices.contains(index) else { return }
+        copiedPage = clonedPageCopy(from: pages[index])
+        UIPasteboard.general.setItems([[Self.copiedPagePasteboardType: Data([1])]], options: [:])
+        copiedPagePasteboardGen = UIPasteboard.general.changeCount
+        showNotice("✓  Kopiert")
+    }
+
+    private func pastePage(relativeTo index: Int, position: PageInsertPosition) {
+        guard pages.indices.contains(index) else { return }
         if index != activePageIndex {
             switchActivePage(to: index, scrollToVisible: false)
         }
-        insertNewPages([NotebookPage(strokes: clonedStrokes, template: source.template)], at: .afterCurrent)
+        if hasActiveCopiedPage(), let cached = copiedPage {
+            insertNewPages([clonedPageCopy(from: cached)], at: position)
+        } else {
+            importPagesFromClipboard(at: position)
+        }
+    }
+
+    /// V108 (#12): Duplicates page at `index` (cloning every stroke/object with fresh UUIDs and
+    /// preserving sticky note parent links) directly after `index`.
+    private func duplicatePage(at index: Int) {
+        guard pages.indices.contains(index) else { return }
+        let cloned = clonedPageCopy(from: pages[index])
+        if index != activePageIndex {
+            switchActivePage(to: index, scrollToVisible: false)
+        }
+        insertNewPages([cloned], at: .afterCurrent)
     }
 
     @discardableResult
@@ -11383,6 +11636,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// the adjacent page smoothly.
     private func deletePage(at index: Int) {
         guard pages.count > 1, pages.indices.contains(index) else { return }
+        cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
         }
@@ -11425,6 +11679,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         activePaperTemplateView.template = newTemplate
         let newActiveSize = displaySize(for: newTemplate)
         if newActiveSize.width > 1 { pageSize = newActiveSize }
+        activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
+        recomputePanForActivePage()
         syncFingerScrollViewGeometry()
 
         pencilKitModelRevision &+= 1
@@ -11436,9 +11692,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             force: true,
             allowsHighResolutionRefresh: true)
         pencilKitProjectionRevision = pencilKitModelRevision
+        if isMetalEngineActive {
+            metalPageScene.setCommittedStrokes(page.strokes, aspect: newTemplate.aspectRatio)
+            renderMetalCanvases(syncWithTransaction: true)
+        }
         updatePencilKitSurfaceGeometry()
         updateVisiblePassivePages(forceRefresh: true)
         updateHistoryButtons()
+        updateHoverCursor()
         if isZoomViewActive {
             syncZoomOverviewOverlay()
             syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
@@ -11452,6 +11713,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard sourceIndex != destinationIndex,
               pages.indices.contains(sourceIndex),
               pages.indices.contains(destinationIndex) else { return }
+        cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
         }
@@ -11549,6 +11811,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func importPagesFromClipboard(at position: PageInsertPosition) {
+        if hasActiveCopiedPage(), let cached = copiedPage {
+            insertNewPages([clonedPageCopy(from: cached)], at: position)
+            return
+        }
         let pb = UIPasteboard.general
         var pagesToInsert: [NotebookPage] = []
         for item in pb.items {
@@ -11664,13 +11930,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         backdrop.frame = overlay.bounds
         let safeW = max(320, bounds.width - 48)
         let safeH = max(340, bounds.height - 56)
-        let panelW = min(920, max(540, min(safeW, bounds.width * 0.84)))
-        let panelH = min(740, max(440, min(safeH, bounds.height * 0.82)))
+        // Square modal window ("Fenster") matching Settings / More Templates modal geometry.
+        let side = min(740, max(360, min(safeW, safeH) * 0.88))
         panel.frame = CGRect(
-            x: round((bounds.width - panelW) * 0.5),
-            y: round((bounds.height - panelH) * 0.5),
-            width: round(panelW),
-            height: round(panelH))
+            x: round((bounds.width - side) * 0.5),
+            y: round((bounds.height - side) * 0.5),
+            width: round(side),
+            height: round(side))
         pagesSidebar.frame = panel.bounds
         pagesSidebar.layoutIfNeeded()
     }
@@ -11728,7 +11994,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         bringSubviewToFront(overlay)
         bringSubviewToFront(hoverOverlay)
-        layoutPagesWindowOverlay()
+        UIView.performWithoutAnimation {
+            layoutPagesWindowOverlay()
+            pagesSidebar.setNeedsLayout()
+            pagesSidebar.layoutIfNeeded()
+        }
 
         if animated {
             // V110 (#5): Unified centered modal presentation — pure opacity fade, no scale transform.
@@ -11815,6 +12085,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                            usingSpringWithDamping: 0.90, initialSpringVelocity: 0.0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.layoutIfNeeded()
+            }
+            UIView.performWithoutAnimation {
+                self.layoutPagesWindowOverlay()
             }
         } else if sidebarPresentedAsWindow {
             dismissPagesWindowOverlay(animated: false, restoreHidden: false) { [weak self] in
@@ -12799,6 +13072,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let anchor: CGRect
         if let pt = penAnchorPointInSelf {
             anchor = CGRect(x: pt.x - 10, y: pt.y - 10, width: 20, height: 20)
+        } else if panel is SidebarPageMenuPopoverViewController, let cardAnchor = source.superview {
+            anchor = cardAnchor.convert(cardAnchor.bounds, to: self)
         } else {
             anchor = source.convert(source.bounds, to: self)
         }
@@ -12830,7 +13105,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             height = min(desiredHeight, max(160, bottomLimit - minY))
             let maxY = max(minY, bottomLimit - height)
             pointer = .right
-            x = max(workspaceLeft + 12, anchor.minX - width - 10)
+            let minXBound = penPreferredEdge == .right ? 12 : (workspaceLeft + 12)
+            x = max(minXBound, anchor.minX - width - 10)
             y = min(maxY, max(minY, anchor.midY - height / 2))
         case .top, .bottom:
             let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
@@ -12950,12 +13226,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewThumb = rendered
             }
         }
+        var counts: [PageObjectCategory: Int] = [:]
+        for s in page.strokes {
+            if let cat = PageObjectCategory.category(of: s) {
+                counts[cat, default: 0] += 1
+            }
+        }
+        let targetPageIndex = activePageIndex
         let panel = MorePopoverViewController(height: availHeight,
-                                              currentPageNumber: activePageIndex + 1,
+                                              currentPageNumber: targetPageIndex + 1,
+                                              totalPages: pages.count,
                                               pagePreviewImage: previewThumb,
                                               pageAspectRatio: activeTpl.aspectRatio,
-                                              isBookmarked: page.isBookmarked)
+                                              isBookmarked: page.isBookmarked,
+                                              objectCountsByCategory: counts)
         panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+        panel.onCopyPage = { [weak self] in
+            self?.copyPage(at: targetPageIndex)
+        }
+        panel.onGoToPage = { [weak self] oneBasedPage in
+            guard let self else { return }
+            self.switchActivePage(to: oneBasedPage - 1, scrollToVisible: true)
+        }
+        panel.onDeleteSelectedObjectCategories = { [weak self] categories in
+            self?.deleteObjects(in: categories, onPageAt: targetPageIndex)
+        }
+        panel.onClearPage = { [weak self] in
+            self?.confirmAndClearPage(at: targetPageIndex)
+        }
+        panel.onDeletePage = { [weak self] in
+            self?.confirmAndDeletePage(at: targetPageIndex)
+        }
         panel.onChangeTemplate = { [weak self] in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: true)
         }
@@ -12964,7 +13265,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         panel.onToggleBookmark = { [weak self] in
             guard let self else { return false }
-            return self.toggleBookmark(at: self.activePageIndex)
+            return self.toggleBookmark(at: targetPageIndex)
         }
         panel.onHideTopBars = { [weak self] in
             self?.setTopBarsHidden(true, animated: true)
@@ -12973,6 +13274,60 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self?.presentSettingsModalOverlay()
         }
         showPenPanel(panel, from: bar2Right[2], forSelection: false, forBar2Anchor: true)
+    }
+
+    private func presentSidebarPageMenu(for index: Int, cardView: UIView, chevronView: UIView) {
+        guard pages.indices.contains(index) else { return }
+        if penPanel is SidebarPageMenuPopoverViewController {
+            closePenPanel(animated: true)
+            return
+        }
+        dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
+        hideSqueezeRing()
+        let canPaste = hasActiveCopiedPage() || AddPagePopoverViewController.canImportFromPasteboard()
+        let maxAvailH = max(240, bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - 32)
+        let panel = SidebarPageMenuPopoverViewController(
+            canPastePage: canPaste,
+            canDeletePage: pages.count > 1,
+            maxAvailableHeight: maxAvailH)
+        panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+        panel.onPasteAbove = { [weak self] in
+            self?.pastePage(relativeTo: index, position: .beforeCurrent)
+        }
+        panel.onPasteBelow = { [weak self] in
+            self?.pastePage(relativeTo: index, position: .afterCurrent)
+        }
+        panel.onCopyPage = { [weak self] in
+            self?.copyPage(at: index)
+        }
+        panel.onDuplicatePage = { [weak self] in
+            self?.duplicatePage(at: index)
+        }
+        panel.onRotateRight = { [weak self] in
+            guard let self, self.pages.indices.contains(index) else { return }
+            if index != self.activePageIndex {
+                self.switchActivePage(to: index, scrollToVisible: false)
+            }
+            self.rotateActivePage(by: .clockwise90)
+        }
+        panel.onClearPage = { [weak self] in
+            self?.confirmAndClearPage(at: index)
+        }
+        panel.onTrashPage = { [weak self] in
+            self?.confirmAndDeletePage(at: index)
+        }
+
+        let cardInSelf = cardView.convert(cardView.bounds, to: self)
+        let bubbleW = panel.preferredContentSize.width + 16
+        let edge: DockEdge?
+        if sidebarPresentedAsSheet || usesBottomSheetPopovers {
+            edge = nil
+        } else if cardInSelf.maxX + 10 + bubbleW <= bounds.width - 12 {
+            edge = .left
+        } else {
+            edge = .right
+        }
+        showPenPanel(panel, from: chevronView, forSelection: false, forBar2Anchor: false, preferredEdge: edge)
     }
 
     /// V109 (#11): Opens the large centered square `"Einstellungen"` modal window
@@ -13009,6 +13364,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// imported template bitmap, AND every stroke, shape, image, sticky note, text box, and table).
     private func rotateActivePage(by direction: PageRotationDirection) {
         guard pages.indices.contains(activePageIndex) else { return }
+        cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
         }
@@ -13198,6 +13554,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             allowsHighResolutionRefresh: true,
             keepExistingTilesUntilBaked: false)
         pencilKitProjectionRevision = pencilKitModelRevision
+        if isMetalEngineActive {
+            metalPageScene.setCommittedStrokes(page.strokes, aspect: newTemplate.aspectRatio)
+            renderMetalCanvases(syncWithTransaction: true)
+        }
         updatePencilKitSurfaceGeometry()
         updateVisiblePassivePages(forceRefresh: true)
         updateHistoryButtons()
@@ -13221,7 +13581,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func setTopBarsHidden(_ hidden: Bool, animated: Bool) {
         guard isTopBarsHidden != hidden else { return }
         if hidden {
-            dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
+            dismissAllOpenPopovers(animated: animated, restorePreparedTool: false)
         }
         // V107 (#2): Capture exact document screen origin before `canvasRect` expands to y = 0
         // so hiding/showing Top Bars keeps the paper 100% locked in place (0 pt jump!).
@@ -13230,6 +13590,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 fingerScrollView.convert(fingerScrollContent.frame, to: self).origin
             pendingViewportShiftKind = .topBars
         }
+        var closedDockedSidebar = false
+        if hidden && isSidebarOpen {
+            if sidebarPresentedAsWindow || sidebarPresentedAsSheet {
+                setSidebarOpen(false, animated: animated)
+            } else {
+                isSidebarOpen = false
+                closedDockedSidebar = true
+                updateBar2NavIcons()
+                bar2Left[0].suppressHoverHalo = false
+                bar2Left[0].accessibilityTraits = .button
+                if ownedGlideLink != nil {
+                    stopOwnedGlide()
+                    metalCompositingNavigation = false
+                    if metalCanvasView.transform != .identity { setMetalCanvasTransform(.identity) }
+                    if !fingerScrollView.clipsToBounds { fingerScrollView.clipsToBounds = true }
+                    layoutMetalCanvasHost()
+                    adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+                }
+                sidebarAnimToken &+= 1
+            }
+        }
+        let closingSidebarToken = sidebarAnimToken
         isTopBarsHidden = hidden
         revealTopBarButton.isHidden = false
         bringSubviewToFront(revealTopBarButton)
@@ -13250,6 +13632,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         let apply = {
             self.revealTopBarButton.alpha = hidden ? 1 : 0
+            if closedDockedSidebar {
+                self.sidebarSelectedTile.alpha = 0
+                self.sidebarSelectedTile.transform = .identity
+            }
             if !self.compactStickyActive {
                 self.historyBar.alpha = showHistoryAfter ? 1 : 0
                 self.historyBar.transform = showHistoryAfter
@@ -13269,6 +13655,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !self.isTopBarsHidden {
                     self.revealTopBarButton.isHidden = true
                 }
+                if closedDockedSidebar && !self.isSidebarOpen && self.sidebarAnimToken == closingSidebarToken {
+                    self.pagesSidebar.isHidden = true
+                    if self.ownedGlideLink == nil {
+                        self.fingerScrollView.clipsToBounds = true
+                        self.layoutMetalCanvasHost()
+                        self.adoptFingerScrollViewState(self.fingerScrollView,
+                                                        allowsHighResolutionRefresh: true)
+                    }
+                }
                 if !self.compactStickyActive && (self.isTopBarsHidden || self.isReadOnlyMode) {
                     self.historyBar.isHidden = true
                     self.historyBar.transform = .identity
@@ -13276,6 +13671,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         } else {
             apply()
+            if closedDockedSidebar && !isSidebarOpen {
+                pagesSidebar.isHidden = true
+                fingerScrollView.clipsToBounds = true
+            }
             if !hidden { revealTopBarButton.isHidden = true }
             if !compactStickyActive && !showHistoryAfter {
                 historyBar.isHidden = true
@@ -15187,6 +15586,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func switchActivePage(to newIndex: Int, scrollToVisible: Bool, suppressBridgeOverlay: Bool = false) {
+        let willScrollToVisible = scrollToVisible && pageSize.width > 0 && canvasRect.height > 0
         let clamped = max(0, min(pages.count - 1, newIndex))
         if clamped != activePageIndex {
             if editingTextStrokeID != nil {
@@ -15354,9 +15754,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // affine-compositing seamlessly from the new page.
                 metalPageScene.setCommittedStrokes(page.strokes,
                                                    aspect: newTemplate.aspectRatio)
-                if isFingerNavigationActive,
-                   metalPresTrackDisplayLink == nil,
-                   !paperMotionOwnsConsumers {
+                if willScrollToVisible {
+                    // Defer Metal drawable render to `startCanvasOffsetAnimation` where
+                    // `targetFrame` is guaranteed to be on-screen inside `metalCanvasRestingFrame`
+                    // (otherwise rendering off-screen clips all strokes during the slide!).
+                } else if isFingerNavigationActive,
+                          metalPresTrackDisplayLink == nil,
+                          !paperMotionOwnsConsumers {
                     metalCompositingNavigation = true
                     renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
                 } else {
@@ -15382,7 +15786,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
 
-        if scrollToVisible && pageSize.width > 0 && canvasRect.height > 0 {
+        if willScrollToVisible {
+            if ownedNavigationActive || ownedMotionLink != nil {
+                stopOwnedMotion()
+            }
+            if ownedGlideLink != nil {
+                stopOwnedGlide()
+                if !fingerScrollView.clipsToBounds { fingerScrollView.clipsToBounds = true }
+            }
             let curZoom = max(effectiveMinimumZoom, fingerScrollView.zoomScale)
             let localRect = documentLayout.localRect(forPage: clamped)
             let targetCenterY = localRect.midY * curZoom
@@ -15394,31 +15805,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // cancelled by popover dismissal or same-tick layoutSubviews!
             updateVisiblePassivePages(forceRefresh: true)
             isAnimatingPageJump = true
-            // V124: no presentation follower here. Our own offset animator below drives every
-            // frame and calls `adoptFingerScrollViewState` itself, so a parallel follower only
-            // added a second renderer per frame — the stutter you saw while the page glided.
-            // V123 ("adding a page does not animate, I just teleport").
-            //
-            // Two separate causes, both fixed here:
-            //
-            // 1. Assigning `contentInset` adjusts `contentOffset` as a side effect. V121 set the
-            //    inset and then called `setContentOffset(animated:)` in the SAME runloop turn, so
-            //    the adjust was still pending and the animation was overridden — instant jump.
-            //    The inset is now applied on its own, and the animated move is started in the
-            //    next runloop turn, when nothing is left to adjust.
-            //
-            // 2. `setContentOffset(animated:)` is UIKit's own animation, and UIKit cancels it
-            //    whenever anything else touches the scroll view in between. We drive this move
-            //    ourselves instead: a monitor that interpolates `contentOffset` over 0.34 s with
-            //    an ease-out curve and simply stops if the user grabs the canvas. Nothing can
-            //    cancel it, it never fights a gesture, and it cannot double-bounce.
             let fromOffset = fingerScrollView.contentOffset
             syncingFingerScrollView = true
             fingerScrollView.contentInset = insets
             syncingFingerScrollView = false
             startCanvasOffsetAnimation(from: fromOffset, to: clampedOffset, duration: 0.34)
         }
-        refreshPagesSidebar(scrollToActive: true)
+        refreshPagesSidebar(scrollToActive: false)
     }
 
     /// V105 (#22) / V108 (#6): Inserts one or more pages at `.beforeCurrent`, `.afterCurrent`, or `.lastPage`,
@@ -15634,12 +16027,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             settlingFingerScrollInsets = false
             paperMotion.cancel()
         }
+        let curZoom = fingerScrollView.zoomScale
+        let startFrame = pageFrame(forScrollOffset: from, zoomScale: curZoom)
+        let targetFrame = pageFrame(forScrollOffset: to, zoomScale: curZoom)
         let distance = hypot(to.x - from.x, to.y - from.y)
         guard distance > 0.5 else {
             applyAnimatedCanvasOffset(to)
             isAnimatingPageJump = false
             paperMotionPageJump = false
             paperMotion.setCurrent(livePageScreenFrame(), notify: false)
+            if isMetalEngineActive {
+                metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
+            }
             adoptFingerScrollViewState(
                 fingerScrollView, allowsHighResolutionRefresh: true)
             return
@@ -15647,12 +16046,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         stopMetalPresentationTracking()
         metalCompositingNavigation = false
         paperMotion.cancel()
-        paperMotion.setCurrent(livePageScreenFrame(), notify: false)
+        if isMetalEngineActive {
+            // Pre-render the destination page at `targetFrame` (guaranteed on-screen!) and
+            // composite it onto `startFrame` so Metal ink slides smoothly with zero clipping!
+            metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
+            renderMetalPageRectInSelf(targetFrame, syncWithTransaction: true)
+            compositeMetalCanvas(to: startFrame)
+        }
+        paperMotion.setCurrent(startFrame, notify: false)
         isAnimatingPageJump = true
         paperMotionPageJump = true
         paperMotionOwnsConsumers = true
-        let targetFrame = pageFrame(forScrollOffset: to,
-                                    zoomScale: fingerScrollView.zoomScale)
         paperMotion.animate(to: targetFrame, duration: duration, beforeWrite: {
             self.applyAnimatedCanvasOffset(to)
         })
@@ -15743,6 +16147,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               selectedIDs.isEmpty,
               editingTextStrokeID == nil,
               !isZoomViewActive,
+              !isAnimatingPageJump,
+              !paperMotionOwnsConsumers,
+              !paperMotion.isAnimating,
               !fingerScrollView.isZooming,
               !fingerScrollView.isZoomBouncing,
               !isOverscrollOutOfRange,
@@ -17838,7 +18245,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 forceCommitted: false, allowsHighResolutionRefresh: true)
         }
         restoreSelectionAfterNavigationIfSettled()
-        activateCenteredVisiblePageIfIdle()
+        if !wasPageJump {
+            activateCenteredVisiblePageIfIdle()
+        }
         scheduleIdleHighResFocusSync(delay: wasPageJump ? 0.06 : 0.12)
         if needsFingerInsetSettle {
             needsFingerInsetSettle = false
@@ -18331,11 +18740,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // during live stroke freezing so earlier chunks never pinch.
             let isTrueStart = (windowStart + drawFirstLocal) == 0
             let isTrueEnd = (windowStart + drawLastLocal) >= count - 1 && activePencil == nil
+            let fountainRefScale = frame.width > 0 ? (720.0 / frame.width) : 1.0
             ctx.addPath(FountainNib.sweptPath(points: subPoints, forces: subForces,
                 rolls: subRolls, baseWidth: width, pressure: appearance.pressure,
                 rounding: appearance.rounding, sharpness: appearance.sharpness,
                 rotates: appearance.fountainRotation,
-                taperStart: isTrueStart, taperEnd: isTrueEnd))
+                taperStart: isTrueStart, taperEnd: isTrueEnd,
+                referenceScale: fountainRefScale))
             ctx.fillPath()
         } else {
             // Ballpoint Catmull-Rom curve over the local slice with clamped tangents.
@@ -21310,16 +21721,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if points.count == 1 {
             // A tap is a real mark, including the marker/pencil: strokePath on
             // a move-only path draws nothing. Keep the dot in Undo history.
+            let refScale = frame.width > 0 ? (720.0 / frame.width) : 1.0
             let diameter: CGFloat
             if stroke.tool == .tape { diameter = max(7, width) }
             else if stroke.tool == .fineliner && appearance.kind == "brush" {
                 diameter = max(0.7, width * BrushNib.widthFactor(
-                    pressure: CGFloat(stroke.samples[0].force), sensitivity: appearance.pressure))
+                    pressure: CGFloat(stroke.samples[0].force), sensitivity: appearance.pressure,
+                    baseWidthRef: width * refScale))
             } else if stroke.tool == .fineliner && appearance.kind == "fountain" {
                 let force = appearance.speedPressure ? CGFloat(0.28) :
                     max(0.05, min(1, CGFloat(stroke.samples[0].force)))
                 diameter = max(0.7, width * FountainNib.widthFactor(force: force,
-                    sensitivity: appearance.pressure))
+                    sensitivity: appearance.pressure, baseWidthRef: width * refScale))
             } else { diameter = width }
             if stroke.tool == .tape ||
                (stroke.tool == .highlighter && appearance.kind == "rounded") {
@@ -21350,7 +21763,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 ctx.addPath(FountainNib.sweptPath(points: [first], forces: [force],
                     rolls: [-CGFloat(stroke.samples[0].roll)], baseWidth: width,
                     pressure: appearance.pressure, rounding: appearance.rounding,
-                    sharpness: appearance.sharpness, rotates: appearance.fountainRotation))
+                    sharpness: appearance.sharpness, rotates: appearance.fountainRotation,
+                    referenceScale: refScale))
                 ctx.fillPath()
             } else {
                 ctx.fillEllipse(in: CGRect(x: first.x - diameter / 2,
@@ -21435,11 +21849,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let rolls = mappedSamples.map { -CGFloat($0.roll) }
             // V97 (#3): Always taper the active live stroke tip as if it were the final tip end
             // so "Schärfe der Spitze" shows live while drawing instead of snapping on lift.
+            let fountainRefScale = frame.width > 0 ? (720.0 / frame.width) : 1.0
             ctx.addPath(FountainNib.sweptPath(points: points, forces: forces,
                 rolls: rolls, baseWidth: width, pressure: appearance.pressure,
                 rounding: appearance.rounding, sharpness: appearance.sharpness,
                 rotates: appearance.fountainRotation,
-                taperStart: true, taperEnd: true))
+                taperStart: true, taperEnd: true,
+                referenceScale: fountainRefScale))
             ctx.fillPath()
         } else if stroke.tool == .fineliner && appearance.kind == "brush" &&
                   !(appearance.hideOutline && appearance.fillOpacity > 0.001 && stroke.isClosedGeometricShape) {
@@ -25579,11 +25995,13 @@ private final class ToolPreviewOverlay: UIView {
                 // V116 (#6): Hover shows the SAME body width the stroke fills out
                 // to while writing. Previously the sharpness-driven tip taper made
                 // the preview drastically thinner than real ink.
+                let hoverRefScale = fullPage.width > 1 ? (720.0 / fullPage.width) : 1.0
                 let nib = FountainNib.sweptPath(points: [location],
                     forces: [max(fountainForce, 0.45)], rolls: [fountainRoll],
                     baseWidth: inkDiameter, pressure: fountainPressure,
                     rounding: fountainRounding, sharpness: fountainSharpness,
-                    rotates: true, taperStart: false, taperEnd: false)
+                    rotates: true, taperStart: false, taperEnd: false,
+                    referenceScale: hoverRefScale)
                 ctx.addPath(nib)
                 ctx.fillPath()
             } else if markerRectangular {
@@ -25593,9 +26011,11 @@ private final class ToolPreviewOverlay: UIView {
             } else {
                 // Brush hover must show the same pressure-shaped stamp as the
                 // first painted sample, not the unscaled base width.
+                let hoverRefScale = fullPage.width > 1 ? (720.0 / fullPage.width) : 1.0
                 let diameter = brushNib ? max(0.7, inkDiameter *
                     BrushNib.widthFactor(pressure: brushForce,
-                                         sensitivity: brushPressure)) : inkDiameter
+                                         sensitivity: brushPressure,
+                                         baseWidthRef: inkDiameter * hoverRefScale)) : inkDiameter
                 ctx.fillEllipse(in: CGRect(x: location.x - diameter / 2,
                                            y: location.y - diameter / 2,
                                            width: diameter, height: diameter))

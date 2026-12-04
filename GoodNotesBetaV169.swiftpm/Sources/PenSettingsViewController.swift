@@ -1101,7 +1101,7 @@ private final class PenWavePreview: UIView {
             let rawWidths: [CGFloat] = points.indices.map { i in
                 let t = CGFloat(i) / 36
                 let force = 0.04 + 0.64 * pow(max(0, sin(.pi * t)), 1.25)
-                return width * BrushNib.widthFactor(pressure: force, sensitivity: pressure)
+                return width * BrushNib.widthFactor(pressure: force, sensitivity: pressure, baseWidthRef: width)
             }
             let maxPreviewDiameter = max(24, bounds.height - amplitude * 2 - 12)
             let peak = rawWidths.max() ?? 1

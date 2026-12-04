@@ -459,6 +459,7 @@ enum VectorStrokeCache {
         let isHighlighter = stroke.tool == .highlighter
 
         // 2. Single-point tap marks.
+        let refScale = refWidth > 0 ? (720.0 / refWidth) : 1.0
         if points.count == 1 {
             let diameter: CGFloat
             if stroke.tool == .tape {
@@ -466,13 +467,15 @@ enum VectorStrokeCache {
             } else if stroke.tool == .fineliner && appearance.kind == "brush" {
                 diameter = max(0.7, width * BrushNib.widthFactor(
                     pressure: CGFloat(stroke.samples[0].force),
-                    sensitivity: appearance.pressure
+                    sensitivity: appearance.pressure,
+                    baseWidthRef: width * refScale
                 ))
             } else if stroke.tool == .fineliner && appearance.kind == "fountain" {
                 let force = appearance.speedPressure ? CGFloat(0.28) :
                     max(0.05, min(1, CGFloat(stroke.samples[0].force)))
                 diameter = max(0.7, width * FountainNib.widthFactor(
-                    force: force, sensitivity: appearance.pressure
+                    force: force, sensitivity: appearance.pressure,
+                    baseWidthRef: width * refScale
                 ))
             } else {
                 diameter = width
@@ -514,7 +517,7 @@ enum VectorStrokeCache {
                     points: [first], forces: [force], rolls: [-CGFloat(stroke.samples[0].roll)],
                     baseWidth: width, pressure: appearance.pressure,
                     rounding: appearance.rounding, sharpness: appearance.sharpness,
-                    rotates: appearance.fountainRotation
+                    rotates: appearance.fountainRotation, referenceScale: refScale
                 )
                 let bounds = path.boundingBoxOfPath.insetBy(dx: -2, dy: -2)
                 return CachedVectorStroke(
@@ -632,7 +635,7 @@ enum VectorStrokeCache {
                 points: points, forces: forces, rolls: rolls, baseWidth: width,
                 pressure: appearance.pressure, rounding: appearance.rounding,
                 sharpness: appearance.sharpness, rotates: appearance.fountainRotation,
-                taperStart: true, taperEnd: true
+                taperStart: true, taperEnd: true, referenceScale: refScale
             )
             let fillTuple = buildOptionalShapeFill(
                 stroke: stroke, points: points, color: color,

@@ -3671,12 +3671,14 @@ final class PencilKitProjectionView: UIView {
         } else if isFountain {
             // The swept oval carries the user's sharpness/rounding settings;
             // PencilKit's generic calligraphy nib renders a different tip.
+            let fountainRefScale = refSize.width > 0 ? (720.0 / refSize.width) : 1.0
             primaryMaskPath = FountainNib.sweptPath(
                 points: samplePoints,
                 forces: fountainMaskForces, rolls: fountainMaskRolls,
                 baseWidth: baseWidth, pressure: appearance.pressure,
                 rounding: appearance.rounding, sharpness: appearance.sharpness,
-                rotates: appearance.fountainRotation)
+                rotates: appearance.fountainRotation,
+                referenceScale: fountainRefScale)
             tapeShadowMaskPath = nil
         } else {
             primaryMaskPath = nil
@@ -3807,13 +3809,13 @@ final class PencilKitProjectionView: UIView {
                               distance: CGFloat, interval: TimeInterval) -> CGFloat {
         if stroke.tool == .fineliner && stroke.appearance.kind == "fountain" {
             return max(0.05, base * FountainNib.widthFactor(force: force,
-                sensitivity: stroke.appearance.pressure))
+                sensitivity: stroke.appearance.pressure, baseWidthRef: base))
         }
         if stroke.tool == .fineliner && stroke.appearance.kind == "brush" {
             let velocity = distance / CGFloat(max(0.004, interval))
             let speedAttenuation = max(0.82, 1.0 - max(0, velocity - 700) / 3600)
             return max(0.05, base * BrushNib.widthFactor(pressure: force * speedAttenuation,
-                sensitivity: stroke.appearance.pressure))
+                sensitivity: stroke.appearance.pressure, baseWidthRef: base))
         }
         if stroke.tool == .pencil { return base }
         return base

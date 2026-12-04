@@ -8,12 +8,16 @@ enum BrushNib {
     /// Real Apple Pencil writing uses roughly 0.04…0.68 of `maximumPossibleForce`,
     /// so saturating at 0.68 keeps light hairlines delicate while giving medium
     /// and firm presses unmistakable calligraphic swell at high sensitivity.
-    static func widthFactor(pressure: CGFloat, sensitivity: Int) -> CGFloat {
+    static func widthFactor(pressure: CGFloat, sensitivity: Int, baseWidthRef: CGFloat = 9.0) -> CGFloat {
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
         let normalized = min(1, max(0, pressure) / 0.68)
         let response = pow(normalized, 1.10)
+        // Size-aware pressure scaling: amplify sensitivity contrast on thin strokes
+        // and gently rein in extreme swell on very thick strokes.
+        let wRef = max(0.5, baseWidthRef)
+        let sizeScale = max(0.70, min(1.65, pow(9.0 / wRef, 0.34)))
         let base = 1.0 - 0.35 * level
-        let gain = 1.2 + 9.8 * level
+        let gain = (1.2 + 9.8 * level) * sizeScale
         return base + gain * response
     }
 
@@ -96,18 +100,18 @@ enum BrushNib {
             if i == 0 {
                 easedForce = targetForce
             } else {
-                // Smooth pressure strictly while drawing (distance-gated exponential
-                // easing); while stationary (travelRef < 0.15), hold easedForce steady
-                // so resting/pausing never causes sudden width jumps.
+                // Smooth pressure strictly while moving (distance-gated exponential easing);
+                // hold steady during stationary resting jitter (< 0.02 ref-pt).
                 let travelRef = distance * referenceScale
-                if travelRef >= 0.15 {
+                if travelRef >= 0.02 {
                     let smoothLength: CGFloat = 11.5
-                    let blend = 1.0 - exp(-(travelRef - 0.15) / smoothLength)
+                    let blend = 1.0 - exp(-travelRef / smoothLength)
                     easedForce += (targetForce - easedForce) * blend
                 }
             }
+            let baseWidthRef = baseWidth * referenceScale
             let desired = max(0.05, baseWidth * widthFactor(
-                pressure: easedForce, sensitivity: sensitivity))
+                pressure: easedForce, sensitivity: sensitivity, baseWidthRef: baseWidthRef))
             let width: CGFloat
             if i == 0 {
                 width = desired
@@ -123,7 +127,8 @@ enum BrushNib {
         // the previewed nib. Ramp grows quadratically over ~1.6 nib widths and
         // lives here so Core Graphics & Metal stay 1:1 identical.
         if widths.count > 1 {
-            let hoverWidth = max(0.05, baseWidth * widthFactor(pressure: 0, sensitivity: sensitivity))
+            let baseWidthRef = baseWidth * referenceScale
+            let hoverWidth = max(0.05, baseWidth * widthFactor(pressure: 0, sensitivity: sensitivity, baseWidthRef: baseWidthRef))
             var arc: [CGFloat] = [0]
             arc.reserveCapacity(widths.count)
             for i in 1..<points.count {

@@ -63,6 +63,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     var onDuplicatePage: ((Int) -> Void)?
     var onRotatePage: ((Int, PageRotationDirection) -> Void)?
     var onChangeTemplate: ((Int) -> Void)?
+    /// Opens the custom speech-bubble page menu anchored cleanly beside the card.
+    var onRequestPageMenu: ((Int, UIView, UIView) -> Void)?
 
     /// Host view controller used to present the delete confirmation alert.
     weak var hostViewController: UIViewController?
@@ -170,6 +172,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private let outlineBodyContainer = UIView()
     private let outlineEmptyLabel = UILabel()
     private var lastRenderedSegmentIndex: Int = 0
+    private var sectionSlideToken: UInt64 = 0
 
     // Scrollable Page Grid + Empty/Outline Views
     private let gridScrollView = ButtonScrollView()
@@ -224,9 +227,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         sectionSegmented.addTarget(self, action: #selector(sectionSegmentChanged(_:)), for: .valueChanged)
         addSubview(sectionSegmented)
 
-        // 3 Equal-Width Green Buttons
+        // 3 Compact Left-Aligned Green Buttons inside pagesBodyContainer so they slide 1:1 with pages
         controlsRow.backgroundColor = .clear
-        addSubview(controlsRow)
+        pagesBodyContainer.addSubview(controlsRow)
 
         filterButton.showsMenuAsPrimaryAction = true
         filterButton.menu = buildFilterMenu()
@@ -502,11 +505,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 self.displayMode = mode
                 PagesDisplayMode.persisted = mode
                 self.displayButton.menu = self.buildDisplayMenu()
-                self.onDisplayModeChanged?(mode)
-                self.refreshAllCards()
-                self.setNeedsLayout()
-                self.layoutIfNeeded()
-                self.centerPageCard(at: self.activePageIndex, animated: false)
+                self.displayButton.menu = self.buildDisplayMenu()
+                UIView.performWithoutAnimation {
+                    self.onDisplayModeChanged?(mode)
+                    self.refreshAllCards()
+                    self.setNeedsLayout()
+                    self.layoutIfNeeded()
+                    self.centerPageCard(at: self.activePageIndex, animated: false)
+                }
             }
         }
         return UIMenu(children: actions)
@@ -526,8 +532,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         sectionSegmented.isHidden = selecting
         sectionSegmented.alpha = selecting ? 0 : 1
         sectionSegmented.transform = .identity
-        controlsRow.isHidden = selecting || isOutline
-        controlsRow.alpha = (selecting || isOutline) ? 0 : 1
+        controlsRow.isHidden = selecting
+        controlsRow.alpha = selecting ? 0 : 1
         controlsRow.transform = .identity
 
         selectAllGlassButton.isHidden = !selecting
@@ -586,8 +592,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             card.onRequestDelete = { [weak self] delIdx in
                 self?.confirmAndDeletePage(at: delIdx)
             }
-            card.onRequestDuplicate = { [weak self] dupIdx in
-                self?.requestDuplicatePage(at: dupIdx)
+            card.onRequestMenu = { [weak self] idx, cardView, chevronView in
+                self?.onRequestPageMenu?(idx, cardView, chevronView)
             }
             card.onToggleBookmark = { [weak self] bmIdx in
                 self?.handleBookmarkToggled(at: bmIdx)
@@ -795,8 +801,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             selectedPageIndices.removeAll()
         }
 
-        // Exact PenSettingsViewController slide transition (`0.34s`, `.curveEaseInOut`,
-        // full-width transform slide) between "Seiten" (0) and "Gliederung" (1).
+        // Exact PenSettingsViewController `transitionContent` slide (`0.34s`, `.curveEaseInOut`,
+        // full-width transform slide, stationary divider, no alpha fade).
         let toOutline = (newIdx == 1)
         let outgoing = toOutline ? pagesBodyContainer : outlineBodyContainer
         let incoming = toOutline ? outlineBodyContainer : pagesBodyContainer
@@ -804,9 +810,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let enterOffset: CGFloat = toOutline ? slideWidth : -slideWidth
         let exitOffset: CGFloat = toOutline ? -slideWidth : slideWidth
 
-        UIView.transition(with: titleLabel, duration: 0.22, options: .transitionCrossDissolve) {
-            self.titleLabel.text = toOutline ? "Gliederung" : "Seiten"
-        }
+        sectionSlideToken &+= 1
+        let slideToken = sectionSlideToken
+
+        titleLabel.text = toOutline ? "Gliederung" : "Seiten"
 
         incoming.layer.removeAllAnimations()
         outgoing.layer.removeAllAnimations()
@@ -815,12 +822,6 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         outgoing.alpha = 1
         incoming.transform = CGAffineTransform(translationX: enterOffset, y: 0)
 
-        if !toOutline {
-            controlsRow.isHidden = false
-            controlsRow.alpha = 0
-            controlsRow.transform = CGAffineTransform(translationX: -24, y: 0)
-        }
-
         UIView.animate(
             withDuration: 0.34,
             delay: 0,
@@ -828,24 +829,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         ) {
             outgoing.transform = CGAffineTransform(translationX: exitOffset, y: 0)
             incoming.transform = .identity
-            if toOutline {
-                self.controlsRow.alpha = 0
-                self.controlsRow.transform = CGAffineTransform(translationX: -24, y: 0)
-            } else {
-                self.controlsRow.alpha = 1
-                self.controlsRow.transform = .identity
-            }
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
         } completion: { _ in
-            guard self.sectionSegmented.selectedSegmentIndex == newIdx else { return }
+            guard self.sectionSlideToken == slideToken else { return }
             outgoing.isHidden = true
             outgoing.transform = .identity
             outgoing.alpha = 1
-            if toOutline {
-                self.controlsRow.isHidden = true
-                self.controlsRow.transform = .identity
-            }
         }
     }
 
@@ -876,7 +864,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let isOutline = (sectionSegmented.selectedSegmentIndex == 1)
         let selecting = enabled && !isOutline
 
-        let normalViews: [UIView] = [titleLabel, closeButton, sectionSegmented, controlsRow]
+        let normalViews: [UIView] = [titleLabel, closeButton, sectionSegmented]
         let multiViews: [UIView] = [selectAllGlassButton, selectDoneButton, multiSelectActionsScroll]
 
         if selecting {
@@ -887,10 +875,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             }
         } else {
             for v in normalViews {
-                if v === controlsRow && isOutline { continue }
                 v.isHidden = false
                 v.alpha = 0
                 v.transform = CGAffineTransform(translationX: 0, y: -8)
+            }
+            if !isOutline {
+                controlsRow.isHidden = false
+                controlsRow.alpha = 0
             }
         }
 
@@ -1187,8 +1178,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let normalTitleY = topPad
         let segH: CGFloat = 34
         let segY = normalTitleY + closeSide + 10
-        let controlsH: CGFloat = 34
-        let controlsY = segY + segH + 10
+        let controlsH: CGFloat = 28
         let normalRowW = max(120, w - pad * 2)
 
         func applyRestingRect(_ view: UIView, _ rect: CGRect) {
@@ -1201,13 +1191,6 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         applyRestingRect(closeButton, CGRect(x: w - pad - closeSide, y: normalTitleY,
                                              width: closeSide, height: closeSide))
         applyRestingRect(sectionSegmented, CGRect(x: pad, y: segY, width: normalRowW, height: segH))
-
-        let gap: CGFloat = 7
-        applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
-        let btnW = (normalRowW - gap * 2) / 3.0
-        applyRestingRect(filterButton, CGRect(x: 0, y: 0, width: btnW, height: controlsH))
-        applyRestingRect(displayButton, CGRect(x: btnW + gap, y: 0, width: btnW, height: controlsH))
-        applyRestingRect(selectButton, CGRect(x: (btnW + gap) * 2, y: 0, width: btnW, height: controlsH))
 
         let doneX = w - pad - closeSide
         let pillMaxW = max(136, min(220, doneX - pad - 12))
@@ -1224,10 +1207,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         }
         multiSelectActionsScroll.contentSize = CGSize(width: max(w, ax - 8 + pad), height: multiBarH)
 
+        // Header divider stays stationary between "Seiten" and "Gliederung" so the slide
+        // transition matches PenSettingsViewController 1:1.
         if selecting {
             cursorY = multiBarY + multiBarH + 8
-        } else if !isOutline {
-            cursorY = controlsY + controlsH + 10
         } else {
             cursorY = segY + segH + 10
         }
@@ -1242,8 +1225,33 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             container.bounds = localBody
             container.center = CGPoint(x: localBody.midX, y: localBody.midY)
         }
-        gridScrollView.frame = localBody
-        emptyStateLabel.frame = CGRect(x: pad + 8, y: localBody.midY - 24,
+
+        // Thinner, left-aligned green pills live inside pagesBodyContainer so they slide
+        // together with the page grid between "Seiten" and "Gliederung".
+        let controlsY: CGFloat = selecting ? 0 : 8
+        let visibleControlsH: CGFloat = selecting ? 0 : controlsH
+        applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
+        let gap: CGFloat = 7
+        let buttons = [filterButton, displayButton, selectButton]
+        let intrinsicWidths = buttons.map { ceil($0.sizeThatFits(CGSize(width: 400, height: controlsH)).width) }
+        let totalIntrinsic = intrinsicWidths.reduce(0, +) + gap * CGFloat(buttons.count - 1)
+        let widths: [CGFloat]
+        if totalIntrinsic <= normalRowW {
+            widths = intrinsicWidths
+        } else {
+            let avail = max(90, normalRowW - gap * CGFloat(buttons.count - 1))
+            let sum = max(1, intrinsicWidths.reduce(0, +))
+            widths = intrinsicWidths.map { floor($0 / sum * avail) }
+        }
+        var bx: CGFloat = 0
+        for (btn, bw) in zip(buttons, widths) {
+            applyRestingRect(btn, CGRect(x: bx, y: 0, width: bw, height: controlsH))
+            bx += bw + gap
+        }
+
+        let gridTop: CGFloat = selecting ? 0 : (controlsY + visibleControlsH + 4)
+        gridScrollView.frame = CGRect(x: 0, y: gridTop, width: localBody.width, height: max(1, localBody.height - gridTop))
+        emptyStateLabel.frame = CGRect(x: pad + 8, y: gridScrollView.frame.midY - 24,
                                        width: max(80, w - (pad + 8) * 2), height: 48)
         outlineEmptyLabel.frame = CGRect(x: pad + 8, y: localBody.midY - 24,
                                          width: max(80, w - (pad + 8) * 2), height: 48)
@@ -1256,19 +1264,19 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         guard w > 1 else { return }
 
         let cols = isWindowPresentation ? 4 : displayMode.columnCount
-        let sidePad: CGFloat = isWindowPresentation ? 30 : (cols == 3 ? 13 : 20)
-        let colGap: CGFloat = isWindowPresentation ? 24 : (cols == 3 ? 10 : 16)
-        let rowGap: CGFloat = isWindowPresentation ? 20 : (cols == 3 ? 12 : 14)
-        let topPad: CGFloat = isWindowPresentation ? 20 : 14
+        let sidePad: CGFloat = isWindowPresentation ? 24 : (cols == 3 ? 8 : 10)
+        let colGap: CGFloat = isWindowPresentation ? 18 : (cols == 3 ? 7 : 10)
+        let rowGap: CGFloat = isWindowPresentation ? 18 : (cols == 3 ? 11 : 13)
+        let topPad: CGFloat = isWindowPresentation ? 16 : 10
         let bottomPad: CGFloat = 24
         let footerH: CGFloat = cols == 3 ? 22 : 24
-        let borderGap: CGFloat = 4.5
+        let borderGap: CGFloat = 3.5
 
         // Smaller uniform cell slots using a fixed invisible A5-ratio container box
         // (`InkGeometry.pageAspect`) so every page regardless of aspect ratio fits
         // centered inside the same box and all rows keep identical vertical spacing.
         let rawCellW = max(52, floor((w - sidePad * 2 - colGap * CGFloat(cols - 1)) / CGFloat(cols)))
-        let maxBoxW: CGFloat = isWindowPresentation ? 148 : (cols == 3 ? 84 : 118)
+        let maxBoxW: CGFloat = isWindowPresentation ? 156 : (cols == 3 ? 104 : 150)
         let cellW = min(rawCellW, maxBoxW + borderGap * 2)
         let usedRowW = CGFloat(cols) * cellW + CGFloat(cols - 1) * colGap
         let originX = max(sidePad, floor((w - usedRowW) * 0.5))
@@ -1341,7 +1349,7 @@ private final class GreenSidebarPillButton: UIButton {
         cfg.baseBackgroundColor = Self.darkGreenRest
         cfg.baseForegroundColor = .white
         cfg.cornerStyle = .capsule
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 10, bottom: 3, trailing: 10)
         cfg.titleLineBreakMode = .byTruncatingTail
         var titleAttr = AttributedString(title)
         titleAttr.font = AppTheme.futuraDemi(11.5)
@@ -1560,8 +1568,8 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
     var pageIndex: Int = 0
     var onTap: ((Int) -> Void)?
     var onRequestDelete: ((Int) -> Void)?
-    /// V116 (#9): Duplicate this page right below itself, then slide to the copy.
-    var onRequestDuplicate: ((Int) -> Void)?
+    /// Opens the custom speech-bubble page menu (`SidebarPageMenuPopoverViewController`).
+    var onRequestMenu: ((Int, UIView, UIView) -> Void)?
     var onToggleBookmark: ((Int) -> Void)?
 
     var isActivePage: Bool = false {
@@ -1658,11 +1666,12 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         // `configurationUpdateHandler` below owns the highlight state instead.
         menuChevronButton.setImage(menuChevronButton.image(for: .normal)?.withRenderingMode(.alwaysTemplate),
                                    for: .highlighted)
-        menuChevronButton.showsMenuAsPrimaryAction = true
+        menuChevronButton.showsMenuAsPrimaryAction = false
         menuChevronButton.accessibilityLabel = "Seitenoptionen"
         menuChevronButton.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleChevronHover(_:))))
         menuChevronButton.addTarget(self, action: #selector(chevronTouchDown), for: .touchDown)
         menuChevronButton.addTarget(self, action: #selector(chevronTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        menuChevronButton.addTarget(self, action: #selector(chevronTapped), for: .touchUpInside)
         addSubview(menuChevronButton)
 
         // Bottom-centered larger green circular checkbox (higher inside the paper preview, V110 #6)
@@ -1703,7 +1712,6 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         isMultiSelectMode = isMultiSelect
         isMultiSelected = isSelected
         self.isBookmarked = isBookmarked
-        rebuildMenu()
         setNeedsLayout()
     }
 
@@ -1921,37 +1929,8 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         menuChevronButton.backgroundColor = .clear
     }
 
-    private func rebuildMenu() {
-        let trashIcon: UIImage?
-        if let raw = UIImage(named: "B01Delete", in: .module, compatibleWith: nil) {
-            trashIcon = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
-                raw.draw(in: CGRect(x: 0, y: 0, width: 18, height: 18))
-            }.withRenderingMode(.alwaysOriginal)
-        } else {
-            trashIcon = UIImage(systemName: "trash")
-        }
-        let deleteAction = UIAction(
-            title: "In den Papierkorb",
-            image: trashIcon,
-            attributes: canDelete ? [.destructive] : [.destructive, .disabled]
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.onRequestDelete?(self.pageIndex)
-        }
-        // V116 (#9): "Duplizieren" with the exact Lasso-Bar duplicate icon.
-        let duplicateIcon: UIImage?
-        if let raw = UIImage(named: "B01Duplicate", in: .module, compatibleWith: nil) {
-            duplicateIcon = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
-                raw.draw(in: CGRect(x: 0, y: 0, width: 18, height: 18))
-            }.withRenderingMode(.alwaysOriginal)
-        } else {
-            duplicateIcon = UIImage(systemName: "plus.square.on.square")
-        }
-        let duplicateAction = UIAction(title: "Duplizieren", image: duplicateIcon) { [weak self] _ in
-            guard let self else { return }
-            self.onRequestDuplicate?(self.pageIndex)
-        }
-        menuChevronButton.menu = UIMenu(children: [duplicateAction, deleteAction])
+    @objc private func chevronTapped() {
+        onRequestMenu?(pageIndex, self, menuChevronButton)
     }
 
     @objc private func chevronTouchDown() {
@@ -1980,7 +1959,7 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         let w = bounds.width
         let h = bounds.height
         let footerH: CGFloat = w < 100 ? 22 : 24
-        let borderGap: CGFloat = 4.5
+        let borderGap: CGFloat = 3.5
         // Fixed invisible A5-ratio container box; every page fits centered to its edges.
         let a5Box = CGRect(
             x: borderGap,
@@ -2015,7 +1994,7 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
         activeBorderView.center = CGPoint(x: borderRect.midX, y: borderRect.midY)
 
         // Top-right bookmark button anchored inside the A5 slot (no hover/press animation).
-        let bmSide: CGFloat = w < 100 ? 22 : 24
+        let bmSide: CGFloat = w < 100 ? 27 : 31
         let bmInset: CGFloat = 2
         bookmarkButton.frame = CGRect(
             x: round(a5Box.maxX - bmSide - bmInset),
@@ -2023,7 +2002,7 @@ private final class SidebarPageCardView: UIView, UIGestureRecognizerDelegate {
             width: bmSide,
             height: bmSide
         )
-        let bmPad: CGFloat = w < 100 ? 3 : 3.5
+        let bmPad: CGFloat = w < 100 ? 2.5 : 3.0
         bookmarkIconView.frame = bookmarkButton.bounds.insetBy(dx: bmPad, dy: bmPad)
         refreshBookmarkIcon()
 

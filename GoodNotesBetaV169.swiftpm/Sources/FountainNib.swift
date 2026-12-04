@@ -7,13 +7,14 @@ enum FountainNib {
     /// Canonical reference page width (points) used for zoom-invariant velocity calculations.
     static let referencePageWidth: CGFloat = 768
 
-    static func widthFactor(force: CGFloat, sensitivity: Int) -> CGFloat {
-        // Make the full sensitivity range visible: even the lightest setting
-        // has a real response, while maximum sensitivity gives Pencil force a
-        // substantially wider dynamic range without changing the zero-force base.
+    static func widthFactor(force: CGFloat, sensitivity: Int, baseWidthRef: CGFloat = 9.0) -> CGFloat {
+        // Make the full sensitivity range visible: boost sensitivity response on thin
+        // fountain nibs while keeping extreme thick widths controlled and predictable.
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
         let physicalForce = max(0, min(1, force))
-        let positiveGain = 0.45 + 3.55 * level
+        let wRef = max(0.5, baseWidthRef)
+        let sizeScale = max(0.72, min(1.80, pow(9.0 / wRef, 0.36)))
+        let positiveGain = (0.45 + 3.55 * level) * sizeScale
         return 1 + physicalForce * positiveGain
     }
 
@@ -86,12 +87,13 @@ enum FountainNib {
     static func sweptPath(points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
                           baseWidth: CGFloat, pressure: Int, rounding: Int,
                           sharpness: Int, rotates: Bool,
-                          taperStart: Bool = true, taperEnd: Bool = true) -> CGPath {
+                          taperStart: Bool = true, taperEnd: Bool = true,
+                          referenceScale: CGFloat = 1.0) -> CGPath {
         let polygons = sweptPolygons(points: points, forces: forces, rolls: rolls,
                                      baseWidth: baseWidth, pressure: pressure,
                                      rounding: rounding, sharpness: sharpness,
                                      rotates: rotates, taperStart: taperStart,
-                                     taperEnd: taperEnd)
+                                     taperEnd: taperEnd, referenceScale: referenceScale)
         let path = CGMutablePath()
         guard let firstOutline = polygons.first else { return path }
         for polygon in polygons {
@@ -105,7 +107,8 @@ enum FountainNib {
     static func sweptPolygons(points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
                               baseWidth: CGFloat, pressure: Int, rounding: Int,
                               sharpness: Int, rotates: Bool,
-                              taperStart: Bool = true, taperEnd: Bool = true) -> [[CGPoint]] {
+                              taperStart: Bool = true, taperEnd: Bool = true,
+                              referenceScale: CGFloat = 1.0) -> [[CGPoint]] {
         guard !points.isEmpty, points.count == forces.count,
               points.count == rolls.count else { return [] }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
@@ -118,7 +121,8 @@ enum FountainNib {
 
         if points.count == 1 {
             let initialTaper: CGFloat = taperStart ? minEndTaper : 1.0
-            let diameter = baseWidth * widthFactor(force: forces[0], sensitivity: pressure) * initialTaper
+            let baseWidthRef = baseWidth * referenceScale
+            let diameter = baseWidth * widthFactor(force: forces[0], sensitivity: pressure, baseWidthRef: baseWidthRef) * initialTaper
             let radius = max(0.35, diameter) / 2
             let angle = rotates ? rolls[0] : 0
             let c = cos(angle), s = sin(angle)
@@ -149,7 +153,8 @@ enum FountainNib {
         var firstCap: [CGPoint]?
         var lastCap: [CGPoint]?
         let diameters = smoothedDiameters(points: points, forces: forces,
-                                          baseWidth: baseWidth, pressure: pressure)
+                                          baseWidth: baseWidth, pressure: pressure,
+                                          referenceScale: referenceScale)
         for i in points.indices {
             let diameter = diameters[i]
             let taper: CGFloat
@@ -205,20 +210,21 @@ enum FountainNib {
         var diameters: [CGFloat] = []
         diameters.reserveCapacity(points.count)
         var easedForce = max(0, min(1, forces[0]))
-        var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
+        let baseWidthRef = baseWidth * referenceScale
+        var previousDiameter = baseWidth * widthFactor(force: easedForce, sensitivity: pressure, baseWidthRef: baseWidthRef)
         for i in points.indices {
             let targetForce = max(0, min(1, forces[i]))
             let travel = i == 0 ? 0 : hypot(points[i].x - points[i - 1].x,
                                             points[i].y - points[i - 1].y)
             if i > 0 {
                 let travelRef = travel * referenceScale
-                if travelRef >= 0.15 {
+                if travelRef >= 0.02 {
                     let smoothLength: CGFloat = 11.5
-                    let blend = 1.0 - exp(-(travelRef - 0.15) / smoothLength)
+                    let blend = 1.0 - exp(-travelRef / smoothLength)
                     easedForce += (targetForce - easedForce) * blend
                 }
             }
-            let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure)
+            let desired = baseWidth * widthFactor(force: easedForce, sensitivity: pressure, baseWidthRef: baseWidthRef)
             let pressureStep = max(0.01, travel * 0.72)
             let diameter = i == 0 ? desired :
                 max(previousDiameter - pressureStep,

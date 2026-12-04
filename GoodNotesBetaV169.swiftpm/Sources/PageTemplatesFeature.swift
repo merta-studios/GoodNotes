@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - V105 (#22) & V106 (#13, #17, #18): Multi-Format Page Sizes, Templates, Categories & UI
 
@@ -1725,6 +1726,7 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
 
     private let currentTemplate: PageTemplateDescriptor
     private let showsPositionControl: Bool
+    private let hasCopiedNotebookPage: Bool
     private var selectedPosition: PageInsertPosition
     private var recommendedCards: [PageTemplateStore.RecommendationCard] = []
 
@@ -1743,15 +1745,23 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     // V106 (#13 & #17): Uniform PenPalette-style grouped RoundedActionButton rows + B03 icons
     private var actionRows: [RoundedActionButton] = []
     private var actionDividers: [UIView] = []
+    private weak var pasteRow: RoundedActionButton?
 
-    init(currentTemplate: PageTemplateDescriptor, showsPositionControl: Bool = true) {
+    init(currentTemplate: PageTemplateDescriptor,
+         showsPositionControl: Bool = true,
+         hasCopiedNotebookPage: Bool = false) {
         self.currentTemplate = currentTemplate
         self.showsPositionControl = showsPositionControl
+        self.hasCopiedNotebookPage = hasCopiedNotebookPage
         self.selectedPosition = showsPositionControl ? PageTemplateStore.shared.insertPosition : .lastPage
         super.init(nibName: nil, bundle: nil)
         // V107 (#10): Larger popover window so title, Liquid Glass close button, and
         // PenPalette-height 50pt grouped rows (including Zwischenablage) have comfortable breathing room!
         preferredContentSize = CGSize(width: 384, height: showsPositionControl ? 618 : 568)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(currentTemplate:)") }
@@ -1862,6 +1872,9 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
                 row.layer.maskedCorners = []
             }
             row.addTarget(self, action: def.action, for: .touchUpInside)
+            if def.action == #selector(pasteFromClipboardTapped(_:)) {
+                pasteRow = row
+            }
             view.addSubview(row)
             actionRows.append(row)
             if i + 1 < rowDefs.count {
@@ -1872,6 +1885,71 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
                 actionDividers.append(div)
             }
         }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(refreshPasteAvailabilityNotification),
+            name: UIPasteboard.changedNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(refreshPasteAvailabilityNotification),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+        refreshPasteAvailability()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshPasteAvailability()
+    }
+
+    @objc private func refreshPasteAvailabilityNotification() {
+        refreshPasteAvailability()
+    }
+
+    private func refreshPasteAvailability() {
+        let canPaste = hasCopiedNotebookPage || Self.canImportFromPasteboard()
+        pasteRow?.isEnabled = canPaste
+        pasteRow?.isUserInteractionEnabled = canPaste
+        pasteRow?.alpha = canPaste ? 1.0 : 0.42
+    }
+
+    static func canImportFromPasteboard() -> Bool {
+        let pb = UIPasteboard.general
+        let items = pb.items
+        guard !items.isEmpty else { return pb.hasImages }
+        for item in items {
+            var hasVideo = false
+            var hasGIF = false
+            var hasSupported = false
+            for key in item.keys {
+                guard let ut = UTType(key) else { continue }
+                if ut.conforms(to: .movie) || ut.conforms(to: .video) {
+                    hasVideo = true
+                    break
+                }
+                if ut.conforms(to: .gif) {
+                    hasGIF = true
+                    break
+                }
+                if ut.conforms(to: .pdf) || ut.conforms(to: .image) {
+                    hasSupported = true
+                }
+            }
+            if !hasVideo && !hasGIF && hasSupported { return true }
+        }
+        if pb.hasImages {
+            let hasDisallowed = items.contains { item in
+                item.keys.contains { key in
+                    guard let ut = UTType(key) else { return false }
+                    return ut.conforms(to: .gif) || ut.conforms(to: .movie) || ut.conforms(to: .video)
+                }
+            }
+            if !hasDisallowed { return true }
+        }
+        return false
     }
 
     override func viewDidLayoutSubviews() {
@@ -1965,6 +2043,10 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     }
 
     @objc private func pasteFromClipboardTapped(_ sender: RoundedActionButton) {
+        guard hasCopiedNotebookPage || Self.canImportFromPasteboard() else {
+            refreshPasteAvailability()
+            return
+        }
         onActivation?(sender, sender.wasPressedByPencil)
         let pos = selectedPosition
         onBubbleDismiss?()

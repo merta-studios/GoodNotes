@@ -2483,15 +2483,25 @@ enum PageRotationDirection {
     case rotate180
 }
 
-final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
+final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITextFieldDelegate {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
+    /// Copies the active page onto the app's page clipboard, closes the menu, and shows "Kopiert".
+    var onCopyPage: (() -> Void)?
     /// V105 (#22): Opens "Mehr Vorlagen" to change the active page's template.
     var onChangeTemplate: (() -> Void)?
     /// V108 (#11): Rotates the active page + all its strokes/objects by 90° CW, 90° CCW, or 180° (undoable).
     var onRotatePage: ((PageRotationDirection) -> Void)?
-    /// V105 (#24): Hides Bar 1, Bar 2, and Bar 3 off-screen leaving only the top-left reveal button.
+    /// Jumps smoothly to the entered 0-based page index.
+    var onGoToPage: ((Int) -> Void)?
+    /// Immediately (and undoably) deletes all objects matching the chosen categories on the active page.
+    var onDeleteSelectedObjectCategories: ((Set<PageObjectCategory>) -> Void)?
+    /// Prompts confirmation and clears all objects on the active page.
+    var onClearPage: (() -> Void)?
+    /// Moves the active page to trash (same undoable delete as sidebar).
+    var onDeletePage: (() -> Void)?
+    /// Hides the top navigation bars (along with any open sidebar).
     var onHideTopBars: (() -> Void)?
     /// V109 (#11): Opens the large centered square `"Einstellungen"` modal window.
     var onOpenSettings: (() -> Void)?
@@ -2501,37 +2511,62 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     private enum SubPage {
         case main
         case rotate
+        case deleteObjects
     }
 
     private let currentPageNumber: Int
-    private let maxAvailableHeight: CGFloat
+    private let totalPages: Int
     private let pagePreviewImage: UIImage?
     private let pageAspectRatio: CGFloat
+    private let objectCountsByCategory: [PageObjectCategory: Int]
+    private let maxAvailableHeight: CGFloat
     private var isPageBookmarked: Bool
     private var currentSubPage: SubPage = .main
+    private var isTearingDown = false
 
     private let titleLabel = UILabel()
     private let backButton = GlassBackButton(frame: .zero)
     private let closeButton = GlassCloseButton(frame: .zero)
+    private let selectAllObjectsButton = UIButton(type: .system)
     private let pageClipContainer = UIView()
 
-    // Main subpage
-    private let mainContainer = UIView()
-    /// V109 (#10) / V110 (#11): Double-height non-interactive top header row ("Seite X")
-    /// displaying a crisp live thumbnail preview of the active page beside the page title!
+    // Main subpage (scrollable when needed on smaller viewports)
+    private let mainContainer = BubbleScrollView()
     private let pageNumberRow = UIView()
     private let pagePreviewShadowWrap = UIView()
     private let pagePreviewImageView = UIImageView()
     private let pageNumberLabel = UILabel()
+    private let bookmarkHeaderButton = AccessoryButton(frame: .zero)
+
     private let mainDivider0 = UIView()
-    private let changeTemplateButton = RoundedActionButton(frame: .zero)
+    private let copyPageButton = RoundedActionButton(frame: .zero)
     private let mainDivider1 = UIView()
     private let rotatePageButton = RoundedActionButton(frame: .zero)
     private let mainDivider2 = UIView()
-    private let bookmarkButton = RoundedActionButton(frame: .zero)
+    private let addToOutlineButton = RoundedActionButton(frame: .zero)
     private let mainDivider3 = UIView()
-    private let hideTopBarsButton = RoundedActionButton(frame: .zero)
+    private let changeTemplateButton = RoundedActionButton(frame: .zero)
+    private let mainDivider4 = UIView()
+
+    // "Gehe zu Seite" non-animated input row
+    private let goToPageRow = UIView()
+    private let goToPageIconView = UIImageView()
+    private let goToPageTitleLabel = UILabel()
+    private let goToPageField = UITextField()
+    private let mainDivider5 = UIView()
+    private let openInNewWindowButton = RoundedActionButton(frame: .zero)
+
+    private let clearSectionLabel = UILabel()
+    private let deleteObjectsButton = RoundedActionButton(frame: .zero)
+    private let clearDivider1 = UIView()
+    private let clearPageButton = RoundedActionButton(frame: .zero)
+    private let clearDivider2 = UIView()
+    private let trashPageButton = RoundedActionButton(frame: .zero)
+
+    private let settingsSectionLabel = UILabel()
     private let settingsButton = RoundedActionButton(frame: .zero)
+    private let settingsDivider = UIView()
+    private let hideTopBarsButton = RoundedActionButton(frame: .zero)
 
     // "Seite drehen" subpage
     private let rotateContainer = UIView()
@@ -2541,30 +2576,64 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     private let rotateDivider2 = UIView()
     private let rotate180Button = RoundedActionButton(frame: .zero)
 
+    // "Bestimmte Objekte löschen" subpage
+    private let deleteObjectsContainer = BubbleScrollView()
+    private var categoryRows: [UIView] = []
+    private var categoryLabels: [UILabel] = []
+    private var categorySwitches: [UISwitch] = []
+    private var categoryDividers: [UIView] = []
+    private let deleteObjectsActionButton = UIButton(type: .system)
+    private let noObjectsFoundLabel = UILabel()
+
     init(height: CGFloat,
          currentPageNumber: Int = 1,
+         totalPages: Int = 1,
          pagePreviewImage: UIImage? = nil,
          pageAspectRatio: CGFloat = 1.414,
-         isBookmarked: Bool = false) {
+         isBookmarked: Bool = false,
+         objectCountsByCategory: [PageObjectCategory: Int] = [:]) {
         self.currentPageNumber = max(1, currentPageNumber)
+        self.totalPages = max(1, totalPages)
         self.maxAvailableHeight = max(260, height)
         self.pagePreviewImage = pagePreviewImage
         self.pageAspectRatio = max(0.35, min(2.6, pageAspectRatio))
         self.isPageBookmarked = isBookmarked
+        self.objectCountsByCategory = objectCountsByCategory
         super.init(nibName: nil, bundle: nil)
-        // Slightly narrower than the Lasso popover (390 pt) and extending to the bottom screen edge.
-        preferredContentSize = CGSize(width: 344, height: targetHeight(for: .main))
+        preferredContentSize = CGSize(width: 348, height: targetHeight(for: .main))
     }
-    required init?(coder: NSCoder) { fatalError("Use init(height:currentPageNumber:pagePreviewImage:pageAspectRatio:isBookmarked:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(height:currentPageNumber:totalPages:pagePreviewImage:pageAspectRatio:isBookmarked:objectCountsByCategory:)") }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        isTearingDown = true
+        if goToPageField.isFirstResponder {
+            goToPageField.resignFirstResponder()
+        }
+    }
+
+    private var mainContentHeight: CGFloat {
+        let rowH: CGFloat = 50
+        let pageHeaderH: CGFloat = rowH * 2
+        // Top header (100) + 6 rows in Group 1 (300) + section gap (14) + header (22) +
+        // 3 rows in Group 2 (150) + section gap (14) + header (22) + 2 rows in Group 3 (100) + bottom pad (16)
+        return 4 + pageHeaderH + rowH * 6 + 14 + 22 + rowH * 3 + 14 + 22 + rowH * 2 + 16
+    }
+
+    private var deleteObjectsContentHeight: CGFloat {
+        let rowH: CGFloat = 46
+        // 9 category rows + gap (16) + CTA button (46) + status message space (28) + bottom pad (14)
+        return 4 + rowH * CGFloat(PageObjectCategory.allCases.count) + 16 + 46 + 28 + 14
+    }
 
     private func targetHeight(for subPage: SubPage) -> CGFloat {
         switch subPage {
         case .main:
-            return maxAvailableHeight
+            return min(maxAvailableHeight, 68 + mainContentHeight)
         case .rotate:
-            // V110 (#10): Compact fit for the 3-row "Seite drehen" subpage!
-            // Header (68) + topY (4) + 3 rows (150) + bottom padding (18) = 240 pt.
             return min(maxAvailableHeight, 240)
+        case .deleteObjects:
+            return min(maxAvailableHeight, 68 + deleteObjectsContentHeight)
         }
     }
 
@@ -2587,6 +2656,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         titleLabel.font = AppTheme.futuraDemi(20)
         titleLabel.textColor = AppTheme.ink
         titleLabel.textAlignment = .center
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.68
         view.addSubview(titleLabel)
 
         backButton.isHidden = true
@@ -2597,19 +2668,31 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(closeButton)
 
+        selectAllObjectsButton.titleLabel?.font = AppTheme.futuraDemi(13)
+        selectAllObjectsButton.setTitle("Alle auswählen", for: .normal)
+        selectAllObjectsButton.setTitleColor(AppTheme.penSelection, for: .normal)
+        selectAllObjectsButton.contentHorizontalAlignment = .right
+        selectAllObjectsButton.isHidden = true
+        selectAllObjectsButton.alpha = 0
+        selectAllObjectsButton.addTarget(self, action: #selector(toggleSelectAllObjectsTapped), for: .touchUpInside)
+        view.addSubview(selectAllObjectsButton)
+
         pageClipContainer.backgroundColor = .clear
         pageClipContainer.clipsToBounds = true
         view.addSubview(pageClipContainer)
 
         // --- Main Subpage ---
         mainContainer.backgroundColor = .clear
+        mainContainer.showsHorizontalScrollIndicator = false
+        mainContainer.alwaysBounceVertical = false
+        mainContainer.delaysContentTouches = false
+        mainContainer.canCancelContentTouches = true
         pageClipContainer.addSubview(mainContainer)
 
-        // V109 (#10) / V110 (#11): Double-height non-interactive "Seite X" header row with live page preview!
         pageNumberRow.backgroundColor = AppTheme.modeRest
         pageNumberRow.layer.cornerRadius = 25
         pageNumberRow.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        pageNumberRow.isUserInteractionEnabled = false
+        pageNumberRow.isUserInteractionEnabled = true
         mainContainer.addSubview(pageNumberRow)
 
         pagePreviewShadowWrap.backgroundColor = .clear
@@ -2636,56 +2719,153 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         pageNumberLabel.textAlignment = .left
         pageNumberRow.addSubview(pageNumberLabel)
 
-        // Group 1: Seite X / Vorlage ändern / Seite drehen / Obere Leiste ausblenden
-        changeTemplateButton.setLabel("Vorlage ändern")
-        changeTemplateButton.setLeadingIcon(makeRowIcon(assetName: "G14ChangeTemplateGreen",
-                                                        fallbackSymbol: "doc.plaintext"))
-        changeTemplateButton.layer.maskedCorners = []
-        changeTemplateButton.addTarget(self, action: #selector(changeTemplateTapped), for: .touchUpInside)
-        mainContainer.addSubview(changeTemplateButton)
+        bookmarkHeaderButton.restingColor = AppTheme.surface.withAlphaComponent(0.75)
+        bookmarkHeaderButton.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.75)
+        bookmarkHeaderButton.pressedSurfaceColor = AppTheme.pressed
+        bookmarkHeaderButton.layer.cornerRadius = 18
+        bookmarkHeaderButton.layer.borderWidth = 0.7
+        bookmarkHeaderButton.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        bookmarkHeaderButton.animatePressScale = true
+        bookmarkHeaderButton.accessibilityLabel = "Lesezeichen"
+        bookmarkHeaderButton.addTarget(self, action: #selector(toggleBookmarkTapped), for: .touchUpInside)
+        pageNumberRow.addSubview(bookmarkHeaderButton)
+        refreshBookmarkHeaderButton()
+
+        // Group 1
+        copyPageButton.setLabel("Seite kopieren")
+        copyPageButton.setLeadingIcon(makeRowIcon(assetName: "B01Copy", fallbackSymbol: "doc.on.doc"))
+        copyPageButton.layer.maskedCorners = []
+        copyPageButton.addTarget(self, action: #selector(copyPageTapped), for: .touchUpInside)
+        mainContainer.addSubview(copyPageButton)
 
         rotatePageButton.setLabel("Seite drehen")
-        rotatePageButton.setLeadingIcon(makeRowIcon(assetName: "G13RotatePageGreen",
-                                                    fallbackSymbol: "rotate.right"))
+        rotatePageButton.setLeadingIcon(makeRowIcon(assetName: "G13RotatePageGreen", fallbackSymbol: "rotate.right"))
         rotatePageButton.showsArrow = true
         rotatePageButton.arrowTintColor = AppTheme.muted
         rotatePageButton.layer.maskedCorners = []
         rotatePageButton.addTarget(self, action: #selector(openRotateSubpage), for: .touchUpInside)
         mainContainer.addSubview(rotatePageButton)
 
-        bookmarkButton.layer.maskedCorners = []
-        bookmarkButton.addTarget(self, action: #selector(toggleBookmarkTapped), for: .touchUpInside)
-        refreshBookmarkRow()
-        mainContainer.addSubview(bookmarkButton)
+        addToOutlineButton.setLabel("Seite zur Gliederung hinzufügen")
+        addToOutlineButton.setLeadingIcon(nil)
+        addToOutlineButton.layer.maskedCorners = []
+        mainContainer.addSubview(addToOutlineButton)
 
-        hideTopBarsButton.setLabel("Obere Leiste ausblenden")
-        hideTopBarsButton.setLeadingIcon(makeRowIcon(assetName: "G17CollapseGreen",
-                                                     fallbackSymbol: "chevron.up.circle"))
+        changeTemplateButton.setLabel("Vorlage wechseln")
+        changeTemplateButton.setLeadingIcon(makeRowIcon(assetName: "G14ChangeTemplateGreen", fallbackSymbol: "doc.plaintext"))
+        changeTemplateButton.layer.maskedCorners = []
+        changeTemplateButton.addTarget(self, action: #selector(changeTemplateTapped), for: .touchUpInside)
+        mainContainer.addSubview(changeTemplateButton)
+
+        // "Gehe zu Seite": NO button animations!
+        goToPageRow.backgroundColor = AppTheme.modeRest
+        goToPageRow.isUserInteractionEnabled = true
+        let goTap = UITapGestureRecognizer(target: self, action: #selector(goToPageRowTapped))
+        goToPageRow.addGestureRecognizer(goTap)
+        mainContainer.addSubview(goToPageRow)
+
+        goToPageIconView.image = makeRowIcon(assetName: "B01GoToPageGreen", fallbackSymbol: "arrow.right.doc.on.clipboard")
+        goToPageIconView.contentMode = .scaleAspectFit
+        goToPageIconView.isUserInteractionEnabled = false
+        goToPageRow.addSubview(goToPageIconView)
+
+        goToPageTitleLabel.text = "Gehe zu Seite"
+        goToPageTitleLabel.font = AppTheme.futuraDemi(16)
+        goToPageTitleLabel.textColor = AppTheme.ink
+        goToPageTitleLabel.adjustsFontSizeToFitWidth = true
+        goToPageTitleLabel.minimumScaleFactor = 0.8
+        goToPageTitleLabel.isUserInteractionEnabled = false
+        goToPageRow.addSubview(goToPageTitleLabel)
+
+        goToPageField.delegate = self
+        goToPageField.keyboardType = .numberPad
+        goToPageField.returnKeyType = .go
+        goToPageField.textAlignment = .right
+        goToPageField.font = AppTheme.futuraMedium(15)
+        goToPageField.textColor = AppTheme.ink
+        goToPageField.tintColor = AppTheme.penSelection
+        goToPageField.borderStyle = .none
+        goToPageField.backgroundColor = .clear
+        goToPageField.attributedPlaceholder = NSAttributedString(
+            string: "(1-\(totalPages))",
+            attributes: [
+                .foregroundColor: UIColor.tertiaryLabel,
+                .font: AppTheme.futuraMedium(14.5)
+            ]
+        )
+        let kbBar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 42))
+        kbBar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "Fertig", style: .done, target: self, action: #selector(goToPageDoneTapped))
+        ]
+        goToPageField.inputAccessoryView = kbBar
+        goToPageRow.addSubview(goToPageField)
+
+        openInNewWindowButton.setLabel("Seite in neuem Fenster öffnen")
+        openInNewWindowButton.setLeadingIcon(nil)
+        openInNewWindowButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        mainContainer.addSubview(openInNewWindowButton)
+
+        // Category: Seite leeren oder löschen
+        clearSectionLabel.text = "Seite leeren oder löschen"
+        clearSectionLabel.font = AppTheme.futuraDemi(13)
+        clearSectionLabel.textColor = AppTheme.muted
+        mainContainer.addSubview(clearSectionLabel)
+
+        deleteObjectsButton.setLabel("Bestimmte Objekte löschen")
+        deleteObjectsButton.setLeadingIcon(makeRowIcon(assetName: "B01DeleteObjectsGreen", fallbackSymbol: "eraser"))
+        deleteObjectsButton.showsArrow = true
+        deleteObjectsButton.arrowTintColor = AppTheme.muted
+        deleteObjectsButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        deleteObjectsButton.addTarget(self, action: #selector(openDeleteObjectsSubpage), for: .touchUpInside)
+        mainContainer.addSubview(deleteObjectsButton)
+
+        clearPageButton.setLabel("Seite leeren", destructive: true)
+        clearPageButton.setLeadingIcon(makeRowIcon(assetName: "B01ClearPageRed", fallbackSymbol: "xmark.bin"))
+        clearPageButton.layer.maskedCorners = []
+        clearPageButton.addTarget(self, action: #selector(clearPageTapped), for: .touchUpInside)
+        mainContainer.addSubview(clearPageButton)
+
+        let canDeletePage = totalPages > 1
+        trashPageButton.setLabel("Seite in den Papierkorb legen", destructive: true)
+        trashPageButton.setLeadingIcon(makeRowIcon(assetName: "B01Delete", fallbackSymbol: "trash"))
+        trashPageButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        trashPageButton.isEnabled = canDeletePage
+        trashPageButton.alpha = canDeletePage ? 1.0 : 0.42
+        trashPageButton.addTarget(self, action: #selector(deletePageTapped), for: .touchUpInside)
+        mainContainer.addSubview(trashPageButton)
+
+        // Category: Einstellungen
+        settingsSectionLabel.text = "Einstellungen"
+        settingsSectionLabel.font = AppTheme.futuraDemi(13)
+        settingsSectionLabel.textColor = AppTheme.muted
+        mainContainer.addSubview(settingsSectionLabel)
+
+        settingsButton.setLabel("Einstellungen")
+        settingsButton.setLeadingIcon(makeRowIcon(assetName: "G15SettingsGreen", fallbackSymbol: "gearshape"))
+        settingsButton.showsArrow = true
+        settingsButton.arrowTintColor = AppTheme.muted
+        settingsButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        settingsButton.addTarget(self, action: #selector(openSettingsTapped), for: .touchUpInside)
+        mainContainer.addSubview(settingsButton)
+
+        hideTopBarsButton.setLabel("Obere Leisten ausblenden")
+        hideTopBarsButton.setLeadingIcon(UIImage(systemName: "arrow.up.left.and.arrow.down.right",
+                                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal))
         hideTopBarsButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         hideTopBarsButton.addTarget(self, action: #selector(hideTopBarsTapped), for: .touchUpInside)
         mainContainer.addSubview(hideTopBarsButton)
 
-        for div in [mainDivider0, mainDivider1, mainDivider2, mainDivider3, rotateDivider1, rotateDivider2] {
+        for div in [mainDivider0, mainDivider1, mainDivider2, mainDivider3, mainDivider4, mainDivider5,
+                    clearDivider1, clearDivider2, settingsDivider, rotateDivider1, rotateDivider2] {
             div.backgroundColor = AppTheme.border
             div.isUserInteractionEnabled = false
         }
-        mainContainer.addSubview(mainDivider0)
-        mainContainer.addSubview(mainDivider1)
-        mainContainer.addSubview(mainDivider2)
-        mainContainer.addSubview(mainDivider3)
-
-        // Group 2: Einstellungen (V109 #11: opens large centered square modal window)
-        settingsButton.setLabel("Einstellungen")
-        settingsButton.setLeadingIcon(makeRowIcon(assetName: "G15SettingsGreen",
-                                                  fallbackSymbol: "gearshape"))
-        settingsButton.showsArrow = true
-        settingsButton.arrowTintColor = AppTheme.muted
-        settingsButton.layer.maskedCorners = [
-            .layerMinXMinYCorner, .layerMaxXMinYCorner,
-            .layerMinXMaxYCorner, .layerMaxXMaxYCorner
-        ]
-        settingsButton.addTarget(self, action: #selector(openSettingsTapped), for: .touchUpInside)
-        mainContainer.addSubview(settingsButton)
+        for div in [mainDivider0, mainDivider1, mainDivider2, mainDivider3, mainDivider4, mainDivider5,
+                    clearDivider1, clearDivider2, settingsDivider] {
+            mainContainer.addSubview(div)
+        }
 
         // --- "Seite drehen" Subpage ---
         rotateContainer.backgroundColor = .clear
@@ -2693,34 +2873,96 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         pageClipContainer.addSubview(rotateContainer)
 
         rotateRightButton.setLabel("90° nach rechts drehen")
-        rotateRightButton.setLeadingIcon(makeRowIcon(assetName: "G13RotateRightGreen",
-                                                     fallbackSymbol: "rotate.right"))
+        rotateRightButton.setLeadingIcon(makeRowIcon(assetName: "G13RotateRightGreen", fallbackSymbol: "rotate.right"))
         rotateRightButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         rotateRightButton.addTarget(self, action: #selector(rotateRightTapped), for: .touchUpInside)
         rotateContainer.addSubview(rotateRightButton)
 
         rotateLeftButton.setLabel("90° nach links drehen")
-        rotateLeftButton.setLeadingIcon(makeRowIcon(assetName: "G13RotateLeftGreen",
-                                                    fallbackSymbol: "rotate.left"))
+        rotateLeftButton.setLeadingIcon(makeRowIcon(assetName: "G13RotateLeftGreen", fallbackSymbol: "rotate.left"))
         rotateLeftButton.layer.maskedCorners = []
         rotateLeftButton.addTarget(self, action: #selector(rotateLeftTapped), for: .touchUpInside)
         rotateContainer.addSubview(rotateLeftButton)
 
         rotate180Button.setLabel("Um 180° drehen")
-        rotate180Button.setLeadingIcon(makeRowIcon(assetName: "G13Rotate180Green",
-                                                   fallbackSymbol: "arrow.triangle.2.circlepath"))
+        rotate180Button.setLeadingIcon(makeRowIcon(assetName: "G13Rotate180Green", fallbackSymbol: "arrow.triangle.2.circlepath"))
         rotate180Button.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         rotate180Button.addTarget(self, action: #selector(rotate180Tapped), for: .touchUpInside)
         rotateContainer.addSubview(rotate180Button)
 
         rotateContainer.addSubview(rotateDivider1)
         rotateContainer.addSubview(rotateDivider2)
+
+        // --- "Bestimmte Objekte löschen" Subpage ---
+        deleteObjectsContainer.backgroundColor = .clear
+        deleteObjectsContainer.isHidden = true
+        deleteObjectsContainer.showsHorizontalScrollIndicator = false
+        deleteObjectsContainer.alwaysBounceVertical = false
+        deleteObjectsContainer.delaysContentTouches = false
+        deleteObjectsContainer.canCancelContentTouches = true
+        pageClipContainer.addSubview(deleteObjectsContainer)
+
+        let cats = PageObjectCategory.allCases
+        for (i, cat) in cats.enumerated() {
+            let row = UIView()
+            row.backgroundColor = AppTheme.modeRest
+            row.layer.cornerRadius = 23
+            row.layer.cornerCurve = .continuous
+            if i == 0 {
+                row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            } else if i + 1 == cats.count {
+                row.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else {
+                row.layer.maskedCorners = []
+            }
+            deleteObjectsContainer.addSubview(row)
+            categoryRows.append(row)
+
+            let lbl = UILabel()
+            lbl.text = cat.title
+            lbl.font = AppTheme.futuraDemi(15.5)
+            lbl.textColor = AppTheme.ink
+            row.addSubview(lbl)
+            categoryLabels.append(lbl)
+
+            let sw = UISwitch()
+            sw.isOn = false
+            sw.tag = i
+            sw.onTintColor = AppTheme.penSelection
+            sw.addTarget(self, action: #selector(categorySwitchChanged), for: .valueChanged)
+            row.addSubview(sw)
+            categorySwitches.append(sw)
+
+            if i + 1 < cats.count {
+                let div = UIView()
+                div.backgroundColor = AppTheme.border
+                div.isUserInteractionEnabled = false
+                deleteObjectsContainer.addSubview(div)
+                categoryDividers.append(div)
+            }
+        }
+
+        deleteObjectsActionButton.titleLabel?.font = AppTheme.futuraDemi(15.5)
+        deleteObjectsActionButton.layer.cornerRadius = 22
+        deleteObjectsActionButton.layer.cornerCurve = .continuous
+        deleteObjectsActionButton.addTarget(self, action: #selector(confirmDeleteObjectsTapped), for: .touchUpInside)
+        deleteObjectsContainer.addSubview(deleteObjectsActionButton)
+
+        noObjectsFoundLabel.text = "Keine Objekte gefunden"
+        noObjectsFoundLabel.font = AppTheme.futuraMedium(13)
+        noObjectsFoundLabel.textColor = AppTheme.muted
+        noObjectsFoundLabel.textAlignment = .center
+        noObjectsFoundLabel.isHidden = true
+        deleteObjectsContainer.addSubview(noObjectsFoundLabel)
+
+        refreshDeleteObjectsUI()
     }
 
     private func container(for subPage: SubPage) -> UIView {
         switch subPage {
         case .main: return mainContainer
         case .rotate: return rotateContainer
+        case .deleteObjects: return deleteObjectsContainer
         }
     }
 
@@ -2728,14 +2970,23 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         switch subPage {
         case .main: return "Mehr"
         case .rotate: return "Seite drehen"
+        case .deleteObjects: return "Bestimmte Objekte löschen"
         }
     }
 
     private func navigate(to target: SubPage, forward: Bool) {
         guard target != currentSubPage else { return }
+        if goToPageField.isFirstResponder {
+            goToPageField.resignFirstResponder()
+        }
         let outgoing = container(for: currentSubPage)
         let incoming = container(for: target)
         currentSubPage = target
+        if target == .deleteObjects {
+            for sw in categorySwitches { sw.isOn = false }
+            refreshDeleteObjectsUI()
+            deleteObjectsContainer.contentOffset = .zero
+        }
         let width = max(1, pageClipContainer.bounds.width)
         let offset = forward ? width : -width
 
@@ -2743,11 +2994,14 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         incoming.alpha = 0
         incoming.transform = CGAffineTransform(translationX: offset, y: 0)
         let showBack = (target != .main)
+        let showSelectAll = (target == .deleteObjects)
         if showBack { backButton.isHidden = false }
+        if showSelectAll { selectAllObjectsButton.isHidden = false }
+        else { closeButton.isHidden = false }
         titleLabel.text = headerTitle(for: target)
+        titleLabel.font = target == .deleteObjects ? AppTheme.futuraDemi(15.5) : AppTheme.futuraDemi(20)
 
-        // V110 (#10): Dynamically resize popover to fit "Seite drehen" (shrinks smoothly!) and restore on back.
-        preferredContentSize = CGSize(width: 344, height: targetHeight(for: target))
+        preferredContentSize = CGSize(width: 348, height: targetHeight(for: target))
         onBubbleSizeChange?()
 
         UIView.animate(
@@ -2762,11 +3016,15 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
             incoming.transform = .identity
             incoming.alpha = 1
             self.backButton.alpha = showBack ? 1 : 0
+            self.selectAllObjectsButton.alpha = showSelectAll ? 1 : 0
+            self.closeButton.alpha = showSelectAll ? 0 : 1
         } completion: { _ in
             outgoing.isHidden = true
             outgoing.transform = .identity
             outgoing.alpha = 1
             if !showBack { self.backButton.isHidden = true }
+            if !showSelectAll { self.selectAllObjectsButton.isHidden = true }
+            else { self.closeButton.isHidden = true }
         }
     }
 
@@ -2777,24 +3035,28 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         guard w > 1, h > 1 else { return }
 
         backButton.frame = CGRect(x: 14, y: 10, width: 50, height: 50)
-        titleLabel.frame = CGRect(x: 68, y: 15, width: max(1, w - 136), height: 38)
+        if currentSubPage == .deleteObjects {
+            selectAllObjectsButton.frame = CGRect(x: w - 122, y: 16, width: 110, height: 38)
+            titleLabel.frame = CGRect(x: 64, y: 15, width: max(60, w - 188), height: 38)
+        } else {
+            titleLabel.frame = CGRect(x: 68, y: 15, width: max(1, w - 136), height: 38)
+        }
         closeButton.frame = CGRect(x: w - 64, y: 10, width: 50, height: 50)
 
         let clipY: CGFloat = 68
         let clipFrame = CGRect(x: 0, y: clipY, width: w, height: max(1, h - clipY))
         pageClipContainer.frame = clipFrame
-        for sub in [mainContainer, rotateContainer] {
+        for sub in [mainContainer, rotateContainer, deleteObjectsContainer] as [UIView] {
             sub.bounds = CGRect(origin: .zero, size: clipFrame.size)
             sub.center = CGPoint(x: clipFrame.width * 0.5, y: clipFrame.height * 0.5)
         }
 
         let rowH: CGFloat = 50
-        // V110 (#11): Double the height of a standard option row (100 pt) with live page thumbnail!
         let pageHeaderH: CGFloat = rowH * 2
         let listW = max(120, w - 24)
         let topY: CGFloat = 4
 
-        // Main subpage rows (double-height Seite X header + thumbnail visually attached to top of Group 1)
+        // Main subpage layout
         pageNumberRow.frame = CGRect(x: 12, y: topY, width: listW, height: pageHeaderH)
         let previewSlot = CGRect(x: 16, y: 10, width: 66, height: pageHeaderH - 20)
         let fitW: CGFloat
@@ -2815,20 +3077,58 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         pagePreviewShadowWrap.layer.shadowPath = UIBezierPath(
             roundedRect: pagePreviewShadowWrap.bounds, cornerRadius: 4.5).cgPath
 
+        let bmSize: CGFloat = 38
+        bookmarkHeaderButton.setRestingFrame(CGRect(
+            x: listW - bmSize - 14,
+            y: round((pageHeaderH - bmSize) * 0.5),
+            width: bmSize,
+            height: bmSize))
         let labelX = previewSlot.maxX + 14
-        pageNumberLabel.frame = CGRect(x: labelX, y: 0, width: max(60, listW - labelX - 16), height: pageHeaderH)
+        pageNumberLabel.frame = CGRect(
+            x: labelX,
+            y: 0,
+            width: max(60, bookmarkHeaderButton.frame.minX - labelX - 8),
+            height: pageHeaderH)
+
         let g1Start = topY + pageHeaderH
         mainDivider0.frame = CGRect(x: 12, y: g1Start - 0.5, width: listW, height: 1)
-        changeTemplateButton.setRestingFrame(CGRect(x: 12, y: g1Start, width: listW, height: rowH))
+        copyPageButton.setRestingFrame(CGRect(x: 12, y: g1Start, width: listW, height: rowH))
         mainDivider1.frame = CGRect(x: 12, y: g1Start + rowH - 0.5, width: listW, height: 1)
         rotatePageButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH, width: listW, height: rowH))
         mainDivider2.frame = CGRect(x: 12, y: g1Start + rowH * 2 - 0.5, width: listW, height: 1)
-        bookmarkButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH * 2, width: listW, height: rowH))
+        addToOutlineButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH * 2, width: listW, height: rowH))
         mainDivider3.frame = CGRect(x: 12, y: g1Start + rowH * 3 - 0.5, width: listW, height: 1)
-        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH * 3, width: listW, height: rowH))
+        changeTemplateButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH * 3, width: listW, height: rowH))
+        mainDivider4.frame = CGRect(x: 12, y: g1Start + rowH * 4 - 0.5, width: listW, height: 1)
 
-        let settingsY = g1Start + rowH * 4 + 16
-        settingsButton.setRestingFrame(CGRect(x: 12, y: settingsY, width: listW, height: rowH))
+        goToPageRow.frame = CGRect(x: 12, y: g1Start + rowH * 4, width: listW, height: rowH)
+        goToPageIconView.frame = CGRect(x: 16, y: round((rowH - 22) * 0.5), width: 22, height: 22)
+        let fieldW: CGFloat = 92
+        goToPageField.frame = CGRect(x: listW - fieldW - 17, y: 0, width: fieldW, height: rowH)
+        goToPageTitleLabel.frame = CGRect(x: 50, y: 0, width: max(60, goToPageField.frame.minX - 56), height: rowH)
+
+        mainDivider5.frame = CGRect(x: 12, y: g1Start + rowH * 5 - 0.5, width: listW, height: 1)
+        openInNewWindowButton.setRestingFrame(CGRect(x: 12, y: g1Start + rowH * 5, width: listW, height: rowH))
+
+        let clearHeaderY = g1Start + rowH * 6 + 14
+        clearSectionLabel.frame = CGRect(x: 18, y: clearHeaderY, width: listW - 12, height: 18)
+        let g2Start = clearHeaderY + 22
+        deleteObjectsButton.setRestingFrame(CGRect(x: 12, y: g2Start, width: listW, height: rowH))
+        clearDivider1.frame = CGRect(x: 12, y: g2Start + rowH - 0.5, width: listW, height: 1)
+        clearPageButton.setRestingFrame(CGRect(x: 12, y: g2Start + rowH, width: listW, height: rowH))
+        clearDivider2.frame = CGRect(x: 12, y: g2Start + rowH * 2 - 0.5, width: listW, height: 1)
+        trashPageButton.setRestingFrame(CGRect(x: 12, y: g2Start + rowH * 2, width: listW, height: rowH))
+
+        let settingsHeaderY = g2Start + rowH * 3 + 14
+        settingsSectionLabel.frame = CGRect(x: 18, y: settingsHeaderY, width: listW - 12, height: 18)
+        let g3Start = settingsHeaderY + 22
+        settingsButton.setRestingFrame(CGRect(x: 12, y: g3Start, width: listW, height: rowH))
+        settingsDivider.frame = CGRect(x: 12, y: g3Start + rowH - 0.5, width: listW, height: 1)
+        hideTopBarsButton.setRestingFrame(CGRect(x: 12, y: g3Start + rowH, width: listW, height: rowH))
+
+        let mainTotalH = g3Start + rowH * 2 + 16
+        mainContainer.contentSize = CGSize(width: w, height: mainTotalH)
+        mainContainer.isScrollEnabled = mainTotalH > clipFrame.height + 1
 
         // Rotate subpage rows
         rotateRightButton.setRestingFrame(CGRect(x: 12, y: topY, width: listW, height: rowH))
@@ -2836,6 +3136,38 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         rotateLeftButton.setRestingFrame(CGRect(x: 12, y: topY + rowH, width: listW, height: rowH))
         rotateDivider2.frame = CGRect(x: 12, y: topY + rowH * 2 - 0.5, width: listW, height: 1)
         rotate180Button.setRestingFrame(CGRect(x: 12, y: topY + rowH * 2, width: listW, height: rowH))
+
+        // Delete objects subpage rows
+        let objRowH: CGFloat = 46
+        for (i, row) in categoryRows.enumerated() {
+            let y = topY + CGFloat(i) * objRowH
+            row.frame = CGRect(x: 12, y: y, width: listW, height: objRowH)
+            let sw = categorySwitches[i]
+            let swSize = sw.sizeThatFits(.zero)
+            sw.frame = CGRect(
+                x: listW - swSize.width - 14,
+                y: round((objRowH - swSize.height) * 0.5),
+                width: swSize.width,
+                height: swSize.height)
+            categoryLabels[i].frame = CGRect(x: 16, y: 0, width: max(60, sw.frame.minX - 24), height: objRowH)
+            if i < categoryDividers.count {
+                categoryDividers[i].frame = CGRect(x: 12, y: y + objRowH - 0.5, width: listW, height: 1)
+            }
+        }
+        let ctaY = topY + CGFloat(categoryRows.count) * objRowH + 16
+        deleteObjectsActionButton.frame = CGRect(x: 12, y: ctaY, width: listW, height: 46)
+        noObjectsFoundLabel.frame = CGRect(x: 12, y: ctaY + 52, width: listW, height: 20)
+        let delTotalH = ctaY + 46 + 28 + 14
+        deleteObjectsContainer.contentSize = CGSize(width: w, height: delTotalH)
+        deleteObjectsContainer.isScrollEnabled = delTotalH > clipFrame.height + 1
+    }
+
+    // MARK: - Actions
+
+    @objc private func copyPageTapped() {
+        onInteraction?(copyPageButton, copyPageButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onCopyPage?()
     }
 
     @objc private func changeTemplateTapped() {
@@ -2847,6 +3179,24 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
     @objc private func openRotateSubpage() {
         onInteraction?(rotatePageButton, rotatePageButton.wasPressedByPencil)
         navigate(to: .rotate, forward: true)
+    }
+
+    @objc private func openDeleteObjectsSubpage() {
+        onInteraction?(deleteObjectsButton, deleteObjectsButton.wasPressedByPencil)
+        navigate(to: .deleteObjects, forward: true)
+    }
+
+    @objc private func clearPageTapped() {
+        onInteraction?(clearPageButton, clearPageButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onClearPage?()
+    }
+
+    @objc private func deletePageTapped() {
+        guard totalPages > 1 else { return }
+        onInteraction?(trashPageButton, trashPageButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onDeletePage?()
     }
 
     @objc private func openSettingsTapped() {
@@ -2878,26 +3228,114 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         onRotatePage?(.rotate180)
     }
 
-    private func refreshBookmarkRow() {
-        if isPageBookmarked {
-            bookmarkButton.setLabel("Lesezeichen entfernen", destructive: true)
-            bookmarkButton.setLeadingIcon(makeRowIcon(assetName: "B01BookmarkDeleteRed",
-                                                      fallbackSymbol: "bookmark.slash.fill"))
-        } else {
-            bookmarkButton.setLabel("Lesezeichen hinzufügen", destructive: false)
-            bookmarkButton.setLeadingIcon(makeRowIcon(assetName: "B01BookmarkGreen",
-                                                      fallbackSymbol: "bookmark.fill"))
-        }
+    private func refreshBookmarkHeaderButton() {
+        let iconName = isPageBookmarked ? "B01BookmarkDeleteRed" : "B01BookmarkGreen"
+        let fallback = isPageBookmarked ? "bookmark.slash.fill" : "bookmark.fill"
+        bookmarkHeaderButton.setImage(makeRowIcon(assetName: iconName, fallbackSymbol: fallback, size: 22), for: .normal)
     }
 
     @objc private func toggleBookmarkTapped() {
-        onInteraction?(bookmarkButton, bookmarkButton.wasPressedByPencil)
+        onInteraction?(bookmarkHeaderButton, bookmarkHeaderButton.wasPressedByPencil)
         if let updated = onToggleBookmark?() {
             isPageBookmarked = updated
         } else {
             isPageBookmarked.toggle()
         }
-        refreshBookmarkRow()
+        refreshBookmarkHeaderButton()
+    }
+
+    @objc private func goToPageRowTapped() {
+        goToPageField.becomeFirstResponder()
+    }
+
+    @objc private func goToPageDoneTapped() {
+        goToPageField.resignFirstResponder()
+    }
+
+    func textField(_ textField: UITextField,
+                   shouldChangeCharactersIn range: NSRange,
+                   replacementString string: String) -> Bool {
+        if string.isEmpty { return true }
+        guard string.unicodeScalars.allSatisfy({ CharacterSet.decimalDigits.contains($0) }) else {
+            return false
+        }
+        let current = textField.text ?? ""
+        return current.count - range.length + string.count <= 5
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        let raw = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        guard let pageNumber = Int(raw), pageNumber >= 1, pageNumber <= totalPages else {
+            textField.text = ""
+            return
+        }
+        if !isTearingDown {
+            PopoverChrome.dismiss(self)
+            onGoToPage?(pageNumber - 1)
+        }
+    }
+
+    private var selectedObjectCategories: Set<PageObjectCategory> {
+        let cats = PageObjectCategory.allCases
+        var selected = Set<PageObjectCategory>()
+        for (i, sw) in categorySwitches.enumerated() where sw.isOn && cats.indices.contains(i) {
+            selected.insert(cats[i])
+        }
+        return selected
+    }
+
+    private func refreshDeleteObjectsUI() {
+        let selected = selectedObjectCategories
+        let allSelected = selected.count == PageObjectCategory.allCases.count
+        selectAllObjectsButton.setTitle(allSelected ? "Alle abwählen" : "Alle auswählen", for: .normal)
+
+        let matchedCount = selected.reduce(0) { $0 + (objectCountsByCategory[$1] ?? 0) }
+        if !selected.isEmpty && matchedCount > 0 {
+            deleteObjectsActionButton.isEnabled = true
+            deleteObjectsActionButton.backgroundColor = AppTheme.penSelection
+            deleteObjectsActionButton.setTitleColor(.white, for: .normal)
+            let label = matchedCount == 1 ? "1 Seitenobjekt löschen" : "\(matchedCount) Seitenobjekte löschen"
+            deleteObjectsActionButton.setTitle(label, for: .normal)
+            noObjectsFoundLabel.isHidden = true
+        } else {
+            deleteObjectsActionButton.isEnabled = false
+            deleteObjectsActionButton.backgroundColor = AppTheme.modeRest
+            deleteObjectsActionButton.setTitleColor(AppTheme.muted, for: .normal)
+            deleteObjectsActionButton.setTitle("Seitenobjekte löschen", for: .normal)
+            noObjectsFoundLabel.isHidden = selected.isEmpty
+        }
+    }
+
+    @objc private func categorySwitchChanged() {
+        refreshDeleteObjectsUI()
+    }
+
+    @objc private func toggleSelectAllObjectsTapped() {
+        let allOn = categorySwitches.allSatisfy(\.isOn)
+        let next = !allOn
+        for sw in categorySwitches {
+            sw.setOn(next, animated: true)
+        }
+        refreshDeleteObjectsUI()
+    }
+
+    @objc private func confirmDeleteObjectsTapped() {
+        let selected = selectedObjectCategories
+        let matchedCount = selected.reduce(0) { $0 + (objectCountsByCategory[$1] ?? 0) }
+        guard !selected.isEmpty, matchedCount > 0 else { return }
+        PopoverChrome.dismiss(self)
+        onDeleteSelectedObjectCategories?(selected)
+    }
+
+    @objc private func closeTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
     }
 
     @objc private func hideTopBarsTapped() {
@@ -2905,10 +3343,218 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel {
         PopoverChrome.dismiss(self)
         onHideTopBars?()
     }
+}
 
-    @objc private func closeTapped() {
-        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+// MARK: - 7b. Sidebar Page Card Chevron Speech-Bubble Menu (V169 #13)
+
+final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+
+    var onPasteAbove: (() -> Void)?
+    var onPasteBelow: (() -> Void)?
+    var onCopyPage: (() -> Void)?
+    var onDuplicatePage: (() -> Void)?
+    var onRotateRight: (() -> Void)?
+    var onClearPage: (() -> Void)?
+    var onTrashPage: (() -> Void)?
+
+    private let canPastePage: Bool
+    private let canDeletePage: Bool
+    private let maxAvailableHeight: CGFloat
+
+    private let scrollView = BubbleScrollView()
+    private var rowButtons: [RoundedActionButton] = []
+    private var dividers: [UIView] = []
+    private var groupRanges: [Range<Int>] = []
+
+    init(canPastePage: Bool, canDeletePage: Bool, maxAvailableHeight: CGFloat = 620) {
+        self.canPastePage = canPastePage
+        self.canDeletePage = canDeletePage
+        self.maxAvailableHeight = max(240, maxAvailableHeight)
+        super.init(nibName: nil, bundle: nil)
+        let rowH: CGFloat = 46
+        // 11 rows (506) + 2 group gaps (20) + top/bottom padding (16) = 542 pt
+        let idealH = rowH * 11 + 20 + 16
+        preferredContentSize = CGSize(width: 274, height: min(self.maxAvailableHeight, idealH))
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(canPastePage:canDeletePage:maxAvailableHeight:)") }
+
+    private func makeRowIcon(assetName: String, fallbackSymbol: String, size: CGFloat = 20) -> UIImage? {
+        if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
+            return UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: size, height: size))
+            }.withRenderingMode(.alwaysOriginal)
+        }
+        return UIImage(systemName: fallbackSymbol,
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.72, weight: .medium))?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        scrollView.backgroundColor = .clear
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        view.addSubview(scrollView)
+
+        struct RowSpec {
+            let title: String
+            let icon: UIImage?
+            let destructive: Bool
+            let enabled: Bool
+            let action: Selector?
+        }
+
+        let specs: [[RowSpec]] = [
+            [
+                RowSpec(title: "Seite oberhalb einfügen", icon: nil, destructive: false,
+                        enabled: canPastePage, action: #selector(pasteAboveTapped)),
+                RowSpec(title: "Seite unterhalb einfügen", icon: nil, destructive: false,
+                        enabled: canPastePage, action: #selector(pasteBelowTapped))
+            ],
+            [
+                RowSpec(title: "Kopieren",
+                        icon: makeRowIcon(assetName: "B01Copy", fallbackSymbol: "doc.on.doc"),
+                        destructive: false, enabled: true, action: #selector(copyTapped)),
+                RowSpec(title: "Duplizieren",
+                        icon: makeRowIcon(assetName: "B01DuplicateGreen", fallbackSymbol: "plus.square.on.square"),
+                        destructive: false, enabled: true, action: #selector(duplicateTapped)),
+                RowSpec(title: "Drehen",
+                        icon: makeRowIcon(assetName: "G13RotateRightGreen", fallbackSymbol: "rotate.right"),
+                        destructive: false, enabled: true, action: #selector(rotateTapped)),
+                RowSpec(title: "Bewegen in…", icon: nil, destructive: false, enabled: true, action: nil),
+                RowSpec(title: "Seite zur Gliederung hinzufügen", icon: nil, destructive: false, enabled: true, action: nil),
+                RowSpec(title: "Exportieren", icon: nil, destructive: false, enabled: true, action: nil),
+                RowSpec(title: "In neuem Fenster öffnen", icon: nil, destructive: false, enabled: true, action: nil)
+            ],
+            [
+                RowSpec(title: "Seite leeren",
+                        icon: makeRowIcon(assetName: "B01ClearPageRed", fallbackSymbol: "xmark.bin"),
+                        destructive: true, enabled: true, action: #selector(clearTapped)),
+                RowSpec(title: "In den Papierkorb",
+                        icon: makeRowIcon(assetName: "B01Delete", fallbackSymbol: "trash"),
+                        destructive: true, enabled: canDeletePage, action: #selector(trashTapped))
+            ]
+        ]
+
+        for group in specs {
+            let startIdx = rowButtons.count
+            for (i, item) in group.enumerated() {
+                let btn = RoundedActionButton(frame: .zero)
+                btn.setLabel(item.title, destructive: item.destructive)
+                btn.setLeadingIcon(item.icon)
+                btn.isEnabled = item.enabled
+                btn.alpha = item.enabled ? 1.0 : 0.42
+                if group.count == 1 {
+                    btn.layer.maskedCorners = [
+                        .layerMinXMinYCorner, .layerMaxXMinYCorner,
+                        .layerMinXMaxYCorner, .layerMaxXMaxYCorner
+                    ]
+                } else if i == 0 {
+                    btn.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                } else if i + 1 == group.count {
+                    btn.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                } else {
+                    btn.layer.maskedCorners = []
+                }
+                if let action = item.action {
+                    btn.addTarget(self, action: action, for: .touchUpInside)
+                }
+                scrollView.addSubview(btn)
+                rowButtons.append(btn)
+
+                if i + 1 < group.count {
+                    let div = UIView()
+                    div.backgroundColor = AppTheme.border
+                    div.isUserInteractionEnabled = false
+                    scrollView.addSubview(div)
+                    dividers.append(div)
+                }
+            }
+            groupRanges.append(startIdx..<rowButtons.count)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        guard w > 1, h > 1 else { return }
+
+        scrollView.frame = view.bounds
+        let listW = max(120, w - 16)
+        let rowH: CGFloat = 46
+        var y: CGFloat = 8
+        var divIdx = 0
+
+        for (gIdx, range) in groupRanges.enumerated() {
+            for idx in range {
+                rowButtons[idx].setRestingFrame(CGRect(x: 8, y: y, width: listW, height: rowH))
+                y += rowH
+                if idx + 1 < range.upperBound && divIdx < dividers.count {
+                    dividers[divIdx].frame = CGRect(x: 8, y: y - 0.5, width: listW, height: 1)
+                    divIdx += 1
+                }
+            }
+            if gIdx + 1 < groupRanges.count {
+                y += 10
+            }
+        }
+        let totalH = y + 8
+        scrollView.contentSize = CGSize(width: w, height: totalH)
+        scrollView.isScrollEnabled = totalH > h + 1
+    }
+
+    @objc private func pasteAboveTapped(_ sender: RoundedActionButton) {
+        guard canPastePage else { return }
+        onInteraction?(sender, sender.wasPressedByPencil)
         PopoverChrome.dismiss(self)
+        onPasteAbove?()
+    }
+
+    @objc private func pasteBelowTapped(_ sender: RoundedActionButton) {
+        guard canPastePage else { return }
+        onInteraction?(sender, sender.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onPasteBelow?()
+    }
+
+    @objc private func copyTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onCopyPage?()
+    }
+
+    @objc private func duplicateTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onDuplicatePage?()
+    }
+
+    @objc private func rotateTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onRotateRight?()
+    }
+
+    @objc private func clearTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onClearPage?()
+    }
+
+    @objc private func trashTapped(_ sender: RoundedActionButton) {
+        guard canDeletePage else { return }
+        onInteraction?(sender, sender.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onTrashPage?()
     }
 }
 
