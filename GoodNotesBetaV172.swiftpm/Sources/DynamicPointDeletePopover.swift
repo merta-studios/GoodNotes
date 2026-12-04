@@ -510,3 +510,80 @@ final class BubbleTextInputPopoverViewController: UIViewController, BubbleHosted
         onBubbleDismiss?()
     }
 }
+
+/// V172 (#7): Compact popover opened when tapping the downward arrow on a Bar 1 tab.
+final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onFeedback: ((UIView, Bool) -> Void)?
+    var onRename: (() -> Void)?
+
+    private let tabTitle: String
+    private let titleLabel = UILabel()
+    private let divider = UIView()
+    private let renameButton = AccessoryButton(type: .custom)
+    private let infoLabel = UILabel()
+
+    init(tabTitle: String) {
+        self.tabTitle = tabTitle
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = CGSize(width: 224, height: 118)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(tabTitle:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.text = tabTitle
+        titleLabel.font = AppTheme.futuraDemi(14.5)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+        view.addSubview(titleLabel)
+
+        divider.backgroundColor = AppTheme.border
+        view.addSubview(divider)
+
+        var cfg = UIButton.Configuration.plain()
+        cfg.baseForegroundColor = AppTheme.ink
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+        var attr = AttributedString("Dokument umbenennen")
+        attr.font = AppTheme.futuraMedium(14)
+        cfg.attributedTitle = attr
+        cfg.image = UIImage(systemName: "pencil",
+                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        cfg.imagePadding = 8
+        renameButton.configuration = cfg
+        renameButton.contentHorizontalAlignment = .leading
+        renameButton.restingColor = .clear
+        renameButton.hoverSurfaceColor = AppTheme.hover
+        renameButton.pressedSurfaceColor = AppTheme.pressed
+        renameButton.layer.cornerRadius = 10
+        renameButton.layer.cornerCurve = .continuous
+        renameButton.animatePressScale = true
+        renameButton.addTarget(self, action: #selector(tappedRename), for: .touchUpInside)
+        view.addSubview(renameButton)
+
+        infoLabel.text = "Weitere Tab-Aktionen folgen"
+        infoLabel.font = AppTheme.futuraMedium(11.5)
+        infoLabel.textColor = AppTheme.muted
+        infoLabel.textAlignment = .center
+        view.addSubview(infoLabel)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        titleLabel.frame = CGRect(x: 12, y: 10, width: max(40, w - 24), height: 22)
+        divider.frame = CGRect(x: 12, y: 38, width: max(20, w - 24), height: 0.6)
+        renameButton.setRestingFrame(CGRect(x: 8, y: 44, width: max(40, w - 16), height: 38))
+        infoLabel.frame = CGRect(x: 12, y: 88, width: max(40, w - 24), height: 18)
+    }
+
+    @objc private func tappedRename() {
+        onFeedback?(renameButton, renameButton.wasPressedByPencil)
+        onRename?()
+        onBubbleDismiss?()
+    }
+}

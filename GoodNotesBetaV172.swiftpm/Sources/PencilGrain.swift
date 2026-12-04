@@ -239,6 +239,90 @@ enum PencilGrain {
         return masks
     }()
 
+    // V172: Seamless periodic soft-blotch wax masks for wide crayon strokes (GROß)
+    // in CG / passive page thumbnail rendering, matching the Metal `crayon_fragment` wax blobs.
+    private static let seamlessBlotchMasks: [CGImage] = {
+        let size = toothTileResolution
+        var masks: [CGImage] = []
+        masks.reserveCapacity(densityLevelCount)
+
+        @inline(__always)
+        func hashCell(_ ix: Int, _ iy: Int, _ period: Int, _ s: UInt32) -> (Double, Double, Double, Double) {
+            let wx = ((ix % period) + period) % period
+            let wy = ((iy % period) + period) % period
+            var h1 = (UInt32(truncatingIfNeeded: wx) &* 374761393) &+ (UInt32(truncatingIfNeeded: wy) &* 668265263) ^ s
+            h1 = (h1 ^ (h1 >> 13)) &* 1274126177
+            h1 = h1 ^ (h1 >> 16)
+            var h2 = h1 &* 2246822519 &+ 3266489917
+            h2 = (h2 ^ (h2 >> 15)) &* 668265263
+            var h3 = h2 &* 374761393 &+ 1274126177
+            h3 = (h3 ^ (h3 >> 13)) &* 2246822519
+            var h4 = h3 &* 668265263 &+ 982451653
+            h4 = (h4 ^ (h4 >> 16))
+            return (
+                Double(h1 & 0xFFFF) / 65535.0,
+                Double(h2 & 0xFFFF) / 65535.0,
+                Double(h3 & 0xFFFF) / 65535.0,
+                Double(h4 & 0xFFFF) / 65535.0
+            )
+        }
+
+        var accumBase = [Double](repeating: 0, count: size * size)
+        let layers: [(period: Int, seed: UInt32, weight: Double)] = [
+            (6, 0xA511E9B3, 1.0),
+            (8, 0x63D83595, 0.85)
+        ]
+        for layer in layers {
+            let period = layer.period
+            let cellSize = Double(size) / Double(period)
+            for py in 0..<size {
+                let fyCoord = (Double(py) + 0.5) / cellSize
+                let cy0 = Int(floor(fyCoord))
+                for px in 0..<size {
+                    let fxCoord = (Double(px) + 0.5) / cellSize
+                    let cx0 = Int(floor(fxCoord))
+                    var localAccum = 0.0
+                    for dy in -1...1 {
+                        for dx in -1...1 {
+                            let cx = cx0 + dx
+                            let cy = cy0 + dy
+                            let (jx, jy, jr, jd) = hashCell(cx, cy, period, layer.seed)
+                            if jd < 0.14 { continue }
+                            let centerX = Double(cx) + 0.15 + jx * 0.70
+                            let centerY = Double(cy) + 0.15 + jy * 0.70
+                            let dist = hypot(fxCoord - centerX, fyCoord - centerY)
+                            let radius = 0.36 + jr * 0.28
+                            if dist < radius {
+                                let t = max(0.0, min(1.0, (dist - radius * 0.48) / max(0.001, radius * 0.52)))
+                                let smooth = t * t * (3.0 - 2.0 * t)
+                                let blob = 1.0 - smooth
+                                let density = (0.45 + jd * 0.40) * layer.weight
+                                let alpha = min(0.92, blob * density)
+                                localAccum = 1.0 - (1.0 - localAccum) * (1.0 - alpha)
+                            }
+                        }
+                    }
+                    let idx = py * size + px
+                    accumBase[idx] = 1.0 - (1.0 - accumBase[idx]) * (1.0 - localAccum)
+                }
+            }
+        }
+
+        for level in 0..<densityLevelCount {
+            let t = Double(level) / Double(max(1, densityLevelCount - 1))
+            let scale = 0.62 + 0.38 * t
+            var bytes = [UInt8](repeating: 255, count: size * size)
+            for idx in 0..<(size * size) {
+                let cov = max(0.0, min(0.98, accumBase[idx] * scale))
+                bytes[idx] = UInt8(255 - Int((cov * 255.0).rounded()))
+            }
+            if let image = makeImageMask(width: size, height: size, bytes: bytes, interpolate: true) {
+                masks.append(image)
+            }
+        }
+        return masks
+    }()
+
     /// Draws one colored-pencil dab with fixed-size crisp paper tooth tiled in
     /// page-locked coordinates inside a crisp elliptical contact patch.
     @discardableResult
@@ -254,7 +338,11 @@ enum PencilGrain {
               !seamlessToothMasks.isEmpty else { return 0 }
         let metrics = stampMetrics(diameter: diameter, altitude: altitude, force: force,
                                    pressureEnabled: pressureEnabled, tiltEnabled: tiltEnabled)
-        let toothMask = seamlessToothMasks[min(metrics.densityLevel, seamlessToothMasks.count - 1)]
+        let refWidth = max(1.0, pageFrame?.width ?? 720.0)
+        let canonicalDiameter = diameter * (720.0 / refWidth)
+        let useBlotchMask = canonicalDiameter >= 5.2 && !seamlessBlotchMasks.isEmpty
+        let maskSource = useBlotchMask ? seamlessBlotchMasks : seamlessToothMasks
+        let toothMask = maskSource[min(metrics.densityLevel, maskSource.count - 1)]
         let jitter = (CGFloat((seed >> 8) & 0xFF) / 255.0 - 0.5) * (1.0 - metrics.tilt * 0.85) * 0.45
         // V91 (#1): Align tilted contact ellipse along the Apple Pencil's azimuth
         // shaft directly (previously rotated 90° off by `+ .pi / 2`).

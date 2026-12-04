@@ -1,14 +1,33 @@
-# GoodNotesBetaV171 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV172 – Swift-Playgrounds-App im Repository GoodNotes
 
 ## Auf dem iPad starten
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV171.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV171.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
+1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV172.swiftpm` dabei nicht auseinanderziehen.
+2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV172.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
 3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
 
 Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
 
 Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 172
+
+- **Buntstift (`PencilGrain`, `MetalInkShaders`):**
+  - Feine Striche behalten ihr scharfes, feinkörniges Wachspapier-Profil, während dicke Buntstiftstriche weiche, überlappende Wachskreise mit dunkleren Überlappungen und organisch gewelltem Rand zeichnen (`crayonWaxBlotchLayer` in `crayon_fragment` sowie `seamlessBlotchMasks` in `PencilGrain`).
+- **Füller & Pinsel (`FountainNib`, `MetalStrokeTessellator`, `NotebookView`):**
+  - `buildFountainRibbon` berechnet jetzt echte äußere gemeinsame Tangenten zweier gedrehter Ellipsen (`ellipseOuterTangentNormal`) statt der Mittellinien-Normale, und `buildBrushRibbon` setzt volle Gelenkkappen an Biegungen und schnellen Breitenänderungen — damit verschwinden V-Einkerbungen und Lücken bei Füller und Pinsel.
+  - `FountainNib` übernimmt die präzisere Druck- und Glättungskurve von `BrushNib` (inklusive Aufheben des `0.14`-Floors und `hoverOverlay` mit ungedeckeltem `fountainForce`), sodass der Füller beim Schreiben genauso feinfühlig auf Druck reagiert wie der Pinsel.
+- **Zoom-Ansicht (`NotebookView`):**
+  - Beim Hinzufügen oder Auswählen von Seiten während aktiver Zoom-Ansicht wird `zoomViewState.zoomRectDoc` über `moveZoomRectToPage(at:)` direkt auf die aktive Seite verschoben, sodass Schreiben im Zoom-Bereich nicht mehr zur ersten Seite zurückspringt.
+- **Textmarker-Ebene, Formerkennung & Lasso-Menü (`MetalStrokeTessellator`, `NotebookView`, `PencilKitProjectionView`, `MultiPageDocument`, `ShapeRecognition`):**
+  - Textmarker rendern nun gemeinsam mit normaler Tinte in Ebene 1 in exakter Zeichen-/Vordergrund-/Hintergrund-Reihenfolge (`Ganz nach vorne` / `Ganz nach hinten` inklusive).
+  - `fitOrientedOval` begrenzt automatisches Kreis-Snapping auf `aspectRatio < 1.07`, damit leichte Ovale als Ellipse erhalten bleiben.
+  - Das Lasso-`…`-Menü zeigt wieder `"In Text umwandeln"` mit `B02ConvertTextGreen` (und `HandwritingConvertOverlayView`) sowie `"In Handschrift umwandeln"` mit `G31ConvertHandwritingGreen` (bei ausgewähltem Text mit Hinweisdialog).
+- **Bar-1-Tabs, Haptik, Seitenleiste & Gliederung (`NotebookView`, `PagesSidebarView`, `DynamicPointDeletePopover`):**
+  - Bar 1 entfernt den `+`-Button, zeigt 11 gleich breite horizontal scrollbare Tabs (auf `barContainer` mit Finger- und Pencil-Scroll), zeichnet inaktive Tabs ohne Hintergrund und stattet alle Tabs mit einem funktionierenden schwarzen-auf-Hover/Klick-Pfeil-nach-unten-Knopf ohne Hubbel aus (Tab-Klick & `X` bleiben vorerst deaktiviert).
+  - „Punkt löschen“ und „Tabellen-Linie kombinieren/wiederherstellen“ nutzen `selectionActionFeedback` ohne Pencil-Haptik.
+  - `PagesSidebarView` bewahrt die grünen Filter-/Darstellung-/Auswählen-Pills beim Verlassen von „Auswählen“ (`controlsRow` in `normalViews`) und verzögert/verliert den `Darstellung`-Knopf beim Umschalten dank transparentem `displayMenuTrigger` nicht mehr.
+  - „Zur Gliederung hinzufügen“ und „Gliederungspunkt umbenennen“ erscheinen sauber zentriert auf dem Bildschirm, Löschen verlangt eine Bestätigung, lange Gliederungstitel brechen mehrzeilig um und aktive Zeilen werden grün hervorgehoben.
 
 ## Neu in Version 171
 

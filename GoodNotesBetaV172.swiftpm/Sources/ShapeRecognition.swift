@@ -541,7 +541,7 @@ enum ShapeRecognition {
         let aspectRatio = max(best.rx, best.ry) / min(best.rx, best.ry)
         let centerPage = pagePoint(best.center)
         let shape: InkShape
-        if aspectRatio < 1.18 {
+        if aspectRatio < 1.07 {
             let radius = (best.rx + best.ry) / 2
             shape = InkShape(kind: .circle, start: centerPage,
                              end: CGPoint(x: centerPage.x + radius, y: centerPage.y))

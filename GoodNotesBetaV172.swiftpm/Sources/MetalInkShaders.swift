@@ -724,6 +724,38 @@ final class MetalInkContext {
         return out;
     }
 
+    inline float2 crayonHash22(float2 p) {
+        float3 p3 = fract(float3(p.xyx) * float3(0.1031f, 0.1030f, 0.0973f));
+        p3 += dot(p3, p3.yzx + 33.33f);
+        return fract((p3.xx + p3.yz) * p3.zy);
+    }
+
+    inline float crayonWaxBlotchLayer(float2 pos, float cellScale, float seedOffset, float press) {
+        float2 p = pos / cellScale + float2(seedOffset * 1.37f, -seedOffset * 0.91f);
+        float2 ip = floor(p);
+        float2 fp = fract(p);
+        float accum = 0.0f;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                float2 cell = ip + float2(float(dx), float(dy));
+                float2 h = crayonHash22(cell + float2(seedOffset * 7.13f, seedOffset * 3.71f));
+                float2 h2 = crayonHash22(cell.yx + float2(19.3f, 41.7f));
+                // Leave ~16% of cells sparse at light pressure so white paper pores show through
+                if (h2.x > mix(0.74f, 0.96f, press)) {
+                    continue;
+                }
+                float2 center = float2(float(dx), float(dy)) + mix(0.15f, 0.85f, h);
+                float d = length(fp - center);
+                float radius = mix(0.36f, 0.64f, h2.y) * mix(0.84f, 1.08f, press);
+                float blob = 1.0f - smoothstep(radius * 0.48f, radius, d);
+                float density = mix(0.42f, 0.84f, fract(h.x * 7.31f + h.y * 11.17f)) * mix(0.68f, 1.0f, press);
+                float layerAlpha = clamp(blob * density, 0.0f, 0.92f);
+                accum = 1.0f - (1.0f - accum) * (1.0f - layerAlpha);
+            }
+        }
+        return accum;
+    }
+
     fragment float4 crayon_fragment(
         CrayonVertexOut in [[stage_in]],
         texture2d<float> grainTex [[texture(0)]],
@@ -752,15 +784,14 @@ final class MetalInkContext {
         float gFine = grainTex.sample(grainSampler, uv2).r;
         float gMicro = grainTex.sample(grainSampler, uv3).r;
 
-        // Paper-tooth wax response: crisp, particle-rich graphite/wax texture
-        // matching V169 density across light, medium, and firm presses.
+        // Fine pebble wax response for narrow strokes (KLEIN <= ~3.2 pt):
         float strength = clamp(in.strength, 0.0f, 1.0f);
         float tilt = clamp(in.tilt, 0.0f, 1.0f);
         float press = pow(strength, 0.72f);
 
-        float leadWidth = clamp(in.leadWidth, 0.4f, 10.0f);
-        float wideMask = smoothstep(4.5f, 9.5f, leadWidth);
-        float toothBase = mix(gCoarse, gFine, mix(0.50f + 0.14f * wideMask, 0.66f + 0.12f * wideMask, press));
+        float leadWidth = clamp(in.leadWidth, 0.4f, 12.0f);
+        float wideMask = smoothstep(3.2f, 7.2f, leadWidth);
+        float toothBase = mix(gCoarse, gFine, mix(0.50f, 0.66f, press));
         float tooth = mix(toothBase, gMicro, mix(0.28f, 0.42f, press));
 
         float thinFloor = mix(0.45f, 0.54f, smoothstep(1.2f, 6.5f, leadWidth));
@@ -770,15 +801,32 @@ final class MetalInkContext {
         float valleyFill = mix(tooth, sqrt(max(0.0f, tooth)), press * 0.24f);
         float threshold = 1.0f - waxFill;
         float soft = mix(0.105f, 0.055f, press);
-        float pigment = smoothstep(threshold - soft, threshold + soft * 0.75f, valleyFill);
+        float finePigment = smoothstep(threshold - soft, threshold + soft * 0.75f, valleyFill);
+        float fineCoverage = clamp(finePigment * mix(0.84f, 0.99f, press), 0.0f, 0.99f);
 
-        // Crisp organic grain-modulated edge crumble without prematurely clipping edges/caps.
+        // Wide wax-blotch response (GROSS >= ~7.2 pt): overlapping soft-edged circular
+        // wax blobs in canonical paper coordinates with darker translucent overlaps and
+        // organic scalloped boundaries.
+        float blotchScaleA = mix(3.2f, 4.1f, smoothstep(6.0f, 10.0f, leadWidth));
+        float blotchScaleB = blotchScaleA * 0.74f;
+        float blotchA = crayonWaxBlotchLayer(in.paperPos, blotchScaleA, in.seed * 0.11f, press);
+        float blotchB = crayonWaxBlotchLayer(rotPos, blotchScaleB, -in.seed * 0.17f + 5.3f, press);
+        float blotchStack = 1.0f - (1.0f - blotchA) * (1.0f - blotchB * 0.85f);
+        // Subtle inner paper tooth inside each wax blotch without breaking its round silhouette
+        float innerTooth = mix(0.76f, 1.06f, mix(gFine, gMicro, 0.40f));
+        float blotchCoverage = clamp(blotchStack * innerTooth * (1.0f - tiltAtten * 0.7f), 0.0f, 0.98f);
+
+        float pigmentCoverage = mix(fineCoverage, blotchCoverage, wideMask);
+
+        // Organic edge crumble: crisp grain edge on narrow lines, scalloped wax-blob edge on wide lines.
         float grainJitter = (0.5f - tooth) * mix(0.06f, 0.10f, smoothstep(0.8f, 4.0f, leadWidth));
-        float edgeStart = mix(0.92f, 0.87f, smoothstep(0.8f, 4.0f, leadWidth));
-        float edgeMask = 1.0f - smoothstep(edgeStart, 1.0f, absAcross + grainJitter);
-        edgeMask *= (1.0f - smoothstep(0.965f, 1.0f, absAcross));
+        float blobEdgeJitter = (0.45f - blotchStack) * 0.26f;
+        float edgeJitter = mix(grainJitter, blobEdgeJitter, wideMask);
+        float edgeStart = mix(0.92f, 0.78f, wideMask);
+        float edgeMask = 1.0f - smoothstep(edgeStart, 1.0f, absAcross + edgeJitter);
+        edgeMask *= (1.0f - smoothstep(0.975f, 1.0f, absAcross));
 
-        float coverage = clamp(pigment * mix(0.84f, 0.99f, press), 0.0f, 0.99f) * edgeMask;
+        float coverage = clamp(pigmentCoverage, 0.0f, 0.99f) * edgeMask;
         float a = clamp(in.color.a * coverage, 0.0f, 1.0f);
         if (a <= 0.004f) {
             discard_fragment();

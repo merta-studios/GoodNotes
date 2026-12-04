@@ -767,7 +767,6 @@ enum PassivePageRenderer {
 
     private static func visualLayer(for stroke: InkStroke) -> Int {
         if stroke.isNote || stroke.isTable || stroke.isImage { return 0 }
-        if stroke.tool == .highlighter { return 2 }
         if stroke.isText || stroke.tool == .tape { return 3 }
         return 1
     }
