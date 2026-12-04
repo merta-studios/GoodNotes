@@ -28,6 +28,7 @@ final class MetalCompiledStroke: @unchecked Sendable {
     let isImage: Bool
     let isText: Bool
     let isTable: Bool
+    let isHighlighter: Bool
     /// Tight AABB in canonical reference coordinates (already includes `translation`).
     let bounds: CGRect
     /// O(1) pure-translation offset in reference units applied without copying vertex arrays.
@@ -94,6 +95,7 @@ final class MetalCompiledStroke: @unchecked Sendable {
         isImage: Bool = false,
         isText: Bool = false,
         isTable: Bool = false,
+        isHighlighter: Bool = false,
         bounds: CGRect,
         translation: SIMD2<Float> = .zero,
         fillFanPositions: [SIMD2<Float>] = [],
@@ -120,6 +122,7 @@ final class MetalCompiledStroke: @unchecked Sendable {
         self.isImage = isImage
         self.isText = isText
         self.isTable = isTable
+        self.isHighlighter = isHighlighter
         self.bounds = bounds
         self.translation = translation
         self.fillFanPositions = fillFanPositions
@@ -152,6 +155,7 @@ final class MetalCompiledStroke: @unchecked Sendable {
             isImage: isImage,
             isText: isText,
             isTable: isTable,
+            isHighlighter: isHighlighter,
             bounds: nextBounds,
             translation: nextTrans,
             fillFanPositions: fillFanPositions,
@@ -331,6 +335,7 @@ final class MetalTextureCache {
     private let lock = NSLock()
     private var imageEntries: [ImageKey: TexEntry] = [:]
     private var textEntries: [TextKey: TexEntry] = [:]
+    private var templateEntries: [PageTemplateDescriptor: TexEntry] = [:]
     private var totalBytes: Int = 0
     private let maxBytes: Int = 64 * 1024 * 1024
     private var clock: UInt64 = 0
@@ -349,6 +354,7 @@ final class MetalTextureCache {
         lock.lock()
         imageEntries.removeAll(keepingCapacity: false)
         textEntries.removeAll(keepingCapacity: false)
+        templateEntries.removeAll(keepingCapacity: false)
         totalBytes = 0
         lock.unlock()
     }
@@ -540,28 +546,102 @@ final class MetalTextureCache {
         return tex
     }
 
+    /// V173: Lazily rasterizes & caches the underlying paper template or imported PDF page as a
+    /// BGRA8 `MTLTexture` so `highlighter_multiply_fragment` performs true Multiply against paper/PDF.
+    func templateTexture(for template: PageTemplateDescriptor, device: MTLDevice) -> MTLTexture? {
+        lock.lock()
+        if var hit = templateEntries[template] {
+            clock &+= 1
+            hit.lastUse = clock
+            templateEntries[template] = hit
+            lock.unlock()
+            return hit.texture
+        }
+        lock.unlock()
+
+        let aspect = max(0.2, template.aspectRatio)
+        let maxEdge: CGFloat = template.importedImageID != nil ? 2048 : 1440
+        let pixW: Int
+        let pixH: Int
+        if aspect >= 1.0 {
+            pixH = max(2, Int(maxEdge.rounded()))
+            pixW = max(2, Int((maxEdge / aspect).rounded()))
+        } else {
+            pixW = max(2, Int(maxEdge.rounded()))
+            pixH = max(2, Int((maxEdge * aspect).rounded()))
+        }
+
+        let bytesPerRow = pixW * 4
+        var raw = [UInt8](repeating: 255, count: pixH * bytesPerRow)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+
+        let drawn: Bool = raw.withUnsafeMutableBytes { buf in
+            guard let ptr = buf.baseAddress,
+                  let ctx = CGContext(
+                    data: ptr, width: pixW, height: pixH, bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo
+                  ) else { return false }
+            ctx.translateBy(x: 0, y: CGFloat(pixH))
+            ctx.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(ctx)
+            PageTemplateRenderer.draw(
+                template: template,
+                in: ctx,
+                frame: CGRect(x: 0, y: 0, width: pixW, height: pixH)
+            )
+            UIGraphicsPopContext()
+            return true
+        }
+        guard drawn else { return nil }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: pixW, height: pixH, mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        raw.withUnsafeBytes { buf in
+            guard let ptr = buf.baseAddress else { return }
+            tex.replace(region: MTLRegionMake2D(0, 0, pixW, pixH),
+                        mipmapLevel: 0, withBytes: ptr, bytesPerRow: bytesPerRow)
+        }
+
+        let bytes = pixH * bytesPerRow
+        lock.lock()
+        clock &+= 1
+        templateEntries[template] = TexEntry(texture: tex, strokeSnapshot: nil, byteSize: bytes, lastUse: clock)
+        totalBytes += bytes
+        evictLockedIfNeeded()
+        lock.unlock()
+        return tex
+    }
+
     private func evictLockedIfNeeded() {
         while totalBytes > maxBytes {
             let oldestImg = imageEntries.min { $0.value.lastUse < $1.value.lastUse }
             let oldestTxt = textEntries.min { $0.value.lastUse < $1.value.lastUse }
-            switch (oldestImg, oldestTxt) {
-            case let (i?, t?):
-                if i.value.lastUse <= t.value.lastUse {
-                    totalBytes -= i.value.byteSize
-                    imageEntries.removeValue(forKey: i.key)
-                } else {
-                    totalBytes -= t.value.byteSize
-                    textEntries.removeValue(forKey: t.key)
-                }
-            case let (i?, nil):
-                totalBytes -= i.value.byteSize
-                imageEntries.removeValue(forKey: i.key)
-            case let (nil, t?):
-                totalBytes -= t.value.byteSize
-                textEntries.removeValue(forKey: t.key)
-            case (nil, nil):
+            let oldestTpl = templateEntries.min { $0.value.lastUse < $1.value.lastUse }
+            enum Victim { case img(ImageKey), txt(TextKey), tpl(PageTemplateDescriptor) }
+            var best: (Victim, UInt64, Int)?
+            if let i = oldestImg {
+                best = (.img(i.key), i.value.lastUse, i.value.byteSize)
+            }
+            if let t = oldestTxt, best == nil || t.value.lastUse < best!.1 {
+                best = (.txt(t.key), t.value.lastUse, t.value.byteSize)
+            }
+            if let p = oldestTpl, best == nil || p.value.lastUse < best!.1 {
+                best = (.tpl(p.key), p.value.lastUse, p.value.byteSize)
+            }
+            guard let (victim, _, byteSize) = best else {
                 totalBytes = 0
                 return
+            }
+            totalBytes -= byteSize
+            switch victim {
+            case .img(let k): imageEntries.removeValue(forKey: k)
+            case .txt(let k): textEntries.removeValue(forKey: k)
+            case .tpl(let k): templateEntries.removeValue(forKey: k)
             }
         }
     }
@@ -1205,6 +1285,7 @@ enum MetalStrokeTessellator {
             let bounds = polygonsBounds(polygons).insetBy(dx: -3, dy: -3)
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
+                isHighlighter: true,
                 bounds: bounds, stencilTriangles: stencilTris
             )
         }
@@ -1404,6 +1485,7 @@ enum MetalStrokeTessellator {
             sourceID: stroke.id,
             layer: layer,
             noteParent: stroke.noteParent,
+            isHighlighter: isHighlighter,
             bounds: bounds,
             fillFanPositions: fillFan,
             fillBounds: fillBounds,
@@ -1893,6 +1975,7 @@ enum MetalStrokeTessellator {
             appendConvexFan(poly, rgba8: rgba, to: &tris)
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
+                isHighlighter: true,
                 bounds: pointsBounds(poly).insetBy(dx: -3, dy: -3), stencilTriangles: tris
             )
         }
@@ -1945,6 +2028,7 @@ enum MetalStrokeTessellator {
             appendCircleFan(center: first, radius: diameter * 0.5, segments: 24, rgba8: rgba, to: &tris)
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
+                isHighlighter: true,
                 bounds: bounds, stencilTriangles: tris
             )
         }
@@ -2529,8 +2613,80 @@ enum MetalStrokeTessellator {
         return u
     }
 
-    /// V115 / V172: Analytical calligraphic ellipse-support ribbon using exact outer common
-    /// tangents between consecutive nib ellipses (zero V-notches/gaps on width or roll changes).
+    /// Fast reusable-buffer Andrew's monotone chain convex hull + triangle fan emitter for
+    /// two convex nib polygons `prevPoly` and `currPoly` (`Hull(prevPoly ∪ currPoly)`).
+    /// Mathematically guarantees 0% gaps, V-notches, or holes at any bend, hairpin, cusp,
+    /// reversal, or pressure spike.
+    private static func appendConvexHullFan(
+        _ prevPoly: [CGPoint], _ currPoly: [CGPoint],
+        rgba8: UInt32,
+        combinedScratch: inout [CGPoint],
+        hullScratch: inout [CGPoint],
+        to tris: inout [MetalSolidVertex]
+    ) {
+        combinedScratch.removeAll(keepingCapacity: true)
+        combinedScratch.append(contentsOf: prevPoly)
+        combinedScratch.append(contentsOf: currPoly)
+        guard combinedScratch.count >= 3 else { return }
+
+        combinedScratch.sort { a, b in
+            a.x == b.x ? a.y < b.y : a.x < b.x
+        }
+        var uniqueCount = 0
+        for pt in combinedScratch {
+            if uniqueCount == 0 ||
+               abs(pt.x - combinedScratch[uniqueCount - 1].x) > 1e-5 ||
+               abs(pt.y - combinedScratch[uniqueCount - 1].y) > 1e-5 {
+                combinedScratch[uniqueCount] = pt
+                uniqueCount += 1
+            }
+        }
+        guard uniqueCount >= 3 else { return }
+
+        hullScratch.removeAll(keepingCapacity: true)
+        @inline(__always)
+        func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        for i in 0..<uniqueCount {
+            let p = combinedScratch[i]
+            while hullScratch.count >= 2 &&
+                  cross(hullScratch[hullScratch.count - 2], hullScratch[hullScratch.count - 1], p) <= 0 {
+                hullScratch.removeLast()
+            }
+            hullScratch.append(p)
+        }
+        let lowerCount = hullScratch.count
+        for i in stride(from: uniqueCount - 2, through: 0, by: -1) {
+            let p = combinedScratch[i]
+            while hullScratch.count > lowerCount &&
+                  cross(hullScratch[hullScratch.count - 2], hullScratch[hullScratch.count - 1], p) <= 0 {
+                hullScratch.removeLast()
+            }
+            hullScratch.append(p)
+        }
+        if hullScratch.count > 1 { hullScratch.removeLast() }
+        guard hullScratch.count >= 3 else { return }
+
+        let v0 = MetalSolidVertex(
+            position: SIMD2<Float>(Float(hullScratch[0].x), Float(hullScratch[0].y)),
+            rgba8: rgba8
+        )
+        for k in 1..<(hullScratch.count - 1) {
+            let v1 = MetalSolidVertex(
+                position: SIMD2<Float>(Float(hullScratch[k].x), Float(hullScratch[k].y)),
+                rgba8: rgba8
+            )
+            let v2 = MetalSolidVertex(
+                position: SIMD2<Float>(Float(hullScratch[k + 1].x), Float(hullScratch[k + 1].y)),
+                rgba8: rgba8
+            )
+            tris.append(v0); tris.append(v1); tris.append(v2)
+        }
+    }
+
+    /// V173: Exact swept convex-hull ribbon for `FountainNib` matching `FountainNib.sweptPolygons`
+    /// 1:1 — zero geometric gaps or V-notches on any curve, cusp, reversal, or nib roll.
     private static func buildFountainRibbon(
         points: [CGPoint], forces: [CGFloat], rolls: [CGFloat],
         baseWidth: CGFloat, pressure: Int, rounding: Int,
@@ -2542,9 +2698,8 @@ enum MetalStrokeTessellator {
         }
         let oval = CGFloat(max(0, min(3, rounding))) / 3
         let tip = CGFloat(max(0, min(100, sharpness))) / 100
-        let minorRatio: CGFloat = 1 - 0.62 * oval
-        // V116 (#6): Matches `FountainNib` exactly (shallower/longer-lost tip taper).
-        let minEndTaper: CGFloat = max(0.52, 1.0 - tip * 0.42)
+        let minorRatio: CGFloat = 1 - 0.68 * oval
+        let minEndTaper: CGFloat = max(0.32, 1.0 - tip * 0.62)
 
         var tris: [MetalSolidVertex] = []
         if points.count == 1 {
@@ -2554,7 +2709,7 @@ enum MetalStrokeTessellator {
             ) * initialTaper
             let major = max(0.35, diameter) * 0.5
             let minor = major * minorRatio
-            let angle = rotates ? rolls[0] : 0
+            let angle = FountainNib.resolvedAngle(rotates: rotates, roll: rolls[0])
             tris.reserveCapacity(24 * 3)
             appendEllipseCap(
                 center: points[0], major: major, minor: minor,
@@ -2572,15 +2727,10 @@ enum MetalStrokeTessellator {
                                                  points[i].y - points[i - 1].y))
         }
         let total = length[length.count - 1]
-        let nominalCapLength = max(1.6, baseWidth * (0.40 + tip * 0.85))
+        let nominalCapLength = max(1.8, baseWidth * (0.45 + tip * 0.95))
         let effectiveCapLength = taperEnd
             ? min(nominalCapLength, max(1.5, total * 0.35))
             : nominalCapLength
-
-        var majors = [CGFloat](repeating: 0.35, count: points.count)
-        var minors = [CGFloat](repeating: 0.35, count: points.count)
-        var cosAngles = [CGFloat](repeating: 1, count: points.count)
-        var sinAngles = [CGFloat](repeating: 0, count: points.count)
 
         let diameters = FountainNib.smoothedDiameters(
             points: points, forces: forces, baseWidth: baseWidth,
@@ -2589,141 +2739,87 @@ enum MetalStrokeTessellator {
         var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
         var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
 
-        for i in points.indices {
-            let diameter = diameters[i]
+        let nibSteps = 18
+        var unitCos = [CGFloat](repeating: 0, count: nibSteps)
+        var unitSin = [CGFloat](repeating: 0, count: nibSteps)
+        for s in 0..<nibSteps {
+            let ph = CGFloat(s) * (2.0 * .pi / CGFloat(nibSteps))
+            unitCos[s] = cos(ph)
+            unitSin[s] = sin(ph)
+        }
 
+        var prevPoly = [CGPoint](repeating: .zero, count: nibSteps)
+        var currPoly = [CGPoint](repeating: .zero, count: nibSteps)
+        var combinedScratch: [CGPoint] = []
+        combinedScratch.reserveCapacity(nibSteps * 2)
+        var hullScratch: [CGPoint] = []
+        hullScratch.reserveCapacity(nibSteps * 2 + 2)
+
+        tris.reserveCapacity(points.count * nibSteps * 3)
+        var lastBuiltIndex = -1
+
+        for i in points.indices {
+            if lastBuiltIndex >= 0 && i < points.count - 1 {
+                let dPrev = hypot(points[i].x - points[lastBuiltIndex].x,
+                                  points[i].y - points[lastBuiltIndex].y)
+                let dDiam = abs(diameters[i] - diameters[lastBuiltIndex])
+                if dPrev < max(0.35, diameters[i] * 0.14) && dDiam < 0.08 {
+                    continue
+                }
+            }
+
+            let diameter = diameters[i]
             var factor: CGFloat = 1.0
             if taperStart {
                 let p = max(0, min(1, length[i] / max(0.5, effectiveCapLength)))
-                factor = min(factor, minEndTaper + (1.0 - minEndTaper) * pow(p, 0.75))
+                factor = min(factor, minEndTaper + (1.0 - minEndTaper) * pow(p, 0.72))
             }
             if taperEnd {
                 let p = max(0, min(1, (total - length[i]) / max(0.5, effectiveCapLength)))
-                factor = min(factor, minEndTaper + (1.0 - minEndTaper) * pow(p, 0.75))
+                factor = min(factor, minEndTaper + (1.0 - minEndTaper) * pow(p, 0.72))
             }
             let maj = max(0.35, diameter * factor) * 0.5
-            majors[i] = maj
-            minors[i] = maj * minorRatio
-            let angle = rotates ? rolls[i] : 0
-            cosAngles[i] = cos(angle)
-            sinAngles[i] = sin(angle)
-
+            let minR = maj * minorRatio
+            let angle = FountainNib.resolvedAngle(rotates: rotates, roll: rolls[i])
+            let cosA = cos(angle), sinA = sin(angle)
             let pt = points[i]
+
             if pt.x - maj < minX { minX = pt.x - maj }
             if pt.x + maj > maxX { maxX = pt.x + maj }
             if pt.y - maj < minY { minY = pt.y - maj }
             if pt.y + maj > maxY { maxY = pt.y + maj }
-        }
 
-        tris.reserveCapacity(points.count * 12 + 96)
-        appendEllipseCap(
-            center: points[0], major: majors[0], minor: minors[0],
-            cosA: cosAngles[0], sinA: sinAngles[0], steps: 24, rgba8: rgba8, to: &tris
-        )
+            for s in 0..<nibSteps {
+                let lx = maj * unitCos[s]
+                let ly = minR * unitSin[s]
+                currPoly[s] = CGPoint(x: pt.x + lx * cosA - ly * sinA,
+                                      y: pt.y + lx * sinA + ly * cosA)
+            }
 
-        var prevNL: CGPoint? = nil
-        var prevNR: CGPoint? = nil
-        var prevIdx = 0
-        for i in 1..<points.count {
-            let p0 = points[prevIdx]
-            let p1 = points[i]
-            let dx = p1.x - p0.x
-            let dy = p1.y - p0.y
-            let dist = hypot(dx, dy)
-            guard dist > 1e-4 else { continue }
-
-            guard let nL = ellipseOuterTangentNormal(
-                    dx: dx, dy: dy,
-                    maj0: majors[prevIdx], min0: minors[prevIdx], c0: cosAngles[prevIdx], s0: sinAngles[prevIdx],
-                    maj1: majors[i], min1: minors[i], c1: cosAngles[i], s1: sinAngles[i],
-                    sideSign: 1),
-                  let nR = ellipseOuterTangentNormal(
-                    dx: dx, dy: dy,
-                    maj0: majors[prevIdx], min0: minors[prevIdx], c0: cosAngles[prevIdx], s0: sinAngles[prevIdx],
-                    maj1: majors[i], min1: minors[i], c1: cosAngles[i], s1: sinAngles[i],
-                    sideSign: -1) else {
+            if lastBuiltIndex < 0 {
                 appendEllipseCap(
-                    center: p0, major: majors[prevIdx], minor: minors[prevIdx],
-                    cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
-                    steps: 24, rgba8: rgba8, to: &tris
+                    center: pt, major: maj, minor: minR,
+                    cosA: cosA, sinA: sinA, steps: nibSteps, rgba8: rgba8, to: &tris
                 )
-                if majors[i] >= majors[prevIdx] {
-                    appendEllipseCap(
-                        center: p1, major: majors[i], minor: minors[i],
-                        cosA: cosAngles[i], sinA: sinAngles[i],
-                        steps: 24, rgba8: rgba8, to: &tris
-                    )
-                    prevIdx = i
-                }
-                prevNL = nil
-                prevNR = nil
-                continue
+            } else {
+                appendConvexHullFan(
+                    prevPoly, currPoly, rgba8: rgba8,
+                    combinedScratch: &combinedScratch,
+                    hullScratch: &hullScratch,
+                    to: &tris
+                )
             }
-
-            if let pNL = prevNL, let pNR = prevNR {
-                appendEllipseWedgeJoin(
-                    center: p0, fromNormal: pNL, toNormal: nL,
-                    major: majors[prevIdx], minor: minors[prevIdx],
-                    cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
-                    rgba8: rgba8, to: &tris
-                )
-                appendEllipseWedgeJoin(
-                    center: p0, fromNormal: pNR, toNormal: nR,
-                    major: majors[prevIdx], minor: minors[prevIdx],
-                    cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
-                    rgba8: rgba8, to: &tris
-                )
-                let turnDot = min(pNL.x * nL.x + pNL.y * nL.y, pNR.x * nR.x + pNR.y * nR.y)
-                let majorJump = abs(majors[i] - majors[prevIdx]) > max(0.12, min(majors[i], majors[prevIdx]) * 0.06)
-                let rollJump = abs(cosAngles[i] - cosAngles[prevIdx]) > 0.06 || abs(sinAngles[i] - sinAngles[prevIdx]) > 0.06
-                if turnDot < 0.996 || majorJump || rollJump {
-                    appendEllipseCap(
-                        center: p0, major: majors[prevIdx], minor: minors[prevIdx],
-                        cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx],
-                        steps: 24, rgba8: rgba8, to: &tris
-                    )
-                }
-            }
-
-            let off0L = ellipseSupportOffset(
-                normal: nL, major: majors[prevIdx], minor: minors[prevIdx],
-                cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx]
-            )
-            let off0R = ellipseSupportOffset(
-                normal: nR, major: majors[prevIdx], minor: minors[prevIdx],
-                cosA: cosAngles[prevIdx], sinA: sinAngles[prevIdx]
-            )
-            let off1L = ellipseSupportOffset(
-                normal: nL, major: majors[i], minor: minors[i],
-                cosA: cosAngles[i], sinA: sinAngles[i]
-            )
-            let off1R = ellipseSupportOffset(
-                normal: nR, major: majors[i], minor: minors[i],
-                cosA: cosAngles[i], sinA: sinAngles[i]
-            )
-            let l0 = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x + off0L.x), Float(p0.y + off0L.y)), rgba8: rgba8)
-            let r0 = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x + off0R.x), Float(p0.y + off0R.y)), rgba8: rgba8)
-            let l1 = MetalSolidVertex(position: SIMD2<Float>(Float(p1.x + off1L.x), Float(p1.y + off1L.y)), rgba8: rgba8)
-            let r1 = MetalSolidVertex(position: SIMD2<Float>(Float(p1.x + off1R.x), Float(p1.y + off1R.y)), rgba8: rgba8)
-            tris.append(l0); tris.append(r0); tris.append(l1)
-            tris.append(l1); tris.append(r0); tris.append(r1)
-
-            prevNL = nL
-            prevNR = nR
-            prevIdx = i
+            swap(&prevPoly, &currPoly)
+            lastBuiltIndex = i
         }
 
-        let last = points.count - 1
-        appendEllipseCap(
-            center: points[last], major: majors[last], minor: minors[last],
-            cosA: cosAngles[last], sinA: sinAngles[last], steps: 24, rgba8: rgba8, to: &tris
-        )
+        if minX > maxX { return ([], .null) }
         let bounds = CGRect(x: minX, y: minY, width: max(0.01, maxX - minX), height: max(0.01, maxY - minY))
         return (tris, bounds)
     }
 
-    /// V115 / V172: Exact outer circle-tangent ribbon for `BrushNib` with full joint caps on
-    /// bends and rapid width changes so curves/tapers never show sliver gaps.
+    /// V173: Exact swept convex-hull ribbon for `BrushNib` matching `BrushNib.sweptPolygons`
+    /// 1:1 — zero geometric gaps or V-notches on any bend, reversal, or rapid width swell/taper.
     private static func buildBrushRibbon(
         points: [CGPoint], widths: [CGFloat], rgba8: UInt32
     ) -> ([MetalSolidVertex], CGRect) {
@@ -2741,103 +2837,66 @@ enum MetalStrokeTessellator {
 
         var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
         var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
-        // V116: The hover-anchored start ramp & end taper already live inside
-        // `BrushNib.strokeWidths` (single source of truth), so radii map 1:1.
-        var radii = [CGFloat](repeating: 0.35, count: points.count)
+
+        let nibSteps = 18
+        var unitCos = [CGFloat](repeating: 0, count: nibSteps)
+        var unitSin = [CGFloat](repeating: 0, count: nibSteps)
+        for s in 0..<nibSteps {
+            let ph = CGFloat(s) * (2.0 * .pi / CGFloat(nibSteps))
+            unitCos[s] = cos(ph)
+            unitSin[s] = sin(ph)
+        }
+
+        var prevPoly = [CGPoint](repeating: .zero, count: nibSteps)
+        var currPoly = [CGPoint](repeating: .zero, count: nibSteps)
+        var combinedScratch: [CGPoint] = []
+        combinedScratch.reserveCapacity(nibSteps * 2)
+        var hullScratch: [CGPoint] = []
+        hullScratch.reserveCapacity(nibSteps * 2 + 2)
+
+        tris.reserveCapacity(points.count * nibSteps * 3)
+        var lastBuiltIndex = -1
+
         for i in points.indices {
             let r = max(0.35, widths[i]) * 0.5
-            radii[i] = r
+            if lastBuiltIndex >= 0 && i < points.count - 1 {
+                let dPrev = hypot(points[i].x - points[lastBuiltIndex].x,
+                                  points[i].y - points[lastBuiltIndex].y)
+                let rPrev = max(0.35, widths[lastBuiltIndex]) * 0.5
+                if dPrev < max(0.35, min(r, rPrev) * 0.25) && abs(r - rPrev) < 0.06 {
+                    continue
+                }
+            }
+
             let p = points[i]
             if p.x - r < minX { minX = p.x - r }
             if p.x + r > maxX { maxX = p.x + r }
             if p.y - r < minY { minY = p.y - r }
             if p.y + r > maxY { maxY = p.y + r }
-        }
 
-        tris.reserveCapacity(points.count * 12 + 96)
-        appendEllipseCap(
-            center: points[0], major: radii[0], minor: radii[0], cosA: 1, sinA: 0,
-            steps: 24, rgba8: rgba8, to: &tris
-        )
-
-        var prevNL: CGPoint? = nil
-        var prevNR: CGPoint? = nil
-        var prevIdx = 0
-        for i in 1..<points.count {
-            let p0 = points[prevIdx]
-            let p1 = points[i]
-            let r0 = radii[prevIdx]
-            let r1 = radii[i]
-            let dx = p1.x - p0.x
-            let dy = p1.y - p0.y
-            let dist = hypot(dx, dy)
-            guard dist > 1e-4 else { continue }
-
-            // If one circle fully contains the other, emit full caps and bridge cleanly.
-            if dist <= abs(r0 - r1) + 1e-4 {
-                appendEllipseCap(
-                    center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
-                    steps: 24, rgba8: rgba8, to: &tris
-                )
-                if r1 >= r0 {
-                    appendEllipseCap(
-                        center: p1, major: r1, minor: r1, cosA: 1, sinA: 0,
-                        steps: 24, rgba8: rgba8, to: &tris
-                    )
-                    prevIdx = i
-                }
-                prevNL = nil; prevNR = nil
-                continue
+            for s in 0..<nibSteps {
+                currPoly[s] = CGPoint(x: p.x + r * unitCos[s],
+                                      y: p.y + r * unitSin[s])
             }
 
-            let dirX = dx / dist
-            let dirY = dy / dist
-            let sinPhi = max(-0.9999, min(0.9999, (r0 - r1) / dist))
-            let cosPhi = sqrt(max(0.0, 1.0 - sinPhi * sinPhi))
-            // Exact outer common tangent normals for two circles of radii r0, r1.
-            let nL = CGPoint(x: dirX * sinPhi - dirY * cosPhi, y: dirY * sinPhi + dirX * cosPhi)
-            let nR = CGPoint(x: dirX * sinPhi + dirY * cosPhi, y: dirY * sinPhi - dirX * cosPhi)
-
-            if let pNL = prevNL, let pNR = prevNR {
-                appendEllipseWedgeJoin(
-                    center: p0, fromNormal: pNL, toNormal: nL,
-                    major: r0, minor: r0, cosA: 1, sinA: 0, rgba8: rgba8, to: &tris
-                )
-                appendEllipseWedgeJoin(
-                    center: p0, fromNormal: pNR, toNormal: nR,
-                    major: r0, minor: r0, cosA: 1, sinA: 0, rgba8: rgba8, to: &tris
-                )
-                let turnDot = min(pNL.x * nL.x + pNL.y * nL.y, pNR.x * nR.x + pNR.y * nR.y)
-                if turnDot < 0.996 || abs(sinPhi) > 0.16 {
-                    appendEllipseCap(
-                        center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
-                        steps: 24, rgba8: rgba8, to: &tris
-                    )
-                }
-            } else if abs(sinPhi) > 0.16 {
+            if lastBuiltIndex < 0 {
                 appendEllipseCap(
-                    center: p0, major: r0, minor: r0, cosA: 1, sinA: 0,
-                    steps: 24, rgba8: rgba8, to: &tris
+                    center: p, major: r, minor: r, cosA: 1, sinA: 0,
+                    steps: nibSteps, rgba8: rgba8, to: &tris
+                )
+            } else {
+                appendConvexHullFan(
+                    prevPoly, currPoly, rgba8: rgba8,
+                    combinedScratch: &combinedScratch,
+                    hullScratch: &hullScratch,
+                    to: &tris
                 )
             }
-
-            let l0 = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x + nL.x * r0), Float(p0.y + nL.y * r0)), rgba8: rgba8)
-            let r0v = MetalSolidVertex(position: SIMD2<Float>(Float(p0.x + nR.x * r0), Float(p0.y + nR.y * r0)), rgba8: rgba8)
-            let l1 = MetalSolidVertex(position: SIMD2<Float>(Float(p1.x + nL.x * r1), Float(p1.y + nL.y * r1)), rgba8: rgba8)
-            let r1v = MetalSolidVertex(position: SIMD2<Float>(Float(p1.x + nR.x * r1), Float(p1.y + nR.y * r1)), rgba8: rgba8)
-            tris.append(l0); tris.append(r0v); tris.append(l1)
-            tris.append(l1); tris.append(r0v); tris.append(r1v)
-
-            prevNL = nL
-            prevNR = nR
-            prevIdx = i
+            swap(&prevPoly, &currPoly)
+            lastBuiltIndex = i
         }
 
-        let last = points.count - 1
-        appendEllipseCap(
-            center: points[last], major: radii[last], minor: radii[last], cosA: 1, sinA: 0,
-            steps: 24, rgba8: rgba8, to: &tris
-        )
+        if minX > maxX { return ([], .null) }
         let bounds = CGRect(x: minX, y: minY, width: max(0.01, maxX - minX), height: max(0.01, maxY - minY))
         return (tris, bounds)
     }

@@ -216,20 +216,17 @@ enum PencilGrain {
 
         for level in 0..<densityLevelCount {
             let t = Double(level) / Double(max(1, densityLevelCount - 1))
-            // Broad continuous tonal ramp across paper heightfield so every
-            // pressure level shows rich shaded mid-tones (light gray -> deep tone)
-            // mixed smoothly with crisp paper grain and subtle bright paper pores.
-            // V116: Denser wax coverage (lower threshold, higher mid-tone floor)
-            // so lines no longer look like torn tape with sparse particles.
-            let threshold = 0.36 - 0.30 * pow(t, 0.82)
-            let softness = 0.44 + 0.14 * t
+            // Crisp stippled wax grain that stays granular with visible white paper pores
+            // even at maximum pressure (never turns into a solid Fineliner fill).
+            let threshold = 0.56 - 0.30 * pow(t, 0.85)
+            let softness = 0.24 - 0.08 * t
             var bytes = [UInt8](repeating: 255, count: size * size)
             for idx in 0..<(size * size) {
                 let tooth = field[idx]
-                let ramp = max(0.0, min(1.0, (tooth - threshold) / softness))
-                let tonal = pow(ramp, 0.85)
+                let ramp = max(0.0, min(1.0, (tooth - threshold) / max(0.06, softness)))
+                let tonal = pow(ramp, 0.88)
                 let fiberMod = 0.72 + 0.28 * fiber[idx]
-                let coverage = max(0.0, min(1.0, tonal * (0.74 + 0.26 * t) * fiberMod))
+                let coverage = max(0.0, min(0.92, tonal * (0.56 + 0.40 * t) * fiberMod))
                 bytes[idx] = UInt8(255 - Int((coverage * 255.0).rounded()))
             }
             if let image = makeImageMask(width: size, height: size, bytes: bytes, interpolate: true) {
@@ -239,8 +236,8 @@ enum PencilGrain {
         return masks
     }()
 
-    // V172: Seamless periodic soft-blotch wax masks for wide crayon strokes (GROß)
-    // in CG / passive page thumbnail rendering, matching the Metal `crayon_fragment` wax blobs.
+    // V173: Seamless periodic translucent overlapping circular wax blotches for wide crayon strokes (GROß)
+    // in CG / hover preview / passive page thumbnail rendering, matching `crayon_fragment`!
     private static let seamlessBlotchMasks: [CGImage] = {
         let size = toothTileResolution
         var masks: [CGImage] = []
@@ -270,7 +267,8 @@ enum PencilGrain {
         var accumBase = [Double](repeating: 0, count: size * size)
         let layers: [(period: Int, seed: UInt32, weight: Double)] = [
             (6, 0xA511E9B3, 1.0),
-            (8, 0x63D83595, 0.85)
+            (7, 0x63D83595, 0.92),
+            (9, 0x1B873593, 0.80)
         ]
         for layer in layers {
             let period = layer.period
@@ -287,17 +285,17 @@ enum PencilGrain {
                             let cx = cx0 + dx
                             let cy = cy0 + dy
                             let (jx, jy, jr, jd) = hashCell(cx, cy, period, layer.seed)
-                            if jd < 0.14 { continue }
-                            let centerX = Double(cx) + 0.15 + jx * 0.70
-                            let centerY = Double(cy) + 0.15 + jy * 0.70
+                            if jd < 0.16 { continue }
+                            let centerX = Double(cx) + 0.14 + jx * 0.72
+                            let centerY = Double(cy) + 0.14 + jy * 0.72
                             let dist = hypot(fxCoord - centerX, fyCoord - centerY)
-                            let radius = 0.36 + jr * 0.28
+                            let radius = 0.40 + jr * 0.18
                             if dist < radius {
-                                let t = max(0.0, min(1.0, (dist - radius * 0.48) / max(0.001, radius * 0.52)))
+                                let t = max(0.0, min(1.0, (dist - radius * 0.68) / max(0.001, radius * 0.32)))
                                 let smooth = t * t * (3.0 - 2.0 * t)
                                 let blob = 1.0 - smooth
-                                let density = (0.45 + jd * 0.40) * layer.weight
-                                let alpha = min(0.92, blob * density)
+                                let density = (0.18 + jd * 0.18) * layer.weight
+                                let alpha = min(0.42, blob * density)
                                 localAccum = 1.0 - (1.0 - localAccum) * (1.0 - alpha)
                             }
                         }
@@ -310,10 +308,10 @@ enum PencilGrain {
 
         for level in 0..<densityLevelCount {
             let t = Double(level) / Double(max(1, densityLevelCount - 1))
-            let scale = 0.62 + 0.38 * t
+            let scale = 0.54 + 0.58 * t
             var bytes = [UInt8](repeating: 255, count: size * size)
             for idx in 0..<(size * size) {
-                let cov = max(0.0, min(0.98, accumBase[idx] * scale))
+                let cov = max(0.0, min(0.92, accumBase[idx] * scale))
                 bytes[idx] = UInt8(255 - Int((cov * 255.0).rounded()))
             }
             if let image = makeImageMask(width: size, height: size, bytes: bytes, interpolate: true) {
@@ -340,7 +338,7 @@ enum PencilGrain {
                                    pressureEnabled: pressureEnabled, tiltEnabled: tiltEnabled)
         let refWidth = max(1.0, pageFrame?.width ?? 720.0)
         let canonicalDiameter = diameter * (720.0 / refWidth)
-        let useBlotchMask = canonicalDiameter >= 5.2 && !seamlessBlotchMasks.isEmpty
+        let useBlotchMask = canonicalDiameter >= 4.4 && !seamlessBlotchMasks.isEmpty
         let maskSource = useBlotchMask ? seamlessBlotchMasks : seamlessToothMasks
         let toothMask = maskSource[min(metrics.densityLevel, maskSource.count - 1)]
         let jitter = (CGFloat((seed >> 8) & 0xFF) / 255.0 - 0.5) * (1.0 - metrics.tilt * 0.85) * 0.45

@@ -3040,7 +3040,8 @@ final class PencilKitProjectionView: UIView {
                 strokes: committedSourceStrokes,
                 aspect: activePageAspect,
                 pixelSize: pixelSize,
-                editingTextBoxID: metalScene.editingTextBoxID
+                editingTextBoxID: metalScene.editingTextBoxID,
+                template: metalScene.pageTemplate
             ) {
                 return (img, true)
             }
@@ -3140,7 +3141,8 @@ final class PencilKitProjectionView: UIView {
                 strokes: committedSourceStrokes,
                 aspect: activePageAspect,
                 pixelSize: pixelSize,
-                editingTextBoxID: metalScene.editingTextBoxID
+                editingTextBoxID: metalScene.editingTextBoxID,
+                template: metalScene.pageTemplate
             )
         }
         guard hasCommittedPaperInkProjection,

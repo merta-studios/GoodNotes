@@ -1033,9 +1033,21 @@ class GlassCloseButton: UIButton {
 // swallowing drawing, dragging, tool changes, or finger navigation.
 final class OutsidePopoverTouch: UIGestureRecognizer {
     var outsideTouch: ((UITouch, CGPoint) -> Void)?
+    var outsideTouchMoved: ((UITouch, CGPoint) -> Void)?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         for touch in touches { outsideTouch?(touch, touch.location(in: view)) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        for touch in touches { outsideTouchMoved?(touch, touch.location(in: view)) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         state = .failed
     }
 }

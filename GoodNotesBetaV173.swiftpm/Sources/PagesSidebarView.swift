@@ -438,9 +438,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             updateSelectAllButtonTitle()
             setNeedsLayout()
             if let centerIdx = pendingCenterPageIndex {
-                pendingCenterPageIndex = nil
                 layoutIfNeeded()
-                centerPageCard(at: centerIdx, animated: false)
+                if centerPageCard(at: centerIdx, animated: false) {
+                    pendingCenterPageIndex = nil
+                }
             } else if scrollToActive {
                 layoutIfNeeded()
                 centerPageCard(at: clampedActive, animated: false)
@@ -466,11 +467,12 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         refreshAllCards()
     }
 
-    func centerPageCard(at index: Int, animated: Bool) {
+    @discardableResult
+    func centerPageCard(at index: Int, animated: Bool) -> Bool {
         guard let slot = displayedModelIndices.firstIndex(of: index),
               cardViews.indices.contains(slot),
               cardFramesCache.indices.contains(slot),
-              gridScrollView.bounds.height > 1 else { return }
+              gridScrollView.bounds.height > 1 else { return false }
         let frame = cardFramesCache[slot]
         let viewH = gridScrollView.bounds.height
         let contentH = gridScrollView.contentSize.height
@@ -478,6 +480,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let targetY = min(maxOffsetY, max(0, frame.midY - viewH * 0.5))
         gridScrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: animated)
         loadVisibleThumbnails()
+        return true
     }
 
     // MARK: - Menus & Mode State
@@ -727,7 +730,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         }
     }
 
-    private func loadThumbnail(for summary: PageSummary, into card: SidebarPageCardView) {
+    private func loadThumbnail(for summary: PageSummary, into card: SidebarPageCardView?) {
         let aspect = summary.template.aspectRatio
         let widthBucket = displayMode == .large ? 480 : 300
         let key = ThumbCacheKey(
@@ -736,19 +739,22 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             aspectKey: Int(round(aspect * 100)),
             widthBucket: widthBucket)
         if let cached = thumbCache[key] {
-            card.setThumbnailImage(cached)
+            card?.setThumbnailImage(cached)
+            for row in outlineRowViews where row.pageID == summary.id && row.pageRevision == summary.revision {
+                row.setThumbnailImage(cached, aspectRatio: aspect)
+            }
             return
         }
         let targetID = summary.id
         let targetRev = summary.revision
-        let template = summary.template
-        let strokes = summary.strokes
         let pixelW = CGFloat(widthBucket)
         let pixelH = max(40, min(920, ceil(pixelW * aspect)))
 
         guard !inFlightKeys.contains(key) else { return }
         inFlightKeys.insert(key)
 
+        let template = summary.template
+        let strokes = summary.strokes
         renderQueue.async { [weak self] in
             let image = PassivePageRenderer.render(
                 strokes: strokes,
@@ -765,9 +771,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                     self.thumbCache.removeValue(forKey: evicted)
                 }
                 if let matchSummary = self.pageSummaries.first(where: { $0.id == targetID }),
-                   matchSummary.revision == targetRev,
-                   let card = self.cardViews.first(where: { $0.pageIndex == matchSummary.index }) {
-                    card.setThumbnailImage(image)
+                   matchSummary.revision == targetRev {
+                    if let card = self.cardViews.first(where: { $0.pageIndex == matchSummary.index }) {
+                        card.setThumbnailImage(image)
+                    }
+                    for row in self.outlineRowViews where row.pageID == targetID && row.pageRevision == targetRev {
+                        row.setThumbnailImage(image, aspectRatio: matchSummary.template.aspectRatio)
+                    }
                 }
             }
         }
@@ -1344,13 +1354,21 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 }
             ])
             row.configure(
+                pageID: pageSummaries.indices.contains(entry.pageIndex) ? pageSummaries[entry.pageIndex].id : nil,
+                pageRevision: pageSummaries.indices.contains(entry.pageIndex) ? pageSummaries[entry.pageIndex].revision : 0,
+                aspectRatio: pageSummaries.indices.contains(entry.pageIndex) ? pageSummaries[entry.pageIndex].template.aspectRatio : 1.414,
                 title: entry.title,
                 pageText: "S. \(entry.pageIndex + 1)",
-                isActive: entry.pageIndex == activePageIndex,
                 menu: menu)
+            if pageSummaries.indices.contains(entry.pageIndex) {
+                loadThumbnail(for: pageSummaries[entry.pageIndex], into: nil)
+            }
             row.onSelect = { [weak self, weak row] in
                 guard let self else { return }
-                if let row { self.onInteraction?(row, false) }
+                if let row {
+                    row.flashTapHighlight()
+                    self.onInteraction?(row, false)
+                }
                 self.onSelectPage?(entry.pageIndex)
             }
         }
@@ -1447,6 +1465,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
         let totalH = max(gridScrollView.bounds.height, y - rowGap + bottomPad)
         gridScrollView.contentSize = CGSize(width: w, height: totalH)
+        if let pending = pendingCenterPageIndex, gridScrollView.bounds.height > 1 {
+            if centerPageCard(at: pending, animated: false) {
+                pendingCenterPageIndex = nil
+            }
+        }
         loadVisibleThumbnails()
     }
 }
@@ -2307,12 +2330,17 @@ private final class SidebarAddPageTileView: UIControl {
 
 private final class OutlineRowView: UIView {
     var onSelect: (() -> Void)?
+    var pageID: UUID?
+    var pageRevision: UInt64 = 0
 
     private let activeHighlightView = UIView()
+    private let thumbShadowWrap = UIView()
+    private let thumbImageView = UIImageView()
     private let titleLabel = UILabel()
     private let pageLabel = UILabel()
     private let menuButton = UIButton(type: .system)
     private let hairline = UIView()
+    private var aspectRatio: CGFloat = 1.414
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2320,11 +2348,31 @@ private final class OutlineRowView: UIView {
 
         activeHighlightView.layer.cornerRadius = 10
         activeHighlightView.layer.cornerCurve = .continuous
+        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.18)
         activeHighlightView.isUserInteractionEnabled = false
         activeHighlightView.isHidden = true
+        activeHighlightView.alpha = 0
         addSubview(activeHighlightView)
 
+        thumbShadowWrap.isUserInteractionEnabled = false
+        thumbShadowWrap.backgroundColor = .clear
+        thumbShadowWrap.layer.shadowColor = UIColor.black.cgColor
+        thumbShadowWrap.layer.shadowOpacity = 0.14
+        thumbShadowWrap.layer.shadowRadius = 3
+        thumbShadowWrap.layer.shadowOffset = CGSize(width: 0, height: 1)
+        addSubview(thumbShadowWrap)
+
+        thumbImageView.backgroundColor = .white
+        thumbImageView.contentMode = .scaleAspectFill
+        thumbImageView.clipsToBounds = true
+        thumbImageView.layer.cornerRadius = 4
+        thumbImageView.layer.cornerCurve = .continuous
+        thumbImageView.layer.borderWidth = 0.5
+        thumbImageView.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
+        thumbShadowWrap.addSubview(thumbImageView)
+
         titleLabel.font = AppTheme.futuraDemi(14.5)
+        titleLabel.textColor = AppTheme.ink
         titleLabel.numberOfLines = 0
         titleLabel.lineBreakMode = .byWordWrapping
         addSubview(titleLabel)
@@ -2350,28 +2398,55 @@ private final class OutlineRowView: UIView {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    func configure(title: String, pageText: String, isActive: Bool, menu: UIMenu) {
+    func configure(pageID: UUID?, pageRevision: UInt64, aspectRatio: CGFloat,
+                   title: String, pageText: String, menu: UIMenu) {
+        if self.pageID != pageID || self.pageRevision != pageRevision {
+            thumbImageView.image = nil
+        }
+        self.pageID = pageID
+        self.pageRevision = pageRevision
+        self.aspectRatio = max(0.35, min(2.8, aspectRatio))
         titleLabel.text = title
-        titleLabel.textColor = isActive ? AppTheme.penSelection : AppTheme.ink
+        titleLabel.textColor = AppTheme.ink
         pageLabel.text = pageText
-        pageLabel.textColor = isActive ? AppTheme.penSelection : AppTheme.muted
-        menuButton.tintColor = isActive ? AppTheme.penSelection : AppTheme.muted
-        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.14)
-        activeHighlightView.isHidden = !isActive
+        pageLabel.textColor = AppTheme.muted
+        menuButton.tintColor = AppTheme.muted
         menuButton.menu = menu
+        setNeedsLayout()
+    }
+
+    func setThumbnailImage(_ image: UIImage?, aspectRatio: CGFloat) {
+        self.aspectRatio = max(0.35, min(2.8, aspectRatio))
+        thumbImageView.image = image
+        setNeedsLayout()
+    }
+
+    func flashTapHighlight() {
+        activeHighlightView.layer.removeAllAnimations()
+        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.20)
+        activeHighlightView.isHidden = false
+        activeHighlightView.alpha = 1
+        UIView.animate(withDuration: 0.30, delay: 0.04, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.activeHighlightView.alpha = 0
+        } completion: { [weak self] _ in
+            guard let self, self.activeHighlightView.alpha <= 0.01 else { return }
+            self.activeHighlightView.isHidden = true
+        }
     }
 
     func requiredHeight(forWidth width: CGFloat) -> CGFloat {
+        let thumbBoxW: CGFloat = 34
         let menuW: CGFloat = 28
         let pageW: CGFloat = 46
-        let titleAvailW = max(40, width - 16 - 10 - menuW - 4 - pageW - 8)
+        let titleX: CGFloat = 14 + thumbBoxW + 10
+        let titleAvailW = max(40, width - titleX - 8 - pageW - 4 - menuW - 10)
         let measured = (titleLabel.text as NSString?)?.boundingRect(
             with: CGSize(width: titleAvailW, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: titleLabel.font ?? AppTheme.futuraDemi(14.5)],
             context: nil
         ).height ?? 20
-        return max(46, ceil(measured) + 20)
+        return max(56, ceil(measured) + 22)
     }
 
     @objc private func handleTap() {
@@ -2383,11 +2458,29 @@ private final class OutlineRowView: UIView {
         let w = bounds.width
         let h = bounds.height
         activeHighlightView.frame = CGRect(x: 8, y: 2, width: max(0, w - 16), height: max(0, h - 4))
+        let thumbBox = CGRect(x: 14, y: (h - 44) * 0.5, width: 34, height: 44)
+        let ar = aspectRatio
+        var tw = thumbBox.width
+        var th = tw * ar
+        if th > thumbBox.height {
+            th = thumbBox.height
+            tw = th / ar
+        }
+        let tFrame = CGRect(
+            x: thumbBox.midX - tw * 0.5,
+            y: thumbBox.midY - th * 0.5,
+            width: tw,
+            height: th)
+        thumbShadowWrap.frame = tFrame
+        thumbImageView.frame = thumbShadowWrap.bounds
+        thumbShadowWrap.layer.shadowPath = UIBezierPath(roundedRect: thumbShadowWrap.bounds, cornerRadius: 4).cgPath
+
         let menuW: CGFloat = 28
         let pageW: CGFloat = 46
         menuButton.frame = CGRect(x: w - 10 - menuW, y: (h - 28) * 0.5, width: menuW, height: 28)
         pageLabel.frame = CGRect(x: menuButton.frame.minX - pageW - 4, y: 0, width: pageW, height: h)
-        titleLabel.frame = CGRect(x: 16, y: 8, width: max(40, pageLabel.frame.minX - 24), height: max(20, h - 16))
+        let titleX = thumbBox.maxX + 10
+        titleLabel.frame = CGRect(x: titleX, y: 8, width: max(40, pageLabel.frame.minX - titleX - 8), height: max(20, h - 16))
         hairline.frame = CGRect(x: 16, y: h - 0.5, width: max(0, w - 32), height: 0.5)
     }
 }

@@ -511,23 +511,26 @@ final class BubbleTextInputPopoverViewController: UIViewController, BubbleHosted
     }
 }
 
-/// V172 (#7): Compact popover opened when tapping the downward arrow on a Bar 1 tab.
-final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPanel {
+/// V172 (#7) / V173: Popover opened when tapping the active Bar 1 tab or tab chevron.
+final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPanel, UITextFieldDelegate {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onFeedback: ((UIView, Bool) -> Void)?
-    var onRename: (() -> Void)?
+    var onLiveTitleChange: ((String) -> Void)?
+    var onEditDocument: (() -> Void)?
 
-    private let tabTitle: String
-    private let titleLabel = UILabel()
-    private let divider = UIView()
-    private let renameButton = AccessoryButton(type: .custom)
-    private let infoLabel = UILabel()
+    private let initialTitle: String
+    private let titleField = UITextField()
+    private let divider1 = UIView()
+    private let newWindowButton = AccessoryButton(type: .custom)
+    private let editDocButton = AccessoryButton(type: .custom)
+    private let divider2 = UIView()
+    private let closeOthersButton = AccessoryButton(type: .custom)
 
     init(tabTitle: String) {
-        self.tabTitle = tabTitle
+        self.initialTitle = tabTitle
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 224, height: 118)
+        preferredContentSize = CGSize(width: 248, height: 206)
     }
     required init?(coder: NSCoder) { fatalError("Use init(tabTitle:)") }
 
@@ -535,55 +538,119 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         super.viewDidLoad()
         view.backgroundColor = .clear
 
-        titleLabel.text = tabTitle
-        titleLabel.font = AppTheme.futuraDemi(14.5)
-        titleLabel.textColor = AppTheme.ink
-        titleLabel.textAlignment = .center
-        titleLabel.lineBreakMode = .byTruncatingTail
-        view.addSubview(titleLabel)
+        titleField.text = initialTitle
+        titleField.placeholder = "Dokumenttitel"
+        titleField.font = AppTheme.futuraDemi(14.5)
+        titleField.textColor = AppTheme.ink
+        titleField.backgroundColor = AppTheme.hover
+        titleField.layer.cornerRadius = 10
+        titleField.layer.cornerCurve = .continuous
+        titleField.layer.borderWidth = 0.7
+        titleField.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        titleField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        titleField.leftViewMode = .always
+        titleField.clearButtonMode = .whileEditing
+        titleField.returnKeyType = .done
+        titleField.autocapitalizationType = .sentences
+        titleField.delegate = self
+        titleField.addTarget(self, action: #selector(titleEditingChanged), for: .editingChanged)
+        view.addSubview(titleField)
 
-        divider.backgroundColor = AppTheme.border
-        view.addSubview(divider)
+        divider1.backgroundColor = AppTheme.border
+        view.addSubview(divider1)
 
+        configureActionButton(
+            newWindowButton,
+            title: "In neuem Fenster öffnen",
+            symbol: "macwindow.badge.plus",
+            color: AppTheme.ink,
+            action: #selector(tappedNewWindow))
+        configureActionButton(
+            editDocButton,
+            title: "Dokument bearbeiten",
+            symbol: "slider.horizontal.3",
+            color: AppTheme.ink,
+            action: #selector(tappedEditDocument))
+
+        divider2.backgroundColor = AppTheme.border
+        view.addSubview(divider2)
+
+        configureActionButton(
+            closeOthersButton,
+            title: "Andere Tabs schließen",
+            symbol: "xmark.circle",
+            color: .systemRed,
+            action: #selector(tappedCloseOthers))
+    }
+
+    private func configureActionButton(
+        _ button: AccessoryButton,
+        title: String,
+        symbol: String,
+        color: UIColor,
+        action: Selector
+    ) {
         var cfg = UIButton.Configuration.plain()
-        cfg.baseForegroundColor = AppTheme.ink
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
-        var attr = AttributedString("Dokument umbenennen")
+        cfg.baseForegroundColor = color
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+        var attr = AttributedString(title)
         attr.font = AppTheme.futuraMedium(14)
         cfg.attributedTitle = attr
-        cfg.image = UIImage(systemName: "pencil",
-                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-        cfg.imagePadding = 8
-        renameButton.configuration = cfg
-        renameButton.contentHorizontalAlignment = .leading
-        renameButton.restingColor = .clear
-        renameButton.hoverSurfaceColor = AppTheme.hover
-        renameButton.pressedSurfaceColor = AppTheme.pressed
-        renameButton.layer.cornerRadius = 10
-        renameButton.layer.cornerCurve = .continuous
-        renameButton.animatePressScale = true
-        renameButton.addTarget(self, action: #selector(tappedRename), for: .touchUpInside)
-        view.addSubview(renameButton)
-
-        infoLabel.text = "Weitere Tab-Aktionen folgen"
-        infoLabel.font = AppTheme.futuraMedium(11.5)
-        infoLabel.textColor = AppTheme.muted
-        infoLabel.textAlignment = .center
-        view.addSubview(infoLabel)
+        cfg.image = UIImage(systemName: symbol,
+                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold))
+        cfg.imagePadding = 9
+        button.configuration = cfg
+        button.contentHorizontalAlignment = .leading
+        button.restingColor = .clear
+        button.hoverSurfaceColor = AppTheme.hover
+        button.pressedSurfaceColor = AppTheme.pressed
+        button.layer.cornerRadius = 10
+        button.layer.cornerCurve = .continuous
+        button.animatePressScale = true
+        button.addTarget(self, action: action, for: .touchUpInside)
+        view.addSubview(button)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
-        titleLabel.frame = CGRect(x: 12, y: 10, width: max(40, w - 24), height: 22)
-        divider.frame = CGRect(x: 12, y: 38, width: max(20, w - 24), height: 0.6)
-        renameButton.setRestingFrame(CGRect(x: 8, y: 44, width: max(40, w - 16), height: 38))
-        infoLabel.frame = CGRect(x: 12, y: 88, width: max(40, w - 24), height: 18)
+        titleField.frame = CGRect(x: 10, y: 10, width: max(60, w - 20), height: 38)
+        divider1.frame = CGRect(x: 10, y: 56, width: max(20, w - 20), height: 0.6)
+        newWindowButton.setRestingFrame(CGRect(x: 8, y: 62, width: max(40, w - 16), height: 40))
+        editDocButton.setRestingFrame(CGRect(x: 8, y: 104, width: max(40, w - 16), height: 40))
+        divider2.frame = CGRect(x: 10, y: 150, width: max(20, w - 20), height: 0.6)
+        closeOthersButton.setRestingFrame(CGRect(x: 8, y: 156, width: max(40, w - 16), height: 40))
     }
 
-    @objc private func tappedRename() {
-        onFeedback?(renameButton, renameButton.wasPressedByPencil)
-        onRename?()
+    @objc private func titleEditingChanged() {
+        let raw = titleField.text ?? ""
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        onLiveTitleChange?(trimmed.isEmpty ? "Unbenannt" : raw)
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        onBubbleDismiss?()
+        return true
+    }
+
+    @objc private func tappedNewWindow() {
+        titleField.resignFirstResponder()
+        onFeedback?(newWindowButton, newWindowButton.wasPressedByPencil)
+        onBubbleDismiss?()
+    }
+
+    @objc private func tappedEditDocument() {
+        titleField.resignFirstResponder()
+        onFeedback?(editDocButton, editDocButton.wasPressedByPencil)
+        let editCallback = onEditDocument
+        onBubbleDismiss?()
+        editCallback?()
+    }
+
+    @objc private func tappedCloseOthers() {
+        titleField.resignFirstResponder()
+        onFeedback?(closeOthersButton, closeOthersButton.wasPressedByPencil)
         onBubbleDismiss?()
     }
 }

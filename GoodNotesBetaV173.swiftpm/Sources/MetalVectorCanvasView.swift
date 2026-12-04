@@ -84,7 +84,7 @@ final class MetalVectorCanvasView: UIView {
         metalLayer.contentsScale = scale
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.isOpaque = false
-        metalLayer.framebufferOnly = true
+        metalLayer.framebufferOnly = !(ctx?.supportsTileBlend ?? false)
         metalLayer.maximumDrawableCount = 3
         metalLayer.presentsWithTransaction = false
 
@@ -561,7 +561,8 @@ final class MetalVectorCanvasView: UIView {
         aspect: CGFloat,
         pixelSize: CGSize,
         widthMM: CGFloat = InkGeometry.pageWidthMM,
-        editingTextBoxID: UUID? = nil
+        editingTextBoxID: UUID? = nil,
+        template: PageTemplateDescriptor? = nil
     ) -> UIImage? {
         guard !strokes.isEmpty else { return nil }
         guard let ctx = MetalInkContext.shared else { return nil }
@@ -571,6 +572,7 @@ final class MetalVectorCanvasView: UIView {
 
         let scene = MetalPageScene()
         scene.editingTextBoxID = editingTextBoxID
+        scene.pageTemplate = template
         // V151 (#4): snapshots of non-active pages compile with THAT page's
         // physical width, not the document-wide active-page value.
         scene.pageWidthMMOverride = max(1.0, widthMM)
