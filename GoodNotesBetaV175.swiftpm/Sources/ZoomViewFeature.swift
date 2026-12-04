@@ -977,7 +977,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         lowerReturnLines.fillColor = UIColor.clear.cgColor
         zoomArea.layer.addSublayer(lowerReturnLines)
 
-        // Left-35% Darker Green Auto-Advance Preview Overlay (matches overview zoom box)
+        // Left-35% Rich Green Auto-Advance Preview Overlay (matches overview zoom box green, never pale)
         let previewDarkGreen = UIColor(red: 0.08, green: 0.44, blue: 0.24, alpha: 1)
         bluePreviewContainer.isHidden = true
         bluePreviewContainer.clipsToBounds = true
@@ -990,7 +990,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
         bluePreviewImageView.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(bluePreviewImageView)
 
-        blueTintOverlay.backgroundColor = previewDarkGreen.withAlphaComponent(0.16)
+        blueTintOverlay.backgroundColor = previewDarkGreen.withAlphaComponent(0.28)
         blueTintOverlay.isUserInteractionEnabled = false
         bluePreviewContainer.addSubview(blueTintOverlay)
 

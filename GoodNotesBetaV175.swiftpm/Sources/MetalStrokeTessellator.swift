@@ -1113,7 +1113,9 @@ enum MetalStrokeTessellator {
         let mm = max(0.1, appearance.widthMM)
         // V151 (#4): mm resolve against the page's physical width (A5 = 148 stays exact).
         let width = max(0.05, CGFloat(mm) / max(1.0, widthMM) * refSize.width)
-        let alpha: CGFloat = stroke.tool == .highlighter ? CGFloat(appearance.markerOpacity) : 1.0
+        let alpha: CGFloat = stroke.tool == .highlighter
+            ? min(0.78, max(0.58, CGFloat(appearance.markerOpacity) * 1.28))
+            : 1.0
         let isHighlighter = stroke.tool == .highlighter
 
         // Sample selection matching `NotebookView.renderInk` & `VectorStrokeCache` at 100% quality.

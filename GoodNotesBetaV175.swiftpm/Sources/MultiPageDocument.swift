@@ -898,7 +898,7 @@ enum PassivePageRenderer {
 
         // V109 (#2, #3): Full-fidelity Rounded Highlighter (`MarkerNib`) with single uniform opacity.
         if stroke.tool == .highlighter && appearance.kind == "rounded" {
-            let markerAlpha = CGFloat(max(0.05, 0.35 * appearance.markerOpacity))
+            let markerAlpha = CGFloat(max(0.05, min(0.72, 0.48 * appearance.markerOpacity)))
             let kept = StrokePointDecimator.indices(allPoints, minDistance: max(0.5, width * 0.12))
             let positions = kept.map { allPoints[$0] }
             let rolls: [CGFloat]

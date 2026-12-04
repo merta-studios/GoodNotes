@@ -2582,6 +2582,7 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     // "Bestimmte Objekte löschen" subpage
     private let deleteObjectsContainer = BubbleScrollView()
     private var categoryRows: [UIView] = []
+    private var lastContentLayoutSize: CGSize = .zero
     private var categoryIcons: [UIImageView] = []
     private var categoryLabels: [UILabel] = []
     private var categorySwitches: [PencilSwitch] = []
@@ -3050,12 +3051,24 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
 
         let clipY: CGFloat = 68
         let clipFrame = CGRect(x: 0, y: clipY, width: w, height: max(1, h - clipY))
-        pageClipContainer.frame = clipFrame
-        for sub in [mainContainer, rotateContainer, deleteObjectsContainer] as [UIView] {
-            let preservedOrigin = (sub as? UIScrollView)?.contentOffset ?? .zero
-            sub.bounds = CGRect(origin: preservedOrigin, size: clipFrame.size)
-            sub.center = CGPoint(x: clipFrame.width * 0.5, y: clipFrame.height * 0.5)
+        if pageClipContainer.frame != clipFrame {
+            pageClipContainer.frame = clipFrame
         }
+        let targetCenter = CGPoint(x: clipFrame.width * 0.5, y: clipFrame.height * 0.5)
+        for sub in [mainContainer, rotateContainer, deleteObjectsContainer] as [UIView] {
+            if sub.bounds.size != clipFrame.size {
+                let preservedOrigin = (sub as? UIScrollView)?.contentOffset ?? .zero
+                sub.bounds = CGRect(origin: preservedOrigin, size: clipFrame.size)
+            }
+            if sub.center != targetCenter {
+                sub.center = targetCenter
+            }
+        }
+
+        // V175: Never re-apply scroll contentSize / resting button frames during active
+        // UIScrollView deceleration/panning when the container dimensions have not changed!
+        guard lastContentLayoutSize != clipFrame.size else { return }
+        lastContentLayoutSize = clipFrame.size
 
         let rowH: CGFloat = 50
         let pageHeaderH: CGFloat = rowH * 2
@@ -3388,6 +3401,7 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
     var onDuplicatePage: (() -> Void)?
     var onRotateRight: (() -> Void)?
     var onAddToOutline: (() -> Void)?
+    var onExportPage: (() -> Void)?
     var onClearPage: (() -> Void)?
     var onTrashPage: (() -> Void)?
 
@@ -3472,7 +3486,7 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
                         destructive: false, enabled: true, action: #selector(addToOutlineTapped)),
                 RowSpec(title: "Exportieren",
                         icon: makeRowIcon(assetName: "G15ExportPageGreen", fallbackSymbol: "square.and.arrow.up"),
-                        destructive: false, enabled: true, action: nil),
+                        destructive: false, enabled: true, action: #selector(exportTapped)),
                 RowSpec(title: "In neuem Fenster öffnen",
                         icon: makeRowIcon(assetName: "B03OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"),
                         destructive: false, enabled: true, action: nil)
@@ -3594,6 +3608,13 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
         onAddToOutline?()
     }
 
+    @objc private func exportTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        let cb = onExportPage
+        PopoverChrome.dismiss(self)
+        cb?()
+    }
+
     @objc private func clearTapped(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
         PopoverChrome.dismiss(self)
@@ -3608,38 +3629,24 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
     }
 }
 
-// MARK: - 8. Bar 2 "Teilen" Export & Share Popover (V174)
+// MARK: - 8. Bar 2 "Teilen" Export & Share Popover (V175)
 
 final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
-    enum ExportFormat: Int {
-        case pdf = 0
-        case image = 1
-    }
-
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
-    var onExportCurrentPage: ((ExportFormat, UIView) -> Void)?
-    var onExportAllPages: ((ExportFormat, UIView) -> Void)?
-    var onCopyCurrentPageImage: (() -> Void)?
-
-    private let currentPageNumber: Int
-    private let totalPages: Int
+    var onExportCurrentPage: ((UIView) -> Void)?
+    var onExportAllPages: ((UIView) -> Void)?
 
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
-    private let formatSegmented = UISegmentedControl(items: ["PDF", "Bild"])
     private let exportCurrentButton = RoundedActionButton(frame: .zero)
     private let divider1 = UIView()
     private let exportAllButton = RoundedActionButton(frame: .zero)
-    private let divider2 = UIView()
-    private let copyImageButton = RoundedActionButton(frame: .zero)
 
     init(currentPageNumber: Int = 1, totalPages: Int = 1) {
-        self.currentPageNumber = max(1, currentPageNumber)
-        self.totalPages = max(1, totalPages)
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 344, height: 290)
+        preferredContentSize = CGSize(width: 316, height: 186)
     }
     required init?(coder: NSCoder) { fatalError("Use init(currentPageNumber:totalPages:)") }
 
@@ -3669,18 +3676,8 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(closeButton)
 
-        formatSegmented.selectedSegmentIndex = 0
-        formatSegmented.setTitleTextAttributes([
-            .font: AppTheme.futuraMedium(13.5),
-            .foregroundColor: AppTheme.ink
-        ], for: .normal)
-        formatSegmented.setTitleTextAttributes([
-            .font: AppTheme.futuraDemi(13.5),
-            .foregroundColor: AppTheme.ink
-        ], for: .selected)
-        formatSegmented.addTarget(self, action: #selector(formatChanged), for: .valueChanged)
-        view.addSubview(formatSegmented)
-
+        exportCurrentButton.setLabel("Seite exportieren")
+        exportCurrentButton.setLeadingIcon(makeRowIcon(assetName: "G15ExportPageGreen", fallbackSymbol: "doc.richtext"))
         exportCurrentButton.usesFullPillCorners = false
         exportCurrentButton.customCornerRadius = 20
         exportCurrentButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
@@ -3691,42 +3688,14 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
         divider1.backgroundColor = AppTheme.border
         view.addSubview(divider1)
 
+        exportAllButton.setLabel("Alles exportieren")
+        exportAllButton.setLeadingIcon(makeRowIcon(assetName: "G15ExportAllGreen", fallbackSymbol: "square.stack"))
         exportAllButton.usesFullPillCorners = false
-        exportAllButton.customCornerRadius = 0
-        exportAllButton.layer.maskedCorners = []
+        exportAllButton.customCornerRadius = 20
+        exportAllButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         exportAllButton.showsArrow = false
         exportAllButton.addTarget(self, action: #selector(exportAllTapped), for: .touchUpInside)
         view.addSubview(exportAllButton)
-
-        divider2.backgroundColor = AppTheme.border
-        view.addSubview(divider2)
-
-        copyImageButton.usesFullPillCorners = false
-        copyImageButton.customCornerRadius = 20
-        copyImageButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        copyImageButton.showsArrow = false
-        copyImageButton.addTarget(self, action: #selector(copyImageTapped), for: .touchUpInside)
-        view.addSubview(copyImageButton)
-
-        updateRowTitles()
-    }
-
-    private func selectedFormat() -> ExportFormat {
-        ExportFormat(rawValue: formatSegmented.selectedSegmentIndex) ?? .pdf
-    }
-
-    private func updateRowTitles() {
-        let fmtLabel = selectedFormat() == .pdf ? "PDF" : "Bild"
-        let currentAsset = selectedFormat() == .pdf ? "G15PDFGreen" : "G15ExportPageGreen"
-        exportCurrentButton.setLabel("Seite \(currentPageNumber) als \(fmtLabel) exportieren")
-        exportCurrentButton.setLeadingIcon(makeRowIcon(assetName: currentAsset, fallbackSymbol: "doc.richtext"))
-        let allTitle = totalPages > 1
-            ? "Alle \(totalPages) Seiten als \(fmtLabel) exportieren"
-            : "Dokument als \(fmtLabel) exportieren"
-        exportAllButton.setLabel(allTitle)
-        exportAllButton.setLeadingIcon(makeRowIcon(assetName: "G15ExportAllGreen", fallbackSymbol: "square.stack"))
-        copyImageButton.setLabel("Seite \(currentPageNumber) als Bild kopieren")
-        copyImageButton.setLeadingIcon(makeRowIcon(assetName: "G08CopyGreen", fallbackSymbol: "doc.on.doc"))
     }
 
     override func viewDidLayoutSubviews() {
@@ -3738,50 +3707,165 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
 
         let pad: CGFloat = 14
         let listW = max(120, w - pad * 2)
-        formatSegmented.frame = CGRect(x: pad, y: 64, width: listW, height: 34)
-
         let rowH: CGFloat = 52
-        let y0: CGFloat = 112
+        let y0: CGFloat = 68
         exportCurrentButton.setRestingFrame(CGRect(x: pad, y: y0, width: listW, height: rowH))
         divider1.frame = CGRect(x: pad + 18, y: y0 + rowH - 0.5, width: max(20, listW - 36), height: 0.6)
         exportAllButton.setRestingFrame(CGRect(x: pad, y: y0 + rowH, width: listW, height: rowH))
-        divider2.frame = CGRect(x: pad + 18, y: y0 + rowH * 2 - 0.5, width: max(20, listW - 36), height: 0.6)
-        copyImageButton.setRestingFrame(CGRect(x: pad, y: y0 + rowH * 2, width: listW, height: rowH))
-    }
-
-    @objc private func formatChanged() {
-        onInteraction?(formatSegmented, false)
-        updateRowTitles()
     }
 
     @objc private func exportCurrentTapped() {
         onInteraction?(exportCurrentButton, exportCurrentButton.wasPressedByPencil)
-        let format = selectedFormat()
         let anchor = exportCurrentButton
         let cb = onExportCurrentPage
         PopoverChrome.dismiss(self)
-        cb?(format, anchor)
+        cb?(anchor)
     }
 
     @objc private func exportAllTapped() {
         onInteraction?(exportAllButton, exportAllButton.wasPressedByPencil)
-        let format = selectedFormat()
         let anchor = exportAllButton
         let cb = onExportAllPages
         PopoverChrome.dismiss(self)
-        cb?(format, anchor)
-    }
-
-    @objc private func copyImageTapped() {
-        onInteraction?(copyImageButton, copyImageButton.wasPressedByPencil)
-        let cb = onCopyCurrentPageImage
-        PopoverChrome.dismiss(self)
-        cb?()
+        cb?(anchor)
     }
 
     @objc private func closeTapped() {
         onInteraction?(closeButton, closeButton.wasPressedByPencil)
         PopoverChrome.dismiss(self)
+    }
+}
+
+// MARK: - 8b. V175 Centered Square "Ausgewählte Seiten exportieren" Modal Window
+
+final class ExportPagesModalOverlayView: UIView {
+    var onDismiss: (() -> Void)?
+    var onConfirm: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+
+    private let backdropView = UIView()
+    private let panel = UIView()
+    private let panelClip = UIView()
+    private let headerBar = UIView()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let confirmButton = GlassCloseButton(frame: .zero)
+    private let titleLabel = UILabel()
+    private let headerDivider = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = true
+
+        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        backdropView.isUserInteractionEnabled = true
+        addSubview(backdropView)
+
+        panel.backgroundColor = .clear
+        panel.layer.cornerRadius = 24
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOpacity = 0.24
+        panel.layer.shadowRadius = 28
+        panel.layer.shadowOffset = CGSize(width: 0, height: 14)
+        panel.clipsToBounds = false
+        addSubview(panel)
+
+        panelClip.backgroundColor = AppTheme.surface
+        panelClip.layer.cornerRadius = 24
+        panelClip.layer.cornerCurve = .continuous
+        panelClip.layer.borderWidth = 0.8
+        panelClip.layer.borderColor = AppTheme.border.cgColor
+        panelClip.clipsToBounds = true
+        panel.addSubview(panelClip)
+
+        headerBar.backgroundColor = AppTheme.surface
+        panelClip.addSubview(headerBar)
+
+        closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
+        closeButton.accessibilityLabel = "Export schließen"
+        closeButton.addTarget(self, action: #selector(closeButtonTapped), for: .touchUpInside)
+        headerBar.addSubview(closeButton)
+
+        confirmButton.setSymbol(name: "checkmark", pointSize: 13.5, weight: .bold)
+        confirmButton.applyTintedGlass(background: AppTheme.penSelection, foreground: .white)
+        confirmButton.accessibilityLabel = "Export bestätigen"
+        confirmButton.addTarget(self, action: #selector(confirmButtonTapped), for: .touchUpInside)
+        headerBar.addSubview(confirmButton)
+
+        titleLabel.text = "Ausgewählte Seiten exportieren"
+        titleLabel.font = AppTheme.futuraDemi(18.5)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.72
+        headerBar.addSubview(titleLabel)
+
+        headerDivider.backgroundColor = AppTheme.border
+        panelClip.addSubview(headerDivider)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.panelClip.backgroundColor = AppTheme.surface
+            self.panelClip.layer.borderColor = AppTheme.border.cgColor
+            self.headerBar.backgroundColor = AppTheme.surface
+            self.headerDivider.backgroundColor = AppTheme.border
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdropView.frame = bounds
+
+        let side = min(min(bounds.width - 56, bounds.height - 72), 620)
+        let clampedSide = max(280, round(side))
+        panel.frame = CGRect(
+            x: round((bounds.width - clampedSide) * 0.5),
+            y: round((bounds.height - clampedSide) * 0.5),
+            width: clampedSide,
+            height: clampedSide)
+        panelClip.frame = panel.bounds
+        panel.layer.shadowPath = UIBezierPath(roundedRect: panel.bounds, cornerRadius: 24).cgPath
+
+        let headerH: CGFloat = 58
+        headerBar.frame = CGRect(x: 0, y: 0, width: clampedSide, height: headerH)
+        let btnSide: CGFloat = 38
+        closeButton.frame = CGRect(x: 14, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
+        confirmButton.frame = CGRect(x: clampedSide - 14 - btnSide, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
+        titleLabel.frame = CGRect(x: 62, y: 0, width: max(100, clampedSide - 124), height: headerH)
+        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: clampedSide, height: 0.6)
+    }
+
+    func presentAnimated() {
+        backdropView.alpha = 0
+        panel.alpha = 0
+        panel.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.backdropView.alpha = 1
+            self.panel.alpha = 1
+        }
+    }
+
+    func dismissAnimated(completion: @escaping () -> Void) {
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.backdropView.alpha = 0
+            self.panel.alpha = 0
+        } completion: { _ in
+            self.removeFromSuperview()
+            completion()
+        }
+    }
+
+    @objc private func closeButtonTapped() {
+        onInteraction?(closeButton, closeButton.wasPressedByPencil)
+        onDismiss?()
+    }
+
+    @objc private func confirmButtonTapped() {
+        onInteraction?(confirmButton, confirmButton.wasPressedByPencil)
+        onConfirm?()
     }
 }
 

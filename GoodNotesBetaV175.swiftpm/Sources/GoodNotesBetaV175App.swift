@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct GoodNotesBetaV174App: App {
+struct GoodNotesBetaV175App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()

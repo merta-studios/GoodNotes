@@ -10,8 +10,10 @@ enum BrushNib {
     /// and firm presses unmistakable calligraphic swell at high sensitivity.
     static func widthFactor(pressure: CGFloat, sensitivity: Int, baseWidthRef: CGFloat = 9.0) -> CGFloat {
         let level = CGFloat(max(0, min(4, sensitivity))) / 4
-        let normalized = min(1, max(0, pressure) / 0.70)
-        let response = pow(normalized, 1.24)
+        // V175: Require noticeably less Apple Pencil pressure across the stroke while preserving
+        // smooth low-force hairlines and full calligraphic swell without heavy pressing.
+        let normalized = min(1, max(0, pressure) / 0.46)
+        let response = pow(normalized, 0.78)
         // Balanced size-aware scaling: expressive bristle range from hairline upstrokes
         // (~0.32x–0.66x) to lush downstrokes (~2.2x–3.2x) without bloating thin strokes.
         let wRef = max(0.5, baseWidthRef)
@@ -123,8 +125,8 @@ enum BrushNib {
             previousWidth = width
             widths.append(width)
         }
-        // V174: Taper entry softly from delicate bristle touch-down (prevents the start dot/bulb
-        // before movement velocity develops) and keep a crisp bristle exit tail.
+        // V175: Keep Brush ends natural & rounded rather than pinching to a needle-sharp tip
+        // (only a gentle touch-down ramp from hoverWidth to prevent an initial start dot/bulb).
         if applyHoverStartRamp && widths.count > 1 {
             let baseWidthRef = baseWidth * referenceScale
             let hoverWidth = max(0.05, baseWidth * widthFactor(pressure: 0, sensitivity: sensitivity, baseWidthRef: baseWidthRef))
@@ -135,26 +137,13 @@ enum BrushNib {
                                               points[i].y - points[i - 1].y))
             }
             let totalArc = arc.last ?? 0
-            let startFloor = max(0.05, hoverWidth * 0.44)
-            let rampLen = max(3.5, min(baseWidth * 2.4, totalArc * 0.45))
+            let startFloor = max(0.05, hoverWidth * 0.88)
+            let rampLen = max(1.5, min(baseWidth * 1.1, totalArc * 0.22))
             for i in widths.indices where arc[i] < rampLen {
                 let p = max(0, min(1, arc[i] / rampLen))
                 let eased = p * p * (3 - 2 * p)
                 let allowed = startFloor + (max(widths[i], startFloor) - startFloor) * eased
                 widths[i] = max(0.05, min(widths[i], allowed))
-            }
-            let minExitStrokeLen = max(3.0, baseWidth * 1.4)
-            if totalArc > minExitStrokeLen {
-                let exitLen = max(2.2, min(baseWidth * 1.75, totalArc * 0.26))
-                let exitFloor = max(0.05, hoverWidth * 0.34)
-                for i in widths.indices {
-                    let rem = totalArc - arc[i]
-                    guard rem < exitLen else { continue }
-                    let p = max(0, min(1, rem / exitLen))
-                    let eased = p * p * (3 - 2 * p)
-                    let allowed = exitFloor + (max(widths[i], exitFloor) - exitFloor) * eased
-                    widths[i] = max(0.05, min(widths[i], allowed))
-                }
             }
         }
         return widths

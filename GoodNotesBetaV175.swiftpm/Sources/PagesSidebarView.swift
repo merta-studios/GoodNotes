@@ -73,8 +73,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     /// Requests app-style bubble confirmation/text-input popovers from `NotebookView`.
     var onRequestConfirmDeletePage: ((Int, UIView) -> Void)?
     var onRequestRenameOutline: ((Int, String, UIView) -> Void)?
-    /// Multi-select action bar callbacks (Duplizieren, Drehen, Exportieren, Löschen).
-    var onDuplicateSelectedPages: (([Int]) -> Void)?
+    /// Optional guard returning true when a page-jump animation is currently locked.
+    var onShouldIgnorePageTap: (() -> Bool)?
+    /// Multi-select action bar callbacks (Kopieren, Drehen, Exportieren, Löschen).
+    var onCopySelectedPages: (([Int]) -> Void)?
     var onRotateSelectedPages: (([Int]) -> Void)?
     var onExportSelectedPages: (([Int], UIView) -> Void)?
     var onDeleteSelectedPages: (([Int], UIView) -> Void)?
@@ -291,7 +293,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         addSubview(multiSelectActionsScroll)
 
         let actionSpecs: [(asset: String, fallback: String, title: String, destructive: Bool)] = [
-            ("B01DuplicateGreen", "square.on.square", "Duplizieren", false),
+            ("B01Copy", "doc.on.doc", "Kopieren", false),
             ("G13RotatePageGreen", "rotate.right", "Drehen", false),
             ("G15ExportPageGreen", "square.and.arrow.up", "Exportieren", false),
             ("G08DeleteRed", "trash", "Löschen", true)
@@ -827,6 +829,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         if index == activePageIndex {
             return
         }
+        if onShouldIgnorePageTap?() == true {
+            return
+        }
         activePageIndex = index
         for card in cardViews {
             card.isActivePage = (card.pageIndex == index)
@@ -835,6 +840,17 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             onInteraction?(card, false)
         }
         onSelectPage?(index)
+    }
+
+    func clearSelectionAndExitMultiSelect(animated: Bool = true) {
+        selectedPageIndices.removeAll()
+        for card in cardViews {
+            card.isMultiSelected = false
+        }
+        updateSelectAllButtonTitle()
+        if isMultiSelectMode {
+            setMultiSelectMode(false, animated: animated)
+        }
     }
 
     private func confirmAndDeletePage(at index: Int) {
@@ -1054,7 +1070,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         guard !sorted.isEmpty else { return }
         switch sender.tag {
         case 0:
-            onDuplicateSelectedPages?(sorted)
+            onCopySelectedPages?(sorted)
             setMultiSelectMode(false, animated: true)
         case 1:
             onRotateSelectedPages?(sorted)
@@ -1411,9 +1427,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             }
             row.onSelect = { [weak self, weak row] in
                 guard let self else { return }
+                guard self.onShouldIgnorePageTap?() != true else { return }
                 if let row {
                     row.flashTapHighlight()
                     self.onInteraction?(row, false)
+                }
+                if entry.pageIndex != self.activePageIndex {
+                    self.activePageIndex = entry.pageIndex
+                    for card in self.cardViews {
+                        card.isActivePage = (card.pageIndex == entry.pageIndex)
+                    }
                 }
                 self.onSelectPage?(entry.pageIndex)
             }
@@ -2394,6 +2417,9 @@ private final class OutlineRowView: UIView {
     private let menuButton = UIButton(type: .system)
     private let hairline = UIView()
     private var aspectRatio: CGFloat = 1.414
+    private var isHovered = false
+    private var isPressedDown = false
+    private var isFlashingTap = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2447,9 +2473,76 @@ private final class OutlineRowView: UIView {
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         addGestureRecognizer(tap)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        switch recognizer.state {
+        case .began, .changed:
+            if !isHovered {
+                isHovered = true
+                updateHighlightState(animated: true)
+            }
+        case .ended, .cancelled, .failed:
+            if isHovered {
+                isHovered = false
+                updateHighlightState(animated: true)
+            }
+        default:
+            break
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        isPressedDown = true
+        updateHighlightState(animated: true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        isPressedDown = false
+        updateHighlightState(animated: true)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        isPressedDown = false
+        updateHighlightState(animated: true)
+    }
+
+    private func updateHighlightState(animated: Bool) {
+        guard !isFlashingTap else { return }
+        let show = isPressedDown || isHovered
+        let targetBg: UIColor = isPressedDown
+            ? AppTheme.penSelection.withAlphaComponent(0.20)
+            : AppTheme.hover.withAlphaComponent(0.82)
+        let scale: CGFloat = isPressedDown ? 0.985 : 1.0
+        if show {
+            activeHighlightView.backgroundColor = targetBg
+            activeHighlightView.isHidden = false
+        }
+        let apply = {
+            self.activeHighlightView.alpha = show ? 1 : 0
+            self.transform = CGAffineTransform(scaleX: scale, y: scale)
+        }
+        let finish: (Bool) -> Void = { _ in
+            if !show && !self.isFlashingTap && !self.isHovered && !self.isPressedDown {
+                self.activeHighlightView.isHidden = true
+            }
+        }
+        if animated {
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply, completion: finish)
+        } else {
+            apply()
+            finish(true)
+        }
+    }
 
     func configure(pageID: UUID?, pageRevision: UInt64, aspectRatio: CGFloat,
                    title: String, pageText: String, menu: UIMenu) {
@@ -2475,15 +2568,26 @@ private final class OutlineRowView: UIView {
     }
 
     func flashTapHighlight() {
+        isFlashingTap = true
         activeHighlightView.layer.removeAllAnimations()
-        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.20)
+        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.26)
         activeHighlightView.isHidden = false
         activeHighlightView.alpha = 1
-        UIView.animate(withDuration: 0.30, delay: 0.04, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.activeHighlightView.alpha = 0
+        transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
+        UIView.animate(withDuration: 0.34, delay: 0.05,
+                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.1,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.transform = .identity
+            self.activeHighlightView.alpha = self.isHovered ? 0.85 : 0
+            if self.isHovered {
+                self.activeHighlightView.backgroundColor = AppTheme.hover.withAlphaComponent(0.82)
+            }
         } completion: { [weak self] _ in
-            guard let self, self.activeHighlightView.alpha <= 0.01 else { return }
-            self.activeHighlightView.isHidden = true
+            guard let self else { return }
+            self.isFlashingTap = false
+            if !self.isHovered && !self.isPressedDown && self.activeHighlightView.alpha <= 0.01 {
+                self.activeHighlightView.isHidden = true
+            }
         }
     }
 

@@ -16,11 +16,11 @@ enum FountainNib {
     }
 
     static func widthFactor(force: CGFloat, sensitivity: Int, baseWidthRef: CGFloat = 9.0) -> CGFloat {
-        // V174: Match BrushNib's expressive calligraphic pressure responsiveness while
-        // keeping the Fountain Pen's elliptical chisel character.
+        // V175: Require noticeably less Apple Pencil pressure while keeping the Fountain Pen's
+        // expressive elliptical chisel character.
         let level = CGFloat(max(0, min(4, sensitivity))) / 4.0
-        let normalized = min(1, max(0, force) / 0.70)
-        let response = pow(normalized, 1.22)
+        let normalized = min(1, max(0, force) / 0.46)
+        let response = pow(normalized, 0.78)
         let wRef = max(0.5, baseWidthRef)
         let sizeScale = max(0.75, min(1.32, pow(7.0 / wRef, 0.25)))
         let base = 1.0 - 0.56 * level
