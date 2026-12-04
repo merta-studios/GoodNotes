@@ -31853,7 +31853,7 @@ extension NotebookView: UITextViewDelegate {
         guard bar1Tabs.isEmpty else { return }
         let firstID = UUID()
         activeBar1TabID = firstID
-        let defaultTpl = pages.first?.template ?? PageTemplateDescriptor.defaultA5
+        let defaultTpl = pages.first?.template ?? PageTemplateDescriptor.defaultBlankA5
         bar1Tabs = [
             Bar1TabItem(id: firstID, title: "Betadokument", pages: pages,
                         activePageIndex: activePageIndex, undoStack: undoStack,
@@ -31862,7 +31862,7 @@ extension NotebookView: UITextViewDelegate {
                         pages: [NotebookPage(strokes: [], template: defaultTpl)],
                         activePageIndex: 0, undoStack: [], redoStack: [], pan: .zero, zoom: 1),
             Bar1TabItem(id: UUID(), title: "Skizzen 3",
-                        pages: [NotebookPage(strokes: [], template: PageTemplateDescriptor(kind: .blank, orientation: .portrait, size: .a5))],
+                        pages: [NotebookPage(strokes: [], template: PageTemplateDescriptor.defaultBlankA5)],
                         activePageIndex: 0, undoStack: [], redoStack: [], pan: .zero, zoom: 1)
         ]
     }
@@ -31960,7 +31960,7 @@ extension NotebookView: UITextViewDelegate {
         let newID = UUID()
         let title = "Notiz \(bar1TabNextIndex)"
         bar1TabNextIndex += 1
-        let tpl = pages.first?.template ?? PageTemplateDescriptor.defaultA5
+        let tpl = pages.first?.template ?? PageTemplateDescriptor.defaultBlankA5
         let newItem = Bar1TabItem(
             id: newID,
             title: title,
