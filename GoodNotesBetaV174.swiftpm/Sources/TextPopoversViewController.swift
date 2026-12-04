@@ -3681,21 +3681,30 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
         formatSegmented.addTarget(self, action: #selector(formatChanged), for: .valueChanged)
         view.addSubview(formatSegmented)
 
+        exportCurrentButton.usesFullPillCorners = false
+        exportCurrentButton.customCornerRadius = 20
         exportCurrentButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        exportCurrentButton.showsArrow = false
         exportCurrentButton.addTarget(self, action: #selector(exportCurrentTapped), for: .touchUpInside)
         view.addSubview(exportCurrentButton)
 
         divider1.backgroundColor = AppTheme.border
         view.addSubview(divider1)
 
+        exportAllButton.usesFullPillCorners = false
+        exportAllButton.customCornerRadius = 0
         exportAllButton.layer.maskedCorners = []
+        exportAllButton.showsArrow = false
         exportAllButton.addTarget(self, action: #selector(exportAllTapped), for: .touchUpInside)
         view.addSubview(exportAllButton)
 
         divider2.backgroundColor = AppTheme.border
         view.addSubview(divider2)
 
+        copyImageButton.usesFullPillCorners = false
+        copyImageButton.customCornerRadius = 20
         copyImageButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        copyImageButton.showsArrow = false
         copyImageButton.addTarget(self, action: #selector(copyImageTapped), for: .touchUpInside)
         view.addSubview(copyImageButton)
 
@@ -3709,30 +3718,15 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
     private func updateRowTitles() {
         let fmtLabel = selectedFormat() == .pdf ? "PDF" : "Bild"
         let currentAsset = selectedFormat() == .pdf ? "G15PDFGreen" : "G15ExportPageGreen"
-        exportCurrentButton.configure(
-            title: "Seite \(currentPageNumber) als \(fmtLabel) exportieren",
-            icon: makeRowIcon(assetName: currentAsset, fallbackSymbol: "doc.richtext"),
-            titleColor: AppTheme.ink,
-            showsChevron: false,
-            cornerRadius: 20
-        )
+        exportCurrentButton.setLabel("Seite \(currentPageNumber) als \(fmtLabel) exportieren")
+        exportCurrentButton.setLeadingIcon(makeRowIcon(assetName: currentAsset, fallbackSymbol: "doc.richtext"))
         let allTitle = totalPages > 1
             ? "Alle \(totalPages) Seiten als \(fmtLabel) exportieren"
             : "Dokument als \(fmtLabel) exportieren"
-        exportAllButton.configure(
-            title: allTitle,
-            icon: makeRowIcon(assetName: "G15ExportAllGreen", fallbackSymbol: "square.stack"),
-            titleColor: AppTheme.ink,
-            showsChevron: false,
-            cornerRadius: 0
-        )
-        copyImageButton.configure(
-            title: "Seite \(currentPageNumber) als Bild kopieren",
-            icon: makeRowIcon(assetName: "G08CopyGreen", fallbackSymbol: "doc.on.doc"),
-            titleColor: AppTheme.ink,
-            showsChevron: false,
-            cornerRadius: 20
-        )
+        exportAllButton.setLabel(allTitle)
+        exportAllButton.setLeadingIcon(makeRowIcon(assetName: "G15ExportAllGreen", fallbackSymbol: "square.stack"))
+        copyImageButton.setLabel("Seite \(currentPageNumber) als Bild kopieren")
+        copyImageButton.setLeadingIcon(makeRowIcon(assetName: "G08CopyGreen", fallbackSymbol: "doc.on.doc"))
     }
 
     override func viewDidLayoutSubviews() {

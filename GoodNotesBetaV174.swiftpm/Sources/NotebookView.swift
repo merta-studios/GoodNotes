@@ -24764,7 +24764,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 eraserNoteID = nil
                 hoverRevealWorkItem?.cancel()
                 hoverRevealWorkItem = nil
-                if endedTool != .eraser {
+                if tool != .eraser {
                     lastNonEraserPencilEndTime = CACurrentMediaTime()
                 }
                 // Hover recognition may pause briefly during contact. Suppress preview during
@@ -24777,7 +24777,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         self?.hoverActive = false
                         self?.updateHoverCursor()
                     }
-                    if endedTool != .eraser {
+                    if tool != .eraser {
                         let work = DispatchWorkItem { [weak self] in
                             self?.updateHoverCursor()
                         }
