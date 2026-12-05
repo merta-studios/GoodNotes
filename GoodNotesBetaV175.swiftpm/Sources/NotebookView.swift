@@ -116,7 +116,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         else if let kind = openPopover {
             switch kind {
-            case .lasso, .lassoAdvanced: opener = lassoButton
+            case .lasso: opener = lassoButton
             case .laser: opener = preparedButtons.first(where: { $0.0 == .laser })?.1
             case .modes: opener = modeButton
             case .controls: opener = controlsButton
@@ -178,17 +178,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let extraEraserSwitches = (0..<3).map { _ in PencilSwitch() }
     private let extraEraserRows = (0..<3).map { _ in UIView() }
     private let lassoFilterHoverRow = UIView()
-    private let lassoAdvancedButton = RoundedActionButton(frame: .zero)
-    private let lassoRotationLabel = UILabel()
-    private let lassoRotationSwitch = PencilSwitch()
-    private let lassoRotationHoverRow = UIView()
-    private let lassoRotationExplanation = UILabel()
-    private let lassoCloseLoopLabel = UILabel()
-    private let lassoCloseLoopSwitch = PencilSwitch()
-    private let lassoCloseLoopHoverRow = UIView()
-    private let lassoColorHoverRow = UIView()
-    private let lassoColorLabel = UILabel()
-    private let lassoColorButton = AccessoryButton(frame: .zero)
     private let lassoResetButton = RoundedActionButton(frame: .zero)
     private let filterHeading = UILabel()
     private let filterLabel = UILabel()
@@ -240,7 +229,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var scrubRedoFrame: CGRect = .zero
     private let modeChoices = EraserMode.allCases.map { EraserModeChoice(mode: $0) }
     private let eraserModeDescription = UILabel()
-    private enum PopoverKind: Equatable { case modes, controls, lasso, lassoAdvanced, laser }
+    private enum PopoverKind: Equatable { case modes, controls, lasso, laser }
     private var lassoItems: [UIView] {
         // Do not concatenate arrays of mixed UIKit subclasses in a single
         // expression: Swift Playgrounds times out on the type inference here.
@@ -251,21 +240,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         items.append(lassoFilterSwitch)
         items.append(lassoFilterHoverRow)
         items.append(lassoFilterIcon)
-        items.append(lassoAdvancedButton)
         for label in extraLassoLabels { items.append(label) }
         for icon in extraLassoIcons { items.append(icon) }
         for toggle in extraLassoSwitches { items.append(toggle) }
         for row in extraLassoRows { items.append(row) }
         items += [noteLassoLabel, noteLassoIcon, noteLassoSwitch, noteLassoRow,
                   imageLassoLabel, imageLassoIcon, imageLassoSwitch, imageLassoRow,
-                  textLassoLabel, textLassoIcon, textLassoSwitch, textLassoRow]
-        return items
-    }
-    private var lassoAdvancedItems: [UIView] {
-        let items: [UIView] = [lassoRotationLabel, lassoRotationSwitch, lassoRotationHoverRow,
-            lassoRotationExplanation, lassoCloseLoopLabel, lassoCloseLoopSwitch,
-            lassoCloseLoopHoverRow, lassoColorHoverRow, lassoColorLabel, lassoColorButton,
-            lassoResetButton]
+                  textLassoLabel, textLassoIcon, textLassoSwitch, textLassoRow,
+                  lassoResetButton]
         return items
     }
     private var settingsItems: [UIView] {
@@ -433,7 +415,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var penAnchorPointInSelf: CGPoint?
     private var penPreferredEdge: DockEdge?
     private var addPageOpenedFromSidebar = false
-    private var copiedPage: NotebookPage?
+    private var copiedPages: [NotebookPage] = []
     private var copiedPagePasteboardGen: Int = -1
     private static let copiedPagePasteboardType = "de.mertastudios.goodnotes.copied-page"
 
@@ -459,6 +441,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var tableDrawStartScreen: CGPoint = .zero
     private var tableDrawCurrentScreen: CGPoint = .zero
     private var tableDrawHasDragged = false
+    private weak var activeStickyNoteDrawTouch: UITouch?
+    private var stickyNoteDrawStartScreen: CGPoint = .zero
+    private var stickyNoteDrawCurrentScreen: CGPoint = .zero
+    private var stickyNoteDrawHasDragged = false
     private weak var activeTableTouch: UITouch?
     private var tableTouchDownScreen: CGPoint = .zero
     private var tableTouchMoved = false
@@ -667,15 +653,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lassoMode: LassoMode = LassoMode(rawValue:
         UserDefaults.standard.string(forKey: "goodnotes.lassoMode") ?? "") ?? .freehand
     private var lassoIncludePen = UserDefaults.standard.object(forKey: "goodnotes.lassoIncludePen") as? Bool ?? true
-    private var closeLassoWhileDrawing = UserDefaults.standard.bool(forKey: "goodnotes.closeLassoWhileDrawing")
     private static let defaultLassoColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1)
-    private var lassoColor: UIColor = {
-        guard let rgba = UserDefaults.standard.array(forKey: "goodnotes.lassoColor") as? [Double],
-              rgba.count == 4 else { return NotebookView.defaultLassoColor }
-        return UIColor(red: rgba[0], green: rgba[1], blue: rgba[2], alpha: rgba[3])
-    }()
-    private var pencilRotationEnabled = UserDefaults.standard.object(forKey:
-        "goodnotes.pencilRotationEnabled") as? Bool ?? true
     private var clipboard: [InkStroke] = [] // In-app only: handwriting, not UIPasteboard strings.
     private var clipboardCenter: CGPoint = .zero
     /// V153 (P4 fix): Physical width (mm) of the page the clipboard content was
@@ -1945,7 +1923,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         case .laser: return self.preparedButtons.first(where: { $0.0 == .laser })?.1
                         case .modes: return self.modeButton
                         case .controls: return self.controlsButton
-                        case .lasso, .lassoAdvanced: return self.lassoButton
+                        case .lasso: return self.lassoButton
                         }
                     },
                     self.preparedPanelKind.flatMap { kind in
@@ -2904,6 +2882,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let location = button.convert(CGPoint(x: button.bounds.midX,
                                               y: button.bounds.midY), to: self)
         if wasPencil {
+            AppSettingsStore.shared.recordApplePencilInputIfNeeded()
             if #available(iOS 17.5, *) {
                 // The view-bound selection generator only addresses selection UI;
                 // Pencil Pro contact needs a canvas feedback event at the tip.
@@ -2927,6 +2906,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func interactionFeedback(_ button: UIView, pencil: Bool) {
         guard !isAnyToolbarScrolling else { return }
         if pencil {
+            AppSettingsStore.shared.recordApplePencilInputIfNeeded()
             let location = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self)
             if #available(iOS 17.5, *) {
                 canvasFeedback.pathCompleted(at: location)
@@ -3670,8 +3650,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 buttonFeedback(button, wasPencil: fromPencil)
                 if newTool == .lasso {
                     floatingBar.isHidden = true // Lasso never owns Bar 3.
-                    if openPopover == .lassoAdvanced { closePopover(animated: false) }
-                    else { showPopover(.lasso) }
+                    showPopover(.lasso)
                 }
                 else { setFloatingHidden(!floatingHidden) }
             }
@@ -3810,8 +3789,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         popover.contentView.addSubview(popoverTitle)
         popoverClose.addTarget(self, action: #selector(closePopoverButton), for: .touchUpInside)
         popover.contentView.addSubview(popoverClose)
-        popoverBack.addTarget(self, action: #selector(backFromLassoSettings(_:)), for: .touchUpInside)
-        popover.contentView.addSubview(popoverBack)
+        popoverBack.isHidden = true
         for (index, choice) in laserChoices.enumerated() {
             choice.setTitle(index == 0 ? "Punkt" : "Linie", for: .normal)
             choice.setImage(LaserTypeArtwork.image(point: index == 0), for: .normal)
@@ -4656,13 +4634,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let labelSpecs: [(UILabel, String, CGFloat)] = [
             (lassoFilterHeading, "In Auswahl inbegriffen:", 16),
-            (lassoFilterLabel, "Stift", 15),
-            (lassoRotationLabel, "Apple Pencil Pro Rotation beim Verschieben", 14),
-            (lassoCloseLoopLabel, "Während dem Umkreisen den Kreis schon schließen", 13),
-            (lassoColorLabel, "Farbe des Lassos", 15),
-            (lassoRotationExplanation,
-             "Diese Funktion kannst du nur benutzen, wenn du einen Apple Pencil Pro besitzt. Drehe deinen Stift um die eigene Achse, während du etwas ausgewählt hast, um die Auswahl gleichzeitig beim verschieben zu drehen!",
-             12)
+            (lassoFilterLabel, "Stift", 15)
         ]
         for (label, text, size) in labelSpecs {
             label.text = text
@@ -4672,21 +4644,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             label.minimumScaleFactor = 0.8
             popover.contentView.addSubview(label)
         }
-        lassoRotationExplanation.numberOfLines = 0
-        lassoRotationExplanation.textColor = AppTheme.muted
-        lassoCloseLoopLabel.numberOfLines = 2
-        for row in [lassoFilterHoverRow, lassoRotationHoverRow,
-                    lassoCloseLoopHoverRow, lassoColorHoverRow] {
-            row.backgroundColor = AppTheme.hover
-            row.layer.cornerRadius = 10
-            row.alpha = 0
-            row.isUserInteractionEnabled = false
-            popover.contentView.insertSubview(row, at: 0)
-        }
-        for toggle in [lassoFilterSwitch, lassoRotationSwitch, lassoCloseLoopSwitch] {
-            toggle.onTintColor = .systemGreen
-            popover.contentView.addSubview(toggle)
-        }
+        lassoFilterHoverRow.backgroundColor = AppTheme.hover
+        lassoFilterHoverRow.layer.cornerRadius = 10
+        lassoFilterHoverRow.alpha = 0
+        lassoFilterHoverRow.isUserInteractionEnabled = false
+        popover.contentView.insertSubview(lassoFilterHoverRow, at: 0)
+        lassoFilterSwitch.onTintColor = .systemGreen
+        popover.contentView.addSubview(lassoFilterSwitch)
         for icon in [lassoFilterIcon, filterIcon] {
             icon.image = UIImage(named: "BWPenColor", in: .module, compatibleWith: nil)
             icon.contentMode = .scaleAspectFit
@@ -4696,24 +4660,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoFilterSwitch.isOn = lassoIncludePen
         lassoFilterSwitch.accessibilityLabel = "Stift in Auswahl inbegriffen"
         lassoFilterSwitch.addTarget(self, action: #selector(changeLassoFilter(_:)), for: .valueChanged)
-        lassoRotationSwitch.isOn = pencilRotationEnabled
-        lassoRotationSwitch.accessibilityLabel = "Apple Pencil Pro Rotation beim Verschieben"
-        lassoRotationSwitch.addTarget(self, action: #selector(changeLassoRotation(_:)), for: .valueChanged)
-        lassoCloseLoopSwitch.isOn = closeLassoWhileDrawing
-        lassoCloseLoopSwitch.accessibilityLabel = "Während dem Umkreisen den Kreis schon schließen"
-        lassoCloseLoopSwitch.addTarget(self, action: #selector(changeLassoClosing(_:)), for: .valueChanged)
-        lassoColorButton.backgroundColor = lassoColor
-        lassoColorButton.restingColor = lassoColor
-        lassoColorButton.hoverSurfaceColor = lassoColor
-        lassoColorButton.layer.borderWidth = 1.5
-        lassoColorButton.layer.borderColor = AppTheme.border.cgColor
-        lassoColorButton.accessibilityLabel = "Farbe des Lassos wählen"
-        lassoColorButton.addTarget(self, action: #selector(openLassoColor(_:)), for: .touchUpInside)
-        popover.contentView.addSubview(lassoColorButton)
-        lassoAdvancedButton.setLabel("Erweiterte Einstellungen")
-        lassoAdvancedButton.showsArrow = true
-        lassoAdvancedButton.addTarget(self, action: #selector(openLassoAdvanced(_:)), for: .touchUpInside)
-        popover.contentView.addSubview(lassoAdvancedButton)
         lassoResetButton.setLabel("Lassoeinstellungen zurücksetzen", destructive: true)
         lassoResetButton.addTarget(self, action: #selector(confirmResetLasso(_:)), for: .touchUpInside)
         popover.contentView.addSubview(lassoResetButton)
@@ -4753,52 +4699,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         UserDefaults.standard.set(lassoIncludePen, forKey: "goodnotes.lassoIncludePen")
         updateLassoFilterLockState()
     }
-    @objc private func changeLassoRotation(_ sender: PencilSwitch) {
-        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
-        pencilRotationEnabled = sender.isOn
-        UserDefaults.standard.set(pencilRotationEnabled, forKey: "goodnotes.pencilRotationEnabled")
-    }
-    @objc private func changeLassoClosing(_ sender: PencilSwitch) {
-        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
-        closeLassoWhileDrawing = sender.isOn
-        UserDefaults.standard.set(closeLassoWhileDrawing, forKey: "goodnotes.closeLassoWhileDrawing")
-        updateSelectionOverlay()
-    }
-    @objc private func openLassoColor(_ sender: AccessoryButton) {
-        let picker = LassoColorPickerViewController(color: lassoColor)
-        picker.onChange = { [weak self] color in self?.updateLassoColor(color) }
-        window?.rootViewController?.present(picker, animated: true)
-    }
-    private func updateLassoColor(_ color: UIColor) {
-        lassoColor = color
-        lassoColorButton.restingColor = color
-        lassoColorButton.hoverSurfaceColor = color
-        selectionOverlay.inkColor = color
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
-        UserDefaults.standard.set([Double(red), Double(green), Double(blue), Double(alpha)],
-                                  forKey: "goodnotes.lassoColor")
-    }
-    @objc private func openLassoAdvanced(_ sender: AccessoryButton) {
-        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
-        showPopover(.lassoAdvanced)
-    }
-    @objc private func backFromLassoSettings(_ sender: GlassBackButton) {
-        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
-        showPopover(.lasso)
-    }
     @objc private func confirmResetLasso(_ sender: AccessoryButton) {
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
         confirm("Lassoeinstellungen zurücksetzen", detail: "Das kann nicht rückgängig gemacht werden!") { [weak self] in
             guard let self else { return }
             self.lassoMode = .freehand
             self.lassoIncludePen = true
-            self.pencilRotationEnabled = true
-            self.closeLassoWhileDrawing = false
-            self.lassoColor = Self.defaultLassoColor
             for key in ["goodnotes.lassoMode", "goodnotes.lassoIncludePen",
-                        "goodnotes.pencilRotationEnabled", "goodnotes.closeLassoWhileDrawing",
-                        "goodnotes.lassoColor"] {
+                        "goodnotes.closeLassoWhileDrawing", "goodnotes.lassoColor"] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
             self.lassoFilterSwitch.isOn = true
@@ -4817,11 +4725,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 UserDefaults.standard.removeObject(forKey:
                     "goodnotes.lassoFilter.\(["Textmarker", "Buntstift", "Tape"][index])")
             }
-            self.lassoRotationSwitch.isOn = true
-            self.lassoCloseLoopSwitch.isOn = false
-            self.lassoColorButton.restingColor = self.lassoColor
-            self.lassoColorButton.hoverSurfaceColor = self.lassoColor
-            self.selectionOverlay.inkColor = self.lassoColor
+            self.selectionOverlay.inkColor = Self.defaultLassoColor
             self.lassoModeChoices.forEach { $0.setSelected($0.mode == .freehand) }
             self.updateLassoFilterLockState()
             self.updateLassoIcon()
@@ -4849,35 +4753,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             closePopover(animated: true) // Always use the animated dismissal.
             return
         }
-        let withinLasso = (openPopover == .lasso && kind == .lassoAdvanced) ||
-            (openPopover == .lassoAdvanced && kind == .lasso)
-        let hoverRows = [lassoFilterHoverRow, lassoRotationHoverRow,
-                         lassoCloseLoopHoverRow, lassoColorHoverRow]
-        let outgoingAll = openPopover == .lasso ? lassoItems : lassoAdvancedItems
-        let outgoing = outgoingAll.filter { item in !hoverRows.contains { $0 === item } }
-        let incoming = (kind == .lasso ? lassoItems : lassoAdvancedItems).filter { item in
-            !hoverRows.contains { $0 === item }
-        }
-        let direction: CGFloat = kind == .lassoAdvanced ? 1 : -1
-        let travel = popover.bounds.width > 0 ? popover.bounds.width : 390
-        if openPopover != nil && !withinLasso { closePopover(animated: false) }
+        if openPopover != nil { closePopover(animated: false) }
         openPopover = kind
         popover.isHidden = false
         popoverTitle.text = kind == .laser ? "Laserpointer" :
             kind == .modes ? "Radierertyp" :
             kind == .lasso ? "Lasso" : "Erweiterte Einstellungen"
         popoverTitle.font = AppTheme.futuraDemi(kind == .modes || kind == .lasso || kind == .laser ? 20 : 16)
-        popoverBack.isHidden = kind != .lassoAdvanced
-        for item in lassoItems { item.isHidden = kind != .lasso && !withinLasso }
-        if withinLasso && kind == .lasso { lassoAdvancedButton.isHidden = false }
-        if !withinLasso {
-            for item in lassoItems + lassoAdvancedItems { item.transform = .identity; item.alpha = 1 }
-        }
-        for item in lassoAdvancedItems { item.isHidden = kind != .lassoAdvanced && !withinLasso }
-        if kind == .lassoAdvanced && lassoMode == .rectangle {
-            for item in [lassoCloseLoopLabel, lassoCloseLoopSwitch, lassoCloseLoopHoverRow] {
-                item.isHidden = true
-            }
+        popoverBack.isHidden = true
+        for item in lassoItems {
+            item.isHidden = kind != .lasso
+            item.transform = .identity
+            item.alpha = 1
         }
         lassoModeChoices.forEach { $0.setSelected($0.mode == lassoMode) }
         if kind == .controls { updateEraserFilterLockState() }
@@ -4894,83 +4781,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             choice.isHidden = kind != .modes
             choice.setSelected(choice.mode == eraserMode)
         }
-        // Position the real views BEFORE applying page translations: assigning
-        // a frame to a transformed UIButton on the way back cancels its slide.
-        // Keep the taller Lasso viewport until the departing button has slid
-        // past the mask. Shrinking to the advanced page NOW clips its bottom
-        // row at touch-up, making the button seem to disappear instantly.
-        if !withinLasso {
-            popover.layer.removeAllAnimations()
-            popover.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            popover.transform = .identity
-        }
-        positionPopover(animated: withinLasso && kind != .lassoAdvanced,
-                        keepSize: withinLasso && kind == .lassoAdvanced)
+        popover.layer.removeAllAnimations()
+        popover.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        popover.transform = .identity
+        positionPopover(animated: false, keepSize: false)
         lassoDepartingButton?.removeFromSuperview()
         lassoDepartingButton = nil
-        if withinLasso { lassoPageEpoch += 1 }
-        let pageEpoch = lassoPageEpoch
-        if withinLasso {
-            popover.contentView.clipsToBounds = true
-            popover.isUserInteractionEnabled = false
-            for item in incoming {
-                item.alpha = 1
-                if item === lassoAdvancedButton {
-                    item.center.x += direction * travel
-                } else { item.transform = CGAffineTransform(translationX: direction * travel, y: 0) }
-            }
-        }
-        if withinLasso {
-            let actionOrigin = kind == .lasso ?
-                CGPoint(x: lassoAdvancedButton.center.x - direction * travel,
-                        y: lassoAdvancedButton.center.y) : lassoAdvancedButton.center
-            if kind == .lassoAdvanced,
-               let ghost = lassoAdvancedButton.snapshotView(afterScreenUpdates: false) {
-                ghost.frame = lassoAdvancedButton.frame
-                popover.contentView.addSubview(ghost)
-                lassoDepartingButton = ghost
-                lassoAdvancedButton.isHidden = true
-            }
-            UIView.animate(withDuration: 0.52, delay: 0,
-                           options: [.curveEaseInOut, .beginFromCurrentState]) {
-                for item in outgoing {
-                    if item === self.lassoAdvancedButton {
-                        // A UIButton's release animation can override its own
-                        // center. The visible snapshot slides uninterrupted.
-                        self.lassoDepartingButton?.center.x = actionOrigin.x - direction * travel
-                    } else {
-                        item.transform = CGAffineTransform(translationX: -direction * travel, y: 0)
-                    }
-                }
-                for item in incoming {
-                    if item === self.lassoAdvancedButton { item.center = actionOrigin }
-                    else { item.transform = .identity }
-                }
-            } completion: { _ in
-                guard self.lassoPageEpoch == pageEpoch && self.openPopover == kind else { return }
-                self.lassoDepartingButton?.removeFromSuperview()
-                self.lassoDepartingButton = nil
-                if kind == .lassoAdvanced { self.positionPopover(animated: true) }
-                // The departing button reaches the clip edge before it is hidden.
-                // Never move it back visibly or leave it hidden on return.
-                if kind == .lassoAdvanced {
-                    self.lassoAdvancedButton.isHidden = true
-                    self.lassoAdvancedButton.center = actionOrigin
-                }
-                if kind == .lassoAdvanced && self.lassoMode == .rectangle {
-                    for item in [self.lassoCloseLoopLabel, self.lassoCloseLoopSwitch,
-                                 self.lassoCloseLoopHoverRow] { item.isHidden = true }
-                }
-                for item in outgoing { item.isHidden = true; item.alpha = 1; item.transform = .identity }
-                self.lassoFilterHoverRow.isHidden = kind != .lasso
-                self.lassoRotationHoverRow.isHidden = kind != .lassoAdvanced
-                self.lassoCloseLoopHoverRow.isHidden = kind != .lassoAdvanced || self.lassoMode == .rectangle
-                self.lassoColorHoverRow.isHidden = kind != .lassoAdvanced
-                self.popover.isUserInteractionEnabled = true
-            }
-            updateHoverCursor()
-            return
-        }
         // Grow from the bubble's pointed corner toward the content, or slide up as a bottom sheet.
         bringSubviewToFront(popover)
         bringSubviewToFront(hoverOverlay)
@@ -5003,15 +4819,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard let kind = openPopover else { return }
         let isSheet = usesBottomSheetPopovers
         popover.isBottomSheet = isSheet
-        let isLasso = kind == .lasso || kind == .lassoAdvanced
+        let isLasso = kind == .lasso
         // V99 (#9): Always anchor Laser popover specifically to the `.laser` tool button (not `.last!`).
         let source: UIView = isLasso ? lassoButton : kind == .laser
             ? (preparedButtons.first(where: { $0.0 == .laser })?.1 ?? preparedButtons.last!.1)
             : kind == .modes ? modeButton : controlsButton
         let anchor = source.convert(source.bounds, to: self)
         let naturalWidth: CGFloat = kind == .laser ? 290 : kind == .modes ? 410 : kind == .controls ? 358 : 390
-        let desiredHeight: CGFloat = kind == .laser ? 210 : kind == .modes ? 258 : kind == .controls ? 490 :
-            kind == .lasso ? 598 : (lassoMode == .freehand ? 440 : 375)
+        let desiredHeight: CGFloat = kind == .laser ? 210 : kind == .modes ? 258 : kind == .controls ? 490 : 588
         let target: CGRect
         let width: CGFloat
         let contentTop: CGFloat
@@ -5172,33 +4987,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 width: 180, height: 29)
             textLassoSwitch.frame = CGRect(x: width - 76 - contentRight,
                 y: contentTop + 460, width: 58, height: 34)
-            lassoAdvancedButton.frame = CGRect(x: left, y: contentTop + 517,
-                width: width - 2 * left - contentRight, height: 44)
-        } else {
-            lassoRotationLabel.frame = CGRect(x: contentLeft + 22, y: contentTop + 86,
-                width: width - 105 - contentLeft - contentRight, height: 32)
-            lassoRotationHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + 81,
-                width: width - 28 - contentLeft - contentRight, height: 42)
-            lassoRotationSwitch.frame = CGRect(x: width - 77 - contentRight,
-                y: contentTop + 86, width: 58, height: 34)
-            lassoRotationExplanation.frame = CGRect(x: contentLeft + 22, y: contentTop + 134,
-                width: width - 44 - contentLeft - contentRight, height: 91)
-            lassoCloseLoopLabel.frame = CGRect(x: contentLeft + 22, y: contentTop + 238,
-                width: width - 105 - contentLeft - contentRight, height: 42)
-            lassoCloseLoopHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + 235,
-                width: width - 28 - contentLeft - contentRight, height: 48)
-            lassoCloseLoopSwitch.frame = CGRect(x: width - 77 - contentRight,
-                y: contentTop + 244, width: 58, height: 34)
-            let colorY: CGFloat = lassoMode == .freehand ? 301 : 240
-            let resetY: CGFloat = lassoMode == .freehand ? 365 : 305
-            lassoColorHoverRow.frame = CGRect(x: contentLeft + 14, y: contentTop + colorY - 5,
-                width: width - 28 - contentLeft - contentRight, height: 44)
-            lassoColorLabel.frame = CGRect(x: contentLeft + 22, y: contentTop + colorY,
-                width: 230, height: 32)
-            lassoColorButton.frame = CGRect(x: width - 77 - contentRight,
-                y: contentTop + colorY - 2, width: 51, height: 34)
-            lassoResetButton.frame = CGRect(x: contentLeft + 22, y: contentTop + resetY,
-                width: width - 44 - contentLeft - contentRight, height: 42)
+            lassoResetButton.frame = CGRect(x: left, y: contentTop + 514,
+                width: width - 2 * left - contentRight, height: 42)
         }
         if animated {
             UIView.animate(withDuration: 0.52, delay: 0,
@@ -5220,7 +5010,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoDepartingButton = nil
         openPopover = nil
         popover.isUserInteractionEnabled = true
-        for item in lassoItems + lassoAdvancedItems { item.transform = .identity }
+        for item in lassoItems { item.transform = .identity }
         popover.layer.removeAllAnimations()
         if popover.isBottomSheet { hideSheetBackdropIfNoSheet(animated: animated) }
         if !animated {
@@ -5933,6 +5723,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     if self.isZoomViewActive {
                         self.syncZoomAreaProjection(forceCommitted: true,
                                                     allowsHighResolutionRefresh: false)
+                        self.refreshZoomBluePreviewAfterDocumentMutation()
                     }
                 }
             }
@@ -6390,12 +6181,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         cancelActiveScrollAnimationsForDocumentMutation()
         let willMutatePageCount = undoStack.suffix(min(steps, undoStack.count)).contains { $0.isPageCountMutation }
         let pageSnapshot = willMutatePageCount ? captureCanvasTransitionSnapshot() : nil
+        let preMutVisibleIdx = mostVisiblePageIndex()
+        let preMutVisiblePageID = pages.indices.contains(preMutVisibleIdx) ? pages[preMutVisibleIdx].id : nil
+        let preMutAnchorLocalY = (willMutatePageCount && basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preMutVisibleIdx))
+            ? documentLayout.localRect(forPage: preMutVisibleIdx).minY : 0
+        let preMutOffset = fingerScrollView.contentOffset
+        let preMutZoom = zoom
+        let preMutZoomPageID = (isZoomViewActive && pages.indices.contains(zoomPrimaryPageIndex()))
+            ? pages[zoomPrimaryPageIndex()].id : nil
         var targetPage = activePageIndex
         let beforeActive = page.strokes
         var affectedPages: Set<Int> = []
         var templateChanged = false
         var pageCountChanged = false
         var pageCountRemoved = false
+        var restoredDeletedAtViewport = false
         for _ in 0..<min(steps, undoStack.count) {
             let entry = undoStack.removeLast()
             if !entry.deletedPages.isEmpty {
@@ -6410,8 +6210,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 pageCountRemoved = false
                 templateChanged = true
                 documentTemplateVersion &+= 1
-                let restoredTarget = entry.previousActivePageIndex ?? sortedRestores[0].index
-                targetPage = max(0, min(pages.count - 1, restoredTarget))
+                let restoredMinIdx = sortedRestores[0].index
+                let restoredMaxIdx = sortedRestores.last?.index ?? restoredMinIdx
+                if let prevVisible = entry.previousActivePageIndex,
+                   prevVisible >= restoredMinIdx && prevVisible <= restoredMaxIdx + 1,
+                   abs(preMutVisibleIdx - restoredMinIdx) <= 1 {
+                    restoredDeletedAtViewport = true
+                    targetPage = max(0, min(pages.count - 1, prevVisible))
+                } else {
+                    targetPage = max(0, min(pages.count - 1, entry.previousActivePageIndex ?? restoredMinIdx))
+                }
                 redoStack.append(entry)
                 if redoStack.count > 30 { redoStack.removeFirst() }
                 continue
@@ -6459,14 +6267,39 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             passivePageSlots.removeAll()
             lastDocumentPageCount = pages.count
-            activePageIndex = max(0, min(pages.count - 1, targetPage))
+            let survivedIdx = preMutVisiblePageID.flatMap { id in pages.firstIndex(where: { $0.id == id }) }
+            if let survivedIdx, !restoredDeletedAtViewport {
+                activePageIndex = survivedIdx
+            } else {
+                activePageIndex = max(0, min(pages.count - 1, targetPage))
+            }
             let tpl = pages[activePageIndex].template
             InkGeometry.setPage(tpl)
             activePaperTemplateView.template = tpl
             let newActiveSize = displaySize(for: tpl)
             if newActiveSize.width > 1 { pageSize = newActiveSize }
             activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-            recomputePanForActivePage()
+            if basePageWidth > 0 && canvasRect.width > 0 {
+                let layout = documentLayout
+                let docSize = layout.contentSize
+                let z = min(max(effectiveMinimumZoom, preMutZoom), effectiveMaximumZoom)
+                let desiredOffset: CGPoint
+                if let survivedIdx, !restoredDeletedAtViewport {
+                    let shiftY = (layout.localRect(forPage: survivedIdx).minY - preMutAnchorLocalY) * z
+                    desiredOffset = CGPoint(x: preMutOffset.x, y: preMutOffset.y + shiftY)
+                } else {
+                    desiredOffset = preMutOffset
+                }
+                let insets = restingFingerScrollViewInsets(for: z, verticalOffset: desiredOffset.y)
+                let clampedOffset = clampedFingerOffset(desiredOffset, for: insets, zoomScale: z)
+                zoom = z
+                pan = CGPoint(
+                    x: docSize.width * z * 0.5 - (canvasRect.width * 0.5 + clampedOffset.x),
+                    y: docSize.height * z * 0.5 - (canvasRect.height * 0.5 + clampedOffset.y))
+                gesturePan = pan
+            } else {
+                recomputePanForActivePage()
+            }
             syncFingerScrollViewGeometry()
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
@@ -6478,6 +6311,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 allowsHighResolutionRefresh: true)
             pencilKitProjectionRevision = pencilKitModelRevision
             if isMetalEngineActive {
+                metalPageScene.pageTemplate = tpl
                 metalPageScene.setCommittedStrokes(page.strokes, aspect: tpl.aspectRatio)
                 renderMetalCanvases(syncWithTransaction: true)
             }
@@ -6486,16 +6320,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateHistoryButtons()
             updateHoverCursor()
             if isZoomViewActive {
-                moveZoomRectToPage(at: activePageIndex)
+                if let zId = preMutZoomPageID, pages.contains(where: { $0.id == zId }) {
+                    // Keep zoom rect anchored on its surviving page without yanking it.
+                } else {
+                    moveZoomRectToPage(at: activePageIndex)
+                }
                 syncZoomOverviewOverlay()
                 syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
                 refreshZoomBluePreviewAfterDocumentMutation()
             }
-            refreshPagesSidebar(scrollToActive: true)
+            refreshPagesSidebar(scrollToActive: false)
             animatePageCountTransition(snapshot: pageSnapshot, removing: pageCountRemoved)
             return
         }
         pageSnapshot?.removeFromSuperview()
+        for idx in affectedPages { zoomBakedPageCache.removeValue(forKey: idx) }
         if targetPage != activePageIndex {
             if templateChanged { syncFingerScrollViewGeometry() }
             switchActivePage(to: targetPage, scrollToVisible: true)
@@ -6535,9 +6374,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                                      allowsHighResolutionRefresh: true)
                 }
                 if isMetalEngineActive {
-                    if templateChanged {
-                        metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
-                    }
+                    metalPageScene.pageTemplate = page.template
+                    metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
                     renderMetalCanvases(syncWithTransaction: true)
                 }
             } else {
@@ -6546,9 +6384,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     invalidateInkLayers()
                     rebuildInkLayers()
                 }
+                if isMetalEngineActive {
+                    metalPageScene.pageTemplate = page.template
+                    metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
+                    renderMetalCanvases(syncWithTransaction: true)
+                }
             }
         }
-        for idx in affectedPages { zoomBakedPageCache.removeValue(forKey: idx) }
         if affectedPages.contains(where: { $0 != activePageIndex }) {
             updateVisiblePassivePages(forceRefresh: true)
         }
@@ -6575,6 +6417,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         cancelActiveScrollAnimationsForDocumentMutation()
         let willMutatePageCount = redoStack.suffix(min(steps, redoStack.count)).contains { $0.isPageCountMutation }
         let pageSnapshot = willMutatePageCount ? captureCanvasTransitionSnapshot() : nil
+        let preMutVisibleIdx = mostVisiblePageIndex()
+        let preMutVisiblePageID = pages.indices.contains(preMutVisibleIdx) ? pages[preMutVisibleIdx].id : nil
+        let preMutAnchorLocalY = (willMutatePageCount && basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preMutVisibleIdx))
+            ? documentLayout.localRect(forPage: preMutVisibleIdx).minY : 0
+        let preMutOffset = fingerScrollView.contentOffset
+        let preMutZoom = zoom
+        let preMutZoomPageID = (isZoomViewActive && pages.indices.contains(zoomPrimaryPageIndex()))
+            ? pages[zoomPrimaryPageIndex()].id : nil
         var targetPage = activePageIndex
         let beforeActive = page.strokes
         var affectedPages: Set<Int> = []
@@ -6640,14 +6490,39 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             passivePageSlots.removeAll()
             lastDocumentPageCount = pages.count
-            activePageIndex = max(0, min(pages.count - 1, targetPage))
+            let survivedIdx = preMutVisiblePageID.flatMap { id in pages.firstIndex(where: { $0.id == id }) }
+            if let survivedIdx {
+                activePageIndex = survivedIdx
+            } else {
+                activePageIndex = max(0, min(pages.count - 1, targetPage))
+            }
             let tpl = pages[activePageIndex].template
             InkGeometry.setPage(tpl)
             activePaperTemplateView.template = tpl
             let newActiveSize = displaySize(for: tpl)
             if newActiveSize.width > 1 { pageSize = newActiveSize }
             activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-            recomputePanForActivePage()
+            if basePageWidth > 0 && canvasRect.width > 0 {
+                let layout = documentLayout
+                let docSize = layout.contentSize
+                let z = min(max(effectiveMinimumZoom, preMutZoom), effectiveMaximumZoom)
+                let desiredOffset: CGPoint
+                if let survivedIdx {
+                    let shiftY = (layout.localRect(forPage: survivedIdx).minY - preMutAnchorLocalY) * z
+                    desiredOffset = CGPoint(x: preMutOffset.x, y: preMutOffset.y + shiftY)
+                } else {
+                    desiredOffset = preMutOffset
+                }
+                let insets = restingFingerScrollViewInsets(for: z, verticalOffset: desiredOffset.y)
+                let clampedOffset = clampedFingerOffset(desiredOffset, for: insets, zoomScale: z)
+                zoom = z
+                pan = CGPoint(
+                    x: docSize.width * z * 0.5 - (canvasRect.width * 0.5 + clampedOffset.x),
+                    y: docSize.height * z * 0.5 - (canvasRect.height * 0.5 + clampedOffset.y))
+                gesturePan = pan
+            } else {
+                recomputePanForActivePage()
+            }
             syncFingerScrollViewGeometry()
             pencilKitModelRevision &+= 1
             rebuildStrokeIndex()
@@ -6659,6 +6534,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 allowsHighResolutionRefresh: true)
             pencilKitProjectionRevision = pencilKitModelRevision
             if isMetalEngineActive {
+                metalPageScene.pageTemplate = tpl
                 metalPageScene.setCommittedStrokes(page.strokes, aspect: tpl.aspectRatio)
                 renderMetalCanvases(syncWithTransaction: true)
             }
@@ -6667,16 +6543,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateHistoryButtons()
             updateHoverCursor()
             if isZoomViewActive {
-                moveZoomRectToPage(at: activePageIndex)
+                if let zId = preMutZoomPageID, pages.contains(where: { $0.id == zId }) {
+                    // Keep zoom rect anchored on its surviving page.
+                } else {
+                    moveZoomRectToPage(at: activePageIndex)
+                }
                 syncZoomOverviewOverlay()
                 syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
                 refreshZoomBluePreviewAfterDocumentMutation()
             }
-            refreshPagesSidebar(scrollToActive: true)
+            refreshPagesSidebar(scrollToActive: false)
             animatePageCountTransition(snapshot: pageSnapshot, removing: pageCountRemoved)
             return
         }
         pageSnapshot?.removeFromSuperview()
+        for idx in affectedPages { zoomBakedPageCache.removeValue(forKey: idx) }
         if targetPage != activePageIndex {
             if templateChanged { syncFingerScrollViewGeometry() }
             switchActivePage(to: targetPage, scrollToVisible: true)
@@ -6716,9 +6597,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                                      allowsHighResolutionRefresh: true)
                 }
                 if isMetalEngineActive {
-                    if templateChanged {
-                        metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
-                    }
+                    metalPageScene.pageTemplate = page.template
+                    metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
                     renderMetalCanvases(syncWithTransaction: true)
                 }
             } else {
@@ -6727,9 +6607,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     invalidateInkLayers()
                     rebuildInkLayers()
                 }
+                if isMetalEngineActive {
+                    metalPageScene.pageTemplate = page.template
+                    metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
+                    renderMetalCanvases(syncWithTransaction: true)
+                }
             }
         }
-        for idx in affectedPages { zoomBakedPageCache.removeValue(forKey: idx) }
         if affectedPages.contains(where: { $0 != activePageIndex }) {
             updateVisiblePassivePages(forceRefresh: true)
         }
@@ -6942,8 +6826,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         selectionOverlay.transferHighlight = (dropTargetNoteID ?? dragSourceNoteID).flatMap { id in
             indexedNote(withID: id).map(StickyNoteGeometry.rect)
         }
-        selectionOverlay.inkColor = lassoColor
-        selectionOverlay.closeWhileDrawing = lassoMode == .rectangle || closeLassoWhileDrawing
+        selectionOverlay.inkColor = Self.defaultLassoColor
+        selectionOverlay.closeWhileDrawing = lassoMode == .rectangle
         selectionOverlay.directShape = selectionDirectShape != nil
         selectionOverlay.lasso = lassoPoints
         selectionOverlay.selectedPath = selectionPath
@@ -8560,7 +8444,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             CGPoint(x: transformBounds.midX, y: transformBounds.midY)
         var angle: CGFloat = 0
         var rotate = transformRotation
-        if touch.type == .pencil, pencilRotationEnabled,
+        if touch.type == .pencil, AppSettingsStore.shared.lassoPencilProRotationEnabled,
            !transformSelectionHasNote, transformHandle == nil,
            !transformRotation, let previous = lastPencilRoll, #available(iOS 17.5, *) {
             let now = touch.rollAngle
@@ -11871,9 +11755,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func hasActiveCopiedPage() -> Bool {
-        guard copiedPage != nil else { return false }
+        guard !copiedPages.isEmpty else { return false }
         if UIPasteboard.general.changeCount != copiedPagePasteboardGen {
-            copiedPage = nil
+            copiedPages.removeAll()
             copiedPagePasteboardGen = -1
             return false
         }
@@ -11882,7 +11766,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func copyPage(at index: Int) {
         guard pages.indices.contains(index) else { return }
-        copiedPage = clonedPageCopy(from: pages[index])
+        copiedPages = [clonedPageCopy(from: pages[index])]
         UIPasteboard.general.setItems([[Self.copiedPagePasteboardType: Data([1])]], options: [:])
         copiedPagePasteboardGen = UIPasteboard.general.changeCount
         showNotice("✓  Kopiert")
@@ -11893,8 +11777,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if index != activePageIndex {
             switchActivePage(to: index, scrollToVisible: false)
         }
-        if hasActiveCopiedPage(), let cached = copiedPage {
-            insertNewPages([clonedPageCopy(from: cached)], at: position)
+        if hasActiveCopiedPage(), !copiedPages.isEmpty {
+            insertNewPages(copiedPages.map { clonedPageCopy(from: $0) }, at: position)
         } else {
             importPagesFromClipboard(at: position)
         }
@@ -11949,7 +11833,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         let removedPage = pages[index]
         let removedRev = pageRevisions[index]
-        let preDeleteActive = activePageIndex
+        let preDeleteVisible = mostVisiblePageIndex()
+        let preDeleteVisibleID = pages.indices.contains(preDeleteVisible) ? pages[preDeleteVisible].id : nil
+        let preDeleteAnchorLocalY = (basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preDeleteVisible))
+            ? documentLayout.localRect(forPage: preDeleteVisible).minY : 0
         pages.remove(at: index)
         pageRevisions.remove(at: index)
         redoStack.removeAll()
@@ -11961,7 +11848,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             before: [],
             after: [],
             deletedPages: [(index: index, page: removedPage, revision: removedRev)],
-            previousActivePageIndex: preDeleteActive))
+            previousActivePageIndex: preDeleteVisible))
         if undoStack.count > 30 { undoStack.removeFirst() }
 
         pageRenderCache.invalidateAll()
@@ -11974,7 +11861,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         passivePageSlots.removeAll()
 
-        let nextActive = min(pages.count - 1, max(0, index < activePageIndex ? activePageIndex - 1 : activePageIndex))
+        let survivedIdx = preDeleteVisibleID.flatMap { id in pages.firstIndex(where: { $0.id == id }) }
+        let nextActive = survivedIdx ?? min(pages.count - 1, max(0, index < activePageIndex ? activePageIndex - 1 : activePageIndex))
         activePageIndex = nextActive
         lastDocumentPageCount = pages.count
         documentTemplateVersion &+= 1
@@ -11989,8 +11877,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let layout = documentLayout
         let docSize = layout.contentSize
         let z = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
-        let insets = restingFingerScrollViewInsets(for: z, verticalOffset: oldOffset.y)
-        let clampedOffset = clampedFingerOffset(oldOffset, for: insets, zoomScale: z)
+        let desiredOffset: CGPoint
+        if let survivedIdx, survivedIdx != index {
+            let shiftY = (layout.localRect(forPage: survivedIdx).minY - preDeleteAnchorLocalY) * z
+            desiredOffset = CGPoint(x: oldOffset.x, y: oldOffset.y + shiftY)
+        } else {
+            desiredOffset = oldOffset
+        }
+        let insets = restingFingerScrollViewInsets(for: z, verticalOffset: desiredOffset.y)
+        let clampedOffset = clampedFingerOffset(desiredOffset, for: insets, zoomScale: z)
         pan = CGPoint(
             x: docSize.width * z * 0.5 - (canvasRect.width * 0.5 + clampedOffset.x),
             y: docSize.height * z * 0.5 - (canvasRect.height * 0.5 + clampedOffset.y))
@@ -12195,8 +12090,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func importPagesFromClipboard(at position: PageInsertPosition) {
-        if hasActiveCopiedPage(), let cached = copiedPage {
-            insertNewPages([clonedPageCopy(from: cached)], at: position)
+        if hasActiveCopiedPage(), !copiedPages.isEmpty {
+            insertNewPages(copiedPages.map { clonedPageCopy(from: $0) }, at: position)
             return
         }
         let pb = UIPasteboard.general
@@ -14131,11 +14026,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func copyPages(at indices: [Int]) {
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
-        guard let anchor = valid.first else { return }
-        copiedPage = clonedPageCopy(from: pages[anchor])
+        guard !valid.isEmpty else { return }
+        copiedPages = valid.map { clonedPageCopy(from: pages[$0]) }
         UIPasteboard.general.setItems([[Self.copiedPagePasteboardType: Data([1])]], options: [:])
         copiedPagePasteboardGen = UIPasteboard.general.changeCount
-        showNotice(valid.count == 1 ? "✓  Kopiert" : "✓  Seite \(anchor + 1) kopiert")
+        showNotice(valid.count == 1 ? "✓  Kopiert" : "✓  \(valid.count) Seiten kopiert")
     }
 
     private func rotatePages(at indices: [Int], by direction: PageRotationDirection) {
@@ -14192,13 +14087,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !selectedIDs.isEmpty { clearSelection() }
 
         let snap = captureCanvasTransitionSnapshot()
-        let preDeleteActive = activePageIndex
+        let preDeleteVisible = mostVisiblePageIndex()
+        let preDeleteVisibleID = pages.indices.contains(preDeleteVisible) ? pages[preDeleteVisible].id : nil
+        let preDeleteAnchorLocalY = (basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preDeleteVisible))
+            ? documentLayout.localRect(forPage: preDeleteVisible).minY : 0
+        let oldOffset = fingerScrollView.contentOffset
+        let preDeleteZoomPageID = (isZoomViewActive && pages.indices.contains(zoomPrimaryPageIndex()))
+            ? pages[zoomPrimaryPageIndex()].id : nil
         let deletedRecords: [(index: Int, page: NotebookPage, revision: UInt64)] = valid.map { idx in
             (index: idx, page: pages[idx], revision: pageRevisions[idx])
         }
         for idx in valid.sorted(by: >) {
             pages.remove(at: idx)
             pageRevisions.remove(at: idx)
+            for i in undoStack.indices where undoStack[i].pageIndex > idx {
+                undoStack[i].pageIndex -= 1
+            }
         }
         redoStack.removeAll()
         undoStack.append(HistoryEntry(
@@ -14206,7 +14110,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             before: [],
             after: [],
             deletedPages: deletedRecords,
-            previousActivePageIndex: preDeleteActive))
+            previousActivePageIndex: preDeleteVisible))
         if undoStack.count > 30 { undoStack.removeFirst() }
 
         pageRenderCache.invalidateAll()
@@ -14219,8 +14123,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         passivePageSlots.removeAll()
 
-        let removedBeforeActive = valid.filter { $0 < preDeleteActive }.count
-        let nextActive = min(pages.count - 1, max(0, preDeleteActive - removedBeforeActive))
+        let survivedIdx = preDeleteVisibleID.flatMap { id in pages.firstIndex(where: { $0.id == id }) }
+        let removedBeforeActive = valid.filter { $0 < preDeleteVisible }.count
+        let nextActive = survivedIdx ?? min(pages.count - 1, max(0, preDeleteVisible - removedBeforeActive))
         activePageIndex = nextActive
         lastDocumentPageCount = pages.count
         documentTemplateVersion &+= 1
@@ -14231,7 +14136,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let newActiveSize = displaySize(for: newTemplate)
         if newActiveSize.width > 1 { pageSize = newActiveSize }
         activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-        recomputePanForActivePage()
+        if basePageWidth > 0 && canvasRect.width > 0 {
+            let layout = documentLayout
+            let docSize = layout.contentSize
+            let z = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
+            let desiredOffset: CGPoint
+            if let survivedIdx {
+                let shiftY = (layout.localRect(forPage: survivedIdx).minY - preDeleteAnchorLocalY) * z
+                desiredOffset = CGPoint(x: oldOffset.x, y: oldOffset.y + shiftY)
+            } else {
+                desiredOffset = oldOffset
+            }
+            let insets = restingFingerScrollViewInsets(for: z, verticalOffset: desiredOffset.y)
+            let clampedOffset = clampedFingerOffset(desiredOffset, for: insets, zoomScale: z)
+            pan = CGPoint(
+                x: docSize.width * z * 0.5 - (canvasRect.width * 0.5 + clampedOffset.x),
+                y: docSize.height * z * 0.5 - (canvasRect.height * 0.5 + clampedOffset.y))
+            gesturePan = pan
+        } else {
+            recomputePanForActivePage()
+        }
         syncFingerScrollViewGeometry()
 
         pencilKitModelRevision &+= 1
@@ -14244,6 +14168,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             allowsHighResolutionRefresh: true)
         pencilKitProjectionRevision = pencilKitModelRevision
         if isMetalEngineActive {
+            metalPageScene.pageTemplate = newTemplate
             metalPageScene.setCommittedStrokes(page.strokes, aspect: newTemplate.aspectRatio)
             renderMetalCanvases(syncWithTransaction: true)
         }
@@ -14252,11 +14177,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateHistoryButtons()
         updateHoverCursor()
         if isZoomViewActive {
-            moveZoomRectToPage(at: activePageIndex)
+            if let zId = preDeleteZoomPageID, pages.contains(where: { $0.id == zId }) {
+                // Keep zoom rect on its surviving page.
+            } else {
+                moveZoomRectToPage(at: activePageIndex)
+            }
             syncZoomOverviewOverlay()
             syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
         }
-        refreshPagesSidebar(scrollToActive: true)
+        refreshPagesSidebar(scrollToActive: false)
         animatePageCountTransition(snapshot: snap, removing: true)
     }
 
@@ -14447,6 +14376,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pasteMenuVisible = false
             activePencil = nil
             activeFormsTouch = nil
+            activeStickyNoteDrawTouch = nil
             formsPreviewStroke = nil
             lassoTouch = nil
             laserTouch = nil
@@ -15697,6 +15627,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         activePencil != nil ||
         activeFormsTouch != nil ||
         activeTableDrawTouch != nil ||
+        activeStickyNoteDrawTouch != nil ||
         activeTableTouch?.type == .pencil ||
         transformTouch?.type == .pencil ||
         lassoTouch?.type == .pencil ||
@@ -16813,8 +16744,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func activateCenteredVisiblePageIfIdle() {
-        // V107 (#9): Never switch focused page mid-pinch or while inset-settling is running!
-        guard pages.count > 1,
+        // V107 (#9) / V176: Never switch focused page mid-pinch, during inset-settling,
+        // or while Zoom View is active (Zoom Area owns activePageIndex!).
+        guard !isZoomViewActive,
+              pages.count > 1,
               activePencil == nil,
               selectedIDs.isEmpty,
               editingTextStrokeID == nil,
@@ -17179,11 +17112,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             lastDocumentPageCount = pages.count
             lastSyncedTemplateVersion = documentTemplateVersion
             syncingFingerScrollView = false
-            layoutMetalCanvasHost()
-            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: !shouldGlide)
-            if shouldGlide {
-                startOwnedGlide(toOffset: targetOffset, zoom: currentZoom, duration: 0.28)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                if shouldGlide {
+                    startOwnedGlide(toOffset: targetOffset, zoom: currentZoom, duration: 0.28)
+                }
+                layoutMetalCanvasHost()
+                if shouldGlide, isMetalEngineActive {
+                    let targetFrame = pageFrame(forScrollOffset: targetOffset, zoomScale: currentZoom)
+                    let startFrame = pageFrame(forScrollOffset: preservedOffset, zoomScale: currentZoom)
+                    if targetFrame.width > 1, targetFrame.height > 1 {
+                        renderMetalPageRectInSelf(targetFrame, syncWithTransaction: true)
+                        compositeMetalCanvas(to: startFrame)
+                    }
+                }
+                adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: !shouldGlide)
             }
+            CATransaction.commit()
             return
         }
         if !contentSizeChanged, shiftKind != .none, let oldOrigin = preservedScreenOrigin {
@@ -18701,7 +18647,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func updatePencilKitSurfaceGeometry() {
         if isMetalEngineActive {
-            syncMetalCanvasGeometry(syncWithTransaction: false)
+            if metalCompositingNavigation || paperMotionOwnsConsumers || paperMotion.isAnimating || isFingerNavigationActive {
+                if isFingerNavigationActive, metalPresTrackDisplayLink == nil, !paperMotionOwnsConsumers {
+                    updateMetalNavigationTransform()
+                }
+            } else {
+                syncMetalCanvasGeometry(syncWithTransaction: false)
+            }
         }
         guard pencilKitProjection.superview != nil else { return }
         pencilKitProjection.setPageFrame(presentationAwarePageFrame(), viewport: canvasRect,
@@ -24051,6 +24003,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if draggingFloating { continue }
             if touch.type == .pencil {
+                AppSettingsStore.shared.recordApplePencilInputIfNeeded()
                 if consumedWindowTouches.contains(touch) { continue }
                 let location = touch.location(in: self)
                 if (containsPage(location) || pageIndex(atScreenPoint: location) != nil) &&
@@ -24166,7 +24119,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     continue
                 }
                 if preparedTool == .note {
-                    placeStickyNote(at: location)
+                    beginStickyNoteDrawTouch(touch, at: location)
                     continue
                 }
                 if preparedTool == .forms {
@@ -24427,7 +24380,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         for touch in touches {
-            if touch === activeTableDrawTouch {
+            if touch === activeStickyNoteDrawTouch {
+                updateStickyNoteDrawTouch(touch)
+            } else if touch === activeTableDrawTouch {
                 updateTableDrawTouch(touch)
             } else if touch === activeTableTouch {
                 updateTableInteraction(touch)
@@ -24677,6 +24632,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let cancelledActivePencil = activePencil.map { touches.contains($0) } ?? false
         let cancelledInZoomArea = isZoomAreaDrawing && cancelledActivePencil
         finishTouches(touches, event: event, cancelled: true)
+        if cancelledActivePencil {
+            previewOverlay.layer.removeAllAnimations()
+            previewOverlay.alpha = 0
+            previewTargetVisible = false
+        }
         if cancelledInZoomArea {
             isZoomAreaDrawing = false
             zoomLastStrokeDocMaxX = nil
@@ -24828,6 +24788,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 updateHoverCursor()
                 continue
             }
+            if touch === activeStickyNoteDrawTouch {
+                endStickyNoteDrawTouch(touch, cancelled: cancelled)
+                continue
+            }
             if touch === activeTableDrawTouch {
                 endTableDrawTouch(touch, cancelled: cancelled)
                 continue
@@ -24916,23 +24880,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hoverRevealWorkItem = nil
                 if tool != .eraser {
                     lastNonEraserPencilEndTime = CACurrentMediaTime()
+                    previewOverlay.layer.removeAllAnimations()
+                    previewOverlay.alpha = 0
+                    previewTargetVisible = false
                 }
-                // Hover recognition may pause briefly during contact. Suppress preview during
-                // rapid consecutive strokes and only reveal after a brief pause on lift.
-                if hasSeenPencilHover && !suppressHoverUntilLift {
+                // Hover recognition may pause briefly during contact. Only keep the brief
+                // post-touch pose for the eraser circle; pen/marker hover preview waits for
+                // genuine airborne UIHoverGestureRecognizer events so rapid strokes never flash.
+                if tool == .eraser && hasSeenPencilHover && !suppressHoverUntilLift {
                     hoverActive = true
                     hoverOverlay.location = touch.location(in: self)
                     hoverExpiry?.invalidate()
-                    hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: false) { [weak self] _ in
+                    hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: false) { [weak self] _ in
                         self?.hoverActive = false
                         self?.updateHoverCursor()
-                    }
-                    if tool != .eraser {
-                        let work = DispatchWorkItem { [weak self] in
-                            self?.updateHoverCursor()
-                        }
-                        hoverRevealWorkItem = work
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.31, execute: work)
                     }
                 }
                 updateHoverCursor() // Never fade the shadow between touch and hover.
@@ -25253,6 +25214,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Fresh airborne tracking recovers even if UIKit never forwarded
             // touchesEnded for a window-dismissal tap. Contact never revives it.
             guard recognizer.altitudeAngle > 0 else { return }
+            AppSettingsStore.shared.recordApplePencilInputIfNeeded()
+            guard activePencil == nil,
+                  activeFormsTouch == nil,
+                  activeTableDrawTouch == nil,
+                  activeStickyNoteDrawTouch == nil,
+                  lassoTouch == nil,
+                  transformTouch == nil,
+                  laserTouch == nil else { return }
             if suppressHoverUntilLift {
                 // A fresh .changed is only valid AFTER a real Pencil lift,
                 // never while the dismissal tap is still held down.
@@ -25447,9 +25416,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : containsPage(previewPosition)
         let inFastStrokeCooldown = (CACurrentMediaTime() - lastNonEraserPencilEndTime) < 0.30 &&
             preparedTool == nil && tool != .lasso && tool != .eraser
+        let anyCanvasDrawTouch = activePencil != nil || activeFormsTouch != nil ||
+            activeTableDrawTouch != nil || activeStickyNoteDrawTouch != nil ||
+            lassoTouch != nil || transformTouch != nil
         let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
             !suppressPreview && !inFastStrokeCooldown && allowedPreviewSurface &&
-            (activePencil != nil && tool == .eraser || hoverActive && activePencil == nil)
+            (activePencil != nil && tool == .eraser || (hoverActive && !anyCanvasDrawTouch))
         if showPreview {
             previewOverlay.location = previewPosition
             // V119: the hover ring belongs to the sheet, so it uses the same presentation rect as
@@ -25518,9 +25490,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             previewOverlay.setNeedsDisplay()
         }
-        // Keep the last drawn preview in place while fading OUT. Clearing the
-        // drawing first would make the alpha animation visually instantaneous.
-        if ((suppressPreview || (isZoomViewActive && !inZoomArea) || activePencil != nil) && !showPreview) {
+        // Keep the last drawn preview in place while fading OUT, EXCEPT when actively
+        // drawing/suppressing or during rapid consecutive strokes where any fade-out leaks!
+        if ((suppressPreview || inFastStrokeCooldown || (isZoomViewActive && !inZoomArea) || anyCanvasDrawTouch) && !showPreview) {
             previewOverlay.layer.removeAllAnimations()
             previewOverlay.alpha = 0
             previewTargetVisible = false
@@ -25587,9 +25559,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for (row, kind) in [(filterHoverRow, PopoverKind.controls),
                             (autoHoverRow, .controls),
                             (lassoFilterHoverRow, .lasso),
-                            (lassoRotationHoverRow, .lassoAdvanced),
-                            (lassoCloseLoopHoverRow, .lassoAdvanced),
-                            (lassoColorHoverRow, .lassoAdvanced),
                             (noteLassoRow, .lasso),
                             (imageLassoRow, .lasso),
                             (textLassoRow, .lasso)] + extraRows {
@@ -25606,8 +25575,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         for (button, kind) in [(clearPageButton, PopoverKind.controls),
                                (resetEraserButton, .controls),
-                               (lassoAdvancedButton, .lasso),
-                               (lassoResetButton, .lassoAdvanced)] {
+                               (lassoResetButton, .lasso)] {
             let point = button.convert(position, from: self)
             button.isPencilHovered = openPopover == kind && hoverActive && !shadowContact &&
                 button.bounds.contains(point)
@@ -28520,6 +28488,100 @@ extension NotebookView: UITextViewDelegate {
         updateHistoryButtons()
     }
 
+    private func beginStickyNoteDrawTouch(_ touch: UITouch, at location: CGPoint) {
+        guard activeStickyNoteDrawTouch == nil,
+              containsPage(location),
+              pageFrame.width > 0, pageFrame.height > 0 else { return }
+        closePenPanel(animated: true)
+        closePopover(animated: true)
+        clearSelection()
+        activeStickyNoteDrawTouch = touch
+        updateGlobalPencilLock()
+        stickyNoteDrawStartScreen = location
+        stickyNoteDrawCurrentScreen = location
+        stickyNoteDrawHasDragged = false
+        formsPreviewStroke = nil
+        updateHistoryButtons()
+        updateHoverCursor()
+    }
+
+    private func stickyNotePreviewRect(from startScreen: CGPoint, to endScreen: CGPoint) -> CGRect {
+        let p0 = normalized(startScreen)
+        let p1 = normalized(endScreen)
+        let x0 = min(1, max(0, p0.x))
+        let y0 = min(1, max(0, p0.y))
+        let x1 = min(1, max(0, p1.x))
+        let y1 = min(1, max(0, p1.y))
+        let w = max(0.025, min(0.92, abs(x1 - x0)))
+        let h = max(0.025 / InkGeometry.pageAspect, min(0.92, abs(y1 - y0)))
+        let x = min(max(0, min(x0, x1)), max(0, 1 - w))
+        let y = min(max(0, min(y0, y1)), max(0, 1 - h))
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private func updateStickyNoteDrawTouch(_ touch: UITouch) {
+        let loc = touch.location(in: self)
+        stickyNoteDrawCurrentScreen = loc
+        let dist = hypot(loc.x - stickyNoteDrawStartScreen.x, loc.y - stickyNoteDrawStartScreen.y)
+        if !stickyNoteDrawHasDragged && dist > 8 {
+            stickyNoteDrawHasDragged = true
+        }
+        guard stickyNoteDrawHasDragged else { return }
+        let rect = stickyNotePreviewRect(from: stickyNoteDrawStartScreen, to: loc)
+        let color = NoteColorDock.colors[noteDock.selectedIndex]
+        var preview = InkStroke(tool: .fineliner, samples: [])
+        preview.isNote = true
+        preview.appearance.color = color
+        preview.appearance.fillOpacity = 0.72
+        preview.setShape(InkShape(kind: .rectangle,
+                                  start: rect.origin,
+                                  end: CGPoint(x: rect.maxX, y: rect.maxY)))
+        formsPreviewStroke = preview
+        syncActiveLiveOverlayLayers()
+        updateLiveOverlayTipRectForCurrentState()
+        pencilKitProjection.invalidateLiveInk()
+        invalidateInk(bounds)
+    }
+
+    private func endStickyNoteDrawTouch(_ touch: UITouch, cancelled: Bool) {
+        let startScreen = stickyNoteDrawStartScreen
+        let endScreen = touch.location(in: self)
+        let hadDrag = stickyNoteDrawHasDragged
+        activeStickyNoteDrawTouch = nil
+        updateGlobalPencilLock()
+        stickyNoteDrawHasDragged = false
+        formsPreviewStroke = nil
+        syncActiveLiveOverlayLayers()
+        pencilKitProjection.invalidateLiveInk()
+
+        guard !cancelled else {
+            invalidateInk(bounds)
+            updateHistoryButtons()
+            updateHoverCursor()
+            return
+        }
+        if !hadDrag {
+            placeStickyNote(at: startScreen)
+            updateHistoryButtons()
+            updateHoverCursor()
+            return
+        }
+        let rect = stickyNotePreviewRect(from: startScreen, to: endScreen)
+        let before = page.strokes
+        let color = NoteColorDock.colors[noteDock.selectedIndex]
+        let note = StickyNoteGeometry.make(
+            at: CGPoint(x: rect.midX, y: rect.midY),
+            color: color,
+            size: rect.size)
+        page.strokes.append(note)
+        commitSelectionMutation(before)
+        select(.lasso)
+        selectSingleStroke(note.id)
+        performSelectionAction(.resize, feedback: false)
+        updateHistoryButtons()
+        updateHoverCursor()
+    }
+
     private func beginTableDrawTouch(_ touch: UITouch, at location: CGPoint) {
         guard activeTableDrawTouch == nil else { return }
         // V101 (#6h): Never allow starting a new table inside an existing table!
@@ -29853,6 +29915,10 @@ extension NotebookView: UITextViewDelegate {
         }
         zoomViewPanel.onPencilHoverInZoomArea = { [weak self] locInZoom, active in
             guard let self, self.isZoomViewActive else { return }
+            if active {
+                AppSettingsStore.shared.recordApplePencilInputIfNeeded()
+            }
+            guard self.activePencil == nil, !self.isZoomAreaDrawing else { return }
             // V105 (#10a): Update BOTH hoverOverlay & previewOverlay locations so Apple Pencil
             // hover nib + eraser preview follow the tip live inside Zoom Area!
             let ptInSelf = self.zoomViewPanel.zoomArea.convert(locInZoom, to: self)
@@ -30197,6 +30263,7 @@ extension NotebookView: UITextViewDelegate {
         }
         if attempt == 0, !userActivelyTouching {
             if ownedMotionLink != nil { stopOwnedMotion() }
+            if ownedGlideLink != nil { stopOwnedGlide() }
             if fingerScrollView.isDecelerating {
                 fingerScrollView.setContentOffset(fingerScrollView.contentOffset, animated: false)
             }
@@ -30208,7 +30275,7 @@ extension NotebookView: UITextViewDelegate {
             fingerInsetSettleRetry = nil
             isAnimatingPageJump = false
         }
-        let motionBlocked = ownedNavigationActive || ownedMotionLink != nil ||
+        let motionBlocked = ownedNavigationActive || ownedMotionLink != nil || ownedGlideLink != nil ||
             fingerScrollView.isDragging || fingerScrollView.isZooming ||
             fingerScrollView.isDecelerating || paperMotion.isAnimating ||
             nativePaperMotionActive || settlingFingerScrollInsets
@@ -30852,13 +30919,24 @@ extension NotebookView: UITextViewDelegate {
                     }
                     continue
                 }
-                if let baked {
-                    // Previous revision as a 0 ms placeholder (never blocks main).
+                if let baked, (scrubOriginal == nil && squeezeScrubOriginal == nil) {
+                    // Previous revision as a 0 ms placeholder (never blocks main) when NOT scrubbing.
                     baked.draw(in: dest)
                 } else {
-                    // V153: THIS page's own paper + template with the exact
-                    // vector renderer — never a flat color, never foreign content.
-                    PageTemplateRenderer.draw(template: pages[idx].template, in: ctx, frame: dest)
+                    // V153 / V176: THIS page's own paper + template with the exact
+                    // 720pt reference-width vector renderer (identical line thicknesses).
+                    ctx.saveGState()
+                    ctx.clip(to: dest)
+                    let refW = PencilKitProjectionView.referenceWidth
+                    let refH = refW * (dest.height / max(0.001, dest.width))
+                    ctx.saveGState()
+                    ctx.translateBy(x: dest.minX, y: dest.minY)
+                    ctx.scaleBy(x: dest.width / refW, y: dest.height / refH)
+                    PageTemplateRenderer.draw(template: pages[idx].template,
+                                              in: ctx,
+                                              frame: CGRect(x: 0, y: 0, width: refW, height: refH))
+                    ctx.restoreGState()
+                    ctx.restoreGState()
                 }
                 scheduleZoomNeighborFullBake(forPage: idx)
                 needsCrispUpgrade = true
@@ -31325,9 +31403,23 @@ extension NotebookView: UITextViewDelegate {
         zoomViewPanel.updateAutoAdvanceReturnLines(docRect: previewDoc,
                                                    leftX: zoomViewState.marginXDoc,
                                                    rightX: zoomViewState.rightMarginXDoc)
-        // V107 (#4): Show instant placeholder slice, then asynchronously render crisp full-Retina
-        // vector quality into the Blue Auto-Advance box so preview text/lines stay razor-sharp!
-        let quickImg = renderZoomSliceFromBakedPages(docRect: previewDoc, outputSize: previewSize)
+        let isScrubbing = scrubOriginal != nil || squeezeScrubOriginal != nil
+        let quickImg: UIImage?
+        if isScrubbing {
+            // During Undo/Redo scrubbing, stale cached page bitmaps still carry pre-scrub ink;
+            // render the tiny ~180pt strip directly at scale 1.0 so the green preview stays live!
+            quickImg = PassivePageRenderer.renderDocumentSlice(
+                pages: pages,
+                pageGapNorm: zoomPageGapNorm,
+                docRect: previewDoc,
+                outputSize: previewSize,
+                scale: 1.0,
+                darkCanvas: traitCollection.userInterfaceStyle == .dark,
+                hiddenStrokeIDs: precisionEraserHiddenIDs,
+                pageDocRects: zoomPageDocRects)
+        } else {
+            quickImg = renderZoomSliceFromBakedPages(docRect: previewDoc, outputSize: previewSize)
+        }
         zoomViewPanel.setBluePreview(visible: true, image: quickImg,
                                      animated: animated, slideDirection: slideDirection,
                                      panDeltaPoints: panDeltaPoints)
@@ -31466,6 +31558,7 @@ extension NotebookView: UITextViewDelegate {
         if resolvedPage != activePageIndex {
             zoomLineRightmostDocX = nil
             switchActivePage(to: resolvedPage, scrollToVisible: false, suppressBridgeOverlay: true)
+            layoutIfNeeded()
         }
         if needsOverviewVisibilityCheck {
             ensureZoomBoxVisibleInOverview(animated: true)
@@ -32589,7 +32682,7 @@ extension NotebookView: UITextViewDelegate {
             bar1TabViews.append(tab)
             if idx + 1 < bar1Tabs.count {
                 let divider = UIView()
-                divider.backgroundColor = UIColor.white.withAlphaComponent(0.30)
+                divider.backgroundColor = UIColor.white.withAlphaComponent(0.14)
                 divider.layer.cornerRadius = 0.5
                 divider.isUserInteractionEnabled = false
                 bar1TabsScrollView.addSubview(divider)
@@ -32640,14 +32733,14 @@ extension NotebookView: UITextViewDelegate {
 
     private func bar1UniformTabWidth(tabHeight: CGFloat) -> CGFloat {
         let tabBottomR: CGFloat = min(11, tabHeight * 0.36)
-        return max(192, 158 + tabBottomR * 2)
+        return max(172, 140 + tabBottomR * 2)
     }
 
     private func layoutBar1Tabs(tabHeight: CGFloat) {
         guard tabHeight > 4 else { return }
-        // V175: Compensate for the 11pt curved bottom ears (`tabBottomR`) on each tab so
-        // adjacent tab bodies sit compactly close together with centered vertical dividers.
-        let gap: CGFloat = -10
+        // V175 / V176: Compensate for the 11pt curved bottom ears (`tabBottomR`) on each tab so
+        // adjacent tab bodies sit compactly close together with centered subtle vertical dividers.
+        let gap: CGFloat = -16
         let uniformW = bar1UniformTabWidth(tabHeight: tabHeight)
         let activeIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID })
         var x: CGFloat = 0
@@ -32727,7 +32820,7 @@ extension NotebookView: UITextViewDelegate {
                 bar1TabsScrollView.contentOffset.x = nextX
             }
 
-            let gap: CGFloat = -10
+            let gap: CGFloat = -16
             let slotStep = max(1, bar1UniformTabWidth(tabHeight: tabH) + gap)
             var targetIdx = dragIdx
             for idx in bar1Tabs.indices where idx != dragIdx {
@@ -32967,8 +33060,8 @@ private final class Bar1TabControl: UIControl {
         } else {
             shapeLayer.path = nil
         }
-        let bodyLeft = bottomR + 12
-        let bodyRight = w - bottomR - 12
+        let bodyLeft = bottomR + 8
+        let bodyRight = w - bottomR - 8
         let closeSide: CGFloat = showsCloseButton ? 18 : 0
         closeButton.frame = CGRect(x: bodyRight - closeSide,
                                    y: (h - closeSide) * 0.5,

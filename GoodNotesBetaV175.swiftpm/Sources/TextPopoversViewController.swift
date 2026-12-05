@@ -3738,6 +3738,133 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
 
 // MARK: - 8b. V175 Centered Square "Ausgewählte Seiten exportieren" Modal Window
 
+private final class ExportFormatOptionCard: UIControl {
+    let option: ExportFormatOption
+    var wasPressedByPencil = false
+    var isSelectedOption = false {
+        didSet {
+            if oldValue != isSelectedOption {
+                updateAppearance(animated: window != nil)
+            }
+        }
+    }
+    private var isHovered = false
+    private let titleLabel = UILabel()
+    private let iconView = UIImageView()
+
+    init(option: ExportFormatOption) {
+        self.option = option
+        super.init(frame: .zero)
+        layer.cornerRadius = 16
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1.4
+
+        titleLabel.text = option.title
+        titleLabel.font = AppTheme.futuraDemi(15)
+        titleLabel.textAlignment = .left
+        titleLabel.numberOfLines = 2
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.78
+        titleLabel.isUserInteractionEnabled = false
+        addSubview(titleLabel)
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
+        iconView.image = UIImage(systemName: option.symbolName, withConfiguration: cfg)
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.updateAppearance(animated: false)
+        }
+        updateAppearance(animated: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(option:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 1, h > 1 else { return }
+        let padX: CGFloat = 14
+        let padY: CGFloat = 12
+        let iconSize: CGFloat = 24
+        iconView.frame = CGRect(x: w - padX - iconSize, y: h - padY - iconSize,
+                                width: iconSize, height: iconSize)
+        titleLabel.frame = CGRect(x: padX, y: padY,
+                                  width: max(40, w - padX * 2 - iconSize - 6),
+                                  height: max(22, h - padY * 2))
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+        UIView.animate(withDuration: 0.12, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
+        }
+        updateAppearance(animated: true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.transform = .identity
+        }
+        updateAppearance(animated: true)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.transform = .identity
+        }
+        updateAppearance(animated: true)
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = gesture.state == .began || gesture.state == .changed
+        guard hovered != isHovered else { return }
+        isHovered = hovered
+        updateAppearance(animated: true)
+    }
+
+    private func updateAppearance(animated: Bool) {
+        let apply = {
+            if self.isSelectedOption {
+                let bg = self.isHighlighted
+                    ? AppTheme.penSelection.withAlphaComponent(0.84)
+                    : AppTheme.penSelection
+                self.backgroundColor = bg
+                self.layer.borderColor = AppTheme.penSelection.cgColor
+                self.titleLabel.textColor = .white
+                self.iconView.tintColor = .white
+            } else {
+                let bg: UIColor = self.isHighlighted
+                    ? AppTheme.ink.withAlphaComponent(0.10)
+                    : (self.isHovered ? AppTheme.hover.withAlphaComponent(0.70) : .clear)
+                self.backgroundColor = bg
+                self.layer.borderColor = AppTheme.ink.resolvedColor(with: self.traitCollection).cgColor
+                self.titleLabel.textColor = AppTheme.ink
+                self.iconView.tintColor = AppTheme.ink
+            }
+        }
+        if animated {
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            apply()
+        }
+    }
+}
+
 final class ExportPagesModalOverlayView: UIView {
     var onDismiss: (() -> Void)?
     var onConfirm: (() -> Void)?
@@ -3751,6 +3878,9 @@ final class ExportPagesModalOverlayView: UIView {
     private let confirmButton = GlassCloseButton(frame: .zero)
     private let titleLabel = UILabel()
     private let headerDivider = UIView()
+    private let formatSectionLabel = UILabel()
+    private var formatCards: [ExportFormatOptionCard] = []
+    private var selectedFormat: ExportFormatOption = AppSettingsStore.shared.selectedExportFormat
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3803,6 +3933,19 @@ final class ExportPagesModalOverlayView: UIView {
         headerDivider.backgroundColor = AppTheme.border
         panelClip.addSubview(headerDivider)
 
+        formatSectionLabel.text = "FORMAT"
+        formatSectionLabel.font = AppTheme.futuraDemi(11.5)
+        formatSectionLabel.textColor = AppTheme.muted
+        panelClip.addSubview(formatSectionLabel)
+
+        for opt in ExportFormatOption.allCases {
+            let card = ExportFormatOptionCard(option: opt)
+            card.isSelectedOption = (opt == selectedFormat)
+            card.addTarget(self, action: #selector(formatCardTapped(_:)), for: .touchUpInside)
+            panelClip.addSubview(card)
+            formatCards.append(card)
+        }
+
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.panelClip.backgroundColor = AppTheme.surface
             self.panelClip.layer.borderColor = AppTheme.border.cgColor
@@ -3834,6 +3977,32 @@ final class ExportPagesModalOverlayView: UIView {
         confirmButton.frame = CGRect(x: clampedSide - 14 - btnSide, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
         titleLabel.frame = CGRect(x: 62, y: 0, width: max(100, clampedSide - 124), height: headerH)
         headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: clampedSide, height: 0.6)
+
+        let pad: CGFloat = 20
+        let gridW = max(120, clampedSide - pad * 2)
+        formatSectionLabel.frame = CGRect(x: pad + 4, y: headerH + 16, width: gridW - 8, height: 18)
+
+        let colGap: CGFloat = 12
+        let rowGap: CGFloat = 12
+        let cardW = floor((gridW - colGap) * 0.5)
+        let cardH: CGFloat = min(84, max(62, floor(cardW * 0.42)))
+        let startY = formatSectionLabel.frame.maxY + 10
+        for (idx, card) in formatCards.enumerated() {
+            let col = idx % 2
+            let row = idx / 2
+            let x = pad + CGFloat(col) * (cardW + colGap)
+            let y = startY + CGFloat(row) * (cardH + rowGap)
+            card.frame = CGRect(x: x, y: y, width: cardW, height: cardH)
+        }
+    }
+
+    @objc private func formatCardTapped(_ sender: ExportFormatOptionCard) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        selectedFormat = sender.option
+        AppSettingsStore.shared.selectedExportFormat = sender.option
+        for card in formatCards {
+            card.isSelectedOption = (card.option == sender.option)
+        }
     }
 
     func presentAnimated() {
@@ -3869,28 +4038,88 @@ final class ExportPagesModalOverlayView: UIView {
     }
 }
 
-// MARK: - 9. V109 (#11) Large Centered Square "Einstellungen" Modal Window
+// MARK: - 9. V109 (#11) / V176 App-Wide "Einstellungen" Modal Window
 
 final class SettingsModalOverlayView: UIView {
     var onDismiss: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
 
+    private enum Route: Equatable {
+        case root
+        case documentEditing
+        case toolbarEmpty
+        case lasso
+        case stylusRoot
+        case stylusSelection
+
+        var title: String {
+            switch self {
+            case .root: return "Einstellungen"
+            case .documentEditing: return "Dokumentbearbeitung"
+            case .toolbarEmpty: return "Werkzeugleiste"
+            case .lasso: return "Lasso"
+            case .stylusRoot, .stylusSelection: return "Eingabestift"
+            }
+        }
+    }
+
     private let backdropView = UIView()
     private let panel = UIView()
     private let panelClip = UIView()
     private let headerBar = UIView()
+    private let backButton = GlassBackButton(frame: .zero)
     private let closeButton = GlassCloseButton(frame: .zero)
     private let titleLabel = UILabel()
     private let headerDivider = UIView()
-    private let placeholderIcon = UIImageView()
-    private let placeholderLabel = UILabel()
+    private let pageViewport = UIView()
+
+    // Route Stack
+    private var routeStack: [Route] = [.root]
+    private var currentPageView: UIView?
+    private var transitionEpoch: UInt64 = 0
+
+    // Root Page Views
+    private let rootScroll = BubbleScrollView()
+    private let rootDocEditButton = RoundedActionButton(frame: .zero)
+    private let rootDivider = UIView()
+    private let rootStylusButton = RoundedActionButton(frame: .zero)
+
+    // Dokumentbearbeitung Page Views
+    private let docEditScroll = BubbleScrollView()
+    private let toolbarRowButton = RoundedActionButton(frame: .zero)
+    private let toolsSectionLabel = UILabel()
+    private let lassoRowButton = RoundedActionButton(frame: .zero)
+
+    // Werkzeugleiste Empty Page
+    private let toolbarEmptyScroll = BubbleScrollView()
+
+    // Lasso Page Views
+    private let lassoScroll = BubbleScrollView()
+    private let lassoCardContainer = UIView()
+    private let lassoRotationRowHighlight = UIView()
+    private let lassoRotationTitle = UILabel()
+    private let lassoRotationSwitch = PencilSwitch(frame: .zero)
+    private let lassoFooterLabel = UILabel()
+
+    // Eingabestift Root Page Views
+    private let stylusRootScroll = BubbleScrollView()
+    private let stylusRootRowButton = RoundedActionButton(frame: .zero)
+
+    // Eingabestift Selection Page Views
+    private let stylusSelectScroll = BubbleScrollView()
+    private let applePencilOptionButton = RoundedActionButton(frame: .zero)
+    private let stylusSelectDivider = UIView()
+    private let otherStylusOptionButton = RoundedActionButton(frame: .zero)
+    private let applePencilCheckView = UIImageView()
+    private let otherStylusCheckView = UIImageView()
+
+    private var storeObserver: NSObjectProtocol?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isMultipleTouchEnabled = true
 
-        // V110 (#5): Unified dimmed backdrop — tapping outside never dismisses centered modals.
         backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.42)
         backdropView.isUserInteractionEnabled = true
         addSubview(backdropView)
@@ -3912,57 +4141,249 @@ final class SettingsModalOverlayView: UIView {
         panelClip.clipsToBounds = true
         panel.addSubview(panelClip)
 
+        pageViewport.backgroundColor = .clear
+        pageViewport.clipsToBounds = true
+        panelClip.addSubview(pageViewport)
+
         headerBar.backgroundColor = AppTheme.surface
         panelClip.addSubview(headerBar)
+
+        backButton.isHidden = true
+        backButton.addTarget(self, action: #selector(backButtonTapped), for: .touchUpInside)
+        headerBar.addSubview(backButton)
 
         closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
         closeButton.accessibilityLabel = "Einstellungen schließen"
         closeButton.addTarget(self, action: #selector(closeButtonTapped), for: .touchUpInside)
         headerBar.addSubview(closeButton)
 
-        titleLabel.text = "Einstellungen"
+        titleLabel.text = Route.root.title
         titleLabel.font = AppTheme.futuraDemi(19)
         titleLabel.textColor = AppTheme.ink
         titleLabel.textAlignment = .center
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.78
         headerBar.addSubview(titleLabel)
 
         headerDivider.backgroundColor = AppTheme.border
         panelClip.addSubview(headerDivider)
 
-        if let raw = UIImage(named: "G15SettingsGreen", in: .module, compatibleWith: nil) {
-            placeholderIcon.image = raw.withRenderingMode(.alwaysOriginal)
-        } else {
-            placeholderIcon.image = UIImage(
-                systemName: "gearshape",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .regular))?
-                .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
-        }
-        placeholderIcon.contentMode = .scaleAspectFit
-        placeholderIcon.alpha = 0.72
-        panelClip.addSubview(placeholderIcon)
+        buildPages()
+        syncFromStore()
 
-        placeholderLabel.text = "Weitere Einstellungen folgen bald."
-        placeholderLabel.font = AppTheme.futuraMedium(15)
-        placeholderLabel.textColor = AppTheme.muted
-        placeholderLabel.textAlignment = .center
-        placeholderLabel.numberOfLines = 0
-        panelClip.addSubview(placeholderLabel)
+        storeObserver = NotificationCenter.default.addObserver(
+            forName: AppSettingsStore.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncFromStore()
+        }
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.panelClip.backgroundColor = AppTheme.surface
             self.panelClip.layer.borderColor = AppTheme.border.cgColor
             self.headerBar.backgroundColor = AppTheme.surface
             self.headerDivider.backgroundColor = AppTheme.border
+            self.rootDivider.backgroundColor = AppTheme.border
+            self.stylusSelectDivider.backgroundColor = AppTheme.border
+            self.lassoCardContainer.backgroundColor = AppTheme.modeRest
+            self.lassoRotationRowHighlight.backgroundColor = AppTheme.hover
+        }
+    }
+
+    deinit {
+        if let storeObserver {
+            NotificationCenter.default.removeObserver(storeObserver)
         }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    private func makeSymbolIcon(_ name: String) -> UIImage? {
+        let cfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+        let img = UIImage(systemName: name, withConfiguration: cfg)
+            ?? UIImage(systemName: "pencil", withConfiguration: cfg)
+        return img?.withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+    }
+
+    private func configureGroupedButton(_ button: RoundedActionButton,
+                                        title: String,
+                                        iconName: String? = nil,
+                                        assetName: String? = nil,
+                                        showsArrow: Bool,
+                                        maskedCorners: CACornerMask?) {
+        button.setLabel(title)
+        if let assetName, let img = UIImage(named: assetName, in: .module, compatibleWith: nil) {
+            button.setLeadingIcon(img)
+        } else if let iconName {
+            button.setLeadingIcon(makeSymbolIcon(iconName))
+        }
+        button.showsArrow = showsArrow
+        button.arrowTintColor = AppTheme.muted
+        button.usesFullPillCorners = false
+        button.customCornerRadius = 20
+        if let maskedCorners {
+            button.layer.maskedCorners = maskedCorners
+        } else {
+            button.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                          .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        }
+    }
+
+    private func buildPages() {
+        for scroll in [rootScroll, docEditScroll, toolbarEmptyScroll, lassoScroll, stylusRootScroll, stylusSelectScroll] {
+            scroll.showsVerticalScrollIndicator = true
+            scroll.showsHorizontalScrollIndicator = false
+            scroll.alwaysBounceVertical = true
+            scroll.backgroundColor = .clear
+        }
+
+        // 1. Root page
+        configureGroupedButton(rootDocEditButton,
+                               title: "Dokumentbearbeitung",
+                               iconName: "doc.text",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        rootDocEditButton.addTarget(self, action: #selector(openDocumentEditing), for: .touchUpInside)
+        rootScroll.addSubview(rootDocEditButton)
+
+        rootDivider.backgroundColor = AppTheme.border
+        rootScroll.addSubview(rootDivider)
+
+        configureGroupedButton(rootStylusButton,
+                               title: "Eingabestift",
+                               iconName: "applepencil.gen2",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        rootStylusButton.addTarget(self, action: #selector(openStylusRoot), for: .touchUpInside)
+        rootScroll.addSubview(rootStylusButton)
+
+        // 2. Dokumentbearbeitung page
+        configureGroupedButton(toolbarRowButton,
+                               title: "Werkzeugleiste",
+                               iconName: "slider.horizontal.3",
+                               showsArrow: true,
+                               maskedCorners: nil)
+        toolbarRowButton.addTarget(self, action: #selector(openToolbarEmpty), for: .touchUpInside)
+        docEditScroll.addSubview(toolbarRowButton)
+
+        toolsSectionLabel.text = "WERKZEUGE"
+        toolsSectionLabel.font = AppTheme.futuraDemi(11.5)
+        toolsSectionLabel.textColor = AppTheme.muted
+        docEditScroll.addSubview(toolsSectionLabel)
+
+        configureGroupedButton(lassoRowButton,
+                               title: "Lasso",
+                               assetName: "BWLasso",
+                               showsArrow: true,
+                               maskedCorners: nil)
+        if UIImage(named: "BWLasso", in: .module, compatibleWith: nil) == nil {
+            lassoRowButton.setLeadingIcon(makeSymbolIcon("lasso"))
+        } else if let raw = UIImage(named: "BWLasso", in: .module, compatibleWith: nil) {
+            lassoRowButton.setLeadingIcon(raw.withRenderingMode(.alwaysTemplate), tintColor: AppTheme.penSelection)
+        }
+        lassoRowButton.addTarget(self, action: #selector(openLassoSettings), for: .touchUpInside)
+        docEditScroll.addSubview(lassoRowButton)
+
+        // 3. Lasso settings page
+        lassoCardContainer.backgroundColor = AppTheme.modeRest
+        lassoCardContainer.layer.cornerRadius = 20
+        lassoCardContainer.layer.cornerCurve = .continuous
+        lassoScroll.addSubview(lassoCardContainer)
+
+        lassoRotationRowHighlight.backgroundColor = AppTheme.hover
+        lassoRotationRowHighlight.layer.cornerRadius = 14
+        lassoRotationRowHighlight.alpha = 0
+        lassoRotationRowHighlight.isUserInteractionEnabled = false
+        lassoCardContainer.addSubview(lassoRotationRowHighlight)
+
+        lassoRotationTitle.text = "Drehung des Apple Pencils gleichzeitig zum Drehen beim Verschieben nutzen"
+        lassoRotationTitle.font = AppTheme.futuraDemi(14.5)
+        lassoRotationTitle.textColor = AppTheme.ink
+        lassoRotationTitle.numberOfLines = 0
+        lassoCardContainer.addSubview(lassoRotationTitle)
+
+        lassoRotationSwitch.onTintColor = .systemGreen
+        lassoRotationSwitch.accessibilityLabel = "Drehung des Apple Pencils gleichzeitig zum Drehen beim Verschieben nutzen"
+        lassoRotationSwitch.addTarget(self, action: #selector(lassoRotationSwitchChanged(_:)), for: .valueChanged)
+        lassoCardContainer.addSubview(lassoRotationSwitch)
+
+        let lassoRowHover = UIHoverGestureRecognizer(target: self, action: #selector(lassoCardHoverChanged(_:)))
+        lassoCardContainer.addGestureRecognizer(lassoRowHover)
+
+        lassoFooterLabel.text = "Diese Funktion ist nur für Nutzer mit einem Apple Pencil Pro verfügbar!"
+        lassoFooterLabel.font = AppTheme.futuraMedium(12.5)
+        lassoFooterLabel.textColor = AppTheme.muted
+        lassoFooterLabel.numberOfLines = 0
+        lassoScroll.addSubview(lassoFooterLabel)
+
+        // 4. Eingabestift root page
+        configureGroupedButton(stylusRootRowButton,
+                               title: "Eingabestift",
+                               iconName: "pencil.tip",
+                               showsArrow: true,
+                               maskedCorners: nil)
+        stylusRootRowButton.addTarget(self, action: #selector(openStylusSelection), for: .touchUpInside)
+        stylusRootScroll.addSubview(stylusRootRowButton)
+
+        // 5. Eingabestift selection page
+        configureGroupedButton(applePencilOptionButton,
+                               title: StylusInputMode.applePencil.displayTitle,
+                               iconName: "applepencil.gen2",
+                               showsArrow: false,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        applePencilOptionButton.addTarget(self, action: #selector(selectApplePencilMode(_:)), for: .touchUpInside)
+        stylusSelectScroll.addSubview(applePencilOptionButton)
+
+        stylusSelectDivider.backgroundColor = AppTheme.border
+        stylusSelectScroll.addSubview(stylusSelectDivider)
+
+        configureGroupedButton(otherStylusOptionButton,
+                               title: StylusInputMode.otherStylus.displayTitle,
+                               iconName: "pencil.and.scribble",
+                               showsArrow: false,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        otherStylusOptionButton.addTarget(self, action: #selector(selectOtherStylusMode(_:)), for: .touchUpInside)
+        stylusSelectScroll.addSubview(otherStylusOptionButton)
+
+        let checkCfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+        for check in [applePencilCheckView, otherStylusCheckView] {
+            check.image = UIImage(systemName: "checkmark.circle.fill", withConfiguration: checkCfg)?
+                .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+            check.contentMode = .scaleAspectFit
+            check.isUserInteractionEnabled = false
+        }
+        applePencilOptionButton.addSubview(applePencilCheckView)
+        otherStylusOptionButton.addSubview(otherStylusCheckView)
+
+        pageViewport.addSubview(rootScroll)
+        currentPageView = rootScroll
+    }
+
+    private func view(for route: Route) -> UIView {
+        switch route {
+        case .root: return rootScroll
+        case .documentEditing: return docEditScroll
+        case .toolbarEmpty: return toolbarEmptyScroll
+        case .lasso: return lassoScroll
+        case .stylusRoot: return stylusRootScroll
+        case .stylusSelection: return stylusSelectScroll
+        }
+    }
+
+    private func syncFromStore() {
+        let store = AppSettingsStore.shared
+        lassoRotationSwitch.isOn = store.lassoPencilProRotationEnabled
+        stylusRootRowButton.setDetailValue(store.stylusInputMode.displayTitle)
+        rootStylusButton.setDetailValue(store.stylusInputMode.displayTitle)
+        applePencilCheckView.isHidden = store.stylusInputMode != .applePencil
+        otherStylusCheckView.isHidden = store.stylusInputMode != .otherStylus
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView.frame = bounds
 
-        // Large centered square modal window with comfortable margins on every iPad orientation.
         let side = min(min(bounds.width - 56, bounds.height - 72), 620)
         let clampedSide = max(280, round(side))
         panel.frame = CGRect(
@@ -3976,13 +4397,122 @@ final class SettingsModalOverlayView: UIView {
         let headerH: CGFloat = 58
         headerBar.frame = CGRect(x: 0, y: 0, width: clampedSide, height: headerH)
         let btnSide: CGFloat = 38
-        closeButton.frame = CGRect(x: 14, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
+        let atRoot = routeStack.count <= 1
+        backButton.isHidden = atRoot
+        backButton.frame = CGRect(x: 14, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
+        closeButton.frame = atRoot
+            ? CGRect(x: 14, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
+            : CGRect(x: clampedSide - 14 - btnSide, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
         titleLabel.frame = CGRect(x: 64, y: 0, width: max(100, clampedSide - 128), height: headerH)
         headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: clampedSide, height: 0.6)
 
-        let bodyMidY = headerH + (clampedSide - headerH) * 0.5
-        placeholderIcon.frame = CGRect(x: (clampedSide - 44) * 0.5, y: bodyMidY - 46, width: 44, height: 44)
-        placeholderLabel.frame = CGRect(x: 32, y: bodyMidY + 10, width: clampedSide - 64, height: 44)
+        pageViewport.frame = CGRect(x: 0, y: headerH, width: clampedSide, height: max(1, clampedSide - headerH))
+        layoutAllPages(in: pageViewport.bounds)
+    }
+
+    private func layoutAllPages(in bounds: CGRect) {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 1, h > 1 else { return }
+        let pad: CGFloat = 20
+        let listW = max(120, w - pad * 2)
+        let rowH: CGFloat = 54
+
+        for scroll in [rootScroll, docEditScroll, toolbarEmptyScroll, lassoScroll, stylusRootScroll, stylusSelectScroll] {
+            if scroll.transform == .identity {
+                scroll.frame = bounds
+            }
+        }
+
+        // Root
+        rootDocEditButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        rootDivider.frame = CGRect(x: pad + 18, y: 20 + rowH - 0.5, width: max(20, listW - 36), height: 0.6)
+        rootStylusButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        rootScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH * 2 + 24))
+
+        // Dokumentbearbeitung
+        toolbarRowButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        toolsSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH + 22, width: max(40, listW - 24), height: 18)
+        let lassoY = toolsSectionLabel.frame.maxY + 8
+        lassoRowButton.setRestingFrame(CGRect(x: pad, y: lassoY, width: listW, height: rowH))
+        docEditScroll.contentSize = CGSize(width: w, height: max(h + 1, lassoY + rowH + 24))
+
+        // Werkzeugleiste (empty)
+        toolbarEmptyScroll.contentSize = CGSize(width: w, height: h + 1)
+
+        // Lasso
+        let switchW: CGFloat = 58
+        let switchH: CGFloat = 34
+        let textMaxW = max(80, listW - 18 - switchW - 14 - 16)
+        let textH = ceil(lassoRotationTitle.sizeThatFits(CGSize(width: textMaxW, height: 220)).height)
+        let cardH = max(62, textH + 28)
+        lassoCardContainer.frame = CGRect(x: pad, y: 20, width: listW, height: cardH)
+        lassoRotationRowHighlight.frame = lassoCardContainer.bounds.insetBy(dx: 4, dy: 4)
+        lassoRotationTitle.frame = CGRect(x: 18, y: round((cardH - textH) * 0.5), width: textMaxW, height: textH)
+        lassoRotationSwitch.frame = CGRect(x: listW - 16 - switchW,
+                                           y: round((cardH - switchH) * 0.5),
+                                           width: switchW, height: switchH)
+        let footerH = ceil(lassoFooterLabel.sizeThatFits(CGSize(width: max(80, listW - 24), height: 200)).height)
+        lassoFooterLabel.frame = CGRect(x: pad + 12, y: lassoCardContainer.frame.maxY + 10,
+                                        width: max(80, listW - 24), height: footerH)
+        lassoScroll.contentSize = CGSize(width: w, height: max(h + 1, lassoFooterLabel.frame.maxY + 24))
+
+        // Eingabestift root
+        stylusRootRowButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        stylusRootScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH + 24))
+
+        // Eingabestift selection
+        applePencilOptionButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        stylusSelectDivider.frame = CGRect(x: pad + 18, y: 20 + rowH - 0.5, width: max(20, listW - 36), height: 0.6)
+        otherStylusOptionButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        let checkSide: CGFloat = 22
+        applePencilCheckView.frame = CGRect(x: listW - 18 - checkSide, y: (rowH - checkSide) * 0.5,
+                                            width: checkSide, height: checkSide)
+        otherStylusCheckView.frame = CGRect(x: listW - 18 - checkSide, y: (rowH - checkSide) * 0.5,
+                                            width: checkSide, height: checkSide)
+        stylusSelectScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH * 2 + 24))
+    }
+
+    private func navigate(to route: Route, forward: Bool) {
+        guard let outgoing = currentPageView else { return }
+        let incoming = view(for: route)
+        guard outgoing !== incoming else { return }
+
+        transitionEpoch &+= 1
+        let epoch = transitionEpoch
+
+        if forward {
+            routeStack.append(route)
+        }
+        titleLabel.text = route.title
+        setNeedsLayout()
+        layoutIfNeeded()
+
+        let w = max(1, pageViewport.bounds.width)
+        let dir: CGFloat = forward ? 1 : -1
+
+        incoming.transform = .identity
+        incoming.frame = pageViewport.bounds
+        incoming.alpha = 1
+        if incoming.superview !== pageViewport {
+            pageViewport.addSubview(incoming)
+        }
+        layoutAllPages(in: pageViewport.bounds)
+        incoming.transform = CGAffineTransform(translationX: dir * w, y: 0)
+
+        UIView.animate(withDuration: 0.34, delay: 0,
+                       usingSpringWithDamping: 0.90, initialSpringVelocity: 0.14,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            outgoing.transform = CGAffineTransform(translationX: -dir * w * 0.35, y: 0)
+            outgoing.alpha = 0
+            incoming.transform = .identity
+        } completion: { _ in
+            guard self.transitionEpoch == epoch else { return }
+            outgoing.transform = .identity
+            outgoing.alpha = 1
+            outgoing.removeFromSuperview()
+        }
+        currentPageView = incoming
     }
 
     func presentAnimated() {
@@ -4008,8 +4538,66 @@ final class SettingsModalOverlayView: UIView {
         }
     }
 
+    @objc private func openDocumentEditing() {
+        onInteraction?(rootDocEditButton, rootDocEditButton.wasPressedByPencil)
+        navigate(to: .documentEditing, forward: true)
+    }
+
+    @objc private func openStylusRoot() {
+        onInteraction?(rootStylusButton, rootStylusButton.wasPressedByPencil)
+        navigate(to: .stylusRoot, forward: true)
+    }
+
+    @objc private func openToolbarEmpty() {
+        onInteraction?(toolbarRowButton, toolbarRowButton.wasPressedByPencil)
+        navigate(to: .toolbarEmpty, forward: true)
+    }
+
+    @objc private func openLassoSettings() {
+        onInteraction?(lassoRowButton, lassoRowButton.wasPressedByPencil)
+        navigate(to: .lasso, forward: true)
+    }
+
+    @objc private func openStylusSelection() {
+        onInteraction?(stylusRootRowButton, stylusRootRowButton.wasPressedByPencil)
+        navigate(to: .stylusSelection, forward: true)
+    }
+
+    @objc private func lassoRotationSwitchChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.lassoPencilProRotationEnabled = sender.isOn
+    }
+
+    @objc private func lassoCardHoverChanged(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = gesture.state == .began || gesture.state == .changed
+        UIView.animate(withDuration: 0.12, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.lassoRotationRowHighlight.alpha = hovered ? 1 : 0
+        }
+    }
+
+    @objc private func selectApplePencilMode(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.stylusInputMode = .applePencil
+    }
+
+    @objc private func selectOtherStylusMode(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.stylusInputMode = .otherStylus
+    }
+
+    @objc private func backButtonTapped() {
+        onInteraction?(backButton, backButton.wasPressedByPencil)
+        guard routeStack.count > 1 else { return }
+        routeStack.removeLast()
+        if let target = routeStack.last {
+            navigate(to: target, forward: false)
+        }
+    }
+
     @objc private func closeButtonTapped() {
         onInteraction?(closeButton, closeButton.wasPressedByPencil)
         onDismiss?()
     }
 }
+

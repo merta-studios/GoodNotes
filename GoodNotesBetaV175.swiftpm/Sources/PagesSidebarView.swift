@@ -2404,7 +2404,7 @@ private final class SidebarAddPageTileView: UIControl {
     }
 }
 
-private final class OutlineRowView: UIView {
+private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
     var onSelect: (() -> Void)?
     var pageID: UUID?
     var pageRevision: UInt64 = 0
@@ -2472,12 +2472,24 @@ private final class OutlineRowView: UIView {
         addSubview(hairline)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
         addGestureRecognizer(tap)
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         addGestureRecognizer(hover)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UITapGestureRecognizer {
+            let pt = gestureRecognizer.location(in: self)
+            if menuButton.frame.insetBy(dx: -8, dy: -8).contains(pt) {
+                return false
+            }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
 
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         switch recognizer.state {
@@ -2498,20 +2510,28 @@ private final class OutlineRowView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        if let pt = touches.first?.location(in: self),
+           menuButton.frame.insetBy(dx: -8, dy: -8).contains(pt) {
+            return
+        }
         isPressedDown = true
         updateHighlightState(animated: true)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        isPressedDown = false
-        updateHighlightState(animated: true)
+        if isPressedDown {
+            isPressedDown = false
+            updateHighlightState(animated: true)
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        isPressedDown = false
-        updateHighlightState(animated: true)
+        if isPressedDown {
+            isPressedDown = false
+            updateHighlightState(animated: true)
+        }
     }
 
     private func updateHighlightState(animated: Bool) {
@@ -2520,14 +2540,12 @@ private final class OutlineRowView: UIView {
         let targetBg: UIColor = isPressedDown
             ? AppTheme.penSelection.withAlphaComponent(0.20)
             : AppTheme.hover.withAlphaComponent(0.82)
-        let scale: CGFloat = isPressedDown ? 0.985 : 1.0
         if show {
             activeHighlightView.backgroundColor = targetBg
             activeHighlightView.isHidden = false
         }
         let apply = {
             self.activeHighlightView.alpha = show ? 1 : 0
-            self.transform = CGAffineTransform(scaleX: scale, y: scale)
         }
         let finish: (Bool) -> Void = { _ in
             if !show && !self.isFlashingTap && !self.isHovered && !self.isPressedDown {
@@ -2535,7 +2553,7 @@ private final class OutlineRowView: UIView {
             }
         }
         if animated {
-            UIView.animate(withDuration: 0.16, delay: 0,
+            UIView.animate(withDuration: 0.14, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply, completion: finish)
         } else {
@@ -2569,15 +2587,13 @@ private final class OutlineRowView: UIView {
 
     func flashTapHighlight() {
         isFlashingTap = true
+        isPressedDown = false
         activeHighlightView.layer.removeAllAnimations()
-        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.26)
+        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.24)
         activeHighlightView.isHidden = false
         activeHighlightView.alpha = 1
-        transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
-        UIView.animate(withDuration: 0.34, delay: 0.05,
-                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.1,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.transform = .identity
+        UIView.animate(withDuration: 0.30, delay: 0.04,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.activeHighlightView.alpha = self.isHovered ? 0.85 : 0
             if self.isHovered {
                 self.activeHighlightView.backgroundColor = AppTheme.hover.withAlphaComponent(0.82)

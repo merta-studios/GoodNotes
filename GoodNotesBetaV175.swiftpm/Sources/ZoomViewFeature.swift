@@ -1206,6 +1206,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             } completion: { _ in
                 outgoing.removeFromSuperview()
             }
+            refreshAutoAdvanceReturnLines()
             return
         }
 
