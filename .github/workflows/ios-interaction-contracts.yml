@@ -209,3 +209,11 @@ jobs:
             "Engine/Sources/GoodNotesEngine/SelectionCoverage.swift"
       - name: Run selection coverage contract
         run: "$RUNNER_TEMP/selection-contract"
+      - name: Verify Sideloadly two-target xcodebuild (Debug)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/build_sideload_ipa.py \
+            --configuration Debug \
+            --work-dir "$RUNNER_TEMP/ipa-verify" \
+            --output "$RUNNER_TEMP/ipa-verify/verify.ipa"

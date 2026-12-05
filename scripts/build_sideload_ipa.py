@@ -235,7 +235,10 @@ def generate_xcodeproj(
     def target_settings(is_release: bool) -> str:
         opt = "-O" if is_release else "-Onone"
         comp_mode = "wholemodule" if is_release else "singlefile"
-        extra = ['\t\t\t\tSWIFT_INCLUDE_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)");'] if engine_files else []
+        extra = [
+            '\t\t\t\tLIBRARY_SEARCH_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)");',
+            '\t\t\t\tSWIFT_INCLUDE_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)");',
+        ] if engine_files else []
         return "\n".join([
             f'\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;',
             f'\t\t\t\tASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = "";',
@@ -271,12 +274,14 @@ def generate_xcodeproj(
             f'\t\t\t\tCODE_SIGN_IDENTITY = "";',
             f'\t\t\t\tCODE_SIGNING_ALLOWED = NO;',
             f'\t\t\t\tCODE_SIGNING_REQUIRED = NO;',
+            f'\t\t\t\tDEFINES_MODULE = YES;',
             f'\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;',
             f'\t\t\t\tPRODUCT_NAME = "GoodNotesEngine";',
             f'\t\t\t\tSDKROOT = iphoneos;',
             f'\t\t\t\tSKIP_INSTALL = YES;',
             f'\t\t\t\tSUPPORTED_PLATFORMS = "iphoneos";',
             f'\t\t\t\tSWIFT_COMPILATION_MODE = {comp_mode};',
+            f'\t\t\t\tSWIFT_MODULE_NAME = "GoodNotesEngine";',
             f'\t\t\t\tSWIFT_OPTIMIZATION_LEVEL = "{opt}";',
             f'\t\t\t\tSWIFT_VERSION = 5.0;',
             f'\t\t\t\tTARGETED_DEVICE_FAMILY = "2";',
