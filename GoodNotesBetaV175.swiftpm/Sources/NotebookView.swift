@@ -14476,22 +14476,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .pdf:
             let pdfURL = exportDir.appendingPathComponent("GoodNotes-Export.pdf")
             let firstSize = displaySize(for: pages[validIndices[0]].template)
-            let pdfRenderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstSize))
-            let data = pdfRenderer.pdfData { ctx in
+            let pdfData = NSMutableData()
+            var mediaBox = CGRect(origin: .zero, size: firstSize)
+            if let consumer = CGDataConsumer(data: pdfData as CFMutableData),
+               let pdfCtx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) {
                 for idx in validIndices {
                     let size = displaySize(for: pages[idx].template)
-                    ctx.beginPage(withBounds: CGRect(origin: .zero, size: size), pageInfo: [:])
+                    var pageBox = CGRect(origin: .zero, size: size)
+                    let boxData = Data(bytes: &pageBox, count: MemoryLayout<CGRect>.size) as CFData
+                    pdfCtx.beginPDFPage([kCGPDFContextMediaBox as String: boxData] as CFDictionary)
                     if let img = renderExportPageImage(
                         at: idx,
                         scaleFactor: 2.0,
                         includeBackground: includeBackground,
                         includeAnnotations: includeAnnotations
-                    ) {
-                        img.draw(in: CGRect(origin: .zero, size: size))
+                    ), let cg = img.cgImage {
+                        pdfCtx.draw(cg, in: pageBox)
                     }
+                    pdfCtx.endPDFPage()
                 }
+                pdfCtx.closePDF()
             }
-            if (try? data.write(to: pdfURL)) != nil {
+            if pdfData.length > 0, (try? (pdfData as Data).write(to: pdfURL)) != nil {
                 activityItems.append(pdfURL)
             }
         case .image:
