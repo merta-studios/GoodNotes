@@ -9,8 +9,7 @@ import UIKit
 /// - #11: Clear German denied-access view when Photos authorization is denied/restricted
 /// - #12: `prepareForPresentation()` always resets scroll to top & reloads fresh photos
 /// - #13: Smooth hover zoom animation on thumbnail & picker tiles
-public final class ImagePickerGridView: UIView, UICollectionViewDataSource,
-                                 UICollectionViewDelegateFlowLayout {
+public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     static let columns: Int = 4
     static let maxRecentPhotos: Int = 51 // 12 full rows (48) + 3 photos in row 13
     static let spacing: CGFloat = 8

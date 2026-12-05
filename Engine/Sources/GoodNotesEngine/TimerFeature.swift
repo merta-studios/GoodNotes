@@ -935,8 +935,7 @@ private final class ZeitmesserModeCardButton: AccessoryButton {
 
 // MARK: - Zeitmesser Popover ("Timer" | "Stoppuhr" + Live Duration Picker With Pencil Haptics)
 
-public final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPanel,
-                                                 UIPickerViewDataSource, UIPickerViewDelegate {
+public final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPanel, UIPickerViewDataSource, UIPickerViewDelegate {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onFeedback: ((UIView, Bool) -> Void)?
