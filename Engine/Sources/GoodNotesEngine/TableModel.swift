@@ -12,9 +12,8 @@ import UIKit
 
 /// Identifies one removed (or dimmed) interior gridline segment between two adjacent cells.
 public struct TableRemovedDivider: Codable, Equatable, Hashable {
-    public init(isVertical: Bool, lineIndex: Int, startCell: Int, endCell: Int) {
-        self.isVertical = isVertical; self.lineIndex = lineIndex
-        self.startCell = startCell; self.endCell = endCell
+    public init(axis: Axis, lineIndex: Int, spanIndex: Int) {
+        self.axis = axis; self.lineIndex = lineIndex; self.spanIndex = spanIndex
     }
     public enum Axis: String, Codable, Equatable, Hashable {
         case vertical
@@ -33,6 +32,10 @@ public struct TableCellGroup: Equatable {
     public struct CellCoord: Hashable {
         public let row: Int
         public let col: Int
+        public init(row: Int, col: Int) {
+            self.row = row
+            self.col = col
+        }
     }
 
     public let rowRange: Range<Int>
