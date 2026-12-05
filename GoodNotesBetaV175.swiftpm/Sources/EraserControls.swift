@@ -131,6 +131,8 @@ final class RoundedActionButton: AccessoryButton {
     private let detailText = UILabel()
     private let arrow = UIImageView(image: UIImage(systemName: "chevron.right",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+    private let checkmarkView = UIImageView(image: UIImage(systemName: "checkmark",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)))
     enum ArrowDirection {
         case right
         case down
@@ -138,6 +140,15 @@ final class RoundedActionButton: AccessoryButton {
     private var hasLeadingIcon = false
     private var hasDetailValue = false
     var showsArrow = false { didSet { arrow.isHidden = !showsArrow; setNeedsLayout() } }
+    var showsCheckmark = false { didSet { checkmarkView.isHidden = !showsCheckmark; setNeedsLayout() } }
+    var titleNumberOfLines: Int {
+        get { titleText.numberOfLines }
+        set {
+            titleText.numberOfLines = newValue
+            titleText.lineBreakMode = newValue == 1 ? .byTruncatingTail : .byWordWrapping
+            setNeedsLayout()
+        }
+    }
     var arrowDirection: ArrowDirection = .right {
         didSet {
             let sym = arrowDirection == .down ? "chevron.down" : "chevron.right"
@@ -248,6 +259,11 @@ final class RoundedActionButton: AccessoryButton {
         arrow.isUserInteractionEnabled = false
         arrow.isHidden = true
         addSubview(arrow)
+        checkmarkView.tintColor = AppTheme.penSelection
+        checkmarkView.contentMode = .scaleAspectFit
+        checkmarkView.isUserInteractionEnabled = false
+        checkmarkView.isHidden = true
+        addSubview(checkmarkView)
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleButtonHover(_:)))
         addGestureRecognizer(hover)
     }
@@ -275,6 +291,12 @@ final class RoundedActionButton: AccessoryButton {
             arrow.frame = CGRect(x: bounds.width - 32, y: (bounds.height - 16) * 0.5,
                                  width: 15, height: 16)
             rightEdge = arrow.frame.minX - 6
+        } else if showsCheckmark {
+            checkmarkView.frame = CGRect(x: bounds.width - 33, y: (bounds.height - 16) * 0.5,
+                                         width: 16, height: 16)
+            rightEdge = checkmarkView.frame.minX - 8
+        } else if checkmarkView.superview != nil {
+            // Reserve trailing space if another row in the same group displays a checkmark? No, only when shown.
         }
         if hasDetailValue {
             let detailW = min(max(44, (rightEdge - leftX) * 0.52),

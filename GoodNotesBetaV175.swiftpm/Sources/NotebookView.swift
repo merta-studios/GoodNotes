@@ -419,9 +419,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pendingViewportShiftKind: ViewportShiftKind = .none
     private var pendingChromeNativeAnimation = false
     private weak var activeCapacitiveStylusTouch: UITouch?
-    private var activeCapacitiveStylusTouchStartTime: CFTimeInterval = 0
-    private var previousToolBeforeDoubleTap: DrawingTool?
-    private var exportPendingPageIndices: [Int] = []
+    private var lastNonLassoTool: DrawingTool = .fineliner
+    private var settingsResetObserver: NSObjectProtocol?
     private let normalOverflowButton = Bar2OverflowChevronButton(kindLabel: "Werkzeuge")
     private let accessoryOverflowButton = Bar2OverflowChevronButton(kindLabel: "Zubehör")
     private var activeTempNormalTool: Bar2NormalTool?
@@ -2452,6 +2451,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         zoomOverviewOverlay.alpha = 0
         insertSubview(zoomOverviewOverlay, aboveSubview: rulerOverlay)
         zoomViewPanel.isHidden = true
+        settingsResetObserver = NotificationCenter.default.addObserver(
+            forName: AppSettingsStore.didResetAllSettingsNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleAllSettingsReset()
+        }
         zoomViewPanel.alpha = 0
         insertSubview(zoomViewPanel, aboveSubview: zoomOverviewOverlay)
         configureZoomViewCallbacks()
@@ -2854,6 +2860,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         NotificationCenter.default.removeObserver(self)
         if let bar2ToolbarObserver { NotificationCenter.default.removeObserver(bar2ToolbarObserver) }
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        if let settingsResetObserver { NotificationCenter.default.removeObserver(settingsResetObserver) }
         metalPresTrackDisplayLink?.invalidate()
         ownedMotionLink?.invalidate()
         ownedGlideLink?.invalidate()
@@ -2942,7 +2949,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                               y: button.bounds.midY), to: self)
         if wasPencil {
             AppSettingsStore.shared.recordApplePencilInputIfNeeded()
-            guard AppSettingsStore.shared.pencilProHapticsEnabled else { return }
             if #available(iOS 17.5, *) {
                 // The view-bound selection generator only addresses selection UI;
                 // Pencil Pro contact needs a canvas feedback event at the tip.
@@ -2967,7 +2973,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard !isAnyToolbarScrolling else { return }
         if pencil {
             AppSettingsStore.shared.recordApplePencilInputIfNeeded()
-            guard AppSettingsStore.shared.pencilProHapticsEnabled else { return }
             let location = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self)
             if #available(iOS 17.5, *) {
                 canvasFeedback.pathCompleted(at: location)
@@ -3188,7 +3193,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard now - lastCanvasSnapFeedbackTime >= minInterval else { return }
         lastCanvasSnapFeedbackTime = now
         if isPencil {
-            guard AppSettingsStore.shared.pencilProHapticsEnabled else { return }
             if #available(iOS 17.5, *) {
                 if pathCompleted {
                     canvasFeedback.pathCompleted(at: location)
@@ -3681,8 +3685,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let returningToLasso = comingFromLaser || comingFromImageOrObject
         let rowStart = captureToolRow()
         let previousInk = oldPrepared == nil && tool != .eraser && tool != .lasso ? tool : nil
-        if oldPrepared == nil && tool != newTool {
-            previousToolBeforeDoubleTap = tool
+        if oldPrepared == nil && tool != .lasso {
+            lastNonLassoTool = tool
         }
         if newTool == .eraser {
             if let prevPrepared = oldPrepared {
@@ -3967,11 +3971,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         squeezeRing.onUndo = { [weak self] wasPencil in
             guard let self, !self.undoStack.isEmpty else { return }
-            if wasPencil, AppSettingsStore.shared.pencilProHapticsEnabled, #available(iOS 17.5, *) {
+            if wasPencil, #available(iOS 17.5, *) {
                 let pt = self.squeezeRing.convert(CGPoint(x: self.squeezeRing.bounds.midX,
                                                           y: self.squeezeRing.bounds.midY), to: self)
                 self.canvasFeedback.alignmentOccurred(at: pt)
-            } else if !wasPencil {
+            } else {
                 self.legacyFeedback.selectionChanged()
             }
             self.performUndo(steps: 1)
@@ -3979,11 +3983,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         squeezeRing.onSelectTool = { [weak self] squeezeTool, wasPencil in
             guard let self else { return }
-            if wasPencil, AppSettingsStore.shared.pencilProHapticsEnabled, #available(iOS 17.5, *) {
+            if wasPencil, #available(iOS 17.5, *) {
                 let pt = self.squeezeRing.convert(CGPoint(x: self.squeezeRing.bounds.midX,
                                                           y: self.squeezeRing.bounds.midY), to: self)
                 self.canvasFeedback.alignmentOccurred(at: pt)
-            } else if !wasPencil {
+            } else {
                 self.legacyFeedback.selectionChanged()
             }
             switch squeezeTool {
@@ -5656,12 +5660,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let barScreen = historyBar.convert(historyBar.bounds, to: self)
             for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
                                through: count, by: count > previousCount ? 1 : -1) where step > 0 {
-                if scrubIsPencil {
-                    if AppSettingsStore.shared.pencilProHapticsEnabled, #available(iOS 17.5, *) {
-                        canvasFeedback.alignmentOccurred(at: CGPoint(x: barScreen.midX,
-                            y: barScreen.minY + CGFloat(step) * 46 + 23))
-                        canvasFeedback.prepare()
-                    }
+                if scrubIsPencil, #available(iOS 17.5, *) {
+                    canvasFeedback.alignmentOccurred(at: CGPoint(x: barScreen.midX,
+                        y: barScreen.minY + CGFloat(step) * 46 + 23))
+                    canvasFeedback.prepare()
                 } else { legacyFeedback.selectionChanged(); legacyFeedback.prepare() }
             }
         case .ended, .cancelled, .failed:
@@ -6715,26 +6717,71 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         performRedo(steps: 1)
     }
 
-    private func togglePencilTool() {
-        // V99 (#7): Block Pencil double-tap while any large modal window is open.
+    private func performPencilAction(_ action: PencilActionOption, hoverLocation: CGPoint? = nil) {
         guard !isReadOnlyMode, !hasActiveModalWindow else { return }
         AppSettingsStore.shared.recordApplePencilInputIfNeeded()
-        let action = AppSettingsStore.shared.pencilDoubleTapAction
         let currentlySelected = queuedTool?.tool ?? tool
         switch action {
-        case .off:
+        case .none:
             return
-        case .switchEraser:
-            guard UIPencilInteraction.preferredTapAction != .ignore else { return }
+        case .switchEraserAndLastTool:
             select(currentlySelected == .eraser ? lastNonEraserTool : .eraser, pencilGesture: true)
-        case .switchLastTool:
-            guard UIPencilInteraction.preferredTapAction != .ignore else { return }
-            let fallback: DrawingTool = (currentlySelected == .eraser) ? lastNonEraserTool : .eraser
-            let target = (previousToolBeforeDoubleTap != nil && previousToolBeforeDoubleTap != currentlySelected)
-                ? previousToolBeforeDoubleTap!
-                : fallback
-            select(target, pencilGesture: true)
+        case .switchLassoAndLastTool:
+            let fallback: DrawingTool = (lastNonLassoTool == .lasso) ? lastNonEraserTool : lastNonLassoTool
+            select(currentlySelected == .lasso ? fallback : .lasso, pencilGesture: true)
+        case .undo:
+            if !undoStack.isEmpty {
+                performUndo(steps: 1)
+            }
+        case .showToolPalette:
+            if !squeezeRing.isHidden {
+                hideSqueezeRing()
+                return
+            }
+            let location = hoverLocation ??
+                (hasSeenPencilHover ? hoverOverlay.location : CGPoint(x: bounds.midX, y: bounds.midY))
+            dismissAllOpenPopovers(animated: false, restorePreparedTool: true)
+            syncSqueezeRingState()
+            squeezeRing.direction = hoverOverlay.azimuth
+            squeezeRing.resetButtonStates()
+            positionSqueezeRing(at: location)
+            squeezeRing.setNeedsLayout()
+            squeezeRing.layoutIfNeeded()
+            squeezeRing.layer.removeAllAnimations()
+            squeezeRing.alpha = 0
+            squeezeRing.isHidden = false
+            bringSubviewToFront(squeezeRing)
+            bringSubviewToFront(hoverOverlay)
+            UIView.animate(withDuration: 0.11) { self.squeezeRing.alpha = 1 }
         }
+    }
+
+    private func togglePencilTool() {
+        performPencilAction(AppSettingsStore.shared.pencilDoubleTapAction)
+    }
+
+    private func handleAllSettingsReset() {
+        UserDefaults.standard.synchronize()
+        penSettings = PenSettingsStore()
+        lastNonEraserTool = .fineliner
+        lastNonLassoTool = .fineliner
+        eraserMode = .standard
+        eraserSizeIndex = 1
+        lassoMode = .freehand
+        lassoIncludePen = true
+        lassoIncludeNotes = true
+        lassoIncludeImages = true
+        lassoIncludeText = true
+        includeFineliner = true
+        autoDeselectEraser = false
+        laserPointMode = true
+        setTimerBarVisible(false, animated: false)
+        setRulerVisible(false, animated: false)
+        setFloatingDock(.top, animated: false)
+        select(.fineliner)
+        refreshPenUI()
+        syncBar2CustomToolbarState(animated: false)
+        updateHoverCursor()
     }
 
     // MARK: - Lasso, whole-stroke selection and editing
@@ -8537,9 +8584,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             CGPoint(x: transformBounds.midX, y: transformBounds.midY)
         var angle: CGFloat = 0
         var rotate = transformRotation
-        if touch.type == .pencil,
-           AppSettingsStore.shared.pencilProBarrelRollEnabled,
-           AppSettingsStore.shared.lassoPencilProRotationEnabled,
+        if touch.type == .pencil, AppSettingsStore.shared.lassoPencilProRotationEnabled,
            !transformSelectionHasNote, transformHandle == nil,
            !transformRotation, let previous = lastPencilRoll, #available(iOS 17.5, *) {
             let now = touch.rollAngle
@@ -12803,17 +12848,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
 
+        fingerScrollView.layer.removeAllAnimations()
+        fingerScrollContent.layer.removeAllAnimations()
+        fingerScrollView.clipsToBounds = true
         if isMetalEngineActive {
             metalCompositingNavigation = true
-            let targetFrame = CGRect(
-                x: targetDocOriginX + documentLayout.localRect(forPage: activePageIndex).minX * currentZoom,
-                y: currentDocOrigin.y + documentLayout.localRect(forPage: activePageIndex).minY * currentZoom,
-                width: pageSize.width * currentZoom,
-                height: pageSize.height * currentZoom)
-            if targetFrame.width > 1, targetFrame.height > 1 {
-                renderMetalPageRectInSelf(targetFrame, syncWithTransaction: true)
-                compositeMetalCanvas(to: livePageScreenFrame())
+            if metalCanvasView.pageScreenFrame.width <= 1 || metalCanvasView.pageScreenFrame.height <= 1 {
+                renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
             }
+            updateMetalNavigationTransform()
         }
 
         let link = CADisplayLink(target: self, selector: #selector(stepSidebarTransition(_:)))
@@ -12868,9 +12911,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.canvasLayoutSidebarWidth = curW
             self.lastFingerCanvasRect = newCanvas
             self.syncingFingerScrollView = true
-            self.fingerScrollView.clipsToBounds = rawT >= 1.0
-            self.fingerScrollView.frame = newCanvas
+            self.fingerScrollView.clipsToBounds = true
             self.fingerScrollView.contentInset = rawT >= 1.0 ? baseInsets : liveInsets
+            self.fingerScrollView.frame = newCanvas
             self.fingerScrollView.contentOffset = curOffset
             self.syncingFingerScrollView = false
             self.pan = CGPoint(
@@ -12882,9 +12925,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.layoutZoomViewOverlays()
                 self.syncZoomOverviewOverlay()
             }
+            self.layoutMetalCanvasHost()
             self.syncRulerOverlayGeometry()
             self.updateLaserVisibleRegion()
-            self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: rawT >= 1.0)
+            self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: false)
         }
         CATransaction.commit()
 
@@ -12893,14 +12937,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if !isSidebarOpen {
                 pagesSidebar.isHidden = true
             }
-            metalCompositingNavigation = false
-            if metalCanvasView.transform != .identity { setMetalCanvasTransform(.identity) }
-            layoutMetalCanvasHost()
-            settleFingerScrollViewInsets(animated: false)
-            if isMetalEngineActive {
-                renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                self.settleFingerScrollViewInsets(animated: false)
+                self.metalCompositingNavigation = false
+                if self.metalCanvasView.transform != .identity { self.setMetalCanvasTransform(.identity) }
+                self.layoutMetalCanvasHost()
+                if self.isMetalEngineActive {
+                    self.renderMetalPageRectInSelf(self.livePageScreenFrame(), syncWithTransaction: true)
+                }
+                self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
             }
-            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+            CATransaction.commit()
             updateHoverCursor()
         }
     }
@@ -13500,12 +13549,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 else if options.activeColor == to { options.activeColor = from }
             }
             self.penDock.moveSwatch(from: from, to: to)
-            if button.wasPressedByPencil {
-                if AppSettingsStore.shared.pencilProHapticsEnabled, #available(iOS 17.5, *) {
-                    self.canvasFeedback.alignmentOccurred(at: button.convert(
-                        CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self))
-                    self.canvasFeedback.prepare()
-                }
+            if button.wasPressedByPencil, #available(iOS 17.5, *) {
+                self.canvasFeedback.alignmentOccurred(at: button.convert(
+                    CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self))
+                self.canvasFeedback.prepare()
             } else { self.legacyFeedback.selectionChanged(); self.legacyFeedback.prepare() }
         }
         penDock.onReorderEnd = { [weak self] in self?.refreshPenUI() }
@@ -14431,25 +14478,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func presentExportModalOverlay(pageIndices: [Int]? = nil) {
         if exportModalOverlay != nil { return }
         let resolved = (pageIndices ?? [activePageIndex]).filter { pages.indices.contains($0) }
-        exportPendingPageIndices = resolved.isEmpty ? (pages.indices.contains(activePageIndex) ? [activePageIndex] : []) : resolved
+        let pageCount = max(1, resolved.isEmpty ? (pages.indices.contains(activePageIndex) ? 1 : 0) : resolved.count)
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
-        let overlay = ExportPagesModalOverlayView(frame: bounds)
+        let overlay = ExportPagesModalOverlayView(frame: bounds, selectedPageCount: pageCount)
         overlay.onDismiss = { [weak self] in
             self?.dismissExportModalOverlay()
         }
-        overlay.onConfirm = { [weak self, weak overlay] in
-            guard let self, let overlay else { return }
-            let format = overlay.currentSelectedFormat
-            let includeBg = overlay.currentIncludeBackground
-            let includeAnn = overlay.currentIncludeAnnotations
-            let indices = self.exportPendingPageIndices
-            self.dismissExportModalOverlay()
-            self.performExport(
-                pageIndices: indices,
-                format: format,
-                includeBackground: includeBg,
-                includeAnnotations: includeAnn
-            )
+        overlay.onConfirm = { [weak self] in
+            self?.dismissExportModalOverlay()
         }
         overlay.onInteraction = { [weak self] view, pencil in
             self?.interactionFeedback(view, pencil: pencil)
@@ -14459,92 +14495,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         enforceCanvasOverlayZOrder()
         overlay.presentAnimated()
         updateFingerScrollViewTouchPolicy()
-    }
-
-    private func performExport(pageIndices: [Int],
-                               format: ExportFormatOption,
-                               includeBackground: Bool,
-                               includeAnnotations: Bool) {
-        let validIndices = pageIndices.filter { pages.indices.contains($0) }
-        guard !validIndices.isEmpty else { return }
-        let exportDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("GoodNotesExport-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
-
-        var activityItems: [Any] = []
-        switch format {
-        case .pdf:
-            let pdfURL = exportDir.appendingPathComponent("GoodNotes-Export.pdf")
-            let firstSize = displaySize(for: pages[validIndices[0]].template)
-            let pdfData = NSMutableData()
-            var mediaBox = CGRect(origin: .zero, size: firstSize)
-            if let consumer = CGDataConsumer(data: pdfData as CFMutableData),
-               let pdfCtx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) {
-                for idx in validIndices {
-                    let size = displaySize(for: pages[idx].template)
-                    var pageBox = CGRect(origin: .zero, size: size)
-                    let boxData = Data(bytes: &pageBox, count: MemoryLayout<CGRect>.size) as CFData
-                    pdfCtx.beginPDFPage([kCGPDFContextMediaBox as String: boxData] as CFDictionary)
-                    if let img = renderExportPageImage(
-                        at: idx,
-                        scaleFactor: 2.0,
-                        includeBackground: includeBackground,
-                        includeAnnotations: includeAnnotations
-                    ), let cg = img.cgImage {
-                        pdfCtx.draw(cg, in: pageBox)
-                    }
-                    pdfCtx.endPDFPage()
-                }
-                pdfCtx.closePDF()
-            }
-            if pdfData.length > 0, (try? (pdfData as Data).write(to: pdfURL)) != nil {
-                activityItems.append(pdfURL)
-            }
-        case .image:
-            for (pos, idx) in validIndices.enumerated() {
-                if let img = renderExportPageImage(
-                    at: idx,
-                    scaleFactor: 2.0,
-                    includeBackground: includeBackground,
-                    includeAnnotations: includeAnnotations
-                ) {
-                    let imgURL = exportDir.appendingPathComponent("GoodNotes-Seite-\(pos + 1).png")
-                    if let png = img.pngData(), (try? png.write(to: imgURL)) != nil {
-                        activityItems.append(imgURL)
-                    } else {
-                        activityItems.append(img)
-                    }
-                }
-            }
-        case .goodnotes, .goodnotesAdvanced:
-            let archivePages: [NotebookPage] = validIndices.map { idx in
-                var copy = pages[idx]
-                if !includeAnnotations { copy.strokes = [] }
-                return copy
-            }
-            let gnURL = exportDir.appendingPathComponent("GoodNotes-Export.goodnotes")
-            if let encoded = try? JSONEncoder().encode(archivePages),
-               (try? encoded.write(to: gnURL)) != nil {
-                activityItems.append(gnURL)
-            }
-        }
-        guard !activityItems.isEmpty else { return }
-        guard let hostVC = owningViewController() ?? window?.rootViewController else { return }
-        let activity = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = bar2Right[1]
-            popover.sourceRect = bar2Right[1].bounds
-        }
-        hostVC.present(activity, animated: true)
-    }
-
-    private func owningViewController() -> UIViewController? {
-        var responder: UIResponder? = self.next
-        while let current = responder {
-            if let vc = current as? UIViewController { return vc }
-            responder = current.next
-        }
-        return nil
     }
 
     private func dismissExportModalOverlay() {
@@ -14934,10 +14884,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func renderExportPageImage(at index: Int,
-                                       scaleFactor: CGFloat = 2.0,
-                                       includeBackground: Bool = true,
-                                       includeAnnotations: Bool = true) -> UIImage? {
+    private func renderExportPageImage(at index: Int, scaleFactor: CGFloat = 2.0) -> UIImage? {
         guard pages.indices.contains(index) else { return nil }
         let p = pages[index]
         let baseSize = displaySize(for: p.template)
@@ -14946,10 +14893,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             height: max(64, round(baseSize.height * scaleFactor))
         )
         return PassivePageRenderer.render(
-            strokes: includeAnnotations ? p.strokes : [],
+            strokes: p.strokes,
             template: p.template,
             pixelSize: pixelSize,
-            includeTemplate: includeBackground
+            includeTemplate: true
         )
     }
 
@@ -15534,10 +15481,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if gestureRecognizer.view === fingerScrollView {
             // V107 (#2 & #4): Allow Apple Pencil touches in Read-Only mode (single tap toggles
             // Top Bars + Pencil pans/scrolls) AND in Zoom View Mode's upper overview (Pencil pans)!
-            // Never reject `.direct` touches here solely on single-touch radius in `.otherStylus` mode;
-            // `gestureRecognizerShouldBegin` gates 1-finger pan while an active stylus stroke is drawing,
-            // allowing 2-finger pinch/scroll to start reliably even if Finger 1 is small.
             let allowPencil = (isReadOnlyMode || isZoomViewActive)
+            if isCapacitiveStylus && !allowPencil { return false }
             let validType = touch.type == .direct || (touch.type == .pencil && allowPencil)
             guard validType, activePencil == nil, scrubOriginal == nil else {
                 return false
@@ -15564,7 +15509,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let canvasPinch, gestureRecognizer === canvasPinch {
             let point = touch.location(in: self)
-            return touch.type == .direct && canvasRect.contains(point) &&
+            return touch.type == .direct && !isCapacitiveStylus && canvasRect.contains(point) &&
                 !floatingBar.frame.contains(point) &&
                 !historyBar.frame.contains(point) &&
                 !(penPanel != nil && penBubble.frame.contains(point))
@@ -15597,11 +15542,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if gestureRecognizer === ownedPan || gestureRecognizer === ownedPinch {
             guard zoomAreaGestureRect == nil && !fingerScrollView.shouldBlockFingerNavigation &&
                 !externalDropActive else { return false }
-            if gestureRecognizer === ownedPan &&
-               gestureRecognizer.numberOfTouches < 2 &&
-               activeCapacitiveStylusTouch != nil {
-                return false
-            }
             let pt = gestureRecognizer.location(in: self)
             let onPopup =
                 (penPanel != nil && penBubble.frame.contains(pt)) ||
@@ -16334,18 +16274,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 pendingViewportShiftKind = (canvasLayoutTopBarsHidden != isTopBarsHidden) ? .topBars : .sidebar
             }
             // Resize only: capture the same page-relative point under the
-            // old viewport center. Do not touch page mutations or gestures.
+            // old viewport center using the pre-resize pan/zoom model so UIKit's
+            // transient scrollView bounds clamping never shifts the sheet left!
             var resizeAnchor: CGPoint?
             if sizeChanged, canvasLayoutSize != .zero, canvasRect.width > 1,
                canvasRect.height > 1, lastDocumentPageCount == pages.count,
-               !ownedNavigationActive,
-               activePaperSheet.frame.width > 1, activePaperSheet.frame.height > 1 {
-                let z = max(0.05, fingerScrollView.zoomScale)
-                let center = CGPoint(x: (fingerScrollView.contentOffset.x + canvasRect.width * 0.5) / z,
-                                     y: (fingerScrollView.contentOffset.y + canvasRect.height * 0.5) / z)
-                let page = activePaperSheet.frame
-                resizeAnchor = CGPoint(x: (center.x - page.minX) / page.width,
-                                       y: (center.y - page.minY) / page.height)
+               !ownedNavigationActive, pageSize.width > 1, pageSize.height > 1 {
+                let oldLayout = documentLayout
+                let oldDocSize = oldLayout.contentSize
+                let oldPage = oldLayout.localRect(forPage: activePageIndex)
+                let z = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
+                let centerInDoc = CGPoint(x: oldDocSize.width * 0.5 - pan.x / z,
+                                          y: oldDocSize.height * 0.5 - pan.y / z)
+                let anchorX: CGFloat = (z <= 1.02 && abs(pan.x) < 2.0)
+                    ? 0.5
+                    : (centerInDoc.x - oldPage.minX) / max(1, oldPage.width)
+                let anchorY = (centerInDoc.y - oldPage.minY) / max(1, oldPage.height)
+                resizeAnchor = CGPoint(x: anchorX, y: anchorY)
             }
             canvasLayoutSize = bounds.size
             canvasLayoutStatusInset = statusInset
@@ -16376,7 +16321,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let anchor = resizeAnchor {
                 let layout = documentLayout
                 let page = layout.localRect(forPage: activePageIndex)
-                let z = max(0.05, fingerScrollView.zoomScale)
+                let z = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
                 pan = viewportPanForResize(anchor: anchor, page: page,
                                            docSize: layout.contentSize, zoom: z)
                 gesturePan = pan
@@ -18006,6 +17951,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         UIView.performWithoutAnimation {
+            fingerScrollView.contentInset = UIEdgeInsets(top: 10000, left: 10000, bottom: 10000, right: 10000)
             fingerScrollView.frame = canvasRect
             fingerScrollView.minimumZoomScale = 0.15
             fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
@@ -18042,6 +17988,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         CATransaction.commit()
         let settledOffset = fingerScrollView.contentOffset
+        let settledDocOrigin = CGPoint(x: canvasRect.minX - settledOffset.x,
+                                       y: canvasRect.minY - settledOffset.y)
+        pan = CGPoint(
+            x: (settledDocOrigin.x + docSize.width * currentZoom * 0.5) - canvasRect.midX,
+            y: (settledDocOrigin.y + docSize.height * currentZoom * 0.5) - canvasRect.midY)
+        gesturePan = pan
         let targetFrame = pageFrame(forScrollOffset: settledOffset, zoomScale: currentZoom)
         lastFingerCanvasRect = canvasRect
         lastFingerContentSize = docSize
@@ -18432,7 +18384,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // bounce, inset settle, page jumps), where it is the proven mechanism.
             if metalPresTrackDisplayLink != nil {
                 // The bounce/settle follower owns this frame.
-            } else if isFingerNavigationActive || ownedGlideLink != nil {
+            } else if isFingerNavigationActive || ownedGlideLink != nil || sidebarTransitionLink != nil {
                 metalCompositingNavigation = true
                 updateMetalNavigationTransform()
             } else if metalCompositingNavigation {
@@ -20680,7 +20632,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             renderMetalPageRectInSelf(live, syncWithTransaction: true)
         }
         compositeMetalCanvas(to: live)
-        guard ownedGlideLink == nil else { return }
+        guard ownedGlideLink == nil && sidebarTransitionLink == nil else { return }
         guard metalCanvasView.pageScreenFrame.width > 1,
               metalCanvasView.pageScreenFrame.height > 1 else { return }
         let base = metalCanvasView.pageScreenFrame
@@ -23605,11 +23557,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V88 (#9): Use sub-pixel preciseLocation for lower jitter and tighter tip tracking.
         let p = normalized(touch.preciseLocation(in: self))
         let roll: Double
-        if #available(iOS 17.5, *), AppSettingsStore.shared.pencilProBarrelRollEnabled {
-            roll = Double(touch.rollAngle)
-        } else {
-            roll = 0
-        }
+        if #available(iOS 17.5, *) { roll = Double(touch.rollAngle) }
+        else { roll = 0 }
         return StrokeSample(x: Double(p.x), y: Double(p.y),
                             time: max(0, touch.timestamp - strokeStart),
                             force: touch.maximumPossibleForce > 0
@@ -23627,11 +23576,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         hoverOverlay.location = pencilPosition
         hoverOverlay.azimuth = touch.azimuthAngle(in: self)
         hoverOverlay.altitude = touch.altitudeAngle
-        if #available(iOS 17.5, *), AppSettingsStore.shared.pencilProBarrelRollEnabled {
+        if #available(iOS 17.5, *) {
             currentNibRoll = touch.rollAngle
             if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
-        } else {
-            currentNibRoll = 0
         }
     }
 
@@ -24813,26 +24760,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V99 (#7): Completely block all background canvas & tool touches while any large modal window is open.
         if hasActiveModalWindow { return }
-        let totalNonPalmDirect = event?.allTouches?.filter {
-            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled &&
-            !CapacitiveTouchClassifier.isPalm($0, allTouches: event?.allTouches, activeStylusTouch: nil)
-        }.count ?? touches.filter { $0.type == .direct }.count
-        if totalNonPalmDirect >= 2,
-           let capTouch = activeCapacitiveStylusTouch,
-           (CACurrentMediaTime() - activeCapacitiveStylusTouchStartTime) < 0.14 {
-            // Finger 1 arrived slightly before Finger 2 in `.otherStylus` mode;
-            // promote both touches to 2-finger navigation instead of drawing a stray dot.
-            finishTouches([capTouch], event: event, cancelled: true)
-            activeCapacitiveStylusTouch = nil
-            updateGlobalPencilLock()
-            if !fingers.isEmpty {
-                gestureHadMultipleFingers = true
-            }
-            if let downPt = Optional(capTouch.location(in: self)) {
-                fingerDown[capTouch] = downPt
-                fingers[capTouch] = downPt
-            }
-        }
         for touch in touches.sorted(by: {
             let lhsStylus = ($0.type == .pencil) || CapacitiveTouchClassifier.isStylusOrPencil(
                 $0, allTouches: event?.allTouches, activeStylusTouch: activeCapacitiveStylusTouch)
@@ -24848,7 +24775,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     AppSettingsStore.shared.recordApplePencilInputIfNeeded()
                 } else {
                     activeCapacitiveStylusTouch = touch
-                    activeCapacitiveStylusTouchStartTime = CACurrentMediaTime()
                 }
                 if consumedWindowTouches.contains(touch) { continue }
                 let location = touch.location(in: self)
@@ -26104,16 +26030,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let now = CACurrentMediaTime()
             if let prevPt = lastAirborneHoverPoint, lastAirborneHoverTime > 0 {
                 let dt = now - lastAirborneHoverTime
+                let dist = hypot(hoverLoc.x - prevPt.x, hoverLoc.y - prevPt.y)
                 if dt > 0.001 && dt < 0.25 {
-                    let instantSpeed = hypot(hoverLoc.x - prevPt.x, hoverLoc.y - prevPt.y) / CGFloat(dt)
+                    let instantSpeed = dist / CGFloat(dt)
                     airborneHoverSpeedPtPerSec = airborneHoverSpeedPtPerSec * 0.45 + instantSpeed * 0.55
                 } else if dt >= 0.25 {
-                    airborneHoverSpeedPtPerSec *= CGFloat(exp(-dt / 0.14))
+                    if (now - lastNonEraserPencilEndTime) < 0.65 && dist > 6 {
+                        airborneHoverSpeedPtPerSec = max(120, dist / max(0.05, CGFloat(dt)))
+                    } else {
+                        airborneHoverSpeedPtPerSec = 0
+                    }
                 }
             } else {
                 airborneHoverSpeedPtPerSec = 0
             }
-            if airborneHoverSpeedPtPerSec <= 55 {
+            if airborneHoverSpeedPtPerSec <= 45 {
                 if lastAirborneStillTime == 0 { lastAirborneStillTime = now }
             } else {
                 lastAirborneStillTime = 0
@@ -26141,11 +26072,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hoverOverlay.azimuth = recognizer.azimuthAngle(in: self)
             hoverOverlay.altitude = recognizer.altitudeAngle
             // The contextual quarter-ring is fixed where Squeeze opened it.
-            if #available(iOS 17.5, *), AppSettingsStore.shared.pencilProBarrelRollEnabled {
+            if #available(iOS 17.5, *) {
                 currentNibRoll = recognizer.rollAngle
                 if abs(recognizer.rollAngle) > 0.001 { observedPencilRoll = true }
-            } else {
-                currentNibRoll = 0
             }
             updateHoverCursor()
         case .ended, .cancelled, .failed:
@@ -26302,21 +26231,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : .null
         let inZoomArea = isZoomViewActive && !zoomAreaRectInSelf.isNull &&
             zoomAreaRectInSelf.contains(previewPosition) && tool != .drawShape
-        let hoverMasterEnabled = AppSettingsStore.shared.pencilHoverEnabled
-        let hoverShadowEnabled = hoverMasterEnabled && AppSettingsStore.shared.pencilHoverShadowEnabled
-        let hoverPreviewEnabled = hoverMasterEnabled && AppSettingsStore.shared.pencilHoverToolPreviewEnabled
+        let hoverPreviewEnabled = AppSettingsStore.shared.pencilHoverToolPreviewEnabled
         let allowedPreviewSurface = isZoomViewActive
             ? (inZoomArea && !formsHoverDot)
             : containsPage(previewPosition)
         let nowHover = CACurrentMediaTime()
         let fastStrokeElapsed = nowHover - lastNonEraserPencilEndTime
-        if airborneHoverSpeedPtPerSec <= 55 && hoverActive && lastAirborneStillTime == 0 {
+        if airborneHoverSpeedPtPerSec <= 45 && hoverActive && lastAirborneStillTime == 0 {
             lastAirborneStillTime = nowHover
         }
         let settledDuration = lastAirborneStillTime > 0 ? (nowHover - lastAirborneStillTime) : 0
         let inFastStrokeCooldown = preparedTool == nil && tool != .lasso && tool != .eraser &&
-            (fastStrokeElapsed < 0.48 ||
-             (fastStrokeElapsed < 1.35 && (airborneHoverSpeedPtPerSec > 55 || settledDuration < 0.14)))
+            (fastStrokeElapsed < 0.45 ||
+             (fastStrokeElapsed < 1.15 && (airborneHoverSpeedPtPerSec > 50 || settledDuration < 0.14)))
         let anyCanvasDrawTouch = activePencil != nil || activeFormsTouch != nil ||
             activeTableDrawTouch != nil || activeStickyNoteDrawTouch != nil ||
             lassoTouch != nil || transformTouch != nil
@@ -26324,9 +26251,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             !suppressPreview && !inFastStrokeCooldown && allowedPreviewSurface &&
             ((activePencil != nil && tool == .eraser) ||
              (hoverPreviewEnabled && hoverActive && !anyCanvasDrawTouch))
-        if inFastStrokeCooldown && hoverPreviewEnabled && hoverActive && !suppressPreview && !anyCanvasDrawTouch && allowedPreviewSurface {
+        if inFastStrokeCooldown && hoverPreviewEnabled && hoverActive && !suppressPreview && !anyCanvasDrawTouch && allowedPreviewSurface && airborneHoverSpeedPtPerSec <= 50 {
             if hoverRevealWorkItem == nil {
-                let delay = max(0.06, min(0.24, max(0.48 - fastStrokeElapsed, 0.14 - settledDuration)))
+                let delay = max(0.05, min(0.24, max(0.45 - fastStrokeElapsed, 0.14 - settledDuration)))
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.hoverRevealWorkItem = nil
@@ -26335,7 +26262,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hoverRevealWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
             }
-        } else if !inFastStrokeCooldown {
+        } else {
             hoverRevealWorkItem?.cancel()
             hoverRevealWorkItem = nil
         }
@@ -26378,8 +26305,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.fountainRounding = mainOptions.subtype.rounding
                 previewOverlay.fountainPressure = mainOptions.subtype.pressure
                 previewOverlay.fountainForce = fountainHoverForce
-                let activeNibRoll = AppSettingsStore.shared.pencilProBarrelRollEnabled ? currentNibRoll : 0
-        previewOverlay.fountainRoll = mainOptions.subtype.fountainRotation ? -activeNibRoll : 0
+                previewOverlay.fountainRoll = mainOptions.subtype.fountainRotation ? -currentNibRoll : 0
                 previewOverlay.fountainSharpness = mainOptions.subtype.sharpness
                 previewOverlay.pencilAltitude = hoverOverlay.altitude
                 previewOverlay.pencilAzimuth = hoverOverlay.azimuth
@@ -26391,10 +26317,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 previewOverlay.markerRectangular = tool == .highlighter &&
                     penSettings.options(.marker).activeKind == "rounded"
                 let rotationFamily: PenFamily = tool == .tape ? .tape : .marker
-        let rotateNib: Bool = AppSettingsStore.shared.pencilProBarrelRollEnabled &&
-            penSettings.options(rotationFamily).reactToRotation
-        let baseRoll: CGFloat = previewOverlay.markerRectangular ? .pi / 2 : 0
-        previewOverlay.nibRoll = (rotateNib ? -activeNibRoll : 0) + baseRoll
+                let rotateNib: Bool = penSettings.options(rotationFamily).reactToRotation
+                let baseRoll: CGFloat = previewOverlay.markerRectangular ? .pi / 2 : 0
+                previewOverlay.nibRoll = (rotateNib ? -currentNibRoll : 0) + baseRoll
                 let palette = penSettings.options(activePenFamily)
                 let selectedHex = palette.colors[palette.activeColor]
                 previewOverlay.inkColor = PenPalette.color(selectedHex)
@@ -26415,17 +26340,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             previewOverlay.layer.removeAllAnimations()
             previewOverlay.alpha = 0
             previewTargetVisible = false
+        } else if showPreview {
+            previewOverlay.layer.removeAllAnimations()
+            previewOverlay.alpha = 1
+            previewTargetVisible = true
         } else if previewTargetVisible != showPreview {
             previewTargetVisible = showPreview
-            UIView.animate(withDuration: showPreview ? 0.28 : 0.40,
+            UIView.animate(withDuration: 0.22,
                            delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.previewOverlay.alpha = showPreview ? 1 : 0
+                self.previewOverlay.alpha = 0
             }
         }
 
         let toolbarPoint = bar2ScrollView.convert(position, from: self)
         let inBar2Viewport = !isBar2CompactScroll || bar2ScrollView.bounds.contains(toolbarPoint)
-        let allowBarHover = hoverMasterEnabled && hoverActive && activePencil == nil && !modalOpen && inBar2Viewport
+        let allowBarHover = hoverActive && activePencil == nil && !modalOpen && inBar2Viewport
         let lassoHovered = allowBarHover && lassoButton.frame.contains(toolbarPoint)
         let penHovered = allowBarHover && penButton.frame.contains(toolbarPoint)
         let eraserHovered = allowBarHover && eraserButton.frame.contains(toolbarPoint)
@@ -26526,7 +26455,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Do not gate the shadow on a NONZERO roll: a perfectly upright
         // Pencil Pro reports zero roll and otherwise loses its shadow forever.
         let showShadow = !suppressHoverUntilLift &&
-            ((hoverShadowEnabled && (hoverActive || shadowContact)) || activePencil != nil)
+            (hoverActive || activePencil != nil || shadowContact)
         if showShadow {
             hoverOverlay.showShadow = true
             hoverOverlay.setNeedsDisplay()
@@ -27022,7 +26951,6 @@ extension NotebookView: UIPencilInteractionDelegate {
     }
 
     private func squeezeFeedback(pencil: Bool) {
-        guard !pencil || AppSettingsStore.shared.pencilProHapticsEnabled else { return }
         if pencil, #available(iOS 17.5, *) {
             let pt = squeezeRing.convert(CGPoint(x: squeezeRing.bounds.midX,
                                                  y: squeezeRing.bounds.midY), to: self)
@@ -27342,30 +27270,12 @@ extension NotebookView: UIPencilInteractionDelegate {
         // V99 (#7): Never open or interact with the Squeeze Bar while a large modal window is open.
         guard !isReadOnlyMode, !hasActiveModalWindow else { return }
         AppSettingsStore.shared.recordApplePencilInputIfNeeded()
-        guard AppSettingsStore.shared.pencilProSqueezeEnabled else { return }
-        guard UIPencilInteraction.preferredSqueezeAction == .showContextualPalette else { return }
         if squeeze.phase == .began { squeezeArmed = true }
         else if squeeze.phase == .ended {
             if squeezeArmed { squeezeArmed = false; return }
         } else { return }
-        if !squeezeRing.isHidden { hideSqueezeRing(); return }
-        let location = squeeze.hoverPose?.location ??
-            (hasSeenPencilHover ? hoverOverlay.location : CGPoint(x: bounds.midX, y: bounds.midY))
-        // V106 (#9): Dismiss Objects / Images / popovers restoring the previously active
-        // drawing tool FIRST, then sync Squeeze Ring highlights to that restored tool!
-        dismissAllOpenPopovers(animated: false, restorePreparedTool: true)
-        syncSqueezeRingState()
-        squeezeRing.direction = hoverOverlay.azimuth
-        squeezeRing.resetButtonStates()
-        positionSqueezeRing(at: location)
-        squeezeRing.setNeedsLayout()
-        squeezeRing.layoutIfNeeded()
-        squeezeRing.layer.removeAllAnimations()
-        squeezeRing.alpha = 0
-        squeezeRing.isHidden = false
-        bringSubviewToFront(squeezeRing)
-        bringSubviewToFront(hoverOverlay) // Only the Pencil shadow covers it.
-        UIView.animate(withDuration: 0.11) { self.squeezeRing.alpha = 1 }
+        performPencilAction(AppSettingsStore.shared.pencilProSqueezeAction,
+                            hoverLocation: squeeze.hoverPose?.location)
     }
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction,
@@ -27638,7 +27548,11 @@ private final class FingerCanvasScrollView: UIScrollView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return nil }
         if !allowsPencilScrolling, let touches = event?.allTouches,
-           touches.contains(where: { $0.type == .pencil }) { return nil }
+           touches.contains(where: {
+               $0.type == .pencil ||
+               (shouldTreatDirectTouchAsStylus?($0, event) ?? false) ||
+               (shouldIgnorePalmTouch?($0, event) ?? false)
+           }) { return nil }
         // V91 (#40): Never swallow a 2-finger pinch inside a Lasso selection —
         // let UIScrollView handle native 2-finger zoom directly!
         let activeDirectCount = event?.allTouches?.filter {
@@ -30058,12 +29972,10 @@ extension NotebookView: UITextViewDelegate {
         }
         if isDeleting != tableDeleteHapticActive {
             tableDeleteHapticActive = isDeleting
-            if AppSettingsStore.shared.pencilProHapticsEnabled {
-                if #available(iOS 17.5, *) {
-                    canvasFeedback.alignmentOccurred(at: badgePt ?? loc)
-                } else {
-                    legacyFeedback.selectionChanged()
-                }
+            if #available(iOS 17.5, *) {
+                canvasFeedback.alignmentOccurred(at: badgePt ?? loc)
+            } else {
+                legacyFeedback.selectionChanged()
             }
         }
         selectionOverlay.tableDeleteHighlightRect = outcome.deleteHighlightRect
@@ -31031,16 +30943,21 @@ extension NotebookView: UITextViewDelegate {
                 let now = CACurrentMediaTime()
                 if let prevPt = self.lastAirborneHoverPoint, self.lastAirborneHoverTime > 0 {
                     let dt = now - self.lastAirborneHoverTime
+                    let dist = hypot(ptInSelf.x - prevPt.x, ptInSelf.y - prevPt.y)
                     if dt > 0.001 && dt < 0.25 {
-                        let instantSpeed = hypot(ptInSelf.x - prevPt.x, ptInSelf.y - prevPt.y) / CGFloat(dt)
+                        let instantSpeed = dist / CGFloat(dt)
                         self.airborneHoverSpeedPtPerSec = self.airborneHoverSpeedPtPerSec * 0.45 + instantSpeed * 0.55
                     } else if dt >= 0.25 {
-                        self.airborneHoverSpeedPtPerSec *= CGFloat(exp(-dt / 0.14))
+                        if (now - self.lastNonEraserPencilEndTime) < 0.65 && dist > 6 {
+                            self.airborneHoverSpeedPtPerSec = max(120, dist / max(0.05, CGFloat(dt)))
+                        } else {
+                            self.airborneHoverSpeedPtPerSec = 0
+                        }
                     }
                 } else {
                     self.airborneHoverSpeedPtPerSec = 0
                 }
-                if self.airborneHoverSpeedPtPerSec <= 55 {
+                if self.airborneHoverSpeedPtPerSec <= 45 {
                     if self.lastAirborneStillTime == 0 { self.lastAirborneStillTime = now }
                 } else {
                     self.lastAirborneStillTime = 0
