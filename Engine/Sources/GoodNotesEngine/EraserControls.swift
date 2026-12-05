@@ -255,7 +255,7 @@ public final class RoundedActionButton: AccessoryButton {
     @objc private func handleButtonHover(_ recognizer: UIHoverGestureRecognizer) {
         isPencilHovered = recognizer.state == .began || recognizer.state == .changed
     }
-    open override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = usesFullPillCorners ? (bounds.height / 2) : customCornerRadius
         // V155 (P6): with `swatchBeforeValue` the circle travels to the value
@@ -322,7 +322,7 @@ public final class FittedIconButton: AccessoryButton {
     public func setArtwork(_ image: UIImage?) {
         glyph.image = image?.withRenderingMode(.alwaysOriginal)
     }
-    open override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         let available = max(0, bounds.width - iconTrailingSpace)
         let size = min(iconSize, available, bounds.height - 6)
@@ -364,7 +364,7 @@ public final class EraserModeButton: AccessoryButton {
         accessibilityLabel = "Radierertyp: \(mode.title)"
     }
 
-    open override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         if compact {
             // Side docks: icon and arrow sit beside each other in one square.
@@ -409,7 +409,7 @@ public final class EraserModeChoice: AccessoryButton {
         accessibilityTraits = selected ? [.button, .selected] : .button
     }
 
-    open override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         glyph.frame = CGRect(x: (bounds.width - 58) / 2, y: 12, width: 58, height: 58)
         caption.frame = CGRect(x: 4, y: bounds.height - 32, width: bounds.width - 8, height: 25)
@@ -422,7 +422,7 @@ public final class EraserSizeButton: UIButton {
     public let index: Int
     public let diameter: CGFloat
     public var isSelectedSize = false { didSet { setNeedsDisplay() } }
-    open var isPencilHovered = false { didSet { setNeedsDisplay() } }
+    public var isPencilHovered = false { didSet { setNeedsDisplay() } }
     public var wasPressedByPencil = false
 
     public init(index: Int, diameter: CGFloat) {
@@ -438,12 +438,12 @@ public final class EraserSizeButton: UIButton {
 
     public required init?(coder: NSCoder) { fatalError("Use init(index:diameter:)") }
 
-    open override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         super.touchesBegan(touches, with: event)
     }
 
-    open override var isHighlighted: Bool { didSet { setNeedsDisplay() } }
+    public override var isHighlighted: Bool { didSet { setNeedsDisplay() } }
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         let r = max(14, min(diameter, min(bounds.width, bounds.height)) * 0.5)
@@ -736,7 +736,7 @@ public final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
                                  y: layer.position.y + new.y - old.y)
         layer.anchorPoint = anchor
     }
-    open override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         if isBottomSheet {
             let r: CGFloat = 24
@@ -1012,7 +1012,7 @@ public class GlassCloseButton: UIButton {
         configuration = style
     }
 
-    open override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         super.touchesBegan(touches, with: event)
     }
@@ -1035,7 +1035,7 @@ public final class OutsidePopoverTouch: UIGestureRecognizer {
     public var outsideTouch: ((UITouch, CGPoint) -> Void)?
     public var outsideTouchMoved: ((UITouch, CGPoint) -> Void)?
 
-    open override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         for touch in touches { outsideTouch?(touch, touch.location(in: view)) }
     }
 
@@ -1075,7 +1075,7 @@ public final class PencilSwitch: UIControl {
         updateAppearance(animated: false)
     }
     public required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-    open override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         track.frame = bounds.insetBy(dx: 1, dy: 1)
         track.layer.cornerRadius = track.bounds.height / 2
@@ -1156,7 +1156,7 @@ public final class HistoryScrubRecognizer: UIPanGestureRecognizer, UIGestureReco
         ]
     }
 
-    open override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
         if let first = touches.first {
             initialLocationInView = first.location(in: view)
@@ -1315,7 +1315,7 @@ public final class LassoModeChoice: AccessoryButton {
         caption.textColor = selected ? .white : AppTheme.ink
         accessibilityTraits = selected ? [.button, .selected] : .button
     }
-    open override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         glyph.frame = CGRect(x: (bounds.width - 55) / 2, y: 8, width: 55, height: 55)
         caption.frame = CGRect(x: 4, y: bounds.height - 29, width: bounds.width - 8, height: 24)
@@ -1365,7 +1365,7 @@ public final class PreparedBarButton: AccessoryButton {
         addTarget(self, action: #selector(activate), for: .touchUpInside)
     }
     public required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-    open override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         if let customFlash = pressFlashSize {
             pressFlash.frame = CGRect(x: (bounds.width - customFlash) / 2,
@@ -1387,13 +1387,13 @@ public final class PreparedBarButton: AccessoryButton {
                              y: (bounds.height - size) / 2 - (iconSize < 22 ? 2 : 0),
                              width: size, height: size)
     }
-    open override var isPencilHovered: Bool {
+    public override var isPencilHovered: Bool {
         didSet {
             if isPencilHovered && !oldValue { onHoverEntry?(self) }
             updateHalo()
         }
     }
-    open override var isHighlighted: Bool { didSet { updateHalo() } }
+    public override var isHighlighted: Bool { didSet { updateHalo() } }
     private func updateHalo() {
         let show = !suppressHoverHalo && (isPencilHovered || isHighlighted)
         UIView.animate(withDuration: 0.13, delay: 0,
@@ -1418,7 +1418,7 @@ public final class PreparedBarButton: AccessoryButton {
 // UIKit can leave a button's pressed state on-screen after dismissing a menu
 // without choosing an action. Never persist that temporary dark surface.
 public final class TransientMenuButton: AccessoryButton {
-    open override var isHighlighted: Bool {
+    public override var isHighlighted: Bool {
         didSet {
             guard isHighlighted else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
