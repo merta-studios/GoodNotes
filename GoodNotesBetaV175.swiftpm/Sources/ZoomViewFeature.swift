@@ -1,5 +1,4 @@
 import UIKit
-import GoodNotesEngine
 
 // MARK: - V104 (#16): Zoom View Mode ("Zoom Ansicht Modus")
 // Complete bottom zoom writing deck + upper overview green target box & vertical margin guide.

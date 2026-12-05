@@ -22,15 +22,9 @@ let package = Package(
             additionalInfoPlistContentFilePath: "Info.plist"
         )
     ],
-    dependencies: [
-        .package(url: "https://github.com/merta-studios/GoodNotes.git", branch: "main")
-    ],
     targets: [
         .executableTarget(
             name: "AppModule",
-            dependencies: [
-                .product(name: "GoodNotesEngine", package: "GoodNotes")
-            ],
             path: ".",
             resources: [.process("Resources/ToolIcons.xcassets")]
         )
