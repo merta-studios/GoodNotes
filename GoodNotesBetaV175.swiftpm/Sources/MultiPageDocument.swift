@@ -689,9 +689,19 @@ enum PassivePageRenderer {
                 guard pageScreenRect.intersects(CGRect(origin: .zero, size: outputSize)) else { continue }
 
                 // Page sheet template clipped cleanly to page bounds
+                // Draw in canonical 720pt reference width and scale into pageScreenRect so
+                // line/dot thicknesses match the live Zoom Area template view identically.
                 ctx.saveGState()
-                PageTemplateRenderer.draw(template: pages[pIdx].template, in: ctx, frame: pageScreenRect)
                 ctx.clip(to: pageScreenRect)
+                let refW: CGFloat = 720.0
+                let refH = refW * (pageScreenRect.height / max(0.001, pageScreenRect.width))
+                ctx.saveGState()
+                ctx.translateBy(x: pageScreenRect.minX, y: pageScreenRect.minY)
+                ctx.scaleBy(x: pageScreenRect.width / refW, y: pageScreenRect.height / refH)
+                PageTemplateRenderer.draw(template: pages[pIdx].template,
+                                          in: ctx,
+                                          frame: CGRect(x: 0, y: 0, width: refW, height: refH))
+                ctx.restoreGState()
 
                 let strokes = pages[pIdx].strokes
                 if !strokes.isEmpty {
