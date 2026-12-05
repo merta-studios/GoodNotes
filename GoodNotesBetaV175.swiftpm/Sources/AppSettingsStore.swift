@@ -44,38 +44,40 @@ enum StylusSensitivity: String, CaseIterable {
     }
 }
 
-enum PencilDoubleTapAction: String, CaseIterable {
-    case switchEraser = "switchEraser"
-    case switchLastTool = "switchLastTool"
-    case off = "off"
+enum PencilActionOption: String, CaseIterable {
+    case none = "none"
+    case switchEraserAndLastTool = "switchEraserAndLastTool"
+    case switchLassoAndLastTool = "switchLassoAndLastTool"
+    case undo = "undo"
+    case showToolPalette = "showToolPalette"
 
     var title: String {
         switch self {
-        case .switchEraser: return "Zwischen Werkzeug & Radierer wechseln"
-        case .switchLastTool: return "Zuletzt genutztes Werkzeug"
-        case .off: return "Aus"
+        case .none: return "Keine Aktion"
+        case .switchEraserAndLastTool: return "Zwischen Radierer und letztem Werkzeug wechseln"
+        case .switchLassoAndLastTool: return "Zwischen Lasso und letztem Werkzeug wechseln"
+        case .undo: return "Rückgängig"
+        case .showToolPalette: return "Werkzeugpalette einblenden"
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .switchEraser: return "Radierer"
-        case .switchLastTool: return "Letztes Werkzeug"
-        case .off: return "Aus"
+        case .none: return "Keine Aktion"
+        case .switchEraserAndLastTool: return "Radierer"
+        case .switchLassoAndLastTool: return "Lasso"
+        case .undo: return "Rückgängig"
+        case .showToolPalette: return "Werkzeugpalette"
         }
     }
-}
 
-enum SqueezePaletteDirection: String, CaseIterable {
-    case auto = "auto"
-    case rightHanded = "rightHanded"
-    case leftHanded = "leftHanded"
-
-    var title: String {
-        switch self {
-        case .auto: return "Automatisch (Stiftneigung)"
-        case .rightHanded: return "Rechtshänder (Links öffnen)"
-        case .leftHanded: return "Linkshänder (Rechts öffnen)"
+    static func migrateLegacyDoubleTap(_ raw: String) -> PencilActionOption? {
+        if let direct = PencilActionOption(rawValue: raw) { return direct }
+        switch raw {
+        case "switchEraser": return .switchEraserAndLastTool
+        case "switchLastTool": return .switchLassoAndLastTool
+        case "off": return PencilActionOption.none
+        default: return nil
         }
     }
 }
@@ -262,19 +264,15 @@ final class AppSettingsStore {
     static let shared = AppSettingsStore()
     static let didChangeNotification = Notification.Name("AppSettingsStoreDidChange")
     static let toolbarLayoutDidChangeNotification = Notification.Name("AppSettingsStoreToolbarLayoutDidChange")
+    static let didResetAllSettingsNotification = Notification.Name("AppSettingsStoreDidResetAllSettings")
 
     private enum Keys {
         static let lassoPencilProRotation = "goodnotes.pencilRotationEnabled"
         static let stylusInputMode = "goodnotes.settings.stylusInputMode"
         static let stylusSensitivity = "goodnotes.settings.stylusSensitivity"
-        static let pencilHoverEnabled = "goodnotes.settings.pencilHoverEnabled"
-        static let pencilHoverShadowEnabled = "goodnotes.settings.pencilHoverShadowEnabled"
         static let pencilHoverToolPreviewEnabled = "goodnotes.settings.pencilHoverToolPreviewEnabled"
         static let pencilDoubleTapAction = "goodnotes.settings.pencilDoubleTapAction"
-        static let pencilProSqueezeEnabled = "goodnotes.settings.pencilProSqueezeEnabled"
-        static let pencilProBarrelRollEnabled = "goodnotes.settings.pencilProBarrelRollEnabled"
-        static let pencilProHapticsEnabled = "goodnotes.settings.pencilProHapticsEnabled"
-        static let squeezePaletteDirection = "goodnotes.settings.squeezePaletteDirection"
+        static let pencilProSqueezeAction = "goodnotes.settings.pencilProSqueezeAction"
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
         static let visibleNormalTools = "goodnotes.toolbar.visibleNormalTools"
         static let visibleAccessoryTools = "goodnotes.toolbar.visibleAccessoryTools"
@@ -298,22 +296,6 @@ final class AppSettingsStore {
         }
     }
 
-    var pencilHoverEnabled: Bool {
-        didSet {
-            guard oldValue != pencilHoverEnabled else { return }
-            defaults.set(pencilHoverEnabled, forKey: Keys.pencilHoverEnabled)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-        }
-    }
-
-    var pencilHoverShadowEnabled: Bool {
-        didSet {
-            guard oldValue != pencilHoverShadowEnabled else { return }
-            defaults.set(pencilHoverShadowEnabled, forKey: Keys.pencilHoverShadowEnabled)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-        }
-    }
-
     var pencilHoverToolPreviewEnabled: Bool {
         didSet {
             guard oldValue != pencilHoverToolPreviewEnabled else { return }
@@ -322,7 +304,7 @@ final class AppSettingsStore {
         }
     }
 
-    var pencilDoubleTapAction: PencilDoubleTapAction {
+    var pencilDoubleTapAction: PencilActionOption {
         didSet {
             guard oldValue != pencilDoubleTapAction else { return }
             defaults.set(pencilDoubleTapAction.rawValue, forKey: Keys.pencilDoubleTapAction)
@@ -330,34 +312,10 @@ final class AppSettingsStore {
         }
     }
 
-    var pencilProSqueezeEnabled: Bool {
+    var pencilProSqueezeAction: PencilActionOption {
         didSet {
-            guard oldValue != pencilProSqueezeEnabled else { return }
-            defaults.set(pencilProSqueezeEnabled, forKey: Keys.pencilProSqueezeEnabled)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-        }
-    }
-
-    var pencilProBarrelRollEnabled: Bool {
-        didSet {
-            guard oldValue != pencilProBarrelRollEnabled else { return }
-            defaults.set(pencilProBarrelRollEnabled, forKey: Keys.pencilProBarrelRollEnabled)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-        }
-    }
-
-    var pencilProHapticsEnabled: Bool {
-        didSet {
-            guard oldValue != pencilProHapticsEnabled else { return }
-            defaults.set(pencilProHapticsEnabled, forKey: Keys.pencilProHapticsEnabled)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-        }
-    }
-
-    var squeezePaletteDirection: SqueezePaletteDirection {
-        didSet {
-            guard oldValue != squeezePaletteDirection else { return }
-            defaults.set(squeezePaletteDirection.rawValue, forKey: Keys.squeezePaletteDirection)
+            guard oldValue != pencilProSqueezeAction else { return }
+            defaults.set(pencilProSqueezeAction.rawValue, forKey: Keys.pencilProSqueezeAction)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -411,29 +369,19 @@ final class AppSettingsStore {
         } else {
             self.stylusSensitivity = .medium
         }
-        self.pencilHoverEnabled = defaults.object(forKey: Keys.pencilHoverEnabled) == nil
-            ? true : defaults.bool(forKey: Keys.pencilHoverEnabled)
-        self.pencilHoverShadowEnabled = defaults.object(forKey: Keys.pencilHoverShadowEnabled) == nil
-            ? true : defaults.bool(forKey: Keys.pencilHoverShadowEnabled)
         self.pencilHoverToolPreviewEnabled = defaults.object(forKey: Keys.pencilHoverToolPreviewEnabled) == nil
             ? true : defaults.bool(forKey: Keys.pencilHoverToolPreviewEnabled)
         if let rawDT = defaults.string(forKey: Keys.pencilDoubleTapAction),
-           let dt = PencilDoubleTapAction(rawValue: rawDT) {
+           let dt = PencilActionOption.migrateLegacyDoubleTap(rawDT) {
             self.pencilDoubleTapAction = dt
         } else {
-            self.pencilDoubleTapAction = .switchEraser
+            self.pencilDoubleTapAction = .switchEraserAndLastTool
         }
-        self.pencilProSqueezeEnabled = defaults.object(forKey: Keys.pencilProSqueezeEnabled) == nil
-            ? true : defaults.bool(forKey: Keys.pencilProSqueezeEnabled)
-        self.pencilProBarrelRollEnabled = defaults.object(forKey: Keys.pencilProBarrelRollEnabled) == nil
-            ? true : defaults.bool(forKey: Keys.pencilProBarrelRollEnabled)
-        self.pencilProHapticsEnabled = defaults.object(forKey: Keys.pencilProHapticsEnabled) == nil
-            ? true : defaults.bool(forKey: Keys.pencilProHapticsEnabled)
-        if let rawDir = defaults.string(forKey: Keys.squeezePaletteDirection),
-           let dir = SqueezePaletteDirection(rawValue: rawDir) {
-            self.squeezePaletteDirection = dir
+        if let rawSq = defaults.string(forKey: Keys.pencilProSqueezeAction),
+           let sq = PencilActionOption(rawValue: rawSq) {
+            self.pencilProSqueezeAction = sq
         } else {
-            self.squeezePaletteDirection = .auto
+            self.pencilProSqueezeAction = .showToolPalette
         }
         if let raw = defaults.string(forKey: Keys.stylusInputMode),
            let mode = StylusInputMode(rawValue: raw) {
@@ -471,6 +419,30 @@ final class AppSettingsStore {
     func disconnectApplePencil() {
         guard stylusInputMode != .otherStylus else { return }
         stylusInputMode = .otherStylus
+    }
+
+    func resetAllSettings() {
+        if let bundleID = Bundle.main.bundleIdentifier {
+            defaults.removePersistentDomain(forName: bundleID)
+        }
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("goodnotes.") {
+            defaults.removeObject(forKey: key)
+        }
+        defaults.synchronize()
+
+        lassoPencilProRotationEnabled = true
+        stylusSensitivity = .medium
+        pencilHoverToolPreviewEnabled = true
+        pencilDoubleTapAction = .switchEraserAndLastTool
+        pencilProSqueezeAction = .showToolPalette
+        stylusInputMode = .otherStylus
+        selectedExportFormat = .pdf
+        visibleNormalTools = Bar2NormalTool.defaultOrder
+        visibleAccessoryTools = Bar2AccessoryTool.defaultOrder
+
+        NotificationCenter.default.post(name: Self.didResetAllSettingsNotification, object: self)
+        NotificationCenter.default.post(name: Self.toolbarLayoutDidChangeNotification, object: self)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
     private func persistToolbarLayout() {

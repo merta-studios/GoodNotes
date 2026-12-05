@@ -342,6 +342,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         outlineScrollView.backgroundColor = .clear
         outlineScrollView.alwaysBounceVertical = true
         outlineScrollView.showsVerticalScrollIndicator = true
+        outlineScrollView.delaysContentTouches = false
+        outlineScrollView.canCancelContentTouches = true
         outlineScrollView.isHidden = true
         outlineBodyContainer.addSubview(outlineScrollView)
 
@@ -2528,10 +2530,12 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
            menuButton.frame.insetBy(dx: -8, dy: -8).contains(pt) {
             return
         }
+        flashEpoch &+= 1
         isHovered = false
         isFlashingTap = false
         isPressedDown = true
-        updateHighlightState(animated: true)
+        activeHighlightView.layer.removeAllAnimations()
+        updateHighlightState(animated: false)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
