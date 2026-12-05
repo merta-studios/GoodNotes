@@ -1,4 +1,5 @@
 import UIKit
+import GoodNotesEngine
 
 // Pass-through overlay: all selection geometry is in normalized paper coordinates.
 // It is clipped to the paper and lives below the toolbars and their popovers.

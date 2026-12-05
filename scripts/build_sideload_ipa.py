@@ -116,6 +116,9 @@ def generate_xcodeproj(
     if not swift_files:
         raise SystemExit(f"No .swift files found in {sources_dir}")
 
+    engine_dir = (ROOT / "Engine" / "Sources" / "GoodNotesEngine").resolve()
+    engine_files = sorted(p.resolve() for p in engine_dir.rglob("*.swift")) if engine_dir.is_dir() else []
+
     xcassets = (swiftpm_dir / "Resources" / "ToolIcons.xcassets").resolve()
     if not xcassets.is_dir():
         raise SystemExit(f"Missing asset catalog: {xcassets}")
@@ -134,19 +137,29 @@ def generate_xcodeproj(
     project_id = pbx_id("PBXProject")
     main_group_id = pbx_id("PBXGroup:main")
     sources_group_id = pbx_id("PBXGroup:sources")
+    engine_group_id = pbx_id("PBXGroup:engine")
     resources_group_id = pbx_id("PBXGroup:resources")
     products_group_id = pbx_id("PBXGroup:products")
     product_ref_id = pbx_id("PBXFileReference:product")
+    engine_product_ref_id = pbx_id("PBXFileReference:engine_product")
     target_id = pbx_id("PBXNativeTarget:app")
+    engine_target_id = pbx_id("PBXNativeTarget:engine")
+    engine_dep_id = pbx_id("PBXTargetDependency:engine")
+    engine_proxy_id = pbx_id("PBXContainerItemProxy:engine")
+    engine_link_bf_id = pbx_id("PBXBuildFile:engine_link")
     sources_phase_id = pbx_id("PBXSourcesBuildPhase")
+    engine_sources_phase_id = pbx_id("PBXSourcesBuildPhase:engine")
     frameworks_phase_id = pbx_id("PBXFrameworksBuildPhase")
     resources_phase_id = pbx_id("PBXResourcesBuildPhase")
     proj_cfg_list_id = pbx_id("XCConfigurationList:project")
     target_cfg_list_id = pbx_id("XCConfigurationList:target")
+    engine_cfg_list_id = pbx_id("XCConfigurationList:engine")
     proj_debug_id = pbx_id("XCBuildConfiguration:project:Debug")
     proj_release_id = pbx_id("XCBuildConfiguration:project:Release")
     target_debug_id = pbx_id("XCBuildConfiguration:target:Debug")
     target_release_id = pbx_id("XCBuildConfiguration:target:Release")
+    engine_debug_id = pbx_id("XCBuildConfiguration:engine:Debug")
+    engine_release_id = pbx_id("XCBuildConfiguration:engine:Release")
     xcassets_ref_id = pbx_id("PBXFileReference:xcassets")
     xcassets_bf_id = pbx_id("PBXBuildFile:xcassets")
     info_plist_ref_id = pbx_id("PBXFileReference:infoplist")
@@ -155,6 +168,8 @@ def generate_xcodeproj(
     file_refs_lines: list[str] = []
     source_group_children: list[str] = []
     source_phase_files: list[str] = []
+    engine_group_children: list[str] = []
+    engine_phase_files: list[str] = []
 
     for sf in swift_files:
         ref_id = pbx_id(f"PBXFileReference:swift:{sf}")
@@ -172,6 +187,22 @@ def generate_xcodeproj(
         source_group_children.append(f"\t\t\t\t{ref_id} /* {name} */,")
         source_phase_files.append(f"\t\t\t\t{bf_id} /* {name} in Sources */,")
 
+    for sf in engine_files:
+        ref_id = pbx_id(f"PBXFileReference:engine:{sf}")
+        bf_id = pbx_id(f"PBXBuildFile:engine:{sf}")
+        name = sf.name
+        escaped_path = str(sf).replace("\\", "\\\\").replace('"', '\\"')
+        file_refs_lines.append(
+            f'\t\t{ref_id} /* {name} */ = {{isa = PBXFileReference; '
+            f'lastKnownFileType = sourcecode.swift; name = "{name}"; '
+            f'path = "{escaped_path}"; sourceTree = "<absolute>"; }};'
+        )
+        build_files_lines.append(
+            f"\t\t{bf_id} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {ref_id} /* {name} */; }};"
+        )
+        engine_group_children.append(f"\t\t\t\t{ref_id} /* {name} */,")
+        engine_phase_files.append(f"\t\t\t\t{bf_id} /* {name} in Sources */,")
+
     escaped_assets = str(xcassets).replace("\\", "\\\\").replace('"', '\\"')
     escaped_plist = str(info_plist).replace("\\", "\\\\").replace('"', '\\"')
 
@@ -186,6 +217,16 @@ def generate_xcodeproj(
         f'explicitFileType = wrapper.application; includeInIndex = 0; '
         f'path = "{app_name}.app"; sourceTree = BUILT_PRODUCTS_DIR; }};',
     ])
+    if engine_files:
+        file_refs_lines.append(
+            f'\t\t{engine_product_ref_id} /* libGoodNotesEngine.a */ = {{isa = PBXFileReference; '
+            f'explicitFileType = archive.ar; includeInIndex = 0; '
+            f'path = "libGoodNotesEngine.a"; sourceTree = BUILT_PRODUCTS_DIR; }};'
+        )
+        build_files_lines.append(
+            f"\t\t{engine_link_bf_id} /* libGoodNotesEngine.a in Frameworks */ = "
+            f"{{isa = PBXBuildFile; fileRef = {engine_product_ref_id} /* libGoodNotesEngine.a */; }};"
+        )
     build_files_lines.append(
         f"\t\t{xcassets_bf_id} /* ToolIcons.xcassets in Resources */ = "
         f"{{isa = PBXBuildFile; fileRef = {xcassets_ref_id} /* ToolIcons.xcassets */; }};"
@@ -194,6 +235,7 @@ def generate_xcodeproj(
     def target_settings(is_release: bool) -> str:
         opt = "-O" if is_release else "-Onone"
         comp_mode = "wholemodule" if is_release else "singlefile"
+        extra = ['\t\t\t\tSWIFT_INCLUDE_PATHS = ("$(inherited)", "$(BUILT_PRODUCTS_DIR)");'] if engine_files else []
         return "\n".join([
             f'\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;',
             f'\t\t\t\tASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = "";',
@@ -218,7 +260,123 @@ def generate_xcodeproj(
             f'\t\t\t\tSWIFT_OPTIMIZATION_LEVEL = "{opt}";',
             f'\t\t\t\tSWIFT_VERSION = 5.0;',
             f'\t\t\t\tTARGETED_DEVICE_FAMILY = "2";',
+            *extra,
         ])
+
+    def engine_settings(is_release: bool) -> str:
+        opt = "-O" if is_release else "-Onone"
+        comp_mode = "wholemodule" if is_release else "singlefile"
+        return "\n".join([
+            f'\t\t\t\tCLANG_ENABLE_MODULES = YES;',
+            f'\t\t\t\tCODE_SIGN_IDENTITY = "";',
+            f'\t\t\t\tCODE_SIGNING_ALLOWED = NO;',
+            f'\t\t\t\tCODE_SIGNING_REQUIRED = NO;',
+            f'\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;',
+            f'\t\t\t\tPRODUCT_NAME = "GoodNotesEngine";',
+            f'\t\t\t\tSDKROOT = iphoneos;',
+            f'\t\t\t\tSKIP_INSTALL = YES;',
+            f'\t\t\t\tSUPPORTED_PLATFORMS = "iphoneos";',
+            f'\t\t\t\tSWIFT_COMPILATION_MODE = {comp_mode};',
+            f'\t\t\t\tSWIFT_OPTIMIZATION_LEVEL = "{opt}";',
+            f'\t\t\t\tSWIFT_VERSION = 5.0;',
+            f'\t\t\t\tTARGETED_DEVICE_FAMILY = "2";',
+        ])
+
+    engine_group_section = (
+        f"""\t\t{engine_group_id} /* GoodNotesEngine */ = {{
+\t\t\tisa = PBXGroup;
+\t\t\tchildren = (
+{chr(10).join(engine_group_children)}
+\t\t\t);
+\t\t\tname = GoodNotesEngine;
+\t\t\tsourceTree = "<group>";
+\t\t}};\n"""
+        if engine_files else ""
+    )
+    engine_target_section = (
+        f"""\t\t{engine_target_id} /* GoodNotesEngine */ = {{
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = {engine_cfg_list_id} /* Build configuration list for PBXNativeTarget "GoodNotesEngine" */;
+\t\t\tbuildPhases = (
+\t\t\t\t{engine_sources_phase_id} /* Sources */,
+\t\t\t);
+\t\t\tbuildRules = (
+\t\t\t);
+\t\t\tdependencies = (
+\t\t\t);
+\t\t\tname = "GoodNotesEngine";
+\t\t\tproductName = "GoodNotesEngine";
+\t\t\tproductReference = {engine_product_ref_id} /* libGoodNotesEngine.a */;
+\t\t\tproductType = "com.apple.product-type.library.static";
+\t\t}};\n"""
+        if engine_files else ""
+    )
+    engine_proxy_section = (
+        f"""/* Begin PBXContainerItemProxy section */
+\t\t{engine_proxy_id} /* PBXContainerItemProxy */ = {{
+\t\t\tisa = PBXContainerItemProxy;
+\t\t\tcontainerPortal = {project_id} /* Project object */;
+\t\t\tproxyType = 1;
+\t\t\tremoteGlobalIDString = {engine_target_id};
+\t\t\tremoteInfo = GoodNotesEngine;
+\t\t}};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+\t\t{engine_dep_id} /* PBXTargetDependency */ = {{
+\t\t\tisa = PBXTargetDependency;
+\t\t\ttarget = {engine_target_id} /* GoodNotesEngine */;
+\t\t\ttargetProxy = {engine_proxy_id} /* PBXContainerItemProxy */;
+\t\t}};
+/* End PBXTargetDependency section */\n\n"""
+        if engine_files else ""
+    )
+    engine_sources_phase_section = (
+        f"""\t\t{engine_sources_phase_id} /* Sources */ = {{
+\t\t\tisa = PBXSourcesBuildPhase;
+\t\t\tbuildActionMask = 2147483647;
+\t\t\tfiles = (
+{chr(10).join(engine_phase_files)}
+\t\t\t);
+\t\t\trunOnlyForDeploymentPostprocessing = 0;
+\t\t}};\n"""
+        if engine_files else ""
+    )
+    engine_cfgs_section = (
+        f"""\t\t{engine_debug_id} /* Debug */ = {{
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {{
+{engine_settings(False)}
+\t\t\t}};
+\t\t\tname = Debug;
+\t\t}};
+\t\t{engine_release_id} /* Release */ = {{
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {{
+{engine_settings(True)}
+\t\t\t}};
+\t\t\tname = Release;
+\t\t}};\n"""
+        if engine_files else ""
+    )
+    engine_cfg_list_section = (
+        f"""\t\t{engine_cfg_list_id} /* Build configuration list for PBXNativeTarget "GoodNotesEngine" */ = {{
+\t\t\tisa = XCConfigurationList;
+\t\t\tbuildConfigurations = (
+\t\t\t\t{engine_debug_id} /* Debug */,
+\t\t\t\t{engine_release_id} /* Release */,
+\t\t\t);
+\t\t\tdefaultConfigurationIsVisible = 0;
+\t\t\tdefaultConfigurationName = {configuration};
+\t\t}};\n"""
+        if engine_files else ""
+    )
+
+    fw_engine_line = f"\t\t\t\t{engine_link_bf_id} /* libGoodNotesEngine.a in Frameworks */,\n" if engine_files else ""
+    main_engine_line = f"\t\t\t\t{engine_group_id} /* GoodNotesEngine */,\n" if engine_files else ""
+    prod_engine_line = f"\t\t\t\t{engine_product_ref_id} /* libGoodNotesEngine.a */,\n" if engine_files else ""
+    dep_engine_line = f"\t\t\t\t{engine_dep_id} /* PBXTargetDependency */,\n" if engine_files else ""
+    tgt_engine_line = f"\t\t\t\t{engine_target_id} /* GoodNotesEngine */,\n" if engine_files else ""
 
     pbxproj = f"""// !$*UTF8*$!
 {{
@@ -232,7 +390,7 @@ def generate_xcodeproj(
 {chr(10).join(build_files_lines)}
 /* End PBXBuildFile section */
 
-/* Begin PBXFileReference section */
+{engine_proxy_section}/* Begin PBXFileReference section */
 {chr(10).join(file_refs_lines)}
 /* End PBXFileReference section */
 
@@ -241,7 +399,7 @@ def generate_xcodeproj(
 \t\t\tisa = PBXFrameworksBuildPhase;
 \t\t\tbuildActionMask = 2147483647;
 \t\t\tfiles = (
-\t\t\t);
+{fw_engine_line}\t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
 /* End PBXFrameworksBuildPhase section */
@@ -250,13 +408,13 @@ def generate_xcodeproj(
 \t\t{main_group_id} = {{
 \t\t\tisa = PBXGroup;
 \t\t\tchildren = (
-\t\t\t\t{sources_group_id} /* Sources */,
+{main_engine_line}\t\t\t\t{sources_group_id} /* Sources */,
 \t\t\t\t{resources_group_id} /* Resources */,
 \t\t\t\t{products_group_id} /* Products */,
 \t\t\t);
 \t\t\tsourceTree = "<group>";
 \t\t}};
-\t\t{sources_group_id} /* Sources */ = {{
+{engine_group_section}\t\t{sources_group_id} /* Sources */ = {{
 \t\t\tisa = PBXGroup;
 \t\t\tchildren = (
 {chr(10).join(source_group_children)}
@@ -277,14 +435,14 @@ def generate_xcodeproj(
 \t\t\tisa = PBXGroup;
 \t\t\tchildren = (
 \t\t\t\t{product_ref_id} /* {app_name}.app */,
-\t\t\t);
+{prod_engine_line}\t\t\t);
 \t\t\tname = Products;
 \t\t\tsourceTree = "<group>";
 \t\t}};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-\t\t{target_id} /* {app_name} */ = {{
+{engine_target_section}\t\t{target_id} /* {app_name} */ = {{
 \t\t\tisa = PBXNativeTarget;
 \t\t\tbuildConfigurationList = {target_cfg_list_id} /* Build configuration list for PBXNativeTarget "{app_name}" */;
 \t\t\tbuildPhases = (
@@ -295,7 +453,7 @@ def generate_xcodeproj(
 \t\t\tbuildRules = (
 \t\t\t);
 \t\t\tdependencies = (
-\t\t\t);
+{dep_engine_line}\t\t\t);
 \t\t\tname = "{app_name}";
 \t\t\tproductName = "{app_name}";
 \t\t\tproductReference = {product_ref_id} /* {app_name}.app */;
@@ -325,7 +483,7 @@ def generate_xcodeproj(
 \t\t\tprojectDirPath = "";
 \t\t\tprojectRoot = "";
 \t\t\ttargets = (
-\t\t\t\t{target_id} /* {app_name} */,
+{tgt_engine_line}\t\t\t\t{target_id} /* {app_name} */,
 \t\t\t);
 \t\t}};
 /* End PBXProject section */
@@ -342,7 +500,7 @@ def generate_xcodeproj(
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-\t\t{sources_phase_id} /* Sources */ = {{
+{engine_sources_phase_section}\t\t{sources_phase_id} /* Sources */ = {{
 \t\t\tisa = PBXSourcesBuildPhase;
 \t\t\tbuildActionMask = 2147483647;
 \t\t\tfiles = (
@@ -383,7 +541,7 @@ def generate_xcodeproj(
 \t\t\t}};
 \t\t\tname = Release;
 \t\t}};
-\t\t{target_debug_id} /* Debug */ = {{
+{engine_cfgs_section}\t\t{target_debug_id} /* Debug */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
 {target_settings(False)}
@@ -409,7 +567,7 @@ def generate_xcodeproj(
 \t\t\tdefaultConfigurationIsVisible = 0;
 \t\t\tdefaultConfigurationName = {configuration};
 \t\t}};
-\t\t{target_cfg_list_id} /* Build configuration list for PBXNativeTarget "{app_name}" */ = {{
+{engine_cfg_list_section}\t\t{target_cfg_list_id} /* Build configuration list for PBXNativeTarget "{app_name}" */ = {{
 \t\t\tisa = XCConfigurationList;
 \t\t\tbuildConfigurations = (
 \t\t\t\t{target_debug_id} /* Debug */,

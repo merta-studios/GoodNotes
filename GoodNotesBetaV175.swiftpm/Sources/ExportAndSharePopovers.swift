@@ -1,12 +1,7 @@
 import UIKit
+import GoodNotesEngine
 
 // MARK: - 7. Bar 2 Rightmost "..." ("Mehr") Popover (V93 / V105 #24)
-
-enum PageRotationDirection {
-    case clockwise90
-    case counterClockwise90
-    case rotate180
-}
 
 final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITextFieldDelegate {
     var onBubbleDismiss: (() -> Void)?

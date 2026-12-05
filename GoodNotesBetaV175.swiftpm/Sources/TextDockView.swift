@@ -1,4 +1,5 @@
 import UIKit
+import GoodNotesEngine
 
 /// Dropdown pill button mirroring `EraserModeButton` 1:1 so the ENTIRE button
 /// (surface + icon + label + chevron) animates its press scale atomically without
