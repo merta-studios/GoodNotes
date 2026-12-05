@@ -1178,6 +1178,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
                 bluePreviewContainer.alpha = 1
                 bluePreviewContainer.transform = .identity
             }
+            refreshAutoAdvanceReturnLines()
             return
         }
 
@@ -1653,7 +1654,14 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
     // MARK: - Apple Pencil Drawing Directly Inside Zoom Area (Palm Rest Absorbs Everything)
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches where touch.type == .pencil {
+        for touch in touches {
+            let isStylus = (touch.type == .pencil) ||
+                CapacitiveTouchClassifier.isStylusOrPencil(
+                    touch, allTouches: event?.allTouches, activeStylusTouch: activePencilTouch)
+            guard isStylus else { continue }
+            if touch.type == .pencil {
+                AppSettingsStore.shared.recordApplePencilInputIfNeeded()
+            }
             let locInZoom = touch.location(in: zoomArea)
             guard !showsDrawShapeNotice, zoomArea.bounds.contains(locInZoom) else { continue }
             // Do not intercept taps on the blue preview's own close button.
@@ -1668,7 +1676,7 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
             onPencilBeganInZoomArea?(touch, locInZoom, inBlue)
             return
         }
-        // Absorb all non-pencil touches (e.g. palm resting on palmRestView or empty zoomArea)
+        // Absorb all non-stylus touches (e.g. palm resting on palmRestView or empty zoomArea)
         // so taps in the Zoom Area never select objects or leak to the canvas behind.
     }
 

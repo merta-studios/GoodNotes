@@ -35,17 +35,170 @@ enum ExportFormatOption: String, CaseIterable {
         case .goodnotesAdvanced: return "doc.badge.gearshape"
         }
     }
+
+    var accentColor: UIColor {
+        switch self {
+        case .pdf: return .systemRed
+        case .image: return UIColor(red: 0.90, green: 0.66, blue: 0.04, alpha: 1)
+        case .goodnotes: return .systemBlue
+        case .goodnotesAdvanced: return AppTheme.penSelection
+        }
+    }
+}
+
+enum Bar2NormalTool: String, CaseIterable, Codable {
+    case pen
+    case eraser
+    case text
+    case stickers
+    case images
+    case forms
+    case note
+    case laser
+
+    static let defaultOrder: [Bar2NormalTool] = [
+        .pen, .eraser, .text, .stickers, .images, .forms, .note, .laser
+    ]
+
+    var title: String {
+        switch self {
+        case .pen: return "Stift"
+        case .eraser: return "Radierer"
+        case .text: return "Text"
+        case .stickers: return "Objekte"
+        case .images: return "Bilder"
+        case .forms: return "Formen"
+        case .note: return "Notizzettel"
+        case .laser: return "Laserpointer"
+        }
+    }
+
+    var assetName: String {
+        switch self {
+        case .pen: return "BWPen"
+        case .eraser: return "BWEraser"
+        case .text: return "BWText"
+        case .stickers: return "BWSticker"
+        case .images: return "BWImages"
+        case .forms: return "BWFormsTool"
+        case .note: return "BWNote"
+        case .laser: return "BWLaser"
+        }
+    }
+}
+
+enum Bar2AccessoryTool: String, CaseIterable, Codable {
+    case zoomView
+    case ruler
+    case table
+    case timer
+
+    static let defaultOrder: [Bar2AccessoryTool] = [
+        .zoomView, .ruler, .table, .timer
+    ]
+
+    var title: String {
+        switch self {
+        case .zoomView: return "Zoomansicht"
+        case .ruler: return "Lineal"
+        case .table: return "Tabelle"
+        case .timer: return "Zeitmesser"
+        }
+    }
+
+    var assetName: String {
+        switch self {
+        case .zoomView: return "B09ZoomView"
+        case .ruler: return "G12Ruler"
+        case .table: return "B01Table"
+        case .timer: return "G12Timer"
+        }
+    }
+}
+
+/// Discriminates capacitive third-party styli, human fingers, and palms when
+/// Apple Pencil is not active (`stylusInputMode == .otherStylus`) and all
+/// touch events arrive from UIKit as `.direct`.
+enum DirectTouchRole {
+    case stylus
+    case finger
+    case palm
+}
+
+enum CapacitiveTouchClassifier {
+    /// Touch radius threshold (in pt) below which a single `.direct` touch is
+    /// treated as a fine-tip capacitive/third-party stylus instead of a finger.
+    static let maxStylusRadius: CGFloat = 13.5
+    /// Touch radius threshold (in pt) at or above which a `.direct` contact is
+    /// treated as a palm / heel of hand and rejected from both drawing and panning.
+    static let minPalmRadius: CGFloat = 26.0
+
+    static func classify(_ touch: UITouch,
+                         allTouches: Set<UITouch>? = nil,
+                         activeStylusTouch: UITouch? = nil) -> DirectTouchRole {
+        if touch.type == .pencil { return .stylus }
+        guard AppSettingsStore.shared.stylusInputMode == .otherStylus else {
+            return .finger
+        }
+        if let activeStylusTouch, activeStylusTouch === touch {
+            return .stylus
+        }
+        let radius = touch.majorRadius
+        let effectiveLowerBound = max(0, radius - touch.majorRadiusTolerance)
+        if radius >= minPalmRadius || effectiveLowerBound >= 22.0 {
+            return .palm
+        }
+        // If a capacitive stylus stroke is already underway, any secondary `.direct`
+        // touch (such as a resting palm or accidental knuckle) is rejected as palm.
+        if activeStylusTouch != nil {
+            return .palm
+        }
+        let nonPalmDirectCount = (allTouches ?? [touch]).filter { t in
+            t.type == .direct &&
+            t.phase != .ended && t.phase != .cancelled &&
+            t.majorRadius < minPalmRadius &&
+            max(0, t.majorRadius - t.majorRadiusTolerance) < 22.0
+        }.count
+        if nonPalmDirectCount >= 2 {
+            // Two or more finger-sized touches are a pinch/pan gesture.
+            return .finger
+        }
+        if radius > 0 && radius <= maxStylusRadius {
+            return .stylus
+        }
+        return .finger
+    }
+
+    static func isStylusOrPencil(_ touch: UITouch,
+                                 allTouches: Set<UITouch>? = nil,
+                                 activeStylusTouch: UITouch? = nil) -> Bool {
+        if touch.type == .pencil { return true }
+        return classify(touch, allTouches: allTouches, activeStylusTouch: activeStylusTouch) == .stylus
+    }
+
+    static func isPalm(_ touch: UITouch,
+                       allTouches: Set<UITouch>? = nil,
+                       activeStylusTouch: UITouch? = nil) -> Bool {
+        guard touch.type == .direct,
+              AppSettingsStore.shared.stylusInputMode == .otherStylus else {
+            return false
+        }
+        return classify(touch, allTouches: allTouches, activeStylusTouch: activeStylusTouch) == .palm
+    }
 }
 
 /// App-wide persisted preferences shared across all documents and future Home screen.
 final class AppSettingsStore {
     static let shared = AppSettingsStore()
     static let didChangeNotification = Notification.Name("AppSettingsStoreDidChange")
+    static let toolbarLayoutDidChangeNotification = Notification.Name("AppSettingsStoreToolbarLayoutDidChange")
 
     private enum Keys {
         static let lassoPencilProRotation = "goodnotes.pencilRotationEnabled"
         static let stylusInputMode = "goodnotes.settings.stylusInputMode"
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
+        static let visibleNormalTools = "goodnotes.toolbar.visibleNormalTools"
+        static let visibleAccessoryTools = "goodnotes.toolbar.visibleAccessoryTools"
     }
 
     private let defaults: UserDefaults
@@ -66,12 +219,32 @@ final class AppSettingsStore {
         }
     }
 
+    var isApplePencilConnected: Bool {
+        stylusInputMode == .applePencil
+    }
+
     var selectedExportFormat: ExportFormatOption {
         didSet {
             guard oldValue != selectedExportFormat else { return }
             defaults.set(selectedExportFormat.rawValue, forKey: Keys.selectedExportFormat)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
+    }
+
+    private(set) var visibleNormalTools: [Bar2NormalTool]
+    private(set) var visibleAccessoryTools: [Bar2AccessoryTool]
+
+    var removedNormalTools: [Bar2NormalTool] {
+        Bar2NormalTool.defaultOrder.filter { !visibleNormalTools.contains($0) }
+    }
+
+    var removedAccessoryTools: [Bar2AccessoryTool] {
+        Bar2AccessoryTool.defaultOrder.filter { !visibleAccessoryTools.contains($0) }
+    }
+
+    var isToolbarDefault: Bool {
+        visibleNormalTools == Bar2NormalTool.defaultOrder &&
+        visibleAccessoryTools == Bar2AccessoryTool.defaultOrder
     }
 
     private init(defaults: UserDefaults = .standard) {
@@ -93,11 +266,88 @@ final class AppSettingsStore {
         } else {
             self.selectedExportFormat = .pdf
         }
+        if let rawTools = defaults.stringArray(forKey: Keys.visibleNormalTools) {
+            var seen = Set<Bar2NormalTool>()
+            let parsed = rawTools.compactMap { Bar2NormalTool(rawValue: $0) }.filter { seen.insert($0).inserted }
+            self.visibleNormalTools = parsed.isEmpty ? Bar2NormalTool.defaultOrder : parsed
+        } else {
+            self.visibleNormalTools = Bar2NormalTool.defaultOrder
+        }
+        if let rawAcc = defaults.stringArray(forKey: Keys.visibleAccessoryTools) {
+            var seen = Set<Bar2AccessoryTool>()
+            self.visibleAccessoryTools = rawAcc.compactMap { Bar2AccessoryTool(rawValue: $0) }.filter { seen.insert($0).inserted }
+        } else {
+            self.visibleAccessoryTools = Bar2AccessoryTool.defaultOrder
+        }
     }
 
     /// Automatically switches `stylusInputMode` to `.applePencil` as soon as Apple Pencil input is detected.
     func recordApplePencilInputIfNeeded() {
         guard stylusInputMode != .applePencil else { return }
         stylusInputMode = .applePencil
+    }
+
+    func disconnectApplePencil() {
+        guard stylusInputMode != .otherStylus else { return }
+        stylusInputMode = .otherStylus
+    }
+
+    private func persistToolbarLayout() {
+        defaults.set(visibleNormalTools.map(\.rawValue), forKey: Keys.visibleNormalTools)
+        defaults.set(visibleAccessoryTools.map(\.rawValue), forKey: Keys.visibleAccessoryTools)
+        NotificationCenter.default.post(name: Self.toolbarLayoutDidChangeNotification, object: self)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    func canRemoveNormalTool(_ tool: Bar2NormalTool) -> Bool {
+        visibleNormalTools.count > 1 && visibleNormalTools.contains(tool)
+    }
+
+    func removeNormalTool(_ tool: Bar2NormalTool) {
+        guard canRemoveNormalTool(tool) else { return }
+        visibleNormalTools.removeAll { $0 == tool }
+        persistToolbarLayout()
+    }
+
+    func addNormalTool(_ tool: Bar2NormalTool) {
+        guard !visibleNormalTools.contains(tool) else { return }
+        visibleNormalTools.append(tool)
+        persistToolbarLayout()
+    }
+
+    func moveNormalTool(from sourceIndex: Int, to destinationIndex: Int) {
+        guard visibleNormalTools.indices.contains(sourceIndex),
+              visibleNormalTools.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else { return }
+        let item = visibleNormalTools.remove(at: sourceIndex)
+        visibleNormalTools.insert(item, at: destinationIndex)
+        persistToolbarLayout()
+    }
+
+    func removeAccessoryTool(_ accessory: Bar2AccessoryTool) {
+        guard visibleAccessoryTools.contains(accessory) else { return }
+        visibleAccessoryTools.removeAll { $0 == accessory }
+        persistToolbarLayout()
+    }
+
+    func addAccessoryTool(_ accessory: Bar2AccessoryTool) {
+        guard !visibleAccessoryTools.contains(accessory) else { return }
+        visibleAccessoryTools.append(accessory)
+        persistToolbarLayout()
+    }
+
+    func moveAccessoryTool(from sourceIndex: Int, to destinationIndex: Int) {
+        guard visibleAccessoryTools.indices.contains(sourceIndex),
+              visibleAccessoryTools.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else { return }
+        let item = visibleAccessoryTools.remove(at: sourceIndex)
+        visibleAccessoryTools.insert(item, at: destinationIndex)
+        persistToolbarLayout()
+    }
+
+    func resetToolbarToDefault() {
+        visibleNormalTools = Bar2NormalTool.defaultOrder
+        visibleAccessoryTools = Bar2AccessoryTool.defaultOrder
+        persistToolbarLayout()
     }
 }

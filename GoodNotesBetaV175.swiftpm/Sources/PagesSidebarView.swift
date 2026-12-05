@@ -2420,6 +2420,7 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
     private var isHovered = false
     private var isPressedDown = false
     private var isFlashingTap = false
+    private var flashEpoch: UInt64 = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2480,6 +2481,19 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            flashEpoch &+= 1
+            isHovered = false
+            isPressedDown = false
+            isFlashingTap = false
+            activeHighlightView.layer.removeAllAnimations()
+            activeHighlightView.alpha = 0
+            activeHighlightView.isHidden = true
+        }
+    }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UITapGestureRecognizer {
@@ -2567,6 +2581,13 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
         if self.pageID != pageID || self.pageRevision != pageRevision {
             thumbImageView.image = nil
         }
+        flashEpoch &+= 1
+        isHovered = false
+        isPressedDown = false
+        isFlashingTap = false
+        activeHighlightView.layer.removeAllAnimations()
+        activeHighlightView.alpha = 0
+        activeHighlightView.isHidden = true
         self.pageID = pageID
         self.pageRevision = pageRevision
         self.aspectRatio = max(0.35, min(2.8, aspectRatio))
@@ -2586,23 +2607,25 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
     }
 
     func flashTapHighlight() {
-        isFlashingTap = true
+        flashEpoch &+= 1
+        let epoch = flashEpoch
+        isHovered = false
         isPressedDown = false
+        isFlashingTap = true
         activeHighlightView.layer.removeAllAnimations()
         activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.24)
         activeHighlightView.isHidden = false
         activeHighlightView.alpha = 1
         UIView.animate(withDuration: 0.30, delay: 0.04,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-            self.activeHighlightView.alpha = self.isHovered ? 0.85 : 0
-            if self.isHovered {
-                self.activeHighlightView.backgroundColor = AppTheme.hover.withAlphaComponent(0.82)
-            }
+            self.activeHighlightView.alpha = 0
         } completion: { [weak self] _ in
-            guard let self else { return }
+            guard let self, self.flashEpoch == epoch else { return }
             self.isFlashingTap = false
-            if !self.isHovered && !self.isPressedDown && self.activeHighlightView.alpha <= 0.01 {
+            if !self.isHovered && !self.isPressedDown {
                 self.activeHighlightView.isHidden = true
+            } else {
+                self.updateHighlightState(animated: false)
             }
         }
     }

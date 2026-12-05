@@ -139,18 +139,30 @@ struct TableData: Codable, Equatable {
         return false
     }
 
-    /// Any visible interior divider segment between two cells in the table can be
-    /// combined (supporting 3+ cells in a row, full rows/columns, and multi-row blocks).
+    /// Only allow linear combinations along width (single-row span) OR along height
+    /// (single-column span) — never free-form L-shapes or 2D multi-row×multi-column merges.
     func canCombineDivider(_ divider: TableRemovedDivider) -> Bool {
         guard !isDividerRemoved(divider) else { return false }
+        let targetCell: TableCellGroup.CellCoord
         switch divider.axis {
         case .vertical:
             let c = divider.lineIndex, r = divider.spanIndex
-            return c >= 1 && c < columnCount && r >= 0 && r < rowCount
+            guard c >= 1 && c < columnCount && r >= 0 && r < rowCount else { return false }
+            targetCell = TableCellGroup.CellCoord(row: r, col: c)
         case .horizontal:
             let r = divider.lineIndex, c = divider.spanIndex
-            return r >= 1 && r < rowCount && c >= 0 && c < columnCount
+            guard r >= 1 && r < rowCount && c >= 0 && c < columnCount else { return false }
+            targetCell = TableCellGroup.CellCoord(row: r, col: c)
         }
+        var simulated = self
+        simulated.removedDividers.append(divider)
+        let groups = simulated.effectiveCellGroups()
+        guard let merged = groups.first(where: { $0.cells.contains(targetCell) }) else {
+            return false
+        }
+        let isFullRect = merged.cells.count == merged.rowRange.count * merged.colRange.count
+        let isLinearStrip = (merged.rowRange.count == 1) || (merged.colRange.count == 1)
+        return isFullRect && isLinearStrip
     }
 
     func effectiveCellGroups() -> [TableCellGroup] {
