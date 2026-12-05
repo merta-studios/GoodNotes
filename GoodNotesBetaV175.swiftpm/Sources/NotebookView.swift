@@ -6724,43 +6724,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         switch action {
         case .off:
             return
-        case .systemDefault:
-            guard UIPencilInteraction.preferredTapAction != .ignore else { return }
-            switch UIPencilInteraction.preferredTapAction {
-            case .switchPrevious:
-                let target = previousToolBeforeDoubleTap ?? (currentlySelected == .eraser ? lastNonEraserTool : .eraser)
-                select(target == currentlySelected ? lastNonEraserTool : target, pencilGesture: true)
-            case .showColorPalette:
-                if currentlySelected == .eraser || currentlySelected == .lasso || preparedTool != nil {
-                    select(lastNonEraserTool, pencilGesture: true)
-                }
-                showPenPalette(for: activePenFamily, adding: false, from: penButton)
-            case .showInkAttributes:
-                if currentlySelected == .eraser || currentlySelected == .lasso || preparedTool != nil {
-                    select(lastNonEraserTool, pencilGesture: true)
-                }
-                showPenSettings(for: activePenFamily, section: .tool, from: penButton)
-            default:
-                select(currentlySelected == .eraser ? lastNonEraserTool : .eraser, pencilGesture: true)
-            }
         case .switchEraser:
+            guard UIPencilInteraction.preferredTapAction != .ignore else { return }
             select(currentlySelected == .eraser ? lastNonEraserTool : .eraser, pencilGesture: true)
-        case .switchPrevious:
+        case .switchLastTool:
+            guard UIPencilInteraction.preferredTapAction != .ignore else { return }
             let fallback: DrawingTool = (currentlySelected == .eraser) ? lastNonEraserTool : .eraser
             let target = (previousToolBeforeDoubleTap != nil && previousToolBeforeDoubleTap != currentlySelected)
                 ? previousToolBeforeDoubleTap!
                 : fallback
             select(target, pencilGesture: true)
-        case .showColorPalette:
-            if currentlySelected == .eraser || currentlySelected == .lasso || preparedTool != nil {
-                select(lastNonEraserTool, pencilGesture: true)
-            }
-            showPenPalette(for: activePenFamily, adding: false, from: penButton)
-        case .showInkAttributes:
-            if currentlySelected == .eraser || currentlySelected == .lasso || preparedTool != nil {
-                select(lastNonEraserTool, pencilGesture: true)
-            }
-            showPenSettings(for: activePenFamily, section: .tool, from: penButton)
         }
     }
 
@@ -12010,7 +11983,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pageGapScreen = documentLayout.pageGap * zoom
 
         let removedPage = pages[index]
-        let removedRev = pageRevisions[index]
         let preDeleteVisible = mostVisiblePageIndex()
         let preDeleteVisibleID = pages.indices.contains(preDeleteVisible) ? pages[preDeleteVisible].id : nil
         let preDeleteAnchorLocalY = (basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preDeleteVisible))
@@ -12796,7 +12768,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         enforceCanvasOverlayZOrder()
 
         let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
-        let docSize = documentLayout.contentSize
         let currentDocOrigin = fingerScrollView.convert(fingerScrollContent.frame, to: self).origin
         let startSidebarW = sw * startP
         let targetSidebarW = sw * targetP
@@ -14502,7 +14473,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         var activityItems: [Any] = []
         switch format {
-        case .pdf, .link:
+        case .pdf:
             let pdfURL = exportDir.appendingPathComponent("GoodNotes-Export.pdf")
             let firstSize = displaySize(for: pages[validIndices[0]].template)
             let pdfRenderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstSize))
@@ -14539,7 +14510,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     }
                 }
             }
-        case .goodnotes:
+        case .goodnotes, .goodnotesAdvanced:
             let archivePages: [NotebookPage] = validIndices.map { idx in
                 var copy = pages[idx]
                 if !includeAnnotations { copy.strokes = [] }
@@ -17315,7 +17286,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if !selectedIDs.isEmpty { clearSelection() }
 
-        let preInsertActive = activePageIndex
         let oldOffset = fingerScrollView.contentOffset
         let oldZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
         let oldActiveLocalY = (basePageWidth > 0 && pages.indices.contains(activePageIndex))
