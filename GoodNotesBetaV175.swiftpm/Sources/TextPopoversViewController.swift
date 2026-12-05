@@ -1,4 +1,5 @@
 import UIKit
+import GoodNotesEngine
 
 // MARK: - Shared Zero-Flicker Page Slide Helper (V91)
 // Matches `PenSettingsViewController.transitionContent`: keeps both real UIKit

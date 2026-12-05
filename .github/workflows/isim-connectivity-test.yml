@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/isim-connectivity-test.yml'
       - '.github/scripts/isim_motion_probe.py'
+      - 'Engine/Sources/GoodNotesEngine/**'
       - 'GoodNotesBetaV*.swiftpm/Sources/**'
 
 permissions:
@@ -75,7 +76,18 @@ jobs:
           echo "APP_DIR=$APP_DIR"
           test -d "$APP_DIR"
           rm -f "$APP_DIR/ContentView.swift" "$APP_DIR/GoodNotesProbeApp.swift"
+          if [ -d "$GITHUB_WORKSPACE/Engine/Sources/GoodNotesEngine" ]; then
+            cp "$GITHUB_WORKSPACE"/Engine/Sources/GoodNotesEngine/*.swift "$APP_DIR/"
+          fi
           cp "$GITHUB_WORKSPACE"/GoodNotesBetaV*.swiftpm/Sources/*.swift "$APP_DIR/"
+          python3 - "$APP_DIR" <<'PY_IMP'
+          from pathlib import Path
+          import sys
+          for p in Path(sys.argv[1]).glob("*.swift"):
+              txt = p.read_text()
+              if "import GoodNotesEngine\n" in txt:
+                  p.write_text(txt.replace("import GoodNotesEngine\n", ""))
+          PY_IMP
           mkdir -p "$APP_DIR/Resources"
           cp -R "$GITHUB_WORKSPACE"/GoodNotesBetaV*.swiftpm/Resources/*.xcassets "$APP_DIR/Resources/"
           cat > "$APP_DIR/IsimCompat.swift" <<'SWIFT'

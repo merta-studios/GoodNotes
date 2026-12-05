@@ -1,4 +1,5 @@
 import UIKit
+import GoodNotesEngine
 
 // MARK: - NotebookView+SelectionAndTransform.swift
 

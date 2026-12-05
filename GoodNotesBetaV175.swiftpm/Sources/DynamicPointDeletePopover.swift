@@ -1,4 +1,5 @@
 import UIKit
+import GoodNotesEngine
 
 /// V100 (#8): App-style speech-bubble popover hosted inside `AccessoryBubble` directly
 /// above a tapped Dynamic Curve / Dynamic Elbow control point, replacing the centered

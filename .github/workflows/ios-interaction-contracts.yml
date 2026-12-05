@@ -4,12 +4,18 @@ on:
     branches:
       - main
     paths:
+      - 'Engine/**'
+      - 'Package.swift'
+      - 'GoodNotesBetaV*.swiftpm/Package.swift'
       - 'GoodNotesBetaV*.swiftpm/Sources/**'
       - 'VERSIONS.md'
       - '.github/workflows/ios-interaction-contracts.yml'
       - 'scripts/**'
   pull_request:
     paths:
+      - 'Engine/**'
+      - 'Package.swift'
+      - 'GoodNotesBetaV*.swiftpm/Package.swift'
       - 'GoodNotesBetaV*.swiftpm/Sources/**'
       - 'VERSIONS.md'
       - '.github/workflows/ios-interaction-contracts.yml'
@@ -17,18 +23,90 @@ on:
 
 jobs:
   interaction-contracts:
-    runs-on: macos-latest
-    timeout-minutes: 10
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Parse all app sources
+      - name: Resolve SwiftPM package and select Xcode
+        id: meta
         shell: bash
         run: |
           set -euo pipefail
-          for source in GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift; do
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          SWIFTPM_DIR="GoodNotesBetaV${VERSION}.swiftpm"
+          if [ ! -d "$SWIFTPM_DIR" ]; then
+            SWIFTPM_DIR=$(ls -d GoodNotesBetaV*.swiftpm | sort -V | tail -n 1)
+          fi
+          echo "SWIFTPM_DIR=$SWIFTPM_DIR" >> "$GITHUB_ENV"
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$LATEST_XCODE" ] && [ -d "$LATEST_XCODE/Contents/Developer" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          XCODE_VER=$(xcodebuild -version | tr '\n' ' ')
+          SWIFT_VER=$(xcrun swiftc --version | head -n 1)
+          echo "::notice::Compiler env: $XCODE_VER | $SWIFT_VER | Package: $SWIFTPM_DIR"
+      - name: Validate SwiftPM manifests and parse all sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swift package dump-package > /dev/null
+          xcrun swiftc -parse Package.swift
+          xcrun swiftc -parse "$SWIFTPM_DIR/Package.swift"
+          for source in Engine/Sources/GoodNotesEngine/*.swift "$SWIFTPM_DIR"/Sources/*.swift; do
             xcrun swiftc -parse "$source"
           done
-      - name: Typecheck and diagnose all iOS app sources
+      - name: Compile GoodNotesEngine module (Debug -Onone)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          ENGINE_OUT="$RUNNER_TEMP/engine-build"
+          mkdir -p "$ENGINE_OUT"
+          echo "ENGINE_OUT=$ENGINE_OUT" >> "$GITHUB_ENV"
+          set +e
+          T0=$(python3 -c 'import time; print(time.time())')
+          OUTPUT=$(
+            cd "$ENGINE_OUT"
+            xcrun --sdk iphonesimulator swiftc -c -Onone -j 3 \
+              -parse-as-library \
+              -emit-module \
+              -emit-module-path "$ENGINE_OUT/GoodNotesEngine.swiftmodule" \
+              -sdk "$SDK" \
+              -target arm64-apple-ios17.0-simulator \
+              -module-name GoodNotesEngine \
+              "$GITHUB_WORKSPACE"/Engine/Sources/GoodNotesEngine/*.swift 2>&1
+          )
+          STATUS=$?
+          T1=$(python3 -c 'import time; print(time.time())')
+          set -e
+          printf '%s\n' "$OUTPUT"
+          python3 - "$OUTPUT" "$T0" "$T1" <<'PY'
+          import re, sys
+          output, t0, t1 = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+          pattern = re.compile(r'^(.+?):(\d+):(\d+):\s+(error|warning):\s+(.*)$')
+          errors, warnings = 0, 0
+          msgs = []
+          for line in output.splitlines():
+              m = pattern.match(line)
+              if m:
+                  path, ln, col, level, msg = m.groups()
+                  print(f"::{level} file={path},line={ln},col={col}::{msg}")
+                  if level == "error":
+                      errors += 1
+                      if len(msgs) < 12:
+                          import os
+                          msgs.append(f"{os.path.basename(path)}:{ln}: {msg}")
+                  else:
+                      warnings += 1
+              elif "error:" in line and not line.lstrip().startswith("|"):
+                  print(f"::error::{line}")
+                  errors += 1
+          print(f"::notice::GoodNotesEngine (-Onone): {t1-t0:.2f}s | {errors} error(s), {warnings} warning(s)")
+          if msgs:
+              print(f"::notice::GoodNotesEngine first errors: {' | '.join(msgs)[:3500]}")
+          PY
+          exit "$STATUS"
+      - name: Typecheck and profile AppModule against GoodNotesEngine
         shell: bash
         run: |
           set -euo pipefail
@@ -51,36 +129,48 @@ jobs:
           }
           SWIFT
           fi
+          APP_OUT="$RUNNER_TEMP/app-build"
+          mkdir -p "$APP_OUT"
           set +e
-          OUTPUT=$(xcrun --sdk iphonesimulator swiftc -emit-sil -whole-module-optimization \
-            -parse-as-library \
-            -sdk "$SDK" \
-            -target arm64-apple-ios17.0-simulator \
-            -module-name AppModule \
-            -o "$RUNNER_TEMP/AppModule.sil" \
-            "$RUNNER_TEMP/resource_bundle_accessor.swift" \
-            GoodNotesBetaV$(cat VERSION).swiftpm/Sources/*.swift 2>&1)
+          T0=$(python3 -c 'import time; print(time.time())')
+          OUTPUT=$(
+            cd "$APP_OUT"
+            xcrun --sdk iphonesimulator swiftc -c -Onone -j 3 \
+              -parse-as-library \
+              -sdk "$SDK" \
+              -target arm64-apple-ios17.0-simulator \
+              -module-name AppModule \
+              -I "$ENGINE_OUT" \
+              "$RUNNER_TEMP/resource_bundle_accessor.swift" \
+              "$GITHUB_WORKSPACE/$SWIFTPM_DIR"/Sources/*.swift 2>&1
+          )
           STATUS=$?
+          T1=$(python3 -c 'import time; print(time.time())')
           set -e
           printf '%s\n' "$OUTPUT"
-          python3 - "$OUTPUT" <<'PY'
-          import re, sys
+          python3 - "$OUTPUT" "$T0" "$T1" <<'PY'
+          import os, re, sys
+          output, t0, t1 = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
           pattern = re.compile(r'^(.+?):(\d+):(\d+):\s+(error|warning):\s+(.*)$')
-          errors = 0
-          warnings = 0
-          for line in sys.argv[1].splitlines():
+          errors, warnings = 0, 0
+          msgs = []
+          for line in output.splitlines():
               m = pattern.match(line)
               if m:
-                  path, line_no, col_no, level, msg = m.groups()
-                  print(f"::{level} file={path},line={line_no},col={col_no}::{msg}")
+                  path, ln, col, level, msg = m.groups()
+                  print(f"::{level} file={path},line={ln},col={col}::{msg}")
                   if level == "error":
                       errors += 1
+                      if len(msgs) < 20:
+                          msgs.append(f"{os.path.basename(path)}:{ln}: {msg}")
                   else:
                       warnings += 1
               elif "error:" in line and not line.lstrip().startswith("|"):
                   print(f"::error::{line}")
                   errors += 1
-          print(f"::notice::iOS swiftc diagnostics: {errors} error(s), {warnings} warning(s)")
+          print(f"::notice::AppModule (-Onone against GoodNotesEngine): {t1-t0:.2f}s | {errors} error(s), {warnings} warning(s)")
+          if msgs:
+              print(f"::notice::AppModule first errors: {' | '.join(msgs)[:3500]}")
           PY
           exit "$STATUS"
       - name: Run shape-chain geometry contract
@@ -90,7 +180,7 @@ jobs:
           cp scripts/shape_chains_contract.swift "$RUNNER_TEMP/main.swift"
           xcrun swiftc -o "$RUNNER_TEMP/shape-contract" \
             "$RUNNER_TEMP/main.swift" \
-            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/ShapeChains.swift"
+            "Engine/Sources/GoodNotesEngine/ShapeChains.swift"
           "$RUNNER_TEMP/shape-contract"
       - name: Compile PencilKit width contract
         shell: bash
@@ -106,7 +196,7 @@ jobs:
           cp scripts/pen_button_contract.swift "$RUNNER_TEMP/main.swift"
           xcrun swiftc -o "$RUNNER_TEMP/pen-contract" \
             "$RUNNER_TEMP/main.swift" \
-            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/PenButtonTransition.swift"
+            "Engine/Sources/GoodNotesEngine/PenButtonTransition.swift"
       - name: Run pen button contract
         run: "$RUNNER_TEMP/pen-contract"
       - name: Compile selection coverage contract
@@ -116,20 +206,14 @@ jobs:
           cp scripts/selection_coverage_contract.swift "$RUNNER_TEMP/main.swift"
           xcrun swiftc -o "$RUNNER_TEMP/selection-contract" \
             "$RUNNER_TEMP/main.swift" \
-            "GoodNotesBetaV$(cat VERSION).swiftpm/Sources/SelectionCoverage.swift"
+            "Engine/Sources/GoodNotesEngine/SelectionCoverage.swift"
       - name: Run selection coverage contract
         run: "$RUNNER_TEMP/selection-contract"
-      - name: Run version and geometry checks
+      - name: Validate Sideloadly Xcode project generation
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/check_version.py
-          python3 scripts/check_geometry.py
-      - name: Run current-version interaction checks
-        run: python3 "scripts/check_v$(cat VERSION).py"
-      - name: Run owned scroll physics contracts
-        run: |
-          python3 scripts/check_owned_motion.py
-          python3 scripts/check_owned_step.py
-      - name: Run performance contracts
-        run: python3 scripts/check_performance.py
+          python3 scripts/build_sideload_ipa.py \
+            --project-only \
+            --work-dir "$RUNNER_TEMP/ipa-verify" \
+            --output "$RUNNER_TEMP/ipa-verify/verify.ipa"

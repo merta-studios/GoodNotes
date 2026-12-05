@@ -1,4 +1,5 @@
 import PhotosUI
+import GoodNotesEngine
 import UIKit
 import UniformTypeIdentifiers
 import VisionKit
