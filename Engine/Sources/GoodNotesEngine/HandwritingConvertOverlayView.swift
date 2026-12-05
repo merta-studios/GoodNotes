@@ -16,6 +16,18 @@ public final class HandwritingConvertOverlayView: UIView {
         public let normalizedBounds: CGRect
         public let dominantColorHex: String
         public let estimatedLineCount: Int
+
+        public init(handwritingImage: UIImage,
+                    strokeIDs: [UUID],
+                    normalizedBounds: CGRect,
+                    dominantColorHex: String,
+                    estimatedLineCount: Int) {
+            self.handwritingImage = handwritingImage
+            self.strokeIDs = strokeIDs
+            self.normalizedBounds = normalizedBounds
+            self.dominantColorHex = dominantColorHex
+            self.estimatedLineCount = estimatedLineCount
+        }
     }
 
     public var onDismiss: (() -> Void)?
