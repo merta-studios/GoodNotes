@@ -513,7 +513,15 @@ def main() -> int:
     app_name = f"GoodNotesBetaV{version}"
     swiftpm_dir = ROOT / f"{app_name}.swiftpm"
     if not swiftpm_dir.is_dir():
-        raise SystemExit(f"App package not found: {swiftpm_dir}")
+        candidates = sorted(
+            (p for p in ROOT.glob("GoodNotesBetaV*.swiftpm") if p.is_dir()),
+            key=lambda p: int("".join(ch for ch in p.stem if ch.isdigit()) or "0"),
+        )
+        if candidates:
+            swiftpm_dir = candidates[-1]
+            print(f"Using active SwiftPM package: {swiftpm_dir.name} (for VERSION {version})")
+        else:
+            raise SystemExit(f"App package not found: {swiftpm_dir}")
 
     work_dir = Path(args.work_dir).resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
