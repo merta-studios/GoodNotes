@@ -1,5 +1,4 @@
 import UIKit
-import GoodNotesEngine
 
 enum StylusInputMode: String, CaseIterable {
     case applePencil = "applePencil"

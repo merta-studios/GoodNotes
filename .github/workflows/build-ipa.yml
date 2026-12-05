@@ -18,11 +18,6 @@ on:
         options:
           - Release
           - Debug
-      bundle_id:
-        description: "CFBundleIdentifier (keep default unless testing parallel installs)"
-        required: false
-        default: "de.mertastudios.goodnotes.betav29"
-        type: string
   push:
     branches:
       - main
@@ -63,7 +58,7 @@ jobs:
       - name: Build unsigned Release .ipa
         env:
           CONFIG: ${{ inputs.configuration || 'Release' }}
-          BUNDLE_ID: ${{ inputs.bundle_id || 'de.mertastudios.goodnotes.betav29' }}
+          BUNDLE_ID: de.mertastudios.goodnotes.betav29
         run: |
           mkdir -p "$RUNNER_TEMP/ipa-out"
           python3 scripts/build_sideload_ipa.py \
@@ -91,9 +86,10 @@ jobs:
             echo "- **Artifact:** \`${{ steps.meta.outputs.app_name }}-ipa\`"
             echo "- **File:** \`$(basename "$IPA_FILE")\` (${IPA_SIZE})"
             echo "- **Configuration:** \`${{ inputs.configuration || 'Release' }}\` (native \`arm64\`, full \`-O\` optimization)"
-            echo "- **Bundle ID:** \`${{ inputs.bundle_id || 'de.mertastudios.goodnotes.betav29' }}\`"
+            echo "- **Fixed Bundle ID:** \`de.mertastudios.goodnotes.betav29\` (1 permanent App ID reused across every version, 0 app extensions)"
             echo ""
-            echo "### Installation via Sideloadly"
-            echo "1. Download and unzip the \`${{ steps.meta.outputs.app_name }}-ipa\` artifact from this run."
-            echo "2. Open **Sideloadly**, connect your iPad, drag the \`.ipa\` into Sideloadly, enter your Apple ID, and click **Start**."
+            echo "### Installation via Sideloadly (10-App-ID-Limit schützen)"
+            echo "1. \`${{ steps.meta.outputs.app_name }}-ipa\` herunterladen und entpacken."
+            echo "2. **Sideloadly** öffnen, iPad anschließen und die \`.ipa\` hineinziehen."
+            echo "3. Unter **Advanced Options** sicherstellen, dass **„Use automatic Bundle ID“ AUS** ist (Bundle ID bleibt \`de.mertastudios.goodnotes.betav29\`). So wird für alle neuen Versionen immer wieder derselbe **1 App-ID-Slot** benutzt."
           } >> "$GITHUB_STEP_SUMMARY"

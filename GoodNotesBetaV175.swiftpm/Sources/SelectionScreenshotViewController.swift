@@ -1,5 +1,4 @@
 import Photos
-import GoodNotesEngine
 import UIKit
 
 /// V85 (#20): Custom in-app screenshot preview overlay hosted inside `NotebookView`

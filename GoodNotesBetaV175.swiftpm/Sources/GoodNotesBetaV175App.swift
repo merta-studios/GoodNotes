@@ -1,13 +1,8 @@
 import SwiftUI
-import GoodNotesEngine
 import UIKit
 
 @main
 struct GoodNotesBetaV175App: App {
-    init() {
-        GoodNotesEngineResources.bundle = .module
-    }
-
     var body: some Scene {
         WindowGroup {
             NotebookSurface()

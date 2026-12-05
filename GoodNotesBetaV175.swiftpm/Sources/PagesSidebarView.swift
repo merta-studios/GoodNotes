@@ -1,5 +1,4 @@
 import UIKit
-import GoodNotesEngine
 
 /// V109 (#12): Persisted display presentation mode for the Pages overview (`Darstellung`).
 enum PagesDisplayMode: String, CaseIterable {

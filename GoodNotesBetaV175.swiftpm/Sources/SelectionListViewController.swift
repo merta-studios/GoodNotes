@@ -1,5 +1,4 @@
 import UIKit
-import GoodNotesEngine
 
 // A scrollable vertical list of ALL possible Lasso Bar actions hosted inside
 // the shared selection bubble so it shares mutual exclusion and screen-edge

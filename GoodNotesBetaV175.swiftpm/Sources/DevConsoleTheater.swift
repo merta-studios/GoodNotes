@@ -1,5 +1,4 @@
 import Foundation
-import GoodNotesEngine
 import UIKit
 import QuartzCore
 

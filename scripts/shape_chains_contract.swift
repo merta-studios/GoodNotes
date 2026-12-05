@@ -1,19 +1,19 @@
 import CoreGraphics
 
 // Minimal model stubs: execute the actual app's ShapeChains.swift on macOS.
-public enum InkGeometry { public static let pageAspect: CGFloat = 210 / 148 }
+enum InkGeometry { static let pageAspect: CGFloat = 210 / 148 }
 // The stub tracks the app's real `InkShape`/`InkShapeKind` surface (Stroke.swift),
 // so the contract keeps compiling when new kinds or properties are added there.
-public enum InkShapeKind { case line, curve, rectangle, circle, ellipse, polyline, dynamicCurve, dynamicElbow }
-public struct InkShape: Equatable {
-    public var kind: InkShapeKind
-    public var start: CGPoint
-    public var end: CGPoint
-    public var vertices: [CGPoint] = []
-    public var cornerRounding: CGFloat = 0
+enum InkShapeKind { case line, curve, rectangle, circle, ellipse, polyline, dynamicCurve, dynamicElbow }
+struct InkShape: Equatable {
+    var kind: InkShapeKind
+    var start: CGPoint
+    var end: CGPoint
+    var vertices: [CGPoint] = []
+    var cornerRounding: CGFloat = 0
 }
-public enum ShapeRecognition {
-    public static func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
+enum ShapeRecognition {
+    static func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
         guard points.count > 2 else { return points }
         // Contract fixture keeps genuine polygon corners; the app's RDP is
         // tested separately by the iOS source typecheck.

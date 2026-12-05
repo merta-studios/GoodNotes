@@ -1,5 +1,4 @@
 import UIKit
-import GoodNotesEngine
 
 enum SelectionAction: Equatable, Hashable {
     case recolor,

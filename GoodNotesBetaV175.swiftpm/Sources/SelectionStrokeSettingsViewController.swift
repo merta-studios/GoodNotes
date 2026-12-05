@@ -1,5 +1,4 @@
 import UIKit
-import GoodNotesEngine
 
 // Same AccessoryBubble and thickness slider as Bar 3, hosted above Lasso.
 final class SelectionStrokeSettingsViewController: UIViewController, BubbleHostedPanel {
