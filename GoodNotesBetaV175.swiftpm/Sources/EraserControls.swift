@@ -1263,7 +1263,7 @@ final class GlassBackButton: GlassCloseButton {
         super.init(frame: frame)
         var style = configuration
         style?.image = UIImage(systemName: "chevron.left", withConfiguration:
-            UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+            UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold))
         configuration = style
         accessibilityLabel = "Zurück"
     }

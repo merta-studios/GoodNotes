@@ -496,7 +496,13 @@ enum PassivePageRenderer {
             return UIGraphicsImageRenderer(size: pixelSize, format: format).image { renderer in
                 let ctx = renderer.cgContext
                 let frame = CGRect(origin: .zero, size: pixelSize)
-                PageTemplateRenderer.draw(template: template, in: ctx, frame: frame)
+                let refW: CGFloat = 720.0
+                let refH = refW * (frame.height / max(0.001, frame.width))
+                ctx.saveGState()
+                ctx.scaleBy(x: frame.width / refW, y: frame.height / refH)
+                PageTemplateRenderer.draw(template: template, in: ctx,
+                                          frame: CGRect(x: 0, y: 0, width: refW, height: refH))
+                ctx.restoreGState()
                 metalInk?.draw(in: frame)
             }
         }
@@ -507,7 +513,13 @@ enum PassivePageRenderer {
             let ctx = renderer.cgContext
             let frame = CGRect(origin: .zero, size: pixelSize)
             if includeTemplate {
-                PageTemplateRenderer.draw(template: template, in: ctx, frame: frame)
+                let refW: CGFloat = 720.0
+                let refH = refW * (frame.height / max(0.001, frame.width))
+                ctx.saveGState()
+                ctx.scaleBy(x: frame.width / refW, y: frame.height / refH)
+                PageTemplateRenderer.draw(template: template, in: ctx,
+                                          frame: CGRect(x: 0, y: 0, width: refW, height: refH))
+                ctx.restoreGState()
             } else {
                 ctx.clear(frame)
             }
