@@ -2304,8 +2304,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let rulerBtn = bar2UtilityButtons.first(where: { $0.0 == .ruler })?.1 {
             bar2ScrollView.insertSubview(rulerSelectedTile, belowSubview: rulerBtn)
         }
-        barContainer.extraButtons += preparedButtons.map { $0.1 } + bar2UtilityButtons.map { $0.1 } +
-            [normalOverflowButton, accessoryOverflowButton]
+        barContainer.extraButtons.append(contentsOf: preparedButtons.map { $0.1 })
+        barContainer.extraButtons.append(contentsOf: bar2UtilityButtons.map { $0.1 })
+        barContainer.extraButtons.append(normalOverflowButton)
+        barContainer.extraButtons.append(accessoryOverflowButton)
         barContainer.lassoButton = lassoButton
         barContainer.penButton = penButton
         barContainer.eraserButton = eraserButton
@@ -11384,13 +11386,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private var toolRowViews: [UIView] {
-        let buttons: [UIView] = [lassoButton, penButton, eraserButton] +
-            preparedButtons.map { $0.1 } + bar2UtilityButtons.map { $0.1 } +
-            [normalOverflowButton, accessoryOverflowButton]
-        let surfaces: [UIView] = [lassoHoverFrame, penHoverFrame, eraserHoverFrame] +
-            preparedHoverFrames + bar2UtilityHoverFrames
-        return buttons + surfaces + [lassoDivider, rightToolsDivider, lassoChevron, laserChevron,
-                                   zoomViewSelectedTile, rulerSelectedTile, timerSelectedTile]
+        var views: [UIView] = [lassoButton, penButton, eraserButton]
+        views.append(contentsOf: preparedButtons.map { $0.1 })
+        views.append(contentsOf: bar2UtilityButtons.map { $0.1 })
+        views.append(normalOverflowButton)
+        views.append(accessoryOverflowButton)
+        views.append(contentsOf: [lassoHoverFrame, penHoverFrame, eraserHoverFrame])
+        views.append(contentsOf: preparedHoverFrames)
+        views.append(contentsOf: bar2UtilityHoverFrames)
+        views.append(contentsOf: [
+            lassoDivider, rightToolsDivider, lassoChevron, laserChevron,
+            zoomViewSelectedTile, rulerSelectedTile, timerSelectedTile
+        ])
+        return views
     }
 
     private func captureToolRow(presentation: Bool = true) -> [CGRect] {
@@ -15496,10 +15504,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : (13 + CGFloat(bar2Left.count) * 43)
         let rightNavWidth: CGFloat = 13 + CGFloat(bar2Right.count) * 43
         let visibleToolCount = 1 + orderedNormalTools.count + orderedAccessories.count
-        let minSquareToolsWidth: CGFloat = CGFloat(visibleToolCount) * 42 + 14 +
-            (showNormalOverflow ? (overflowSide + 6) : 0) +
-            (showAccessoryOverflow ? (overflowSide + 6) : 0) +
-            CGFloat(max(2, visibleToolCount)) * 4 + 14
+        let overflowNormalW: CGFloat = showNormalOverflow ? (overflowSide + 6) : 0
+        let overflowAccW: CGFloat = showAccessoryOverflow ? (overflowSide + 6) : 0
+        let gapsW: CGFloat = CGFloat(max(2, visibleToolCount)) * 4 + 14
+        let minSquareToolsWidth: CGFloat = CGFloat(visibleToolCount) * 42 + 14 + overflowNormalW + overflowAccW + gapsW
         let needsReadOnlyScroll = isReadOnlyMode && (bounds.width < leftNavRightEdge + 12 + rightNavWidth)
         let needsCompactBar2 = isReadOnlyMode
             ? needsReadOnlyScroll
@@ -27138,9 +27146,9 @@ private final class ToolButton: UIButton {
 
 // One vector preview for both tools; radius/ink width come from the SAME
 // constants as rendering and erasing, then scale with the page, not the screen.
-private final class Bar2OverflowChevronButton: UIControl {
+private final class Bar2OverflowChevronButton: UIButton {
     var wasPressedByPencil = false
-    private var isHovered = false
+    private var isHovering = false
     private let chevronView = UIImageView()
 
     init(kindLabel: String) {
@@ -27191,15 +27199,15 @@ private final class Bar2OverflowChevronButton: UIControl {
 
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
         let hovered = gesture.state == .began || gesture.state == .changed
-        guard hovered != isHovered else { return }
-        isHovered = hovered
+        guard hovered != isHovering else { return }
+        isHovering = hovered
         updateVisual(animated: true)
     }
 
     private func updateVisual(animated: Bool) {
-        let active = isHighlighted || isHovered
-        let targetBg = UIColor.black.withAlphaComponent(isHighlighted ? 0.56 : (isHovered ? 0.46 : 0.32))
-        let targetScale: CGFloat = isHighlighted ? 1.15 : (isHovered ? 1.10 : 1.0)
+        let active = isHighlighted || isHovering
+        let targetBg = UIColor.black.withAlphaComponent(isHighlighted ? 0.56 : (isHovering ? 0.46 : 0.32))
+        let targetScale: CGFloat = isHighlighted ? 1.15 : (isHovering ? 1.10 : 1.0)
         let apply = {
             self.backgroundColor = targetBg
             self.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
