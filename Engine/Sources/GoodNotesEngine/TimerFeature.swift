@@ -936,9 +936,9 @@ private final class ZeitmesserModeCardButton: AccessoryButton {
 // MARK: - Zeitmesser Popover ("Timer" | "Stoppuhr" + Live Duration Picker With Pencil Haptics)
 
 public final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPanel, UIPickerViewDataSource, UIPickerViewDelegate {
-    var onBubbleDismiss: (() -> Void)?
-    var onBubbleSizeChange: (() -> Void)?
-    var onFeedback: ((UIView, Bool) -> Void)?
+    public var onBubbleDismiss: (() -> Void)?
+    public var onBubbleSizeChange: (() -> Void)?
+    public var onFeedback: ((UIView, Bool) -> Void)?
 
     private let heading = UILabel()
     private let close = GlassCloseButton(frame: .zero)
@@ -974,11 +974,11 @@ public final class TimerSettingsPopoverViewController: UIViewController, BubbleH
         return gen
     }
 
-    init() {
+    public init() {
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = computePreferredSize()
     }
-    required init?(coder: NSCoder) { fatalError("Use init()") }
+    public required init?(coder: NSCoder) { fatalError("Use init()") }
 
     deinit {
         wheelPollLink?.invalidate()
@@ -991,7 +991,7 @@ public final class TimerSettingsPopoverViewController: UIViewController, BubbleH
         return CGSize(width: 332, height: isTimer ? 414 : 232)
     }
 
-    override func viewDidLoad() {
+    public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
@@ -1062,12 +1062,12 @@ public final class TimerSettingsPopoverViewController: UIViewController, BubbleH
         TimerEngine.shared.pauseOnToolDeactivate = pauseDeactivateSwitch.isOn
     }
 
-    override func viewDidAppear(_ animated: Bool) {
+    public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         startWheelHapticMonitor()
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
+    public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         stopWheelHapticMonitor()
     }
@@ -1184,7 +1184,7 @@ public final class TimerSettingsPopoverViewController: UIViewController, BubbleH
         onBubbleDismiss?()
     }
 
-    override func viewDidLayoutSubviews() {
+    public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let w = view.bounds.width
         heading.frame = CGRect(x: 60, y: 15, width: max(80, w - 120), height: 32)
@@ -1232,19 +1232,19 @@ public final class TimerSettingsPopoverViewController: UIViewController, BubbleH
 
     // MARK: UIPickerViewDataSource & UIPickerViewDelegate
 
-    func numberOfComponents(in pickerView: UIPickerView) -> Int { 3 }
+    public func numberOfComponents(in pickerView: UIPickerView) -> Int { 3 }
 
-    func pickerView(_ pickerView: UIPickerView, numberOfRowsInComponent component: Int) -> Int {
+    public func pickerView(_ pickerView: UIPickerView, numberOfRowsInComponent component: Int) -> Int {
         component == 0 ? 100 : 60
     }
 
-    func pickerView(_ pickerView: UIPickerView, widthForComponent component: Int) -> CGFloat {
+    public func pickerView(_ pickerView: UIPickerView, widthForComponent component: Int) -> CGFloat {
         max(60, (pickerView.bounds.width - 12) / 3)
     }
 
-    func pickerView(_ pickerView: UIPickerView, rowHeightForComponent component: Int) -> CGFloat { 34 }
+    public func pickerView(_ pickerView: UIPickerView, rowHeightForComponent component: Int) -> CGFloat { 34 }
 
-    func pickerView(_ pickerView: UIPickerView,
+    public func pickerView(_ pickerView: UIPickerView,
                     viewForRow row: Int,
                     forComponent component: Int,
                     reusing view: UIView?) -> UIView {
@@ -1257,7 +1257,7 @@ public final class TimerSettingsPopoverViewController: UIViewController, BubbleH
         return lbl
     }
 
-    func pickerView(_ pickerView: UIPickerView, didSelectRow row: Int, inComponent component: Int) {
+    public func pickerView(_ pickerView: UIPickerView, didSelectRow row: Int, inComponent component: Int) {
         if lastObservedWheelRows.indices.contains(component) && lastObservedWheelRows[component] != row {
             lastObservedWheelRows[component] = row
             emitWheelStepHaptic(forComponent: component)

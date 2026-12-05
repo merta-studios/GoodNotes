@@ -10,14 +10,14 @@ import UIKit
 /// - #12: `prepareForPresentation()` always resets scroll to top & reloads fresh photos
 /// - #13: Smooth hover zoom animation on thumbnail & picker tiles
 public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
-    static let columns: Int = 4
-    static let maxRecentPhotos: Int = 51 // 12 full rows (48) + 3 photos in row 13
-    static let spacing: CGFloat = 8
-    static let horizontalPadding: CGFloat = 14
-    static let tileCornerRadius: CGFloat = 15
+    public static let columns: Int = 4
+    public static let maxRecentPhotos: Int = 51 // 12 full rows (48) + 3 photos in row 13
+    public static let spacing: CGFloat = 8
+    public static let horizontalPadding: CGFloat = 14
+    public static let tileCornerRadius: CGFloat = 15
 
-    var onSelectImage: ((UIImage) -> Void)?
-    var onOpenSystemPicker: (() -> Void)?
+    public var onSelectImage: ((UIImage) -> Void)?
+    public var onOpenSystemPicker: (() -> Void)?
 
     private let layout = UICollectionViewFlowLayout()
     private let collectionView: UICollectionView
@@ -35,13 +35,13 @@ public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICo
     private var pendingScrollToTop = false
 
     /// Exact grid viewport height for 4.5 visible rows at a given popover width.
-    static func preferredGridHeight(forContentWidth width: CGFloat) -> CGFloat {
+    public static func preferredGridHeight(forContentWidth width: CGFloat) -> CGFloat {
         let usable = max(120, width - horizontalPadding * 2)
         let side = floor((usable - spacing * CGFloat(columns - 1)) / CGFloat(columns))
         return side * 4.5 + spacing * 4 + 8
     }
 
-    override init(frame: CGRect) {
+    public override init(frame: CGRect) {
         layout.scrollDirection = .vertical
         layout.minimumInteritemSpacing = Self.spacing
         layout.minimumLineSpacing = Self.spacing
@@ -64,7 +64,7 @@ public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICo
         configureDeniedView()
     }
 
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+    public required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     private func configureDeniedView() {
         deniedContainer.backgroundColor = .clear
@@ -123,7 +123,7 @@ public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICo
         onOpenSystemPicker?()
     }
 
-    override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         collectionView.frame = bounds
         deniedContainer.frame = bounds
@@ -165,14 +165,14 @@ public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICo
 
     /// V87 (#12): Called every time the Images popover opens — resets scroll to
     /// the very top AND refreshes recent photos to pick up newly saved images/screenshots.
-    func prepareForPresentation() {
+    public func prepareForPresentation() {
         isFetchingImage = false
         pendingScrollToTop = true
         collectionView.setContentOffset(.zero, animated: false)
         reloadRecentPhotos()
     }
 
-    func reloadRecentPhotos() {
+    public func reloadRecentPhotos() {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         switch status {
         case .authorized, .limited:
@@ -270,11 +270,11 @@ public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICo
     }
 
     // MARK: UICollectionViewDataSource
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+    public func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         assets.count + 1 // Recent photos (max 51) + 1 dashed Photos picker tile
     }
 
-    func collectionView(_ collectionView: UICollectionView,
+    public func collectionView(_ collectionView: UICollectionView,
                         cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         if indexPath.item == assets.count {
             let cell = collectionView.dequeueReusableCell(
@@ -319,7 +319,7 @@ public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICo
     }
 
     // MARK: UICollectionViewDelegate
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+    public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         if indexPath.item == assets.count {
             onOpenSystemPicker?()
             return
@@ -356,7 +356,7 @@ public final class ImagePickerGridView: UIView, UICollectionViewDataSource, UICo
         return floor((usable - Self.spacing * CGFloat(Self.columns - 1)) / CGFloat(Self.columns))
     }
 
-    func collectionView(_ collectionView: UICollectionView,
+    public func collectionView(_ collectionView: UICollectionView,
                         layout collectionViewLayout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
         let side = cellSideLength()
