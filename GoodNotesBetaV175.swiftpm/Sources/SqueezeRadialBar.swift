@@ -2499,7 +2499,16 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         let outer = radius + halfThickness // 166.3 pt
         let innerDistance: CGFloat = 61.2 * 0.75 // 45.9 pt
         let centerOffset: CGFloat = inner - innerDistance // 71.8 pt
-        let angle = (direction + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+        let effectiveDirection: CGFloat
+        switch AppSettingsStore.shared.squeezePaletteDirection {
+        case .auto:
+            effectiveDirection = direction
+        case .rightHanded:
+            effectiveDirection = .pi / 4
+        case .leftHanded:
+            effectiveDirection = 3 * .pi / 4
+        }
+        let angle = (effectiveDirection + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
         let sector = Int(angle / (.pi / 2)) & 3
         let midAngle = CGFloat((sector + 2) & 3) * .pi / 2 + .pi / 4 - 5 * .pi / 180
         let center = CGPoint(x: hoverCenter.x - centerOffset * cos(midAngle),

@@ -43,7 +43,7 @@ final class RulerOverlayView: UIView {
     var originInHost: CGPoint = .zero {
         didSet {
             if hypot(originInHost.x - oldValue.x, originInHost.y - oldValue.y) > 0.05 {
-                setNeedsDisplay()
+                updateRulerLayerTransforms()
             }
         }
     }
@@ -52,7 +52,7 @@ final class RulerOverlayView: UIView {
     var angleDegrees: CGFloat = 90.0 {
         didSet {
             if abs(angleDegrees - oldValue) > 0.01 {
-                setNeedsDisplay()
+                updateRulerLayerTransforms()
             }
         }
     }
@@ -61,19 +61,31 @@ final class RulerOverlayView: UIView {
     var pointsPerCm: CGFloat = 40.0 {
         didSet {
             if abs(pointsPerCm - oldValue) > 0.05 {
-                setNeedsDisplay()
+                rebuildStripCacheIfNeeded(force: false)
             }
         }
     }
 
-    /// Visible canvas rect in host coordinates (excluding Bar 1/2 & Sidebar) used to keep the `0` mark reachable.
-    var visibleCanvasRect: CGRect = .zero
+    /// Visible canvas rect in host coordinates (excluding Bar 1/2 & Sidebar) used to keep the `0` mark reachable
+    /// and strictly clip the ruler overlay so it never overlaps toolbars or sidebars.
+    var visibleCanvasRect: CGRect = .zero {
+        didSet {
+            if visibleCanvasRect != oldValue {
+                updateCanvasClipMask()
+            }
+        }
+    }
 
     /// True while the user is actively rotating the ruler with 2 fingers (shows the centered degree dial).
     var isRotating: Bool = false {
         didSet {
             guard isRotating != oldValue else { return }
-            setNeedsDisplay()
+            dialView.isHidden = !isRotating
+            if isRotating {
+                dialView.angleDegrees = angleDegrees
+                dialView.center = originInHost
+                dialView.setNeedsDisplay()
+            }
         }
     }
 
@@ -120,7 +132,8 @@ final class RulerOverlayView: UIView {
         originInHost = CGPoint(x: canvasRect.midX, y: canvasRect.midY)
         angleDegrees = 90.0
         isRotating = false
-        setNeedsDisplay()
+        rebuildStripCacheIfNeeded(force: true)
+        updateRulerLayerTransforms()
     }
 
     /// Clamps `point` so the `0` mark stays comfortably inside the visible canvas (never behind bars).
@@ -236,16 +249,36 @@ final class RulerOverlayView: UIView {
         }
     }
 
-    // MARK: - Init & Rendering
+    // MARK: - Init & GPU-Cached Rendering
+
+    private let stripImageView = UIImageView()
+    private let dialView = RulerDialOverlayView(frame: CGRect(x: 0, y: 0, width: 76, height: 76))
+    private let canvasMaskLayer = CAShapeLayer()
+    private var cachedStripPointsPerCm: CGFloat = -1
+    private var cachedStripHalfLength: CGFloat = 0
+    private var cachedStripDarkStyle: Bool?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
+        clipsToBounds = true
         isUserInteractionEnabled = false // Touches route through NotebookView + RulerGestureRecognizer!
-        contentMode = .redraw
+
+        stripImageView.isUserInteractionEnabled = false
+        stripImageView.contentMode = .scaleToFill
+        stripImageView.layer.allowsEdgeAntialiasing = true
+        addSubview(stripImageView)
+
+        dialView.isHidden = true
+        dialView.isUserInteractionEnabled = false
+        addSubview(dialView)
+
+        layer.mask = canvasMaskLayer
+
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _: UITraitCollection) in
-            view.setNeedsDisplay()
+            view.rebuildStripCacheIfNeeded(force: true)
+            if view.isRotating { view.dialView.setNeedsDisplay() }
         }
     }
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -254,204 +287,242 @@ final class RulerOverlayView: UIView {
         cancelSlideAnimation()
     }
 
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 1, bounds.height > 1 else { return }
-        let dark = traitCollection.userInterfaceStyle == .dark
-        let halfH = Self.rulerThickness * 0.5
-        let diag = hypot(bounds.width, bounds.height) + 400
-        let theta = (angleDegrees - 90.0) * .pi / 180.0
-
-        ctx.saveGState()
-        // Clip strictly to the visible screen/view area.
-        ctx.clip(to: bounds)
-
-        // Transform into ruler-local coordinates where `originInHost` is `(0, 0)`,
-        // `+X` is along the ruler, and `-Y` is toward the TOP numbered edge (`y = -halfH`).
-        ctx.saveGState()
-        ctx.translateBy(x: originInHost.x, y: originInHost.y)
-        ctx.rotate(by: theta)
-
-        let barRect = CGRect(x: -diag, y: -halfH, width: diag * 2, height: Self.rulerThickness)
-
-        // 1. Soft translucent bluish-gray infinite ruler body with subtle elevation shadow.
-        ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 10,
-                      color: UIColor.black.withAlphaComponent(dark ? 0.34 : 0.16).cgColor)
-        let bodyColor = dark
-            ? UIColor(red: 0.42, green: 0.49, blue: 0.57, alpha: 0.62)
-            : UIColor(red: 0.72, green: 0.79, blue: 0.86, alpha: 0.62)
-        ctx.setFillColor(bodyColor.cgColor)
-        ctx.fill(barRect)
-        ctx.restoreGState()
-
-        // Subtle glass sheen gradient across the ruler width for tactile depth.
-        let gradColors = [
-            UIColor.white.withAlphaComponent(dark ? 0.10 : 0.22).cgColor,
-            UIColor.clear.cgColor,
-            UIColor(red: 0.20, green: 0.28, blue: 0.38, alpha: dark ? 0.16 : 0.08).cgColor
-        ] as CFArray
-        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                 colors: gradColors,
-                                 locations: [0.0, 0.5, 1.0]) {
-            ctx.saveGState()
-            ctx.clip(to: barRect)
-            ctx.drawLinearGradient(grad,
-                                   start: CGPoint(x: 0, y: -halfH),
-                                   end: CGPoint(x: 0, y: halfH),
-                                   options: [])
-            ctx.restoreGState()
-        }
-
-        // Crisp translucent top & bottom edge borders.
-        let edgeBorderColor = dark
-            ? UIColor(red: 0.74, green: 0.82, blue: 0.90, alpha: 0.48)
-            : UIColor(red: 0.36, green: 0.45, blue: 0.54, alpha: 0.44)
-        ctx.setStrokeColor(edgeBorderColor.cgColor)
-        ctx.setLineWidth(1.0)
-        ctx.move(to: CGPoint(x: -diag, y: -halfH + 0.5))
-        ctx.addLine(to: CGPoint(x: diag, y: -halfH + 0.5))
-        ctx.move(to: CGPoint(x: -diag, y: halfH - 0.5))
-        ctx.addLine(to: CGPoint(x: diag, y: halfH - 0.5))
-        ctx.strokePath()
-
-        // 2. Metric tick marks (Physical A5 scale, live zoom-adapted!).
-        // Compute exact visible range along ruler X from screen corners so we only draw visible ticks!
-        let corners = [
-            CGPoint(x: bounds.minX, y: bounds.minY),
-            CGPoint(x: bounds.maxX, y: bounds.minY),
-            CGPoint(x: bounds.maxX, y: bounds.maxY),
-            CGPoint(x: bounds.minX, y: bounds.maxY)
-        ]
-        var minAlong: CGFloat = .greatestFiniteMagnitude
-        var maxAlong: CGFloat = -.greatestFiniteMagnitude
-        for c in corners {
-            let loc = localCoordinates(of: c)
-            minAlong = min(minAlong, loc.along)
-            maxAlong = max(maxAlong, loc.along)
-        }
-        minAlong -= 60
-        maxAlong += 60
-
-        let ptPerCm = max(4.0, pointsPerCm)
-        // Normal zoom (>= 28 pt/cm, i.e. >= 2.8 pt per mm): 1 cm major, 0.5 cm medium, 1 mm minor.
-        // Zoomed far out (< 28 pt/cm): 5 cm major, 1 cm medium, 0.5 cm minor!
-        let zoomedFarOut = ptPerCm < 28.0
-
-        let tickColorMajor = UIColor.black.withAlphaComponent(dark ? 0.58 : 0.46)
-        let tickColorMinor = UIColor.black.withAlphaComponent(dark ? 0.42 : 0.32)
-        let numberFont = AppTheme.futuraDemi(11.5)
-        let numberAttrs: [NSAttributedString.Key: Any] = [
-            .font: numberFont,
-            .foregroundColor: UIColor.black // Strictly opaque black per specification!
-        ]
-
-        // Check if text should be drawn inverted to keep numbers readable along the top edge.
-        let topEdgeY = -halfH
-        let bottomEdgeY = halfH
-
-        if !zoomedFarOut {
-            let ptPerMm = ptPerCm / 10.0
-            let startMm = Int(floor(minAlong / ptPerMm))
-            let endMm = Int(ceil(maxAlong / ptPerMm))
-            for mm in startMm...endMm {
-                let x = CGFloat(mm) * ptPerMm
-                let absMm = abs(mm)
-                let isCm = (absMm % 10 == 0)
-                let isHalfCm = !isCm && (absMm % 5 == 0)
-                let tickLen: CGFloat
-                let lineW: CGFloat
-                if isCm {
-                    tickLen = 15.0
-                    lineW = 1.3
-                    ctx.setStrokeColor(tickColorMajor.cgColor)
-                } else if isHalfCm {
-                    tickLen = 10.5
-                    lineW = 1.05
-                    ctx.setStrokeColor(tickColorMinor.cgColor)
-                } else {
-                    tickLen = 6.5
-                    lineW = 0.85
-                    ctx.setStrokeColor(tickColorMinor.cgColor)
-                }
-                ctx.setLineWidth(lineW)
-                // Top edge tick (translucent)
-                ctx.move(to: CGPoint(x: x, y: topEdgeY))
-                ctx.addLine(to: CGPoint(x: x, y: topEdgeY + tickLen))
-                // Bottom edge tick (translucent)
-                ctx.move(to: CGPoint(x: x, y: bottomEdgeY))
-                ctx.addLine(to: CGPoint(x: x, y: bottomEdgeY - tickLen))
-                ctx.strokePath()
-
-                // Numbers ONLY on the top edge in opaque black (`0, 1, 2, 3...` in both directions)!
-                if isCm {
-                    let cmVal = absMm / 10
-                    let str = "\(cmVal)" as NSString
-                    let sz = str.size(withAttributes: numberAttrs)
-                    str.draw(at: CGPoint(x: x - sz.width * 0.5, y: topEdgeY + tickLen + 2.0),
-                             withAttributes: numberAttrs)
-                }
-            }
-        } else {
-            // Zoomed far out: Major = 5 cm, Medium = 1 cm, Smallest = 0.5 cm!
-            let ptPerHalfCm = ptPerCm * 0.5
-            let showHalfCm = ptPerHalfCm >= 3.2
-            let startHalf = Int(floor(minAlong / ptPerHalfCm))
-            let endHalf = Int(ceil(maxAlong / ptPerHalfCm))
-            for h in startHalf...endHalf {
-                let absH = abs(h)
-                let isFiveCm = (absH % 10 == 0)
-                let isOneCm = !isFiveCm && (absH % 2 == 0)
-                if !isFiveCm && !isOneCm && !showHalfCm { continue }
-                let x = CGFloat(h) * ptPerHalfCm
-                let tickLen: CGFloat
-                let lineW: CGFloat
-                if isFiveCm {
-                    tickLen = 15.0
-                    lineW = 1.35
-                    ctx.setStrokeColor(tickColorMajor.cgColor)
-                } else if isOneCm {
-                    tickLen = 10.5
-                    lineW = 1.0
-                    ctx.setStrokeColor(tickColorMinor.cgColor)
-                } else {
-                    tickLen = 6.0
-                    lineW = 0.8
-                    ctx.setStrokeColor(tickColorMinor.cgColor)
-                }
-                ctx.setLineWidth(lineW)
-                ctx.move(to: CGPoint(x: x, y: topEdgeY))
-                ctx.addLine(to: CGPoint(x: x, y: topEdgeY + tickLen))
-                ctx.move(to: CGPoint(x: x, y: bottomEdgeY))
-                ctx.addLine(to: CGPoint(x: x, y: bottomEdgeY - tickLen))
-                ctx.strokePath()
-
-                if isFiveCm {
-                    let cmVal = absH / 2
-                    let str = "\(cmVal)" as NSString
-                    let sz = str.size(withAttributes: numberAttrs)
-                    str.draw(at: CGPoint(x: x - sz.width * 0.5, y: topEdgeY + tickLen + 2.0),
-                             withAttributes: numberAttrs)
-                }
-            }
-        }
-        ctx.restoreGState()
-
-        // 3. Rotation Degree Dial (ONLY while actively rotating with 2 fingers),
-        // centered directly between the top and bottom `0` marks (`originInHost`),
-        // with ticks, highlighted 45° markers, rotating red direction indicators,
-        // and a screen-upright degree number (e.g. "90").
-        if isRotating {
-            drawRotationDial(in: ctx, center: originInHost, theta: theta, dark: dark)
-        }
-
-        ctx.restoreGState()
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateCanvasClipMask()
+        rebuildStripCacheIfNeeded(force: false)
+        updateRulerLayerTransforms()
     }
 
-    private func drawRotationDial(in ctx: CGContext, center: CGPoint, theta: CGFloat, dark: Bool) {
+    private func updateCanvasClipMask() {
+        let clipRect: CGRect
+        if visibleCanvasRect.width > 1 && visibleCanvasRect.height > 1 {
+            clipRect = visibleCanvasRect.intersection(bounds)
+        } else {
+            clipRect = bounds
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        canvasMaskLayer.frame = bounds
+        canvasMaskLayer.path = UIBezierPath(rect: clipRect.isNull ? .zero : clipRect).cgPath
+        CATransaction.commit()
+    }
+
+    private func updateRulerLayerTransforms() {
+        let theta = (angleDegrees - 90.0) * .pi / 180.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stripImageView.center = originInHost
+        stripImageView.transform = CGAffineTransform(rotationAngle: theta)
+        if isRotating {
+            dialView.center = originInHost
+            dialView.angleDegrees = angleDegrees
+            dialView.setNeedsDisplay()
+        }
+        CATransaction.commit()
+    }
+
+    private func rebuildStripCacheIfNeeded(force: Bool) {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let halfLen = max(1400, ceil(hypot(bounds.width, bounds.height) + 260))
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let ptPerCm = max(4.0, pointsPerCm)
+        if !force,
+           cachedStripDarkStyle == dark,
+           abs(cachedStripHalfLength - halfLen) < 24,
+           abs(cachedStripPointsPerCm - ptPerCm) <= 0.15 {
+            return
+        }
+        cachedStripDarkStyle = dark
+        cachedStripHalfLength = halfLen
+        cachedStripPointsPerCm = ptPerCm
+
+        let shadowPadY: CGFloat = 14
+        let stripW = halfLen * 2
+        let stripH = Self.rulerThickness + shadowPadY * 2
+        let centerY = stripH * 0.5
+        let halfH = Self.rulerThickness * 0.5
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        format.scale = window?.screen.scale ?? traitCollection.displayScale
+        if format.scale <= 0 { format.scale = 2.0 }
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: stripW, height: stripH), format: format)
+        let image = renderer.image { rendererCtx in
+            let ctx = rendererCtx.cgContext
+            ctx.translateBy(x: halfLen, y: centerY)
+
+            let barRect = CGRect(x: -halfLen, y: -halfH, width: stripW, height: Self.rulerThickness)
+
+            // 1. Soft translucent bluish-gray infinite ruler body with subtle elevation shadow.
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 10,
+                          color: UIColor.black.withAlphaComponent(dark ? 0.34 : 0.16).cgColor)
+            let bodyColor = dark
+                ? UIColor(red: 0.42, green: 0.49, blue: 0.57, alpha: 0.62)
+                : UIColor(red: 0.72, green: 0.79, blue: 0.86, alpha: 0.62)
+            ctx.setFillColor(bodyColor.cgColor)
+            ctx.fill(barRect)
+            ctx.restoreGState()
+
+            // Subtle glass sheen gradient across the ruler width for tactile depth.
+            let gradColors = [
+                UIColor.white.withAlphaComponent(dark ? 0.10 : 0.22).cgColor,
+                UIColor.clear.cgColor,
+                UIColor(red: 0.20, green: 0.28, blue: 0.38, alpha: dark ? 0.16 : 0.08).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: gradColors,
+                                     locations: [0.0, 0.5, 1.0]) {
+                ctx.saveGState()
+                ctx.clip(to: barRect)
+                ctx.drawLinearGradient(grad,
+                                       start: CGPoint(x: 0, y: -halfH),
+                                       end: CGPoint(x: 0, y: halfH),
+                                       options: [])
+                ctx.restoreGState()
+            }
+
+            // Crisp translucent top & bottom edge borders.
+            let edgeBorderColor = dark
+                ? UIColor(red: 0.74, green: 0.82, blue: 0.90, alpha: 0.48)
+                : UIColor(red: 0.36, green: 0.45, blue: 0.54, alpha: 0.44)
+            ctx.setStrokeColor(edgeBorderColor.cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.move(to: CGPoint(x: -halfLen, y: -halfH + 0.5))
+            ctx.addLine(to: CGPoint(x: halfLen, y: -halfH + 0.5))
+            ctx.move(to: CGPoint(x: -halfLen, y: halfH - 0.5))
+            ctx.addLine(to: CGPoint(x: halfLen, y: halfH - 0.5))
+            ctx.strokePath()
+
+            // 2. Metric tick marks along the full pre-rendered strip.
+            let zoomedFarOut = ptPerCm < 28.0
+            let tickColorMajor = UIColor.black.withAlphaComponent(dark ? 0.58 : 0.46)
+            let tickColorMinor = UIColor.black.withAlphaComponent(dark ? 0.42 : 0.32)
+            let numberFont = AppTheme.futuraDemi(11.5)
+            let numberAttrs: [NSAttributedString.Key: Any] = [
+                .font: numberFont,
+                .foregroundColor: UIColor.black
+            ]
+            let topEdgeY = -halfH
+            let bottomEdgeY = halfH
+            let minAlong = -halfLen + 16
+            let maxAlong = halfLen - 16
+
+            if !zoomedFarOut {
+                let ptPerMm = ptPerCm / 10.0
+                let startMm = Int(floor(minAlong / ptPerMm))
+                let endMm = Int(ceil(maxAlong / ptPerMm))
+                for mm in startMm...endMm {
+                    let x = CGFloat(mm) * ptPerMm
+                    let absMm = abs(mm)
+                    let isCm = (absMm % 10 == 0)
+                    let isHalfCm = !isCm && (absMm % 5 == 0)
+                    let tickLen: CGFloat
+                    let lineW: CGFloat
+                    if isCm {
+                        tickLen = 15.0
+                        lineW = 1.3
+                        ctx.setStrokeColor(tickColorMajor.cgColor)
+                    } else if isHalfCm {
+                        tickLen = 10.5
+                        lineW = 1.05
+                        ctx.setStrokeColor(tickColorMinor.cgColor)
+                    } else {
+                        tickLen = 6.5
+                        lineW = 0.85
+                        ctx.setStrokeColor(tickColorMinor.cgColor)
+                    }
+                    ctx.setLineWidth(lineW)
+                    ctx.move(to: CGPoint(x: x, y: topEdgeY))
+                    ctx.addLine(to: CGPoint(x: x, y: topEdgeY + tickLen))
+                    ctx.move(to: CGPoint(x: x, y: bottomEdgeY))
+                    ctx.addLine(to: CGPoint(x: x, y: bottomEdgeY - tickLen))
+                    ctx.strokePath()
+
+                    if isCm {
+                        let cmVal = absMm / 10
+                        let str = "\(cmVal)" as NSString
+                        let sz = str.size(withAttributes: numberAttrs)
+                        str.draw(at: CGPoint(x: x - sz.width * 0.5, y: topEdgeY + tickLen + 2.0),
+                                 withAttributes: numberAttrs)
+                    }
+                }
+            } else {
+                let ptPerHalfCm = ptPerCm * 0.5
+                let showHalfCm = ptPerHalfCm >= 3.2
+                let startHalf = Int(floor(minAlong / ptPerHalfCm))
+                let endHalf = Int(ceil(maxAlong / ptPerHalfCm))
+                for h in startHalf...endHalf {
+                    let absH = abs(h)
+                    let isFiveCm = (absH % 10 == 0)
+                    let isOneCm = !isFiveCm && (absH % 2 == 0)
+                    if !isFiveCm && !isOneCm && !showHalfCm { continue }
+                    let x = CGFloat(h) * ptPerHalfCm
+                    let tickLen: CGFloat
+                    let lineW: CGFloat
+                    if isFiveCm {
+                        tickLen = 15.0
+                        lineW = 1.35
+                        ctx.setStrokeColor(tickColorMajor.cgColor)
+                    } else if isOneCm {
+                        tickLen = 10.5
+                        lineW = 1.0
+                        ctx.setStrokeColor(tickColorMinor.cgColor)
+                    } else {
+                        tickLen = 6.0
+                        lineW = 0.8
+                        ctx.setStrokeColor(tickColorMinor.cgColor)
+                    }
+                    ctx.setLineWidth(lineW)
+                    ctx.move(to: CGPoint(x: x, y: topEdgeY))
+                    ctx.addLine(to: CGPoint(x: x, y: topEdgeY + tickLen))
+                    ctx.move(to: CGPoint(x: x, y: bottomEdgeY))
+                    ctx.addLine(to: CGPoint(x: x, y: bottomEdgeY - tickLen))
+                    ctx.strokePath()
+
+                    if isFiveCm {
+                        let cmVal = absH / 2
+                        let str = "\(cmVal)" as NSString
+                        let sz = str.size(withAttributes: numberAttrs)
+                        str.draw(at: CGPoint(x: x - sz.width * 0.5, y: topEdgeY + tickLen + 2.0),
+                                 withAttributes: numberAttrs)
+                    }
+                }
+            }
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let savedTransform = stripImageView.transform
+        stripImageView.transform = .identity
+        stripImageView.bounds = CGRect(x: 0, y: 0, width: stripW, height: stripH)
+        stripImageView.image = image
+        stripImageView.center = originInHost
+        stripImageView.transform = savedTransform
+        CATransaction.commit()
+    }
+}
+
+private final class RulerDialOverlayView: UIView {
+    var angleDegrees: CGFloat = 90.0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let theta = (angleDegrees - 90.0) * .pi / 180.0
         let radius: CGFloat = 29.0
         ctx.saveGState()
 
-        // Frosted circular dial backdrop
         let circleRect = CGRect(x: center.x - radius, y: center.y - radius,
                                 width: radius * 2, height: radius * 2)
         ctx.saveGState()
@@ -469,7 +540,6 @@ final class RulerOverlayView: UIView {
         ctx.setLineWidth(1.0)
         ctx.strokeEllipse(in: circleRect)
 
-        // Dial circumference ticks (every 15° subtle, every 45° emphasized!)
         for deg in stride(from: 0, to: 360, by: 15) {
             let rad = CGFloat(deg) * .pi / 180.0
             let is45 = (deg % 45 == 0)
@@ -485,7 +555,6 @@ final class RulerOverlayView: UIView {
             ctx.strokePath()
         }
 
-        // Two red direction indicators rotating WITH the ruler along its axis (`theta` & `theta + pi`)!
         ctx.setStrokeColor(UIColor.systemRed.cgColor)
         ctx.setLineWidth(2.4)
         ctx.setLineCap(.round)
@@ -498,7 +567,6 @@ final class RulerOverlayView: UIView {
             ctx.strokePath()
         }
 
-        // Screen-upright degree readout centered inside the dial (`90` = horizontal, `0` = vertical, `45`/`135` diagonals).
         let rawMod = ((Int(angleDegrees.rounded()) % 180) + 180) % 180
         let text = "\(rawMod)°" as NSString
         let attrs: [NSAttributedString.Key: Any] = [
