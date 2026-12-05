@@ -76,7 +76,7 @@ enum PencilActionOption: String, CaseIterable {
         switch raw {
         case "switchEraser": return .switchEraserAndLastTool
         case "switchLastTool": return .switchLassoAndLastTool
-        case "off": return .none
+        case "off": return PencilActionOption.none
         default: return nil
         }
     }

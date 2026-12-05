@@ -6762,7 +6762,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func handleAllSettingsReset() {
         UserDefaults.standard.synchronize()
-        penSettings = PenSettingsStore()
+        penSettings.resetAll()
         lastNonEraserTool = .fineliner
         lastNonLassoTool = .fineliner
         eraserMode = .standard
@@ -6777,7 +6777,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         laserPointMode = true
         setTimerBarVisible(false, animated: false)
         setRulerVisible(false, animated: false)
-        setFloatingDock(.top, animated: false)
+        floatingDock = .top
+        configureFloating(square: false, edge: .top)
         select(.fineliner)
         refreshPenUI()
         syncBar2CustomToolbarState(animated: false)

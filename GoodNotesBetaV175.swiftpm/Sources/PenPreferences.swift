@@ -328,6 +328,14 @@ final class PenSettingsStore {
         values[family.rawValue] = value
         if let data = try? JSONEncoder().encode(values) { UserDefaults.standard.set(data, forKey: self.key) }
     }
+    func resetAll() {
+        UserDefaults.standard.removeObject(forKey: key)
+        var fresh: [String: PenFamilyOptions] = [:]
+        for family in PenFamily.allCases {
+            fresh[family.rawValue] = PenFamilyOptions.defaults(family)
+        }
+        values = fresh
+    }
     func reset(_ family: PenFamily) {
         // Settings reset must not silently erase the user's swatches, presets,
         // custom thicknesses or line patterns (those have separate reset UI).
