@@ -145,9 +145,10 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     private var mainContentHeight: CGFloat {
         let rowH: CGFloat = 50
         let pageHeaderH: CGFloat = rowH * 2
-        // Top header (100) + 7 rows in Group 1 (350) + section gap (14) + header (22) +
-        // 3 rows in Group 2 (150) + section gap (14) + header (22) + 2 rows in Group 3 (100) + bottom pad (16)
-        return 4 + pageHeaderH + rowH * 7 + 14 + 22 + rowH * 3 + 14 + 22 + rowH * 2 + 16
+        let group1H: CGFloat = rowH * 7
+        let group2H: CGFloat = 14 + 22 + rowH * 3
+        let group3H: CGFloat = 14 + 22 + rowH * 2
+        return 4 + pageHeaderH + group1H + group2H + group3H + 16
     }
 
     private var deleteObjectsContentHeight: CGFloat {

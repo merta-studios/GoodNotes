@@ -1,10 +1,6 @@
-import PhotosUI
 import UIKit
-import UniformTypeIdentifiers
-import VisionKit
-#if canImport(ImagePlayground)
-import ImagePlayground
-#endif
+
+// MARK: - NotebookView.swift
 
 // UIKit owns touch routing. Finger touches navigate; Pencil touches update
 // the session model, which is projected to a non-interactive PencilKit surface.
@@ -1791,5 +1787,2336 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         handleTouchesCancelled(touches, with: event)
+    }
+}
+
+// MARK: - NotebookView+Setup.swift
+
+extension NotebookView {
+    func setupFloatingAndDocks() {
+        // Retain the stored subordinate tool: the initial main-pen selection
+        // must not overwrite it before the first eraser/double-tap.
+        penDock.mainKind = penSettings.options(.main).activeKind
+        penDock.display(activePenFamily, options: penSettings.options(activePenFamily))
+        isMultipleTouchEnabled = true
+        backgroundColor = .clear
+        contentMode = .redraw
+
+        barContainer.isUserInteractionEnabled = true
+        upperBar.isUserInteractionEnabled = false // Rounded seam must never block tool taps.
+        upperShape.fillColor = UIColor(red: 0.14, green: 0.35, blue: 0.24, alpha: 1).cgColor
+        lowerShape.fillColor = UIColor(red: 0.62, green: 0.79, blue: 0.65, alpha: 1).cgColor
+        upperBar.layer.addSublayer(upperShape)
+        lowerBar.layer.addSublayer(lowerShape)
+        addSubview(barContainer)
+        floatingBar.backgroundColor = AppTheme.surface
+        floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        floatingBar.layer.borderWidth = 1
+        floatingBar.layer.shadowColor = UIColor.black.cgColor
+        floatingBar.layer.shadowOpacity = 0.20
+        floatingBar.layer.shadowRadius = 12
+        floatingBar.layer.shadowOffset = CGSize(width: 0, height: 5)
+        floatingBar.isUserInteractionEnabled = true
+        floatingBar.accessibilityLabel = "Werkzeugleiste ziehen und andocken"
+        floatingBar.layer.masksToBounds = false
+        // V103 (#10): Internal scroll view lets side-docked Bar 3 scroll vertically when window
+        // height is too tight, while leaving horizontal/standard docks flush and unclipped.
+        floatingBarScroll.backgroundColor = .clear
+        floatingBarScroll.showsHorizontalScrollIndicator = false
+        floatingBarScroll.showsVerticalScrollIndicator = false
+        floatingBarScroll.alwaysBounceHorizontal = false
+        floatingBarScroll.alwaysBounceVertical = false
+        floatingBarScroll.delaysContentTouches = false
+        floatingBarScroll.canCancelContentTouches = true
+        floatingBarScroll.clipsToBounds = true
+        floatingBarScroll.isScrollEnabled = false
+        floatingBarScroll.layer.cornerRadius = 12
+        floatingBar.addSubview(floatingBarScroll)
+        // Clip only the three rings; the dock shadow must remain outside.
+        eraserSizesClip.clipsToBounds = true
+        floatingBarScroll.addSubview(eraserSizesClip)
+        modeButton.addTarget(self, action: #selector(openModes), for: .touchUpInside)
+        modeButton.display(eraserMode)
+        floatingBarScroll.addSubview(modeButton)
+        let controlImage = UIImage(named: "EraserControls", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysOriginal)
+        controlsButton.setImage(controlImage, for: .normal)
+        controlsButton.imageView?.contentMode = .scaleAspectFit
+        controlsButton.accessibilityLabel = "Erweiterte Einstellungen"
+        controlsButton.addTarget(self, action: #selector(openControls), for: .touchUpInside)
+        floatingBarScroll.addSubview(controlsButton)
+        for sizeButton in sizeButtons {
+            sizeButton.isSelectedSize = sizeButton.index == eraserSizeIndex
+            sizeButton.addTarget(self, action: #selector(selectEraserSize(_:)), for: .touchUpInside)
+            eraserSizesClip.addSubview(sizeButton)
+        }
+        floatingIcon.contentMode = .scaleAspectFit
+        floatingIcon.isUserInteractionEnabled = false
+        floatingIcon.isHidden = true
+        floatingBar.addSubview(floatingIcon)
+        floatingBarScroll.addSubview(penDock)
+        floatingBarScroll.addSubview(noteDock)
+        floatingBarScroll.addSubview(textDock)
+        floatingBarScroll.addSubview(formsDock)
+        noteDock.onSelect = { [weak self] _, pencil in
+            guard let self else { return }
+            self.interactionFeedback(self.noteDock, pencil: pencil)
+            self.syncSqueezeRingState()
+        }
+        textDock.onSelectControl = { [weak self] control, source, fromPencil in
+            self?.handleTextDockControl(control, from: source, fromPencil: fromPencil)
+        }
+        formsDock.onSelectSubTool = { [weak self] subTool, source, fromPencil in
+            guard let self, self.activePencil == nil else { return }
+            self.buttonFeedback(source, wasPencil: fromPencil)
+            // V96 (#12): Any Bar 3 action closes open Forms popovers immediately.
+            if self.penPanel != nil { self.closePenPanel(animated: true) }
+            if self.openPopover != nil { self.closePopover(animated: true) }
+            guard FormsToolPreferences.shared.selectedSubTool != subTool else { return }
+            FormsToolPreferences.shared.selectedSubTool = subTool
+            self.formsDock.display(subTool: subTool,
+                                   colorHex: FormsToolPreferences.shared.colorHex,
+                                   animated: true)
+            self.syncSqueezeRingState()
+        }
+        formsDock.onThickness = { [weak self] source, fromPencil in
+            guard let self, self.activePencil == nil else { return }
+            self.openFormsStrokeSettings(from: source, fromPencil: fromPencil)
+        }
+        formsDock.onColor = { [weak self] source, fromPencil in
+            guard let self, self.activePencil == nil else { return }
+            self.openFormsColorPicker(from: source, fromPencil: fromPencil)
+        }
+        formsDock.display(subTool: FormsToolPreferences.shared.selectedSubTool,
+                          colorHex: FormsToolPreferences.shared.colorHex,
+                          animated: false)
+        configureTextEditorOverlay()
+        configurePenDock()
+        // The custom recognizer does not cancel a button tap on minor Pencil
+        // slip: it only begins after a real 32-point drag.
+        let dockHold = DockDragRecognizer(target: self, action: #selector(dragFloating(_:)))
+        dockHold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                      NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        // V104 (#6): Strict mutual exclusion between Bar 3 scrolling & perpendicular undock!
+        // Dragging vertically inside a low-height side-docked Bar 3 strictly scrolls ONLY;
+        // dragging horizontally off the side-docked bar strictly undocks ONLY (even from colors!).
+        dockHold.scrollAxisForStart = { [weak self] windowPoint in
+            guard let self else { return .none }
+            self.floatingBarScrollStartOffset = self.floatingBarScroll.contentOffset
+            self.penColorsScrollStartOffset = self.penDock.colorsScroll.contentOffset
+            let isSide = (self.floatingDock == .left || self.floatingDock == .right)
+            if isSide && self.floatingBarScroll.isScrollEnabled {
+                return .vertical
+            }
+            if !self.penDock.isHidden &&
+               self.penDock.colorsScroll.contentSize.width > self.penDock.colorsScroll.bounds.width + 1 {
+                let ptInColors = self.penDock.colorsScroll.convert(windowPoint, from: nil)
+                if self.penDock.colorsScroll.bounds.contains(ptInColors) {
+                    return isSide ? .vertical : .horizontal
+                }
+            }
+            return .none
+        }
+        dockHold.shouldAbortDrag = { [weak self] in
+            guard let self else { return true }
+            return self.penDock.isReorderingColors
+        }
+        dockHold.onDidBeginDrag = { [weak self] in
+            guard let self else { return }
+            if self.floatingBarScroll.panGestureRecognizer.state == .began ||
+               self.floatingBarScroll.panGestureRecognizer.state == .changed {
+                self.floatingBarScroll.panGestureRecognizer.isEnabled = false
+                self.floatingBarScroll.panGestureRecognizer.isEnabled = true
+                self.floatingBarScroll.setContentOffset(self.floatingBarScrollStartOffset, animated: false)
+            }
+            if self.penDock.colorsScroll.panGestureRecognizer.state == .began ||
+               self.penDock.colorsScroll.panGestureRecognizer.state == .changed {
+                self.penDock.colorsScroll.panGestureRecognizer.isEnabled = false
+                self.penDock.colorsScroll.panGestureRecognizer.isEnabled = true
+                self.penDock.colorsScroll.setContentOffset(self.penColorsScrollStartOffset, animated: false)
+            }
+        }
+        floatingBar.addGestureRecognizer(dockHold)
+        dockHold.delegate = self
+        dockHoldRecognizer = dockHold
+        // The green bars cover the dock as it exits/enters the top edge.
+        insertSubview(floatingBar, belowSubview: barContainer)
+        // V102 (#15): Unified white sticky top bar matching Bar 2's outward-curved edge
+        // used when narrow multitasking widths would make Bar 3 touch the Undo/Redo bar.
+        compactStickyBar3.isHidden = true
+        compactStickyBar3.backgroundColor = .clear
+        compactStickyShape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
+        compactStickyShape.shadowColor = UIColor.black.cgColor
+        compactStickyShape.shadowOpacity = 0.14
+        compactStickyShape.shadowRadius = 8
+        compactStickyShape.shadowOffset = CGSize(width: 0, height: 3)
+        compactStickyBorder.fillColor = UIColor.clear.cgColor
+        compactStickyBorder.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        compactStickyBorder.lineWidth = 1
+        compactStickyBar3.layer.addSublayer(compactStickyShape)
+        compactStickyBar3.layer.addSublayer(compactStickyBorder)
+        compactStickyScroll.backgroundColor = .clear
+        compactStickyScroll.showsHorizontalScrollIndicator = false
+        compactStickyScroll.showsVerticalScrollIndicator = false
+        compactStickyScroll.alwaysBounceHorizontal = true
+        compactStickyScroll.delaysContentTouches = false
+        compactStickyScroll.canCancelContentTouches = true
+        compactStickyScroll.clipsToBounds = false
+        compactStickyScroll.delegate = self
+        compactStickyScrollMask.fillColor = UIColor.black.cgColor
+        compactStickyScroll.layer.mask = compactStickyScrollMask
+        compactStickyBar3.addSubview(compactStickyScroll)
+        compactStickyBar3.scrollView = compactStickyScroll
+        compactStickyDivider.backgroundColor = AppTheme.border
+        compactStickyDivider.isUserInteractionEnabled = false
+        compactStickyScroll.addSubview(compactStickyDivider)
+        insertSubview(compactStickyBar3, belowSubview: barContainer)
+        historyBar.backgroundColor = AppTheme.surface
+        historyBar.layer.borderColor = floatingBar.layer.borderColor
+        historyBar.layer.borderWidth = 1
+        historyBar.layer.cornerRadius = 12
+        historyBar.layer.shadowColor = UIColor.black.cgColor
+        historyBar.layer.shadowOpacity = 0.17
+        historyBar.layer.shadowRadius = 10
+        historyBar.layer.shadowOffset = CGSize(width: 0, height: 4)
+        historyBar.isAccessibilityElement = false
+        addSubview(historyBar)
+        configureHistoryButton(undoButton, image: "Undo", label: "Rückgängig",
+                               action: #selector(undoAction))
+        configureHistoryButton(redoButton, image: "Redo", label: "Wiederholen",
+                               action: #selector(redoAction))
+        historyBar.addSubview(undoButton)
+        historyBar.addSubview(redoButton)
+        updateHistoryButtons()
+        let scrub = HistoryScrubRecognizer(target: self, action: #selector(scrubUndo(_:)))
+        historyBar.addGestureRecognizer(scrub)
+        historyScrubRecognizer = scrub
+        undoTimeline.isUserInteractionEnabled = false
+        undoTimeline.isHidden = true
+        historyBar.insertSubview(undoTimeline, at: 0)
+        sheetBackdropView.backgroundColor = UIColor.black.withAlphaComponent(0.32)
+        sheetBackdropView.alpha = 0
+        sheetBackdropView.isHidden = true
+        sheetBackdropView.isUserInteractionEnabled = false
+        sheetBackdropView.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(handleSheetBackdropTap)))
+        addSubview(sheetBackdropView)
+    }
+
+    func setupPopoversAndBar2Chrome() {
+        configurePopover()
+        popover.onSheetDismiss = { [weak self] in self?.closePopover(animated: true) }
+        popover.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
+        penBubble.clipsContentToBody = true
+        penBubble.isHidden = true
+        penBubble.onSheetDismiss = { [weak self] in self?.closePenPanel(animated: true) }
+        penBubble.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
+        addSubview(penBubble)
+        preparedPanel.onSheetDismiss = { [weak self] in self?.closePreparedPanel(restoreTool: true) }
+        preparedPanel.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
+        arrowheadSheetBubble.isBottomSheet = true
+        arrowheadSheetBubble.isHidden = true
+        arrowheadSheetBubble.onSheetDismiss = { [weak self] in self?.closeArrowheadBar(animated: true) }
+        arrowheadSheetBubble.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
+        addSubview(arrowheadSheetBubble)
+        sidebarSheetBubble.isBottomSheet = true
+        sidebarSheetBubble.isHidden = true
+        sidebarSheetBubble.onSheetDismiss = { [weak self] in self?.setSidebarOpen(false, animated: true) }
+        sidebarSheetBubble.onSheetDragProgress = { [weak self] p in self?.updateSheetBackdropDragProgress(p) }
+        addSubview(sidebarSheetBubble)
+        let dismiss = OutsidePopoverTouch(target: nil, action: nil)
+        dismiss.cancelsTouchesInView = false
+        dismiss.delaysTouchesBegan = false
+        dismiss.outsideTouch = { [weak self] touch, point in
+            self?.handleOutsidePopoverTouchBegin(touch, at: point)
+        }
+        dismiss.outsideTouchMoved = { [weak self] touch, point in
+            guard let self else { return }
+            let key = ObjectIdentifier(touch)
+            guard let startPt = self.outsidePopoverPendingOpenerTouches[key] else { return }
+            if hypot(point.x - startPt.x, point.y - startPt.y) > 6 {
+                self.outsidePopoverPendingOpenerTouches.removeValue(forKey: key)
+                let hasTopPopup = self.penPanel != nil || self.openPopover != nil ||
+                    self.preparedPanelKind != nil || self.arrowheadBarPopover != nil ||
+                    self.activeSelectionSubmenuView != nil
+                if hasTopPopup {
+                    self.dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
+                }
+            }
+        }
+        addGestureRecognizer(dismiss)
+        // The upper bar's real circular corners reveal the light green bar underneath.
+        barContainer.addSubview(lowerBar)
+        barContainer.addSubview(upperBar)
+        setupBar2ScrollAndTiles()
+        setupBar2NavAndHomeButtons()
+        setupBar2TabsAndTools()
+    }
+
+    private func handleOutsidePopoverTouchBegin(_ touch: UITouch, at point: CGPoint) {
+        if !squeezeRing.isHidden {
+            if isSqueezeMoveDragging || squeezeRing.isHistoryScrubbing { return }
+            let ringPt = squeezeRing.convert(point, from: self)
+            if squeezeRing.containsArcPoint(ringPt) {
+                return
+            }
+            if touch.type != .pencil {
+                let isRestingPalm = touch.majorRadius >= 44 || activePencil != nil
+                if isRestingPalm {
+                    return
+                }
+            }
+            hideSqueezeRing()
+        }
+        if penPanel != nil, let source = penSource,
+           penBubble.frame.contains(point),
+           source.convert(source.bounds, to: self).insetBy(dx: -8, dy: -8).contains(point),
+           !(touch.view?.isDescendant(of: source) ?? false) {
+            var hitsBubbleControl = false
+            var responder: UIView? = touch.view
+            while let current = responder {
+                if current === penBubble { break }
+                if current is UIControl { hitsBubbleControl = true; break }
+                responder = current.superview
+            }
+            if !hitsBubbleControl {
+                closePenPanel(animated: true)
+                return
+            }
+        }
+        let onOpenBubble =
+            (penPanel != nil && (touch.view?.isDescendant(of: penBubble) == true ||
+                penBubble.frame.contains(point))) ||
+            (openPopover != nil && (touch.view?.isDescendant(of: popover) == true ||
+                popover.frame.contains(point))) ||
+            (preparedPanelKind != nil && (touch.view?.isDescendant(of: preparedPanel) == true ||
+                preparedPanel.frame.contains(point)))
+        let onArrowheadBar = (arrowheadBarPopover.map { bar in
+            !bar.isHidden && (touch.view?.isDescendant(of: bar) == true ||
+                bar.convert(bar.bounds, to: self).contains(point))
+        } ?? false) || (!arrowheadSheetBubble.isHidden &&
+            (touch.view?.isDescendant(of: arrowheadSheetBubble) == true ||
+             arrowheadSheetBubble.frame.contains(point)))
+        let onSubmenuFlyout = activeSelectionSubmenuView.map { sub in
+            sub.superview != nil && !sub.isHidden &&
+            (touch.view?.isDescendant(of: sub) == true || sub.frame.contains(point))
+        } ?? false
+        let onSidebarSheet = isSidebarOpen && sidebarPresentedAsSheet &&
+            (touch.view?.isDescendant(of: sidebarSheetBubble) == true ||
+             sidebarSheetBubble.frame.contains(point))
+        let hasTopPopup = penPanel != nil || openPopover != nil ||
+            preparedPanelKind != nil || arrowheadBarPopover != nil ||
+            activeSelectionSubmenuView != nil
+        if onOpenBubble || onArrowheadBar || onSubmenuFlyout { return }
+        if hasTopPopup {
+            let openers: [UIView] = [
+                penPanel != nil ? penSource : nil,
+                openPopover.flatMap { kind -> UIView? in
+                    switch kind {
+                    case .laser: return preparedButtons.first(where: { $0.0 == .laser })?.1
+                    case .modes: return modeButton
+                    case .controls: return controlsButton
+                    case .lasso: return lassoButton
+                    }
+                },
+                preparedPanelKind.flatMap { kind in
+                    preparedButtons.first(where: { $0.0 == kind })?.1
+                },
+                arrowheadBarPopover != nil ? arrowheadBarAnchor : nil
+            ].compactMap { $0 }
+            let onExactOpener = openers.contains { opener in
+                !opener.isHidden &&
+                (touch.view?.isDescendant(of: opener) == true ||
+                 opener.convert(opener.bounds, to: self).contains(point))
+            }
+            if onExactOpener {
+                outsidePopoverPendingOpenerTouches[ObjectIdentifier(touch)] = point
+                return
+            }
+        }
+        if onSidebarSheet && !hasTopPopup { return }
+        let hasAnyPopup = hasTopPopup || (isSidebarOpen && sidebarPresentedAsSheet)
+        guard hasAnyPopup else { return }
+        dismissPopoversFromOutsideTap(touch: touch, at: point, onSidebarSheet: onSidebarSheet, hasTopPopup: hasTopPopup)
+    }
+
+    private func dismissPopoversFromOutsideTap(touch: UITouch,
+                                               at point: CGPoint,
+                                               onSidebarSheet: Bool,
+                                               hasTopPopup: Bool) {
+        let isSidebarPopup = penPanel is SidebarPageMenuPopoverViewController ||
+            penPanel is BubbleConfirmPopoverViewController ||
+            penPanel is BubbleTextInputPopoverViewController
+        let onToolbar = [barContainer, compactStickyScroll, floatingBar,
+                         historyBar, timerBar, selectionBar].contains { surface in
+            !surface.isHidden && (surface !== compactStickyScroll || !compactStickyBar3.isHidden) &&
+                (touch.view?.isDescendant(of: surface) == true ||
+                surface.convert(surface.bounds, to: self).contains(point))
+        }
+        if touch.type == .pencil {
+            if !onToolbar &&
+               (canvasRect.contains(point) || onSidebarSheet ||
+                ((isSidebarOpen || pagesWindowOverlay != nil) && isSidebarPopup)) &&
+               !draggingFloating {
+                consumedWindowTouches.insert(touch)
+            }
+            closeTopPopoversOrAll(onSidebarSheet: onSidebarSheet, hasTopPopup: hasTopPopup)
+            if !onToolbar {
+                suppressHoverUntilLift = true
+                windowDismissalLiftObserved = false
+                dismissedHoverPoint = point
+                hoverExpiry?.invalidate()
+                hoverActive = false
+                suppressWindowHoverImmediately()
+                updateHoverCursor()
+            }
+            return
+        }
+        let isPalmDuringPencilPopover = touch.majorRadius >= 34 || activePencil != nil ||
+            (hoverActive && CACurrentMediaTime() < pencilIntentUntil &&
+             penPanel != nil &&
+             penBubble.frame.insetBy(dx: -54, dy: -54).contains(pencilPosition))
+        if isPalmDuringPencilPopover { return }
+        closeTopPopoversOrAll(onSidebarSheet: onSidebarSheet, hasTopPopup: hasTopPopup)
+    }
+
+    private func closeTopPopoversOrAll(onSidebarSheet: Bool, hasTopPopup: Bool) {
+        if onSidebarSheet && hasTopPopup {
+            if penPanel != nil { closePenPanel(animated: true) }
+            if openPopover != nil { closePopover(animated: true) }
+            if preparedPanelKind != nil { closePreparedPanel(restoreTool: true) }
+            if arrowheadBarPopover != nil { closeArrowheadBar(animated: true) }
+            activeSelectionSubmenuView?.removeFromSuperview()
+            activeSelectionSubmenuView = nil
+        } else {
+            dismissAllOpenPopovers(animated: true, restorePreparedTool: true)
+        }
+    }
+
+    private func setupBar2ScrollAndTiles() {
+        // V102 (#14): Unified horizontal scroll container hosting all Bar 2 controls so
+        // full-screen iPad stays pixel-identical while compact multitasking scrolls smoothly.
+        bar2ScrollView.backgroundColor = .clear
+        bar2ScrollView.showsHorizontalScrollIndicator = false
+        bar2ScrollView.showsVerticalScrollIndicator = false
+        bar2ScrollView.alwaysBounceHorizontal = true
+        bar2ScrollView.delaysContentTouches = false
+        bar2ScrollView.canCancelContentTouches = true
+        bar2ScrollView.clipsToBounds = true
+        bar2ScrollView.isScrollEnabled = false
+        bar2ScrollView.scrollsToTop = false
+        bar2ScrollView.delegate = self
+        compactStickyScroll.scrollsToTop = false
+        floatingBarScroll.scrollsToTop = false
+        floatingBarScroll.delegate = self
+        penDock.colorsScroll.scrollsToTop = false
+        penDock.colorsScroll.delegate = self
+        lowerBar.addSubview(bar2ScrollView)
+        barContainer.bar2ScrollView = bar2ScrollView
+        bar2CompactLeftDivider.backgroundColor = AppTheme.border
+        bar2CompactLeftDivider.isHidden = true
+        bar2CompactLeftDivider.isUserInteractionEnabled = false
+        bar2ScrollView.addSubview(bar2CompactLeftDivider)
+        bar2CompactRightDivider.backgroundColor = AppTheme.border
+        bar2CompactRightDivider.isHidden = true
+        bar2CompactRightDivider.isUserInteractionEnabled = false
+        bar2ScrollView.addSubview(bar2CompactRightDivider)
+        // V96 (#11) & V104 (#9/#16) & V105 (#20): White selection tiles behind Sidebar, Add Page,
+        // Share, More (`…`), Zoom View, Ruler, and Timer while active/open.
+        for tile in [sidebarSelectedTile, addPageSelectedTile, shareSelectedTile, moreSelectedTile,
+                     zoomViewSelectedTile, timerSelectedTile, rulerSelectedTile] {
+            tile.backgroundColor = .white
+            tile.layer.cornerRadius = 13
+            tile.alpha = 0
+            tile.isUserInteractionEnabled = false
+            bar2ScrollView.addSubview(tile)
+        }
+    }
+
+    private func setupBar2NavAndHomeButtons() {
+        let leftNames = ["B01SidebarBlack", "B01SearchBlack", "B01WorldBlack", "B01ReadModeBlack"]
+        let rightNames = ["B01AddPageBlack", "B01ShareBlack", "B01MoreBlack"]
+        let leftLabels = ["Seitenleiste", "Suche", "Weltkugel", "Nur Lesen"]
+        let rightLabels = ["Seite hinzufügen", "Teilen", "Weitere Optionen"]
+        for (buttons, names, labels) in [(bar2Left, leftNames, leftLabels),
+                                         (bar2Right, rightNames, rightLabels)] {
+            for (index, button) in buttons.enumerated() {
+                button.setArtwork(UIImage(named: names[index], in: .module, compatibleWith: nil))
+                button.restingColor = .clear
+                button.hoverSurfaceColor = AppTheme.toolHover
+                button.pressedSurfaceColor = AppTheme.pressed
+                let isSidebarBtn = (button === bar2Left[0])
+                let isReadOnlyBtn = (button === bar2Left[3])
+                let isAddPageBtn = (button === bar2Right[0])
+                let isShareBtn = (button === bar2Right[1])
+                let isMoreBtn = (button === bar2Right[2])
+                if isSidebarBtn || isReadOnlyBtn || isAddPageBtn || isShareBtn || isMoreBtn {
+                    button.suppressPressFlash = true
+                    button.animatePressScale = true
+                }
+                if isSidebarBtn {
+                    button.onPressedChange = { [weak self] in self?.updateSidebarTilePress() }
+                }
+                if isAddPageBtn {
+                    button.onPressedChange = { [weak self] in self?.updateAddPageTilePress() }
+                }
+                if isShareBtn {
+                    button.onPressedChange = { [weak self] in self?.updateShareTilePress() }
+                }
+                if isMoreBtn {
+                    button.onPressedChange = { [weak self] in self?.updateMoreTilePress() }
+                }
+                if isReadOnlyBtn {
+                    // V96 (#1): Animate the entire Read-Only pill (including white background) on tap.
+                    button.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+                }
+                button.accessibilityLabel = (isSidebarBtn || isReadOnlyBtn || isAddPageBtn || isShareBtn || isMoreBtn)
+                    ? labels[index]
+                    : (labels[index] + " (noch ohne Funktion)")
+                button.layer.cornerRadius = 10
+                button.onActivation = { [weak self] view, pencil in
+                    guard let self, !self.isAnyToolbarScrolling else { return }
+                    self.buttonFeedback(view, wasPencil: pencil)
+                    if isSidebarBtn {
+                        self.toggleSidebar()
+                    } else if isReadOnlyBtn {
+                        self.toggleReadOnlyMode()
+                    } else if isAddPageBtn {
+                        self.toggleAddPagePopover()
+                    } else if isShareBtn {
+                        self.toggleSharePopover()
+                    } else if isMoreBtn {
+                        self.toggleMorePopover()
+                    }
+                }
+                // V105 (#4): Never emit passive hover haptics on Bar 2 buttons (especially during scroll)!
+                bar2ScrollView.addSubview(button)
+            }
+        }
+        // V94: Compact "Nur lesen" label revealed inside bar2Left[3] when Read-Only mode is active.
+        readOnlyLabel.text = "Nur lesen"
+        readOnlyLabel.font = AppTheme.futuraDemi(13)
+        readOnlyLabel.adjustsFontSizeToFitWidth = true
+        readOnlyLabel.minimumScaleFactor = 0.85
+        readOnlyLabel.textColor = UIColor(red: 0.06, green: 0.34, blue: 0.25, alpha: 1)
+        readOnlyLabel.alpha = 0
+        readOnlyLabel.isUserInteractionEnabled = false
+        bar2Left[3].addSubview(readOnlyLabel)
+        homeButton.setArtwork(BlattwerkArtwork.fixed("BWHomeWhite", traits: traitCollection))
+        homeButton.iconSize = 22 // Original white art, not a tinted configuration image.
+        // V98 (#6): Slightly smaller, sleeker hover & click background around the Home icon.
+        homeButton.hoverHaloSize = 30
+        homeButton.pressFlashSize = 30
+        homeButton.haloCornerRadius = 9
+        homeButton.accessibilityLabel = "Startseite (noch ohne Funktion)"
+        // V105 (#4): No unwanted hover/tap haptics on placeholder Home button.
+        upperBar.addSubview(homeButton)
+        // V105 (#24): Small round gray down-arrow button shown top-left (Home spot) while top bars are hidden.
+        revealTopBarButton.setImage(
+            UIImage(systemName: "chevron.down",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .bold)),
+            for: .normal)
+        revealTopBarButton.tintColor = UIColor.label.withAlphaComponent(0.82)
+        revealTopBarButton.restingColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
+        revealTopBarButton.hoverSurfaceColor = UIColor.tertiarySystemBackground
+        revealTopBarButton.pressedSurfaceColor = AppTheme.pressed
+        revealTopBarButton.layer.cornerRadius = 16
+        revealTopBarButton.layer.borderWidth = 0.8
+        revealTopBarButton.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        revealTopBarButton.layer.shadowColor = UIColor.black.cgColor
+        revealTopBarButton.layer.shadowOpacity = 0.16
+        revealTopBarButton.layer.shadowRadius = 6
+        revealTopBarButton.layer.shadowOffset = CGSize(width: 0, height: 2)
+        revealTopBarButton.animatePressScale = true
+        revealTopBarButton.isHidden = true
+        revealTopBarButton.alpha = 0
+        revealTopBarButton.accessibilityLabel = "Obere Leiste einblenden"
+        revealTopBarButton.addTarget(self, action: #selector(revealTopBarsTapped), for: .touchUpInside)
+        addSubview(revealTopBarButton)
+    }
+
+    private func setupBar2TabsAndTools() {
+        // V170 / V172 (#7): Horizontally scrollable Bar 1 tabs hosted directly on `barContainer`
+        // (not `upperBar`, whose `isUserInteractionEnabled = false` blocked scroll gestures).
+        bar1TabsScrollView.backgroundColor = .clear
+        bar1TabsScrollView.showsHorizontalScrollIndicator = false
+        bar1TabsScrollView.showsVerticalScrollIndicator = false
+        bar1TabsScrollView.alwaysBounceHorizontal = true
+        bar1TabsScrollView.delaysContentTouches = false
+        bar1TabsScrollView.canCancelContentTouches = true
+        bar1TabsScrollView.clipsToBounds = true
+        bar1TabsScrollView.scrollsToTop = false
+        bar1TabsScrollView.isScrollEnabled = true
+        bar1TabsScrollView.panGestureRecognizer.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.pencil.rawValue)
+        ]
+        bar1TabsScrollView.delegate = self
+        barContainer.addSubview(bar1TabsScrollView)
+        barContainer.bar1TabsScrollView = bar1TabsScrollView
+        let tabReorder = UILongPressGestureRecognizer(target: self, action: #selector(handleBar1TabReorder(_:)))
+        tabReorder.minimumPressDuration = 0.28
+        tabReorder.cancelsTouchesInView = false
+        tabReorder.delegate = self
+        bar1TabsScrollView.addGestureRecognizer(tabReorder)
+        bar1TabReorderRecognizer = tabReorder
+        initializeBar1TabsIfNeeded()
+        rebuildBar1TabViews()
+        barContainer.extraButtons = bar2Left + bar2Right + [homeButton]
+        configure(lassoButton, image: "BWLassoBlack", label: "Lasso", action: #selector(selectLasso))
+        updateLassoIcon()
+        setLassoIconInsets(selected: false)
+        lassoChevron.contentMode = .scaleAspectFit
+        // V92: Keep Bar 2 chevrons medium-gray in both Light and Dark Mode
+        // (selected tile stays white in both appearances!).
+        lassoChevron.tintColor = UIColor(white: 0.42, alpha: 1)
+        lassoChevron.isUserInteractionEnabled = false
+        lassoButton.addSubview(lassoChevron)
+        lassoDivider.backgroundColor = AppTheme.border
+        bar2ScrollView.addSubview(lassoDivider)
+        configure(penButton, image: "BWPenColor", label: "Fineliner", action: #selector(selectPen))
+        configure(eraserButton, image: "BWEraserBlack", label: "Radiergummi", action: #selector(selectEraser))
+        // Bar 2 keeps its selected tile white in both appearances.
+        selectedTile.backgroundColor = .white
+        selectedTile.layer.cornerRadius = 13
+        selectedTile.isUserInteractionEnabled = false
+        for plate in [lassoHoverFrame, penHoverFrame, eraserHoverFrame] {
+            plate.backgroundColor = AppTheme.toolHover
+            plate.layer.cornerRadius = 13
+            plate.alpha = 0
+            plate.isUserInteractionEnabled = false
+            bar2ScrollView.addSubview(plate) // Dark translucent frame stays BEHIND the white tile.
+        }
+        lassoButton.hoverFrame = lassoHoverFrame
+        penButton.hoverFrame = penHoverFrame
+        eraserButton.hoverFrame = eraserHoverFrame
+        lassoButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+        penButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+        eraserButton.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+        bar2ScrollView.addSubview(selectedTile)
+        bar2ScrollView.addSubview(lassoButton)
+        bar2ScrollView.addSubview(penButton)
+        bar2ScrollView.addSubview(eraserButton)
+        for (kind, button) in preparedButtons {
+            button.setArtwork(BlattwerkArtwork.image(kind.icon, selected: false,
+                traits: UITraitCollection(userInterfaceStyle: .light)))
+            button.accessibilityLabel = kind.title + (kind == .laser ? " – Fenster" : " – noch ohne Funktion")
+            button.layer.cornerRadius = 10
+            button.addAction(UIAction { [weak self, weak button] _ in
+                guard let self, let button, !self.isAnyToolbarScrolling else { return }
+                self.selectPrepared(kind, from: button)
+            }, for: .touchUpInside)
+            if kind == .laser {
+                laserChevron.tintColor = UIColor(white: 0.42, alpha: 1)
+                laserChevron.isUserInteractionEnabled = false
+                laserChevron.isHidden = true
+                button.addSubview(laserChevron)
+            }
+            let hover = UIView()
+            hover.backgroundColor = AppTheme.toolHover
+            hover.layer.cornerRadius = 13
+            hover.alpha = 0
+            hover.isUserInteractionEnabled = false
+            preparedHoverFrames.append(hover)
+            bar2ScrollView.addSubview(hover)
+            button.hoverFrame = hover
+            button.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
+            bar2ScrollView.addSubview(button)
+        }
+        // V97 (#17) / V98 (#12): Divider right of Laser Pointer + utility buttons with haptics
+        // (Zoomansicht, Lineal, Tabelle [via PreparedTool.table], Zeitmesser).
+        rightToolsDivider.backgroundColor = AppTheme.border
+        bar2ScrollView.addSubview(rightToolsDivider)
+        for (kind, button) in bar2UtilityButtons {
+            button.setArtwork(UIImage(named: kind.blackIcon, in: .module, compatibleWith: nil))
+            button.accessibilityLabel = kind.title
+            button.layer.cornerRadius = 10
+            if kind == .timer {
+                button.onPressedChange = { [weak self] in self?.updateTimerTilePress() }
+            } else if kind == .ruler {
+                button.onPressedChange = { [weak self] in self?.updateRulerTilePress() }
+            } else if kind == .zoomView {
+                button.onPressedChange = { [weak self] in self?.updateZoomViewTilePress() }
+            }
+            button.addAction(UIAction { [weak self, weak button] _ in
+                guard let self, let button, !self.isAnyToolbarScrolling else { return }
+                self.buttonFeedback(button, wasPencil: button.wasPressedByPencil)
+                if kind == .timer {
+                    self.toggleTimerBar(animated: true)
+                } else if kind == .ruler {
+                    self.toggleRuler(animated: true)
+                } else if kind == .zoomView {
+                    self.toggleZoomView(animated: true)
+                }
+            }, for: .touchUpInside)
+            let hover = UIView()
+            hover.backgroundColor = AppTheme.toolHover
+            hover.layer.cornerRadius = 13
+            hover.alpha = 0
+            hover.isUserInteractionEnabled = false
+            bar2UtilityHoverFrames.append(hover)
+            bar2ScrollView.addSubview(hover)
+            button.hoverFrame = hover
+            bar2ScrollView.addSubview(button)
+        }
+        bar2ScrollView.insertSubview(selectedTile, belowSubview: bar2Left[0])
+        bar2ScrollView.insertSubview(addPageSelectedTile, belowSubview: bar2Right[0])
+        bar2ScrollView.insertSubview(shareSelectedTile, belowSubview: bar2Right[1])
+        bar2ScrollView.insertSubview(moreSelectedTile, belowSubview: bar2Right[2])
+        if let zoomBtn = bar2UtilityButtons.first(where: { $0.0 == .zoomView })?.1 {
+            bar2ScrollView.insertSubview(zoomViewSelectedTile, belowSubview: zoomBtn)
+        }
+        if let timerBtn = bar2UtilityButtons.first(where: { $0.0 == .timer })?.1 {
+            bar2ScrollView.insertSubview(timerSelectedTile, belowSubview: timerBtn)
+        }
+        if let rulerBtn = bar2UtilityButtons.first(where: { $0.0 == .ruler })?.1 {
+            bar2ScrollView.insertSubview(rulerSelectedTile, belowSubview: rulerBtn)
+        }
+        barContainer.extraButtons.append(contentsOf: preparedButtons.map { $0.1 })
+        barContainer.extraButtons.append(contentsOf: bar2UtilityButtons.map { $0.1 })
+        barContainer.extraButtons.append(normalOverflowButton)
+        barContainer.extraButtons.append(accessoryOverflowButton)
+        barContainer.lassoButton = lassoButton
+        barContainer.penButton = penButton
+        barContainer.eraserButton = eraserButton
+        normalOverflowButton.accessibilityLabel = "Weitere Werkzeuge"
+        normalOverflowButton.addTarget(self, action: #selector(handleNormalOverflowTapped(_:)), for: .touchUpInside)
+        bar2ScrollView.addSubview(normalOverflowButton)
+        accessoryOverflowButton.accessibilityLabel = "Weitere Hilfsmittel"
+        accessoryOverflowButton.addTarget(self, action: #selector(handleAccessoryOverflowTapped(_:)), for: .touchUpInside)
+        bar2ScrollView.addSubview(accessoryOverflowButton)
+        bar2ToolbarObserver = NotificationCenter.default.addObserver(
+            forName: AppSettingsStore.toolbarLayoutDidChangeNotification,
+            object: nil,
+            queue: .main) { [weak self] _ in
+            self?.syncBar2CustomToolbarState(animated: true, fromSettingsChange: true)
+        }
+        syncBar2CustomToolbarState(animated: false, fromSettingsChange: false)
+        refreshSelection()
+    }
+
+    func setupTimerRulerAndZoomView() {
+        // V100 (#13) & V101 (#8): Floating Zeitmesser bar sliding right-to-left directly
+        // behind Bar 2's right corner, matching HistoryBarView's design & screen margins.
+        timerBar.isHidden = true
+        timerBar.alpha = 0
+        timerBar.onSizeChanged = { [weak self] in
+            self?.layoutTimerBar(animated: true)
+        }
+        timerBar.onTimeButtonTapped = { [weak self] source, wasPencil in
+            guard let self else { return }
+            self.interactionFeedback(source, pencil: wasPencil)
+            self.showTimerSettingsPopover(from: source)
+        }
+        timerBar.onPlayStarted = { [weak self] in
+            guard let self else { return }
+            if self.penPanel is TimerSettingsPopoverViewController {
+                self.closePenPanel(animated: true)
+            }
+        }
+        timerBar.onCloseTapped = { [weak self] _ in
+            self?.setTimerBarVisible(false, animated: true)
+        }
+        timerBar.onActionFeedback = { [weak self] view, wasPencil in
+            self?.interactionFeedback(view, pencil: wasPencil)
+        }
+        insertSubview(timerBar, belowSubview: barContainer)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleTimerFinished),
+            name: TimerEngine.didFinishNotification,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleNotebookMemoryWarning),
+            name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil)
+        let restoredTimerVisible = UserDefaults.standard.bool(forKey: "goodnotes.timerBarVisible")
+        if TimerEngine.shared.consumeAutoShowOnLaunch() || restoredTimerVisible {
+            isTimerBarVisible = true
+            UserDefaults.standard.set(true, forKey: "goodnotes.timerBarVisible")
+            timerBar.isHidden = false
+            timerBar.alpha = 1
+            timerSelectedTile.alpha = 1
+            squeezeRing.isTimerActive = true
+            refreshBar2UtilityActiveIcons()
+        }
+
+        previewOverlay.isUserInteractionEnabled = false
+        previewOverlay.backgroundColor = .clear
+        previewOverlay.alpha = 0
+        insertSubview(previewOverlay, belowSubview: floatingBar)
+        hoverOverlay.isUserInteractionEnabled = false
+        hoverOverlay.backgroundColor = .clear
+        hoverOverlay.alpha = 0
+        addSubview(hoverOverlay) // Above both bars, including their outward corners.
+        hoverOverlay.layer.zPosition = 1001
+        laserOverlay.backgroundColor = .clear
+        laserOverlay.isUserInteractionEnabled = false
+        // Laser ink is screen-space over the paper, but always behind every
+        // toolbar/window. Its draw clip also excludes those surfaces.
+        insertSubview(laserOverlay, belowSubview: floatingBar)
+        // V101 (#13): Lineal sits strictly ABOVE everything on the canvas (even Laser Pointer)
+        // and strictly BELOW all Bars, Popovers, Sidebar, and Squeeze Bar!
+        rulerOverlay.isHidden = true
+        rulerOverlay.alpha = 0
+        insertSubview(rulerOverlay, aboveSubview: laserOverlay)
+        let rulerGR = RulerGestureRecognizer(target: nil, action: nil)
+        rulerGR.rulerView = rulerOverlay
+        rulerGR.shouldAllowStart = { [weak self] in
+            guard let self else { return false }
+            return !self.hasActiveModalWindow && !self.isAnyActivePencilCanvasGesture
+        }
+        // V105 (#1): Ruler behind Bar 1/2/3, History, Timer, Lasso Bar, Sidebar, Squeeze Bar, or
+        // popovers MUST NEVER intercept or block taps on foreground UI controls!
+        rulerGR.shouldIgnoreTouchAtPoint = { [weak self] point in
+            guard let self else { return false }
+            let foregroundSurfaces: [UIView] = [
+                self.barContainer, self.compactStickyBar3, self.floatingBar,
+                self.historyBar, self.timerBar, self.selectionBar,
+                self.revealTopBarButton, self.penBubble, self.popover,
+                self.preparedPanel, self.pagesSidebar, self.sidebarSheetBubble,
+                self.arrowheadSheetBubble, self.zoomViewPanel
+            ]
+            for surface in foregroundSurfaces {
+                guard !surface.isHidden, surface.alpha > 0.01 else { continue }
+                let rect = surface.convert(surface.bounds, to: self)
+                if rect.contains(point) { return true }
+            }
+            if let arrowBar = self.arrowheadBarPopover, !arrowBar.isHidden, arrowBar.alpha > 0.01 {
+                if arrowBar.convert(arrowBar.bounds, to: self).contains(point) { return true }
+            }
+            if !self.squeezeRing.isHidden && self.squeezeRing.alpha > 0.01 {
+                let ringPt = self.squeezeRing.convert(point, from: self)
+                if self.squeezeRing.containsArcPoint(ringPt) { return true }
+            }
+            return false
+        }
+        rulerGR.onSnapFeedback = { [weak self] in
+            guard let self else { return }
+            self.legacyFeedback.selectionChanged()
+            self.legacyFeedback.prepare()
+        }
+        addGestureRecognizer(rulerGR)
+        rulerGesture = rulerGR
+        // V104 (#16): Zoom View Mode overlays (upper green box/margin + bottom Zoom Panel).
+        // Positioned above canvas & laser, strictly below toolbars, popovers, Sidebar, and Squeeze Bar.
+        zoomOverviewOverlay.isHidden = true
+        zoomOverviewOverlay.alpha = 0
+        insertSubview(zoomOverviewOverlay, aboveSubview: rulerOverlay)
+        zoomViewPanel.isHidden = true
+        zoomViewPanel.alpha = 0
+        insertSubview(zoomViewPanel, aboveSubview: zoomOverviewOverlay)
+        configureZoomViewCallbacks()
+        pencilKitProjection.drawFills = { [weak self] context, dirty in
+            guard let self else { return }
+            self.drawPencilKitShapeFills(in: context, dirty: dirty)
+        }
+        pencilKitProjection.drawUnderlayObjects = { [weak self] context, dirty in
+            guard let self else { return }
+            self.drawPencilKitUnderlayObjects(in: context, dirty: dirty)
+        }
+        pencilKitProjection.hasAnyUnderlayObjects = { [weak self] in
+            guard let self else { return false }
+            return self.hasUnderlayPaperImages()
+        }
+        pencilKitProjection.didPaperInkChangeUnderlayMembership = { [weak self] in
+            guard let self else { return false }
+            let nowHasUnderlay = self.hasUnderlayPaperImages()
+            let nowCount = self.underlayPaperImageCount()
+            let changed = (nowHasUnderlay != self.lastKnownHasUnderlayImages) ||
+                (nowCount != self.lastKnownUnderlayImageCount)
+            self.lastKnownHasUnderlayImages = nowHasUnderlay
+            self.lastKnownUnderlayImageCount = nowCount
+            return changed
+        }
+        pencilKitProjection.drawObjects = { [weak self] context, dirty in
+            guard let self else { return }
+            self.drawPencilKitObjects(in: context, dirty: dirty)
+        }
+        pencilKitProjection.hasAnyObjects = { [weak self] in
+            guard let self else { return false }
+            if !self.noteIndices.isEmpty { return true }
+            // V105 (#19): Locked Images & Locked Text Boxes stay at their exact Layer 1 Z-order!
+            return self.page.strokes.contains {
+                $0.isNote || $0.noteParent != nil || $0.isImage || $0.isText
+            }
+        }
+        // V92 Unified Layer 1: Main-thread snapshot callbacks for Text Boxes & Sticky Notes (+ children).
+        pencilKitProjection.snapshotTextBox = { [weak self] stroke, scale in
+            self?.snapshotTextBoxForLayer1(stroke, scale: scale)
+        }
+        pencilKitProjection.snapshotStickyNoteGroup = { [weak self] note, children, scale in
+            self?.snapshotStickyNoteGroupForLayer1(note, children: children, scale: scale)
+        }
+        pencilKitProjection.isHidden = true
+        pencilKitProjection.drawLiveInk = { [weak self] context, dirty in
+            self?.drawLiveInk(in: context, dirty: dirty)
+        }
+        pencilKitProjection.drawLiveInkForLayer = { [weak self] context, dirty, layer in
+            self?.drawLiveInk(in: context, dirty: dirty, layer: layer)
+        }
+        // The committed tiles and the live vector must never be visible in the
+        // same frame. Remove handoff overlays in the exact turn the tiles swap in.
+        pencilKitProjection.onCommittedTilesSwapped = { [weak self] in
+            guard let self else { return }
+            self.handleCommittedTilesSwapped()
+        }
+        pencilKitProjection.coordinateHostView = self
+    }
+
+    func setupFingerScrollAndPaperHost() {
+        fingerScrollView.backgroundColor = .clear
+        fingerScrollView.isOpaque = false
+        fingerScrollView.contentInsetAdjustmentBehavior = .never
+        fingerScrollView.showsHorizontalScrollIndicator = false
+        fingerScrollView.showsVerticalScrollIndicator = false
+        fingerScrollView.delaysContentTouches = false
+        fingerScrollView.clipsToBounds = true
+        fingerScrollView.bounces = false
+        fingerScrollView.bouncesZoom = false
+        fingerScrollView.alwaysBounceHorizontal = true
+        fingerScrollView.alwaysBounceVertical = true
+        fingerScrollView.decelerationRate = .normal
+        fingerScrollView.minimumZoomScale = 0.15
+        fingerScrollView.scrollsToTop = false // V105 (#2): Tapping Bar 1 / status bar must NEVER scroll page to top!
+        fingerScrollView.delegate = self
+        fingerScrollView.panGestureRecognizer.isEnabled = false
+        fingerScrollView.pinchGestureRecognizer?.isEnabled = false
+        let ownPan = UIPanGestureRecognizer(target: self, action: #selector(handleOwnedPan(_:)))
+        ownPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        ownPan.cancelsTouchesInView = false
+        ownPan.delegate = self
+        fingerScrollView.addGestureRecognizer(ownPan)
+        ownedPan = ownPan
+        let ownPinch = UIPinchGestureRecognizer(target: self, action: #selector(handleOwnedPinch(_:)))
+        ownPinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        ownPinch.cancelsTouchesInView = false
+        ownPinch.delegate = self
+        fingerScrollView.addGestureRecognizer(ownPinch)
+        ownedPinch = ownPinch
+        fingerScrollView.panGestureRecognizer.allowedTouchTypes =
+            [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerScrollView.panGestureRecognizer.cancelsTouchesInView = false
+        fingerScrollView.pinchGestureRecognizer?.allowedTouchTypes =
+            [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerScrollView.pinchGestureRecognizer?.cancelsTouchesInView = false
+        fingerScrollView.shouldTreatDirectTouchAsStylus = { [weak self] touch, event in
+            guard let self else { return false }
+            return CapacitiveTouchClassifier.isStylusOrPencil(
+                touch, allTouches: event?.allTouches, activeStylusTouch: self.activeCapacitiveStylusTouch)
+        }
+        fingerScrollView.shouldIgnorePalmTouch = { [weak self] touch, event in
+            guard let self else { return false }
+            return CapacitiveTouchClassifier.isPalm(
+                touch, allTouches: event?.allTouches, activeStylusTouch: self.activeCapacitiveStylusTouch)
+        }
+        fingerScrollView.shouldClaimDirectTouchAtPoint = { [weak self] scrollPoint in
+            guard let self else { return false }
+            let location = self.fingerScrollView.convert(scrollPoint, to: self)
+            // V101 (#13): Finger touches on the Lineal move/rotate ONLY the ruler, never the page!
+            if self.isRulerVisible && self.rulerOverlay.containsScreenPoint(location, extraPadding: 10) {
+                return true
+            }
+            // V105 (#12 & #19): Never claim direct touches when 2-finger zoom is active or
+            // when a locked Image/Text is preview-selected!
+            guard !self.selectedIDs.isEmpty,
+                  self.activePencil == nil,
+                  !self.isLockedSelectionActive,
+                  !self.fingerScrollView.isZooming,
+                  (self.fingerScrollView.pinchGestureRecognizer?.numberOfTouches ?? 0) < 2 else {
+                return false
+            }
+            if self.transformTouch?.type == .direct { return true }
+            return self.pointHitsActiveSelectionControlOrBody(location)
+        }
+        let fingerTap = UITapGestureRecognizer(target: self, action: #selector(handleFingerCanvasTap(_:)))
+        fingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerTap.cancelsTouchesInView = false
+        fingerTap.delaysTouchesBegan = false
+        fingerTap.delegate = self
+        // Observe taps at the common ancestor: while a tool popover passes
+        // canvas touches through, the scroll view is no longer the hit target.
+        addGestureRecognizer(fingerTap)
+        fingerTapRecognizer = fingerTap
+        let fingerLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleFingerCanvasLongPress(_:)))
+        fingerLongPress.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerLongPress.minimumPressDuration = 0.55
+        fingerLongPress.allowableMovement = 8
+        fingerLongPress.cancelsTouchesInView = false
+        fingerLongPress.delaysTouchesBegan = false
+        fingerLongPress.delegate = self
+        fingerScrollView.addGestureRecognizer(fingerLongPress)
+        // V103 (#16): `fingerScrollContent` is a transparent vertical multi-page stack
+        // container; `activePaperSheet` is the live white sheet hosting PencilKit & live ink
+        // at `documentLayout.localRect(forPage: activePageIndex)`, while other visible pages
+        // use recycled lightweight `PassivePageSlotView` instances.
+        fingerScrollContent.backgroundColor = .clear
+        fingerScrollContent.isOpaque = false
+        fingerScrollContent.clipsToBounds = false
+        fingerScrollContent.isUserInteractionEnabled = false
+        fingerScrollContent.layer.shadowOpacity = 0
+        // V107 (#3): Backdrop shadow container stays permanently at Z-index 0 behind ALL pages
+        // (passive + active) so focused pages NEVER cast shadows onto adjacent pages!
+        pageShadowsContainer.backgroundColor = .clear
+        pageShadowsContainer.isOpaque = false
+        pageShadowsContainer.clipsToBounds = false
+        pageShadowsContainer.isUserInteractionEnabled = false
+        fingerScrollContent.addSubview(pageShadowsContainer)
+
+        activePaperSheet.backgroundColor = .white
+        activePaperSheet.isOpaque = false
+        activePaperSheet.clipsToBounds = false
+        activePaperSheet.isUserInteractionEnabled = false
+        MultiPageShadowStyle.clear(from: activePaperSheet.layer)
+        activePaperTemplateView.isUserInteractionEnabled = false
+        activePaperTemplateView.template = pages[0].template
+        activePaperSheet.addSubview(activePaperTemplateView)
+        activePaperSheet.addSubview(pencilKitProjection)
+        scrubPreviewOverlayView.backgroundColor = .clear
+        scrubPreviewOverlayView.contentMode = .scaleToFill
+        scrubPreviewOverlayView.isUserInteractionEnabled = false
+        scrubPreviewOverlayView.isHidden = true
+        activePaperSheet.addSubview(scrubPreviewOverlayView)
+        activePageBridgeView.backgroundColor = .clear
+        activePageBridgeView.contentMode = .scaleToFill
+        activePageBridgeView.isUserInteractionEnabled = false
+        activePageBridgeView.isHidden = true
+        activePaperSheet.addSubview(activePageBridgeView)
+        lassoTransformClipContainer.backgroundColor = .clear
+        lassoTransformClipContainer.isOpaque = false
+        lassoTransformClipContainer.isUserInteractionEnabled = false
+        lassoTransformClipContainer.clipsToBounds = true
+        lassoTransformPreviewView.backgroundColor = .clear
+        lassoTransformPreviewView.isOpaque = false
+        lassoTransformPreviewView.isUserInteractionEnabled = false
+        lassoTransformPreviewView.contentMode = .scaleToFill
+        lassoTransformPreviewView.isHidden = true
+        lassoTransformClipContainer.addSubview(lassoTransformPreviewView)
+        activePaperSheet.addSubview(lassoTransformClipContainer)
+        fingerScrollContent.addSubview(activePaperSheet)
+        fingerScrollView.addSubview(fingerScrollContent)
+        // Reassert single ownership after the zoomable content is installed.
+        // UIKit may configure its native recognizers while the zoom view is attached.
+        fingerScrollView.panGestureRecognizer.isEnabled = false
+        fingerScrollView.pinchGestureRecognizer?.isEnabled = false
+        insertSubview(fingerScrollView, at: 0)
+        // V136: invisible animation surface. It never draws or receives
+        // touches; it only lets Core Animation interpolate the visible paper
+        // rectangle in the same transaction as the native scroll view.
+        paperMotion.hostView.frame = bounds
+        insertSubview(paperMotion.hostView, at: 0)
+        paperMotion.onDisplay = { [weak self] rect in
+            self?.applyPaperMotionFrame(rect)
+        }
+        paperMotion.onFinish = { [weak self] in
+            self?.finishPaperMotionIfNeeded()
+        }
+        if isMetalEngineActive {
+            pencilKitProjection.metalScene = metalPageScene
+            pencilKitProjection.onMetalSceneNeedsRender = { [weak self] sync in
+                self?.renderMetalCanvases(syncWithTransaction: sync)
+            }
+            pencilKitProjection.onMetalLiveStateSyncRequested = { [weak self] in
+                self?.syncMetalInteractiveStateAndRender()
+            }
+            pencilKitProjection.isHidden = true
+            metalCanvasView.scene = metalPageScene
+            // V133: the Metal canvas stays OUTSIDE the scroll content. A fixed clipping host
+            // gives it a stable viewport while its layer is affine-transformed during a
+            // gesture. This is not the V142 reparenting: the scroll view never transforms
+            // the canvas, and the canvas keeps a constant drawable size.
+            metalClipView.backgroundColor = .clear
+            metalClipView.isOpaque = false
+            metalClipView.clipsToBounds = true
+            metalClipView.isUserInteractionEnabled = false
+            insertSubview(metalClipView, aboveSubview: fingerScrollView)
+            metalClipView.addSubview(metalCanvasView)
+            zoomViewPanel.metalZoomCanvasView.scene = metalPageScene
+            zoomViewPanel.metalZoomCanvasView.isHidden = false
+            zoomViewPanel.zoomProjectionView.isHidden = true
+            zoomViewPanel.liveOverlay.isHidden = true
+        }
+        selectionOverlay.isHidden = true
+        if isMetalEngineActive {
+            insertSubview(selectionOverlay, aboveSubview: metalClipView)
+        } else {
+            insertSubview(selectionOverlay, aboveSubview: fingerScrollView) // Custom Lasso stays above projected/live ink.
+        }
+        selectionBar.isHidden = true
+        selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
+        selectionBar.onScrollBegan = { [weak self] in
+            guard let self else { return }
+            // V102 (#13): Scrolling the Lasso Bar horizontally dismisses attached Lasso popovers.
+            if self.penSelectionOnly, self.penPanel != nil {
+                self.closePenPanel(animated: true)
+            }
+            if self.arrowheadBarPopover != nil {
+                self.closeArrowheadBar(animated: true)
+            }
+        }
+        selectionBar.menuProvider = { [weak self] in self?.selectionActionsMenu() ?? UIMenu(children: []) }
+    }
+
+    func setupSelectionBarGesturesAndSession() {
+        // V105 (#15): Keep Lasso Action Bar strictly ABOVE the Ruler (and Zoom View) while still below toolbars/windows!
+        insertSubview(selectionBar, aboveSubview: zoomViewPanel)
+        copyNotice.text = "✓  Kopiert"
+        copyNotice.font = AppTheme.futuraDemi(18)
+        copyNotice.textColor = .white
+        copyNotice.textAlignment = .center
+        copyNotice.numberOfLines = 0
+        copyNotice.backgroundColor = UIColor(white: 0.08, alpha: 0.90)
+        copyNotice.layer.cornerRadius = 13
+        copyNotice.clipsToBounds = true
+        copyNotice.isHidden = true
+        addSubview(copyNotice)
+        // V99 (#10): Red bottom warning banner shown whenever table resizing/insertion shifts
+        // page content past the right or bottom page margin.
+        tableOverflowBanner.text = "Warnung: Einige Inhalte sind durch eine Tabelle hinter den Rand verrutscht!"
+        tableOverflowBanner.font = AppTheme.futuraDemi(14)
+        tableOverflowBanner.textColor = .white
+        tableOverflowBanner.textAlignment = .center
+        tableOverflowBanner.numberOfLines = 2
+        tableOverflowBanner.backgroundColor = UIColor.systemRed.withAlphaComponent(0.94)
+        tableOverflowBanner.layer.cornerRadius = 14
+        tableOverflowBanner.layer.cornerCurve = .continuous
+        tableOverflowBanner.clipsToBounds = true
+        tableOverflowBanner.isHidden = true
+        tableOverflowBanner.alpha = 0
+        tableOverflowBanner.isUserInteractionEnabled = false
+        addSubview(tableOverflowBanner)
+        pasteMenuInteraction = UIEditMenuInteraction(delegate: self)
+        addInteraction(pasteMenuInteraction)
+        bringSubviewToFront(hoverOverlay) // Pencil shadow remains above all app UI.
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        addGestureRecognizer(hover)
+        // Ancestor recognizer also sees Pencil contact on child buttons/bars.
+        // It never cancels their touches or tool selection.
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handleCanvasPinch(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pinch.cancelsTouchesInView = false
+        pinch.delaysTouchesBegan = false
+        pinch.delegate = self
+        pinch.isEnabled = false // UIScrollView owns finger pan/zoom in V79.
+        canvasPinch = pinch
+        addGestureRecognizer(pinch)
+        let pose = PencilPoseRecognizer()
+        pose.cancelsTouchesInView = false
+        pose.delaysTouchesBegan = false
+        pose.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        pose.onPose = { [weak self] touch, contacting in
+            guard let self else { return }
+            self.shadowContact = contacting
+            if contacting && touch.phase == .began {
+                if #available(iOS 17.5, *),
+                   touch.view?.isDescendant(of: self.barContainer) == true ||
+                   touch.view?.isDescendant(of: self.floatingBar) == true ||
+                   touch.view?.isDescendant(of: self.historyBar) == true {
+                    // Prepare on Pencil contact; emit only on button release.
+                    self.canvasFeedback.prepare()
+                }
+            }
+            if !contacting && self.suppressHoverUntilLift {
+                self.windowDismissalLiftObserved = true
+            }
+            let location = touch.location(in: self)
+            // V93: Never latch `pencilOnAccessory` during an active canvas stroke (e.g. dragging
+            // the Eraser from paper over Bar 3 and back onto paper); `overControls` already hides
+            // the preview while physically over Bar 3 and restores it immediately back on paper!
+            if self.activePencil != nil {
+                self.pencilOnAccessory = false
+            } else if contacting && !self.pencilOnAccessory && !self.floatingBar.isHidden &&
+                self.floatingBar.frame.contains(location) {
+                self.pencilOnAccessory = true
+                self.hoverActive = false
+                self.hoverExpiry?.invalidate()
+            }
+            if !contacting { self.pencilOnAccessory = false }
+            if !self.suppressHoverUntilLift { self.trackPencilPose(touch) }
+            if self.preparedTool == .laser && !self.laserPointMode {
+                if contacting {
+                    if touch === self.laserTouch { self.appendLaserLine(touch) }
+                    else if touch.phase == .began && self.laserTouch == nil {
+                        // Laser input may begin only on unobstructed paper;
+                        // bar taps stay button taps and cannot seed a line.
+                        self.startLaserLine(touch)
+                    }
+                } else { self.endLaserLine(touch) }
+            }
+            self.updateHoverCursor()
+        }
+        addGestureRecognizer(pose)
+        if #available(iOS 17.5, *) {
+            addInteraction(UIPencilInteraction(delegate: self))
+        } else {
+            let pencilInteraction = UIPencilInteraction()
+            pencilInteraction.delegate = self
+            addInteraction(pencilInteraction)
+        }
+        // V88 (#13): Accept drag-and-drop images from other iPadOS apps in Multitasking.
+        addInteraction(UIDropInteraction(delegate: self))
+        legacyFeedback.prepare()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: Self, _: UITraitCollection) in
+            view.applyTheme()
+            view.setNeedsDisplay()
+        }
+        bringSubviewToFront(hoverOverlay)
+        applyTheme()
+    }
+}
+
+// MARK: - NotebookChromeViews.swift
+
+final class TouchBlockingBarView: UIView {
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+}
+
+final class HistoryBarView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -8, dy: -8).contains(point)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, self.point(inside: point, with: event) else { return nil }
+        if let hit = super.hitTest(point, with: event), hit !== self { return hit }
+        // Route taps near the outer margins of the compact history pill directly
+        // to Undo (left half) or Redo (right half) while collapsed.
+        let buttons = subviews.compactMap { $0 as? HistoryButton }.filter { !$0.isHidden }
+        if let closest = buttons.min(by: {
+            abs(point.x - $0.frame.midX) < abs(point.x - $1.frame.midX)
+        }) {
+            return closest
+        }
+        return self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+}
+
+final class HistoryButton: UIButton {
+    private let glyph = UIImageView()
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        if glyph.superview == nil { addSubview(glyph) }
+        glyph.alpha = showsUnavailable ? 0.42 : 1
+    }
+    var wasPressedByPencil = false
+    var showsUnavailable = false { didSet {
+        if showsUnavailable != oldValue { updateAppearance() }
+    } }
+    var isScrubbing = false { didSet { updateAppearance() } }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    var isPencilHovered = false { didSet {
+        if isPencilHovered != oldValue { updateAppearance() }
+    } }
+
+    override var isHighlighted: Bool { didSet {
+        if isHighlighted != oldValue { updateAppearance() }
+    } }
+
+    override var isEnabled: Bool { didSet {
+        if isEnabled != oldValue { updateAppearance() }
+    } }
+
+    func updateAppearance() {
+        let color: UIColor = isScrubbing ? AppTheme.modeRest :
+            isHighlighted ? AppTheme.pressed :
+            isPencilHovered && isEnabled ? AppTheme.hover : .clear
+        // A disabled icon is NEUTRAL GRAY, without a green fill or glow.
+        // While drawing, showsUnavailable is frozen by updateHistoryButtons().
+        glyph.alpha = showsUnavailable ? 0.42 : 1
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.backgroundColor = color
+            self.transform = self.isHighlighted
+                ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        }
+        layer.cornerRadius = 11
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glyph.frame = CGRect(x: (bounds.width - 28) / 2,
+                             y: (bounds.height - 28) / 2, width: 28, height: 28)
+        layer.shadowPath = UIBezierPath(roundedRect: bounds,
+            cornerRadius: 11).cgPath
+    }
+}
+
+// The translucent gray frame is a SIBLING behind the selection tile. A
+// selected button therefore remains white on hover; gray appears around it.
+final class ToolButton: UIButton {
+    private let glyph = UIImageView()
+    var artworkImage: UIImage? { glyph.image }
+    var iconTrailingSpace: CGFloat = 0 { didSet { setNeedsLayout() } }
+    func setArtwork(_ image: UIImage?) {
+        glyph.image = image?.withRenderingMode(.alwaysOriginal)
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        if glyph.superview == nil { addSubview(glyph) }
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let available = max(0, bounds.width - iconTrailingSpace)
+        glyph.frame = CGRect(x: (available - 29) / 2,
+                             y: (bounds.height - 29) / 2, width: 29, height: 29)
+    }
+    weak var hoverFrame: UIView?
+    var onPressedChange: (() -> Void)?
+    var wasPressedByPencil = false
+    var isSelectedTool = false { didSet {
+        if isSelectedTool != oldValue { updateAppearance() }
+    } }
+    var isPencilHovered = false { didSet {
+        if isPencilHovered != oldValue { updateAppearance() }
+    } }
+
+    override var isHighlighted: Bool { didSet {
+        if isHighlighted != oldValue { updateAppearance() }
+    } }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+    }
+
+    private func updateAppearance() {
+        let pressed = isHighlighted
+        let visible = pressed || isPencilHovered
+        let scale = pressed ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.transform = scale
+            self.hoverFrame?.transform = scale
+            self.hoverFrame?.alpha = visible && !self.isSelectedTool ? 1 : 0
+        }
+        onPressedChange?()
+    }
+}
+
+// One vector preview for both tools; radius/ink width come from the SAME
+// constants as rendering and erasing, then scale with the page, not the screen.
+final class Bar2OverflowChevronButton: UIButton {
+    var wasPressedByPencil = false
+    private var isHovering = false
+    private let chevronView = UIImageView()
+
+    init(kindLabel: String) {
+        super.init(frame: .zero)
+        accessibilityLabel = kindLabel + " öffnen"
+        backgroundColor = UIColor.black.withAlphaComponent(0.32)
+        layer.cornerCurve = .continuous
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .bold)
+        chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: cfg)
+        chevronView.tintColor = .white
+        chevronView.contentMode = .scaleAspectFit
+        chevronView.isUserInteractionEnabled = false
+        addSubview(chevronView)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(kindLabel:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
+        let iconSize: CGFloat = 14
+        chevronView.frame = CGRect(
+            x: (bounds.width - iconSize) * 0.5,
+            y: (bounds.height - iconSize) * 0.5 + 0.5,
+            width: iconSize,
+            height: iconSize)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+        updateVisual(animated: true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        updateVisual(animated: true)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        updateVisual(animated: true)
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = gesture.state == .began || gesture.state == .changed
+        guard hovered != isHovering else { return }
+        isHovering = hovered
+        updateVisual(animated: true)
+    }
+
+    private func updateVisual(animated: Bool) {
+        let active = isHighlighted || isHovering
+        let targetBg = UIColor.black.withAlphaComponent(isHighlighted ? 0.56 : (isHovering ? 0.46 : 0.32))
+        let targetScale: CGFloat = isHighlighted ? 1.15 : (isHovering ? 1.10 : 1.0)
+        let apply = {
+            self.backgroundColor = targetBg
+            self.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
+            self.chevronView.alpha = active ? 1.0 : 0.92
+        }
+        if animated {
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            apply()
+        }
+    }
+}
+
+/// Finger pan/pinch is handled entirely by UIKit's UIScrollView. Pencil and
+/// explicit modal interactions pass straight through to NotebookView.
+final class FingerCanvasScrollView: UIScrollView {
+    var shouldPassThroughAllTouches = false
+    var shouldBlockFingerNavigation = false
+    var allowsPencilScrolling = false
+    var shouldClaimDirectTouchAtPoint: ((CGPoint) -> Bool)?
+    var shouldTreatDirectTouchAsStylus: ((UITouch, UIEvent?) -> Bool)?
+    var shouldIgnorePalmTouch: ((UITouch, UIEvent?) -> Bool)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        panGestureRecognizer.isEnabled = false
+        pinchGestureRecognizer?.isEnabled = false
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer ||
+           gestureRecognizer === pinchGestureRecognizer {
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return nil }
+        if !allowsPencilScrolling, let touches = event?.allTouches,
+           touches.contains(where: {
+               $0.type == .pencil ||
+               (shouldTreatDirectTouchAsStylus?($0, event) ?? false) ||
+               (shouldIgnorePalmTouch?($0, event) ?? false)
+           }) { return nil }
+        // V91 (#40): Never swallow a 2-finger pinch inside a Lasso selection —
+        // let UIScrollView handle native 2-finger zoom directly!
+        let activeDirectCount = event?.allTouches?.filter {
+            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled &&
+            !(shouldIgnorePalmTouch?($0, event) ?? false)
+        }.count ?? 0
+        if activeDirectCount < 2,
+           let shouldClaim = shouldClaimDirectTouchAtPoint, shouldClaim(point) { return nil }
+        return super.hitTest(point, with: event)
+    }
+
+    /// `hitTest` cannot always see the touch that is currently being routed.
+    /// Forwarding Pencil / capacitive-stylus touches explicitly guarantees that writing
+    /// never dies just because this transparent navigation layer owns the finger gestures.
+    private func splitTouches(_ touches: Set<UITouch>, event: UIEvent?) -> (stylus: Set<UITouch>, fingers: Set<UITouch>) {
+        var stylus: Set<UITouch> = []
+        var fingers: Set<UITouch> = []
+        for t in touches {
+            if t.type == .pencil || (!allowsPencilScrolling && (shouldTreatDirectTouchAsStylus?(t, event) ?? false)) {
+                stylus.insert(t)
+            } else if shouldIgnorePalmTouch?(t, event) ?? false {
+                // Drop resting palm contacts completely so they never pan/zoom.
+                continue
+            } else {
+                fingers.insert(t)
+            }
+        }
+        return (stylus, fingers)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if allowsPencilScrolling { super.touchesBegan(touches, with: event); return }
+        let parts = splitTouches(touches, event: event)
+        if !parts.stylus.isEmpty { next?.touchesBegan(parts.stylus, with: event) }
+        if !parts.fingers.isEmpty { super.touchesBegan(parts.fingers, with: event) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if allowsPencilScrolling { super.touchesMoved(touches, with: event); return }
+        let parts = splitTouches(touches, event: event)
+        if !parts.stylus.isEmpty { next?.touchesMoved(parts.stylus, with: event) }
+        if !parts.fingers.isEmpty { super.touchesMoved(parts.fingers, with: event) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if allowsPencilScrolling { super.touchesEnded(touches, with: event); return }
+        let parts = splitTouches(touches, event: event)
+        if !parts.stylus.isEmpty { next?.touchesEnded(parts.stylus, with: event) }
+        if !parts.fingers.isEmpty { super.touchesEnded(parts.fingers, with: event) }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if allowsPencilScrolling { super.touchesCancelled(touches, with: event); return }
+        let parts = splitTouches(touches, event: event)
+        if !parts.stylus.isEmpty { next?.touchesCancelled(parts.stylus, with: event) }
+        if !parts.fingers.isEmpty { super.touchesCancelled(parts.fingers, with: event) }
+    }
+}
+
+final class ToolPreviewOverlay: UIView {
+    var location: CGPoint = .zero
+    var paper: CGRect = .zero
+    var fullPage: CGRect = .zero
+    var pencilAltitude: CGFloat = .pi / 2
+    var pencilAzimuth: CGFloat = 0
+    var pencilPressureEnabled = true
+    var pencilTiltEnabled = true
+    var grainSeed: UInt64 = 0
+    var grainZoom: CGFloat = 1
+    var tool: DrawingTool = .fineliner
+    var renderQuality = RenderQualitySettings.default
+    var inkDiameter: CGFloat = 1.8
+    var markerRectangular = false
+    var fountainNib = false
+    var brushNib = false
+    var brushPressure = 2
+    var brushForce: CGFloat = 0
+    var fountainRounding = 0
+    var fountainPressure = 2
+    var fountainForce: CGFloat = 0
+    var fountainSharpness = 50
+    var fountainRoll: CGFloat = 0
+    var nibRoll: CGFloat = 0
+    var inkColor: UIColor = UIColor(red: 0.13, green: 0.17, blue: 0.15, alpha: 1)
+    var eraserDiameter: CGFloat = 20
+    var eraserNoteClip: CGRect?
+    var eraserOcclusions: [CGRect] = []
+    var eraserOverdrawTables: [InkStroke] = []
+    var isTouching = false
+
+    override func draw(_ rect: CGRect) {
+        guard !paper.isNull, paper.contains(location),
+              let ctx = UIGraphicsGetCurrentContext() else { return }
+        ctx.saveGState()
+        ctx.clip(to: paper)
+        if tool == .eraser {
+            if let eraserNoteClip { ctx.clip(to: eraserNoteClip) }
+            else if !eraserOcclusions.isEmpty {
+                let visible = UIBezierPath(rect: paper)
+                for note in eraserOcclusions { visible.append(UIBezierPath(rect: note)) }
+                visible.usesEvenOddFillRule = true
+                ctx.addPath(visible.cgPath)
+                ctx.clip(using: .evenOdd)
+            }
+        }
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        switch tool {
+        case .lasso: return
+        case .fineliner, .highlighter, .pencil, .tape, .drawShape:
+            if tool == .pencil {
+                // V116 (#4): The hover dab must look like the real line. It now uses the
+                // same mid force used for a normal press AND the same page-locked grain
+                // tiling (`pageFrame`) as committed ink, so particle size, phase and
+                // density match instead of showing an unrelated sparse stamp.
+                ctx.setFillColor(inkColor.cgColor)
+                PencilGrain.draw(in: ctx, at: location, diameter: inkDiameter,
+                    altitude: pencilAltitude,
+                    azimuth: pencilTiltEnabled ? pencilAzimuth : 0,
+                    force: pencilPressureEnabled ? 0.48 : 0.60,
+                    seed: grainSeed, particleScale: grainZoom,
+                    densityScale: CGFloat(renderQuality.pencilGrainScale),
+                    pressureEnabled: pencilPressureEnabled,
+                    tiltEnabled: pencilTiltEnabled,
+                    pageFrame: fullPage.width > 1 ? fullPage : nil)
+                break
+            }
+            ctx.setFillColor(inkColor.withAlphaComponent(tool == .highlighter ? 0.5 : 0.9).cgColor)
+            if tool == .tape {
+                ctx.addPath(TapeNib.sweptPath(points: [location],
+                                              height: max(8, inkDiameter), rolls: [nibRoll]))
+                ctx.fillPath()
+            } else if fountainNib {
+                let hoverRefScale = fullPage.width > 1 ? (720.0 / fullPage.width) : 1.0
+                let nib = FountainNib.sweptPath(points: [location],
+                    forces: [fountainForce], rolls: [fountainRoll],
+                    baseWidth: inkDiameter, pressure: fountainPressure,
+                    rounding: fountainRounding, sharpness: fountainSharpness,
+                    rotates: true, taperStart: false, taperEnd: false,
+                    referenceScale: hoverRefScale)
+                ctx.addPath(nib)
+                ctx.fillPath()
+            } else if markerRectangular {
+                ctx.addPath(MarkerNib.sweptPath(points: [location],
+                                                 inkWidth: inkDiameter, rolls: [nibRoll]))
+                ctx.fillPath()
+            } else {
+                // Brush hover must show the same pressure-shaped stamp as the
+                // first painted sample, not the unscaled base width.
+                let hoverRefScale = fullPage.width > 1 ? (720.0 / fullPage.width) : 1.0
+                let diameter = brushNib ? max(0.7, inkDiameter *
+                    BrushNib.widthFactor(pressure: brushForce,
+                                         sensitivity: brushPressure,
+                                         baseWidthRef: inkDiameter * hoverRefScale)) : inkDiameter
+                ctx.fillEllipse(in: CGRect(x: location.x - diameter / 2,
+                                           y: location.y - diameter / 2,
+                                           width: diameter, height: diameter))
+            }
+        case .eraser:
+            let radius = eraserDiameter / 2
+            let circle = CGRect(x: location.x - radius, y: location.y - radius,
+                                width: eraserDiameter, height: eraserDiameter)
+            if isTouching {
+                ctx.setFillColor(UIColor(white: 0.42, alpha: 0.18).cgColor)
+                ctx.fillEllipse(in: circle)
+            }
+            ctx.setStrokeColor(UIColor(white: 0.38, alpha: 0.80).cgColor)
+            ctx.setLineWidth(max(1.1, min(2.3, 1.2 * eraserDiameter / 24)))
+            ctx.strokeEllipse(in: circle)
+            // V100 (#12): Redraw table lines on top of the eraser circle so eraser hover &
+            // active erasing smoothly appear UNDERNEATH table lines!
+            if !eraserOverdrawTables.isEmpty && fullPage.width > 0 {
+                ctx.saveGState()
+                ctx.clip(to: circle.insetBy(dx: -3, dy: -3))
+                for stroke in eraserOverdrawTables {
+                    guard let td = stroke.tableData else { continue }
+                    TableGeometry.drawTable(td, appearance: stroke.appearance, in: ctx, frame: fullPage)
+                }
+                ctx.restoreGState()
+            }
+        }
+        ctx.restoreGState()
+    }
+}
+
+// A separate, pass-through overlay keeps the projected shadow above every toolbar.
+// Renders the silhouette into a compact cached sprite layer and updates position
+// and rotation on the GPU with zero full-screen backing store or per-frame redraw.
+final class PencilHoverOverlay: UIView {
+    var location: CGPoint = .zero
+    var azimuth: CGFloat = 0
+    var altitude: CGFloat = .pi / 2
+    var showShadow = false {
+        didSet {
+            if !showShadow {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                shadowSpriteLayer.isHidden = true
+                CATransaction.commit()
+            }
+        }
+    }
+
+    private let shadowSpriteLayer = CALayer()
+    private var renderedTilt: CGFloat = -1
+    private var renderedScale: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        shadowSpriteLayer.actions = [
+            "position": NSNull(),
+            "transform": NSNull(),
+            "bounds": NSNull(),
+            "anchorPoint": NSNull(),
+            "contents": NSNull(),
+            "hidden": NSNull(),
+            "contentsScale": NSNull(),
+        ]
+        shadowSpriteLayer.isHidden = true
+        layer.addSublayer(shadowSpriteLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        shadowSpriteLayer.contentsScale = scale
+        if showShadow { updateShadowSprite() }
+    }
+
+    override func setNeedsDisplay() {
+        updateShadowSprite()
+    }
+
+    private func updateShadowSprite() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard showShadow else {
+            shadowSpriteLayer.isHidden = true
+            return
+        }
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let tilt = pow(max(0, min(1, 1 - altitude / (.pi / 2))), 1.5)
+        if shadowSpriteLayer.contents == nil ||
+            abs(tilt - renderedTilt) > 0.02 ||
+            abs(scale - renderedScale) > 0.01 {
+            rebuildShadowSprite(tilt: tilt, screenScale: scale)
+        }
+        shadowSpriteLayer.isHidden = false
+        shadowSpriteLayer.position = location
+        shadowSpriteLayer.setAffineTransform(CGAffineTransform(rotationAngle: azimuth))
+    }
+
+    private func rebuildShadowSprite(tilt: CGFloat, screenScale: CGFloat) {
+        // 2.25× the previous silhouette. Upright => short visible shaft;
+        // shallow shading => a long projected shaft and correspondingly long fade.
+        let scale: CGFloat = 2.25
+        // At full sideways tilt the shaft and its fade are 1.5× longer.
+        let length = (76 + 92 * tilt) * scale * (1 + 0.5 * tilt)
+        // A fixed shaft thickness at EVERY altitude and roll angle.
+        let halfWidth: CGFloat = 23
+        // Upright => compact triangle; maximum sideways tilt retains V1's
+        // 91-point triangle. Only its LENGTH follows the pencil's attitude.
+        let shoulderX: CGFloat = 46 + 45 * tilt
+        let tipX: CGFloat = 9
+        let tipHalfWidth: CGFloat = 6 // Keep the approved rounded nib.
+        // Each shoulder uses a *quadratic fillet* controlled by the actual
+        // triangle/shaft intersection. Its tangents follow the sloping side
+        // and then the horizontal shaft, with no overshoot or flattened tip.
+        let cut = min(10, (shoulderX - tipX) * 0.23)
+        let tipSlope = (halfWidth - tipHalfWidth) / (shoulderX - tipX)
+        let shoulderSide = halfWidth - tipSlope * cut
+
+        let originPadX: CGFloat = 12
+        let spriteWidth = ceil(length + originPadX + 6)
+        let spriteHeight = ceil(halfWidth * 2 + 8)
+        let centerY = spriteHeight / 2
+        func p(_ forward: CGFloat, _ side: CGFloat) -> CGPoint {
+            CGPoint(x: originPadX + forward, y: centerY + side)
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = screenScale
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(
+            size: CGSize(width: spriteWidth, height: spriteHeight), format: format)
+        let image = renderer.image { rendererContext in
+            let ctx = rendererContext.cgContext
+            let path = UIBezierPath()
+            // Straight triangular flanks until the short shoulder fillet.
+            path.move(to: p(tipX, -tipHalfWidth))
+            path.addLine(to: p(shoulderX - cut, -shoulderSide))
+            path.addQuadCurve(to: p(shoulderX + cut, -halfWidth),
+                              controlPoint: p(shoulderX, -halfWidth))
+            path.addLine(to: p(length - halfWidth * 0.7, -halfWidth))
+            path.addQuadCurve(to: p(length, -halfWidth * 0.3),
+                              controlPoint: p(length, -halfWidth))
+            path.addLine(to: p(length, halfWidth * 0.3))
+            path.addQuadCurve(to: p(length - halfWidth * 0.7, halfWidth),
+                              controlPoint: p(length, halfWidth))
+            path.addLine(to: p(shoulderX + cut, halfWidth))
+            path.addQuadCurve(to: p(shoulderX - cut, shoulderSide),
+                              controlPoint: p(shoulderX, halfWidth))
+            path.addLine(to: p(tipX, tipHalfWidth))
+            path.addQuadCurve(to: p(tipX, -tipHalfWidth), controlPoint: p(-5, 0))
+            path.close()
+            ctx.saveGState()
+            ctx.addPath(path.cgPath)
+            ctx.clip()
+            // 84% transparent at the tip (was 70%); the far end fades to zero.
+            // At a vertical angle the body vanishes quickly; when shading the
+            // gradient covers almost the entire, much longer body.
+            let fadeEnd = length * (0.65 + 0.35 * tilt) // The longer tip stays visible upright.
+            let colors = [UIColor.black.withAlphaComponent(0.16).cgColor,
+                          UIColor.black.withAlphaComponent(0.12).cgColor,
+                          UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: colors, locations: [0, 0.24, 1]) {
+                ctx.drawLinearGradient(gradient, start: p(0, 0), end: p(fadeEnd, 0), options: [])
+            }
+            ctx.restoreGState()
+        }
+        renderedTilt = tilt
+        renderedScale = screenScale
+        shadowSpriteLayer.contentsScale = screenScale
+        shadowSpriteLayer.bounds = CGRect(x: 0, y: 0, width: spriteWidth, height: spriteHeight)
+        shadowSpriteLayer.anchorPoint = CGPoint(x: originPadX / spriteWidth, y: 0.5)
+        shadowSpriteLayer.contents = image.cgImage
+    }
+}
+
+// Screen-space ephemeral laser ink; it never enters page.strokes or undo history.
+struct LaserMark {
+    var points: [CGPoint]
+    let pointMode: Bool
+    var pagePoints: [CGPoint]? = nil
+    var pathBreaks: Set<Int> = []
+    var width: CGFloat = 11
+}
+
+final class LaserOverlay: UIView {
+    var marks: [LaserMark] = []
+    var marksOpacity: CGFloat = 1 { didSet { setNeedsDisplay() } }
+    var paper: CGRect = .zero { didSet {
+        if paper != oldValue { setNeedsDisplay() }
+    } }
+    var contentRect: CGRect = .zero { didSet {
+        if contentRect != oldValue { setNeedsDisplay() }
+    } }
+    var exclusionRects: [CGRect] = [] { didSet {
+        if exclusionRects != oldValue { setNeedsDisplay() }
+    } }
+    var hover: CGPoint?
+    var contact: CGPoint?
+    var pointMode = true
+
+    override func setNeedsDisplay() {
+        let hasContent = !marks.isEmpty || hover != nil || contact != nil
+        if !hasContent {
+            if !isHidden { isHidden = true }
+            return
+        }
+        if isHidden { isHidden = false }
+        super.setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), !bounds.isEmpty else { return }
+        ctx.saveGState()
+        // Clip to the full screen (not just the paper) so an active laser
+        // sweep stays visible across off-page margins while hiding behind
+        // every toolbar and open window.
+        ctx.clip(to: bounds)
+        for exclusion in exclusionRects {
+            let blocked = exclusion.intersection(bounds)
+            guard !blocked.isNull, !blocked.isEmpty else { continue }
+            let allowed = UIBezierPath(rect: bounds)
+            allowed.append(UIBezierPath(rect: blocked))
+            allowed.usesEvenOddFillRule = true
+            ctx.addPath(allowed.cgPath)
+            ctx.clip(using: .evenOdd)
+        }
+        // Compose all visible strokes into one path so crossings/retracing do
+        // not stack red shadows. Gaps at blocked UI are separate subpaths.
+        let lines = marks.filter { !$0.pointMode }
+        if !lines.isEmpty {
+            let combined = CGMutablePath()
+            for mark in lines {
+                let points = mark.pagePoints?.map { CGPoint(x: paper.minX + $0.x * paper.width,
+                                                           y: paper.minY + $0.y * paper.height) } ?? mark.points
+                guard points.count > 1 else { continue }
+                for index in points.indices {
+                    if index == 0 || mark.pathBreaks.contains(index) {
+                        combined.move(to: points[index])
+                    } else {
+                        combined.addLine(to: points[index])
+                    }
+                }
+            }
+            ctx.saveGState()
+            ctx.setAlpha(marksOpacity)
+            drawLine(combined, width: lines.map(\.width).max() ?? 11, in: ctx)
+            ctx.restoreGState()
+        }
+        if let point = contact ?? hover {
+            if contact == nil { ctx.saveGState(); ctx.setAlpha(0.48) }
+            drawPoint(point, in: ctx)
+            if contact == nil { ctx.restoreGState() }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawPoint(_ point: CGPoint, in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.setShadow(offset: .zero, blur: 9, color: UIColor.systemRed.cgColor)
+        ctx.setFillColor(UIColor.systemRed.cgColor)
+        ctx.fillEllipse(in: CGRect(x: point.x - 6, y: point.y - 6, width: 12, height: 12))
+        ctx.setShadow(offset: .zero, blur: 0)
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.fillEllipse(in: CGRect(x: point.x - 3.5, y: point.y - 3.5,
+                                   width: 7, height: 7))
+        ctx.restoreGState()
+    }
+
+    private func drawLine(_ path: CGPath, width: CGFloat, in ctx: CGContext) {
+        guard !path.isEmpty else { return }
+        // One continuous opaque white path, one red outline. Overlapping
+        // translucent per-segment stamps caused the striped "snake" effect.
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setShadow(offset: .zero, blur: 9, color: UIColor.systemRed.cgColor)
+        ctx.setStrokeColor(UIColor.systemRed.cgColor)
+        ctx.setLineWidth(width)
+        ctx.addPath(path)
+        ctx.strokePath()
+        ctx.setShadow(offset: .zero, blur: 0)
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(max(4, width - 6))
+        ctx.addPath(path)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+}
+
+// MARK: - NotebookPaperMotion.swift
+
+// MARK: - V136: Unified paper motion
+//
+// UIScrollView/Core Animation owns the visible paper during zoom bounce,
+// rubber-band release, inset/offset correction, sidebar/window layout and
+// page jumps. The old implementation followed that motion with a display
+// link and/or wrote destination geometry into overlays, which made paper and
+// ink disagree for the duration of the animation.
+//
+// `PaperMotionLayer` exposes the visible paper rectangle as four animatable
+// CALayer properties. Core Animation interpolates them in the SAME animation
+// context as the native paper. A main-thread display link samples its current
+// presentation for the consumers, because CA may call display() off-main.
+// No second inset/offset spring is involved.
+protocol PaperMotionDisplayTarget: AnyObject, CAAnimationDelegate {
+    func paperMotionDisplay(_ rect: CGRect)
+    func paperMotionAnimationStarted(key: String)
+    func paperMotionAnimationStopped(key: String)
+    var paperMotionGeneration: UInt64 { get }
+    var paperMotionIsAnimating: Bool { get }
+}
+
+final class PaperMotionLayer: CALayer {
+    @NSManaged var paperX: CGFloat
+    @NSManaged var paperY: CGFloat
+    @NSManaged var paperWidth: CGFloat
+    @NSManaged var paperHeight: CGFloat
+
+    weak var displayTarget: PaperMotionDisplayTarget?
+
+    static let keys = ["paperX", "paperY", "paperWidth", "paperHeight"]
+
+    override init() {
+        super.init()
+    }
+
+    override init(layer: Any) {
+        // The target belongs to the model layer only. Presentation copies do
+        // not emit callbacks and must not access UIKit/coordinator references.
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    override class func needsDisplay(forKey key: String) -> Bool {
+        if keys.contains(key) { return true }
+        return super.needsDisplay(forKey: key)
+    }
+
+    override class func defaultValue(forKey key: String) -> Any? {
+        if keys.contains(key) { return CGFloat(0) }
+        return super.defaultValue(forKey: key)
+    }
+
+    override func action(forKey event: String) -> CAAction? {
+        guard PaperMotionLayer.keys.contains(event) else {
+            return super.action(forKey: event)
+        }
+        // This action consults UIView and coordinator state, both main-thread-only.
+        guard Thread.isMainThread else { return nil }
+        // Do not request a presentation copy for an action-disabled write.
+        if CATransaction.disableActions() { return nil }
+        // Adopt the animation UIKit/Core Animation is already using for the
+        // paper (bounds/position/transform). This is what keeps the consumers
+        // in the same transaction instead of a guessed duration.
+        // The layer is a UIView's backing layer, so ask the host view for
+        // the action UIKit would use for a normal animatable property in the
+        // CURRENT animation context. This is the supported bridge into
+        // scrollViewDidZoom's one-shot bounce callback.
+        let viewAction = (delegate as? UIView)?.action(for: self, forKey: "bounds") as? CAAnimation
+        let contextAction = viewAction ??
+            (super.action(forKey: event) as? CAAnimation) ??
+            (super.action(forKey: "bounds") as? CAAnimation) ??
+            (super.action(forKey: "position") as? CAAnimation) ??
+            (super.action(forKey: "opacity") as? CAAnimation)
+        var source = contextAction
+        if source == nil {
+            let inherited = UIView.inheritedAnimationDuration
+            let timing = CATransaction.animationTimingFunction()
+            guard inherited > 0.001 || timing != nil else { return nil }
+            let duration = inherited > 0.001
+                ? inherited : CATransaction.animationDuration()
+            let fallback = CABasicAnimation(keyPath: event)
+            fallback.duration = duration
+            fallback.timingFunction = timing
+            source = fallback
+        }
+        guard let animation = source?.copy() as? CABasicAnimation else { return nil }
+        animation.keyPath = event
+        animation.fromValue = (presentation() ?? self).value(forKey: event)
+        animation.toValue = nil
+        animation.isAdditive = false
+        animation.isCumulative = false
+        animation.delegate = displayTarget
+        if let token = displayTarget?.paperMotionGeneration {
+            animation.setValue(NSNumber(value: token),
+                               forKey: "paperMotionGeneration")
+        }
+        displayTarget?.paperMotionAnimationStarted(key: event)
+        return animation
+    }
+
+    override func display() {
+        // Core Animation can invoke this on concurrent image-provider threads.
+        // Never read coordinator state or mutate UIKit from this callback.
+        // The main-thread display link below samples the presentation instead.
+        super.display()
+    }
+}
+
+final class PaperMotionHostView: UIView {
+    override class var layerClass: AnyClass { PaperMotionLayer.self }
+    var motionLayer: PaperMotionLayer { layer as! PaperMotionLayer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        motionLayer.contentsScale = UIScreen.main.scale
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+}
+
+final class PaperMotionCoordinator: NSObject, PaperMotionDisplayTarget {
+    let hostView = PaperMotionHostView(frame: .zero)
+    private var layer: PaperMotionLayer { hostView.motionLayer }
+
+    private(set) var current: CGRect = .zero
+    private(set) var target: CGRect = .zero
+    private(set) var hasValidFrame = false
+    private(set) var isAnimating = false
+
+    /// V153 (#1 re-fix): The rectangle currently ON SCREEN — the live
+    /// presentation sample while animating, otherwise the last committed
+    /// (`current`) rect. This is the exact truth the per-frame consumers
+    /// (`applyPaperMotionFrame`) receive, so a gesture anchor derived from
+    /// it can never disagree with the visible paper.
+    var displayedRect: CGRect? {
+        guard hasValidFrame else { return nil }
+        if isAnimating, let presentation = layer.presentation() {
+            let rect = CGRect(x: presentation.paperX, y: presentation.paperY,
+                              width: presentation.paperWidth,
+                              height: presentation.paperHeight)
+            if rect.width > 1, rect.height > 1,
+               rect.minX.isFinite, rect.minY.isFinite {
+                return rect
+            }
+        }
+        return current
+    }
+
+    private var generation: UInt64 = 0
+    private var startedKeys = Set<String>()
+    private var pendingKeys = Set<String>()
+    private var completion: (() -> Void)?
+    private var presentationLink: CADisplayLink?
+
+    var onDisplay: ((CGRect) -> Void)?
+    var onFinish: (() -> Void)?
+
+    override init() {
+        super.init()
+        layer.displayTarget = self
+    }
+
+    func setHostFrame(_ frame: CGRect) {
+        guard hostView.frame != frame else { return }
+        UIView.performWithoutAnimation {
+            hostView.frame = frame
+            layer.frame = hostView.bounds
+        }
+    }
+
+    func setCurrent(_ rect: CGRect, notify: Bool) {
+        guard rect.width.isFinite, rect.height.isFinite,
+              rect.minX.isFinite, rect.minY.isFinite,
+              rect.width > 0, rect.height > 0 else { return }
+        stopPresentationLink()
+        generation &+= 1
+        startedKeys.removeAll()
+        pendingKeys.removeAll()
+        completion = nil
+        isAnimating = false
+        current = rect
+        target = rect
+        hasValidFrame = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for key in PaperMotionLayer.keys {
+            layer.removeAnimation(forKey: key)
+        }
+        layer.paperX = rect.minX
+        layer.paperY = rect.minY
+        layer.paperWidth = rect.width
+        layer.paperHeight = rect.height
+        CATransaction.commit()
+        if notify { onDisplay?(rect) }
+    }
+
+    /// Sets the target inside the caller's current UIKit/CA animation context.
+    /// Used by `scrollViewDidZoom`, sidebar/window layout and other native
+    /// animations. If no action is produced, the target is committed on the
+    /// next main-loop turn instead of leaving consumers in limbo.
+    func animateInCurrentContext(to rect: CGRect, completion: (() -> Void)? = nil) {
+        guard beginAnimation(to: rect, completion: completion) else { return }
+        let token = generation
+        writeTarget(rect)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == token, self.isAnimating,
+                  self.startedKeys.isEmpty else { return }
+            self.finishAnimation()
+        }
+    }
+
+    /// Starts a self-contained animation for app-driven motion (page jumps,
+    /// zoom-box correction). When called from inside a UIKit animation block,
+    /// it joins that block instead of creating a competing animation.
+    func animate(to rect: CGRect, duration: TimeInterval,
+                     beforeWrite: (() -> Void)? = nil,
+                     completion: (() -> Void)? = nil) {
+        if UIView.inheritedAnimationDuration > 0.001 {
+            beforeWrite?()
+            animateInCurrentContext(to: rect, completion: completion)
+            return
+        }
+        guard beginAnimation(to: rect, completion: completion) else { return }
+        let token = generation
+        UIView.animate(
+            withDuration: max(0.08, duration),
+            delay: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]
+        ) {
+            beforeWrite?()
+            self.writeTarget(rect)
+        } completion: { [weak self] _ in
+            guard let self, self.generation == token else { return }
+            self.finishAnimation()
+        }
+    }
+
+    private func beginAnimation(to rect: CGRect, completion: (() -> Void)?) -> Bool {
+        guard rect.width.isFinite, rect.height.isFinite,
+              rect.minX.isFinite, rect.minY.isFinite,
+              rect.width > 0, rect.height > 0 else { return false }
+        if !hasValidFrame {
+            setCurrent(rect, notify: true)
+            completion?()
+            onFinish?()
+            return false
+        }
+        let changed = abs(rect.minX - current.minX) > 0.001 ||
+            abs(rect.minY - current.minY) > 0.001 ||
+            abs(rect.width - current.width) > 0.001 ||
+            abs(rect.height - current.height) > 0.001
+        guard changed else {
+            target = rect
+            completion?()
+            onFinish?()
+            return false
+        }
+        generation &+= 1
+        startedKeys.removeAll()
+        pendingKeys.removeAll()
+        self.completion = completion
+        isAnimating = true
+        target = rect
+        startPresentationLink()
+        scheduleSafetyFinish(after: 1.5)
+        return true
+    }
+
+    /// Mirrors the exact CAAnimation UIKit attached to the native paper.
+    /// This is the preferred path for zoom bounce and rubber-band release:
+    /// duration, timing curve and spring parameters are UIKit's own, so the
+    /// consumers cannot drift or finish on a different frame.
+    func animate(mirroring source: CAAnimation, to rect: CGRect,
+                 completion: (() -> Void)? = nil) {
+        guard beginAnimation(to: rect, completion: completion) else { return }
+        let token = generation
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for key in PaperMotionLayer.keys {
+            let animation: CAAnimation
+            if let property = source as? CABasicAnimation,
+               let copy = property.copy() as? CABasicAnimation {
+                copy.keyPath = key
+                copy.fromValue = (layer.presentation() ?? layer).value(forKey: key)
+                copy.toValue = targetValue(for: key, in: rect)
+                copy.isAdditive = false
+                copy.isCumulative = false
+                animation = copy
+            } else {
+                let basic = CABasicAnimation(keyPath: key)
+                let duration = source.duration > 0 ? source.duration : 0.25
+                basic.duration = duration
+                basic.beginTime = source.beginTime > 0
+                    ? source.beginTime : CACurrentMediaTime()
+                basic.timeOffset = source.timeOffset
+                basic.repeatCount = source.repeatCount
+                basic.repeatDuration = source.repeatDuration
+                basic.autoreverses = source.autoreverses
+                basic.fillMode = source.fillMode
+                basic.timingFunction = source.timingFunction
+                basic.fromValue = (layer.presentation() ?? layer).value(forKey: key)
+                basic.toValue = targetValue(for: key, in: rect)
+                animation = basic
+            }
+            animation.delegate = self
+            animation.setValue(NSNumber(value: generation), forKey: "paperMotionGeneration")
+            startedKeys.insert(key)
+            pendingKeys.insert(key)
+            layer.add(animation, forKey: key)
+        }
+        writeTarget(rect)
+        CATransaction.commit()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == token, self.isAnimating,
+                  self.pendingKeys.isEmpty, !self.startedKeys.isEmpty else { return }
+            self.finishAnimation()
+        }
+    }
+
+    private func targetValue(for key: String, in rect: CGRect) -> CGFloat {
+        switch key {
+        case "paperX": return rect.minX
+        case "paperY": return rect.minY
+        case "paperWidth": return rect.width
+        case "paperHeight": return rect.height
+        default: return 0
+        }
+    }
+
+    private func writeTarget(_ rect: CGRect) {
+        layer.paperX = rect.minX
+        layer.paperY = rect.minY
+        layer.paperWidth = rect.width
+        layer.paperHeight = rect.height
+    }
+
+    func cancel() {
+        guard isAnimating else { return }
+        let visible = layer.presentation().map { presentation in
+            CGRect(x: presentation.paperX, y: presentation.paperY,
+                   width: presentation.paperWidth, height: presentation.paperHeight)
+        } ?? current
+        setCurrent(visible, notify: false)
+    }
+
+    private func finishAnimation() {
+        guard isAnimating else { return }
+        stopPresentationLink()
+        isAnimating = false
+        safetyGeneration &+= 1
+        current = target
+        hasValidFrame = true
+        startedKeys.removeAll()
+        pendingKeys.removeAll()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for key in PaperMotionLayer.keys {
+            layer.removeAnimation(forKey: key)
+        }
+        layer.paperX = target.minX
+        layer.paperY = target.minY
+        layer.paperWidth = target.width
+        layer.paperHeight = target.height
+        CATransaction.commit()
+        let done = completion
+        completion = nil
+        done?()
+        onFinish?()
+    }
+
+    private var safetyGeneration: UInt64 = 0
+
+    private func scheduleSafetyFinish(after delay: TimeInterval) {
+        safetyGeneration &+= 1
+        let token = safetyGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.2, delay)) { [weak self] in
+            guard let self, self.isAnimating,
+                  self.safetyGeneration == token else { return }
+            self.finishAnimation()
+        }
+    }
+
+    // Core Animation's display callbacks may run concurrently off-main.
+    // UIKit/Metal consumers and generation bookkeeping stay on main, with
+    // at most one current presentation sample per display refresh.
+    private func startPresentationLink() {
+        stopPresentationLink()
+        let link = CADisplayLink(target: self, selector: #selector(samplePresentation(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
+        link.add(to: .main, forMode: .common)
+        presentationLink = link
+    }
+
+    private func stopPresentationLink() {
+        presentationLink?.invalidate()
+        presentationLink = nil
+    }
+
+    @objc private func samplePresentation(_ link: CADisplayLink) {
+        guard isAnimating, let presentation = layer.presentation() else { return }
+        paperMotionDisplay(CGRect(x: presentation.paperX, y: presentation.paperY,
+                                  width: presentation.paperWidth, height: presentation.paperHeight))
+    }
+
+    // MARK: PaperMotionDisplayTarget
+
+    var paperMotionGeneration: UInt64 { generation }
+    var paperMotionIsAnimating: Bool { isAnimating }
+
+    func paperMotionDisplay(_ rect: CGRect) {
+        guard rect.width > 0, rect.height > 0,
+              rect.minX.isFinite, rect.minY.isFinite else { return }
+        current = rect
+        hasValidFrame = true
+        onDisplay?(rect)
+    }
+
+    func paperMotionAnimationStarted(key: String) {
+        startedKeys.insert(key)
+        pendingKeys.insert(key)
+    }
+
+    func paperMotionAnimationStopped(key: String) {
+        pendingKeys.remove(key)
+        guard isAnimating, !startedKeys.isEmpty, pendingKeys.isEmpty else {
+            return
+        }
+        finishAnimation()
+    }
+
+    func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.animationDidStop(anim, finished: flag) }
+            return
+        }
+        guard flag, let key = (anim as? CAPropertyAnimation)?.keyPath else { return }
+        if let token = (anim.value(forKey: "paperMotionGeneration") as? NSNumber)?.uint64Value,
+           token != generation { return }
+        paperMotionAnimationStopped(key: key)
     }
 }
