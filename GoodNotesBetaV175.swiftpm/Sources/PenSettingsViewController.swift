@@ -437,16 +437,18 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
     private func toggle(_ label: String, enabled: Bool = true, value: Bool,
                         action: @escaping (Bool) -> Void) {
         let row = UIView()
-        row.backgroundColor = AppTheme.hover.withAlphaComponent(0.22)
-        row.layer.cornerRadius = 10
+        row.backgroundColor = AppTheme.modeRest
+        row.layer.cornerRadius = 22
+        row.layer.cornerCurve = .continuous
         row.alpha = enabled ? 1 : 0.45
-        let caption = UILabel(frame: CGRect(x: 11, y: 8, width: 232, height: 32))
-        caption.font = AppTheme.futuraDemi(14)
+        let caption = UILabel(frame: CGRect(x: 17, y: 8, width: 224, height: 34))
+        caption.font = AppTheme.futuraDemi(15)
         caption.text = label
         caption.textColor = AppTheme.ink
         caption.adjustsFontSizeToFitWidth = true
+        caption.minimumScaleFactor = 0.8
         row.addSubview(caption)
-        let control = PencilSwitch(frame: CGRect(x: 250, y: 8, width: 58, height: 34))
+        let control = PencilSwitch(frame: CGRect(x: 254, y: 8, width: 58, height: 34))
         control.isOn = value
         control.isEnabled = enabled
         control.accessibilityLabel = label
@@ -457,13 +459,16 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             action(control.isOn)
         }, for: .valueChanged)
         row.addSubview(control)
-        append(row, height: 48)
+        append(row, height: 50)
     }
     private func actionRow(_ title: String, chevron: Bool = false, enabled: Bool = true,
                            destructive: Bool = false, action: @escaping () -> Void) {
         let button = RoundedActionButton(frame: .zero)
+        button.usesFullPillCorners = false
+        button.customCornerRadius = 22
         button.setLabel(title, destructive: destructive && enabled)
         button.showsArrow = chevron
+        button.arrowTintColor = AppTheme.muted
         button.isEnabled = enabled
         button.alpha = enabled ? 1 : 0.42
         button.addAction(UIAction { [weak self] _ in
@@ -484,6 +489,9 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
         for (idx, item) in items.enumerated() {
             let button = RoundedActionButton(frame: .zero)
             button.translatesAutoresizingMaskIntoConstraints = false
+            button.usesFullPillCorners = false
+            button.customCornerRadius = 22
+            button.arrowTintColor = AppTheme.muted
             if items.count == 1 {
                 button.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
                                               .layerMinXMaxYCorner, .layerMaxXMaxYCorner]

@@ -2695,7 +2695,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         pageClipContainer.addSubview(mainContainer)
 
         pageNumberRow.backgroundColor = AppTheme.modeRest
-        pageNumberRow.layer.cornerRadius = 25
+        pageNumberRow.layer.cornerRadius = 22
+        pageNumberRow.layer.cornerCurve = .continuous
         pageNumberRow.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         pageNumberRow.isUserInteractionEnabled = true
         mainContainer.addSubview(pageNumberRow)
@@ -2723,6 +2724,15 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         pageNumberLabel.textColor = AppTheme.ink
         pageNumberLabel.textAlignment = .left
         pageNumberRow.addSubview(pageNumberLabel)
+
+        for btn in [bookmarkButton, copyPageButton, rotatePageButton, addToOutlineButton,
+                    changeTemplateButton, openInNewWindowButton, deleteObjectsButton,
+                    clearPageButton, trashPageButton, hideTopBarsButton, settingsButton,
+                    rotateRightButton, rotateLeftButton, rotate180Button] {
+            btn.usesFullPillCorners = false
+            btn.customCornerRadius = 22
+            btn.layer.cornerCurve = .continuous
+        }
 
         // Group 1 (V169 order: Bookmark row directly below page preview header)
         bookmarkButton.layer.maskedCorners = []
@@ -2903,7 +2913,7 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         for (i, cat) in cats.enumerated() {
             let row = UIView()
             row.backgroundColor = AppTheme.modeRest
-            row.layer.cornerRadius = 23
+            row.layer.cornerRadius = 22
             row.layer.cornerCurve = .continuous
             if i == 0 {
                 row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
@@ -3505,6 +3515,9 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
             let startIdx = rowButtons.count
             for (i, item) in group.enumerated() {
                 let btn = RoundedActionButton(frame: .zero)
+                btn.usesFullPillCorners = false
+                btn.customCornerRadius = 22
+                btn.layer.cornerCurve = .continuous
                 btn.setLabel(item.title, destructive: item.destructive)
                 btn.setLeadingIcon(item.icon)
                 btn.isEnabled = item.enabled
@@ -3873,6 +3886,9 @@ final class ExportPagesModalOverlayView: UIView {
     var onDismiss: (() -> Void)?
     var onConfirm: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
+    var currentSelectedFormat: ExportFormatOption { selectedFormat }
+    var currentIncludeBackground: Bool { includeBackgroundSwitch.isOn }
+    var currentIncludeAnnotations: Bool { includeAnnotationsSwitch.isOn }
 
     private let backdropView = UIView()
     private let panel = UIView()
@@ -3884,6 +3900,12 @@ final class ExportPagesModalOverlayView: UIView {
     private let headerDivider = UIView()
     private var formatCards: [ExportFormatOptionCard] = []
     private var selectedFormat: ExportFormatOption = AppSettingsStore.shared.selectedExportFormat
+    private let optionsGroupContainer = UIView()
+    private let includeBackgroundLabel = UILabel()
+    private let includeBackgroundSwitch = PencilSwitch(frame: .zero)
+    private let optionsDivider = UIView()
+    private let includeAnnotationsLabel = UILabel()
+    private let includeAnnotationsSwitch = PencilSwitch(frame: .zero)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3944,11 +3966,44 @@ final class ExportPagesModalOverlayView: UIView {
             formatCards.append(card)
         }
 
+        optionsGroupContainer.backgroundColor = AppTheme.modeRest
+        optionsGroupContainer.layer.cornerRadius = 18
+        optionsGroupContainer.layer.cornerCurve = .continuous
+        optionsGroupContainer.layer.borderWidth = 0.8
+        optionsGroupContainer.layer.borderColor = AppTheme.border.cgColor
+        panelClip.addSubview(optionsGroupContainer)
+
+        includeBackgroundLabel.text = "Seitenhintergrund einschließen"
+        includeBackgroundLabel.font = AppTheme.futuraDemi(14.5)
+        includeBackgroundLabel.textColor = AppTheme.ink
+        optionsGroupContainer.addSubview(includeBackgroundLabel)
+
+        includeBackgroundSwitch.isOn = UserDefaults.standard.object(forKey: "goodnotes.export.includeBackground") as? Bool ?? true
+        includeBackgroundSwitch.onTintColor = AppTheme.penSelection
+        includeBackgroundSwitch.addTarget(self, action: #selector(exportOptionSwitchChanged(_:)), for: .valueChanged)
+        optionsGroupContainer.addSubview(includeBackgroundSwitch)
+
+        optionsDivider.backgroundColor = AppTheme.border
+        optionsGroupContainer.addSubview(optionsDivider)
+
+        includeAnnotationsLabel.text = "Anmerkungen einschließen"
+        includeAnnotationsLabel.font = AppTheme.futuraDemi(14.5)
+        includeAnnotationsLabel.textColor = AppTheme.ink
+        optionsGroupContainer.addSubview(includeAnnotationsLabel)
+
+        includeAnnotationsSwitch.isOn = UserDefaults.standard.object(forKey: "goodnotes.export.includeAnnotations") as? Bool ?? true
+        includeAnnotationsSwitch.onTintColor = AppTheme.penSelection
+        includeAnnotationsSwitch.addTarget(self, action: #selector(exportOptionSwitchChanged(_:)), for: .valueChanged)
+        optionsGroupContainer.addSubview(includeAnnotationsSwitch)
+
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.panelClip.backgroundColor = AppTheme.surface
             self.panelClip.layer.borderColor = AppTheme.border.cgColor
             self.headerBar.backgroundColor = AppTheme.surface
             self.headerDivider.backgroundColor = AppTheme.border
+            self.optionsGroupContainer.backgroundColor = AppTheme.modeRest
+            self.optionsGroupContainer.layer.borderColor = AppTheme.border.cgColor
+            self.optionsDivider.backgroundColor = AppTheme.border
         }
     }
 
@@ -3958,35 +4013,37 @@ final class ExportPagesModalOverlayView: UIView {
         super.layoutSubviews()
         backdropView.frame = bounds
 
-        let side = min(min(bounds.width - 56, bounds.height - 72), 620)
-        let clampedSide = max(280, round(side))
+        let modalW = max(300, min(round(bounds.width - 48), 484))
+        let headerH: CGFloat = 58
+        let pad: CGFloat = 22
+        let availW = max(120, modalW - pad * 2)
+        let gap: CGFloat = 14
+        let cardW = floor((availW - gap) * 0.5)
+        let cardH: CGFloat = 94
+        let optionRowH: CGFloat = 50
+        let optionsH = optionRowH * 2
+        let gridH = cardH * 2 + gap
+        let idealH = headerH + 20 + gridH + 18 + optionsH + 22
+        let modalH = min(max(280, idealH), max(280, round(bounds.height - 64)))
+
         panel.frame = CGRect(
-            x: round((bounds.width - clampedSide) * 0.5),
-            y: round((bounds.height - clampedSide) * 0.5),
-            width: clampedSide,
-            height: clampedSide)
+            x: round((bounds.width - modalW) * 0.5),
+            y: round((bounds.height - modalH) * 0.5),
+            width: modalW,
+            height: modalH)
         panelClip.frame = panel.bounds
         panel.layer.shadowPath = UIBezierPath(roundedRect: panel.bounds, cornerRadius: 24).cgPath
 
-        let headerH: CGFloat = 58
-        headerBar.frame = CGRect(x: 0, y: 0, width: clampedSide, height: headerH)
+        headerBar.frame = CGRect(x: 0, y: 0, width: modalW, height: headerH)
         let btnSide: CGFloat = 38
         closeButton.frame = CGRect(x: 14, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
-        confirmButton.frame = CGRect(x: clampedSide - 14 - btnSide, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
-        titleLabel.frame = CGRect(x: 62, y: 0, width: max(100, clampedSide - 124), height: headerH)
-        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: clampedSide, height: 0.6)
+        confirmButton.frame = CGRect(x: modalW - 14 - btnSide, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
+        titleLabel.frame = CGRect(x: 62, y: 0, width: max(100, modalW - 124), height: headerH)
+        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: modalW, height: 0.6)
 
-        let bodyH = max(120, clampedSide - headerH)
-        let pad: CGFloat = 24
-        let availW = max(120, clampedSide - pad * 2)
-        let availH = max(120, bodyH - pad * 2)
-        let gap: CGFloat = 16
-        let cardW = min(192, floor((availW - gap) * 0.5))
-        let cardH = min(116, max(78, floor(min(cardW * 0.58, (availH - gap) * 0.5))))
         let totalW = cardW * 2 + gap
-        let totalH = cardH * 2 + gap
-        let startX = round((clampedSide - totalW) * 0.5)
-        let startY = round(headerH + (bodyH - totalH) * 0.5)
+        let startX = round((modalW - totalW) * 0.5)
+        let startY = headerH + 20
         for (idx, card) in formatCards.enumerated() {
             let col = idx % 2
             let row = idx / 2
@@ -3994,6 +4051,22 @@ final class ExportPagesModalOverlayView: UIView {
             let y = startY + CGFloat(row) * (cardH + gap)
             card.frame = CGRect(x: x, y: y, width: cardW, height: cardH)
         }
+
+        let optionsY = startY + gridH + 18
+        optionsGroupContainer.frame = CGRect(x: startX, y: optionsY, width: totalW, height: optionsH)
+        let swW: CGFloat = 58
+        let swH: CGFloat = 34
+        includeBackgroundLabel.frame = CGRect(x: 16, y: 0, width: max(60, totalW - swW - 38), height: optionRowH)
+        includeBackgroundSwitch.frame = CGRect(x: totalW - 14 - swW, y: round((optionRowH - swH) * 0.5), width: swW, height: swH)
+        optionsDivider.frame = CGRect(x: 16, y: optionRowH - 0.5, width: max(20, totalW - 32), height: 0.6)
+        includeAnnotationsLabel.frame = CGRect(x: 16, y: optionRowH, width: max(60, totalW - swW - 38), height: optionRowH)
+        includeAnnotationsSwitch.frame = CGRect(x: totalW - 14 - swW, y: optionRowH + round((optionRowH - swH) * 0.5), width: swW, height: swH)
+    }
+
+    @objc private func exportOptionSwitchChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        UserDefaults.standard.set(includeBackgroundSwitch.isOn, forKey: "goodnotes.export.includeBackground")
+        UserDefaults.standard.set(includeAnnotationsSwitch.isOn, forKey: "goodnotes.export.includeAnnotations")
     }
 
     @objc private func formatCardTapped(_ sender: ExportFormatOptionCard) {
@@ -4147,8 +4220,15 @@ final class Bar2OverflowPopoverViewController: UIViewController, BubbleHostedPan
             }
             row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
 
-            let icon = UIImageView(image: BlattwerkArtwork.image(entry.assetName, selected: false, traits: traitCollection)?
-                .withRenderingMode(.alwaysOriginal))
+            let iconImg: UIImage?
+            if entry.assetName == "B09ZoomView" {
+                iconImg = BlattwerkArtwork.image(entry.assetName, selected: false, traits: traitCollection)?
+                    .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+            } else {
+                iconImg = BlattwerkArtwork.image(entry.assetName, selected: true, traits: traitCollection)?
+                    .withRenderingMode(.alwaysOriginal)
+            }
+            let icon = UIImageView(image: iconImg)
             icon.contentMode = .scaleAspectFit
             icon.isUserInteractionEnabled = false
             row.addSubview(icon)
@@ -4289,8 +4369,18 @@ private final class ToolbarCustomizeRowView: UIView {
         backgroundPill.addSubview(actionButton)
 
         if let assetName {
-            iconView.image = BlattwerkArtwork.image(assetName, selected: false, traits: traitCollection)?
-                .withRenderingMode(.alwaysOriginal)
+            if !interactiveRow {
+                let baseName = assetName.hasSuffix("Black") ? String(assetName.dropLast(5)) : assetName
+                let disabledImg = BlattwerkArtwork.image(baseName, selected: false, traits: traitCollection)?
+                    .withTintColor(AppTheme.muted.withAlphaComponent(0.55), renderingMode: .alwaysOriginal)
+                iconView.image = disabledImg
+            } else if assetName == "B09ZoomView" {
+                iconView.image = BlattwerkArtwork.image(assetName, selected: false, traits: traitCollection)?
+                    .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+            } else {
+                iconView.image = BlattwerkArtwork.image(assetName, selected: true, traits: traitCollection)?
+                    .withRenderingMode(.alwaysOriginal)
+            }
             iconView.contentMode = .scaleAspectFit
             iconView.isUserInteractionEnabled = false
             backgroundPill.addSubview(iconView)
@@ -4328,8 +4418,17 @@ private final class ToolbarCustomizeRowView: UIView {
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.backgroundPill.backgroundColor = AppTheme.modeRest
             if let assetName {
-                self.iconView.image = BlattwerkArtwork.image(assetName, selected: false, traits: self.traitCollection)?
-                    .withRenderingMode(.alwaysOriginal)
+                if !interactiveRow {
+                    let baseName = assetName.hasSuffix("Black") ? String(assetName.dropLast(5)) : assetName
+                    self.iconView.image = BlattwerkArtwork.image(baseName, selected: false, traits: self.traitCollection)?
+                        .withTintColor(AppTheme.muted.withAlphaComponent(0.55), renderingMode: .alwaysOriginal)
+                } else if assetName == "B09ZoomView" {
+                    self.iconView.image = BlattwerkArtwork.image(assetName, selected: false, traits: self.traitCollection)?
+                        .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+                } else {
+                    self.iconView.image = BlattwerkArtwork.image(assetName, selected: true, traits: self.traitCollection)?
+                        .withRenderingMode(.alwaysOriginal)
+                }
             }
         }
     }
@@ -4390,6 +4489,56 @@ private final class ToolbarCustomizeRowView: UIView {
         case .changed: onDragChanged?(gesture)
         case .ended, .cancelled, .failed: onDragEnded?(gesture)
         default: break
+        }
+    }
+}
+
+private final class SqueezeDirectionPreviewView: UIView {
+    var directionMode: SqueezePaletteDirection = .auto {
+        didSet { setNeedsDisplay() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = AppTheme.hover.withAlphaComponent(0.45)
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+        isOpaque = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: Self, _) in
+            v.backgroundColor = AppTheme.hover.withAlphaComponent(0.45)
+            v.setNeedsDisplay()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 20, bounds.height > 20 else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let tip = CGPoint(x: bounds.midX, y: bounds.midY + 12)
+
+        // Subtle stylus nib indicator
+        ctx.setFillColor((dark ? UIColor.white : UIColor.black).withAlphaComponent(0.7).cgColor)
+        ctx.fillEllipse(in: CGRect(x: tip.x - 3.5, y: tip.y - 3.5, width: 7, height: 7))
+
+        func drawArc(center: CGPoint, radius: CGFloat, start: CGFloat, end: CGFloat, alpha: CGFloat) {
+            let p = UIBezierPath(arcCenter: center, radius: radius, startAngle: start, endAngle: end, clockwise: true)
+            ctx.saveGState()
+            ctx.setStrokeColor(AppTheme.penSelection.withAlphaComponent(alpha).cgColor)
+            ctx.setLineWidth(14)
+            ctx.setLineCap(.round)
+            ctx.addPath(p.cgPath)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        switch directionMode {
+        case .rightHanded:
+            drawArc(center: tip, radius: 34, start: .pi * 0.92, end: .pi * 1.48, alpha: 0.92)
+        case .leftHanded:
+            drawArc(center: tip, radius: 34, start: -.pi * 0.48, end: .pi * 0.08, alpha: 0.92)
+        case .auto:
+            drawArc(center: tip, radius: 34, start: .pi * 0.92, end: .pi * 1.48, alpha: 0.85)
+            drawArc(center: tip, radius: 34, start: -.pi * 0.48, end: .pi * 0.08, alpha: 0.35)
         }
     }
 }
@@ -4479,8 +4628,50 @@ final class SettingsModalOverlayView: UIView {
 
     // Eingabestift Page Views
     private let stylusScroll = BubbleScrollView()
-    private let stylusStatusButton = RoundedActionButton(frame: .zero)
-    private let stylusFooterLabel = UILabel()
+
+    // Section 1: Für alle Eingabestifte
+    private let stylusGeneralSectionLabel = UILabel()
+    private let stylusGeneralCard = UIView()
+    private let stylusSensitivityLabel = UILabel()
+    private let stylusSensitivitySegment = UISegmentedControl(items: StylusSensitivity.allCases.map(\.title))
+
+    // Section 2: Apple Pencil USB-C / 2 / Pro (Hover)
+    private let stylusHoverSectionContainer = UIView()
+    private let stylusHoverSectionLabel = UILabel()
+    private let stylusHoverCard = UIView()
+    private let stylusHoverLabel = UILabel()
+    private let stylusHoverSwitch = PencilSwitch(frame: .zero)
+    private let stylusHoverDiv1 = UIView()
+    private let stylusHoverShadowLabel = UILabel()
+    private let stylusHoverShadowSwitch = PencilSwitch(frame: .zero)
+    private let stylusHoverDiv2 = UIView()
+    private let stylusHoverPreviewLabel = UILabel()
+    private let stylusHoverPreviewSwitch = PencilSwitch(frame: .zero)
+
+    // Section 3: Apple Pencil 2 & Pro (Double-Tap)
+    private let stylusDoubleTapSectionContainer = UIView()
+    private let stylusDoubleTapSectionLabel = UILabel()
+    private let stylusDoubleTapCard = UIView()
+    private let stylusDoubleTapLabel = UILabel()
+    private let stylusDoubleTapSegment = UISegmentedControl(items: PencilDoubleTapAction.allCases.map(\.shortTitle))
+
+    // Section 4: Apple Pencil Pro (Squeeze, Barrel Roll, Haptics)
+    private let stylusProSectionContainer = UIView()
+    private let stylusProSectionLabel = UILabel()
+    private let stylusProCard = UIView()
+    private let stylusSqueezeLabel = UILabel()
+    private let stylusSqueezeSwitch = PencilSwitch(frame: .zero)
+    private let stylusProDiv1 = UIView()
+    private let stylusSqueezeDirectionLabel = UILabel()
+    private let stylusSqueezeDirectionSegment = UISegmentedControl(items: ["Auto", "Rechtshänder", "Linkshänder"])
+    private let stylusSqueezePreview = SqueezeDirectionPreviewView(frame: .zero)
+    private let stylusProDiv2 = UIView()
+    private let stylusBarrelRollLabel = UILabel()
+    private let stylusBarrelRollSwitch = PencilSwitch(frame: .zero)
+    private let stylusProDiv3 = UIView()
+    private let stylusHapticsLabel = UILabel()
+    private let stylusHapticsSwitch = PencilSwitch(frame: .zero)
+
     private let stylusDisconnectButton = RoundedActionButton(frame: .zero)
 
     private var storeObserver: NSObjectProtocol?
@@ -4560,6 +4751,14 @@ final class SettingsModalOverlayView: UIView {
             self.rootDivider.backgroundColor = AppTheme.border
             self.lassoCardContainer.backgroundColor = AppTheme.modeRest
             self.lassoRotationRowHighlight.backgroundColor = AppTheme.hover
+            for card in [self.stylusGeneralCard, self.stylusHoverCard,
+                         self.stylusDoubleTapCard, self.stylusProCard] {
+                card.backgroundColor = AppTheme.modeRest
+            }
+            for div in [self.stylusHoverDiv1, self.stylusHoverDiv2,
+                        self.stylusProDiv1, self.stylusProDiv2, self.stylusProDiv3] {
+                div.backgroundColor = AppTheme.border
+            }
         }
     }
 
@@ -4715,18 +4914,140 @@ final class SettingsModalOverlayView: UIView {
         lassoScroll.addSubview(lassoFooterLabel)
 
         // 5. Eingabestift page
-        configureGroupedButton(stylusStatusButton,
-                               title: "Apple Pencil",
-                               showsArrow: false,
-                               maskedCorners: nil)
-        stylusStatusButton.isUserInteractionEnabled = false
-        stylusScroll.addSubview(stylusStatusButton)
+        func styleSectionHeader(_ label: UILabel, _ text: String) {
+            label.text = text.uppercased()
+            label.font = AppTheme.futuraDemi(11.5)
+            label.textColor = AppTheme.muted
+            label.numberOfLines = 0
+        }
+        func styleCard(_ card: UIView) {
+            card.backgroundColor = AppTheme.modeRest
+            card.layer.cornerRadius = 16
+            card.layer.cornerCurve = .continuous
+        }
+        func styleTitle(_ label: UILabel, _ text: String) {
+            label.text = text
+            label.font = AppTheme.futuraDemi(15)
+            label.textColor = AppTheme.ink
+            label.numberOfLines = 0
+        }
+        func styleDivider(_ div: UIView) {
+            div.backgroundColor = AppTheme.border
+            div.isUserInteractionEnabled = false
+        }
 
-        stylusFooterLabel.text = "Wenn du einen Apple Pencil besitzt, nutze ihn einfach in der App. Er wird dann automatisch erkannt."
-        stylusFooterLabel.font = AppTheme.futuraMedium(13)
-        stylusFooterLabel.textColor = AppTheme.muted
-        stylusFooterLabel.numberOfLines = 0
-        stylusScroll.addSubview(stylusFooterLabel)
+        // Section 1: Für alle Eingabestifte
+        styleSectionHeader(stylusGeneralSectionLabel, "Für alle Eingabestifte:")
+        stylusScroll.addSubview(stylusGeneralSectionLabel)
+        styleCard(stylusGeneralCard)
+        stylusScroll.addSubview(stylusGeneralCard)
+        styleTitle(stylusSensitivityLabel, "Empfindlichkeit")
+        stylusGeneralCard.addSubview(stylusSensitivityLabel)
+        stylusSensitivitySegment.selectedSegmentTintColor = AppTheme.penSelection
+        stylusSensitivitySegment.setTitleTextAttributes([
+            .foregroundColor: UIColor.white,
+            .font: AppTheme.futuraDemi(13)
+        ], for: .selected)
+        stylusSensitivitySegment.setTitleTextAttributes([
+            .foregroundColor: AppTheme.ink,
+            .font: AppTheme.futuraMedium(13)
+        ], for: .normal)
+        stylusSensitivitySegment.addTarget(self, action: #selector(stylusSensitivityChanged(_:)), for: .valueChanged)
+        stylusGeneralCard.addSubview(stylusSensitivitySegment)
+
+        // Section 2: Apple Pencil USB-C / 2 / Pro (Hover)
+        stylusScroll.addSubview(stylusHoverSectionContainer)
+        styleSectionHeader(stylusHoverSectionLabel, "Nur für Apple Pencil USB-C, Apple Pencil 2. Generation und Apple Pencil Pro:")
+        stylusHoverSectionContainer.addSubview(stylusHoverSectionLabel)
+        styleCard(stylusHoverCard)
+        stylusHoverSectionContainer.addSubview(stylusHoverCard)
+        styleTitle(stylusHoverLabel, "Schwebefunktion")
+        stylusHoverCard.addSubview(stylusHoverLabel)
+        stylusHoverSwitch.onTintColor = AppTheme.penSelection
+        stylusHoverSwitch.addTarget(self, action: #selector(stylusHoverSwitchChanged(_:)), for: .valueChanged)
+        stylusHoverCard.addSubview(stylusHoverSwitch)
+
+        styleDivider(stylusHoverDiv1)
+        stylusHoverCard.addSubview(stylusHoverDiv1)
+        styleTitle(stylusHoverShadowLabel, "Schwebeschatten")
+        stylusHoverCard.addSubview(stylusHoverShadowLabel)
+        stylusHoverShadowSwitch.onTintColor = AppTheme.penSelection
+        stylusHoverShadowSwitch.addTarget(self, action: #selector(stylusHoverShadowChanged(_:)), for: .valueChanged)
+        stylusHoverCard.addSubview(stylusHoverShadowSwitch)
+
+        styleDivider(stylusHoverDiv2)
+        stylusHoverCard.addSubview(stylusHoverDiv2)
+        styleTitle(stylusHoverPreviewLabel, "Werkzeugvorschau beim Schweben")
+        stylusHoverCard.addSubview(stylusHoverPreviewLabel)
+        stylusHoverPreviewSwitch.onTintColor = AppTheme.penSelection
+        stylusHoverPreviewSwitch.addTarget(self, action: #selector(stylusHoverPreviewChanged(_:)), for: .valueChanged)
+        stylusHoverCard.addSubview(stylusHoverPreviewSwitch)
+
+        // Section 3: Apple Pencil 2 & Pro (Double-Tap)
+        stylusScroll.addSubview(stylusDoubleTapSectionContainer)
+        styleSectionHeader(stylusDoubleTapSectionLabel, "Nur für Apple Pencil 2. Generation & Apple Pencil Pro:")
+        stylusDoubleTapSectionContainer.addSubview(stylusDoubleTapSectionLabel)
+        styleCard(stylusDoubleTapCard)
+        stylusDoubleTapSectionContainer.addSubview(stylusDoubleTapCard)
+        styleTitle(stylusDoubleTapLabel, "Doppeltipp")
+        stylusDoubleTapCard.addSubview(stylusDoubleTapLabel)
+        stylusDoubleTapSegment.selectedSegmentTintColor = AppTheme.penSelection
+        stylusDoubleTapSegment.setTitleTextAttributes([
+            .foregroundColor: UIColor.white,
+            .font: AppTheme.futuraDemi(12.5)
+        ], for: .selected)
+        stylusDoubleTapSegment.setTitleTextAttributes([
+            .foregroundColor: AppTheme.ink,
+            .font: AppTheme.futuraMedium(12.5)
+        ], for: .normal)
+        stylusDoubleTapSegment.addTarget(self, action: #selector(stylusDoubleTapChanged(_:)), for: .valueChanged)
+        stylusDoubleTapCard.addSubview(stylusDoubleTapSegment)
+
+        // Section 4: Apple Pencil Pro (Squeeze, Barrel Roll, Haptics)
+        stylusScroll.addSubview(stylusProSectionContainer)
+        styleSectionHeader(stylusProSectionLabel, "Nur für Apple Pencil Pro:")
+        stylusProSectionContainer.addSubview(stylusProSectionLabel)
+        styleCard(stylusProCard)
+        stylusProSectionContainer.addSubview(stylusProCard)
+
+        styleTitle(stylusSqueezeLabel, "Squeeze")
+        stylusProCard.addSubview(stylusSqueezeLabel)
+        stylusSqueezeSwitch.onTintColor = AppTheme.penSelection
+        stylusSqueezeSwitch.addTarget(self, action: #selector(stylusSqueezeChanged(_:)), for: .valueChanged)
+        stylusProCard.addSubview(stylusSqueezeSwitch)
+
+        styleDivider(stylusProDiv1)
+        stylusProCard.addSubview(stylusProDiv1)
+        styleTitle(stylusSqueezeDirectionLabel, "Ausrichtung der Squeeze-Palette")
+        stylusProCard.addSubview(stylusSqueezeDirectionLabel)
+        stylusSqueezeDirectionSegment.selectedSegmentTintColor = AppTheme.penSelection
+        stylusSqueezeDirectionSegment.setTitleTextAttributes([
+            .foregroundColor: UIColor.white,
+            .font: AppTheme.futuraDemi(12)
+        ], for: .selected)
+        stylusSqueezeDirectionSegment.setTitleTextAttributes([
+            .foregroundColor: AppTheme.ink,
+            .font: AppTheme.futuraMedium(12)
+        ], for: .normal)
+        stylusSqueezeDirectionSegment.addTarget(self, action: #selector(stylusSqueezeDirectionChanged(_:)), for: .valueChanged)
+        stylusProCard.addSubview(stylusSqueezeDirectionSegment)
+        stylusProCard.addSubview(stylusSqueezePreview)
+
+        styleDivider(stylusProDiv2)
+        stylusProCard.addSubview(stylusProDiv2)
+        styleTitle(stylusBarrelRollLabel, "Barrel Roll (Drehung)")
+        stylusProCard.addSubview(stylusBarrelRollLabel)
+        stylusBarrelRollSwitch.onTintColor = AppTheme.penSelection
+        stylusBarrelRollSwitch.addTarget(self, action: #selector(stylusBarrelRollChanged(_:)), for: .valueChanged)
+        stylusProCard.addSubview(stylusBarrelRollSwitch)
+
+        styleDivider(stylusProDiv3)
+        stylusProCard.addSubview(stylusProDiv3)
+        styleTitle(stylusHapticsLabel, "Haptisches Feedback")
+        stylusProCard.addSubview(stylusHapticsLabel)
+        stylusHapticsSwitch.onTintColor = AppTheme.penSelection
+        stylusHapticsSwitch.addTarget(self, action: #selector(stylusHapticsChanged(_:)), for: .valueChanged)
+        stylusProCard.addSubview(stylusHapticsSwitch)
 
         configureGroupedButton(stylusDisconnectButton,
                                title: "Apple Pencil trennen",
@@ -4768,11 +5089,11 @@ final class SettingsModalOverlayView: UIView {
 
         let store = AppSettingsStore.shared
 
-        // Pflicht: Lasso (non-interactive decorative)
+        // Pflicht: Lasso (non-interactive, disabled look)
         let mandatory = ToolbarCustomizeRowView(
             title: "Lasso",
             assetName: "BWLassoBlack",
-            action: .none,
+            action: .remove(enabled: false),
             showsDragHandle: false,
             interactiveRow: false,
             cornerMask: [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
@@ -4990,12 +5311,48 @@ final class SettingsModalOverlayView: UIView {
         let store = AppSettingsStore.shared
         lassoRotationSwitch.isOn = store.lassoPencilProRotationEnabled
         let connected = store.isApplePencilConnected
-        let statusText = connected ? "Verbunden" : "Noch nicht erkannt"
-        let statusColor: UIColor = connected ? AppTheme.penSelection : AppTheme.muted
-        rootStylusButton.setDetailValue(statusText, color: statusColor)
-        stylusStatusButton.setDetailValue(statusText, color: statusColor)
-        stylusFooterLabel.isHidden = connected
+        rootStylusButton.setDetailValue(nil)
+
+        // General stylus sensitivity (always enabled)
+        if let idx = StylusSensitivity.allCases.firstIndex(of: store.stylusSensitivity) {
+            stylusSensitivitySegment.selectedSegmentIndex = idx
+        }
+
+        // Apple Pencil sections (greyed out and disabled when not connected)
+        let hoverEnabled = store.pencilHoverEnabled
+        stylusHoverSwitch.isOn = hoverEnabled
+        stylusHoverShadowSwitch.isOn = store.pencilHoverShadowEnabled
+        stylusHoverPreviewSwitch.isOn = store.pencilHoverToolPreviewEnabled
+        stylusHoverShadowSwitch.isEnabled = connected && hoverEnabled
+        stylusHoverPreviewSwitch.isEnabled = connected && hoverEnabled
+        stylusHoverShadowLabel.alpha = (connected && hoverEnabled) ? 1.0 : 0.45
+        stylusHoverPreviewLabel.alpha = (connected && hoverEnabled) ? 1.0 : 0.45
+        stylusHoverSectionContainer.alpha = connected ? 1.0 : 0.42
+        stylusHoverSectionContainer.isUserInteractionEnabled = connected
+
+        if let dtIdx = PencilDoubleTapAction.allCases.firstIndex(of: store.pencilDoubleTapAction) {
+            stylusDoubleTapSegment.selectedSegmentIndex = dtIdx
+        }
+        stylusDoubleTapSegment.isEnabled = connected
+        stylusDoubleTapSectionContainer.alpha = connected ? 1.0 : 0.42
+        stylusDoubleTapSectionContainer.isUserInteractionEnabled = connected
+
+        let squeezeEnabled = store.pencilProSqueezeEnabled
+        stylusSqueezeSwitch.isOn = squeezeEnabled
+        if let dirIdx = SqueezePaletteDirection.allCases.firstIndex(of: store.squeezePaletteDirection) {
+            stylusSqueezeDirectionSegment.selectedSegmentIndex = dirIdx
+        }
+        stylusSqueezePreview.directionMode = store.squeezePaletteDirection
+        stylusSqueezeDirectionSegment.isEnabled = connected && squeezeEnabled
+        stylusSqueezeDirectionLabel.alpha = (connected && squeezeEnabled) ? 1.0 : 0.45
+        stylusSqueezePreview.alpha = (connected && squeezeEnabled) ? 1.0 : 0.45
+        stylusBarrelRollSwitch.isOn = store.pencilProBarrelRollEnabled
+        stylusHapticsSwitch.isOn = store.pencilProHapticsEnabled
+        stylusProSectionContainer.alpha = connected ? 1.0 : 0.42
+        stylusProSectionContainer.isUserInteractionEnabled = connected
+
         stylusDisconnectButton.isHidden = !connected
+        setNeedsLayout()
     }
 
     override func layoutSubviews() {
@@ -5131,13 +5488,78 @@ final class SettingsModalOverlayView: UIView {
         lassoScroll.contentSize = CGSize(width: w, height: max(h + 1, lassoFooterLabel.frame.maxY + 24))
 
         // Eingabestift
-        stylusStatusButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
-        let stylusFooterH = ceil(stylusFooterLabel.sizeThatFits(CGSize(width: max(80, listW - 24), height: 200)).height)
-        stylusFooterLabel.frame = CGRect(x: pad + 14, y: stylusStatusButton.frame.maxY + 12,
-                                         width: max(80, listW - 24), height: stylusFooterH)
-        stylusDisconnectButton.setRestingFrame(CGRect(x: pad, y: stylusStatusButton.frame.maxY + 18,
-                                                      width: listW, height: rowH))
-        stylusScroll.contentSize = CGSize(width: w, height: max(h + 1, max(stylusFooterLabel.frame.maxY, stylusDisconnectButton.frame.maxY) + 24))
+        var sy: CGFloat = 18
+        let headerMaxW = max(80, listW - 24)
+        func headerHeight(_ lbl: UILabel) -> CGFloat {
+            max(16, ceil(lbl.sizeThatFits(CGSize(width: headerMaxW, height: 120)).height))
+        }
+
+        // Section 1: Für alle Eingabestifte
+        let gHdrH = headerHeight(stylusGeneralSectionLabel)
+        stylusGeneralSectionLabel.frame = CGRect(x: pad + 12, y: sy, width: headerMaxW, height: gHdrH)
+        sy += gHdrH + 8
+        let sensCardH: CGFloat = 88
+        stylusGeneralCard.frame = CGRect(x: pad, y: sy, width: listW, height: sensCardH)
+        stylusSensitivityLabel.frame = CGRect(x: 16, y: 12, width: listW - 32, height: 22)
+        stylusSensitivitySegment.frame = CGRect(x: 16, y: 42, width: listW - 32, height: 34)
+        sy += sensCardH + 22
+
+        // Section 2: Hover (USB-C / 2 / Pro)
+        let hHdrH = headerHeight(stylusHoverSectionLabel)
+        let hCardH = rowH * 3
+        let hSecH = hHdrH + 8 + hCardH
+        stylusHoverSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: hSecH)
+        stylusHoverSectionLabel.frame = CGRect(x: 12, y: 0, width: headerMaxW, height: hHdrH)
+        stylusHoverCard.frame = CGRect(x: 0, y: hHdrH + 8, width: listW, height: hCardH)
+        let hoverTextW = max(80, listW - 16 - switchW - 28)
+        stylusHoverLabel.frame = CGRect(x: 16, y: 0, width: hoverTextW, height: rowH)
+        stylusHoverSwitch.frame = CGRect(x: listW - 14 - switchW, y: round((rowH - switchH) * 0.5), width: switchW, height: switchH)
+        stylusHoverDiv1.frame = CGRect(x: 16, y: rowH - 0.5, width: max(20, listW - 32), height: 0.6)
+        stylusHoverShadowLabel.frame = CGRect(x: 16, y: rowH, width: hoverTextW, height: rowH)
+        stylusHoverShadowSwitch.frame = CGRect(x: listW - 14 - switchW, y: rowH + round((rowH - switchH) * 0.5), width: switchW, height: switchH)
+        stylusHoverDiv2.frame = CGRect(x: 16, y: rowH * 2 - 0.5, width: max(20, listW - 32), height: 0.6)
+        stylusHoverPreviewLabel.frame = CGRect(x: 16, y: rowH * 2, width: hoverTextW, height: rowH)
+        stylusHoverPreviewSwitch.frame = CGRect(x: listW - 14 - switchW, y: rowH * 2 + round((rowH - switchH) * 0.5), width: switchW, height: switchH)
+        sy += hSecH + 22
+
+        // Section 3: Double-Tap (2 & Pro)
+        let dtHdrH = headerHeight(stylusDoubleTapSectionLabel)
+        let dtCardH: CGFloat = 88
+        let dtSecH = dtHdrH + 8 + dtCardH
+        stylusDoubleTapSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: dtSecH)
+        stylusDoubleTapSectionLabel.frame = CGRect(x: 12, y: 0, width: headerMaxW, height: dtHdrH)
+        stylusDoubleTapCard.frame = CGRect(x: 0, y: dtHdrH + 8, width: listW, height: dtCardH)
+        stylusDoubleTapLabel.frame = CGRect(x: 16, y: 12, width: listW - 32, height: 22)
+        stylusDoubleTapSegment.frame = CGRect(x: 16, y: 42, width: listW - 32, height: 34)
+        sy += dtSecH + 22
+
+        // Section 4: Apple Pencil Pro
+        let pHdrH = headerHeight(stylusProSectionLabel)
+        let squeezeDirRowH: CGFloat = 152
+        let pCardH = rowH + squeezeDirRowH + rowH + rowH
+        let pSecH = pHdrH + 8 + pCardH
+        stylusProSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: pSecH)
+        stylusProSectionLabel.frame = CGRect(x: 12, y: 0, width: headerMaxW, height: pHdrH)
+        stylusProCard.frame = CGRect(x: 0, y: pHdrH + 8, width: listW, height: pCardH)
+        stylusSqueezeLabel.frame = CGRect(x: 16, y: 0, width: hoverTextW, height: rowH)
+        stylusSqueezeSwitch.frame = CGRect(x: listW - 14 - switchW, y: round((rowH - switchH) * 0.5), width: switchW, height: switchH)
+        stylusProDiv1.frame = CGRect(x: 16, y: rowH - 0.5, width: max(20, listW - 32), height: 0.6)
+        stylusSqueezeDirectionLabel.frame = CGRect(x: 16, y: rowH + 12, width: listW - 32, height: 22)
+        stylusSqueezeDirectionSegment.frame = CGRect(x: 16, y: rowH + 40, width: listW - 32, height: 32)
+        stylusSqueezePreview.frame = CGRect(x: 16, y: rowH + 82, width: listW - 32, height: 58)
+        let brY = rowH + squeezeDirRowH
+        stylusProDiv2.frame = CGRect(x: 16, y: brY - 0.5, width: max(20, listW - 32), height: 0.6)
+        stylusBarrelRollLabel.frame = CGRect(x: 16, y: brY, width: hoverTextW, height: rowH)
+        stylusBarrelRollSwitch.frame = CGRect(x: listW - 14 - switchW, y: brY + round((rowH - switchH) * 0.5), width: switchW, height: switchH)
+        let hapY = brY + rowH
+        stylusProDiv3.frame = CGRect(x: 16, y: hapY - 0.5, width: max(20, listW - 32), height: 0.6)
+        stylusHapticsLabel.frame = CGRect(x: 16, y: hapY, width: hoverTextW, height: rowH)
+        stylusHapticsSwitch.frame = CGRect(x: listW - 14 - switchW, y: hapY + round((rowH - switchH) * 0.5), width: switchW, height: switchH)
+        sy += pSecH + 20
+
+        stylusDisconnectButton.setRestingFrame(CGRect(x: pad, y: sy, width: listW, height: rowH))
+        let bottomY = stylusDisconnectButton.isHidden ? sy : (stylusDisconnectButton.frame.maxY + 24)
+        stylusScroll.contentSize = CGSize(width: w, height: max(h + 1, bottomY))
     }
 
     private func navigate(to route: Route, forward: Bool) {
@@ -5266,6 +5688,58 @@ final class SettingsModalOverlayView: UIView {
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.lassoRotationRowHighlight.alpha = hovered ? 1 : 0
         }
+    }
+
+    @objc private func stylusSensitivityChanged(_ sender: UISegmentedControl) {
+        onInteraction?(sender, false)
+        let all = StylusSensitivity.allCases
+        guard all.indices.contains(sender.selectedSegmentIndex) else { return }
+        AppSettingsStore.shared.stylusSensitivity = all[sender.selectedSegmentIndex]
+    }
+
+    @objc private func stylusHoverSwitchChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.pencilHoverEnabled = sender.isOn
+    }
+
+    @objc private func stylusHoverShadowChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.pencilHoverShadowEnabled = sender.isOn
+    }
+
+    @objc private func stylusHoverPreviewChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.pencilHoverToolPreviewEnabled = sender.isOn
+    }
+
+    @objc private func stylusDoubleTapChanged(_ sender: UISegmentedControl) {
+        onInteraction?(sender, false)
+        let all = PencilDoubleTapAction.allCases
+        guard all.indices.contains(sender.selectedSegmentIndex) else { return }
+        AppSettingsStore.shared.pencilDoubleTapAction = all[sender.selectedSegmentIndex]
+    }
+
+    @objc private func stylusSqueezeChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.pencilProSqueezeEnabled = sender.isOn
+    }
+
+    @objc private func stylusSqueezeDirectionChanged(_ sender: UISegmentedControl) {
+        onInteraction?(sender, false)
+        let all = SqueezePaletteDirection.allCases
+        guard all.indices.contains(sender.selectedSegmentIndex) else { return }
+        AppSettingsStore.shared.squeezePaletteDirection = all[sender.selectedSegmentIndex]
+    }
+
+    @objc private func stylusBarrelRollChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.pencilProBarrelRollEnabled = sender.isOn
+        AppSettingsStore.shared.lassoPencilProRotationEnabled = sender.isOn
+    }
+
+    @objc private func stylusHapticsChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.pencilProHapticsEnabled = sender.isOn
     }
 
     @objc private func disconnectApplePencilTapped(_ sender: RoundedActionButton) {

@@ -2528,20 +2528,24 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
            menuButton.frame.insetBy(dx: -8, dy: -8).contains(pt) {
             return
         }
+        isHovered = false
+        isFlashingTap = false
         isPressedDown = true
         updateHighlightState(animated: true)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
+        isHovered = false
         if isPressedDown {
             isPressedDown = false
-            updateHighlightState(animated: true)
+            flashTapHighlight()
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
+        isHovered = false
         if isPressedDown {
             isPressedDown = false
             updateHighlightState(animated: true)
@@ -2552,7 +2556,7 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
         guard !isFlashingTap else { return }
         let show = isPressedDown || isHovered
         let targetBg: UIColor = isPressedDown
-            ? AppTheme.penSelection.withAlphaComponent(0.20)
+            ? AppTheme.penSelection.withAlphaComponent(0.22)
             : AppTheme.hover.withAlphaComponent(0.82)
         if show {
             activeHighlightView.backgroundColor = targetBg
@@ -2578,16 +2582,21 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
 
     func configure(pageID: UUID?, pageRevision: UInt64, aspectRatio: CGFloat,
                    title: String, pageText: String, menu: UIMenu) {
+        let sameRowPage = (self.pageID != nil && self.pageID == pageID)
         if self.pageID != pageID || self.pageRevision != pageRevision {
             thumbImageView.image = nil
         }
-        flashEpoch &+= 1
-        isHovered = false
-        isPressedDown = false
-        isFlashingTap = false
-        activeHighlightView.layer.removeAllAnimations()
-        activeHighlightView.alpha = 0
-        activeHighlightView.isHidden = true
+        if !sameRowPage {
+            flashEpoch &+= 1
+            isHovered = false
+            isPressedDown = false
+            isFlashingTap = false
+            activeHighlightView.layer.removeAllAnimations()
+            activeHighlightView.alpha = 0
+            activeHighlightView.isHidden = true
+        } else {
+            isHovered = false
+        }
         self.pageID = pageID
         self.pageRevision = pageRevision
         self.aspectRatio = max(0.35, min(2.8, aspectRatio))
@@ -2607,22 +2616,25 @@ private final class OutlineRowView: UIView, UIGestureRecognizerDelegate {
     }
 
     func flashTapHighlight() {
-        flashEpoch &+= 1
-        let epoch = flashEpoch
         isHovered = false
         isPressedDown = false
+        // If `touchesEnded` just started the single fade for this tap, don't spike back to alpha 1.
+        if isFlashingTap { return }
+        flashEpoch &+= 1
+        let epoch = flashEpoch
         isFlashingTap = true
         activeHighlightView.layer.removeAllAnimations()
-        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.24)
+        activeHighlightView.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.22)
         activeHighlightView.isHidden = false
         activeHighlightView.alpha = 1
-        UIView.animate(withDuration: 0.30, delay: 0.04,
+        UIView.animate(withDuration: 0.24, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.activeHighlightView.alpha = 0
         } completion: { [weak self] _ in
             guard let self, self.flashEpoch == epoch else { return }
             self.isFlashingTap = false
-            if !self.isHovered && !self.isPressedDown {
+            self.isHovered = false
+            if !self.isPressedDown {
                 self.activeHighlightView.isHidden = true
             } else {
                 self.updateHighlightState(animated: false)

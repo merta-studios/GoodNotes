@@ -12,6 +12,74 @@ enum StylusInputMode: String, CaseIterable {
     }
 }
 
+enum StylusSensitivity: String, CaseIterable {
+    case low = "low"
+    case medium = "medium"
+    case high = "high"
+
+    var title: String {
+        switch self {
+        case .low: return "Niedrig"
+        case .medium: return "Mittel"
+        case .high: return "Hoch"
+        }
+    }
+
+    /// Force response exponent applied to pressure-sensitive pens (< 1.0 makes light strokes fuller).
+    var forceGamma: Double {
+        switch self {
+        case .low: return 1.35
+        case .medium: return 1.0
+        case .high: return 0.68
+        }
+    }
+
+    /// Capacitive fine-tip threshold (strictly below normal fingertips).
+    var maxCapacitiveStylusRadius: CGFloat {
+        switch self {
+        case .low: return 5.5
+        case .medium: return 6.8
+        case .high: return 8.0
+        }
+    }
+}
+
+enum PencilDoubleTapAction: String, CaseIterable {
+    case switchEraser = "switchEraser"
+    case switchLastTool = "switchLastTool"
+    case off = "off"
+
+    var title: String {
+        switch self {
+        case .switchEraser: return "Zwischen Werkzeug & Radierer wechseln"
+        case .switchLastTool: return "Zuletzt genutztes Werkzeug"
+        case .off: return "Aus"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .switchEraser: return "Radierer"
+        case .switchLastTool: return "Letztes Werkzeug"
+        case .off: return "Aus"
+        }
+    }
+}
+
+enum SqueezePaletteDirection: String, CaseIterable {
+    case auto = "auto"
+    case rightHanded = "rightHanded"
+    case leftHanded = "leftHanded"
+
+    var title: String {
+        switch self {
+        case .auto: return "Automatisch (Stiftneigung)"
+        case .rightHanded: return "Rechtshänder (Links öffnen)"
+        case .leftHanded: return "Linkshänder (Rechts öffnen)"
+        }
+    }
+}
+
 enum ExportFormatOption: String, CaseIterable {
     case pdf = "pdf"
     case image = "image"
@@ -128,7 +196,9 @@ enum DirectTouchRole {
 enum CapacitiveTouchClassifier {
     /// Touch radius threshold (in pt) below which a single `.direct` touch is
     /// treated as a fine-tip capacitive/third-party stylus instead of a finger.
-    static let maxStylusRadius: CGFloat = 13.5
+    static var maxStylusRadius: CGFloat {
+        AppSettingsStore.shared.stylusSensitivity.maxCapacitiveStylusRadius
+    }
     /// Touch radius threshold (in pt) at or above which a `.direct` contact is
     /// treated as a palm / heel of hand and rejected from both drawing and panning.
     static let minPalmRadius: CGFloat = 26.0
@@ -196,6 +266,15 @@ final class AppSettingsStore {
     private enum Keys {
         static let lassoPencilProRotation = "goodnotes.pencilRotationEnabled"
         static let stylusInputMode = "goodnotes.settings.stylusInputMode"
+        static let stylusSensitivity = "goodnotes.settings.stylusSensitivity"
+        static let pencilHoverEnabled = "goodnotes.settings.pencilHoverEnabled"
+        static let pencilHoverShadowEnabled = "goodnotes.settings.pencilHoverShadowEnabled"
+        static let pencilHoverToolPreviewEnabled = "goodnotes.settings.pencilHoverToolPreviewEnabled"
+        static let pencilDoubleTapAction = "goodnotes.settings.pencilDoubleTapAction"
+        static let pencilProSqueezeEnabled = "goodnotes.settings.pencilProSqueezeEnabled"
+        static let pencilProBarrelRollEnabled = "goodnotes.settings.pencilProBarrelRollEnabled"
+        static let pencilProHapticsEnabled = "goodnotes.settings.pencilProHapticsEnabled"
+        static let squeezePaletteDirection = "goodnotes.settings.squeezePaletteDirection"
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
         static let visibleNormalTools = "goodnotes.toolbar.visibleNormalTools"
         static let visibleAccessoryTools = "goodnotes.toolbar.visibleAccessoryTools"
@@ -207,6 +286,78 @@ final class AppSettingsStore {
         didSet {
             guard oldValue != lassoPencilProRotationEnabled else { return }
             defaults.set(lassoPencilProRotationEnabled, forKey: Keys.lassoPencilProRotation)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var stylusSensitivity: StylusSensitivity {
+        didSet {
+            guard oldValue != stylusSensitivity else { return }
+            defaults.set(stylusSensitivity.rawValue, forKey: Keys.stylusSensitivity)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var pencilHoverEnabled: Bool {
+        didSet {
+            guard oldValue != pencilHoverEnabled else { return }
+            defaults.set(pencilHoverEnabled, forKey: Keys.pencilHoverEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var pencilHoverShadowEnabled: Bool {
+        didSet {
+            guard oldValue != pencilHoverShadowEnabled else { return }
+            defaults.set(pencilHoverShadowEnabled, forKey: Keys.pencilHoverShadowEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var pencilHoverToolPreviewEnabled: Bool {
+        didSet {
+            guard oldValue != pencilHoverToolPreviewEnabled else { return }
+            defaults.set(pencilHoverToolPreviewEnabled, forKey: Keys.pencilHoverToolPreviewEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var pencilDoubleTapAction: PencilDoubleTapAction {
+        didSet {
+            guard oldValue != pencilDoubleTapAction else { return }
+            defaults.set(pencilDoubleTapAction.rawValue, forKey: Keys.pencilDoubleTapAction)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var pencilProSqueezeEnabled: Bool {
+        didSet {
+            guard oldValue != pencilProSqueezeEnabled else { return }
+            defaults.set(pencilProSqueezeEnabled, forKey: Keys.pencilProSqueezeEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var pencilProBarrelRollEnabled: Bool {
+        didSet {
+            guard oldValue != pencilProBarrelRollEnabled else { return }
+            defaults.set(pencilProBarrelRollEnabled, forKey: Keys.pencilProBarrelRollEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var pencilProHapticsEnabled: Bool {
+        didSet {
+            guard oldValue != pencilProHapticsEnabled else { return }
+            defaults.set(pencilProHapticsEnabled, forKey: Keys.pencilProHapticsEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var squeezePaletteDirection: SqueezePaletteDirection {
+        didSet {
+            guard oldValue != squeezePaletteDirection else { return }
+            defaults.set(squeezePaletteDirection.rawValue, forKey: Keys.squeezePaletteDirection)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -253,6 +404,36 @@ final class AppSettingsStore {
             self.lassoPencilProRotationEnabled = true
         } else {
             self.lassoPencilProRotationEnabled = defaults.bool(forKey: Keys.lassoPencilProRotation)
+        }
+        if let rawSens = defaults.string(forKey: Keys.stylusSensitivity),
+           let sens = StylusSensitivity(rawValue: rawSens) {
+            self.stylusSensitivity = sens
+        } else {
+            self.stylusSensitivity = .medium
+        }
+        self.pencilHoverEnabled = defaults.object(forKey: Keys.pencilHoverEnabled) == nil
+            ? true : defaults.bool(forKey: Keys.pencilHoverEnabled)
+        self.pencilHoverShadowEnabled = defaults.object(forKey: Keys.pencilHoverShadowEnabled) == nil
+            ? true : defaults.bool(forKey: Keys.pencilHoverShadowEnabled)
+        self.pencilHoverToolPreviewEnabled = defaults.object(forKey: Keys.pencilHoverToolPreviewEnabled) == nil
+            ? true : defaults.bool(forKey: Keys.pencilHoverToolPreviewEnabled)
+        if let rawDT = defaults.string(forKey: Keys.pencilDoubleTapAction),
+           let dt = PencilDoubleTapAction(rawValue: rawDT) {
+            self.pencilDoubleTapAction = dt
+        } else {
+            self.pencilDoubleTapAction = .switchEraser
+        }
+        self.pencilProSqueezeEnabled = defaults.object(forKey: Keys.pencilProSqueezeEnabled) == nil
+            ? true : defaults.bool(forKey: Keys.pencilProSqueezeEnabled)
+        self.pencilProBarrelRollEnabled = defaults.object(forKey: Keys.pencilProBarrelRollEnabled) == nil
+            ? true : defaults.bool(forKey: Keys.pencilProBarrelRollEnabled)
+        self.pencilProHapticsEnabled = defaults.object(forKey: Keys.pencilProHapticsEnabled) == nil
+            ? true : defaults.bool(forKey: Keys.pencilProHapticsEnabled)
+        if let rawDir = defaults.string(forKey: Keys.squeezePaletteDirection),
+           let dir = SqueezePaletteDirection(rawValue: rawDir) {
+            self.squeezePaletteDirection = dir
+        } else {
+            self.squeezePaletteDirection = .auto
         }
         if let raw = defaults.string(forKey: Keys.stylusInputMode),
            let mode = StylusInputMode(rawValue: raw) {
