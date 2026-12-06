@@ -18,14 +18,15 @@ private final class PenToolsOverflowChevronButton: UIButton {
     init() {
         super.init(frame: .zero)
         accessibilityLabel = "Stifte öffnen"
-        backgroundColor = UIColor.black.withAlphaComponent(0.30)
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.5
-        layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PenToolsOverflowChevronButton, _) in
+            self.updateColors()
+        }
+        updateColors()
 
         let cfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
         chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: cfg)
-        chevronView.tintColor = .white
         chevronView.contentMode = .scaleAspectFit
         chevronView.isUserInteractionEnabled = false
         addSubview(chevronView)
@@ -35,6 +36,14 @@ private final class PenToolsOverflowChevronButton: UIButton {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    private func updateColors() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        backgroundColor = dark ? UIColor.white.withAlphaComponent(0.88)
+                               : UIColor.black.withAlphaComponent(0.30)
+        chevronView.tintColor = dark ? .black : .white
+        layer.borderColor = (dark ? UIColor.black : UIColor.white).withAlphaComponent(0.18).cgColor
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -214,7 +223,7 @@ final class PenDockView: UIView {
         for (kind, button) in familyButtons {
             let isActive = kind == newFamily
             button.iconSize = 30
-            button.iconTrailingSpace = isActive ? 16 : 0
+            button.iconTrailingSpace = isActive ? 20 : 0
             button.isSelectedMode = isActive
             button.pressedSurfaceColor = isActive ? .clear : AppTheme.pressed
             button.accessibilityLabel = kind.title + (isActive ? ", ausgewählt" : "")
@@ -340,7 +349,7 @@ final class PenDockView: UIView {
             let width: CGFloat = kind == family ? (side ? 44 : 53) : 38
             // V105 (#5): Larger crisp sub-tool icons when Pen Bar 3 is side-docked vertically.
             button.iconSize = side ? 28 : 30
-            button.iconTrailingSpace = kind == family ? (side ? 11 : 16) : 0
+            button.iconTrailingSpace = kind == family ? (side ? 13 : 20) : 0
             let height: CGFloat = side && kind == family ? 41 : 38
             let slot = CGRect(x: x, y: (bounds.height - height) / 2,
                               width: width, height: height)
@@ -358,7 +367,7 @@ final class PenDockView: UIView {
                 arrow.tintColor = .white
                 arrow.contentMode = .scaleAspectFit
                 arrow.isUserInteractionEnabled = false
-                arrow.frame = CGRect(x: width - (side ? 11.5 : 18), y: 16,
+                arrow.frame = CGRect(x: width - (side ? 13.5 : 22), y: 16,
                                      width: side ? 8.5 : 12, height: 7)
                 if existing == nil { button.addSubview(arrow); arrow.alpha = 0
                     arrow.transform = CGAffineTransform(scaleX: 0.35, y: 0.35) }
@@ -380,10 +389,10 @@ final class PenDockView: UIView {
             }
         }
         if !overflowButton.isHidden {
-            let sideLen: CGFloat = 24
+            let sideLen: CGFloat = 28
             overflowButton.bounds = CGRect(x: 0, y: 0, width: sideLen, height: sideLen)
-            overflowButton.center = CGPoint(x: x + sideLen / 2 + 1, y: bounds.height * 0.5)
-            x += sideLen + 6
+            overflowButton.center = CGPoint(x: x + sideLen / 2 + 2, y: bounds.height * 0.5)
+            x += sideLen + 8
         }
         divider.frame = CGRect(x: x + 1, y: 7, width: 1, height: bounds.height - 14)
         x += 11

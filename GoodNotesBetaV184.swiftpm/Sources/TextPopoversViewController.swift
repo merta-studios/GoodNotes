@@ -4871,8 +4871,8 @@ private final class ToolbarCustomizeRowView: UIView {
             rightEdge = dragTouchArea.frame.minX - 6
         }
         if !trailingButton.isHidden {
-            // V182 (#4): etwas kleiner & nicht so breit.
-            let tw: CGFloat = 96
+            // Keep the pen-management action comfortably wider than a normal accessory.
+            let tw: CGFloat = trailingText == "Verwalten" ? 112 : 96
             trailingButton.frame = CGRect(x: rightEdge - tw, y: (h - 28) * 0.5, width: tw, height: 28)
             rightEdge = trailingButton.frame.minX - 8
         }
@@ -5106,7 +5106,7 @@ final class SettingsModalOverlayView: UIView {
                 UIView.performWithoutAnimation { view.frame = old }
             } else {
                 view.alpha = 0
-                view.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+                view.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
             }
         }
         // Removed rows slide under the remaining ones and shrink away.
@@ -5114,12 +5114,11 @@ final class SettingsModalOverlayView: UIView {
             scroll.insertSubview(view, at: 0)
             if let old = oldFrames[view.rowKey] { view.frame = old }
             view.alpha = 1
-            view.transform = .identity
+            view.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
         }
         for view in currentViews + leftover { view.isAnimatingRowTransition = true }
-        UIView.animate(withDuration: 0.34, delay: 0,
-                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.35,
-                       options: [.allowUserInteraction]) {
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
             for view in currentViews {
                 if let t = targets[ObjectIdentifier(view)] { view.frame = t }
                 view.alpha = 1
@@ -5127,7 +5126,7 @@ final class SettingsModalOverlayView: UIView {
             }
             for view in leftover {
                 view.alpha = 0
-                view.transform = CGAffineTransform(scaleX: 0.55, y: 0.55)
+                view.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
             }
         } completion: { _ in
             for view in leftover { view.removeFromSuperview() }
@@ -5450,6 +5449,7 @@ final class SettingsModalOverlayView: UIView {
                                maskedCorners: nil)
         toolbarRowButton.addTarget(self, action: #selector(openToolbarSettings), for: .touchUpInside)
         docEditScroll.addSubview(toolbarRowButton)
+        docEditScroll.addSubview(pullToAddCard)
 
         toolsSectionLabel.text = "WERKZEUGE"
         toolsSectionLabel.font = AppTheme.futuraDemi(11.5)
@@ -5526,7 +5526,6 @@ final class SettingsModalOverlayView: UIView {
         pullToAddSwitch.isOn = AppSettingsStore.shared.pullToAddPageEnabled
         pullToAddSwitch.addTarget(self, action: #selector(pullToAddSwitchChanged(_:)), for: .valueChanged)
         pullToAddCard.addSubview(pullToAddSwitch)
-        toolbarScroll.addSubview(pullToAddCard)
 
         // 4. Lasso settings page (matches PenSettingsViewController toggle style)
         lassoCardContainer.backgroundColor = AppTheme.modeRest
@@ -5871,8 +5870,6 @@ final class SettingsModalOverlayView: UIView {
         stylusToolsScroll.addSubview(stylusToolsResetButton)
 
         stylusToolsScroll.backgroundColor = .clear
-        pageViewport.addSubview(stylusToolsScroll)
-
         pageViewport.addSubview(rootScroll)
         currentPageView = rootScroll
     }
@@ -6469,8 +6466,8 @@ final class SettingsModalOverlayView: UIView {
         let rowH: CGFloat = 50
         // V182 (#8): An/Aus-Schalter genauso hoch wie die normalen Optionen (50 pt).
         let switchRowH: CGFloat = 50
-        let switchW: CGFloat = 84
-        let switchH: CGFloat = 50
+        let switchW: CGFloat = 58
+        let switchH: CGFloat = 34
 
         for scroll in [rootScroll, languageScroll, helpScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
@@ -6502,7 +6499,11 @@ final class SettingsModalOverlayView: UIView {
 
         // Dokumentbearbeitung
         toolbarRowButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
-        toolsSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH + 22, width: max(40, listW - 24), height: 18)
+        pullToAddCard.frame = CGRect(x: pad, y: toolbarRowButton.frame.maxY + 8, width: listW, height: switchRowH)
+        let pullTextW = max(80, listW - 18 - switchW - 14 - 16)
+        pullToAddTitle.frame = CGRect(x: 17, y: 0, width: pullTextW, height: switchRowH)
+        pullToAddSwitch.frame = CGRect(x: listW - 16 - switchW, y: round((switchRowH - switchH) * 0.5), width: switchW, height: switchH)
+        toolsSectionLabel.frame = CGRect(x: pad + 12, y: pullToAddCard.frame.maxY + 18, width: max(40, listW - 24), height: 18)
         let lassoY = toolsSectionLabel.frame.maxY + 8
         lassoRowButton.setRestingFrame(CGRect(x: pad, y: lassoY, width: listW, height: rowH))
         docEditScroll.contentSize = CGSize(width: w, height: max(h + 1, lassoY + rowH + 24))
@@ -6565,13 +6566,6 @@ final class SettingsModalOverlayView: UIView {
         toolbarResetButton.setRestingFrame(CGRect(x: pad, y: ty, width: listW, height: rowH))
         ty = toolbarResetButton.frame.maxY + 22
 
-        pullToAddCard.frame = CGRect(x: pad, y: ty, width: listW, height: switchRowH)
-        let pullTextW = max(80, listW - 18 - switchW - 14 - 16)
-        pullToAddTitle.frame = CGRect(x: 17, y: 0, width: pullTextW, height: switchRowH)
-        pullToAddSwitch.frame = CGRect(x: listW - 16 - switchW,
-                                       y: round((switchRowH - switchH) * 0.5),
-                                       width: switchW, height: switchH)
-        ty = pullToAddCard.frame.maxY + 24
         toolbarScroll.contentSize = CGSize(width: w, height: max(h + 1, ty))
 
         // Lasso
@@ -6797,9 +6791,14 @@ final class SettingsModalOverlayView: UIView {
         incoming.transform = .identity
         incoming.frame = pageViewport.bounds
         incoming.alpha = 1
+        incoming.isHidden = false
         if incoming.superview !== pageViewport {
             pageViewport.addSubview(incoming)
+        } else {
+            pageViewport.bringSubviewToFront(incoming)
         }
+        outgoing.isUserInteractionEnabled = false
+        incoming.isUserInteractionEnabled = true
         layoutAllPages(in: pageViewport.bounds)
         incoming.transform = CGAffineTransform(translationX: dir * w, y: 0)
 
@@ -6823,6 +6822,7 @@ final class SettingsModalOverlayView: UIView {
             outgoing.transform = .identity
             outgoing.alpha = 1
             outgoing.removeFromSuperview()
+            outgoing.isUserInteractionEnabled = true
             self.backButton.isHidden = atRoot
         }
         currentPageView = incoming
