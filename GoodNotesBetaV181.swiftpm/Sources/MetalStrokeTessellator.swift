@@ -29,6 +29,10 @@ final class MetalCompiledStroke: @unchecked Sendable {
     let isText: Bool
     let isTable: Bool
     let isHighlighter: Bool
+    /// True for the small predicted-ghost tail compiled on top of the confirmed live stroke.
+    /// The scene shares the confirmed stroke's highlighter stencil reference with it so the
+    /// overlap region is painted exactly once (no double alpha at the pen tip).
+    let isPredictedTail: Bool
     /// Tight AABB in canonical reference coordinates (already includes `translation`).
     let bounds: CGRect
     /// O(1) pure-translation offset in reference units applied without copying vertex arrays.
@@ -96,6 +100,7 @@ final class MetalCompiledStroke: @unchecked Sendable {
         isText: Bool = false,
         isTable: Bool = false,
         isHighlighter: Bool = false,
+        isPredictedTail: Bool = false,
         bounds: CGRect,
         translation: SIMD2<Float> = .zero,
         fillFanPositions: [SIMD2<Float>] = [],
@@ -123,6 +128,7 @@ final class MetalCompiledStroke: @unchecked Sendable {
         self.isText = isText
         self.isTable = isTable
         self.isHighlighter = isHighlighter
+        self.isPredictedTail = isPredictedTail
         self.bounds = bounds
         self.translation = translation
         self.fillFanPositions = fillFanPositions
@@ -1488,6 +1494,7 @@ enum MetalStrokeTessellator {
             layer: layer,
             noteParent: stroke.noteParent,
             isHighlighter: isHighlighter,
+            isPredictedTail: isPredictedTail,
             bounds: bounds,
             fillFanPositions: fillFan,
             fillBounds: fillBounds,
@@ -2983,8 +2990,11 @@ final class MetalLiveStrokeCompiler {
         }
         // Carry trailing confirmed samples so nib direction/force/width transitions seamlessly
         // without pinching or re-applying the stroke-start taper/hover ramp.
+        // The scene additionally shares the confirmed live stroke's highlighter stencil
+        // reference with this tail (see MetalPageScene), so the anchor overlap region is
+        // painted exactly once — no double alpha at the pen tip.
         let tailAnchorCount: Int
-        if stroke.appearance.kind == "ballpoint" {
+        if stroke.appearance.kind == "ballpoint" || stroke.tool == .highlighter {
             tailAnchorCount = min(stroke.samples.count, 2)
         } else if stroke.appearance.kind == "fountain" || stroke.appearance.kind == "brush" {
             tailAnchorCount = min(stroke.samples.count, 5)

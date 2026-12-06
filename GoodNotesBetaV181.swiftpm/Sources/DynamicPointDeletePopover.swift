@@ -519,15 +519,18 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     var onFeedback: ((UIView, Bool) -> Void)?
     var onLiveTitleChange: ((String) -> Void)?
     var onEditDocument: (() -> Void)?
+    var onCloseOthers: (() -> Void)?
 
     private let initialTitle: String
+    private let closeOthersEnabled: Bool
     private let titleField = UITextField()
     private let newWindowButton = RoundedActionButton(frame: .zero)
     private let editDocButton = RoundedActionButton(frame: .zero)
     private let closeOthersButton = RoundedActionButton(frame: .zero)
 
-    init(tabTitle: String) {
+    init(tabTitle: String, closeOthersEnabled: Bool = true) {
         self.initialTitle = tabTitle
+        self.closeOthersEnabled = closeOthersEnabled
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = CGSize(width: 274, height: 222)
     }
@@ -585,6 +588,9 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
             .layerMinXMaxYCorner, .layerMaxXMaxYCorner
         ]
         closeOthersButton.showsArrow = false
+        closeOthersButton.isEnabled = closeOthersEnabled
+        closeOthersButton.alpha = closeOthersEnabled ? 1.0 : 0.45
+        closeOthersButton.accessibilityValue = closeOthersEnabled ? nil : "Keine weiteren Tabs offen"
         closeOthersButton.addTarget(self, action: #selector(tappedCloseOthers), for: .touchUpInside)
         view.addSubview(closeOthersButton)
     }
@@ -641,8 +647,11 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     }
 
     @objc private func tappedCloseOthers() {
+        guard closeOthersEnabled else { return }
         titleField.resignFirstResponder()
         onFeedback?(closeOthersButton, closeOthersButton.wasPressedByPencil)
+        let closeCallback = onCloseOthers
         onBubbleDismiss?()
+        closeCallback?()
     }
 }

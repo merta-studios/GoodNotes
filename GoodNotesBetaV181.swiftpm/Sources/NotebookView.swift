@@ -276,6 +276,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var redoStack: [HistoryEntry]
         var pan: CGPoint
         var zoom: CGFloat
+        /// V181 (#10): Each tab remembers its own sidebar (Seitenleiste) state.
+        var sidebarVisible: Bool = false
     }
     private let bar1TabsScrollView = ButtonScrollView()
     private var activeBar1TabID: UUID = UUID()
@@ -283,6 +285,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var bar1TabViews: [Bar1TabControl] = []
     private var bar1TabDividers: [UIView] = []
     private var bar1TabReorderRecognizer: UILongPressGestureRecognizer?
+    /// V181 (#10): While a tab close-fade is pending, `layoutBar1Tabs` must not reposition
+    /// the remaining tabs early — they slide only after the closed tab has faded out.
+    private var bar1TabLayoutHold = false
     private var bar1DraggingTabIndex: Int?
     private var bar1TabDragStartOffsetX: CGFloat = 0
     private var bar1TabCanvasFeedbackStorage: UIFeedbackGenerator?
@@ -372,6 +377,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var settingsModalOverlay: SettingsModalOverlayView?
     /// V175: Centered square `"Ausgewählte Seiten exportieren"` modal window.
     private var exportModalOverlay: ExportPagesModalOverlayView?
+    /// V181 (#9): Pages chosen when the export modal was opened (current page or all pages).
+    private var exportModalPageIndices: [Int] = []
+    private var exportProgressOverlay: ExportProgressOverlayView?
+    private var exportInvisibleAnchor: UIView?
+    private var pendingExportTempDir: URL?
+    private var exportSessionCancelled = false
     /// V103 (#15): Active floating side-flyout submenu ("Umwandeln" -> Text/Mathe) & Convert modal.
     private weak var activeSelectionSubmenuView: UIView?
     private var handwritingConvertOverlay: HandwritingConvertOverlayView?
@@ -14199,6 +14210,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         let prevTempNormal = activeTempNormalTool
         let prevTempAcc = Set(activeTempAccessories)
+        // V181 (#5): tools that were just ADDED in settings grow in with the same
+        // smooth animation the removed ones shrink out with.
+        let newlyAddedNormal: Set<Bar2NormalTool> = fromSettingsChange
+            ? Set(store.visibleNormalTools).subtracting(lastKnownVisibleNormalTools) : []
+        let newlyAddedAccessory: Set<Bar2AccessoryTool> = fromSettingsChange
+            ? Set(store.visibleAccessoryTools).subtracting(lastKnownVisibleAccessoryTools) : []
 
         let desiredTempNormal: Bar2NormalTool? = {
             guard let cur = currentActiveNormalToolInBar2(),
@@ -14252,12 +14269,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let isVisible = store.visibleNormalTools.contains(t) || desiredTempNormal == t
             let wasTemp = (prevTempNormal == t) && !store.visibleNormalTools.contains(t)
             let nowTemp = (desiredTempNormal == t)
-            if nowTemp && !wasTemp {
+            let newlyAdded = newlyAddedNormal.contains(t) && !nowTemp
+            if (nowTemp && !wasTemp) || newlyAdded {
                 btn.layer.removeAllAnimations()
                 btn.isHidden = false
                 btn.transform = .identity
                 btn.alpha = 1
-                hover.isHidden = false
+                hover.isHidden = !isVisible
                 appearing.append(btn)
             } else if wasTemp && !nowTemp {
                 btn.layer.removeAllAnimations()
@@ -14282,13 +14300,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let isVisible = store.visibleAccessoryTools.contains(a) || desiredTempAcc.contains(a)
             let wasTemp = prevTempAcc.contains(a) && !store.visibleAccessoryTools.contains(a)
             let nowTemp = desiredTempAcc.contains(a)
-            if nowTemp && !wasTemp {
+            let newlyAdded = newlyAddedAccessory.contains(a) && !nowTemp
+            if (nowTemp && !wasTemp) || newlyAdded {
                 btn.layer.removeAllAnimations()
                 btn.isHidden = false
                 btn.transform = .identity
                 btn.alpha = 1
-                hover.isHidden = false
-                tile?.isHidden = false
+                hover.isHidden = !isVisible
+                tile?.isHidden = !isVisible
                 appearing.append(btn)
             } else if wasTemp && !nowTemp {
                 btn.layer.removeAllAnimations()
@@ -14533,11 +14552,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pageCount = max(1, resolved.isEmpty ? (pages.indices.contains(activePageIndex) ? 1 : 0) : resolved.count)
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         let overlay = ExportPagesModalOverlayView(frame: bounds, selectedPageCount: pageCount)
+        exportModalPageIndices = resolved
         overlay.onDismiss = { [weak self] in
             self?.dismissExportModalOverlay()
         }
-        overlay.onConfirm = { [weak self] in
-            self?.dismissExportModalOverlay()
+        overlay.onConfirm = { [weak self] request in
+            guard let self else { return }
+            switch request.format {
+            case .goodnotes, .goodnotesAdvanced:
+                // V181 (#9): noch nicht verfügbar — Hinweis statt Export.
+                self.showNotice("GoodNotes-Export noch nicht verfügbar — bald verfügbar")
+                return
+            case .pdf, .image:
+                break
+            }
+            self.startExport(request: request)
         }
         overlay.onInteraction = { [weak self] view, pencil in
             self?.interactionFeedback(view, pencil: pencil)
@@ -14558,6 +14587,242 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             self.updateFingerScrollViewTouchPolicy()
         }
+    }
+
+    // MARK: - V181 (#9) Export pipeline (Progress -> Files sheet)
+
+    private func startExport(request: ExportJobRequest) {
+        let indices = exportModalPageIndices.isEmpty ? [activePageIndex] : exportModalPageIndices
+        guard !indices.isEmpty else { return }
+
+        // Prepare a temp working directory for the rendered files.
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("goodnotes-export-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            showNotice("Export konnte nicht vorbereitet werden")
+            return
+        }
+
+        let progress = ExportProgressOverlayView(frame: bounds, pageCount: indices.count)
+        progress.translatesAutoresizingMaskIntoConstraints = true
+        progress.onCancel = { [weak self] in
+            self?.exportSessionCancelled = true
+        }
+        addSubview(progress)
+        bringSubviewToFront(progress)
+        exportProgressOverlay = progress
+        exportSessionCancelled = false
+
+        // Render pages one after another on the main queue so Metal offscreen
+        // snapshots and UIKit drawing stay single-threaded. Between pages the
+        // progress UI gets a chance to update (height-animated bar).
+        let box = ExportSessionBox()
+        box.results = []
+        renderExportPage(at: 0, indices: indices, box: box, request: request,
+                         dir: dir, progress: progress)
+    }
+
+    private final class ExportSessionBox {
+        var results: [ExportPageResult] = []
+    }
+
+    private struct ExportPageResult {
+        let image: UIImage?
+        let template: PageTemplateDescriptor
+    }
+
+    private func renderExportPage(at position: Int,
+                                  indices: [Int],
+                                  box: ExportSessionBox,
+                                  request: ExportJobRequest,
+                                  dir: URL,
+                                  progress: ExportProgressOverlayView) {
+        if exportSessionCancelled {
+            cleanupExport(dir: dir, progress: progress)
+            return
+        }
+        guard indices.indices.contains(position) else {
+            finishExport(box: box, indices: indices, request: request, dir: dir, progress: progress)
+            return
+        }
+        let pageIndex = indices[position]
+        guard pages.indices.contains(pageIndex) else {
+            showNotice("Seite konnte nicht exportiert werden")
+            cleanupExport(dir: dir, progress: progress)
+            return
+        }
+        let p = pages[pageIndex]
+        let image = renderExportPageImage(at: pageIndex, scaleFactor: 2.0,
+                                          includeTemplate: request.keepTemplate)
+        box.results.append(ExportPageResult(image: image, template: p.template))
+        progress.setProgress(completed: position + 1, total: indices.count)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.renderExportPage(at: position + 1, indices: indices, box: box,
+                                  request: request, dir: dir, progress: progress)
+        }
+    }
+
+    private func sanitizedExportFileName(_ raw: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>").union(.controlCharacters)
+        let cleaned = raw.components(separatedBy: invalid).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Betadokument" : cleaned
+    }
+
+    private func finishExport(box: ExportSessionBox,
+                              indices: [Int],
+                              request: ExportJobRequest,
+                              dir: URL,
+                              progress: ExportProgressOverlayView) {
+        if exportSessionCancelled {
+            cleanupExport(dir: dir, progress: progress)
+            return
+        }
+        let name = sanitizedExportFileName(request.fileName)
+        var exportedURLs: [URL] = []
+
+        switch request.format {
+        case .pdf:
+            let url = dir.appendingPathComponent("\(name).pdf")
+            if !writeExportPDF(images: box.results.map { $0.image },
+                               templates: box.results.map { $0.template },
+                               to: url) {
+                showNotice("PDF konnte nicht erstellt werden")
+                cleanupExport(dir: dir, progress: progress)
+                return
+            }
+            exportedURLs = [url]
+        case .image:
+            var pngs: [(name: String, data: Data, template: PageTemplateDescriptor)] = []
+            for (idx, result) in box.results.enumerated() {
+                guard let img = result.image, let pngData = img.pngData() else { continue }
+                let pageName = box.results.count > 1 ? "\(name)-Seite \(idx + 1).png" : "\(name).png"
+                pngs.append((pageName, pngData, result.template))
+            }
+            if pngs.isEmpty {
+                showNotice("Bild konnte nicht erstellt werden")
+                cleanupExport(dir: dir, progress: progress)
+                return
+            }
+            if pngs.count != box.results.count {
+                showNotice("Einige Seiten konnten nicht gerendert werden")
+            }
+            if request.asZip {
+                let entries = pngs.map { ZipArchiveWriter.Entry(name: $0.name, data: $0.data) }
+                do {
+                    let url = dir.appendingPathComponent("\(name).zip")
+                    try ZipArchiveWriter.write(entries: entries, to: url)
+                    exportedURLs = [url]
+                } catch {
+                    showNotice("Zip-Datei konnte nicht erstellt werden")
+                    cleanupExport(dir: dir, progress: progress)
+                    return
+                }
+            } else {
+                var urls: [URL] = []
+                for png in pngs {
+                    let url = dir.appendingPathComponent(png.name)
+                    if (try? png.data.write(to: url, options: .atomic)) != nil {
+                        urls.append(url)
+                    }
+                }
+                exportedURLs = urls
+                if urls.isEmpty {
+                    showNotice("Bild konnte nicht erstellt werden")
+                    cleanupExport(dir: dir, progress: progress)
+                    return
+                }
+            }
+        case .goodnotes, .goodnotesAdvanced:
+            // Guarded earlier; nothing to do here.
+            cleanupExport(dir: dir, progress: progress)
+            return
+        }
+
+        // Keep the export window visible behind the dimmed backdrop until the
+        // progress card fades out; then drop the whole export UI and present
+        // the system Files (Dateien) export sheet from an invisible anchor view
+        // in the middle of the screen.
+        pendingExportTempDir = dir
+        exportProgressOverlay = nil
+        progress.finish { [weak self] in
+            guard let self else { return }
+            self.dismissExportModalOverlay()
+            self.presentExportFilesSheet(urls: exportedURLs)
+        }
+    }
+
+    private func cleanupExport(dir: URL, progress: ExportProgressOverlayView?) {
+        exportProgressOverlay = nil
+        try? FileManager.default.removeItem(at: dir)
+        progress?.removeFromSuperview()
+        exportSessionCancelled = false
+        updateFingerScrollViewTouchPolicy()
+    }
+
+    private func presentExportFilesSheet(urls: [URL]) {
+        guard !urls.isEmpty, let owner = nearestViewController() ?? window?.rootViewController else { return }
+        let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
+        picker.delegate = self
+        // V181 (#9): „Etwas Unsichtbares“ — ein 1×1 transparenter Anchor in der
+        // Bildschirmmitte, von dem das Apple-Dateien-Fenster gezogen wird.
+        let anchor = exportInvisibleAnchor ?? makeExportInvisibleAnchor()
+        anchor.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        if let popover = picker.popoverPresentationController {
+            popover.sourceView = anchor
+            popover.sourceRect = anchor.bounds
+            popover.permittedArrowDirections = []
+        }
+        owner.present(picker, animated: true)
+    }
+
+    private func makeExportInvisibleAnchor() -> UIView {
+        let anchor = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        anchor.isUserInteractionEnabled = false
+        anchor.alpha = 0
+        addSubview(anchor)
+        exportInvisibleAnchor = anchor
+        return anchor
+    }
+
+    private func cleanupPendingExportTempDir() {
+        if let dir = pendingExportTempDir {
+            try? FileManager.default.removeItem(at: dir)
+            pendingExportTempDir = nil
+        }
+    }
+
+    private func writeExportPDF(images: [UIImage?],
+                                templates: [PageTemplateDescriptor],
+                                to url: URL) -> Bool {
+        guard !images.isEmpty else { return false }
+
+        guard let consumer = CGDataConsumer(url: url as CFURL) else { return false }
+        let firstSize = displaySize(for: templates.first ?? .defaultBlankA5)
+        var initialBox = CGRect(origin: .zero, size: firstSize.width > 1 ? firstSize : CGSize(width: 595, height: 842))
+        guard let context = CGContext(consumer: consumer, mediaBox: &initialBox, nil) else { return false }
+
+        for (idx, image) in images.enumerated() {
+            let tpl = templates.indices.contains(idx) ? templates[idx] : .defaultBlankA5
+            let size = displaySize(for: tpl)
+            let pageBox = CGRect(origin: .zero, size: size.width > 1 ? size : CGSize(width: 595, height: 842))
+            let pageInfo: NSDictionary = [kCGPDFContextMediaBox as String: NSValue(cgRect: pageBox)]
+            context.beginPDFPage(pageInfo as CFDictionary)
+            if let image, let cgImage = image.cgImage {
+                context.saveGState()
+                // CGPDFContext draws with a flipped (bottom-left) origin — flip upright.
+                context.translateBy(x: 0, y: pageBox.height)
+                context.scaleBy(x: 1, y: -1)
+                context.draw(cgImage, in: pageBox)
+                context.restoreGState()
+            }
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return FileManager.default.fileExists(atPath: url.path)
     }
 
     /// V108 (#11): Atomically & undoably rotates the active page (template orientation/dimensions,
@@ -14936,7 +15201,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func renderExportPageImage(at index: Int, scaleFactor: CGFloat = 2.0) -> UIImage? {
+    private func renderExportPageImage(at index: Int, scaleFactor: CGFloat = 2.0, includeTemplate: Bool = true) -> UIImage? {
         guard pages.indices.contains(index) else { return nil }
         let p = pages[index]
         let baseSize = displaySize(for: p.template)
@@ -14948,7 +15213,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             strokes: p.strokes,
             template: p.template,
             pixelSize: pixelSize,
-            includeTemplate: true
+            includeTemplate: includeTemplate
         )
     }
 
@@ -15533,8 +15798,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if gestureRecognizer.view === fingerScrollView {
             // V107 (#2 & #4): Allow Apple Pencil touches in Read-Only mode (single tap toggles
             // Top Bars + Pencil pans/scrolls) AND in Zoom View Mode's upper overview (Pencil pans)!
+            // Never reject `.direct` touches here solely on single-touch radius in `.otherStylus` mode;
+            // `gestureRecognizerShouldBegin` gates 1-finger pan while an active stylus stroke is drawing,
+            // allowing 2-finger pinch/scroll to start reliably even if Finger 1 is small.
             let allowPencil = (isReadOnlyMode || isZoomViewActive)
-            if isCapacitiveStylus && !allowPencil { return false }
             let validType = touch.type == .direct || (touch.type == .pencil && allowPencil)
             guard validType, activePencil == nil, scrubOriginal == nil else {
                 return false
@@ -15561,7 +15828,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let canvasPinch, gestureRecognizer === canvasPinch {
             let point = touch.location(in: self)
-            return touch.type == .direct && !isCapacitiveStylus && canvasRect.contains(point) &&
+            return touch.type == .direct && canvasRect.contains(point) &&
                 !floatingBar.frame.contains(point) &&
                 !historyBar.frame.contains(point) &&
                 !(penPanel != nil && penBubble.frame.contains(point))
@@ -15594,6 +15861,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if gestureRecognizer === ownedPan || gestureRecognizer === ownedPinch {
             guard zoomAreaGestureRect == nil && !fingerScrollView.shouldBlockFingerNavigation &&
                 !externalDropActive else { return false }
+            if gestureRecognizer === ownedPan &&
+               gestureRecognizer.numberOfTouches < 2 &&
+               activeCapacitiveStylusTouch != nil {
+                return false
+            }
             let pt = gestureRecognizer.location(in: self)
             let onPopup =
                 (penPanel != nil && penBubble.frame.contains(pt)) ||
@@ -15803,7 +16075,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let orderedAccessories = bar2Store.visibleAccessoryTools + activeTempAccessories
         let showNormalOverflow = !bar2Store.removedNormalTools.isEmpty
         let showAccessoryOverflow = !bar2Store.removedAccessoryTools.isEmpty
-        let overflowSide: CGFloat = 28
+        // V181 (#8): The overflow chevrons (Werkzeuge/Zubehör) are now smaller and get
+        // more breathing room on both sides.
+        let overflowSide: CGFloat = 22
+        let overflowMargin: CGFloat = 6
         if !isReadOnlyMode {
             normalOverflowButton.isHidden = !showNormalOverflow
             accessoryOverflowButton.isHidden = !showAccessoryOverflow
@@ -15816,8 +16091,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : (13 + CGFloat(bar2Left.count) * 43)
         let rightNavWidth: CGFloat = 13 + CGFloat(bar2Right.count) * 43
         let visibleToolCount = 1 + orderedNormalTools.count + orderedAccessories.count
-        let overflowNormalW: CGFloat = showNormalOverflow ? (overflowSide + 6) : 0
-        let overflowAccW: CGFloat = showAccessoryOverflow ? (overflowSide + 6) : 0
+        let overflowNormalW: CGFloat = showNormalOverflow ? (overflowSide + 2 * overflowMargin) : 0
+        let overflowAccW: CGFloat = showAccessoryOverflow ? (overflowSide + 2 * overflowMargin) : 0
         let gapsW: CGFloat = CGFloat(max(2, visibleToolCount)) * 4 + 14
         let minSquareToolsWidth: CGFloat = CGFloat(visibleToolCount) * 42 + 14 + overflowNormalW + overflowAccW + gapsW
         let needsReadOnlyScroll = isReadOnlyMode && (bounds.width < leftNavRightEdge + 12 + rightNavWidth)
@@ -15958,9 +16233,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 if showNormalOverflow {
                     normalOverflowButton.frame = CGRect(
-                        x: cx, y: (secondBarHeight - overflowSide) * 0.5,
+                        x: cx + overflowMargin, y: (secondBarHeight - overflowSide) * 0.5,
                         width: overflowSide, height: overflowSide)
-                    cx += overflowSide + gap
+                    cx += overflowSide + 2 * overflowMargin + gap
                 }
                 let hasRightSection = !orderedAccessories.isEmpty || showAccessoryOverflow
                 rightToolsDivider.isHidden = !hasRightSection
@@ -15982,9 +16257,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 if showAccessoryOverflow {
                     accessoryOverflowButton.frame = CGRect(
-                        x: cx, y: (secondBarHeight - overflowSide) * 0.5,
+                        x: cx + overflowMargin, y: (secondBarHeight - overflowSide) * 0.5,
                         width: overflowSide, height: overflowSide)
-                    cx += overflowSide + gap
+                    cx += overflowSide + 2 * overflowMargin + gap
                 }
                 cx += 4
                 bar2CompactRightDivider.frame = CGRect(x: cx, y: 9, width: 1, height: 28)
@@ -16086,11 +16361,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let normalW = orderedNormalTools.reduce(CGFloat(0)) {
                 $0 + ($1 == .laser ? laserWidth : toolSide) + gap
             }
-            let normOverflowW: CGFloat = showNormalOverflow ? (overflowSide + gap) : 0
+            let normOverflowW: CGFloat = showNormalOverflow ? (overflowSide + 2 * overflowMargin + gap) : 0
             let hasRightSection = !orderedAccessories.isEmpty || showAccessoryOverflow
             let dividerW: CGFloat = hasRightSection ? gap : 0
             let accW = CGFloat(orderedAccessories.count) * (toolSide + gap)
-            let accOverflowW: CGFloat = showAccessoryOverflow ? (overflowSide + gap) : 0
+            let accOverflowW: CGFloat = showAccessoryOverflow ? (overflowSide + 2 * overflowMargin + gap) : 0
             let total = max(0, lassoWidth + 2 * gap + normalW + normOverflowW + dividerW + accW + accOverflowW - gap)
             var x = (bounds.width - total) / 2
             let y = (secondBarHeight - toolSide) / 2
@@ -16115,9 +16390,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if showNormalOverflow {
                 normalOverflowButton.frame = CGRect(
-                    x: x, y: (secondBarHeight - overflowSide) * 0.5,
+                    x: x + overflowMargin, y: (secondBarHeight - overflowSide) * 0.5,
                     width: overflowSide, height: overflowSide)
-                x += overflowSide + gap
+                x += overflowSide + 2 * overflowMargin + gap
             }
             rightToolsDivider.isHidden = !hasRightSection
             if hasRightSection {
@@ -16138,9 +16413,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if showAccessoryOverflow {
                 accessoryOverflowButton.frame = CGRect(
-                    x: x, y: (secondBarHeight - overflowSide) * 0.5,
+                    x: x + overflowMargin, y: (secondBarHeight - overflowSide) * 0.5,
                     width: overflowSide, height: overflowSide)
-                x += overflowSide + gap
+                x += overflowSide + 2 * overflowMargin + gap
             }
             if !animatingLassoWidth {
                 lassoChevron.frame = CGRect(x: lassoWidth - 18, y: (toolSide - 12) / 2,
@@ -20577,7 +20852,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let target = CGRect(x: -mx, y: -my,
                             width: clip.width + 2 * mx,
                             height: clip.height + 2 * my)
-        metalCanvasRestingFrame = target
+        if metalCanvasView.transform == .identity {
+            // Only re-seat the resting frame while the canvas is at rest. A sidebar
+            // transition shrinks `canvasRect` every frame; recomputing the resting
+            // frame while the canvas is still affine-composited (frozen frame, live
+            // transform) desynchronizes `metalCanvasRestingFrame` from the view's
+            // actual frame and parks the ink next to the sheet — perceivable as
+            // "das Blatt verrutscht richtig, die Inhalte falsch".
+            metalCanvasRestingFrame = target
+        } else if metalCanvasRestingFrame == .zero {
+            metalCanvasRestingFrame = target
+        }
         guard metalCanvasView.transform == .identity else { return }
         if metalCanvasView.frame != target {
             CATransaction.begin()
@@ -23611,13 +23896,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let roll: Double
         if #available(iOS 17.5, *) { roll = Double(touch.rollAngle) }
         else { roll = 0 }
+        // V181 (#12): „Empfindlichkeit“ gilt jetzt auch für Druck-Stifte (Apple Pencil & Co.):
+        // Der Druck wird mit einer Exponentialkurve belegt — Niedrig = kräftiger drücken nötig,
+        // Hoch = leichte Berührung wird voller gezeichnet (Mittel = unverändert).
+        let sensitivityGamma = AppSettingsStore.shared.stylusSensitivity.forceGamma
+        let forceValue: Double = {
+            guard touch.maximumPossibleForce > 0 else { return 0 }
+            let raw = min(1, max(0, touch.force / touch.maximumPossibleForce))
+            let base = (tool == .fineliner &&
+                        penSettings.options(.main).activeKind == "fountain") ? sqrt(raw) : raw
+            return Double(pow(base, sensitivityGamma))
+        }()
         return StrokeSample(x: Double(p.x), y: Double(p.y),
                             time: max(0, touch.timestamp - strokeStart),
-                            force: touch.maximumPossibleForce > 0
-                                ? Double(tool == .fineliner &&
-                                    penSettings.options(.main).activeKind == "fountain"
-                                    ? sqrt(min(1, max(0, touch.force / touch.maximumPossibleForce)))
-                                    : min(1, max(0, touch.force / touch.maximumPossibleForce))) : 0,
+                            force: forceValue,
                             altitude: Double(touch.altitudeAngle),
                             azimuth: Double(touch.azimuthAngle(in: self)), roll: roll)
     }
@@ -26310,32 +26602,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : containsPage(previewPosition)
         let nowHover = CACurrentMediaTime()
         let fastStrokeElapsed = nowHover - lastNonEraserPencilEndTime
-        // V180: Preview hysteresis — show at <= 45 pt/s, keep visible until > 75 pt/s.
-        // Starting from a hidden state the preview only reappears once the hover
-        // is clearly slow; once visible it survives moderate motion and only
-        // drops out at genuinely fast motion. This kills the frame-to-frame
-        // flicker at the threshold boundary.
-        let previewSpeedAllowed = previewTargetVisible
-            ? airborneHoverSpeedPtPerSec <= 75
-            : airborneHoverSpeedPtPerSec <= 45
-        if airborneHoverSpeedPtPerSec <= 45 && hoverActive && lastAirborneStillTime == 0 {
-            lastAirborneStillTime = nowHover
-        }
-        let settledDuration = lastAirborneStillTime > 0 ? (nowHover - lastAirborneStillTime) : 0
+        // V181 (#6): Back to the simple, speed-independent post-stroke cooldown —
+        // the preview rides along with the hover point continuously instead of
+        // being re-faded on every move or suppressed while the pen moves fast.
         let inFastStrokeCooldown = preparedTool == nil && tool != .lasso && tool != .eraser &&
-            fastStrokeElapsed < 1.15 &&
-            (airborneHoverSpeedPtPerSec > 55 || settledDuration < 0.10)
+            fastStrokeElapsed < 0.30
         let anyCanvasDrawTouch = activePencil != nil || activeFormsTouch != nil ||
             activeTableDrawTouch != nil || activeStickyNoteDrawTouch != nil ||
             lassoTouch != nil || transformTouch != nil
         let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
             !suppressPreview && !inFastStrokeCooldown && allowedPreviewSurface &&
-            previewSpeedAllowed &&
             ((activePencil != nil && tool == .eraser) ||
              (hoverPreviewEnabled && hoverActive && !anyCanvasDrawTouch))
-        if inFastStrokeCooldown && hoverPreviewEnabled && hoverActive && !suppressPreview && !anyCanvasDrawTouch && allowedPreviewSurface && airborneHoverSpeedPtPerSec <= 55 {
+        if inFastStrokeCooldown && hoverPreviewEnabled && hoverActive && !suppressPreview && !anyCanvasDrawTouch && allowedPreviewSurface {
             if hoverRevealWorkItem == nil {
-                let delay = max(0.05, min(0.20, max(0.30 - fastStrokeElapsed, 0.10 - settledDuration)))
+                let delay = max(0.02, 0.30 - fastStrokeElapsed + 0.02)
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.hoverRevealWorkItem = nil
@@ -26549,7 +26830,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         // Do not gate the shadow on a NONZERO roll: a perfectly upright
         // Pencil Pro reports zero roll and otherwise loses its shadow forever.
-        let showShadow = !suppressHoverUntilLift &&
+        let showShadow = !suppressHoverUntilLift && AppSettingsStore.shared.pencilProShadowEnabled &&
             (hoverActive || activePencil != nil || shadowContact)
         if showShadow {
             hoverOverlay.showShadow = true
@@ -27545,7 +27826,7 @@ private final class Bar2OverflowChevronButton: UIButton {
         layer.borderWidth = 0.5
         layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
+        let cfg = UIImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)
         chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: cfg)
         chevronView.tintColor = .white
         chevronView.contentMode = .scaleAspectFit
@@ -27564,7 +27845,7 @@ private final class Bar2OverflowChevronButton: UIButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
-        let iconSize: CGFloat = 12
+        let iconSize: CGFloat = 11
         chevronView.frame = CGRect(
             x: (bounds.width - iconSize) * 0.5,
             y: (bounds.height - iconSize) * 0.5 + 0.5,
@@ -27645,11 +27926,7 @@ private final class FingerCanvasScrollView: UIScrollView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return nil }
         if !allowsPencilScrolling, let touches = event?.allTouches,
-           touches.contains(where: {
-               $0.type == .pencil ||
-               (shouldTreatDirectTouchAsStylus?($0, event) ?? false) ||
-               (shouldIgnorePalmTouch?($0, event) ?? false)
-           }) { return nil }
+           touches.contains(where: { $0.type == .pencil }) { return nil }
         // V91 (#40): Never swallow a 2-finger pinch inside a Lasso selection —
         // let UIScrollView handle native 2-finger zoom directly!
         let activeDirectCount = event?.allTouches?.filter {
@@ -28277,6 +28554,7 @@ extension NotebookView: PHPickerViewControllerDelegate,
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        cleanupPendingExportTempDir()
         let customTemplateCategory = pendingCustomTemplateImportCategoryID
         pendingCustomTemplateImportCategoryID = nil
         let pageImport = pendingPageImport
@@ -28349,6 +28627,7 @@ extension NotebookView: PHPickerViewControllerDelegate,
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        cleanupPendingExportTempDir()
         pendingCustomTemplateImportCategoryID = nil
         pendingImageAnchorScreen = nil
         pendingPageImport = nil
@@ -33686,22 +33965,25 @@ extension NotebookView: UITextViewDelegate {
         guard bar1Tabs.isEmpty else { return }
         let firstID = UUID()
         activeBar1TabID = firstID
-        let defaultTpl = pages.first?.template ?? PageTemplateDescriptor.defaultBlankA5
+        // V181 (#10): Platzhalter-Tabs bleiben bis zum ersten Aktivieren leichtgewichtig
+        // (leere Seite wird erst beim Wechsel erzeugt) — viele geöffnete Tabs laggen so nicht.
         var items: [Bar1TabItem] = [
             Bar1TabItem(id: firstID, title: "Betadokument", pages: pages,
                         activePageIndex: activePageIndex, undoStack: undoStack,
-                        redoStack: redoStack, pan: pan, zoom: zoom)
+                        redoStack: redoStack, pan: pan, zoom: zoom,
+                        sidebarVisible: isSidebarOpen)
         ]
         for idx in 1...10 {
             items.append(Bar1TabItem(
                 id: UUID(),
                 title: "Platzhalter \(idx)",
-                pages: [NotebookPage(strokes: [], template: defaultTpl)],
+                pages: [],
                 activePageIndex: 0,
                 undoStack: [],
                 redoStack: [],
                 pan: .zero,
-                zoom: 1))
+                zoom: 1,
+                sidebarVisible: false))
         }
         bar1Tabs = items
     }
@@ -33714,6 +33996,13 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[idx].redoStack = redoStack
         bar1Tabs[idx].pan = pan
         bar1Tabs[idx].zoom = zoom
+        bar1Tabs[idx].sidebarVisible = isSidebarOpen
+    }
+
+    /// V181 (#10): Apply the sidebar state stored in a Bar 1 tab (each tab owns its own).
+    private func restoreBar1TabSidebarState(_ visible: Bool) {
+        guard isSidebarOpen != visible else { return }
+        setSidebarOpen(visible, animated: true)
     }
 
     private func applyBar1TabState(_ item: Bar1TabItem) {
@@ -33774,6 +34063,7 @@ extension NotebookView: UITextViewDelegate {
         let snap = captureCanvasTransitionSnapshot()
         saveActiveBar1TabState()
         applyBar1TabState(target)
+        restoreBar1TabSidebarState(target.sidebarVisible)
         for v in bar1TabViews {
             v.isActive = (v.itemID == activeBar1TabID)
             v.showsCloseButton = bar1Tabs.count > 1
@@ -33808,9 +34098,12 @@ extension NotebookView: UITextViewDelegate {
         }
         if wasActive {
             let newIdx = min(idx, bar1Tabs.count - 1)
-            activeBar1TabID = bar1Tabs[newIdx].id
-            applyBar1TabState(bar1Tabs[newIdx])
+            let target = bar1Tabs[newIdx]
+            activeBar1TabID = target.id
+            applyBar1TabState(target)
+            restoreBar1TabSidebarState(target.sidebarVisible)
         }
+        closing.isUserInteractionEnabled = false
         let showClose = bar1Tabs.count > 1
         for v in bar1TabViews {
             v.isActive = (v.itemID == activeBar1TabID)
@@ -33818,18 +34111,69 @@ extension NotebookView: UITextViewDelegate {
         }
         let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
         let tabH: CGFloat = min(34, max(26, upperHeight - 4))
-        UIView.animate(withDuration: 0.20, delay: 0,
+        bar1TabLayoutHold = true
+        // V181 (#10): Der geschlossene Tab blendet sich zuerst aus —
+        // erst DANACH rutscht der Rest weich nach links.
+        UIView.animate(withDuration: 0.18, delay: 0,
                        options: [.curveEaseIn, .allowUserInteraction]) {
             closing.alpha = 0
         } completion: { _ in
             closing.removeFromSuperview()
+            self.bar1TabLayoutHold = false
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction]) {
+                self.layoutBar1Tabs(tabHeight: tabH)
+                if let activeView = self.bar1TabViews.first(where: { $0.itemID == self.activeBar1TabID }) {
+                    self.bar1TabsScrollView.scrollRectToVisible(activeView.frame.insetBy(dx: -16, dy: 0), animated: false)
+                }
+            }
         }
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
-                       options: [.allowUserInteraction]) {
-            self.layoutBar1Tabs(tabHeight: tabH)
-            if let activeView = self.bar1TabViews.first(where: { $0.itemID == self.activeBar1TabID }) {
-                self.bar1TabsScrollView.scrollRectToVisible(activeView.frame.insetBy(dx: -16, dy: 0), animated: false)
+    }
+
+    /// V181 (#10): „Andere Tabs schließen“ — hält den Tab, über dessen Menü der Befehl kam,
+    /// und schließt alle übrigen Tabs in einem einzigen Schritt (erst ausblenden, dann rutschen).
+    private func closeOtherBar1Tabs(keeping tabID: UUID) {
+        guard let keepIdx = bar1Tabs.firstIndex(where: { $0.id == tabID }),
+              bar1Tabs.count > 1 else { return }
+        let kept = bar1Tabs[keepIdx]
+        let keptWasActive = (kept.id == activeBar1TabID)
+        // Views & dividers der zu schließenden Tabs einsammeln.
+        var removedViews: [Bar1TabControl] = []
+        removedViews.reserveCapacity(bar1TabViews.count - 1)
+        for (i, v) in bar1TabViews.enumerated() where i != keepIdx {
+            removedViews.append(v)
+        }
+        let keptView = bar1TabViews[keepIdx]
+        for d in bar1TabDividers { d.removeFromSuperview() }
+        bar1TabDividers.removeAll()
+        bar1Tabs = [kept]
+        bar1TabViews = [keptView]
+
+        if !keptWasActive {
+            activeBar1TabID = kept.id
+            applyBar1TabState(kept)
+            restoreBar1TabSidebarState(kept.sidebarVisible)
+        }
+        keptView.isActive = true
+        keptView.showsCloseButton = false
+        for v in removedViews {
+            v.isUserInteractionEnabled = false
+        }
+        let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
+        let tabH: CGFloat = min(34, max(26, upperHeight - 4))
+        bar1TabLayoutHold = true
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       options: [.curveEaseIn, .allowUserInteraction]) {
+            for v in removedViews { v.alpha = 0 }
+        } completion: { _ in
+            for v in removedViews { v.removeFromSuperview() }
+            self.bar1TabLayoutHold = false
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction]) {
+                self.layoutBar1Tabs(tabHeight: tabH)
+                self.bar1TabsScrollView.scrollRectToVisible(keptView.frame.insetBy(dx: -16, dy: 0), animated: false)
             }
         }
     }
@@ -33848,12 +34192,13 @@ extension NotebookView: UITextViewDelegate {
             tab.onTapBody = { [weak self] control, wasPencil in
                 guard let self, !self.isAnyToolbarScrolling else { return }
                 if control.itemID == self.activeBar1TabID {
+                    // V181 (#10): Der bereits ausgewählte Tab zeigt beim erneuten Antippen
+                    // KEIN Menü — nur Feedback (das Menü öffnet weiterhin der Chevron).
                     self.interactionFeedback(control, pencil: wasPencil)
-                    self.presentBar1TabMenu(for: control.itemID, from: control)
-                } else {
-                    self.interactionFeedback(control, pencil: wasPencil)
-                    self.switchBar1Tab(to: control.itemID)
+                    return
                 }
+                self.interactionFeedback(control, pencil: wasPencil)
+                self.switchBar1Tab(to: control.itemID)
             }
             tab.onTapClose = { [weak self] control, sourceView, wasPencil in
                 guard let self, !self.isAnyToolbarScrolling else { return }
@@ -33888,9 +34233,13 @@ extension NotebookView: UITextViewDelegate {
         if penPanel != nil { closePenPanel(animated: false) }
         closePopover(animated: false)
         closeArrowheadBar(animated: false)
-        let panel = Bar1TabMenuPopoverViewController(tabTitle: bar1Tabs[idx].title)
+        let panel = Bar1TabMenuPopoverViewController(tabTitle: bar1Tabs[idx].title,
+                                                     closeOthersEnabled: bar1Tabs.count > 1)
         panel.onFeedback = { [weak self] v, pencil in
             self?.interactionFeedback(v, pencil: pencil)
+        }
+        panel.onCloseOthers = { [weak self] in
+            self?.closeOtherBar1Tabs(keeping: tabID)
         }
         panel.onLiveTitleChange = { [weak self] newTitle in
             guard let self,
@@ -33923,7 +34272,7 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func layoutBar1Tabs(tabHeight: CGFloat) {
-        guard tabHeight > 4 else { return }
+        guard tabHeight > 4, !bar1TabLayoutHold else { return }
         // V175 / V176: Compensate for the 11pt curved bottom ears (`tabBottomR`) on each tab so
         // adjacent tab bodies sit compactly close together with centered subtle vertical dividers.
         let gap: CGFloat = -16
