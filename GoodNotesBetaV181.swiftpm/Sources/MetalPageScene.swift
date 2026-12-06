@@ -930,6 +930,9 @@ final class MetalPageScene {
         var currentPixelsPerRefUnit = pixelsPerRefUnit
         var currentExtraAlpha: Float = 1.0
         var highlighterStencilCounter: UInt32 = 0
+        // V181 (#1): Reference the *live* predicted tail to the confirmed live stroke
+        // (Layer 0 highlighters) so their shared hull is only painted once.
+        var liveHighlighterStencilRef: UInt32 = 0
 
         @inline(__always)
         func flushBatch() {
@@ -1038,7 +1041,8 @@ final class MetalPageScene {
             modelMatrix: simd_float4x4,
             cullRect: CGRect?,
             effectivePixelsPerRefUnit: Float? = nil,
-            extraAlpha: Float = 1.0
+            extraAlpha: Float = 1.0,
+            highlighterStencilRef: UInt32? = nil
         ) {
             if let cullRect, !entry.bounds.intersects(cullRect) { return }
             if entry.isText, let editID = editingTextBoxID, editID == entry.sourceID { return }
@@ -1202,10 +1206,18 @@ final class MetalPageScene {
                         clearLowStencilInRect(visibleRefRect, model: MetalMatrix.identity)
                         highlighterStencilCounter = 1
                     }
+                    // V181 (#1): A live predicted tail reuses the confirmed live stroke's
+                    // reference so overlapping subsample hulls are only painted once.
+                    var ref = highlighterStencilCounter
+                    if let override = highlighterStencilRef, override != 0 {
+                        ref = override
+                    } else {
+                        liveHighlighterStencilRef = ref
+                    }
                     if let (buf, off) = arena.appendSolidVertices(entry.stencilTriangles, translation: t) {
                         enc.setRenderPipelineState(pipeline)
                         enc.setDepthStencilState(ctx.dsHighlighterUnclipped)
-                        enc.setStencilReferenceValue(highlighterStencilCounter)
+                        enc.setStencilReferenceValue(ref)
                         baseUniforms.modelTransform = modelMatrix
                         baseUniforms.extraAlpha = extraAlpha
                         baseUniforms.pad0 = invRefW
@@ -1392,9 +1404,11 @@ final class MetalPageScene {
                 for frag in eraserLiveFragments where frag.noteParent == nil && frag.layer == 0 {
                     drawEntry(frag, clippedToNote: false, modelMatrix: MetalMatrix.identity, cullRect: visibleRefRect)
                 }
+                liveHighlighterStencilRef = 0
                 for live in liveEntries where live.entry.noteParent == nil && live.entry.layer == 0 {
                     drawEntry(live.entry, clippedToNote: false, modelMatrix: MetalMatrix.identity,
-                              cullRect: visibleRefRect, extraAlpha: live.alpha)
+                              cullRect: visibleRefRect, extraAlpha: live.alpha,
+                              highlighterStencilRef: live.entry.isPredictedTail ? liveHighlighterStencilRef : nil)
                 }
             }
 
@@ -1428,9 +1442,11 @@ final class MetalPageScene {
 
             // Live paper ink (Layer 1 — when backdrop cache skipped Layer 0, also draw Layer 0 here)
             if !includeCommitted {
+                liveHighlighterStencilRef = 0
                 for live in liveEntries where live.entry.noteParent == nil && live.entry.layer == 0 {
                     drawEntry(live.entry, clippedToNote: false, modelMatrix: MetalMatrix.identity,
-                              cullRect: visibleRefRect, extraAlpha: live.alpha)
+                              cullRect: visibleRefRect, extraAlpha: live.alpha,
+                              highlighterStencilRef: live.entry.isPredictedTail ? liveHighlighterStencilRef : nil)
                 }
             }
             for live in liveEntries where live.entry.noteParent == nil && live.entry.layer != 0 {

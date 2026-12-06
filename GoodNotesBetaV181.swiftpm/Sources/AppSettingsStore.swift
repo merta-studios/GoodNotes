@@ -275,10 +275,13 @@ final class AppSettingsStore {
         static let pencilDoubleTapAction = "goodnotes.settings.pencilDoubleTapAction"
         static let pencilProSqueezeAction = "goodnotes.settings.pencilProSqueezeAction"
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
+        static let exportKeepTemplate = "goodnotes.export.keepTemplate"
+        static let exportImageAsZip = "goodnotes.export.imageAsZip"
         static let visibleNormalTools = "goodnotes.toolbar.visibleNormalTools"
         static let visibleAccessoryTools = "goodnotes.toolbar.visibleAccessoryTools"
         static let visibleSqueezeTools = "goodnotes.squeeze.visibleTools"
         static let pencilProHapticsEnabled = "goodnotes.settings.pencilProHapticsEnabled"
+        static let pencilProShadowEnabled = "goodnotes.settings.pencilProShadowEnabled"
     }
 
     private let defaults: UserDefaults
@@ -331,6 +334,14 @@ final class AppSettingsStore {
         }
     }
 
+    var pencilProShadowEnabled: Bool {
+        didSet {
+            guard oldValue != pencilProShadowEnabled else { return }
+            defaults.set(pencilProShadowEnabled, forKey: Keys.pencilProShadowEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
     var stylusInputMode: StylusInputMode {
         didSet {
             guard oldValue != stylusInputMode else { return }
@@ -347,6 +358,24 @@ final class AppSettingsStore {
         didSet {
             guard oldValue != selectedExportFormat else { return }
             defaults.set(selectedExportFormat.rawValue, forKey: Keys.selectedExportFormat)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// V181 (#9): „Seitenhintergrund behalten“ beim Export (PDF & Bild). Standard: an.
+    var exportKeepTemplate: Bool {
+        didSet {
+            guard oldValue != exportKeepTemplate else { return }
+            defaults.set(exportKeepTemplate, forKey: Keys.exportKeepTemplate)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// V181 (#9): Bild-Export „Als Zip-Datei“. Standard: aus.
+    var exportImageAsZip: Bool {
+        didSet {
+            guard oldValue != exportImageAsZip else { return }
+            defaults.set(exportImageAsZip, forKey: Keys.exportImageAsZip)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -405,6 +434,8 @@ final class AppSettingsStore {
         }
         self.pencilProHapticsEnabled = defaults.object(forKey: Keys.pencilProHapticsEnabled) == nil
             ? true : defaults.bool(forKey: Keys.pencilProHapticsEnabled)
+        self.pencilProShadowEnabled = defaults.object(forKey: Keys.pencilProShadowEnabled) == nil
+            ? true : defaults.bool(forKey: Keys.pencilProShadowEnabled)
         if let raw = defaults.string(forKey: Keys.stylusInputMode),
            let mode = StylusInputMode(rawValue: raw) {
             self.stylusInputMode = mode
@@ -417,6 +448,10 @@ final class AppSettingsStore {
         } else {
             self.selectedExportFormat = .pdf
         }
+        self.exportKeepTemplate = defaults.object(forKey: Keys.exportKeepTemplate) == nil
+            ? true : defaults.bool(forKey: Keys.exportKeepTemplate)
+        self.exportImageAsZip = defaults.object(forKey: Keys.exportImageAsZip) == nil
+            ? false : defaults.bool(forKey: Keys.exportImageAsZip)
         if let rawTools = defaults.stringArray(forKey: Keys.visibleNormalTools) {
             var seen = Set<Bar2NormalTool>()
             let parsed = rawTools.compactMap { Bar2NormalTool(rawValue: $0) }.filter { seen.insert($0).inserted }
@@ -465,8 +500,11 @@ final class AppSettingsStore {
         pencilDoubleTapAction = .switchEraserAndLastTool
         pencilProSqueezeAction = .showToolPalette
         pencilProHapticsEnabled = true
+        pencilProShadowEnabled = true
         stylusInputMode = .otherStylus
         selectedExportFormat = .pdf
+        exportKeepTemplate = true
+        exportImageAsZip = false
         visibleNormalTools = Bar2NormalTool.defaultOrder
         visibleAccessoryTools = Bar2AccessoryTool.defaultOrder
         visibleSqueezeTools = SqueezeTool.allCases
@@ -543,7 +581,8 @@ final class AppSettingsStore {
     }
 
     func canRemoveSqueezeTool(_ tool: SqueezeTool) -> Bool {
-        visibleSqueezeTools.count > 1 && visibleSqueezeTools.contains(tool)
+        // V181 (#4): mindestens vier Werkzeuge bleiben in der Werkzeugpalette.
+        visibleSqueezeTools.count > 4 && visibleSqueezeTools.contains(tool)
     }
 
     func removeSqueezeTool(_ tool: SqueezeTool) {

@@ -3112,18 +3112,50 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         return button
     }
 
-    private func installToolButtons(order: [SqueezeTool]) {
+    private func installToolButtons(order: [SqueezeTool], animated: Bool = false) {
         var existing = Dictionary(uniqueKeysWithValues: toolButtons)
         var next: [(SqueezeTool, RadialCircleButton)] = []
         for (index, tool) in order.enumerated() {
+            let isNew = existing[tool] == nil
             let button = existing.removeValue(forKey: tool) ?? makeToolButton(for: tool)
             button.tag = index
             button.accessibilityLabel = tool.accessibilityTitle
             next.append((tool, button))
             toolScrollClipView.addSubview(button)
+            if animated && isNew {
+                // V181 (#5): newly added Werkzeugpalette tools grow in instead of popping in.
+                button.layer.removeAllAnimations()
+                button.transform = CGAffineTransform(scaleX: 0.4, y: 0.4)
+                button.alpha = 0
+                button.isHidden = false
+                UIView.animate(withDuration: 0.26, delay: 0,
+                               usingSpringWithDamping: 0.72, initialSpringVelocity: 0.3,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    button.transform = .identity
+                    button.alpha = 1
+                }
+            }
         }
-        for (_, button) in existing {
-            button.removeFromSuperview()
+        let stale = Array(existing.values)
+        if animated && !stale.isEmpty {
+            // V181 (#5): Werkzeuge, die aus der Werkzeugpalette entfernt werden,
+            // schrumpfen weich weg statt hart zu verschwinden.
+            for button in stale {
+                button.layer.removeAllAnimations()
+                UIView.animate(withDuration: 0.18, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction]) {
+                    button.transform = CGAffineTransform(scaleX: 0.1, y: 0.1)
+                    button.alpha = 0
+                } completion: { _ in
+                    button.removeFromSuperview()
+                    button.transform = .identity
+                    button.alpha = 1
+                }
+            }
+        } else {
+            for (_, button) in existing {
+                button.removeFromSuperview()
+            }
         }
         toolButtons = next
         syncToolButtons()
@@ -3133,7 +3165,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     private func rebuildToolButtonsFromStore() {
         let desired = AppSettingsStore.shared.visibleSqueezeTools
         guard desired != toolButtons.map(\.0) else { return }
-        installToolButtons(order: desired)
+        installToolButtons(order: desired, animated: true)
         let geo = arcGeometry()
         let maxOffset = maxToolScrollOffset(for: geo)
         toolScrollArcOffset = max(0, min(toolScrollArcOffset, maxOffset))

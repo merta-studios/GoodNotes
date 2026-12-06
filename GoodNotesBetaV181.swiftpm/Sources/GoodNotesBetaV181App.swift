@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct GoodNotesBetaV175App: App {
+struct GoodNotesBetaV181App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
@@ -24,7 +24,12 @@ private final class NotebookHostViewController: UIViewController {
         DevConsoleTheater.startSession()
     }
 
-    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    // V181 (#11): The bottom edge must NOT defer the system gesture — iPadOS
+    // treated the app like a full-screen game and required two swipes to close
+    // (once to reveal the home indicator, once to leave). Keeping the side edges
+    // deferred preserves Pencil edge delivery; the bottom edge closes on a single
+    // pull again.
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { [.left, .right] }
     override var prefersStatusBarHidden: Bool { false }
 }
 
