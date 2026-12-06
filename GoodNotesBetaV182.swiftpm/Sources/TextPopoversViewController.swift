@@ -6753,7 +6753,7 @@ final class SettingsModalOverlayView: UIView {
         paletteQuickActionsScroll.contentSize = CGSize(width: w, height: h + 1)
 
         // Stiftwerkzeuge „Stifte“ Verwalten page (V182 #9)
-        var qy: CGFloat = 18
+        qy = 18
         let penHdrH = ceil(stylusToolsHeaderLabel.sizeThatFits(CGSize(width: listW - 8, height: 100)).height)
         stylusToolsHeaderLabel.frame = CGRect(x: pad + 4, y: qy, width: listW - 8, height: penHdrH)
         qy = stylusToolsHeaderLabel.frame.maxY + 18

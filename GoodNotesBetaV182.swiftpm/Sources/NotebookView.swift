@@ -34973,7 +34973,7 @@ private final class PullToAddPageCircleView: UIView {
 
         for layer in [ringTrack, ringProgress] {
             layer.fillColor = UIColor.clear.cgColor
-            layer.strokeCap = .round
+            layer.lineCap = .round
             layer.lineWidth = 5
             self.layer.addSublayer(layer)
         }

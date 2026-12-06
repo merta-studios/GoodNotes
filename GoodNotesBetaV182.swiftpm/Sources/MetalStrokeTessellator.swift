@@ -1405,7 +1405,8 @@ enum MetalStrokeTessellator {
         if curvePoints.count == 1 {
             return compileSinglePoint(
                 stroke: stroke, first: curvePoints[0], width: width, color: color,
-                alpha: alpha, layer: layer, isHighlighter: isHighlighter
+                alpha: alpha, layer: layer, isHighlighter: isHighlighter,
+                isPredictedTail: isPredictedTail
             )
         }
 
