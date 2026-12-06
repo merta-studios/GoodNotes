@@ -1,7 +1,4 @@
-# User-Nachricht V183 — Auftrag (Sicherung, wörtlich)
-
-> Gesichert am 2026-12-06, damit der Auftrag exakt erhalten bleibt und nichts
-> „geschätzt" wieder eingebaut wird. Maßgeblich für V183.
+# User-Nachricht V184 — Auftrag (wörtliche Sicherung)
 
 DIE ERSTEN ZWEI SACHEN DIE WIR SCHON EWIG MIT SCHLEPPEN UND DU EWIG NICHT BEHOBEN BEKOMMST:
 
@@ -31,10 +28,16 @@ ANDERE:
 
 	⁃	Ziehen um Seite hinzufügen: der Kreis soll sich nicht selbst am Rand da irgendwie voll werden ein Kreis herum wie eine Uhr sondern wie eine Flasche von oben gefüllt werden mit dem grünen der Kreis Rand. Und mach das Limit niedriger wie viel man extra Höhe hat um über Anfang und Ende des Dokuments zu kommen. Und über den Kreis soll ein Pfeil nach oben sein der nach oben zeigt und unter ihm eine Beschreibung stehen „Ziehen, um Seite hinzuzufügen“ wenn er sichtbar ist und sein Icon soll kein plus sondern wie das Icon von Bar 2 Seite hinzufügen Button sein
 
-Wichtig, falls du wieder meinen prompt verlierst und ihn nicht mehr genau hast. Das wäre wirklich ne Katastrophe, weil du dann irgendwie was wieder einbaust. Was du schätzt. Mach dir deshalb ne Sicherung von meiner Nachricht, damit du exakt die Aufträge hast du nicht wieder irgendwie was falsches machst
+	⁃	Beim Wechseln zwischen zwei Seiten mit der Zoom Ansicht bei der beide dieselbe Breite haben sollten sich die rücksprung Linien NICHT zurücksetzen. Fixen!
+
+	⁃	Mach es so in der Zoom Ansicht dass wenn man zwischen zwei Seiten ist dass die nicht an fokussierte Seite nicht sichtbar ist und man darauf nicht schreibt. Erst wenn die andere fokussiert wird sollen die Seiten in der Zoom Ansicht ein und ausgeblendet werden die sich abwechseln
+
+Wichtig, falls du wieder meinen prompt verlierst und ihn nicht mehr genau hast. Das wäre wirklich ne Katastrophe, weil du dann irgendwie was wieder einbaust. Mach dir deshalb ne Sicherung von meiner Nachricht, damit du exakt die Aufträge hast du nicht wieder irgendwie was falsches machst
 
 Danach VERSIONSAUFSTIEG, IPA Build, Pull Request, Merge, und mir den Release ipa senden.
 
 Und du solltest mir diese Frage beantworten: der Präzisionsradierer sollte eigentlich so sein dass er exakt nicht strokes radiert sondern wirklich absolut exakt eine Maske oder sowas rein schneidet. Wäre sowas möglich zu entwickeln? Ohne dass die Metal gpu Engine zu viel zu tun hat und es anfangt zu laggen? Beantworte mir das ehrlich
 
 Deine Antwort ist nicht das was ich hören wollte: nämlich ist ein Präzisionsradierer wirklich er schneidet eine Art Maske mit seinem exakten Kreis. Bei größeren Stift dicken werden immer noch die Linien einfach kürzer, statt wie als wenn der Radierer ein Loch in die Linie beißt. Antworte mir dieses Mal die Frage besser. Ändere noch nichts an den Radierern.
+
+Zusätzliche Anweisung aus der Folgemeldung: „Mach sofort alles vom letzten pull Request rückgängig und dann arbeite wieder normal, UND ZWAR DIESE LISTE AB:“ — Der Inhalt von PR #261 soll zurückgenommen werden, bevor die übrigen Punkte bearbeitet werden.

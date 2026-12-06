@@ -29,6 +29,7 @@ private final class PenToolsOverflowChevronButton: UIButton {
         chevronView.contentMode = .scaleAspectFit
         chevronView.isUserInteractionEnabled = false
         addSubview(chevronView)
+        updatePalette()
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         addGestureRecognizer(hover)
@@ -36,8 +37,16 @@ private final class PenToolsOverflowChevronButton: UIButton {
 
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
+    private func updatePalette() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        backgroundColor = dark ? UIColor.white.withAlphaComponent(0.88) : UIColor.black.withAlphaComponent(0.30)
+        layer.borderColor = (dark ? UIColor.black : UIColor.white).withAlphaComponent(0.18).cgColor
+        chevronView.tintColor = dark ? .black : .white
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        updatePalette()
         layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
         let iconSize: CGFloat = 12
         chevronView.frame = CGRect(x: (bounds.width - iconSize) * 0.5,
@@ -317,7 +326,7 @@ final class PenDockView: UIView {
     // Grow with the palette until 7.5 swatches; only then scroll.
     static func preferredWidth(colorCount: Int) -> CGFloat {
         let count = min(7.5, CGFloat(colorCount + (colorCount < 13 ? 1 : 0)))
-        return 387 + count * 37
+        return 391 + count * 37
     }
     func preferredWidth() -> CGFloat { Self.preferredWidth(colorCount: state.colors.count) }
 
@@ -380,10 +389,10 @@ final class PenDockView: UIView {
             }
         }
         if !overflowButton.isHidden {
-            let sideLen: CGFloat = 24
+            let sideLen: CGFloat = 28
             overflowButton.bounds = CGRect(x: 0, y: 0, width: sideLen, height: sideLen)
-            overflowButton.center = CGPoint(x: x + sideLen / 2 + 1, y: bounds.height * 0.5)
-            x += sideLen + 6
+            overflowButton.center = CGPoint(x: x + sideLen / 2 + 3, y: bounds.height * 0.5)
+            x += sideLen + 10
         }
         divider.frame = CGRect(x: x + 1, y: 7, width: 1, height: bounds.height - 14)
         x += 11
