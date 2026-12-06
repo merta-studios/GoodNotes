@@ -178,7 +178,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let extraEraserSwitches = (0..<3).map { _ in PencilSwitch() }
     private let extraEraserRows = (0..<3).map { _ in UIView() }
     private let lassoFilterHoverRow = UIView()
-    private let lassoResetButton = RoundedActionButton(frame: .zero)
     private let filterHeading = UILabel()
     private let filterLabel = UILabel()
     private let filterIcon = UIImageView()
@@ -246,8 +245,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for row in extraLassoRows { items.append(row) }
         items += [noteLassoLabel, noteLassoIcon, noteLassoSwitch, noteLassoRow,
                   imageLassoLabel, imageLassoIcon, imageLassoSwitch, imageLassoRow,
-                  textLassoLabel, textLassoIcon, textLassoSwitch, textLassoRow,
-                  lassoResetButton]
+                  textLassoLabel, textLassoIcon, textLassoSwitch, textLassoRow]
         return items
     }
     private var settingsItems: [UIView] {
@@ -1453,7 +1451,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var ownedRawOffset = CGPoint.zero
     private var pullToAddOverlay: PullToAddPageCircleView?
     /// V182 (#11): Raw overscroll (pt) beyond the bottom limit needed to fill the circle.
-    private let pullToAddActivationDistance: CGFloat = 96
+    private let pullToAddActivationDistance: CGFloat = 56
     private var ownedVelocity = CGPoint.zero
     private var ownedZoomVelocity: CGFloat = 0
     private var ownedTargetZoom: CGFloat = 1
@@ -4780,9 +4778,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoFilterSwitch.isOn = lassoIncludePen
         lassoFilterSwitch.accessibilityLabel = "Stift in Auswahl inbegriffen"
         lassoFilterSwitch.addTarget(self, action: #selector(changeLassoFilter(_:)), for: .valueChanged)
-        lassoResetButton.setLabel("Lassoeinstellungen zurücksetzen", destructive: true)
-        lassoResetButton.addTarget(self, action: #selector(confirmResetLasso(_:)), for: .touchUpInside)
-        popover.contentView.addSubview(lassoResetButton)
     }
     @objc private func selectLassoMode(_ sender: LassoModeChoice) {
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
@@ -4818,40 +4813,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoIncludePen = sender.isOn
         UserDefaults.standard.set(lassoIncludePen, forKey: "goodnotes.lassoIncludePen")
         updateLassoFilterLockState()
-    }
-    @objc private func confirmResetLasso(_ sender: AccessoryButton) {
-        buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
-        confirm("Lassoeinstellungen zurücksetzen", detail: "Das kann nicht rückgängig gemacht werden!") { [weak self] in
-            guard let self else { return }
-            self.lassoMode = .freehand
-            self.lassoIncludePen = true
-            for key in ["goodnotes.lassoMode", "goodnotes.lassoIncludePen",
-                        "goodnotes.closeLassoWhileDrawing", "goodnotes.lassoColor"] {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
-            self.lassoFilterSwitch.isOn = true
-            self.lassoIncludeNotes = true
-            self.noteLassoSwitch.isOn = true
-            UserDefaults.standard.removeObject(forKey: "goodnotes.lassoFilter.Notizzettel")
-            self.lassoIncludeImages = true
-            self.imageLassoSwitch.isOn = true
-            UserDefaults.standard.removeObject(forKey: "goodnotes.lassoFilter.Bilder")
-            self.lassoIncludeText = true
-            self.textLassoSwitch.isOn = true
-            UserDefaults.standard.removeObject(forKey: "goodnotes.lassoFilter.Text")
-            self.extraLassoFilters = [true, true, true]
-            for (index, toggle) in self.extraLassoSwitches.enumerated() {
-                toggle.isOn = true
-                UserDefaults.standard.removeObject(forKey:
-                    "goodnotes.lassoFilter.\(["Textmarker", "Buntstift", "Tape"][index])")
-            }
-            self.selectionOverlay.inkColor = Self.defaultLassoColor
-            self.lassoModeChoices.forEach { $0.setSelected($0.mode == .freehand) }
-            self.updateLassoFilterLockState()
-            self.updateLassoIcon()
-            self.syncSqueezeRingState()
-            self.closePopover()
-        }
     }
 
     @objc private func openModes(_ sender: EraserModeButton) {
@@ -5107,8 +5068,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 width: 180, height: 29)
             textLassoSwitch.frame = CGRect(x: width - 76 - contentRight,
                 y: contentTop + 460, width: 58, height: 34)
-            lassoResetButton.frame = CGRect(x: left, y: contentTop + 514,
-                width: width - 2 * left - contentRight, height: 42)
         }
         if animated {
             UIView.animate(withDuration: 0.52, delay: 0,
@@ -26953,8 +26912,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         for (button, kind) in [(clearPageButton, PopoverKind.controls),
-                               (resetEraserButton, .controls),
-                               (lassoResetButton, .lasso)] {
+                               (resetEraserButton, .controls)] {
             let point = button.convert(position, from: self)
             button.isPencilHovered = openPopover == kind && hoverActive && !shadowContact &&
                 button.bounds.contains(point)
@@ -34953,45 +34911,53 @@ private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewControll
 /// renderer. It is never converted to PencilKit until Pencil lift.
 
 
-/// V182 (#11): „Ziehen, um Seite hinzuzufügen“ — Kreis, der sich beim Ziehen
-/// über das Ende der letzten Seite hinaus füllt. Voller Kreis = Seite hinzufügen.
+/// V184 (Agent 11): „Ziehen, um Seite hinzuzufügen“ — Flaschen-Füllung statt Uhr-Ring.
+/// Oben ein Pfeil nach oben, darunter ein Kreis, der von unten mit Grün steigt,
+/// in der Mitte das Bar-2-Icon „Seite hinzufügen“, darunter die Beschreibung.
+/// Voller Kreis = Seite hinzufügen.
 private final class PullToAddPageCircleView: UIView {
-    private let ringTrack = CAShapeLayer()
-    private let ringProgress = CAShapeLayer()
-    private let plusView = UIImageView()
+    static let circleDiameter: CGFloat = 72
+    private let body = UIView()
+    private let liquid = UIView()
+    private let ring = CAShapeLayer()
+    private let arrowView = UIImageView()
+    private let iconView = UIImageView()
     private let hintLabel = UILabel()
-    private let fillView = UIView()
     private(set) var progress: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         accessibilityLabel = "Ziehen, um Seite hinzuzufügen"
-        fillView.backgroundColor = UIColor(white: 0.12, alpha: 0.72)
-        fillView.layer.cornerCurve = .continuous
-        addSubview(fillView)
 
-        for layer in [ringTrack, ringProgress] {
-            layer.fillColor = UIColor.clear.cgColor
-            layer.lineCap = .round
-            layer.lineWidth = 5
-            self.layer.addSublayer(layer)
-        }
-        ringTrack.strokeColor = UIColor.white.withAlphaComponent(0.28).cgColor
-        ringProgress.strokeColor = UIColor.systemGreen.cgColor
-        ringProgress.strokeEnd = 0
+        body.layer.cornerCurve = .continuous
+        body.layer.masksToBounds = true
+        body.backgroundColor = UIColor(white: 0.12, alpha: 0.6)
+        addSubview(body)
+        liquid.backgroundColor = UIColor.systemGreen
+        body.addSubview(liquid)
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)
-        plusView.image = UIImage(systemName: "arrow.up", withConfiguration: cfg)
-        plusView.tintColor = .white
-        plusView.contentMode = .scaleAspectFit
-        plusView.isUserInteractionEnabled = false
-        addSubview(plusView)
+        ring.fillColor = UIColor.clear.cgColor
+        ring.strokeColor = UIColor.white.withAlphaComponent(0.35).cgColor
+        ring.lineWidth = 2
+        layer.addSublayer(ring)
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        arrowView.image = UIImage(systemName: "arrow.up", withConfiguration: cfg)
+        arrowView.tintColor = .white
+        arrowView.contentMode = .scaleAspectFit
+        addSubview(arrowView)
+
+        iconView.contentMode = .scaleAspectFit
+        body.addSubview(iconView)
+
         hintLabel.text = "Ziehen, um Seite hinzuzufügen"
-        hintLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        hintLabel.font = AppTheme.futuraDemi(12)
         hintLabel.textColor = .white
         hintLabel.textAlignment = .center
         hintLabel.numberOfLines = 1
+        hintLabel.adjustsFontSizeToFitWidth = true
+        hintLabel.minimumScaleFactor = 0.8
         addSubview(hintLabel)
         setProgress(0)
     }
@@ -35000,33 +34966,32 @@ private final class PullToAddPageCircleView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        fillView.frame = CGRect(x: 28, y: 26, width: 72, height: 72)
-        fillView.layer.cornerRadius = 36
-        let inset: CGFloat = 29
-        let rect = CGRect(x: inset, y: inset - 3, width: 70, height: 70)
-        let center = CGPoint(x: bounds.midX, y: 62)
-        let radius = min(rect.width, rect.height) / 2
-        let path = UIBezierPath(arcCenter: center, radius: radius,
-                                startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
-        ringTrack.path = path.cgPath
-        ringProgress.path = path.cgPath
-        plusView.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
-        plusView.center = CGPoint(x: center.x, y: 13)
-        hintLabel.frame = CGRect(x: 0, y: 102, width: bounds.width, height: 20)
+        let d = Self.circleDiameter
+        let cx = bounds.midX
+        let top: CGFloat = 26          // Platz für den Pfeil oben
+        body.frame = CGRect(x: cx - d / 2, y: top, width: d, height: d)
+        body.layer.cornerRadius = d / 2
+        ring.path = UIBezierPath(ovalIn: body.frame).cgPath
+        arrowView.frame = CGRect(x: cx - 10, y: 2, width: 20, height: 20)
+        iconView.frame = CGRect(x: (d - 34) / 2, y: (d - 34) / 2, width: 34, height: 34)
+        hintLabel.frame = CGRect(x: 0, y: top + d + 8, width: bounds.width, height: 18)
+        applyLiquid()
+    }
+
+    private func applyLiquid() {
+        let d = Self.circleDiameter
+        let h = d * progress
+        liquid.frame = CGRect(x: 0, y: d - h, width: d, height: h)
     }
 
     func setProgress(_ value: CGFloat) {
         progress = min(1, max(0, value))
-        ringProgress.strokeEnd = 0
-        fillView.layer.mask = {
-            let mask = CALayer()
-            let h = fillView.bounds.height * progress
-            mask.frame = CGRect(x: 0, y: fillView.bounds.height - h, width: fillView.bounds.width, height: h)
-            return mask
-        }()
-        plusView.tintColor = progress >= 1 ? UIColor.systemGreen : .white
-        fillView.backgroundColor = progress >= 1
-            ? UIColor.systemGreen.withAlphaComponent(0.22)
-            : UIColor(white: 0.12, alpha: 0.72)
+        applyLiquid()
+        let full = progress >= 1
+        // Bar-2-Icon wie im Button „Seite hinzufügen“: Farbe bei voll, sonst monochrom.
+        iconView.image = BlattwerkArtwork.image("B01AddPage", selected: full,
+                                                traits: traitCollection)
+        arrowView.tintColor = full ? UIColor.systemGreen : .white
+        ring.strokeColor = (full ? UIColor.systemGreen : UIColor.white.withAlphaComponent(0.35)).cgColor
     }
 }
