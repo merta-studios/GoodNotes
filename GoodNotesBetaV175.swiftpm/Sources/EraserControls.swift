@@ -507,6 +507,17 @@ final class EraserSizeButton: UIButton {
 // The body's white outline and the triangular tail are one continuous
 // speech-bubble shape; the tail points toward its source button.
 final class BubbleScrollView: UIScrollView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // V180: deliver touches to content (buttons) immediately instead of
+        // holding them until a scroll can be ruled out. `touchesShouldCancel`
+        // already re-grabs touches that turn into drags on buttons, and the
+        // default `delaysContentTouches = true` is exactly why settings and
+        // popover buttons felt like they reacted too late.
+        delaysContentTouches = false
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
     override func touchesShouldCancel(in view: UIView) -> Bool {
         // V103 (#12): Never hijack sliders, switches, or pickers, while ALWAYS allowing
         // drags starting on `UIButton`/`AccessoryButton` to scroll smoothly!

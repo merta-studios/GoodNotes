@@ -408,6 +408,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var sidebarTransitionTargetDocOriginX: CGFloat = 0
     private var sidebarTransitionStartDocOriginY: CGFloat = 0
     private var canvasLayoutSidebarWidth: CGFloat = -1
+    private var activeCapacitiveStylusTouchStartTime: CFTimeInterval = 0
     private let readOnlyLabel = UILabel()
     private var isReadOnlyMode = false
     private var animatingReadOnlyMode = false
@@ -425,6 +426,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let accessoryOverflowButton = Bar2OverflowChevronButton(kindLabel: "Zubehör")
     private var activeTempNormalTool: Bar2NormalTool?
     private var activeTempAccessories: [Bar2AccessoryTool] = []
+    /// V180 (#8): snapshot of the last visible sets so settings changes can
+    /// animate out the tools that were just removed from Bar 2.
+    private var lastKnownVisibleNormalTools: [Bar2NormalTool] = Bar2NormalTool.defaultOrder
+    private var lastKnownVisibleAccessoryTools: [Bar2AccessoryTool] = Bar2AccessoryTool.defaultOrder
     private var tempOverflowAnimEpoch: UInt64 = 0
     private var bar2ToolbarObserver: NSObjectProtocol?
     private var settingsObserver: NSObjectProtocol?
@@ -1467,6 +1472,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let fountainHoverForce: CGFloat = 0
     private let brushHoverForce: CGFloat = 0
     private var previewTargetVisible = false
+    private var hoverFadeInInFlight = false
     private var shadowTargetVisible = false
     private var hoverExpiry: Timer?
     private var shadowContact = false
@@ -2759,6 +2765,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.shadowContact = contacting
             if contacting && touch.phase == .began {
                 if #available(iOS 17.5, *),
+                   AppSettingsStore.shared.pencilProHapticsEnabled,
                    touch.view?.isDescendant(of: self.barContainer) == true ||
                    touch.view?.isDescendant(of: self.floatingBar) == true ||
                    touch.view?.isDescendant(of: self.historyBar) == true {
@@ -2949,6 +2956,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                               y: button.bounds.midY), to: self)
         if wasPencil {
             AppSettingsStore.shared.recordApplePencilInputIfNeeded()
+            guard AppSettingsStore.shared.pencilProHapticsEnabled else { return }
             if #available(iOS 17.5, *) {
                 // The view-bound selection generator only addresses selection UI;
                 // Pencil Pro contact needs a canvas feedback event at the tip.
@@ -2973,6 +2981,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard !isAnyToolbarScrolling else { return }
         if pencil {
             AppSettingsStore.shared.recordApplePencilInputIfNeeded()
+            guard AppSettingsStore.shared.pencilProHapticsEnabled else { return }
             let location = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self)
             if #available(iOS 17.5, *) {
                 canvasFeedback.pathCompleted(at: location)
@@ -3193,6 +3202,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard now - lastCanvasSnapFeedbackTime >= minInterval else { return }
         lastCanvasSnapFeedbackTime = now
         if isPencil {
+            guard AppSettingsStore.shared.pencilProHapticsEnabled else { return }
             if #available(iOS 17.5, *) {
                 if pathCompleted {
                     canvasFeedback.pathCompleted(at: location)
@@ -3971,7 +3981,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         squeezeRing.onUndo = { [weak self] wasPencil in
             guard let self, !self.undoStack.isEmpty else { return }
-            if wasPencil, #available(iOS 17.5, *) {
+            if wasPencil, AppSettingsStore.shared.pencilProHapticsEnabled,
+               #available(iOS 17.5, *) {
                 let pt = self.squeezeRing.convert(CGPoint(x: self.squeezeRing.bounds.midX,
                                                           y: self.squeezeRing.bounds.midY), to: self)
                 self.canvasFeedback.alignmentOccurred(at: pt)
@@ -3983,7 +3994,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         squeezeRing.onSelectTool = { [weak self] squeezeTool, wasPencil in
             guard let self else { return }
-            if wasPencil, #available(iOS 17.5, *) {
+            if wasPencil, AppSettingsStore.shared.pencilProHapticsEnabled,
+               #available(iOS 17.5, *) {
                 let pt = self.squeezeRing.convert(CGPoint(x: self.squeezeRing.bounds.midX,
                                                           y: self.squeezeRing.bounds.midY), to: self)
                 self.canvasFeedback.alignmentOccurred(at: pt)
@@ -5617,7 +5629,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             (scrubRedoMode ? redoButton : undoButton).isScrubbing = true
             undoTimeline.isHidden = false
             layoutUndoTimeline()
-            if scrubIsPencil, #available(iOS 17.5, *) { canvasFeedback.prepare() }
+            if scrubIsPencil, AppSettingsStore.shared.pencilProHapticsEnabled,
+               #available(iOS 17.5, *) { canvasFeedback.prepare() }
             else { legacyFeedback.prepare() }
             fallthrough
         case .changed:
@@ -5660,7 +5673,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let barScreen = historyBar.convert(historyBar.bounds, to: self)
             for step in stride(from: previousCount + (count > previousCount ? 1 : -1),
                                through: count, by: count > previousCount ? 1 : -1) where step > 0 {
-                if scrubIsPencil, #available(iOS 17.5, *) {
+                if scrubIsPencil, AppSettingsStore.shared.pencilProHapticsEnabled,
+                   #available(iOS 17.5, *) {
                     canvasFeedback.alignmentOccurred(at: CGPoint(x: barScreen.midX,
                         y: barScreen.minY + CGFloat(step) * 46 + 23))
                     canvasFeedback.prepare()
@@ -13550,7 +13564,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 else if options.activeColor == to { options.activeColor = from }
             }
             self.penDock.moveSwatch(from: from, to: to)
-            if button.wasPressedByPencil, #available(iOS 17.5, *) {
+            if button.wasPressedByPencil, AppSettingsStore.shared.pencilProHapticsEnabled,
+               #available(iOS 17.5, *) {
                 self.canvasFeedback.alignmentOccurred(at: button.convert(
                     CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self))
                 self.canvasFeedback.prepare()
@@ -14202,8 +14217,38 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var appearing: [UIView] = []
         var disappearing: [UIView] = []
 
+        // V180 (#8): tools removed from the visible toolbar in settings now
+        // shrink+fade out instead of popping out instantly.
+        if fromSettingsChange {
+            for t in lastKnownVisibleNormalTools where !store.visibleNormalTools.contains(t) {
+                if desiredTempNormal == t { continue }
+                let (btn, hover) = normalToolViewPair(t)
+                if btn.isHidden { continue }
+                btn.layer.removeAllAnimations()
+                btn.isHidden = false
+                btn.transform = .identity
+                btn.alpha = 1
+                hover.isHidden = true
+                disappearing.append(btn)
+            }
+            for a in lastKnownVisibleAccessoryTools where !store.visibleAccessoryTools.contains(a) {
+                if desiredTempAcc.contains(a) { continue }
+                let (btn, hover, tile) = accessoryViewPair(a)
+                if btn.isHidden { continue }
+                btn.layer.removeAllAnimations()
+                btn.isHidden = false
+                btn.transform = .identity
+                btn.alpha = 1
+                hover.isHidden = true
+                tile?.isHidden = true
+                disappearing.append(btn)
+            }
+        }
+
         for t in Bar2NormalTool.allCases {
             let (btn, hover) = normalToolViewPair(t)
+            let alreadyDisappearing = disappearing.contains { $0 === btn }
+            if alreadyDisappearing { continue }
             let isVisible = store.visibleNormalTools.contains(t) || desiredTempNormal == t
             let wasTemp = (prevTempNormal == t) && !store.visibleNormalTools.contains(t)
             let nowTemp = (desiredTempNormal == t)
@@ -14232,6 +14277,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         for a in Bar2AccessoryTool.allCases {
             let (btn, hover, tile) = accessoryViewPair(a)
+            let alreadyDisappearing = disappearing.contains { $0 === btn }
+            if alreadyDisappearing { continue }
             let isVisible = store.visibleAccessoryTools.contains(a) || desiredTempAcc.contains(a)
             let wasTemp = prevTempAcc.contains(a) && !store.visibleAccessoryTools.contains(a)
             let nowTemp = desiredTempAcc.contains(a)
@@ -14261,6 +14308,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
 
+        lastKnownVisibleNormalTools = store.visibleNormalTools
+        lastKnownVisibleAccessoryTools = store.visibleAccessoryTools
         return (appearing, disappearing)
     }
 
@@ -14282,14 +14331,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         for v in appearing {
-            v.transform = CGAffineTransform(scaleX: 0.08, y: 0.08)
+            // V180: never overshoot past full size during the appear — the
+            // previous spring (damping 0.80) grew temp accessory tools
+            // (Zoom View / Lineal / Zeitmesser) visibly beyond 100%.
+            v.transform = CGAffineTransform(scaleX: 0.55, y: 0.55)
             v.alpha = 0
             v.isHidden = false
         }
         if !appearing.isEmpty {
-            UIView.animate(withDuration: 0.28, delay: 0,
-                           usingSpringWithDamping: 0.80, initialSpringVelocity: 0.25,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
                 for v in appearing {
                     v.transform = .identity
                     v.alpha = 1
@@ -15752,7 +15803,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let orderedAccessories = bar2Store.visibleAccessoryTools + activeTempAccessories
         let showNormalOverflow = !bar2Store.removedNormalTools.isEmpty
         let showAccessoryOverflow = !bar2Store.removedAccessoryTools.isEmpty
-        let overflowSide: CGFloat = 34
+        let overflowSide: CGFloat = 28
         if !isReadOnlyMode {
             normalOverflowButton.isHidden = !showNormalOverflow
             accessoryOverflowButton.isHidden = !showAccessoryOverflow
@@ -17952,7 +18003,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         UIView.performWithoutAnimation {
-            fingerScrollView.contentInset = UIEdgeInsets(top: 10000, left: 10000, bottom: 10000, right: 10000)
             fingerScrollView.frame = canvasRect
             fingerScrollView.minimumZoomScale = 0.15
             fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
@@ -17989,12 +18039,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         CATransaction.commit()
         let settledOffset = fingerScrollView.contentOffset
-        let settledDocOrigin = CGPoint(x: canvasRect.minX - settledOffset.x,
-                                       y: canvasRect.minY - settledOffset.y)
-        pan = CGPoint(
-            x: (settledDocOrigin.x + docSize.width * currentZoom * 0.5) - canvasRect.midX,
-            y: (settledDocOrigin.y + docSize.height * currentZoom * 0.5) - canvasRect.midY)
-        gesturePan = pan
         let targetFrame = pageFrame(forScrollOffset: settledOffset, zoomScale: currentZoom)
         lastFingerCanvasRect = canvasRect
         lastFingerContentSize = docSize
@@ -20786,6 +20830,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if metalPresTrackDisplayLink != nil {
             // The CA/bounce follower is the single source of truth this frame.
         } else if isFingerNavigationActive {
+            return livePageScreenFrame()
+        } else if sidebarTransitionLink != nil {
+            // V180: During the sidebar glide the CADisplayLink moves the paper via
+            // `fingerScrollView.frame` + `contentOffset` each tick. The model
+            // `pan` can hold a clamped/derived value, so use the live scroll
+            // state as the single source of truth — contents and text boxes
+            // otherwise slide wrong while the sheet moves correctly.
             return livePageScreenFrame()
         }
         guard isSettlingKinematics else { return pageFrame }
@@ -24761,6 +24812,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V99 (#7): Completely block all background canvas & tool touches while any large modal window is open.
         if hasActiveModalWindow { return }
+        let totalNonPalmDirect = event?.allTouches?.filter {
+            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled &&
+            !CapacitiveTouchClassifier.isPalm($0, allTouches: event?.allTouches, activeStylusTouch: nil)
+        }.count ?? touches.filter { $0.type == .direct }.count
+        if totalNonPalmDirect >= 2,
+           let capTouch = activeCapacitiveStylusTouch,
+           (CACurrentMediaTime() - activeCapacitiveStylusTouchStartTime) < 0.14 {
+            // Finger 1 arrived slightly before Finger 2 in `.otherStylus` mode;
+            // promote both touches to 2-finger navigation instead of drawing a stray dot.
+            finishTouches([capTouch], event: event, cancelled: true)
+            activeCapacitiveStylusTouch = nil
+            updateGlobalPencilLock()
+            if !fingers.isEmpty {
+                gestureHadMultipleFingers = true
+            }
+            if let downPt = Optional(capTouch.location(in: self)) {
+                fingerDown[capTouch] = downPt
+                fingers[capTouch] = downPt
+            }
+        }
         for touch in touches.sorted(by: {
             let lhsStylus = ($0.type == .pencil) || CapacitiveTouchClassifier.isStylusOrPencil(
                 $0, allTouches: event?.allTouches, activeStylusTouch: activeCapacitiveStylusTouch)
@@ -24776,6 +24847,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     AppSettingsStore.shared.recordApplePencilInputIfNeeded()
                 } else {
                     activeCapacitiveStylusTouch = touch
+                    activeCapacitiveStylusTouchStartTime = CACurrentMediaTime()
                 }
                 if consumedWindowTouches.contains(touch) { continue }
                 let location = touch.location(in: self)
@@ -26238,23 +26310,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : containsPage(previewPosition)
         let nowHover = CACurrentMediaTime()
         let fastStrokeElapsed = nowHover - lastNonEraserPencilEndTime
+        // V180: Preview hysteresis — show at <= 45 pt/s, keep visible until > 75 pt/s.
+        // Starting from a hidden state the preview only reappears once the hover
+        // is clearly slow; once visible it survives moderate motion and only
+        // drops out at genuinely fast motion. This kills the frame-to-frame
+        // flicker at the threshold boundary.
+        let previewSpeedAllowed = previewTargetVisible
+            ? airborneHoverSpeedPtPerSec <= 75
+            : airborneHoverSpeedPtPerSec <= 45
         if airborneHoverSpeedPtPerSec <= 45 && hoverActive && lastAirborneStillTime == 0 {
             lastAirborneStillTime = nowHover
         }
         let settledDuration = lastAirborneStillTime > 0 ? (nowHover - lastAirborneStillTime) : 0
         let inFastStrokeCooldown = preparedTool == nil && tool != .lasso && tool != .eraser &&
-            (fastStrokeElapsed < 0.45 ||
-             (fastStrokeElapsed < 1.15 && (airborneHoverSpeedPtPerSec > 50 || settledDuration < 0.14)))
+            fastStrokeElapsed < 1.15 &&
+            (airborneHoverSpeedPtPerSec > 55 || settledDuration < 0.10)
         let anyCanvasDrawTouch = activePencil != nil || activeFormsTouch != nil ||
             activeTableDrawTouch != nil || activeStickyNoteDrawTouch != nil ||
             lassoTouch != nil || transformTouch != nil
         let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
             !suppressPreview && !inFastStrokeCooldown && allowedPreviewSurface &&
+            previewSpeedAllowed &&
             ((activePencil != nil && tool == .eraser) ||
              (hoverPreviewEnabled && hoverActive && !anyCanvasDrawTouch))
-        if inFastStrokeCooldown && hoverPreviewEnabled && hoverActive && !suppressPreview && !anyCanvasDrawTouch && allowedPreviewSurface && airborneHoverSpeedPtPerSec <= 50 {
+        if inFastStrokeCooldown && hoverPreviewEnabled && hoverActive && !suppressPreview && !anyCanvasDrawTouch && allowedPreviewSurface && airborneHoverSpeedPtPerSec <= 55 {
             if hoverRevealWorkItem == nil {
-                let delay = max(0.05, min(0.24, max(0.45 - fastStrokeElapsed, 0.14 - settledDuration)))
+                let delay = max(0.05, min(0.20, max(0.30 - fastStrokeElapsed, 0.10 - settledDuration)))
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.hoverRevealWorkItem = nil
@@ -26338,17 +26419,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Keep the last drawn preview in place while fading OUT, EXCEPT when actively
         // drawing/suppressing or during rapid consecutive strokes where any fade-out leaks!
         if ((suppressPreview || inFastStrokeCooldown || (isZoomViewActive && !inZoomArea) || anyCanvasDrawTouch) && !showPreview) {
+            // V180: Snap to zero — never a lingering fade while drawing or fast-moving.
             previewOverlay.layer.removeAllAnimations()
             previewOverlay.alpha = 0
             previewTargetVisible = false
+            hoverFadeInInFlight = false
         } else if showPreview {
-            previewOverlay.layer.removeAllAnimations()
-            previewOverlay.alpha = 1
             previewTargetVisible = true
-        } else if previewTargetVisible != showPreview {
-            previewTargetVisible = showPreview
-            UIView.animate(withDuration: 0.22,
-                           delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            if previewOverlay.alpha < 0.999 && !hoverFadeInInFlight {
+                // V180: Quick, smooth fade-in (no hard 0 -> 1 jump, no delayed reveal).
+                hoverFadeInInFlight = true
+                UIView.animate(withDuration: 0.12, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                    self.previewOverlay.alpha = 1
+                } completion: { _ in
+                    self.hoverFadeInInFlight = false
+                }
+            }
+        } else if previewTargetVisible || previewOverlay.alpha > 0.001 {
+            // V180: Gentle fade-out when the hover simply left the surface.
+            previewTargetVisible = false
+            hoverFadeInInFlight = false
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction]) {
                 self.previewOverlay.alpha = 0
             }
         }
@@ -26451,7 +26544,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             button.isPencilHovered = hoverActive && !button.isHidden &&
                 !selectionBar.isHidden && button.bounds.contains(point)
         }
-        if enteringTool, #available(iOS 17.5, *) { canvasFeedback.prepare() }
+        if enteringTool, AppSettingsStore.shared.pencilProHapticsEnabled,
+           #available(iOS 17.5, *) { canvasFeedback.prepare() }
 
         // Do not gate the shadow on a NONZERO roll: a perfectly upright
         // Pencil Pro reports zero roll and otherwise loses its shadow forever.
@@ -26952,6 +27046,7 @@ extension NotebookView: UIPencilInteractionDelegate {
     }
 
     private func squeezeFeedback(pencil: Bool) {
+        guard !pencil || AppSettingsStore.shared.pencilProHapticsEnabled else { return }
         if pencil, #available(iOS 17.5, *) {
             let pt = squeezeRing.convert(CGPoint(x: squeezeRing.bounds.midX,
                                                  y: squeezeRing.bounds.midY), to: self)
@@ -26991,7 +27086,8 @@ extension NotebookView: UIPencilInteractionDelegate {
         squeezeScrubOriginal = page.strokes
         squeezeScrubRedoMode = isRedo
         squeezeScrubStep = 0
-        if #available(iOS 17.5, *) { canvasFeedback.prepare() }
+        if AppSettingsStore.shared.pencilProHapticsEnabled,
+           #available(iOS 17.5, *) { canvasFeedback.prepare() }
         legacyFeedback.prepare()
     }
 
@@ -27444,14 +27540,14 @@ private final class Bar2OverflowChevronButton: UIButton {
     init(kindLabel: String) {
         super.init(frame: .zero)
         accessibilityLabel = kindLabel + " öffnen"
-        backgroundColor = AppTheme.modeRest
+        backgroundColor = UIColor.black.withAlphaComponent(0.30)
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.5
-        layer.borderColor = AppTheme.border.cgColor
+        layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
+        let cfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
         chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: cfg)
-        chevronView.tintColor = AppTheme.ink
+        chevronView.tintColor = .white
         chevronView.contentMode = .scaleAspectFit
         chevronView.isUserInteractionEnabled = false
         addSubview(chevronView)
@@ -27468,7 +27564,7 @@ private final class Bar2OverflowChevronButton: UIButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
-        let iconSize: CGFloat = 14
+        let iconSize: CGFloat = 12
         chevronView.frame = CGRect(
             x: (bounds.width - iconSize) * 0.5,
             y: (bounds.height - iconSize) * 0.5 + 0.5,
@@ -27502,15 +27598,15 @@ private final class Bar2OverflowChevronButton: UIButton {
     private func updateVisual(animated: Bool) {
         let active = isHighlighted || isHovering
         let targetBg: UIColor = isHighlighted
-            ? AppTheme.pressed
-            : (isHovering ? AppTheme.toolHover : AppTheme.modeRest)
+            ? UIColor.black.withAlphaComponent(0.45)
+            : (isHovering ? UIColor.black.withAlphaComponent(0.38) : UIColor.black.withAlphaComponent(0.30))
         let targetScale: CGFloat = isHighlighted ? 0.94 : (isHovering ? 1.06 : 1.0)
         let apply = {
             self.backgroundColor = targetBg
-            self.layer.borderColor = AppTheme.border.cgColor
+            self.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
             self.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
-            self.chevronView.tintColor = AppTheme.ink
-            self.chevronView.alpha = active ? 1.0 : 0.85
+            self.chevronView.tintColor = .white
+            self.chevronView.alpha = active ? 1.0 : 0.92
         }
         if animated {
             UIView.animate(withDuration: 0.16, delay: 0,
@@ -29973,7 +30069,8 @@ extension NotebookView: UITextViewDelegate {
         }
         if isDeleting != tableDeleteHapticActive {
             tableDeleteHapticActive = isDeleting
-            if #available(iOS 17.5, *) {
+            if AppSettingsStore.shared.pencilProHapticsEnabled,
+               #available(iOS 17.5, *) {
                 canvasFeedback.alignmentOccurred(at: badgePt ?? loc)
             } else {
                 legacyFeedback.selectionChanged()
@@ -33694,6 +33791,49 @@ extension NotebookView: UITextViewDelegate {
         animatePageCountTransition(snapshot: snap, removing: false)
     }
 
+    /// V180 (#12): Close a Bar 1 tab — the tab fades out via transparency and
+    /// the remaining tabs slide from right to left into their new positions.
+    /// At least one tab always remains. If the closed tab was active, the
+    /// neighbor to the right (or to the left at the end) becomes active.
+    private func closeBar1Tab(_ tabID: UUID) {
+        guard bar1Tabs.count > 1,
+              let idx = bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        let wasActive = (tabID == activeBar1TabID)
+        bar1Tabs.remove(at: idx)
+        let closing = bar1TabViews[idx]
+        bar1TabViews.remove(at: idx)
+        let dividerIdx = idx == 0 ? 0 : idx - 1
+        if bar1TabDividers.indices.contains(dividerIdx) {
+            bar1TabDividers.remove(at: dividerIdx).removeFromSuperview()
+        }
+        if wasActive {
+            let newIdx = min(idx, bar1Tabs.count - 1)
+            activeBar1TabID = bar1Tabs[newIdx].id
+            applyBar1TabState(bar1Tabs[newIdx])
+        }
+        let showClose = bar1Tabs.count > 1
+        for v in bar1TabViews {
+            v.isActive = (v.itemID == activeBar1TabID)
+            v.showsCloseButton = showClose
+        }
+        let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
+        let tabH: CGFloat = min(34, max(26, upperHeight - 4))
+        UIView.animate(withDuration: 0.20, delay: 0,
+                       options: [.curveEaseIn, .allowUserInteraction]) {
+            closing.alpha = 0
+        } completion: { _ in
+            closing.removeFromSuperview()
+        }
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                       options: [.allowUserInteraction]) {
+            self.layoutBar1Tabs(tabHeight: tabH)
+            if let activeView = self.bar1TabViews.first(where: { $0.itemID == self.activeBar1TabID }) {
+                self.bar1TabsScrollView.scrollRectToVisible(activeView.frame.insetBy(dx: -16, dy: 0), animated: false)
+            }
+        }
+    }
+
     private func rebuildBar1TabViews() {
         for v in bar1TabViews { v.removeFromSuperview() }
         bar1TabViews.removeAll()
@@ -33705,12 +33845,21 @@ extension NotebookView: UITextViewDelegate {
             let tab = Bar1TabControl(itemID: item.id, title: item.title,
                                      isActive: isActive,
                                      showsCloseButton: showClose)
-            tab.onTapBody = isActive ? { [weak self] control, wasPencil in
+            tab.onTapBody = { [weak self] control, wasPencil in
                 guard let self, !self.isAnyToolbarScrolling else { return }
-                self.interactionFeedback(control, pencil: wasPencil)
-                self.presentBar1TabMenu(for: control.itemID, from: control)
-            } : nil
-            tab.onTapClose = nil
+                if control.itemID == self.activeBar1TabID {
+                    self.interactionFeedback(control, pencil: wasPencil)
+                    self.presentBar1TabMenu(for: control.itemID, from: control)
+                } else {
+                    self.interactionFeedback(control, pencil: wasPencil)
+                    self.switchBar1Tab(to: control.itemID)
+                }
+            }
+            tab.onTapClose = { [weak self] control, sourceView, wasPencil in
+                guard let self, !self.isAnyToolbarScrolling else { return }
+                self.interactionFeedback(sourceView, pencil: wasPencil)
+                self.closeBar1Tab(control.itemID)
+            }
             tab.onTapArrow = { [weak self] control, arrowBtn, wasPencil in
                 guard let self, !self.isAnyToolbarScrolling else { return }
                 self.interactionFeedback(arrowBtn, pencil: wasPencil)
@@ -33909,6 +34058,24 @@ extension NotebookView: UITextViewDelegate {
 
 /// Interactive Bar 1 tab view: uniform width, background-free when inactive, downward
 /// chevron button (black on hover & click, no background hubbel), and non-destructive X/body.
+/// V180 (#12): Small controls inside Bar 1 tabs get an expanded (>= 32pt)
+/// hit region so they are reliably tappable without enlarging their visual size.
+private final class ExpandedTabButton: UIButton {
+    var hitInset: CGFloat = 10
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -hitInset, dy: -hitInset).contains(point)
+    }
+}
+
+private final class ExpandedHitAccessoryButton: AccessoryButton {
+    var hitInset: CGFloat = 10
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -hitInset, dy: -hitInset).contains(point)
+    }
+}
+
 private final class Bar1TabControl: UIControl {
     let itemID: UUID
     var isActive: Bool {
@@ -33931,8 +34098,8 @@ private final class Bar1TabControl: UIControl {
     private let shapeLayer = CAShapeLayer()
     private let bodyHighlightLayer = CAShapeLayer()
     private let titleLabel = UILabel()
-    private let arrowButton = UIButton(type: .custom)
-    private let closeButton = AccessoryButton(type: .custom)
+    private let arrowButton = ExpandedTabButton(type: .custom)
+    private let closeButton = ExpandedHitAccessoryButton(type: .custom)
     private var lastTouchWasPencil = false
     private var isBodyHovered = false
     private var isBodyPressed = false
