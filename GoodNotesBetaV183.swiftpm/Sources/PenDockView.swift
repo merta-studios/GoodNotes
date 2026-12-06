@@ -29,10 +29,7 @@ private final class PenToolsOverflowChevronButton: UIButton {
         chevronView.contentMode = .scaleAspectFit
         chevronView.isUserInteractionEnabled = false
         addSubview(chevronView)
-        let dark = traitCollection.userInterfaceStyle == .dark
-        backgroundColor = dark ? UIColor.white.withAlphaComponent(0.88) : UIColor.black.withAlphaComponent(0.30)
-        layer.borderColor = (dark ? UIColor.black : UIColor.white).withAlphaComponent(0.18).cgColor
-        chevronView.tintColor = dark ? .black : .white
+        updatePalette()
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         addGestureRecognizer(hover)
@@ -40,8 +37,7 @@ private final class PenToolsOverflowChevronButton: UIButton {
 
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
+    private func updatePalette() {
         let dark = traitCollection.userInterfaceStyle == .dark
         backgroundColor = dark ? UIColor.white.withAlphaComponent(0.88) : UIColor.black.withAlphaComponent(0.30)
         layer.borderColor = (dark ? UIColor.black : UIColor.white).withAlphaComponent(0.18).cgColor
@@ -50,6 +46,7 @@ private final class PenToolsOverflowChevronButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        updatePalette()
         layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
         let iconSize: CGFloat = 12
         chevronView.frame = CGRect(x: (bounds.width - iconSize) * 0.5,

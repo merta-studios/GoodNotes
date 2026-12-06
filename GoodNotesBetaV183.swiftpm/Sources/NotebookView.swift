@@ -12430,6 +12430,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return result
     }
 
+    private func stopSidebarTransition() {
+        sidebarTransitionLink?.invalidate()
+        sidebarTransitionLink = nil
+    }
+
     private func toggleSidebar() {
         if !isSidebarOpen {
             dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
