@@ -13,6 +13,20 @@ enum PenFamily: String, CaseIterable, Codable {
         case .shape: return "Draw Shape"
         }
     }
+    /// V182 (#9): Label shown inside the „Stiftwerkzeuge“ settings list („Stift“, not „Haupt Stift“).
+    var listTitle: String { self == .main ? "Stift" : title }
+
+    /// V182 (#9): Full name used by the Bar 3 „Stifte“ overflow window.
+    var overflowAsset: String {
+        switch self {
+        case .main: return "BWBallpoint"
+        case .marker: return "BWHighlighter"
+        case .pencil: return "BWPencil"
+        case .tape: return "BWTape"
+        case .shape: return "BWDrawShape"
+        }
+    }
+
     var drawingTool: DrawingTool {
         switch self {
         case .main: return .fineliner

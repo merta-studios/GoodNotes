@@ -383,6 +383,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var exportInvisibleAnchor: UIView?
     private var pendingExportTempDir: URL?
     private var exportSessionCancelled = false
+    /// V182 (#6): Zeitpunkt des Export-Starts — der Lade-Screen bleibt mindestens
+    /// `exportProgressMinimumDuration` sichtbar (sonst sieht man ihn bei schnellen
+    /// 1-Seiten-Exporten nie).
+    private var exportSessionStartTime: CFTimeInterval = 0
     /// V103 (#15): Active floating side-flyout submenu ("Umwandeln" -> Text/Mathe) & Convert modal.
     private weak var activeSelectionSubmenuView: UIView?
     private var handwritingConvertOverlay: HandwritingConvertOverlayView?
@@ -443,6 +447,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastKnownVisibleAccessoryTools: [Bar2AccessoryTool] = Bar2AccessoryTool.defaultOrder
     private var tempOverflowAnimEpoch: UInt64 = 0
     private var bar2ToolbarObserver: NSObjectProtocol?
+    private var penDockSyncObserver: NSObjectProtocol?
     private var settingsObserver: NSObjectProtocol?
     /// V105 (#24): When true, Bar 1, Bar 2, and Bar 3 slide completely off-screen leaving only
     /// a small round gray down-arrow reveal button at top-left (Home spot).
@@ -1164,6 +1169,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func drawPredictedGhost(in ctx: CGContext, frame: CGRect) {
         guard activePencil != nil, let ghost = predictedGhostInk else { return }
+        // V182 (#1): Der Stift-Geisterstrich entfällt bei Marker/Tape — die
+        // bestätigte Live-Linie deckt dasselbe Gebiet bereits; ein zusätzlicher
+        // Geisterstrich verdoppelt die Deckkraft an der Schreibposition
+        // („zweiter Textmarker“).
+        if ghost.tool == .highlighter || ghost.tool == .tape { return }
         renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55,
                   stage: .predictedGhost)
     }
@@ -1441,6 +1451,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var zoomPanelGestureActive = false
     private var ownedApplyingFrame = false
     private var ownedRawOffset = CGPoint.zero
+    private var pullToAddOverlay: PullToAddPageCircleView?
+    /// V182 (#11): Raw overscroll (pt) beyond the bottom limit needed to fill the circle.
+    private let pullToAddActivationDistance: CGFloat = 150
     private var ownedVelocity = CGPoint.zero
     private var ownedZoomVelocity: CGFloat = 0
     private var ownedTargetZoom: CGFloat = 1
@@ -1602,6 +1615,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
     // Compact eraser dock: contiguous size rings instead of three huge cells.
     private var dockSize: CGSize { dockSize(for: floatingDock) }
+    /// V182 (#9): Pen dock width after „Hinzugefügte Stiftwerkzeuge“ removals —
+    /// 43 pt per hidden inactive family, plus 30 pt for the „Stifte“ overflow chevron.
+    private func penDockWidth(colorCount: Int) -> CGFloat {
+        let store = AppSettingsStore.shared
+        var shown = store.visiblePenTools.count
+        if !store.visiblePenTools.contains(activePenFamily) { shown += 1 } // active never disappears
+        var width = PenDockView.preferredWidth(colorCount: colorCount)
+        width -= 43 * CGFloat(PenFamily.allCases.count - shown)
+        if !store.removedPenTools.isEmpty { width += 30 }
+        return max(200, width)
+    }
+
     private func dockSize(for edge: DockEdge) -> CGSize {
         let side: Bool = edge == .left || edge == .right
         let horizWidth = workspaceWidth
@@ -1640,12 +1665,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // The previous nested ternary + map/max/fallback/CGSize expression
         // overloaded the Playgrounds type checker. Keep the same maximum
         // across all five families, with an explicit CGFloat at each step.
-        var preferred: CGFloat = PenDockView.preferredWidth(
-            colorCount: penSettings.options(.main).colors.count)
+        var preferred: CGFloat = penDockWidth(colorCount: penSettings.options(.main).colors.count)
         for family in PenFamily.allCases {
-            let colorCount: Int = penSettings.options(family).colors.count
-            let candidate: CGFloat = PenDockView.preferredWidth(colorCount: colorCount)
-            preferred = max(preferred, candidate)
+            preferred = max(preferred, penDockWidth(colorCount: penSettings.options(family).colors.count))
         }
         // V104 (#4): In Sticky Bar 3, NEVER clamp Pen Bar 3 width — let compactStickyScroll
         // scroll smoothly so thickness buttons are never clipped and all colors stay accessible!
@@ -2877,6 +2899,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     deinit {
         NotificationCenter.default.removeObserver(self)
         if let bar2ToolbarObserver { NotificationCenter.default.removeObserver(bar2ToolbarObserver) }
+        if let penDockSyncObserver { NotificationCenter.default.removeObserver(penDockSyncObserver) }
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let settingsResetObserver { NotificationCenter.default.removeObserver(settingsResetObserver) }
         metalPresTrackDisplayLink?.invalidate()
@@ -13040,11 +13063,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if preparedTool == .text {
             requiredWidth = TextDockView.horizontalPreferredWidth
         } else if preparedTool == nil && tool != .eraser && tool != .lasso {
-            var penWidth: CGFloat = PenDockView.preferredWidth(
-                colorCount: penSettings.options(.main).colors.count)
+            var penWidth: CGFloat = penDockWidth(colorCount: penSettings.options(.main).colors.count)
             for family in PenFamily.allCases {
-                penWidth = max(penWidth, PenDockView.preferredWidth(
-                    colorCount: penSettings.options(family).colors.count))
+                penWidth = max(penWidth, penDockWidth(colorCount: penSettings.options(family).colors.count))
             }
             requiredWidth = max(410, min(penWidth, 640))
         } else {
@@ -13583,6 +13604,39 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else { self.legacyFeedback.selectionChanged(); self.legacyFeedback.prepare() }
         }
         penDock.onReorderEnd = { [weak self] in self?.refreshPenUI() }
+        penDock.onOverflow = { [weak self] wasPencil in
+            guard let self else { return }
+            self.interactionFeedback(self.penDock.overflowButtonForSettings, pencil: wasPencil)
+            if self.penPanel is Bar2OverflowPopoverViewController && self.penSource === self.penDock.overflowButtonForSettings {
+                self.closePenPanel(animated: true)
+                return
+            }
+            self.dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
+            let removed = AppSettingsStore.shared.removedPenTools
+            guard !removed.isEmpty else { return }
+            let anchor = self.penDock.overflowButtonForSettings
+            let vc = Bar2OverflowPopoverViewController(mode: .penTools(items: removed) { [weak self] family, _ in
+                AppSettingsStore.shared.addPenTool(family)
+                self?.syncPenDockLayout()
+            })
+            vc.onFeedback = { [weak self] view, pencil in
+                self?.interactionFeedback(view, pencil: pencil)
+            }
+            self.showPenPanel(vc, from: anchor, forSelection: false, forBar2Anchor: true)
+        }
+        self.penDockSyncObserver = NotificationCenter.default.addObserver(
+            forName: AppSettingsStore.penToolsLayoutDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in self?.syncPenDockLayout() }
+        self.syncPenDockLayout()
+    }
+
+    private func syncPenDockLayout() {
+        penDock.syncPenToolLayout()
+        // Re-run the dock configuration so width changes (added/removed family
+        // buttons and the overflow chevron) are picked up without any animation.
+        configureFloating(square: false, edge: floatingDock)
     }
 
     private func refreshPenUI() {
@@ -14610,18 +14664,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         progress.onCancel = { [weak self] in
             self?.exportSessionCancelled = true
         }
+        progress.alpha = 0
         addSubview(progress)
         bringSubviewToFront(progress)
         exportProgressOverlay = progress
         exportSessionCancelled = false
+        exportSessionStartTime = CACurrentMediaTime()
+        // V182 (#6): Lade-Screen zuverlässig zeigen — erst die Layer-Baum committen
+        // (synchroner Display-Flush), dann die Seite rendern, die Seiten rendern
+        // danach Frame für Frame. Kein schnelles „Hineinblitzen“ mehr.
+        progress.setNeedsLayout()
+        progress.layoutIfNeeded()
+        CATransaction.flush()
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+            progress.alpha = 1
+        }
 
         // Render pages one after another on the main queue so Metal offscreen
         // snapshots and UIKit drawing stay single-threaded. Between pages the
         // progress UI gets a chance to update (height-animated bar).
         let box = ExportSessionBox()
         box.results = []
-        renderExportPage(at: 0, indices: indices, box: box, request: request,
-                         dir: dir, progress: progress)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.renderExportPage(at: 0, indices: indices, box: box, request: request,
+                                  dir: dir, progress: progress)
+        }
     }
 
     private final class ExportSessionBox {
@@ -14744,14 +14813,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         // Keep the export window visible behind the dimmed backdrop until the
         // progress card fades out; then drop the whole export UI and present
-        // the system Files (Dateien) export sheet from an invisible anchor view
-        // in the middle of the screen.
+        // the GENERAL SHARE SHEET (Teilen) from an invisible anchor view in the
+        // middle of the screen (V182 #6 — not „In Dateien sichern“ anymore).
         pendingExportTempDir = dir
         exportProgressOverlay = nil
-        progress.finish { [weak self] in
+        // V182 (#6): Mindestens ~0.55 s Lade-Screen sichtbar lassen — schnelle
+        // Einzelseiten-Exporte sollen den Lade-Screen trotzdem zuverlässig zeigen.
+        let elapsed = CACurrentMediaTime() - exportSessionStartTime
+        let remaining = max(0, 0.55 - elapsed)
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining) { [weak self] in
             guard let self else { return }
-            self.dismissExportModalOverlay()
-            self.presentExportFilesSheet(urls: exportedURLs)
+            progress.finish {
+                self.dismissExportModalOverlay()
+                self.presentExportShareSheet(urls: exportedURLs)
+            }
         }
     }
 
@@ -14763,20 +14838,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateFingerScrollViewTouchPolicy()
     }
 
-    private func presentExportFilesSheet(urls: [URL]) {
-        guard !urls.isEmpty, let owner = nearestViewController() ?? window?.rootViewController else { return }
-        let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
-        picker.delegate = self
-        // V181 (#9): „Etwas Unsichtbares“ — ein 1×1 transparenter Anchor in der
-        // Bildschirmmitte, von dem das Apple-Dateien-Fenster gezogen wird.
-        let anchor = exportInvisibleAnchor ?? makeExportInvisibleAnchor()
-        anchor.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        if let popover = picker.popoverPresentationController {
+    private func presentExportShareSheet(urls: [URL]) {
+        guard !urls.isEmpty, let owner = nearestViewController() ?? window?.rootViewController else {
+            cleanupPendingExportTempDir()
+            return
+        }
+        let activity = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+        activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+            // Der Temp-Ordner darf erst weg, wenn das Teilen abgeschlossen ist —
+            // sonst hat AirDrop/„In Dateien sichern“/Mail keine Datei mehr.
+            self?.cleanupPendingExportTempDir()
+        }
+        // V181 (#9) „Etwas Unsichtbares“: 1×1 transparenter Anchor in der Mitte,
+        // von dem das Teilen-Fenster gezogen wird (iPad-Popover-Quelle).
+        if let popover = activity.popoverPresentationController {
+            let anchor = exportInvisibleAnchor ?? makeExportInvisibleAnchor()
+            anchor.center = CGPoint(x: bounds.midX, y: bounds.midY)
             popover.sourceView = anchor
             popover.sourceRect = anchor.bounds
             popover.permittedArrowDirections = []
         }
-        owner.present(picker, animated: true)
+        owner.present(activity, animated: true)
     }
 
     private func makeExportInvisibleAnchor() -> UIView {
@@ -15798,10 +15880,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if gestureRecognizer.view === fingerScrollView {
             // V107 (#2 & #4): Allow Apple Pencil touches in Read-Only mode (single tap toggles
             // Top Bars + Pencil pans/scrolls) AND in Zoom View Mode's upper overview (Pencil pans)!
-            // Never reject `.direct` touches here solely on single-touch radius in `.otherStylus` mode;
-            // `gestureRecognizerShouldBegin` gates 1-finger pan while an active stylus stroke is drawing,
-            // allowing 2-finger pinch/scroll to start reliably even if Finger 1 is small.
+            // V182 (#3): Zoom-/Pan-Gates wieder auf dem V178-Stand — kapazitive Stifte
+            // werden hier wieder ausgeschlossen (kein Durchreichen an die Scroll-Erkenner).
             let allowPencil = (isReadOnlyMode || isZoomViewActive)
+            if isCapacitiveStylus && !allowPencil { return false }
             let validType = touch.type == .direct || (touch.type == .pencil && allowPencil)
             guard validType, activePencil == nil, scrubOriginal == nil else {
                 return false
@@ -15828,7 +15910,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let canvasPinch, gestureRecognizer === canvasPinch {
             let point = touch.location(in: self)
-            return touch.type == .direct && canvasRect.contains(point) &&
+            return touch.type == .direct && !isCapacitiveStylus && canvasRect.contains(point) &&
                 !floatingBar.frame.contains(point) &&
                 !historyBar.frame.contains(point) &&
                 !(penPanel != nil && penBubble.frame.contains(point))
@@ -15861,11 +15943,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if gestureRecognizer === ownedPan || gestureRecognizer === ownedPinch {
             guard zoomAreaGestureRect == nil && !fingerScrollView.shouldBlockFingerNavigation &&
                 !externalDropActive else { return false }
-            if gestureRecognizer === ownedPan &&
-               gestureRecognizer.numberOfTouches < 2 &&
-               activeCapacitiveStylusTouch != nil {
-                return false
-            }
             let pt = gestureRecognizer.location(in: self)
             let onPopup =
                 (penPanel != nil && penBubble.frame.contains(pt)) ||
@@ -18704,7 +18781,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // bounce, inset settle, page jumps), where it is the proven mechanism.
             if metalPresTrackDisplayLink != nil {
                 // The bounce/settle follower owns this frame.
-            } else if isFingerNavigationActive || ownedGlideLink != nil || sidebarTransitionLink != nil {
+            } else if isFingerNavigationActive || ownedGlideLink != nil ||
+                      sidebarTransitionLink != nil {
                 metalCompositingNavigation = true
                 updateMetalNavigationTransform()
             } else if metalCompositingNavigation {
@@ -19033,6 +19111,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     @objc private func handleOwnedPan(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began:
+            hidePullToAddOverlay(animated: false)
             if let pinch = ownedPinch, pinch.state != .began && pinch.state != .changed {
                 ownedHasPinchAnchor = false
             }
@@ -19072,11 +19151,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             applyOwnedFrame(offset: CGPoint(
                 x: ownedRubber(ownedRawOffset.x, target: limit.x, dimension: canvasRect.width),
                 y: ownedRubber(ownedRawOffset.y, target: limit.y, dimension: canvasRect.height)), zoom: z)
+            updatePullToAddOverlay(bottomOverscroll: ownedRawOffset.y - limit.y)
             if abs(ownedRawOffset.x - limit.x) > 0.5 ||
                 abs(ownedRawOffset.y - limit.y) > 0.5 {
                 fingerGestureExceededLimits = true
             }
         case .ended, .cancelled, .failed:
+            finishPullToAddOverlay(addIfFull: gesture.state == .ended)
             guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
             if let pinch = ownedPinch,
                (pinch.state == .began || pinch.state == .changed),
@@ -19102,6 +19183,68 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             startOwnedMotion()
         default: break
         }
+    }
+
+    /// V182 (#11): Show/update the „Seite hinzufügen“ circle while rubber-banding
+    /// beyond the bottom of the LAST page. The circle fills with pull distance.
+    private func updatePullToAddOverlay(bottomOverscroll: CGFloat) {
+        let enabled = AppSettingsStore.shared.pullToAddPageEnabled
+        let onLastPage = pages.indices.contains(activePageIndex) && activePageIndex == pages.count - 1
+        let excess = max(0, bottomOverscroll)
+        let rawProgress = excess / pullToAddActivationDistance
+        let progress = min(1, max(0, rawProgress))
+        guard enabled, onLastPage, progress > 0.08, !isReadOnlyMode else {
+            hidePullToAddOverlay(animated: true)
+            return
+        }
+        let overlay: PullToAddPageCircleView
+        if let existing = pullToAddOverlay {
+            overlay = existing
+        } else {
+            let size: CGFloat = 72
+            overlay = PullToAddPageCircleView(frame: CGRect(x: 0, y: 0, width: size, height: size))
+            overlay.alpha = 0
+            overlay.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+            addSubview(overlay)
+            pullToAddOverlay = overlay
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                overlay.alpha = 1
+                overlay.transform = .identity
+            }
+        }
+        let size: CGFloat = 72
+        let insetBottom: CGFloat = 110
+        overlay.frame = CGRect(x: round((bounds.width - size) * 0.5),
+                               y: round(bounds.height - insetBottom - size),
+                               width: size, height: size)
+        overlay.setProgress(progress)
+    }
+
+    private func hidePullToAddOverlay(animated: Bool) {
+        guard let overlay = pullToAddOverlay else { return }
+        pullToAddOverlay = nil
+        let remove = { overlay.removeFromSuperview() }
+        if animated {
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction]) {
+                overlay.alpha = 0
+                overlay.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+            } completion: { _ in remove() }
+        } else {
+            remove()
+        }
+    }
+
+    /// V182 (#11): On release — a full circle appends a page with the last page's template.
+    @discardableResult
+    private func finishPullToAddOverlay(addIfFull: Bool) -> Bool {
+        let full = addIfFull && (pullToAddOverlay?.progress ?? 0) >= 1
+        hidePullToAddOverlay(animated: true)
+        guard full, !isReadOnlyMode else { return false }
+        let template = pages.last?.template ?? .defaultBlankA5
+        insertNewPages([NotebookPage(strokes: [], template: template)], at: .lastPage)
+        return true
     }
 
     private func rebaseOwnedPinch(_ gesture: UIPinchGestureRecognizer) {
@@ -20993,7 +21136,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func syncMetalCanvasGeometry(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
         if paperMotionOwnsConsumers { return }
-        if isFingerNavigationActive, metalPresTrackDisplayLink == nil {
+        // V182 (#2): Die Seitenleiste bewegt das Blatt 1:1 ohne Zoom — der affine
+        // Follow ist exakt und kostet null GPU. Per-Frame-Neuzeichnen ist dafür
+        // nicht nötig (und war der Grund für Ruckler); einmalig re-seated am Ende
+        // der Transition via `renderMetalPageRectInSelf` am rawT == 1.0-Punkt.
+        if isFingerNavigationActive || sidebarTransitionLink != nil,
+           metalPresTrackDisplayLink == nil {
             metalCompositingNavigation = true
             updateMetalNavigationTransform()
             return
@@ -21341,6 +21489,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 guard let stroke = legacyLiveStroke, activePencil != nil, stroke.shape == nil else {
                     return []
                 }
+                // V182 (#1): Kein Predicted-Ghost-Tail für Marker/Tape — der
+                // überlappende Anchor-Bereich ließ den Textmarker an der
+                // Schreibposition doppelt decken („zweiter Textmarker“).
+                if stroke.tool == .highlighter || stroke.tool == .tape { return [] }
                 return predictedGhostSamples
             }()
             metalPageScene.setLiveStroke(
@@ -21581,7 +21733,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else {
                 renderInk(stroke, in: context, frame: frame, preview: false,
                           stage: .liveCanvas)
-                if activePencil != nil, let ghost = predictedGhostInk {
+                if activePencil != nil, let ghost = predictedGhostInk,
+                   ghost.tool != .tape { // V182 (#1): kein Deckkraft-Doppelschlag am Marker/Tape-Tip
                     renderInk(ghost, in: context, frame: frame, preview: false,
                               opacity: 1, stage: .predictedGhost)
                 }
@@ -26602,12 +26755,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : containsPage(previewPosition)
         let nowHover = CACurrentMediaTime()
         let fastStrokeElapsed = nowHover - lastNonEraserPencilEndTime
-        // V181 (#6): Back to the simple, speed-independent post-stroke cooldown —
-        // the preview rides along with the hover point continuously instead of
-        // being re-faded on every move or suppressed while the pen moves fast.
+        // V182 (#7): Wie früher — Hysterese über die Hover-Geschwindigkeit statt ein
+        // starres Fenster; schneller Nib-Shift blendet nicht dauernd neu ein.
+        // Der feste Anteil ist kurz (0.12 s); sobald der Stift wahrscheinlich zum
+        // nächsten Strich ansetzt, hält die Geschwindigkeits-Hysterese die Vorschau zurück.
+        let fastAirborneMove = fastStrokeElapsed < 0.85 && airborneHoverSpeedPtPerSec > 90
         let inFastStrokeCooldown = preparedTool == nil && tool != .lasso && tool != .eraser &&
-            fastStrokeElapsed < 0.30
-        let anyCanvasDrawTouch = activePencil != nil || activeFormsTouch != nil ||
+            (fastStrokeElapsed < 0.12 || fastAirborneMove)
+        let anyCanvasDrawTouch = activePencil != nil || activeCapacitiveStylusTouch != nil ||
+            activeFormsTouch != nil ||
             activeTableDrawTouch != nil || activeStickyNoteDrawTouch != nil ||
             lassoTouch != nil || transformTouch != nil
         let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
@@ -26616,7 +26772,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
              (hoverPreviewEnabled && hoverActive && !anyCanvasDrawTouch))
         if inFastStrokeCooldown && hoverPreviewEnabled && hoverActive && !suppressPreview && !anyCanvasDrawTouch && allowedPreviewSurface {
             if hoverRevealWorkItem == nil {
-                let delay = max(0.02, 0.30 - fastStrokeElapsed + 0.02)
+                let delay = max(0.05, 0.14 - fastStrokeElapsed + 0.02)
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.hoverRevealWorkItem = nil
@@ -26708,10 +26864,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else if showPreview {
             previewTargetVisible = true
             if previewOverlay.alpha < 0.999 && !hoverFadeInInFlight {
-                // V180: Quick, smooth fade-in (no hard 0 -> 1 jump, no delayed reveal).
+                // V182 (#7): Sanftes, ausreichend weiches Einblenden nach dem Loslassen —
+                // länger und easeInOut statt hartem „Schnip“.
                 hoverFadeInInFlight = true
-                UIView.animate(withDuration: 0.12, delay: 0,
-                               options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                UIView.animate(withDuration: 0.5, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
                     self.previewOverlay.alpha = 1
                 } completion: { _ in
                     self.hoverFadeInInFlight = false
@@ -27926,7 +28083,11 @@ private final class FingerCanvasScrollView: UIScrollView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return nil }
         if !allowsPencilScrolling, let touches = event?.allTouches,
-           touches.contains(where: { $0.type == .pencil }) { return nil }
+           touches.contains(where: {
+               $0.type == .pencil ||
+               (shouldTreatDirectTouchAsStylus?($0, event) ?? false) ||
+               (shouldIgnorePalmTouch?($0, event) ?? false)
+           }) { return nil }
         // V91 (#40): Never swallow a 2-finger pinch inside a Lasso selection —
         // let UIScrollView handle native 2-finger zoom directly!
         let activeDirectCount = event?.allTouches?.filter {
@@ -34791,3 +34952,68 @@ private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewControll
 
 /// Screen-space live ink rendered by NotebookView's original Core Graphics
 /// renderer. It is never converted to PencilKit until Pencil lift.
+
+
+/// V182 (#11): „Ziehen, um Seite hinzuzufügen“ — Kreis, der sich beim Ziehen
+/// über das Ende der letzten Seite hinaus füllt. Voller Kreis = Seite hinzufügen.
+private final class PullToAddPageCircleView: UIView {
+    private let ringTrack = CAShapeLayer()
+    private let ringProgress = CAShapeLayer()
+    private let plusView = UIImageView()
+    private let fillView = UIView()
+    private(set) var progress: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        accessibilityLabel = "Seite hinzufügen"
+        fillView.backgroundColor = UIColor(white: 0.12, alpha: 0.72)
+        fillView.layer.cornerCurve = .continuous
+        addSubview(fillView)
+
+        for layer in [ringTrack, ringProgress] {
+            layer.fillColor = UIColor.clear.cgColor
+            layer.lineCap = .round
+            layer.lineWidth = 5
+            self.layer.addSublayer(layer)
+        }
+        ringTrack.strokeColor = UIColor.white.withAlphaComponent(0.28).cgColor
+        ringProgress.strokeColor = UIColor.systemGreen.cgColor
+        ringProgress.strokeEnd = 0
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)
+        plusView.image = UIImage(systemName: "plus", withConfiguration: cfg)
+        plusView.tintColor = .white
+        plusView.contentMode = .scaleAspectFit
+        plusView.isUserInteractionEnabled = false
+        addSubview(plusView)
+        setProgress(0)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        fillView.frame = bounds
+        fillView.layer.cornerRadius = bounds.height / 2
+        let inset: CGFloat = 5
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let radius = min(rect.width, rect.height) / 2
+        let path = UIBezierPath(arcCenter: center, radius: radius,
+                                startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
+        ringTrack.path = path.cgPath
+        ringProgress.path = path.cgPath
+        plusView.bounds = CGRect(x: 0, y: 0, width: 28, height: 28)
+        plusView.center = center
+    }
+
+    func setProgress(_ value: CGFloat) {
+        progress = min(1, max(0, value))
+        ringProgress.strokeEnd = max(0.0001, progress)
+        plusView.tintColor = progress >= 1 ? UIColor.systemGreen : .white
+        fillView.backgroundColor = progress >= 1
+            ? UIColor.systemGreen.withAlphaComponent(0.22)
+            : UIColor(white: 0.12, alpha: 0.72)
+    }
+}

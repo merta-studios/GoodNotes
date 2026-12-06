@@ -4485,6 +4485,8 @@ final class Bar2OverflowPopoverViewController: UIViewController, BubbleHostedPan
     enum Mode {
         case normalTools(items: [Bar2NormalTool], active: Bar2NormalTool?, onSelect: (Bar2NormalTool, Bool) -> Void)
         case accessories(items: [Bar2AccessoryTool], activeSet: Set<Bar2AccessoryTool>, onSelect: (Bar2AccessoryTool, Bool) -> Void)
+        /// V182 (#9): „Stifte“ — die entfernten Stift-Werkzeuge zum Wieder-Hinzufügen.
+        case penTools(items: [PenFamily], onSelect: (PenFamily, Bool) -> Void)
     }
 
     var onBubbleDismiss: (() -> Void)?
@@ -4519,6 +4521,7 @@ final class Bar2OverflowPopoverViewController: UIViewController, BubbleHostedPan
         switch mode {
         case .normalTools(let items, _, _): return items.count
         case .accessories(let items, _, _): return items.count
+        case .penTools(let items, _): return items.count
         }
     }
 
@@ -4535,6 +4538,7 @@ final class Bar2OverflowPopoverViewController: UIViewController, BubbleHostedPan
         switch mode {
         case .normalTools: titleLabel.text = "Werkzeuge"
         case .accessories: titleLabel.text = "Zubehör"
+        case .penTools: titleLabel.text = "Stifte"
         }
         titleLabel.font = AppTheme.futuraDemi(20)
         titleLabel.textColor = AppTheme.ink
@@ -4570,6 +4574,9 @@ final class Bar2OverflowPopoverViewController: UIViewController, BubbleHostedPan
             case .accessories(let list, let activeSet, _):
                 titleLabel.text = "Zubehör"
                 return list.enumerated().map { ($0.element.title, $0.element.assetName, activeSet.contains($0.element), $0.offset) }
+            case .penTools(let list, _):
+                titleLabel.text = "Stifte"
+                return list.enumerated().map { ($0.element.listTitle, $0.element.overflowAsset, false, $0.offset) }
             }
         }()
 
@@ -4668,6 +4675,11 @@ final class Bar2OverflowPopoverViewController: UIViewController, BubbleHostedPan
             let picked = items[idx]
             PopoverChrome.dismiss(self)
             onSelect(picked, wasPencil)
+        case .penTools(let items, let onSelect):
+            guard items.indices.contains(idx) else { return }
+            let picked = items[idx]
+            PopoverChrome.dismiss(self)
+            onSelect(picked, wasPencil)
         }
     }
 
@@ -4691,6 +4703,13 @@ private final class ToolbarCustomizeRowView: UIView {
     var onDragBegan: ((UIPanGestureRecognizer) -> Void)?
     var onDragChanged: ((UIPanGestureRecognizer) -> Void)?
     var onDragEnded: ((UIPanGestureRecognizer) -> Void)?
+    /// V182 (#4): Stable identity for the settings row slide/grow/shrink animations.
+    var rowKey: String = ""
+    var currentTrailingText: String? { trailingText }
+    /// V182 (#4): True while the settings-list row transition animation runs.
+    var isAnimatingRowTransition = false
+    /// V182 (#4): Full-row tap target used by „Hinzufügen“ rows (managed on reuse).
+    private var rowAddTapGesture: UITapGestureRecognizer?
 
     private let backgroundPill = UIView()
     private let actionButton = UIButton(type: .system)
@@ -4768,11 +4787,12 @@ private final class ToolbarCustomizeRowView: UIView {
         backgroundPill.addSubview(titleLabel)
 
         if let trailingText {
-            // V181 (#5): Verwalten-Button — länger, grün gefüllt, weißer Text.
+            // V182 (#4): Verwalten-Button — etwas kleiner, grüner Hintergrund,
+            // weißer Text, Hintergrund leicht transparent.
             trailingButton.setLabel(trailingText, color: .white)
-            trailingButton.restingColor = .systemGreen
-            trailingButton.hoverSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.85)
-            trailingButton.pressedSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.7)
+            trailingButton.restingColor = UIColor.systemGreen.withAlphaComponent(0.82)
+            trailingButton.hoverSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.72)
+            trailingButton.pressedSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.60)
             trailingButton.showsArrow = false
             trailingButton.arrowTintColor = .white
             trailingButton.setDetailValue(nil)
@@ -4802,6 +4822,7 @@ private final class ToolbarCustomizeRowView: UIView {
         } else if case .add = action {
             let tap = UITapGestureRecognizer(target: self, action: #selector(rowAddTapped))
             backgroundPill.addGestureRecognizer(tap)
+            rowAddTapGesture = tap
         }
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
@@ -4850,11 +4871,65 @@ private final class ToolbarCustomizeRowView: UIView {
             rightEdge = dragTouchArea.frame.minX - 6
         }
         if !trailingButton.isHidden {
-            let tw: CGFloat = 122 // V181 (#5): deutlich länger
-            trailingButton.frame = CGRect(x: rightEdge - tw, y: (h - 36) * 0.5, width: tw, height: 36)
+            // V182 (#4): etwas kleiner & nicht so breit.
+            let tw: CGFloat = 96
+            trailingButton.frame = CGRect(x: rightEdge - tw, y: (h - 28) * 0.5, width: tw, height: 28)
             rightEdge = trailingButton.frame.minX - 8
         }
         titleLabel.frame = CGRect(x: leftX, y: 0, width: max(20, rightEdge - leftX), height: h)
+    }
+
+    /// V182 (#4): Aktualisiert einen wiederverwendeten Result-Row in place,
+    /// damit Listen-Add/Remove animiert statt komplett neu aufgebaut zu werden.
+    func reconfigure(action: ActionKind, showsDragHandle: Bool, cornerMask: CACornerMask) {
+        actionKind = action
+        switch action {
+        case .none:
+            actionButton.isHidden = true
+        case .remove(let enabled):
+            let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+            actionButton.setImage(UIImage(systemName: "minus.circle.fill", withConfiguration: cfg), for: .normal)
+            actionButton.tintColor = .systemRed
+            actionButton.isEnabled = enabled
+            actionButton.alpha = enabled ? 1.0 : 0.28
+            actionButton.isHidden = false
+        case .add:
+            let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+            actionButton.setImage(UIImage(systemName: "plus.circle.fill", withConfiguration: cfg), for: .normal)
+            actionButton.tintColor = AppTheme.penSelection
+            actionButton.isEnabled = true
+            actionButton.alpha = 1.0
+            actionButton.isHidden = false
+        }
+        self.showsDragHandle = showsDragHandle
+        dragHandle.isHidden = !showsDragHandle
+        dragTouchArea.isHidden = !showsDragHandle
+        backgroundPill.layer.maskedCorners = cornerMask
+        // „Hinzufügen“ rows need the full-row tap target even after reuse.
+        if case .add = action {
+            if rowAddTapGesture == nil {
+                let tap = UITapGestureRecognizer(target: self, action: #selector(rowAddTapped))
+                backgroundPill.addGestureRecognizer(tap)
+                rowAddTapGesture = tap
+            }
+        } else if let tap = rowAddTapGesture {
+            backgroundPill.removeGestureRecognizer(tap)
+            rowAddTapGesture = nil
+        }
+    }
+
+    /// V182 (#4): Transform-safe resting-frame setter (same technique as AccessoryButton),
+    /// suppressed while the row transition animation runs so frames stay hand-driven.
+    func setRestingFrame(_ rect: CGRect) {
+        guard !isAnimatingRowTransition else { return }
+        let newSize = rect.size
+        let newCenter = CGPoint(x: rect.midX, y: rect.midY)
+        if bounds.size != newSize {
+            bounds = CGRect(origin: .zero, size: newSize)
+        }
+        if center != newCenter {
+            center = newCenter
+        }
     }
 
     func setDragging(_ dragging: Bool) {
@@ -4982,12 +5057,111 @@ final class SettingsModalOverlayView: UIView {
     private let toolbarAllAddedLabel = UILabel()
     private var toolbarRestoreRows: [(view: ToolbarCustomizeRowView, divider: UIView?)] = []
     private let toolbarResetButton = RoundedActionButton(frame: .zero)
+    // V182 (#11): „Ziehen, um Seite hinzuzufügen“ combined option card (Standard: AUS)
+    private let pullToAddCard = UIView()
+    private let pullToAddTitle = UILabel()
+    private let pullToAddSwitch = PencilSwitch(frame: .zero)
+    private let pullToAddFooter = UILabel()
+
+    // V182 (#9): Stiftwerkzeuge „Stifte“ Verwalten page views
+    private let stylusToolsHeaderLabel = UILabel()
+    private let stylusToolsListLabel = UILabel()
+    private var stylusToolRows: [(tool: PenFamily, view: ToolbarCustomizeRowView, divider: UIView?)] = []
+    private let stylusToolsRestoreLabel = UILabel()
+    private let stylusToolsAllAddedLabel = UILabel()
+    private var stylusToolRestoreRows: [(tool: PenFamily, view: ToolbarCustomizeRowView, divider: UIView?)] = []
+    private let stylusToolsResetButton = RoundedActionButton(frame: .zero)
+
+    /// V182 (#4): Set by settings actions right before they mutate the store —
+    /// the store observer then rebuilds the lists with the slide/grow/shrink animation.
+    private var pendingRebuildAnimation = false
+
+    /// V182 (#4): Slide/grow/shrink transition for settings customization rows.
+    /// `oldViews` are the rows that existed before the rebuild; rows whose keys
+    /// were reused stay (frame animates), new rows grow in, removed rows shrink out.
+    private func animateRowTransition(scroll: BubbleScrollView,
+                                      oldViews: [ToolbarCustomizeRowView],
+                                      currentViews: [ToolbarCustomizeRowView],
+                                      animated: Bool) {
+        let byKey = Dictionary(oldViews.compactMap { $0.rowKey.isEmpty ? nil : ($0.rowKey, $0) },
+                               uniquingKeysWith: { first, _ in first })
+        var oldFrames: [String: CGRect] = [:]
+        for (key, view) in byKey { oldFrames[key] = view.frame }
+        let currentKeys = Set(currentViews.map(\.rowKey))
+        var leftover: [ToolbarCustomizeRowView] = []
+        for (key, view) in byKey where !currentKeys.contains(key) {
+            leftover.append(view)
+        }
+        guard animated, window != nil else {
+            for view in leftover { view.removeFromSuperview() }
+            return
+        }
+        // Assign final frames synchronously (layout pass), then rewind & animate.
+        setNeedsLayout()
+        layoutIfNeeded()
+        var targets: [ObjectIdentifier: CGRect] = [:]
+        for view in currentViews { targets[ObjectIdentifier(view)] = view.frame }
+        for view in currentViews {
+            if let old = oldFrames[view.rowKey] {
+                UIView.performWithoutAnimation { view.frame = old }
+            } else {
+                view.alpha = 0
+                view.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+            }
+        }
+        // Removed rows slide under the remaining ones and shrink away.
+        for view in leftover {
+            scroll.insertSubview(view, at: 0)
+            if let old = oldFrames[view.rowKey] { view.frame = old }
+            view.alpha = 1
+            view.transform = .identity
+        }
+        for view in currentViews + leftover { view.isAnimatingRowTransition = true }
+        UIView.animate(withDuration: 0.34, delay: 0,
+                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.35,
+                       options: [.allowUserInteraction]) {
+            for view in currentViews {
+                if let t = targets[ObjectIdentifier(view)] { view.frame = t }
+                view.alpha = 1
+                view.transform = .identity
+            }
+            for view in leftover {
+                view.alpha = 0
+                view.transform = CGAffineTransform(scaleX: 0.55, y: 0.55)
+            }
+        } completion: { _ in
+            for view in leftover { view.removeFromSuperview() }
+            for view in currentViews { view.isAnimatingRowTransition = false }
+        }
+    }
+
+    private func makeOrReuseCustomizeRow(key: String,
+                                         oldViews: inout [String: ToolbarCustomizeRowView],
+                                         title: String,
+                                         assetName: String?,
+                                         action: ToolbarCustomizeRowView.ActionKind,
+                                         showsDragHandle: Bool,
+                                         interactiveRow: Bool,
+                                         cornerMask: CACornerMask,
+                                         trailingText: String? = nil) -> ToolbarCustomizeRowView {
+        if let old = oldViews.removeValue(forKey: key), old.currentTrailingText == trailingText {
+            old.reconfigure(action: action, showsDragHandle: showsDragHandle, cornerMask: cornerMask)
+            return old
+        }
+        let row = ToolbarCustomizeRowView(title: title, assetName: assetName,
+                                          action: action, showsDragHandle: showsDragHandle,
+                                          interactiveRow: interactiveRow, cornerMask: cornerMask,
+                                          trailingText: trailingText)
+        row.rowKey = key
+        return row
+    }
 
     // Drag state for Werkzeugleiste reordering
     private enum DragCategory {
         case normalTools
         case accessories
         case squeezeTools
+        case penTools
     }
     private var dragCategory: DragCategory?
     private var dragStartIndex: Int = 0
@@ -5137,6 +5311,7 @@ final class SettingsModalOverlayView: UIView {
         buildPages()
         rebuildToolbarCustomizationRows()
         rebuildSqueezeCustomizationRows()
+        rebuildStylusToolsRows()
         syncFromStore()
 
         storeObserver = NotificationCenter.default.addObserver(
@@ -5144,8 +5319,11 @@ final class SettingsModalOverlayView: UIView {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.rebuildToolbarCustomizationRows()
-            self?.rebuildSqueezeCustomizationRows()
+            let animated = self?.pendingRebuildAnimation ?? false
+            self?.pendingRebuildAnimation = false
+            self?.rebuildToolbarCustomizationRows(animated: animated)
+            self?.rebuildSqueezeCustomizationRows(animated: animated)
+            self?.rebuildStylusToolsRows(animated: animated)
             self?.syncFromStore()
         }
 
@@ -5331,6 +5509,30 @@ final class SettingsModalOverlayView: UIView {
         toolbarResetButton.setLabel("Anordnung zurücksetzen", destructive: true)
         toolbarResetButton.addTarget(self, action: #selector(resetToolbarTapped), for: .touchUpInside)
         toolbarScroll.addSubview(toolbarResetButton)
+
+        // V182 (#11): „Ziehen, um Seite hinzuzufügen“ — kombinierte Option, Standard AUS
+        pullToAddTitle.text = "Ziehen, um Seite hinzuzufügen"
+        pullToAddTitle.font = AppTheme.futuraDemi(15)
+        pullToAddTitle.textColor = AppTheme.ink
+        pullToAddTitle.adjustsFontSizeToFitWidth = true
+        pullToAddTitle.minimumScaleFactor = 0.8
+        pullToAddTitle.isUserInteractionEnabled = false
+        pullToAddCard.backgroundColor = AppTheme.modeRest
+        pullToAddCard.layer.cornerRadius = 22
+        pullToAddCard.layer.cornerCurve = .continuous
+        pullToAddCard.addSubview(pullToAddTitle)
+        pullToAddSwitch.onTintColor = .systemGreen
+        pullToAddSwitch.accessibilityLabel = "Ziehen, um Seite hinzuzufügen"
+        pullToAddSwitch.isOn = AppSettingsStore.shared.pullToAddPageEnabled
+        pullToAddSwitch.addTarget(self, action: #selector(pullToAddSwitchChanged(_:)), for: .valueChanged)
+        pullToAddCard.addSubview(pullToAddSwitch)
+        toolbarScroll.addSubview(pullToAddCard)
+        pullToAddFooter.text = "Ziehe auf der letzten Seite über das Ende hinaus nach unten. Sobald der Kreis voll ist, wird eine neue Seite mit der Vorlage der letzten Seite hinzugefügt."
+        pullToAddFooter.font = AppTheme.futuraMedium(13)
+        pullToAddFooter.textColor = AppTheme.muted
+        pullToAddFooter.numberOfLines = 0
+        pullToAddFooter.isUserInteractionEnabled = false
+        toolbarScroll.addSubview(pullToAddFooter)
 
         // 4. Lasso settings page (matches PenSettingsViewController toggle style)
         lassoCardContainer.backgroundColor = AppTheme.modeRest
@@ -5639,7 +5841,41 @@ final class SettingsModalOverlayView: UIView {
         squeezeResetButton.addTarget(self, action: #selector(resetSqueezeTapped), for: .touchUpInside)
         paletteToolsScroll.addSubview(squeezeResetButton)
 
-        // 7. Stiftwerkzeuge Empty Page (documentEditing > Werkzeugleiste > Stift → Verwalten)
+        // 7. Stiftwerkzeuge „Stifte“ Verwalten page (documentEditing > Werkzeugleiste > Stift → Verwalten)
+        stylusToolsHeaderLabel.text = "Stiftwerkzeuge personalisieren:"
+        stylusToolsHeaderLabel.font = AppTheme.futuraDemi(14.5)
+        stylusToolsHeaderLabel.textColor = AppTheme.ink
+        stylusToolsHeaderLabel.numberOfLines = 0
+        stylusToolsScroll.addSubview(stylusToolsHeaderLabel)
+
+        stylusToolsListLabel.text = "Hinzugefügte Stiftwerkzeuge:"
+        stylusToolsListLabel.font = AppTheme.futuraDemi(11.5)
+        stylusToolsListLabel.textColor = AppTheme.muted
+        stylusToolsScroll.addSubview(stylusToolsListLabel)
+
+        stylusToolsRestoreLabel.text = "WIEDER HINZUFÜGEN"
+        stylusToolsRestoreLabel.font = AppTheme.futuraDemi(11.5)
+        stylusToolsRestoreLabel.textColor = AppTheme.muted
+        stylusToolsScroll.addSubview(stylusToolsRestoreLabel)
+
+        stylusToolsAllAddedLabel.text = "Du hast bereits alles hinzugefügt!"
+        stylusToolsAllAddedLabel.font = AppTheme.futuraMedium(13.5)
+        stylusToolsAllAddedLabel.textColor = AppTheme.muted
+        stylusToolsAllAddedLabel.textAlignment = .center
+        stylusToolsAllAddedLabel.backgroundColor = AppTheme.modeRest
+        stylusToolsAllAddedLabel.layer.cornerRadius = 22
+        stylusToolsAllAddedLabel.layer.cornerCurve = .continuous
+        stylusToolsAllAddedLabel.clipsToBounds = true
+        stylusToolsScroll.addSubview(stylusToolsAllAddedLabel)
+
+        configureGroupedButton(stylusToolsResetButton,
+                               title: "Anordnung zurücksetzen",
+                               showsArrow: false,
+                               maskedCorners: nil)
+        stylusToolsResetButton.setLabel("Anordnung zurücksetzen", destructive: true)
+        stylusToolsResetButton.addTarget(self, action: #selector(resetStylusToolsTapped), for: .touchUpInside)
+        stylusToolsScroll.addSubview(stylusToolsResetButton)
+
         stylusToolsScroll.backgroundColor = .clear
         pageViewport.addSubview(stylusToolsScroll)
 
@@ -5654,23 +5890,20 @@ final class SettingsModalOverlayView: UIView {
         return mask
     }
 
-    private func rebuildToolbarCustomizationRows() {
+    private func rebuildToolbarCustomizationRows(animated: Bool = false) {
+        let oldRowViews = toolbarToolRows.map(\.view) + toolbarAccessoryRows.map(\.view) + toolbarRestoreRows.map(\.view)
+        var oldViews: [String: ToolbarCustomizeRowView] = [:]
+        for v in oldRowViews {
+            oldViews[v.rowKey] = v
+            v.removeFromSuperview()
+        }
         toolbarMandatoryRow?.removeFromSuperview()
         toolbarMandatoryRow = nil
-        for item in toolbarToolRows {
-            item.view.removeFromSuperview()
-            item.divider?.removeFromSuperview()
-        }
+        for item in toolbarToolRows { item.divider?.removeFromSuperview() }
         toolbarToolRows.removeAll()
-        for item in toolbarAccessoryRows {
-            item.view.removeFromSuperview()
-            item.divider?.removeFromSuperview()
-        }
+        for item in toolbarAccessoryRows { item.divider?.removeFromSuperview() }
         toolbarAccessoryRows.removeAll()
-        for item in toolbarRestoreRows {
-            item.view.removeFromSuperview()
-            item.divider?.removeFromSuperview()
-        }
+        for item in toolbarRestoreRows { item.divider?.removeFromSuperview() }
         toolbarRestoreRows.removeAll()
 
         let store = AppSettingsStore.shared
@@ -5691,18 +5924,19 @@ final class SettingsModalOverlayView: UIView {
         let normalTools = store.visibleNormalTools
         let canRemoveNormal = normalTools.count > 1
         for (idx, tool) in normalTools.enumerated() {
-            let row = ToolbarCustomizeRowView(
-                title: tool.title,
-                assetName: tool.assetName,
-                action: .remove(enabled: canRemoveNormal),
-                showsDragHandle: normalTools.count > 1,
-                interactiveRow: true,
-                cornerMask: cornerMaskForRow(index: idx, count: normalTools.count),
-                trailingText: tool == .pen ? "Verwalten" : nil
-            )
+            let row = makeOrReuseCustomizeRow(key: "normal:visible:\(tool.rawValue)",
+                                              oldViews: &oldViews,
+                                              title: tool.title,
+                                              assetName: tool.assetName,
+                                              action: .remove(enabled: canRemoveNormal),
+                                              showsDragHandle: normalTools.count > 1,
+                                              interactiveRow: true,
+                                              cornerMask: cornerMaskForRow(index: idx, count: normalTools.count),
+                                              trailingText: tool == .pen ? "Verwalten" : nil)
             row.onAction = { [weak self] wasPencil in
                 guard let self else { return }
                 self.onInteraction?(row, wasPencil)
+                self.pendingRebuildAnimation = true
                 AppSettingsStore.shared.removeNormalTool(tool)
             }
             if tool == .pen {
@@ -5732,17 +5966,18 @@ final class SettingsModalOverlayView: UIView {
         let accessories = store.visibleAccessoryTools
         toolbarEmptyAccessoriesLabel.isHidden = !accessories.isEmpty
         for (idx, acc) in accessories.enumerated() {
-            let row = ToolbarCustomizeRowView(
-                title: acc.title,
-                assetName: acc.assetName,
-                action: .remove(enabled: true),
-                showsDragHandle: accessories.count > 1,
-                interactiveRow: true,
-                cornerMask: cornerMaskForRow(index: idx, count: accessories.count)
-            )
+            let row = makeOrReuseCustomizeRow(key: "accessory:visible:\(acc.rawValue)",
+                                              oldViews: &oldViews,
+                                              title: acc.title,
+                                              assetName: acc.assetName,
+                                              action: .remove(enabled: true),
+                                              showsDragHandle: accessories.count > 1,
+                                              interactiveRow: true,
+                                              cornerMask: cornerMaskForRow(index: idx, count: accessories.count))
             row.onAction = { [weak self] wasPencil in
                 guard let self else { return }
                 self.onInteraction?(row, wasPencil)
+                self.pendingRebuildAnimation = true
                 AppSettingsStore.shared.removeAccessoryTool(acc)
             }
             row.onDragBegan = { [weak self] g in self?.beginToolbarDrag(category: .accessories, index: idx, gesture: g) }
@@ -5781,15 +6016,20 @@ final class SettingsModalOverlayView: UIView {
                 if case .normal(let t) = item { return t == .pen }
                 return false
             }()
-            let row = ToolbarCustomizeRowView(
-                title: title,
-                assetName: asset,
-                action: .add,
-                showsDragHandle: false,
-                interactiveRow: true,
-                cornerMask: cornerMaskForRow(index: idx, count: restoreItems.count),
-                trailingText: isPenItem ? "Verwalten" : nil
-            )
+            let restoreKey: String = {
+                if case .normal(let t) = item { return "normal:restore:\(t.rawValue)" }
+                if case .accessory(let a) = item { return "accessory:restore:\(a.rawValue)" }
+                return "restore:\(idx)"
+            }()
+            let row = makeOrReuseCustomizeRow(key: restoreKey,
+                                              oldViews: &oldViews,
+                                              title: title,
+                                              assetName: asset,
+                                              action: .add,
+                                              showsDragHandle: false,
+                                              interactiveRow: true,
+                                              cornerMask: cornerMaskForRow(index: idx, count: restoreItems.count),
+                                              trailingText: isPenItem ? "Verwalten" : nil)
             if isPenItem {
                 row.onTrailingAction = { [weak self] wasPencil in
                     guard let self else { return }
@@ -5800,6 +6040,7 @@ final class SettingsModalOverlayView: UIView {
             row.onAction = { [weak self] wasPencil in
                 guard let self else { return }
                 self.onInteraction?(row, wasPencil)
+                self.pendingRebuildAnimation = true
                 switch item {
                 case .normal(let t): AppSettingsStore.shared.addNormalTool(t)
                 case .accessory(let a): AppSettingsStore.shared.addAccessoryTool(a)
@@ -5818,22 +6059,25 @@ final class SettingsModalOverlayView: UIView {
             toolbarRestoreRows.append((row, divider))
         }
 
+        let current = toolbarToolRows.map(\.view) + toolbarAccessoryRows.map(\.view) + toolbarRestoreRows.map(\.view)
+        animateRowTransition(scroll: toolbarScroll, oldViews: Array(oldViews.values),
+                             currentViews: current, animated: animated)
         let isDefault = store.isToolbarDefault
         toolbarResetButton.isEnabled = !isDefault
         toolbarResetButton.alpha = isDefault ? 0.42 : 1.0
         setNeedsLayout()
     }
 
-    private func rebuildSqueezeCustomizationRows() {
-        for item in squeezeToolRows {
-            item.view.removeFromSuperview()
-            item.divider?.removeFromSuperview()
+    private func rebuildSqueezeCustomizationRows(animated: Bool = false) {
+        let oldRowViews = squeezeToolRows.map(\.view) + squeezeRestoreRows.map(\.view)
+        var oldViews: [String: ToolbarCustomizeRowView] = [:]
+        for v in oldRowViews {
+            oldViews[v.rowKey] = v
+            v.removeFromSuperview()
         }
+        for item in squeezeToolRows { item.divider?.removeFromSuperview() }
         squeezeToolRows.removeAll()
-        for item in squeezeRestoreRows {
-            item.view.removeFromSuperview()
-            item.divider?.removeFromSuperview()
-        }
+        for item in squeezeRestoreRows { item.divider?.removeFromSuperview() }
         squeezeRestoreRows.removeAll()
 
         let store = AppSettingsStore.shared
@@ -5842,17 +6086,21 @@ final class SettingsModalOverlayView: UIView {
         let visible = store.visibleSqueezeTools
         let canRemove = visible.count > 4
         for (idx, tool) in visible.enumerated() {
-            let row = ToolbarCustomizeRowView(
-                title: tool.accessibilityTitle,
-                assetName: tool.assetName,
-                action: .remove(enabled: canRemove),
-                showsDragHandle: visible.count > 4,
-                interactiveRow: true,
-                cornerMask: cornerMaskForRow(index: idx, count: visible.count)
-            )
+            let row = makeOrReuseCustomizeRow(key: "squeeze:visible:\(tool.rawValue)",
+                                              oldViews: &oldViews,
+                                              title: tool.accessibilityTitle,
+                                              assetName: tool.assetName,
+                                              action: .remove(enabled: canRemove),
+                                              // V182 (#5): Anordnen muss auch bei genau 4 sichtbaren
+                                              // Werkzeugen funktionieren — die Mindestgrenze 4 gilt
+                                              // nur fürs Entfernen, nicht fürs Drag-Handle.
+                                              showsDragHandle: visible.count > 1,
+                                              interactiveRow: true,
+                                              cornerMask: cornerMaskForRow(index: idx, count: visible.count))
             row.onAction = { [weak self] wasPencil in
                 guard let self else { return }
                 self.onInteraction?(row, wasPencil)
+                self.pendingRebuildAnimation = true
                 AppSettingsStore.shared.removeSqueezeTool(tool)
             }
             row.onDragBegan = { [weak self] g in self?.beginToolbarDrag(category: .squeezeTools, index: idx, gesture: g) }
@@ -5875,17 +6123,18 @@ final class SettingsModalOverlayView: UIView {
         let restoreItems = store.removedSqueezeTools
         squeezeAllAddedLabel.isHidden = !restoreItems.isEmpty
         for (idx, item) in restoreItems.enumerated() {
-            let row = ToolbarCustomizeRowView(
-                title: item.accessibilityTitle,
-                assetName: item.assetName,
-                action: .add,
-                showsDragHandle: false,
-                interactiveRow: true,
-                cornerMask: cornerMaskForRow(index: idx, count: restoreItems.count)
-            )
+            let row = makeOrReuseCustomizeRow(key: "squeeze:restore:\(item.rawValue)",
+                                              oldViews: &oldViews,
+                                              title: item.accessibilityTitle,
+                                              assetName: item.assetName,
+                                              action: .add,
+                                              showsDragHandle: false,
+                                              interactiveRow: true,
+                                              cornerMask: cornerMaskForRow(index: idx, count: restoreItems.count))
             row.onAction = { [weak self] wasPencil in
                 guard let self else { return }
                 self.onInteraction?(row, wasPencil)
+                self.pendingRebuildAnimation = true
                 AppSettingsStore.shared.addSqueezeTool(item)
             }
             paletteToolsScroll.addSubview(row)
@@ -5901,9 +6150,117 @@ final class SettingsModalOverlayView: UIView {
             squeezeRestoreRows.append((row, divider))
         }
 
+        let current = squeezeToolRows.map(\.view) + squeezeRestoreRows.map(\.view)
+        animateRowTransition(scroll: paletteToolsScroll, oldViews: Array(oldViews.values),
+                             currentViews: current, animated: animated)
         let isDefault = store.isSqueezeDefault
         squeezeResetButton.isEnabled = !isDefault
         squeezeResetButton.alpha = isDefault ? 0.42 : 1.0
+        setNeedsLayout()
+    }
+
+    /// V182 (#9): Stiftwerkzeuge — „Hinzugefügte Stiftwerkzeuge“ entfern-/anordbar.
+    private func penAsset(for tool: PenFamily) -> String {
+        switch tool {
+        case .main:
+            // Reads the persisted pen profile directly — the settings modal
+            // does not hold NotebookView's PenSettingsStore instance.
+            switch PenSettingsStore().options(.main).activeKind {
+            case "fountain": return "BWFountain"
+            case "brush": return "BWBrush"
+            default: return "BWBallpoint"
+            }
+        case .marker: return "BWHighlighter"
+        case .pencil: return "BWPencil"
+        case .tape: return "BWTape"
+        case .shape: return "BWDrawShape"
+        }
+    }
+
+    private func rebuildStylusToolsRows(animated: Bool = false) {
+        let oldRowViews = stylusToolRows.map(\.view) + stylusToolRestoreRows.map(\.view)
+        var oldViews: [String: ToolbarCustomizeRowView] = [:]
+        for v in oldRowViews {
+            oldViews[v.rowKey] = v
+            v.removeFromSuperview()
+        }
+        for item in stylusToolRows { item.divider?.removeFromSuperview() }
+        stylusToolRows.removeAll()
+        for item in stylusToolRestoreRows { item.divider?.removeFromSuperview() }
+        stylusToolRestoreRows.removeAll()
+
+        let store = AppSettingsStore.shared
+        let visible = store.visiblePenTools
+        let canRemove = visible.count > 1
+        for (idx, tool) in visible.enumerated() {
+            let row = makeOrReuseCustomizeRow(key: "pen:visible:\(tool.rawValue)",
+                                              oldViews: &oldViews,
+                                              title: tool.listTitle,
+                                              assetName: penAsset(for: tool),
+                                              action: .remove(enabled: canRemove),
+                                              showsDragHandle: visible.count > 1,
+                                              interactiveRow: true,
+                                              cornerMask: cornerMaskForRow(index: idx, count: visible.count))
+            row.onAction = { [weak self] wasPencil in
+                guard let self else { return }
+                self.onInteraction?(row, wasPencil)
+                self.pendingRebuildAnimation = true
+                // V182 (#9): „Eins muss aber in der Liste bleiben“ — Entfernung des letzten
+                // Werkzeugs ist gesperrt; das ausgewählte Werkzeug bleibt aktiv.
+                AppSettingsStore.shared.removePenTool(tool)
+            }
+            row.onDragBegan = { [weak self] g in self?.beginToolbarDrag(category: .penTools, index: idx, gesture: g) }
+            row.onDragChanged = { [weak self] g in self?.updateToolbarDrag(gesture: g) }
+            row.onDragEnded = { [weak self] _ in self?.endToolbarDrag() }
+            stylusToolsScroll.addSubview(row)
+
+            var divider: UIView?
+            if idx > 0 {
+                let d = UIView()
+                d.backgroundColor = AppTheme.border
+                d.isUserInteractionEnabled = false
+                stylusToolsScroll.addSubview(d)
+                divider = d
+            }
+            stylusToolRows.append((tool, row, divider))
+        }
+
+        let restoreItems = store.removedPenTools
+        stylusToolsAllAddedLabel.isHidden = !restoreItems.isEmpty
+        for (idx, tool) in restoreItems.enumerated() {
+            let row = makeOrReuseCustomizeRow(key: "pen:restore:\(tool.rawValue)",
+                                              oldViews: &oldViews,
+                                              title: tool.listTitle,
+                                              assetName: penAsset(for: tool),
+                                              action: .add,
+                                              showsDragHandle: false,
+                                              interactiveRow: true,
+                                              cornerMask: cornerMaskForRow(index: idx, count: restoreItems.count))
+            row.onAction = { [weak self] wasPencil in
+                guard let self else { return }
+                self.onInteraction?(row, wasPencil)
+                self.pendingRebuildAnimation = true
+                AppSettingsStore.shared.addPenTool(tool)
+            }
+            stylusToolsScroll.addSubview(row)
+
+            var divider: UIView?
+            if idx > 0 {
+                let d = UIView()
+                d.backgroundColor = AppTheme.border
+                d.isUserInteractionEnabled = false
+                stylusToolsScroll.addSubview(d)
+                divider = d
+            }
+            stylusToolRestoreRows.append((tool, row, divider))
+        }
+
+        let current = stylusToolRows.map(\.view) + stylusToolRestoreRows.map(\.view)
+        animateRowTransition(scroll: stylusToolsScroll, oldViews: Array(oldViews.values),
+                             currentViews: current, animated: animated)
+        let isDefault = store.isPenToolsDefault
+        stylusToolsResetButton.isEnabled = !isDefault
+        stylusToolsResetButton.alpha = isDefault ? 0.42 : 1.0
         setNeedsLayout()
     }
 
@@ -5912,6 +6269,7 @@ final class SettingsModalOverlayView: UIView {
         case .normalTools: return toolbarToolRows.map(\.view)
         case .accessories: return toolbarAccessoryRows.map(\.view)
         case .squeezeTools: return squeezeToolRows.map(\.view)
+        case .penTools: return stylusToolRows.map(\.view)
         }
     }
 
@@ -5919,6 +6277,7 @@ final class SettingsModalOverlayView: UIView {
         switch category {
         case .normalTools, .accessories: return toolbarScroll
         case .squeezeTools: return paletteToolsScroll
+        case .penTools: return stylusToolsScroll
         }
     }
 
@@ -5984,6 +6343,7 @@ final class SettingsModalOverlayView: UIView {
         dragRowFrames.removeAll()
         scroll.isScrollEnabled = true
         if from != to {
+            pendingRebuildAnimation = true
             switch category {
             case .normalTools:
                 AppSettingsStore.shared.moveNormalTool(from: from, to: to)
@@ -5991,6 +6351,8 @@ final class SettingsModalOverlayView: UIView {
                 AppSettingsStore.shared.moveAccessoryTool(from: from, to: to)
             case .squeezeTools:
                 AppSettingsStore.shared.moveSqueezeTool(from: from, to: to)
+            case .penTools:
+                AppSettingsStore.shared.movePenTool(from: from, to: to)
             }
         } else {
             UIView.animate(withDuration: 0.16) {
@@ -6058,6 +6420,7 @@ final class SettingsModalOverlayView: UIView {
         for item in squeezeButtons {
             item.button.showsCheckmark = (item.value == store.pencilProSqueezeAction)
         }
+        pullToAddSwitch.isOn = store.pullToAddPageEnabled
 
         // Werkzeugpalette: only usable when a Pencil is connected AND at least
         // one of Doppeltippen / Zusammendrücken opens the Werkzeugpalette.
@@ -6110,9 +6473,10 @@ final class SettingsModalOverlayView: UIView {
         let pad: CGFloat = 20
         let listW = max(120, w - pad * 2)
         let rowH: CGFloat = 50
-        // V181 (#3): Settings rows that carry an on/off switch were too tall —
-        // they now use a tighter height.
-        let switchRowH: CGFloat = 44
+        // V182 (#8): An/Aus-Schalter genauso hoch wie die normalen Optionen (50 pt).
+        let switchRowH: CGFloat = 50
+        let switchW: CGFloat = 84
+        let switchH: CGFloat = 50
 
         for scroll in [rootScroll, languageScroll, helpScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
@@ -6167,7 +6531,7 @@ final class SettingsModalOverlayView: UIView {
         ty += 22
         for item in toolbarToolRows {
             if dragCategory != .normalTools {
-                item.view.frame = CGRect(x: pad, y: ty, width: listW, height: rowH)
+                item.view.setRestingFrame(CGRect(x: pad, y: ty, width: listW, height: rowH))
             }
             item.divider?.frame = CGRect(x: pad, y: ty - 0.5, width: listW, height: 0.6)
             ty += rowH
@@ -6182,7 +6546,7 @@ final class SettingsModalOverlayView: UIView {
         } else {
             for item in toolbarAccessoryRows {
                 if dragCategory != .accessories {
-                    item.view.frame = CGRect(x: pad, y: ty, width: listW, height: rowH)
+                    item.view.setRestingFrame(CGRect(x: pad, y: ty, width: listW, height: rowH))
                 }
                 item.divider?.frame = CGRect(x: pad, y: ty - 0.5, width: listW, height: 0.6)
                 ty += rowH
@@ -6197,7 +6561,7 @@ final class SettingsModalOverlayView: UIView {
             ty += rowH
         } else {
             for item in toolbarRestoreRows {
-                item.view.frame = CGRect(x: pad, y: ty, width: listW, height: rowH)
+                item.view.setRestingFrame(CGRect(x: pad, y: ty, width: listW, height: rowH))
                 item.divider?.frame = CGRect(x: pad, y: ty - 0.5, width: listW, height: 0.6)
                 ty += rowH
             }
@@ -6205,12 +6569,21 @@ final class SettingsModalOverlayView: UIView {
         ty += 22
 
         toolbarResetButton.setRestingFrame(CGRect(x: pad, y: ty, width: listW, height: rowH))
-        ty = toolbarResetButton.frame.maxY + 24
+        ty = toolbarResetButton.frame.maxY + 22
+
+        pullToAddCard.frame = CGRect(x: pad, y: ty, width: listW, height: switchRowH)
+        let pullTextW = max(80, listW - 18 - switchW - 14 - 16)
+        pullToAddTitle.frame = CGRect(x: 17, y: 0, width: pullTextW, height: switchRowH)
+        pullToAddSwitch.frame = CGRect(x: listW - 16 - switchW,
+                                       y: round((switchRowH - switchH) * 0.5),
+                                       width: switchW, height: switchH)
+        ty = pullToAddCard.frame.maxY + 10
+        let pullFooterH = ceil(pullToAddFooter.sizeThatFits(CGSize(width: max(80, listW - 24), height: 200)).height)
+        pullToAddFooter.frame = CGRect(x: pad + 12, y: ty, width: max(80, listW - 24), height: pullFooterH)
+        ty = pullToAddFooter.frame.maxY + 24
         toolbarScroll.contentSize = CGSize(width: w, height: max(h + 1, ty))
 
         // Lasso
-        let switchW: CGFloat = 58
-        let switchH: CGFloat = 34
         let textMaxW = max(80, listW - 18 - switchW - 14 - 16)
         let textH = ceil(lassoRotationTitle.sizeThatFits(CGSize(width: textMaxW, height: 220)).height)
         let cardH = max(switchRowH, textH + 18)
@@ -6352,7 +6725,7 @@ final class SettingsModalOverlayView: UIView {
         qy += 22
         for item in squeezeToolRows {
             if dragCategory != .squeezeTools {
-                item.view.frame = CGRect(x: pad, y: qy, width: listW, height: rowH)
+                item.view.setRestingFrame(CGRect(x: pad, y: qy, width: listW, height: rowH))
             }
             item.divider?.frame = CGRect(x: pad, y: qy - 0.5, width: listW, height: 0.6)
             qy += rowH
@@ -6366,7 +6739,7 @@ final class SettingsModalOverlayView: UIView {
             qy += rowH
         } else {
             for item in squeezeRestoreRows {
-                item.view.frame = CGRect(x: pad, y: qy, width: listW, height: rowH)
+                item.view.setRestingFrame(CGRect(x: pad, y: qy, width: listW, height: rowH))
                 item.divider?.frame = CGRect(x: pad, y: qy - 0.5, width: listW, height: 0.6)
                 qy += rowH
             }
@@ -6378,7 +6751,41 @@ final class SettingsModalOverlayView: UIView {
         paletteToolsScroll.contentSize = CGSize(width: w, height: max(h + 1, qy))
 
         paletteQuickActionsScroll.contentSize = CGSize(width: w, height: h + 1)
-        stylusToolsScroll.contentSize = CGSize(width: w, height: h + 1)
+
+        // Stiftwerkzeuge „Stifte“ Verwalten page (V182 #9)
+        qy = 18
+        let penHdrH = ceil(stylusToolsHeaderLabel.sizeThatFits(CGSize(width: listW - 8, height: 100)).height)
+        stylusToolsHeaderLabel.frame = CGRect(x: pad + 4, y: qy, width: listW - 8, height: penHdrH)
+        qy = stylusToolsHeaderLabel.frame.maxY + 18
+
+        stylusToolsListLabel.frame = CGRect(x: pad + 12, y: qy, width: listW - 24, height: 16)
+        qy += 22
+        for item in stylusToolRows {
+            if dragCategory != .penTools {
+                item.view.setRestingFrame(CGRect(x: pad, y: qy, width: listW, height: rowH))
+            }
+            item.divider?.frame = CGRect(x: pad, y: qy - 0.5, width: listW, height: 0.6)
+            qy += rowH
+        }
+        qy += 20
+
+        stylusToolsRestoreLabel.frame = CGRect(x: pad + 12, y: qy, width: listW - 24, height: 16)
+        qy += 22
+        if stylusToolRestoreRows.isEmpty {
+            stylusToolsAllAddedLabel.frame = CGRect(x: pad, y: qy, width: listW, height: rowH)
+            qy += rowH
+        } else {
+            for item in stylusToolRestoreRows {
+                item.view.setRestingFrame(CGRect(x: pad, y: qy, width: listW, height: rowH))
+                item.divider?.frame = CGRect(x: pad, y: qy - 0.5, width: listW, height: 0.6)
+                qy += rowH
+            }
+        }
+        qy += 22
+
+        stylusToolsResetButton.setRestingFrame(CGRect(x: pad, y: qy, width: listW, height: rowH))
+        qy = stylusToolsResetButton.frame.maxY + 24
+        stylusToolsScroll.contentSize = CGSize(width: w, height: max(h + 1, qy))
     }
 
     private func navigate(to route: Route, forward: Bool) {
@@ -6544,7 +6951,8 @@ final class SettingsModalOverlayView: UIView {
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { _ in
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            self?.pendingRebuildAnimation = true
             AppSettingsStore.shared.resetToolbarToDefault()
         })
         vc.present(alert, animated: true)
@@ -6570,6 +6978,27 @@ final class SettingsModalOverlayView: UIView {
         AppSettingsStore.shared.lassoPencilProRotationEnabled = sender.isOn
     }
 
+    @objc private func resetStylusToolsTapped() {
+        onInteraction?(stylusToolsResetButton, stylusToolsResetButton.wasPressedByPencil)
+        guard !AppSettingsStore.shared.isPenToolsDefault, let vc = hostViewController() else { return }
+        let alert = UIAlertController(
+            title: "Anordnung zurücksetzen?",
+            message: "Möchtest du alle Stift-Werkzeuge und ihre Reihenfolge auf den Standard zurücksetzen?",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            self?.pendingRebuildAnimation = true
+            AppSettingsStore.shared.resetPenToolsToDefault()
+        })
+        vc.present(alert, animated: true)
+    }
+
+    @objc private func pullToAddSwitchChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.setPullToAddPageEnabled(sender.isOn)
+    }
+
     @objc private func resetSqueezeTapped() {
         onInteraction?(squeezeResetButton, squeezeResetButton.wasPressedByPencil)
         guard !AppSettingsStore.shared.isSqueezeDefault, let vc = hostViewController() else { return }
@@ -6579,7 +7008,8 @@ final class SettingsModalOverlayView: UIView {
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { _ in
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            self?.pendingRebuildAnimation = true
             AppSettingsStore.shared.resetSqueezeToolsToDefault()
         })
         vc.present(alert, animated: true)

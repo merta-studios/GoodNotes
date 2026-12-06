@@ -1294,6 +1294,7 @@ enum MetalStrokeTessellator {
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
                 isHighlighter: true,
+                isPredictedTail: isPredictedTail,
                 bounds: bounds, stencilTriangles: stencilTris
             )
         }
@@ -1404,7 +1405,8 @@ enum MetalStrokeTessellator {
         if curvePoints.count == 1 {
             return compileSinglePoint(
                 stroke: stroke, first: curvePoints[0], width: width, color: color,
-                alpha: alpha, layer: layer, isHighlighter: isHighlighter
+                alpha: alpha, layer: layer, isHighlighter: isHighlighter,
+                isPredictedTail: isPredictedTail
             )
         }
 
@@ -1955,7 +1957,8 @@ enum MetalStrokeTessellator {
         color: UIColor,
         alpha: CGFloat,
         layer: Int,
-        isHighlighter: Bool
+        isHighlighter: Bool,
+        isPredictedTail: Bool = false
     ) -> MetalCompiledStroke {
         let appearance = stroke.appearance
         let diameter: CGFloat
@@ -1985,6 +1988,7 @@ enum MetalStrokeTessellator {
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
                 isHighlighter: true,
+                isPredictedTail: isPredictedTail,
                 bounds: pointsBounds(poly).insetBy(dx: -3, dy: -3), stencilTriangles: tris
             )
         }
@@ -2038,6 +2042,7 @@ enum MetalStrokeTessellator {
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
                 isHighlighter: true,
+                isPredictedTail: isPredictedTail,
                 bounds: bounds, stencilTriangles: tris
             )
         }
