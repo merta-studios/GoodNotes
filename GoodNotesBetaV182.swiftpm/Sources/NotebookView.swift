@@ -13636,7 +13636,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penDock.syncPenToolLayout()
         // Re-run the dock configuration so width changes (added/removed family
         // buttons and the overflow chevron) are picked up without any animation.
-        configureFloating(square: floatingDock == .square, edge: floatingDock)
+        configureFloating(square: false, edge: floatingDock)
     }
 
     private func refreshPenUI() {

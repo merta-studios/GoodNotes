@@ -1957,7 +1957,8 @@ enum MetalStrokeTessellator {
         color: UIColor,
         alpha: CGFloat,
         layer: Int,
-        isHighlighter: Bool
+        isHighlighter: Bool,
+        isPredictedTail: Bool = false
     ) -> MetalCompiledStroke {
         let appearance = stroke.appearance
         let diameter: CGFloat
