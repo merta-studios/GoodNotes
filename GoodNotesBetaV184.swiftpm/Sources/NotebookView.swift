@@ -3428,7 +3428,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             preparedPanel.alpha = 0
             preparedPanel.pinAnimationToPointer()
-            preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            preparedPanel.transform = CGAffineTransform(translationX: 0, y: 5)
             UIView.animate(withDuration: 0.28, delay: 0,
                            usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -3494,7 +3494,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIView.animate(withDuration: 0.17, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.preparedPanel.alpha = 0
-                self.preparedPanel.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+                self.preparedPanel.transform = CGAffineTransform(translationX: 0, y: 5)
             } completion: { _ in
                 guard self.preparedPanelKind == nil else { return }
                 self.preparedPanel.isHidden = true
@@ -4780,9 +4780,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoFilterSwitch.isOn = lassoIncludePen
         lassoFilterSwitch.accessibilityLabel = "Stift in Auswahl inbegriffen"
         lassoFilterSwitch.addTarget(self, action: #selector(changeLassoFilter(_:)), for: .valueChanged)
-        lassoResetButton.setLabel("Lassoeinstellungen zurücksetzen", destructive: true)
-        lassoResetButton.addTarget(self, action: #selector(confirmResetLasso(_:)), for: .touchUpInside)
-        popover.contentView.addSubview(lassoResetButton)
     }
     @objc private func selectLassoMode(_ sender: LassoModeChoice) {
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
@@ -4922,7 +4919,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         } else {
             popover.alpha = 0
-            popover.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            popover.transform = CGAffineTransform(translationX: 0, y: 5)
             UIView.animate(withDuration: 0.28, delay: 0,
                            usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
                            options: [.allowUserInteraction]) {
@@ -5158,7 +5155,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         UIView.animate(withDuration: 0.17, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.popover.alpha = 0
-            self.popover.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+            self.popover.transform = CGAffineTransform(translationX: 0, y: 5)
         } completion: { _ in
             if self.openPopover == nil {
                 self.popover.isHidden = true
@@ -13615,9 +13612,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let removed = AppSettingsStore.shared.removedPenTools
             guard !removed.isEmpty else { return }
             let anchor = self.penDock.overflowButtonForSettings
-            let vc = Bar2OverflowPopoverViewController(mode: .penTools(items: removed) { [weak self] family, _ in
+            let vc = Bar2OverflowPopoverViewController(mode: .penTools(items: removed) { [weak self] family, wasPencil in
+                // Restoring a removed pen is a persistent toolbar change and also
+                // makes that pen the active drawing tool.
                 AppSettingsStore.shared.addPenTool(family)
                 self?.syncPenDockLayout()
+                self?.select(family.drawingTool, pencilGesture: wasPencil)
             })
             vc.onFeedback = { [weak self] view, pencil in
                 self?.interactionFeedback(view, pencil: pencil)
@@ -13749,10 +13749,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         } else {
             penBubble.pinAnimationToPointer()
-            penBubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
-            UIView.animate(withDuration: 0.28, delay: 0,
-                           usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+            penBubble.transform = CGAffineTransform(translationX: 0, y: 5)
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
                 self.penBubble.alpha = 1
                 self.penBubble.transform = .identity
             }
@@ -14407,12 +14406,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V180: never overshoot past full size during the appear — the
             // previous spring (damping 0.80) grew temp accessory tools
             // (Zoom View / Lineal / Zeitmesser) visibly beyond 100%.
-            v.transform = CGAffineTransform(scaleX: 0.55, y: 0.55)
+            v.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
             v.alpha = 0
             v.isHidden = false
         }
         if !appearing.isEmpty {
-            UIView.animate(withDuration: 0.22, delay: 0,
+            UIView.animate(withDuration: 0.20, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
                 for v in appearing {
                     v.transform = .identity
@@ -14424,7 +14423,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIView.animate(withDuration: 0.20, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction]) {
                 for v in disappearing {
-                    v.transform = CGAffineTransform(scaleX: 0.08, y: 0.08)
+                    v.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
                     v.alpha = 0
                 }
             } completion: { _ in
@@ -14723,7 +14722,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let p = pages[pageIndex]
-        let image = renderExportPageImage(at: pageIndex, scaleFactor: 2.0,
+        let image = renderExportPageImage(at: pageIndex, scaleFactor: 3.0,
                                           includeTemplate: request.keepTemplate)
         box.results.append(ExportPageResult(image: image, template: p.template))
         progress.setProgress(completed: position + 1, total: indices.count)
@@ -14881,29 +14880,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                 templates: [PageTemplateDescriptor],
                                 to url: URL) -> Bool {
         guard !images.isEmpty else { return false }
-
-        guard let consumer = CGDataConsumer(url: url as CFURL) else { return false }
         let firstSize = displaySize(for: templates.first ?? .defaultBlankA5)
-        var initialBox = CGRect(origin: .zero, size: firstSize.width > 1 ? firstSize : CGSize(width: 595, height: 842))
-        guard let context = CGContext(consumer: consumer, mediaBox: &initialBox, nil) else { return false }
-
-        for (idx, image) in images.enumerated() {
-            let tpl = templates.indices.contains(idx) ? templates[idx] : .defaultBlankA5
-            let size = displaySize(for: tpl)
-            let pageBox = CGRect(origin: .zero, size: size.width > 1 ? size : CGSize(width: 595, height: 842))
-            let pageInfo: NSDictionary = [kCGPDFContextMediaBox as String: NSValue(cgRect: pageBox)]
-            context.beginPDFPage(pageInfo as CFDictionary)
-            if let image, let cgImage = image.cgImage {
-                context.saveGState()
-                // CGPDFContext draws with a flipped (bottom-left) origin — flip upright.
-                context.translateBy(x: 0, y: pageBox.height)
-                context.scaleBy(x: 1, y: -1)
-                context.draw(cgImage, in: pageBox)
-                context.restoreGState()
+        let initialBox = CGRect(origin: .zero,
+                                size: firstSize.width > 1 ? firstSize : CGSize(width: 595, height: 842))
+        let renderer = UIGraphicsPDFRenderer(bounds: initialBox)
+        do {
+            try renderer.writePDF(to: url) { context in
+                for (idx, image) in images.enumerated() {
+                    let template = templates.indices.contains(idx) ? templates[idx] : .defaultBlankA5
+                    let size = displaySize(for: template)
+                    let pageBox = CGRect(origin: .zero,
+                                         size: size.width > 1 ? size : CGSize(width: 595, height: 842))
+                    // UIKit applies UIImage orientation and the PDF page coordinate
+                    // transform together. Drawing raw CGImage data in a manually
+                    // flipped context had exported pages mirrored on device.
+                    context.beginPage(withBounds: pageBox, pageInfo: [:])
+                    image?.draw(in: pageBox)
+                }
             }
-            context.endPDFPage()
+        } catch {
+            return false
         }
-        context.closePDF()
         return FileManager.default.fileExists(atPath: url.path)
     }
 
@@ -15698,7 +15695,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 UIView.animate(withDuration: 0.17, delay: 0,
                                options: [.beginFromCurrentState, .allowUserInteraction]) {
                     self.penBubble.alpha = 0
-                    self.penBubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+                    self.penBubble.transform = CGAffineTransform(translationX: 0, y: 5)
                 } completion: { _ in finish() }
             }
         } else { finish() }
@@ -15942,6 +15939,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if gestureRecognizer === ownedPan || gestureRecognizer === ownedPinch {
             guard zoomAreaGestureRect == nil && !fingerScrollView.shouldBlockFingerNavigation &&
                 !externalDropActive else { return false }
+            // Preserve the V178 interaction rule: an active capacitive stylus
+            // blocks only an accidental one-finger pan. Two-finger pan and pinch
+            // remain available and are still routed through the owned recognizers.
+            if gestureRecognizer === ownedPan &&
+               gestureRecognizer.numberOfTouches < 2 &&
+               activeCapacitiveStylusTouch != nil {
+                return false
+            }
             let pt = gestureRecognizer.location(in: self)
             let onPopup =
                 (penPanel != nil && penBubble.frame.contains(pt)) ||
@@ -26754,13 +26759,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : containsPage(previewPosition)
         let nowHover = CACurrentMediaTime()
         let fastStrokeElapsed = nowHover - lastNonEraserPencilEndTime
-        // V182 (#7): Wie früher — Hysterese über die Hover-Geschwindigkeit statt ein
-        // starres Fenster; schneller Nib-Shift blendet nicht dauernd neu ein.
-        // Der feste Anteil ist kurz (0.12 s); sobald der Stift wahrscheinlich zum
-        // nächsten Strich ansetzt, hält die Geschwindigkeits-Hysterese die Vorschau zurück.
-        let fastAirborneMove = fastStrokeElapsed < 0.85 && airborneHoverSpeedPtPerSec > 90
+        // Begin the fade as soon as contact ends; airborne hover speed must not
+        // delay the post-stroke preview (the old velocity gate could hold it back
+        // for almost a second after a quick stroke).
         let inFastStrokeCooldown = preparedTool == nil && tool != .lasso && tool != .eraser &&
-            (fastStrokeElapsed < 0.12 || fastAirborneMove)
+            fastStrokeElapsed < 0.01
         let anyCanvasDrawTouch = activePencil != nil || activeCapacitiveStylusTouch != nil ||
             activeFormsTouch != nil ||
             activeTableDrawTouch != nil || activeStickyNoteDrawTouch != nil ||
@@ -34979,10 +34982,12 @@ private final class PullToAddPageCircleView: UIView {
         }
         ringTrack.strokeColor = UIColor.white.withAlphaComponent(0.28).cgColor
         ringProgress.strokeColor = UIColor.systemGreen.cgColor
-        ringProgress.strokeEnd = 0
+        ringProgress.strokeEnd = 1
+        let progressMask = CAShapeLayer()
+        progressMask.fillColor = UIColor.white.cgColor
+        ringProgress.mask = progressMask
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)
-        plusView.image = UIImage(systemName: "arrow.up", withConfiguration: cfg)
+        plusView.image = UIImage(named: "AddPage", in: .module, compatibleWith: traitCollection)
         plusView.tintColor = .white
         plusView.contentMode = .scaleAspectFit
         plusView.isUserInteractionEnabled = false
@@ -35010,6 +35015,12 @@ private final class PullToAddPageCircleView: UIView {
                                 startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
         ringTrack.path = path.cgPath
         ringProgress.path = path.cgPath
+        if let progressMask = ringProgress.mask as? CAShapeLayer {
+            progressMask.frame = bounds
+            let fillHeight = bounds.height * progress
+            progressMask.path = UIBezierPath(rect: CGRect(x: 0, y: bounds.height - fillHeight,
+                                                          width: bounds.width, height: fillHeight)).cgPath
+        }
         plusView.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
         plusView.center = CGPoint(x: center.x, y: 13)
         hintLabel.frame = CGRect(x: 0, y: 102, width: bounds.width, height: 20)
@@ -35017,7 +35028,12 @@ private final class PullToAddPageCircleView: UIView {
 
     func setProgress(_ value: CGFloat) {
         progress = min(1, max(0, value))
-        ringProgress.strokeEnd = 0
+        if let progressMask = ringProgress.mask as? CAShapeLayer {
+            let fillHeight = bounds.height * progress
+            progressMask.frame = bounds
+            progressMask.path = UIBezierPath(rect: CGRect(x: 0, y: bounds.height - fillHeight,
+                                                          width: bounds.width, height: fillHeight)).cgPath
+        }
         fillView.layer.mask = {
             let mask = CALayer()
             let h = fillView.bounds.height * progress
