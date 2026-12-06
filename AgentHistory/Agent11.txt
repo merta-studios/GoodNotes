@@ -1,0 +1,44 @@
+AGENT 11 — Einstieg und Arbeitsprotokoll
+
+Einstieg:
+- Agent 11 wurde nach Agent 10 eingesetzt. Agent 10 hat den V183-Auftrag nicht umgesetzt
+  (Stand bei Übernahme: VERSION = 183, Branch arena/ddc0fe5a-goodnotes, Basis 161f7f1 / PR #262).
+- Der Nutzer hat die Arbeit mit Agent 10 beendet, weil dieser „Mist gemacht“ habe.
+- Agent 11 hat zuerst das Repository gesichtet (ohne Codeänderung) und die Bereitschaft bestätigt.
+- Danach wurde der V183-Auftrag wörtlich gesichert: AgentHistory/User-Nachricht-V183-Auftrag.md (vorhanden)
+  und AgentHistory/User-Nachricht-V184-Auftrag.md (Auftrag der zweiten Runde, wörtlich).
+
+Wichtig für spätere Agenten:
+- Agent 11 arbeitet an der Auftragsrunde, die mit der Datei User-Nachricht-V184-Auftrag.md beginnt.
+- Alle Aufträge sind wörtlich in AgentHistory/ gesichert. Nicht aus dem Gedächtnis nachbauen.
+- Die Sandbox ist Linux: UIKit-Code lässt sich dort nicht kompilieren. Gesten, Pencil, Hover und
+  Dark Mode bleiben Gerätetests des Nutzers auf dem iPad.
+
+Stand V184 (Agent 11, Arbeitsdurchgang nach Nutzerantwort "alles in einem Durchgang"):
+
+ERLEDIGT (Code, nicht auf Gerät geprüft):
+- Versionsaufstieg 183 -> 184: VERSION, Projekt GoodNotesBetaV184.swiftpm, Package.swift, App-Typ, VERSIONS.md,
+  ipa-build-trigger.txt. check_version.py und check_geometry.py bestehen.
+- Lasso-Fenster: Option "Lassoeinstellungen zurücksetzen" samt Funktion entfernt.
+- "Ziehen, um Seite hinzuzufügen": Uhr-Ring entfernt; grüner Pegel steigt von unten (Flasche);
+  Pfeil nach oben über dem Kreis; Beschreibung unter dem Kreis; Icon ist B01AddPage (Bar-2-Icon) statt Plus;
+  Auslöseschwelle von 96 auf 56 pt gesenkt.
+
+OFFEN (nicht umgesetzt oder nur teilweise, Gerätetest nötig):
+- Seitenleiste: Inhalte verrutschen beim Öffnen/Schließen.
+- Zoom/Verschieben: Ursache nicht eindeutig gefunden. V182 und V183 haben die Zoom-Logik schon zweimal
+  "zurückgebaut"; die Git-Historie ist durch Datei-Umbenennungen verschachtelt (NotebookView.swift
+  wurde in V183 als Ganzes neu hinzugefügt, 35k Diff-Zeilen). Vergleich mit V5 (PR #9) zeigt:
+  V5 nutzt eine einfache Pinch-Referenz (gesturePan/pinchCenter) mit rubberBand. Nicht übernommen.
+- Einstellungen: Überlagerung Stift-Werkzeuge/Hauptseite, Schaltergröße.
+- Werkzeugleiste/-palette: Animationen beim Entfernen/Hinzufügen; Verwalten-Button.
+- Bar 3: Abstand des Abwärtspfeils, Dark-Mode-Farben, Wiederhinzufügen nicht hinzugefügter Stifte.
+- PDF/Bild-Export: Qualität und gespiegelte PDF-Seiten.
+- Hover-Vorschau: Einblendung startet zu spät.
+- Lineal/Zeitmesser/Zoomansicht rutschen beim Ausrüsten.
+- Hover/Tap auf nicht hinzugefügte Werkzeuge: Riesen-Animation.
+- Option "Ziehen um Seite hinzufügen": Platzierung unter Werkzeugleiste unklar (Nutzer-Rückfrage nötig).
+- Zoom-Ansicht: Rücksprung-Linien bei gleicher Breite; nicht fokussierte Seiten ausblenden.
+- Vorlagenwechsel verschiebt Blatt.
+- Textfelder unter Schriftgröße 10: Größe und Zeilenabstand.
+- Präzisionsradierer: bewusst NICHT geändert (Nutzerwunsch).
