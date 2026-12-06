@@ -12859,7 +12859,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         enforceCanvasOverlayZOrder()
 
         let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
-        let docSize = documentLayout.contentSize
         let currentDocOrigin = fingerScrollView.convert(fingerScrollContent.frame, to: self).origin
         let startSidebarW = sw * startP
         let targetSidebarW = sw * targetP
