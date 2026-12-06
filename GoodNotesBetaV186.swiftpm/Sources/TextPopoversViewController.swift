@@ -3823,7 +3823,7 @@ final class ExportProgressOverlayView: UIView {
         super.layoutSubviews()
         dimView.frame = bounds
         let cardW: CGFloat = 330
-        let cardH: CGFloat = totalPages > 1 ? 188 : 158
+        let cardH: CGFloat = 184
         card.frame = CGRect(x: round((bounds.width - cardW) * 0.5),
                             y: round((bounds.height - cardH) * 0.5),
                             width: cardW, height: cardH)
@@ -3832,11 +3832,11 @@ final class ExportProgressOverlayView: UIView {
         cancelButton.frame = CGRect(x: cardW - 12 - btnSide, y: 12, width: btnSide, height: btnSide)
         cancelButton.layer.cornerRadius = btnSide * 0.5
         titleLabel.frame = CGRect(x: 20, y: 26, width: cardW - 40, height: 30)
-        if totalPages > 1 {
-            pageLabel.frame = CGRect(x: 20, y: 60, width: cardW - 40, height: 20)
-        }
+        // V186 (#2): Always lay out `pageLabel` for both single-page and multi-page exports
+        // so live phase status text ("Vorbereiten…", "PDF wird erstellt…", "Fertig") is visible.
+        pageLabel.frame = CGRect(x: 20, y: 60, width: cardW - 40, height: 22)
         let trackH: CGFloat = 8
-        let trackY: CGFloat = totalPages > 1 ? cardH - 34 : cardH - 30
+        let trackY: CGFloat = cardH - 34
         track.frame = CGRect(x: 26, y: trackY, width: cardW - 52, height: trackH)
         track.layer.cornerRadius = trackH * 0.5
         fill.frame = CGRect(x: 0, y: 0, width: track.bounds.width * progress, height: trackH)

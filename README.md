@@ -1,14 +1,42 @@
-# GoodNotesBetaV185 – Swift-Playgrounds-App im Repository GoodNotes
+# GoodNotesBetaV186 – iPadOS-App im Repository GoodNotes (IPA-Download)
 
-## Auf dem iPad starten
+> **Hinweis zu Swift Playgrounds:** Das Projekt ist inzwischen zu umfangreich für die Build-Ausführung direkt in **Swift Playgrounds** auf dem iPad — Swift Playgrounds bricht den Build nach **3 Minuten mit `Build failed`** (Timeout) ab, obwohl der Code **0 Fehler und 0 Warnungen** enthält. Dieses Repository ist daher ab **V186** auf den **IPA-Download / Xcode-Build** ausgerichtet (der Quellordner `GoodNotesBetaV186.swiftpm` bleibt als kompaktes, abhängigkeitsfreies Quellpaket für Xcode, CI und den IPA-Generator erhalten).
 
-1. Dieses Repository in **Working Copy** laden und den gesamten Repository-Ordner in **Dateien** verfügbar machen (z. B. „In Dateien sichern“). Den Inhalt von `GoodNotesBetaV185.swiftpm` dabei nicht auseinanderziehen.
-2. In **Swift Playgrounds** „App öffnen“/„Öffnen“ wählen, in **Dateien** zum Repository navigieren und **`GoodNotesBetaV185.swiftpm`** antippen. Nicht `Package.swift` und nicht die `.goodnotes`-Datei öffnen.
-3. Sobald das Projekt geladen ist, oben auf **„Starten“** tippen. Falls iPadOS nach einer Entwickleridentität/signierenden Team-ID fragt, das eigene Apple-Konto in Swift Playgrounds auswählen.
+## Auf dem iPad installieren (IPA-Download)
 
-Alternativ steht ein streng auf Anforderung laufender On-Demand-GitHub-Actions-Workflow (`.github/workflows/build-ipa.yml`, `workflow_dispatch` + expliziter `.github/ipa-build-trigger.txt`-Trigger) zur Verfügung, der eine unsignierte Release-`.ipa` für **Sideloadly** baut.
+1. Die aktuelle unsignierte Release-**`.ipa`** aus den **GitHub Actions Artefakten** des Workflows **„Build Sideloadly IPA“** (`.github/workflows/build-ipa.yml`, Artefakt `GoodNotesBetaV186-ipa`) herunterladen (oder den Workflow manuell via `workflow_dispatch` starten; bei expliziter Nutzeranforderung wird er zudem über `.github/ipa-build-trigger.txt` auf `main` ausgelöst).
+2. Die `.ipa`-Datei mit **Sideloadly** (oder einem kompatiblen Signier-/Installationstool bzw. lokal über Xcode) mit dem eigenen Apple-Konto signieren und auf dem iPad installieren.
+   - Die App verwendet dauerhaft die stabile Bundle-ID **`de.mertastudios.goodnotes.betav29`** ohne App-Extensions (**genau 1 App-ID-Slot**, optimal für kostenlose Apple-IDs in Sideloadly), sodass alle gespeicherten Einstellungen bei Updates erhalten bleiben.
+3. **Alternativ lokal auf macOS bauen:** `python3 scripts/build_sideload_ipa.py` erzeugt aus `GoodNotesBetaV186.swiftpm` automatisch das Xcode-Projekt und archiviert eine unsignierte Release-`.ipa`.
 
-Benötigt ein iPad mit aktuellem Swift Playground und iPadOS 17 oder neuer. Für native Liquid-Glass-Steuerelemente sind **iPadOS 26 und Swift Playground 4.7** (iOS-26-SDK) nötig; ältere Systeme nutzen UIKit-Fallbacks. Apple bestätigt den Compiler-/SDK-Stand von [Swift Playground 4.7](https://apps.apple.com/de/app/swift-playground/id908519492) und die native `.glass()`-Button-Konfiguration in [WWDC25 „Build a UIKit app with the new design“](https://developer.apple.com/videos/play/wwdc2025/284/). Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+Benötigt ein iPad mit **iPadOS 17 oder neuer**. Für echtes natives **Liquid Glass** (inkl. `UIGlassEffect`, `.glass()`-Buttons und `.glassEffect(_:in:)`-Schreibschrift auf dem Startbildschirm) wird **iPadOS 26** (Xcode 26 / iOS-26-SDK) benötigt; ältere Systeme nutzen UIKit-/SwiftUI-Fallbacks. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 186
+
+- **Startbildschirm „GoodNotes Advanced“ komplett überarbeitet (`HomeScreenView`, `GoodNotesBetaV186App`, `ToolIcons.xcassets`):**
+  - Echter nativer **iOS-26-Liquid-Glass-Titel** („GoodNotes Advanced“) via SwiftUI `.glassEffect(.clear.tint(...).interactive(), in: HomeGlassTextShape)` direkt auf CoreText-Schreibschrift-Glyphenpfaden (`UIHostingController`, ohne `CALayer.mask`!) mit sequenzieller Selbstschreib-Animation, dynamischer optischer Lichtbrechung über sanften Lichtbändern und Fallback für ältere iPadOS-Versionen.
+  - Etwas hellerer oberer Kopfbereich (> 1/4 Bildschirmhöhe, ~29,5 %), kleiner Untertitel **„Alles kostenlos. Erweiterte Funktionen.“** direkt unter dem Titel, großes **„Dokumente“** unten links, Startbildschirm vertikal **scrollbar**.
+  - Auf derselben Zeile: verlängerter **Filter-Button** (`B03FilterGreen` + „Alle“) mit Sprechblasen-Auswahl und Häkchen (`Alle`, `Favoriten`, `Dokumente`, `Ordner`, noch ohne Filterfunktion) sowie rechts verlängerter **„Neu“-Button** (`B03PlusGreen` + „Neu“) neben **Einstellungen** (`G15SettingsGreen`).
+  - Tippen auf **„Neu“** öffnet ein **Sprechblasen-Menü** ohne Überschrift, nur mit Liquid-Glass-`×` und farbigem Icon-Grid (`Notizbuch`, `Whiteboard`, `Quicknote`, `Ordner`, `Import`, `Chat`, `Kalender` aus `merta-studios/BlattwerkIcons/Beta/PNG/256`); Auswahl schließt das Menü.
+  - Langsamere, ruhigere Öffnen-/Schließen-Animationen zwischen Startbildschirm und Editor (`0,78 s` / `0,68 s`). `Öffnen`-Button bleibt erhalten; weiterhin keine Dokumentenspeicherung.
+- **iOS Share Sheet & leeres „Importieren“-Modal (`Info.plist`, `GoodNotesBetaV186App`, `HomeScreenView`, `NotebookView`):**
+  - Registrierung über `CFBundleDocumentTypes` (PDF, Bilder, Text, allgemeine Dateien) ohne zusätzliche App-Extension (weiterhin genau 1 App-ID-Slot).
+  - Öffnen über das iOS Share Sheet schließt automatisch alle anderen offenen Fenster/Popovers/Modals und öffnet das leere Modal **„Importieren“** in Einstellungsgröße mit abgedunkeltem Hintergrund — **ausschließlich** über das Liquid-Glass-`×` schließbar.
+- **Seitenleiste, Export & Pull-to-Add-Page (`NotebookView`, `TextPopoversViewController`):**
+  - Seltener Inhalts-Sprung beim Öffnen/Schließen der Seitenleiste im weit herausgezoomten Zustand behoben: `metalPresTrackDisplayLink` wird vorab gestoppt, `zoomScale` geklemmt, `updateMetalNavigationTransform()` explizit auf jedem Transition-Tick ausgeführt, `needsWiderCoverage` auf Öffnen & Schließen erweitert und bei abgelehntem synchronem Abschluss-Render sauber zurückgerollt + verzögert abgeschlossen.
+  - Export-Ladebildschirm wieder sichtbar: `ExportProgressOverlayView` rendert bei `alpha = 1` einen echten Display-Frame (`0,045 s`) vor dem synchronen Seiten-Render, zeigt `pageLabel` auch bei Einzelseiten-Exporten und hält „Fertig“ (100 %) kurz sichtbar (`0,24 s`).
+  - Pull-to-Add-Page: mehr Zug nötig (`72 + 290 = 362 pt`), sofortiges Ausblenden beim gleichzeitigen Zoomen/Pinchen, sehr schnelles Ausblenden beim Loslassen (`0,07 s`), exakte 1:1-Kopplung an die Seitenkante (`liveDoc.maxY`), Hop-/Bounce-Animation des Icons bei 100 % inkl. Haptik, exakt spitzer 90°-Pfeil aus 3 opaken Rechtecken als gerasterte Gruppe (`allowsGroupOpacity` + `shouldRasterize`) ohne doppelte Deckkraft an Überlappungen.
+- **Lasso-Bar, „…“-Menü & Textboxen (`NotebookView`, `SelectionListViewController`):**
+  - Popovers der Lasso-Bar dürfen die oberen Leisten überlappen statt in der Höhe gestaucht zu werden (`minY` ohne `canvasRect.minY`-Klemme, `penBubble` über `barContainer`).
+  - Lasso-Bar erscheint beim Ausrollen deutlich schneller wieder (ab `< 58 pt/s` statt erst bei `< 5 pt/s`).
+  - Obere 3 Buttons im Lasso-`…`-Menü (`Nach vorne`, `Nach hinten`, `Ausschneiden`) ohne dauerhaften Hintergrund im Ruhezustand (nur bei Hover), etwas höher & breiter (`topStripHeight = 76`, Breite `304`) mit größeren Icons (`30×30`).
+  - Änderungen an bestehenden Textboxen überschreiben die Standard-Einstellungen des Text-Werkzeugs (`TextToolPreferences.shared.formatting`) nicht mehr.
+- **Eingabestifte, Handschrift-Erkennung & schnelles Schreiben (`AppSettingsStore`, `NotebookView`, `HandwritingConvertOverlayView`):**
+  - Getrennter Apple Pencil (`.otherStylus`): günstige kapazitive Stifte (~10 €) werden über reaktivierten `CapacitiveTouchClassifier` mit an reale iPadOS-Radien angepassten Schwellen (`11,5 / 16,5 / 22,5 pt`) wieder als Stift statt als Finger erkannt; 2-Finger-Zoom/-Pan und Handballen-Abweisung bleiben aktiv, und bei verbundenem Apple Pencil (`.applePencil`) läuft weiterhin 0 Heuristik.
+  - `Handschrift in Text umwandeln` rendert im Hintergrund eine kontrastreiche, gleichmäßig dicke **Kugelschreiber**-Version (`ballpoint`, `0,55 mm`, `force = 0.5`, schwarz auf weiß) für Apple Vision, während die Vorschau das Original zeigt.
+  - Schnelles Schreiben (`g`/`b`): `touchesEnded` verwirft extrem kraftarme Abhebe-Nachläufer (`force <= 0.025`, `stepDist > 1.5 pt` nach echtem Schreibdruck `>= 0.08`), und der Predicted-Ghost wird bei stark abfallendem Abhebedruck unterdrückt bzw. bei hoher Geschwindigkeit auf 1 Sample begrenzt.
+- **Präzisions-Radierer:** Bewusst **nicht** auf exaktes CSG-Kreis-Ausschneiden mit Polygon-Löchern umgestellt (ohne externe Bibliothek wie Clipper2 und ohne lokalen iOS-/Metal-GPU-Fuzztest drohen bei komplexen Pinsel-/Füller-/Form-Konturen Datenmüll/Splitter und Metal-GPU-Regressionen).
+- **Repository-Dokumentation:** `README.md` und `AGENTS.md` auf **IPA-Download** statt Swift Playgrounds ausgerichtet.
 
 ## Neu in Version 175
 

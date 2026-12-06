@@ -12,10 +12,27 @@ import FoundationModels
 final class HandwritingConvertOverlayView: UIView {
     struct ConversionInput {
         let handwritingImage: UIImage
+        /// V186 (#8): Optional uniform-width ballpoint rendering used exclusively for
+        /// Vision recognition (fountain pen & brush variable strokes remain intact in `handwritingImage`).
+        let recognitionImage: UIImage?
         let strokeIDs: [UUID]
         let normalizedBounds: CGRect
         let dominantColorHex: String
         let estimatedLineCount: Int
+
+        init(handwritingImage: UIImage,
+             recognitionImage: UIImage? = nil,
+             strokeIDs: [UUID],
+             normalizedBounds: CGRect,
+             dominantColorHex: String,
+             estimatedLineCount: Int) {
+            self.handwritingImage = handwritingImage
+            self.recognitionImage = recognitionImage
+            self.strokeIDs = strokeIDs
+            self.normalizedBounds = normalizedBounds
+            self.dominantColorHex = dominantColorHex
+            self.estimatedLineCount = estimatedLineCount
+        }
     }
 
     var onDismiss: (() -> Void)?
@@ -367,7 +384,7 @@ final class HandwritingConvertOverlayView: UIView {
         }
 
         #if canImport(Vision)
-        guard let cgImage = input.handwritingImage.cgImage else {
+        guard let cgImage = (input.recognitionImage ?? input.handwritingImage).cgImage else {
             showTerminalStatus("Es konnte kein lesbarer Text erkannt werden!")
             return
         }
