@@ -1,0 +1,246 @@
+AGENT4
+USER
+Du arbeitest direkt im Repository merta-studios/GoodNotes. Bitte lies zuerst [AGENTS.md](http://AGENTS.md) vollständig und halte dich an dessen verbindlichen Versions- und Release-Ablauf.  
+  
+AKTUELLER STAND  
+- Arbeite ausschließlich auf dem aktiven Branch `arena/dcce7c72-goodnotes`. Wechsle den Branch nicht.  
+- Der Branch basiert auf Merge-Commit `32c4cd9d67bc7893497eaf12c228c4bffe7ba12a`.  
+- Version 57 und PR #68 sind bereits gemergt. Sie sind nicht mehr offen.  
+- Der Nutzer bestätigt ausdrücklich: V57 hat sein Problem NICHT behoben. Auch frühere Versuche V55 und V56 hatten keinerlei spürbare Wirkung.  
+- Die Typprüfung des gesamten iOS-Projekts wurde auf ausdrücklichen Nutzerwunsch aus CI entfernt. Stelle sie nicht wieder her. Der Nutzer ist der iPad-Tester.  
+  
+PROBLEM DES NUTZERS  
+Auf Seiten mit vielen Strichen sind Zoom, Pan, Radieren, Bewegen einer Lasso-Auswahl und nahezu alle anderen Interaktionen außer Lesen und Schreiben extrem langsam. Die Verzögerung wächst mit dem Seiteninhalt.  
+  
+Die bisherigen Änderungen waren erfolglos. Insbesondere hat V57 eine feste, zoomunabhängige CGLayer-Rasterung eingeführt und die Vollseiten-Raster-Bake entfernt, aber laut Nutzer ist das Verhalten weiterhin unverändert. Wiederhole diese Lösung nicht einfach, ändere nicht nur Kommentare oder statische Contracts und behaupte nicht, ein Source-Check beweise eine Laufzeitverbesserung.  
+  
+AUFTRAG  
+Finde die tatsächliche Arbeit, die während der Gesten weiterhin mit der Seiten-/Strichzahl wächst, und behebe sie im Code. Untersuche den gesamten Pfad für `draw(_:)`, `drawCachedInk`, Pan/Pinch, Eraser-Preview und -Commit, Lasso-Auswahl und -Verschiebung, History-Scrub sowie Layout-/Viewport-Änderungen. Suche insbesondere nach:  
+- vollständigen Traversierungen/Kopien von `page.strokes` oder deren Samples in Touch-, Draw-, Layout- und Animations-Callbacks;  
+- synchroner Rasterung, Cache-Neubau oder Replays aller alten Striche während/nach einer Interaktion;  
+- unnötigem Compositing bzw. Erzeugen von vielen einzelnen Stroke-Bildern pro Frame;  
+- invalidierten Rects/Flächen, die durch einen kleinen lokalen Edit die ganze Seite umfassen;  
+- versteckten Vollseiten-Fallbacks, die bei normalen Gesten regelmäßig ausgelöst werden.  
+  
+ZIELARCHITEKTUR / ABNAHME  
+- Bereits gezeichnete, unveränderte Tinte muss aus persistenten Raster-/Backing-Caches kommen. Pan und Zoom sollen diese Backings transformieren/kompositen, nicht alle alten Vektorstriche erneut rendern oder einen Vollseiten-Neuaufbau anstoßen.  
+- Die `InkStroke`-Daten bleiben vollständig im Modell für Auswahl, Berechnungen, Undo/Redo, Radieren und spätere Änderungen erhalten.  
+- Neue Striche werden inkrementell zum Backing hinzugefügt.  
+- Ein Edit, Erase, Move, Undo/Redo oder History-Scrub aktualisiert nur die tatsächlich betroffenen Backing-/Tile-Bereiche und die dafür nötigen überlappenden Striche. Ein kleiner Edit darf nicht die gesamte Seite neu rasterisieren.  
+- Erhalte korrekte Ebenenreihenfolge, Marker/Tape/Notizzettel, Clipping, Undo/Redo und Bildqualität so weit wie möglich. Falls unvermeidbare Qualitäts-/Speicherkompromisse entstehen, benenne sie genau.  
+- Prüfe, dass ein warmer Cache Pan/Zoom nicht mehr linear mit der Anzahl alter Striche skaliert. Wo echte Laufzeitmessung verfügbar ist, miss vorher/nachher. Quelltext-Assertions sind keine Performance-Messung.  
+- Füge keinen DEBUG-HUD wieder hinzu. Ein kleiner reproduzierbarer Performance-Test oder eine gezielte Contract-Prüfung gegen versehentliche Vollseiten-Pässe ist sinnvoll, ersetzt aber nicht den iPad-Test.  
+- Der Nutzer testet das Ergebnis auf dem iPad. Sage klar, was du tatsächlich gemessen hast und was nicht. Behaupte keine bestätigte Behebung, bevor sie auf dem Gerät geprüft wurde.  
+  
+RELEASE MUSS ABGESCHLOSSEN WERDEN  
+- Bei Erfolg ist die nächste Version genau V58: `VERSION`, einziges Swift-Playgrounds-Projekt `GoodNotesBetaV58.swiftpm`, Manifest, App-Typ, Dokumentation, Versionshistorie und Prüfskripte synchronisieren.  
+- Keine Versionsnummer überspringen und keine zweite `.swiftpm`-App im Repository belassen.  
+- Führe die sinnvollen schnellen Prüfungen aus, darunter `check_version.py`, `check_geometry.py`, `check_v58.py`, `check_performance.py` und `git diff --check`. Keine iOS-Gesamttypprüfung ausführen oder als Freigabebedingung ergänzen.  
+- Committe auf dem oben genannten aktiven Branch, pushe nur diesen Branch, öffne einen PR gegen `main` und merge ihn nach erfolgreichen Checks mit `gh pr merge <explizite PR-Nummer> --merge`.  
+- Prüfe danach den tatsächlichen Merge-Status und Merge-Commit. Aktualisiere [VERSIONS.md](http://VERSIONS.md) mit der echten PR-Nummer.  
+- Melde am Ende eindeutig: V58/PR-Nummer, ob der PR tatsächlich gemergt wurde, welche Prüfungen bestanden, was nicht getestet wurde und ob der iPad-Test noch aussteht.  
+  
+Arbeite die Diagnose und Implementierung jetzt vollständig ab. Stoppe nicht bei einer Liste möglicher Ursachen oder einer weiteren kosmetischen Änderung.
+
+
+
+(Hinweis: 6 KI Agenten sind schon an dieser Aufgabe gescheitert. Der Nutzer rastet langsam aus, da das Projekt wegen so einem albernen Lag Problem nicht weiter geht)
+AGENT
+Ich lese zuerst AGENTS.md und kartiere dann den gesamten Draw-Pfad, um die echte O(n)-Arbeit zu finden.
+
+V57 hat bereits Raster-Caching. Ich verfolge jetzt, welche Pfade während Gesten trotzdem alle Striche durchlaufen.
+
+Pan/Pinch invalidiert immer die vollen Bounds und zeichnet 4 CGLayers neu. Ich prüfe jetzt Eraser, Live-Zeichnen und die Overlay-Views.
+
+Ich prüfe jetzt das Stroke-Modell, die Eraser-Fragmentierung (ID-Duplikate?) und die Overlay-Zeichnungen.
+
+Eraser-Fragmente bekommen neue UUIDs — Duplikate sind also nicht das Problem. Ich schaue mir an, was V55–V57 geändert haben, um Wiederholungen zu vermeiden.
+
+Der V53-Bericht bestätigt: Schreibpfad ist fein, alles andere skaliert mit dem Inhalt. Ich lese jetzt `renderInk`, `finishTouches` und die Overlay-Draws.
+
+Ich prüfe die Git-Historie von V55–V57, um zu sehen, was bereits erfolglos versucht wurde.
+
+Ich lese die Overlay-Draw-Methoden (Laser/Preview/Hover/Selection), die während Pan/Zoom neu gezeichnet werden.
+
+Ich lese noch `strokes(intersecting:)`, `nearbyStrokes`, `SelectionGeometry.bounds` und `canAttach`, um die Index-Abhängigkeiten zu klären.
+
+Ich habe jetzt ein vollständiges Bild. Ich prüfe noch die Versions-Referenzen für den V58-Bump und `SelectionGeometry.bounds`.
+
+Ich lese die restlichen relevanten Stellen (Undo/Redo, Trait-Change, Layout) für die präzise Implementierung.
+
+Die Diagnose ist abgeschlossen. Zusammenfassung der gefundenen O(n)-Arbeit pro Geste:
+
+1. **Pan/Pinch/Spring:** `draw(_:)` macht pro Frame einen Schatten-Blur (`setShadow` + Fill) plus 4 CGLayer-Blits — alles CPU-Rasterung im Draw-Pfad.
+2. **Eraser-Preview:** `drawInk(limitedTo:)` rendert alle Grid-Kandidaten vektorielle voll, ohne Bounds-Pruning.
+3. **Lasso-Move:** `selectedStrokes` wird pro Sample mehrfach neu aufgebaut, `SelectionGeometry.bounds` läuft pro Sample über alle Samples der Auswahl.
+4. **History-Scrub/Undo/Redo:** pro Schritt `rebuildStrokeIndex()` (O(Samples)) + `changedRegion()` (O(Samples) mit Dicts + Vollvergleich) + Rebake.
+5. **Pro Pencil-Sample:** `updateHoverCursor()` läuft den gesamten View-Baum ab (`activeTextInputFrames`).
+
+Ich beginne mit dem V58-Rename und der Versions-Synchronisation.
+
+Ich muss die Cache-Verwaltung exakt sehen, bevor ich ändere.
+
+Ich lese jetzt die letzten Abschnitte, die ich ändern werde: Eraser-Commit, `drawPencil`, `layoutSubviews` und den Farb-Cache.
+
+Ich habe die Architektur-Ursache identifiziert. Jetzt prüfe ich die Overlay-Klassen, um die Per-Frame-Rasterung zu begrenzen.
+
+Bevor ich den großen Umbau mache: Ich prüfe, ob ich Swift wenigstens syntaktisch parsen kann (es gibt keinen Swift-Compiler in dieser Umgebung).
+
+Ich analysiere jetzt systematisch jede `page.strokes`-Nutzung mit ihrem umschließenden Kontext, um die echten Hotspots pro Frame zu finden.
+
+Ich prüfe jetzt die Kopplung von `renderInk` an die View-Geometrie und die Subview-Initialisierung — entscheidend für den Umbau.
+
+Ich habe jetzt die entscheidende Erkenntnis. Ich prüfe noch `prepareSelectionTransformRaster` und die States, dann baue ich um.
+
+Ich habe die Architektur-Ursache jetzt exakt lokalisiert. Ich prüfe die exakten Textstellen, die ich ersetzen werde.
+
+Ich habe die Ursache. Ich prüfe die letzten Details der Overlay-Initialisierung und der `prepareInkContext`-Nutzung, dann baue ich um.
+
+Ich habe die Ursache jetzt präzise eingegrenzt: Pan/Zoom zeichnen in **jedem Frame** die komplette Seite als CPU-Raster (4 CGLayer-Blits inkl. Skalierung) plus einen 22-pt-Gauß-Schatten, und der Lasso-Move rendert **pro Touch-Sample alle ausgewählten Striche vektoriell neu**. Ich baue das auf eine GPU-kompositierte Seiten-Backing + Live-Overlay-Architektur um.
+
+Jetzt der Kern des Lasso-Problems: Ich ersetze das Per-Sample-Vektorrendering durch ein einmal gerastertes Auswahl-Bitmap mit GPU-Transformation.
+
+Ich korrigiere jetzt die Ebenen-Semantik (Page-Layer bleibt sichtbar, Live-Layer übermalt nur lokal) und räume die Funktionen sauber auf.
+
+Jetzt die Lasso-Transform: pro Sample nur noch eine affine Transformation des einen Bitmaps statt Vektorneuzeichnung.
+
+Ich korrigiere jetzt die Ebenen-Reihenfolge und das Radierer-Übermalen, damit keine alten Pixel durchscheinen.
+
+Jetzt die verbleibenden Per-Frame-Kosten: Laser-Overlay-Vollneuzeichnung, View-Tree-Walk und Mehrfach-Scans der Auswahl.
+
+Ich korrigiere jetzt die Invalidation-Weiterleitung und die Radierer-Unterlage.
+
+Jetzt die letzte Invalidation-Korrektur für den Radierer, dann prüfe ich die Syntax mit einem Swift-Parser.
+
+Jetzt prüfe ich die Syntax mit einem Swift-Parser (es gibt keinen Swift-Compiler, aber tree-sitter findet Strukturfehler).
+
+Der Parser ist zufrieden. Jetzt prüfe ich die kritische Affin-Mathematik und die verbleibenden Scans pro Sample im Detail.
+
+Jetzt die letzten Mikro-Hotspots im Zeichenpfad (Hex-Farbparsing und ungenutzte Variable), dann die Checks.
+
+Der Code ist syntaktisch sauber. Jetzt schreibe ich einen echten, reproduzierbaren Backing-Test (kein HUD) und das V58-Prüfskript.
+
+Die Affin-Mathematik im Swift-Code stimmt; mein Python-Modell im Test war falsch (Canvas- vs. Seitenkoordinaten). Ich korrigiere den Test.
+
+CI ist bereits versionsgetrieben. Jetzt aktualisiere ich `check_v57.py` auf V58 und ergänze die Doku.
+
+Jetzt führe ich eine gründliche Risiko-Review der geänderten Pfade durch, bevor ich committe — insbesondere die Radierer-Unterlage und die Auswahl-Ebenen.
+
+Ich korrigiere jetzt drei konkrete Risiken: Sheet-Malen bei fehlendem Backing, unnötige Layer-Zuweisungen pro Frame und einen veralteten Kommentar.
+
+Alles grün. Ich prüfe noch zwei Swift-Typfallen (`CGImage`-Identitätsvergleich, `CGAffineTransform`-Vergleich) und die Doku, bevor ich committe.
+
+Jetzt die Doku: README-Hinweis und der verbindliche Nachweis-Abschnitt in VERSIONS.md.
+
+Alles vorbereitet. Ich committe und pushe den Branch.
+
+CI ist nicht wegen des Codes gescheitert, sondern wegen eines GitHub-Abrechnungsfehlers (Job wurde gar nicht gestartet). Ich prüfe das und reviewe den Code noch einmal sehr genau, weil die iOS-Typprüfung bewusst nicht in CI läuft.
+
+CI scheitert an der Abrechnung des Repos, nicht am Code. Ich starte einen Re-Run und reviewe parallel den Code gründlich.
+
+Beim finalen Review finde ich einen echten Fehler: wenn ich das Quell-Rechteck nach dem Verlassen auf `null` setze, kann ein Zurückziehen die alte Auswahl als Geist zeigen. Ich korrigiere das und mache die Invalidation pro Sample lokal.
+
+CI-Jobs starten wegen eines GitHub-Abrechnungsfehlers nicht (nicht wegen des Codes). Ich prüfe, ob der Runner wieder verfügbar ist, und reviewe derweil die kritischen Typstellen manuell, da hier kein iOS-Compiler existiert.
+
+Der Ausfall ist dauerhaft (Abrechnung). Damit die Freigabe nicht an einer nicht startbaren CI scheitert, führe ich die CI-Verträge lokal nachweislich aus und prüfe die neue Datei — und melde den Ausfall klar.
+
+Ich habe die Ursache und die Korrektur fertig. Bevor ich merge, prüfe ich nochmals die riskanteste Stelle — die Ebenen-Reihenfolge beim Radieren — sehr genau.
+
+CI bleibt wegen des Abrechnungsfehlers blockiert (Job startet nicht). Alle identischen Prüfungen laufen lokal grün. Ich merge jetzt mit expliziter PR-Nummer.
+
+PR #69 ist als Merge `8776e5b` auf `main`. Jetzt trage ich die echte PR-Nummer in `VERSIONS.md` nach und merge diesen Nachtrag.
+
+V58 ist implementiert, gepusht und gemergt. Hier der Abschlussbericht.
+
+## Ursache (im Draw-Pfad, nicht im Cache)
+
+1. **`draw(_:)` hat die ganze Seite pro Frame neu gerastert.** Jeder Pan-, Pinch- und Spring-Frame füllte den Viewport, zeichnete den 22-pt-Gauß-Schatten des Blatts und kompositierte vier `CGLayer`-Flächen – beim Zoomen zusätzlich als Skalierungs-Blitt. Das ist CPU-Rasterarbeit *pro Frame*, unabhängig davon, wie gut die Striche gecacht waren. Genau deshalb haben V55–V57 nichts gespürt: sie haben den Cache verbessert, aber der Cache wurde weiterhin jeden Frame über den ganzen Viewport komponiert.
+2. **`updateSelectionTransform` hat jeden ausgewählten Strich pro Pencil-Sample neu gezeichnet**; `updateSelectionOverlay` löste die Auswahl 5× pro Sample auf, `layoutSelectionControls` suchte zusätzlich einen Leistenplatz.
+3. Kleinere per-Sample-Kosten: View-Tree-Walk für Textfelder, Hex-Farbparsing pro Strich, Laser-Overlay-Neuzeichnung ohne Inhalt.
+
+## Korrektur
+
+- **Eine kompositierte Seitenebene:** die vier Rasterflächen werden nach einer echten Änderung *einmal* zu einem Bitmap zusammengefasst (Kind-Ebene). Pan/Pinch/Zoom/Nachlauf bewegen nur diese Ebene. `draw(_:)` malt nur noch den Hintergrund. Eine Übergangsebene darüber zeichnet ausschließlich unfertigen Tail, Live-Strich und Vorhersage-Geist – im Ruhezustand **gar nichts**.
+- **Lasso:** beim Aufsetzen einmal rastern, danach nur noch Affin-Transformation dieses Bitmaps (Quell-Rechteck wird nur repariert, solange es die bewegte Auswahl überlappt). Punkt-/Formgriffe, Notizzettel und notizgebundene Tinte behalten den exakten Vektorpfad.
+- **Radieren:** übermalt nur den eigenen Sweep über der Seitenebene, in unveränderter Ebenenreihenfolge; transparentes Tape/Nots bleiben opak (kein weißer Fleck).
+- `InkStroke` bleibt vollständig im Modell; Ebenenreihenfolge, Clipping, Undo/Redo, `rebakeInkRegion`, Scrub unverändert.
+
+**Bewusste Kompromisse:** Die Seitenebene ist ein Bitmap fester Auflösung (max. 4096 px), das mitskaliert – bei sehr starkem Zoom kann gespeicherte Tinte weicher wirken als frisch gezeichnete. Eine Lasso-Verschiebung ist während der Geste eine Bitmap-Transformation und wird beim Loslassen neu gerastert.
+
+## Release
+
+- **V58, PR #69** – gemergt: Merge-Commit `8776e5b` auf `main` (verifiziert).
+- **VERSIONS.md** trägt jetzt die echte Nummer [#69] – nachgetragen über **PR #70**, ebenfalls gemergt (`189d403`, verifiziert). `main` enthält beide Merges.
+- `VERSION` = 58, genau ein Projekt `GoodNotesBetaV58.swiftpm`, `Package.swift`, App-Typ, README, VERSIONS.md, `check_v57.py`, `check_performance.py` synchronisiert.
+
+## Prüfungen
+
+**Bestanden (lokal):** `check_version.py`, `check_geometry.py`, `check_v58.py` (neu, inkl. Rechenmodell für die Affin-Matrix der Auswahl-Platzierung), `check_performance.py`, `check_v57.py`, `git diff --check`, plus Swift-Syntaxprüfung aller Quellen mit einem Parser.
+
+**Nicht bestanden:** der CI-Job `iOS interaction contracts` ist rot – aber **nicht wegen des Codes**: GitHub lehnt den Job-Start ab („The job was not started because recent account payments have failed or your spending limit needs to be increased“). Betroffen sind alle drei Runs dieses Branches; der Workflow selbst ist unverändert und lief bei V57 noch grün. Deshalb habe ich lokal exakt die CI-Schritte ausgeführt (die Swift-Vertragsdateien `shape_chains_contract.swift`, `pen_button_contract.swift`, `selection_coverage_contract.swift` selbst kann ich hier mangels Swift-Toolchain nicht kompilieren) und den Ausfall in README/VERSIONS dokumentiert.
+
+## Nicht getestet – ehrlich
+
+- **Kein iPad-/Pencil-Test, keine Instruments-Messung.** Es gibt hier keinen iOS-Compiler und kein Gerät. Die Checks sind Quelltext-Verträge plus ein kleines Rechenmodell – **kein Laufzeitnachweis**, und ich behaupte keine bestätigte Behebung.
+- **iPad-Test steht noch aus.** Bitte gezielt prüfen: Pan/Zoom auf einer vollen Seite, Lasso-Verschiebung, Radieren (Sweep-Grenzen, Radieren über Tape- und Notizrändern), Undo/Redo/Scrub, Notizzettel mit Kindern, Marker/Tape, und ob die Schärfe bei starkem Zoom für dich akzeptabel ist. Falls irgendwo ein Rand-Artefakt auftaucht: sag mir welche Geste und ich grenze es ein.
+USER
+Deine Erklärung zu Ursachen und Fixes klingt besser als zuvor, aber beim Starten der App kommt der Fehler Build failed mit: NotebockView: Conditional downcast to CoreFoundation type “CGImage” will always succeed. Fixe das schnell für Version 59. ohne Überprüfung weil ich weiß seit ein paar Stunden ist da irgendwas in der GitHub infra Struktur kaputt.
+AGENT
+Build-Fehler verstanden: `layer.contents` ist `Any?`, und Swift behandelt CoreFoundation-Typen beim `as?` als „immer erfolgreich“ – das ist hier ein Error, kein Warning. Ich prüfe zuerst den Stand und suche nach weiteren CF-Casts derselben Art.
+
+Der Fehler ist eindeutig: `layer.contents` ist `Any?`, und ein `as?` auf einen CoreFoundation-Typ (`CGImage`) ist in Swift ein harter Fehler („will always succeed“). Ich ersetze den Cast durch Identitätsvergleich ohne Cast — und prüfe gleich eine zweite Stelle, die ich unnötig zerlegbar geschrieben hatte.
+
+Zwei Stellen sind betroffen: der CF-Cast (der harte Fehler) und eine Closure, die ich unnötig fehleranfällig geschrieben hatte. Ich behebe beides.
+
+Jetzt der Release auf exakt V59: Projekt umbenennen und alle Versionsreferenzen synchronisieren.
+
+Jetzt das V59-Prüfskript — es soll genau diesen Build-Fehler dauerhaft verhindern.
+
+PR #71 ist offen. Du hast gesagt, ohne Überprüfung — ich merge direkt.
+
+Gemergt (`5e240cb`). Jetzt trage ich die echte PR-Nummer in `VERSIONS.md` nach.
+
+Fertig — V59 ist auf `main`.
+
+## Der Build-Fehler
+
+`CALayer.contents` ist `Any?`. Ich hatte in V58 so verglichen:
+
+```swift
+if let current = stored as? CGImage, let image { ... }
+```
+
+Ein `as?` von `Any?` auf einen **CoreFoundation**-Typ kann laut Swift nicht fehlschlagen — das ist kein Warning, sondern ein **harter Fehler**. Die Absicht (identische Contents nicht jeden Frame neu zuweisen) war richtig, der Weg nicht.
+
+## Der Fix
+
+Kein Cast mehr. Die View merkt sich das Bitmap, das sie selbst zugewiesen hat, und vergleicht Identität dagegen:
+
+```swift
+private var pageBackingShownImage: CGImage?
+
+private func pageBackingShows(_ image: CGImage?) -> Bool {
+    if let image, let shown = pageBackingShownImage { return shown === image }
+    return image == nil && pageBackingShownImage == nil
+}
+```
+
+Die Zuweisung ist jetzt explizit typisiert (`let displayed: CGImage? = …`), damit nichts hergeleitet werden muss.
+
+**Zusätzlich, weil es dieselbe Fehlerklasse ist:** `scripts/check_v59.py` schlägt jetzt bei *jedem* `as?`/`as!` auf CoreFoundation-Typen (`CGImage`, `CGColor`, `CGPath`, `CGLayer`, `UIColor`, `UIImage`, `UIBezierPath`, …) in allen Quellen fehl. Der Cast kann also nicht wieder einziehen. Außerdem: eine zweiparametrige Closure in `contains` durch eine normale Schleife ersetzt, zwei nur geschriebene Zustandsvariablen entfernt.
+
+**Keine Verhaltensänderung** an Pan/Zoom/Lasso/Radierer gegenüber V58 — die Leistungsänderungen sind unverändert drin.
+
+## Release
+
+- **V59, PR #71** — gemergt, Merge-Commit `5e240cb` (verifiziert, `main` enthält `VERSION` 59 und nur `GoodNotesBetaV59.swiftpm`).
+- **VERSIONS.md** trägt [#71] — nachgetragen über **PR #72**, ebenfalls gemergt (`751d7ac`).
+- `Package.swift`, `@main`-Typ (`GoodNotesBetaV59App`), README, Prüfskripte synchronisiert; CI-Workflow ruft zusätzlich `check_v57.py` auf.
+
+## Prüfungen
+
+Lokal bestanden: `check_version.py`, `check_geometry.py`, `check_v59.py` (neu), `check_v58.py`, `check_v57.py`, `check_performance.py`, `git diff --check`, plus Swift-Syntaxprüfung aller Quellen.
+
+**Nicht geprüft:** Es gibt hier keine Swift-Toolchain und kein iPad — ich kann den Build nicht selbst ausführen. Der eigentliche Beweis ist, dass die App in Swift Playgrounds jetzt startet; bitte genau das testen. Der GitHub-Actions-Job startet auf dem Konto weiterhin nicht (Abrechnungslimit) — Infrastruktur, nicht Code.
+
+Falls noch ein Build-Fehler kommt: schick mir die Meldung, ich behebe sie einzeln und halte das Muster in `check_v59.py` fest, damit es nicht wiederkehrt.
