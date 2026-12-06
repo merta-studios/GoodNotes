@@ -1110,17 +1110,17 @@ final class PencilSwitch: UIControl {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     override func layoutSubviews() {
         super.layoutSubviews()
-        track.frame = bounds.insetBy(dx: 1, dy: 1)
+        track.frame = bounds.insetBy(dx: 1, dy: 4)
         track.layer.cornerRadius = track.bounds.height / 2
         track.layer.borderWidth = 1
-        thumb.bounds = CGRect(x: 0, y: 0, width: max(12, bounds.height - 8),
-                             height: max(12, bounds.height - 8))
+        thumb.bounds = CGRect(x: 0, y: 0, width: max(12, bounds.height - 14),
+                             height: max(12, bounds.height - 14))
         thumb.layer.cornerRadius = thumb.bounds.height / 2
         thumb.layer.shadowColor = UIColor.black.cgColor
         thumb.layer.shadowOpacity = hovered ? 0.38 : 0.19
         thumb.layer.shadowRadius = 2
         thumb.layer.shadowOffset = CGSize(width: 0, height: 1)
-        thumb.center = CGPoint(x: isOn ? bounds.width - bounds.height / 2 : bounds.height / 2,
+        thumb.center = CGPoint(x: isOn ? bounds.width - track.bounds.height / 2 : track.bounds.height / 2,
                                y: bounds.midY)
     }
     private func updateAppearance(animated: Bool) {
@@ -1131,7 +1131,7 @@ final class PencilSwitch: UIControl {
             self.track.backgroundColor = self.isOn ? self.onTintColor : AppTheme.modeRest
             self.track.layer.borderColor = AppTheme.border.cgColor
             self.thumb.backgroundColor = .white
-            self.thumb.center.x = self.isOn ? self.bounds.width - self.bounds.height / 2 : self.bounds.height / 2
+            self.thumb.center.x = self.isOn ? self.bounds.width - self.track.bounds.height / 2 : self.track.bounds.height / 2
             self.track.transform = (self.hovered && self.isEnabled) ? CGAffineTransform(scaleX: 1.035, y: 1.07) : .identity
             self.thumb.transform = (self.hovered && self.isEnabled) ? CGAffineTransform(scaleX: 1.12, y: 1.12) : .identity
             self.alpha = self.isEnabled ? 1 : 0.48
