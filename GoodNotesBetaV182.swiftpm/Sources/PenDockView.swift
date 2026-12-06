@@ -8,9 +8,91 @@ final class ColorScrollView: UIScrollView {
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
 }
 
+/// V182 (#9): „Pfeil nach unten“ in Bar 3 — öffnet die Auswahl „Stifte“
+/// zwischen den entfernten (verwalteten) Stift-Werkzeugen.
+private final class PenToolsOverflowChevronButton: UIButton {
+    var wasPressedByPencil = false
+    private var isHovering = false
+    private let chevronView = UIImageView()
+
+    init() {
+        super.init(frame: .zero)
+        accessibilityLabel = "Stifte öffnen"
+        backgroundColor = UIColor.black.withAlphaComponent(0.30)
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
+        chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: cfg)
+        chevronView.tintColor = .white
+        chevronView.contentMode = .scaleAspectFit
+        chevronView.isUserInteractionEnabled = false
+        addSubview(chevronView)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
+        let iconSize: CGFloat = 12
+        chevronView.frame = CGRect(x: (bounds.width - iconSize) * 0.5,
+                                   y: (bounds.height - iconSize) * 0.5 + 0.5,
+                                   width: iconSize, height: iconSize)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        super.touchesBegan(touches, with: event)
+        updateVisual(animated: true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        updateVisual(animated: true)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        updateVisual(animated: true)
+    }
+
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        let hovered = gesture.state == .began || gesture.state == .changed
+        guard hovered != isHovering else { return }
+        isHovering = hovered
+        updateVisual(animated: true)
+    }
+
+    private func updateVisual(animated: Bool) {
+        let targetScale: CGFloat = isHighlighted ? 0.94 : (isHovering ? 1.06 : 1.0)
+        let apply = { self.transform = CGAffineTransform(scaleX: targetScale, y: targetScale) }
+        if animated {
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            apply()
+        }
+    }
+}
+
 final class PenDockView: UIView {
     let colorsScroll = ColorScrollView()
     var onFamily: ((PenFamily, Bool, AccessoryButton) -> Void)?
+    /// V182 (#9): Bar 3 „Stifte“ overflow (Pfeil nach unten) — shown only when
+    /// pen tools were removed in „Stiftwerkzeuge“ settings.
+    var onOverflow: ((Bool) -> Void)?
+    private let overflowButton = PenToolsOverflowChevronButton()
+    /// V182 (#9): Anchor for the „Stifte“ overflow window (popover anchoring).
+    var overflowButtonForSettings: UIView { overflowButton }
+    /// Effective order of family buttons (store order ∪ the currently selected
+    /// family, so the selection never has to change when a tool is removed).
+    private var familyOrder: [PenFamily] = PenFamily.allCases
     var onSize: ((Int, Bool, AccessoryButton) -> Void)?
     var onColor: ((Int, Bool, AccessoryButton) -> Void)?
     var onAddColor: ((AccessoryButton) -> Void)?
@@ -63,6 +145,9 @@ final class PenDockView: UIView {
         }
         divider.backgroundColor = AppTheme.border
         addSubview(divider)
+        overflowButton.isHidden = true
+        overflowButton.addTarget(self, action: #selector(overflowTapped(_:)), for: .touchUpInside)
+        addSubview(overflowButton)
         for index in 0..<3 {
             let button = AccessoryButton(frame: .zero)
             button.tag = index
@@ -192,6 +277,26 @@ final class PenDockView: UIView {
         }
     }
 
+    @objc private func overflowTapped(_ sender: PenToolsOverflowChevronButton) {
+        onOverflow?(sender.wasPressedByPencil)
+    }
+
+    /// V182 (#9): „Hinzugefügte Stiftwerkzeuge“ — the dock shows the persisted
+    /// order, hides removed tools, and still shows the ACTIVE tool while it is
+    /// (temporarily) removed so the selection can never change implicitly.
+    func syncPenToolLayout() {
+        let store = AppSettingsStore.shared
+        var order = store.visiblePenTools
+        if !order.contains(family) { order.append(family) }
+        familyOrder = order
+        overflowButton.isHidden = store.removedPenTools.isEmpty
+        for (kind, button) in familyButtons {
+            button.isHidden = !order.contains(kind)
+        }
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
     private func updateArtwork() {
         for (kind, button) in familyButtons {
             let icon: String
@@ -228,7 +333,10 @@ final class PenDockView: UIView {
         super.layoutSubviews()
         let side = abs(abs(orientation) - .pi / 2) < 0.01
         var x: CGFloat = 7
-        for (kind, button) in familyButtons {
+        let visibleFamilies: [(PenFamily, FittedIconButton)] = familyOrder.compactMap { wanted in
+            familyButtons.first(where: { $0.0 == wanted })
+        }
+        for (kind, button) in visibleFamilies {
             let width: CGFloat = kind == family ? (side ? 44 : 53) : 38
             // V105 (#5): Larger crisp sub-tool icons when Pen Bar 3 is side-docked vertically.
             button.iconSize = side ? 28 : 30
@@ -270,6 +378,12 @@ final class PenDockView: UIView {
                     if kind != self.family { arrow.removeFromSuperview() }
                 }
             }
+        }
+        if !overflowButton.isHidden {
+            let sideLen: CGFloat = 24
+            overflowButton.bounds = CGRect(x: 0, y: 0, width: sideLen, height: sideLen)
+            overflowButton.center = CGPoint(x: x + sideLen / 2 + 1, y: bounds.height * 0.5)
+            x += sideLen + 6
         }
         divider.frame = CGRect(x: x + 1, y: 7, width: 1, height: bounds.height - 14)
         x += 11

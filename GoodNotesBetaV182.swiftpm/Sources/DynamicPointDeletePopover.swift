@@ -525,6 +525,7 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     private let closeOthersEnabled: Bool
     private let titleField = UITextField()
     private let newWindowButton = RoundedActionButton(frame: .zero)
+    private let editDocDivider = UIView()
     private let editDocButton = RoundedActionButton(frame: .zero)
     private let closeOthersButton = RoundedActionButton(frame: .zero)
 
@@ -578,6 +579,11 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         editDocButton.addTarget(self, action: #selector(tappedEditDocument), for: .touchUpInside)
         view.addSubview(editDocButton)
 
+        // V182 (#10): Trennlinie zwischen „In neuem Fenster öffnen“ und „Dokument bearbeiten“.
+        editDocDivider.backgroundColor = AppTheme.border
+        editDocDivider.isUserInteractionEnabled = false
+        view.addSubview(editDocDivider)
+
         closeOthersButton.setLabel("Andere Tabs schließen", destructive: true)
         closeOthersButton.setLeadingIcon(scaledBlattwerkIcon(
             "G08DeleteRed", fallbackSymbol: "xmark.circle", color: .systemRed))
@@ -617,6 +623,7 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         let g1Y: CGFloat = 60
         newWindowButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
         editDocButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH, width: listW, height: rowH))
+        editDocDivider.frame = CGRect(x: pad + 46, y: g1Y + rowH - 0.3, width: listW - 58, height: 0.6)
         closeOthersButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH * 2 + 10, width: listW, height: rowH))
     }
 

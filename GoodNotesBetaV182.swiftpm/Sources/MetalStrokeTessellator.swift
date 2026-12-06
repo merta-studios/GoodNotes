@@ -1294,6 +1294,7 @@ enum MetalStrokeTessellator {
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
                 isHighlighter: true,
+                isPredictedTail: isPredictedTail,
                 bounds: bounds, stencilTriangles: stencilTris
             )
         }
@@ -1985,6 +1986,7 @@ enum MetalStrokeTessellator {
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
                 isHighlighter: true,
+                isPredictedTail: isPredictedTail,
                 bounds: pointsBounds(poly).insetBy(dx: -3, dy: -3), stencilTriangles: tris
             )
         }
@@ -2038,6 +2040,7 @@ enum MetalStrokeTessellator {
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
                 isHighlighter: true,
+                isPredictedTail: isPredictedTail,
                 bounds: bounds, stencilTriangles: tris
             )
         }

@@ -266,6 +266,7 @@ final class AppSettingsStore {
     static let toolbarLayoutDidChangeNotification = Notification.Name("AppSettingsStoreToolbarLayoutDidChange")
     static let squeezeLayoutDidChangeNotification = Notification.Name("AppSettingsStoreSqueezeLayoutDidChange")
     static let didResetAllSettingsNotification = Notification.Name("AppSettingsStoreDidResetAllSettings")
+    static let penToolsLayoutDidChangeNotification = Notification.Name("AppSettingsStorePenToolsLayoutDidChange")
 
     private enum Keys {
         static let lassoPencilProRotation = "goodnotes.pencilRotationEnabled"
@@ -282,6 +283,8 @@ final class AppSettingsStore {
         static let visibleSqueezeTools = "goodnotes.squeeze.visibleTools"
         static let pencilProHapticsEnabled = "goodnotes.settings.pencilProHapticsEnabled"
         static let pencilProShadowEnabled = "goodnotes.settings.pencilProShadowEnabled"
+        static let visiblePenTools = "goodnotes.pen.visibleTools"
+        static let pullToAddPage = "goodnotes.settings.pullToAddPage"
     }
 
     private let defaults: UserDefaults
@@ -383,6 +386,9 @@ final class AppSettingsStore {
     private(set) var visibleNormalTools: [Bar2NormalTool]
     private(set) var visibleAccessoryTools: [Bar2AccessoryTool]
     private(set) var visibleSqueezeTools: [SqueezeTool]
+    private(set) var visiblePenTools: [PenFamily]
+    /// V182 (#11): Kombinierte Option „Ziehen, um Seite hinzuzufügen“ (Standard: AUS).
+    private(set) var pullToAddPageEnabled: Bool
 
     var removedNormalTools: [Bar2NormalTool] {
         Bar2NormalTool.defaultOrder.filter { !visibleNormalTools.contains($0) }
@@ -394,6 +400,14 @@ final class AppSettingsStore {
 
     var removedSqueezeTools: [SqueezeTool] {
         SqueezeTool.allCases.filter { !visibleSqueezeTools.contains($0) }
+    }
+
+    var removedPenTools: [PenFamily] {
+        PenFamily.allCases.filter { !visiblePenTools.contains($0) }
+    }
+
+    var isPenToolsDefault: Bool {
+        visiblePenTools == PenFamily.allCases
     }
 
     var isToolbarDefault: Bool {
@@ -472,6 +486,15 @@ final class AppSettingsStore {
         } else {
             self.visibleSqueezeTools = SqueezeTool.allCases
         }
+        if let rawPen = defaults.stringArray(forKey: Keys.visiblePenTools) {
+            var seen = Set<PenFamily>()
+            let parsed = rawPen.compactMap { PenFamily(rawValue: $0) }.filter { seen.insert($0).inserted }
+            self.visiblePenTools = parsed.isEmpty ? PenFamily.allCases : parsed
+        } else {
+            self.visiblePenTools = PenFamily.allCases
+        }
+        self.pullToAddPageEnabled = defaults.object(forKey: Keys.pullToAddPage) == nil
+            ? false : defaults.bool(forKey: Keys.pullToAddPage)
     }
 
     /// Automatically switches `stylusInputMode` to `.applePencil` as soon as Apple Pencil input is detected.
@@ -508,10 +531,13 @@ final class AppSettingsStore {
         visibleNormalTools = Bar2NormalTool.defaultOrder
         visibleAccessoryTools = Bar2AccessoryTool.defaultOrder
         visibleSqueezeTools = SqueezeTool.allCases
+        visiblePenTools = PenFamily.allCases
+        pullToAddPageEnabled = false
 
         NotificationCenter.default.post(name: Self.didResetAllSettingsNotification, object: self)
         NotificationCenter.default.post(name: Self.toolbarLayoutDidChangeNotification, object: self)
         NotificationCenter.default.post(name: Self.squeezeLayoutDidChangeNotification, object: self)
+        NotificationCenter.default.post(name: Self.penToolsLayoutDidChangeNotification, object: self)
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
@@ -525,6 +551,19 @@ final class AppSettingsStore {
     private func persistSqueezeLayout() {
         defaults.set(visibleSqueezeTools.map(\.rawValue), forKey: Keys.visibleSqueezeTools)
         NotificationCenter.default.post(name: Self.squeezeLayoutDidChangeNotification, object: self)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    private func persistPenToolsLayout() {
+        defaults.set(visiblePenTools.map(\.rawValue), forKey: Keys.visiblePenTools)
+        NotificationCenter.default.post(name: Self.penToolsLayoutDidChangeNotification, object: self)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    func setPullToAddPageEnabled(_ enabled: Bool) {
+        guard pullToAddPageEnabled != enabled else { return }
+        pullToAddPageEnabled = enabled
+        defaults.set(enabled, forKey: Keys.pullToAddPage)
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
@@ -609,5 +648,35 @@ final class AppSettingsStore {
     func resetSqueezeToolsToDefault() {
         visibleSqueezeTools = SqueezeTool.allCases
         persistSqueezeLayout()
+    }
+
+    func canRemovePenTool(_ tool: PenFamily) -> Bool {
+        visiblePenTools.count > 1 && visiblePenTools.contains(tool)
+    }
+
+    func removePenTool(_ tool: PenFamily) {
+        guard canRemovePenTool(tool) else { return }
+        visiblePenTools.removeAll { $0 == tool }
+        persistPenToolsLayout()
+    }
+
+    func addPenTool(_ tool: PenFamily) {
+        guard !visiblePenTools.contains(tool) else { return }
+        visiblePenTools.append(tool)
+        persistPenToolsLayout()
+    }
+
+    func movePenTool(from sourceIndex: Int, to destinationIndex: Int) {
+        guard visiblePenTools.indices.contains(sourceIndex),
+              visiblePenTools.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else { return }
+        let item = visiblePenTools.remove(at: sourceIndex)
+        visiblePenTools.insert(item, at: destinationIndex)
+        persistPenToolsLayout()
+    }
+
+    func resetPenToolsToDefault() {
+        visiblePenTools = PenFamily.allCases
+        persistPenToolsLayout()
     }
 }
