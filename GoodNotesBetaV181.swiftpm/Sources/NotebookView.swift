@@ -14596,7 +14596,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard !indices.isEmpty else { return }
 
         // Prepare a temp working directory for the rendered files.
-        let dir = NSTemporaryDirectory().appendingPathComponent("goodnotes-export-\(UUID().uuidString)", isDirectory: true)
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("goodnotes-export-\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch {
@@ -14809,7 +14810,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let size = displaySize(for: tpl)
             let pageBox = CGRect(origin: .zero, size: size.width > 1 ? size : CGSize(width: 595, height: 842))
             let pageInfo: NSDictionary = [kCGPDFContextMediaBox as String: NSValue(cgRect: pageBox)]
-            CGPDFContextBeginPage(context, pageInfo as CFDictionary)
+            context.beginPDFPage(pageInfo as CFDictionary)
             if let image, let cgImage = image.cgImage {
                 context.saveGState()
                 // CGPDFContext draws with a flipped (bottom-left) origin — flip upright.
@@ -14818,9 +14819,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 context.draw(cgImage, in: pageBox)
                 context.restoreGState()
             }
-            CGPDFContextEndPage(context)
+            context.endPDFPage()
         }
-        CGPDFContextClose(context)
+        context.closePDF()
         return FileManager.default.fileExists(atPath: url.path)
     }
 
