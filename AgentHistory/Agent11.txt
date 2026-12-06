@@ -1,0 +1,15 @@
+AGENT 11 — Einstieg und Arbeitsprotokoll
+
+Einstieg:
+- Agent 11 wurde nach Agent 10 eingesetzt. Agent 10 hat den V183-Auftrag nicht umgesetzt
+  (Stand bei Übernahme: VERSION = 183, Branch arena/ddc0fe5a-goodnotes, Basis 161f7f1 / PR #262).
+- Der Nutzer hat die Arbeit mit Agent 10 beendet, weil dieser „Mist gemacht“ habe.
+- Agent 11 hat zuerst das Repository gesichtet (ohne Codeänderung) und die Bereitschaft bestätigt.
+- Danach wurde der V183-Auftrag wörtlich gesichert: AgentHistory/User-Nachricht-V183-Auftrag.md (vorhanden)
+  und AgentHistory/User-Nachricht-V184-Auftrag.md (Auftrag der zweiten Runde, wörtlich).
+
+Wichtig für spätere Agenten:
+- Agent 11 arbeitet an der Auftragsrunde, die mit der Datei User-Nachricht-V184-Auftrag.md beginnt.
+- Alle Aufträge sind wörtlich in AgentHistory/ gesichert. Nicht aus dem Gedächtnis nachbauen.
+- Die Sandbox ist Linux: UIKit-Code lässt sich dort nicht kompilieren. Gesten, Pencil, Hover und
+  Dark Mode bleiben Gerätetests des Nutzers auf dem iPad.
