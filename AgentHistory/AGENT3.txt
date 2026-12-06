@@ -1,0 +1,428 @@
+AGENT3
+USER
+```
+Du übernimmst ein Projekt in seiner vierten Runde. Drei Vorgänger sind an derselben Aufgabe
+gescheitert. Bevor du irgendetwas tust: lies Performance-Historie.md im Wurzelverzeichnis
+vollständig. Sie sagt dir, welche fünf Reformen schon versucht wurden und warum keine davon
+das Problem gelöst hat. Wenn du diesen Weg noch einmal gehst, verschwendest du meinen Tag.
+
+Das Repository
+
+https://github.com/merta-studios/GoodNotes
+Swift-Playgrounds-App (iPad, iOS 26 SDK), UIKit, CGContext, kein PencilKit, keine
+externen Pakete. Die eigentliche Arbeit liegt in
+GoodNotesBetaV53.swiftpm/Sources/NotebookView.swift (~8.100 Zeilen) und den Nib-Dateien.
+Konventionen: AGENTS.md. Historie: VERSIONS.md. Fehlversuche: Performance-Historie.md.
+
+Arbeitsstand: c959f15. Das ist der letzte bekannte gute Stand. Alles danach ist
+zurückgerollt worden, weil es auf dem Gerät schlechter war.
+
+Der Auftrag
+
+Ein Strich auf der Seite und 5.000 Striche müssen sich identisch anfühlen — für jede
+Interaktion. Schreiben, Zoomen, Panen, Lasso, Auswahl verschieben/skalieren/drehen,
+Radieren, Undo/Redo, History-Scrub, Werkzeugwechsel, Taps auf Knöpfe und Paletten.
+
+Schreiben ist bereits gelöst: 1,13 ms max bei 500 Strichen, unabhängig von der Strichzahl,
+weil fertige Striche in einem retained CGLayer liegen und nur der laufende Strich live
+gezeichnet wird. Das ist das Muster, dem alles folgen muss: aus gerasterten Pixeln
+bestehen, nicht aus Vektoren.
+
+Die vier Pfade, die auf dem Gerät nachweislich laggen, und ihre Stellen in c959f15:
+
+Pfad	Stelle	Was pro Aufruf passiert
+Radieren	6261 eraseAtPoints, 6329	page.strokes.flatMap über die ganze Seite + rebuildStrokeIndex() — pro Pencil-Event (bis 240/s)
+Auswahl verschieben	5203, 5205	transformTouch != nil → drawInk über die ganze Seite — pro Frame
+History-Scrub	5203, 5205	dito
+Zoomen/Panen	5203, 5205	`recognizerPinching
+Alle vier enden in einem Ganzseiten-Render. Das ist der eigentliche Engpass, nicht der
+Index. Ein einziger Strich kostet beim Zeichnen 1,13 ms; 500 Striche als Ganzseiten-Render
+kosten ein Vielfaches davon pro Frame. Deshalb wächst das Ruckeln mit dem Inhalt.
+
+Phase 0 — Beweis, dass du das Problem verstanden hast
+
+Keine Zeile Code, bevor du diese Fragen mit Datei:Zeile beantwortet hast. Ich habe die
+Zeilennummern oben absichtlich gesetzt; prüfe sie nach und korrigiere sie, wenn sie nicht
+stimmen.
+
+Was passiert in drawCachedInk bei transformTouch != nil, und wie oft wird dieser Zweig
+pro Sekunde ausgeführt?
+Wie viele Striche schickt eraseAtPoints pro Pencil-Event durch seine Closure, und wie
+oft pro Sekunde? Leite die Zahl aus dem Code ab, nicht aus dem Namen.
+Wie viele geschlossene Subpfade erzeugt BrushNib.sweptPath für einen Strich mit 200
+Samples? Zeige die Schleife.
+Warum ist der Schreibpfad schnell, obwohl er denselben Renderer benutzt? Nenne die
+konkrete Datenstruktur und die Stelle, die sie füllt und liest.
+Was prüfen scripts/check_performance.py und check_v53.py wirklich — und was folgt
+daraus für deine Beweise?
+Nenne zwei Stellen, an denen ein Rebake der ganzen Seite ausgelöst wird, obwohl nur
+ein Teil der Seite sich geändert hat.
+Wenn du eine Frage nicht mit einer Stelle belegen kannst, schreib das und hör auf.
+
+Die Richtung, die noch nicht versucht wurde
+
+Aus Performance-Historie.md:
+
+Retained Layers bei jeder Geste verwendbar machen. Der Raster muss stehen bleiben,
+während eine Geste läuft; nur die bewegten Striche kommen live darüber. Der frühere
+Ansatz dafür hieß liveEditRegion und existiert im Branch
+arena/76d69596-goodnotes (Commit 66cb203a) — dort ist der Branch syntaktisch kaputt,
+aber die Idee ist die richtige. Lies ihn als Referenz, übernimm ihn nicht ungeprüft.
+Kacheln statt einer ganzseitigen Ebene. Ein Raster über die ganze Seite macht jeden
+Rebake zum Vollseiten-Render. Mit Kacheln wird nur die sichtbare Nachbarschaft neu
+gebacken, alte Kacheln bleiben als Zwischenbild stehen. Das ist die eigentliche Antwort
+auf Zoom und Pan.
+sweptPath pro Strich cachen. Ein Pfad, der sich nur bei geänderten Samples oder
+Darstellung ändert, muss nicht neu gebaut werden.
+Fertige Striche nie wieder vektoriell zeichnen.
+Punkte 1, 3 und 4 sind Vorarbeit für 2.
+
+Harte Auflagen
+
+Nichts auf main mergen, was ich nicht auf dem iPad getestet habe. Du arbeitest auf
+deinem Branch und meldest. Merge ist mein Klick. Drei Runden lang wurde hier gemergt,
+bevor getestet war — jedes Mal wurde main schlechter.
+Eine Ursache, ein Commit. Kein Sammel-Commit über zwanzig Änderungen; danach ist nicht
+mehr feststellbar, welche davon einen Fehler eingebaut hat. Genau das ist in Runde 3
+passiert.
+Optik unverändert. Kein Brush darf anders aussehen. Einzige Ausnahme: gecachte Tinte
+darf während des Zooms minimal weicher sein, im Stillstand muss sie scharf sein.
+Schreiben darf nicht langsamer werden.
+InkGeometry.erase* nicht anfassen. Sie ist korrekt und war nie das Problem.
+spatialAlwaysIDs muss stroke.isNote || stroke.tool == .tape bleiben. Ein Vorgänger
+hat dort Notizen herausfallen lassen; Sticky-Note-Schatten wurden an den Rändern
+abgeschnitten.
+Es bleibt eine Swift-Playgrounds-App. Kein Metal, kein PencilKit, kein Neubau.
+Beweispflicht
+
+Für jede Änderung, die eine Geste beschleunigen soll, diese vier Zeilen:
+
+text
+
+Pfad:            <Funktion:Zeile>
+vorher:          <was pro Aufruf über alle Striche lief>
+nachher:         <was jetzt läuft — mit Komplexität und Aufrufhäufigkeit>
+Gerätetest:      <was ich auf dem iPad tun muss, um zu sehen, ob es wirkt>
+Die vierte Zeile ist neu und die wichtigste. „Typecheck grün" ist kein Beweis. Ein grüner
+Typecheck heißt: es kompiliert. Er sagt nichts über Geschwindigkeit und nichts darüber, ob
+die App noch das tut, was sie soll. Ein Vorgänger hat auf dieser Grundlage gemergt und dabei
+mehrere Funktionen zerstört.
+
+Wenn du nicht kompilieren kannst, sag es. Wenn du nicht messen kannst, sag es. Und wenn du
+eine Geste nicht lösen konntest, schreib das hin — das ist wertvoller als ein grüner Bericht.
+
+Bericht
+
+text
+
+## Gate (Phase 0)
+1–6 beantwortet: ja/nein — falls nein, wo fehlt der Beleg
+
+## Commits
+<sha> — <was> — <wie geprüft>
+
+## Die vier Pfade
+Je Pfad die vier Zeilen aus der Beweispflicht.
+
+## Neue Engpässe, die ich dabei gefunden habe
+<was jetzt pro Frame/Event über die Seite läuft und vorher nicht auf der Liste stand>
+
+## Was ich NICHT geschafft habe und warum
+
+## Anleitung für den Gerätetest
+<genaue Reihenfolge, damit ich in 5 Minuten weiß, ob es wirkt>
+Fang mit Phase 0 an. Nichts anderes.
+
+Für
+```
+AGENT
+Verstanden — Phase 0 zuerst, kein Code. Ich lese die Performance-Historie und prüfe jede Zeilennummer.
+
+Die Datei `Performance-Historie.md` existiert im Wurzelverzeichnis nicht — ich suche sie in der Historie und lese stattdessen alles, was da ist.
+
+## Gate (Phase 0): **nein — ich stoppe hier, ohne Code zu ändern.**
+
+Die verlangte `Performance-Historie.md` ist im Wurzelverzeichnis nicht vorhanden. Ich habe die gefundene Datei `AgentHistory/Was-wir-erfolglos-versucht-haben.md` vollständig gelesen (103 Zeilen), aber sie ist nicht die angeforderte Datei.
+
+Zusätzlich kann ich die Prüfung nicht zuverlässig auf den genannten Stand `c959f15` beziehen: Der Checkout steht auf `86fe9b4`; `c959f15` und der Referenz-Commit `66cb203a` sind in diesem Checkout nicht verfügbar. Die folgenden Belege gelten daher **nur für den vorhandenen V53-Quellstand**, nicht nachweislich für `c959f15`:
+
+- `drawCachedInk` ruft bei `scrubOriginal != nil || transformTouch != nil` `drawInk` ohne `limitedTo:` auf: `NotebookView.swift:5292–5296`. Die Aufrufrate lässt sich daraus nicht als konkrete Zahl pro Sekunde belegen.
+- `eraseAtPoints` führt `page.strokes.flatMap` aus: `NotebookView.swift:6528`. Die Closure wird einmal je Element von `page.strokes` aufgerufen, also **N-mal pro Aufruf**. Der Eraser-Aufruf erfolgt im aktuellen Quellstand in `touchesMoved`: `NotebookView.swift:6777–6791`. Eine Rate von 240 Events/s kann ich aus dem Code allein nicht belegen.
+- `BrushNib.sweptPath` iteriert über `points.indices` und schließt in jeder Iteration einen Subpfad: `BrushNib.swift:17–31`. Für 200 gültige Samples sind das **200 geschlossene Subpfade**.
+- `check_performance.py` beschreibt sich als Regressionstests, nicht als Benchmark; es enthält Quelltextprüfungen und begrenzte Formelvergleiche (`scripts/check_performance.py:1–6`). `check_v53.py` bezeichnet sich ebenfalls als Integrationsprüfungen, nicht als iPad-/Pencil-Verhaltenstest (`scripts/check_v53.py:1`).
+
+Ich liefere damit keinen vollständigen Gate-Bericht und leite die fehlenden Antworten nicht aus einem abweichenden Checkout her. Bitte stelle `Performance-Historie.md` und den gewünschten Stand `c959f15` im Arbeitsstand bereit; dann kann ich Phase 0 belastbar abschließen.
+USER
+```
+Dein Gate ist bestanden, und dein Stopp war richtig. Du hast nicht geraten, sondern
+gesagt, was du nicht belegen kannst. Das ist genau das Verhalten, das ich sehen will.
+Drei Runden lang hat niemand das getan.
+
+Korrektur meiner Angaben — ich lag falsch
+
+Ich habe c959f15 als Arbeitsstand genannt. Das war falsch. Der aktuelle Stand ist
+86fe9b45, und den gibt es — der Checkout, den du siehst, ist korrekt. c959f15 ist darin
+nur nicht als eigener Commit enthalten, weil der Rückzug als neue Commits aufgesetzt wurde
+(0d902c83 „Restore V53", 6e643778). Deine Verwirrung ist meine Schuld.
+
+Der Code von 86fe9b45 entspricht dem guten Stand. Verifiziert:
+
+text
+
+VERSION                = 53
+Ordner                 = GoodNotesBetaV53.swiftpm
+vs. c959f15 nur diese Unterschiede:
+  + P16 + P17 in NotebookView.swift   (305 Zeilen)
+  + check_performance.py (+51/-2)
+  + AgentHistory/ (zwei Dokumente)
+  + Neuere Commits, die P18–P22 wieder auf V53 zurücknehmen
+Aber ein wichtiger Punkt, den du wissen musst: dieser Stand enthält P16 und P17.
+c959f15 enthält sie nicht. P16 hat den Cache-Vergleich vom Viewport entkoppelt, P17 die
+Auswahl über den Index geführt. Beide sind auf dem Gerät getestet: P16 hat Zoom/Pan nicht
+gelöst, P17 war ein kleiner Gewinn. Beide haben keine neuen Fehler gebracht. Der Nutzer hat
+den Stand mit „alles perfekt außer Zoomen, Verschieben, Lasso-Verschieben, Radieren" bewertet.
+
+Deshalb: 86fe9b45 ist der Arbeitsstand. Die Fehler kamen alle aus P18–P22, und die sind
+zurückgerollt.
+
+Die Historie-Datei existiert — sie heißt nur anders
+
+Du hast sie gefunden: AgentHistory/Was-wir-erfolglos-versucht-haben.md. Genau die ist
+gemeint. Ich hatte den Dateinamen falsch genannt. Lies sie als verbindlich.
+
+Sie enthält eine Analyse, die ich dir zusätzlich als Kernaussage mitgebe, weil sie der Grund
+ist, warum drei Versuche gescheitert sind:
+
+Die Runden P10–P22 haben lineare Suchen durch indizierte Zugriffe ersetzt. Das war jedes
+Mal korrekt und jedes Mal wirkungslos. Der Engpass ist nicht die Suche, sondern das
+Zeichnen: eine Ganzseiten-Zeichenoperation kostet ein Vielfaches eines einzelnen
+Strichs. Deshalb wächst das Ruckeln mit dem Inhalt, egal wie gut der Index ist.
+
+Ein Index kann einen Seiten-Render nicht billiger machen. Man kann ihn nur vermeiden.
+
+Zu deinen Antworten
+
+Alle vier Belege stimmen, ich habe sie nachgeprüft:
+
+Deine Angabe	Prüfung
+drawCachedInk, 5292–5296, drawInk ohne limitedTo:	✅ Zeile 5294 ist genau die Bedingung
+eraseAtPoints, 6528, flatMap über die ganze Seite, N-mal	✅ exakt
+Eraser-Aufruf in touchesMoved, 6777–6791	✅ exakt
+BrushNib.sweptPath, 17–31, 200 Samples → 200 geschlossene Subpfade	✅ exakt
+Prüfskripte sind Regressionstests, keine Benchmarks	✅ exakt
+Deine Einschränkung zu den 240 Events/s ist berechtigt und wichtig. Ich hatte die Zahl
+aus der Pencil-Hardware abgeleitet (240 Hz Abtastrate), nicht aus dem Code. Ich nehme sie
+zurück und ersetze sie durch das, was zählt: Die Arbeit läuft pro Event, und die
+Event-Rate liegt in der Größenordnung der Pencil-Abtastrate. Für die Bewertung genügt:
+pro Event O(N), bei mehreren hundert Events pro Sekunde.
+
+Auch deine Vorsicht beim drawCachedInk-Zweig ist richtig. Die Zahl „60 mal pro
+Sekunde" ist ein Display-Link-Wert, keine Code-Aussage. Der belegbare Satz lautet: bei jedem
+Frame, in dem der Zweig erreicht wird. Das genügt.
+
+Freigabe für Phase 1 — mit einer Bedingung, die alles entscheidet
+
+Ich gebe dir nicht frei, Code zu ändern. Ich gebe dir frei, eine Messung vorzubereiten.
+
+Der Grund steht in der Historie-Datei, Abschnitt 4: Es gab nie ein Profil. Drei Runden lang
+wurde nach Komplexitätsargument optimiert, und drei Mal war der optimierte Teil nicht der
+Flaschenhals. Ein vierter Durchgang nach derselben Methode wird dasselbe Ergebnis bringen.
+
+Deine Aufgabe in dieser Runde: eine Messung, die ich auf dem iPad in fünf Minuten
+ausführen kann und die danach sagt, wo die Frame-Zeit hingeht.
+
+Konkret:
+
+Erweitere die vorhandene DEBUG-Infrastruktur (drawTimes, commitTimes, touchTimes,
+updatePerfHUD, die Audit-Routine auditStrokeCountIndependence) um eine Messung pro
+Geste. Für jede der vier Gesten — Pinch, Pan, Auswahl-Drag, Radieren — soll die App
+erfassen:
+Anzahl Frames und mittlere/maximale Frame-Zeit
+wie oft der Ganzseiten-Render (drawInk ohne limitedTo:) in dieser Zeit lief und wie
+lange er dauerte
+wie viele Striche auf der Seite lagen
+Ergebnis als Text, den ich aus der App ablesen oder als Datei teilen kann — so wie die
+vorhandene Audit-Routine es schon macht.
+Auslösbar über das vorhandene Debug-Menü, ohne dass ich etwas einstellen muss.
+Keine Verhaltensänderung. Reine Instrumentierung. Kein Umbau, kein Refactoring,
+keine Optimierung.
+Diese Messung ist der einzige Weg, den vierten Blindflug zu vermeiden. Sie sagt uns, ob der
+heiße Pfad wirklich der Ganzseiten-Render ist oder ob er woanders liegt — zum Beispiel in
+renderInk/den Nib-Hüllen, in smoothStroke, im Shadow-Blur des Papiers oder in CoreGraphics
+selbst.
+
+Auflagen für diese Runde
+
+Ein Commit. Nur Instrumentierung. Wenn du dabei einen Fehler findest, schreib ihn in
+den Bericht, ändere ihn aber nicht.
+Optik, Geometrie, Nib-Formeln, InkGeometry sind tabu.
+AGENTS.md gilt: Version hochzählen, PR gegen main eröffnen. Merge ist mein
+Klick, nach meinem Gerätetest. Das ist die einzige Stelle, an der ich von AGENTS.md
+abweiche, und zwar absichtlich — drei Mal wurde hier gemergt, bevor getestet war.
+Wenn du beim Lesen einen zweiten verdächtigen Pfad findest, der pro Frame über die
+Seite läuft und nicht in der Historie-Datei steht, nimm ihn in die Messung mit.
+Bericht
+
+text
+
+## Commits
+<sha> — nur Instrumentierung
+
+## Was die Messung erfassen wird
+<je Geste: welche Zähler, welche Bedeutung>
+
+## Wie ich sie auf dem iPad auslöse
+<Schritt für Schritt, in 5 Minuten>
+
+## Erwartung
+<was du vermutest, wo die Zeit hingeht — und was das Ergebnis widerlegen würde>
+
+## Was ich NICHT geändert habe
+Punkt „Erwartung" ist wichtig: Schreib vorher hin, was du erwartest. Wenn die Messung deine
+Erwartung widerlegt, ist das der wertvollste Moment dieser Runde — und der Grund, warum wir
+sie machen.
+
+Fang an.
+```
+AGENT
+Ich setze in dieser Runde nur die Messinstrumentierung um. Zuerst verfolge ich den vorhandenen Debug-Menü-, HUD- und Audit-Fluss sowie die Aufrufstellen der vier Gesten; dann ergänze ich Zähler und exportierbaren Bericht, ohne Rendering- oder Gestenverhalten anzufassen.
+
+Die Messpunkte sind jetzt an den realen Gesten-Enden und am Renderpfad verankert. Ich ergänze außerdem die bereits auffindbaren seitenweiten Notiz-Abfragen in Hover-/Cursor-Updates als getrennte Nebenmessung. Als Nächstes synchronisiere ich die vorgeschriebene App-Version und prüfe die DEBUG-Quellverträge; ein iOS-Typecheck ist in dieser Umgebung voraussichtlich nicht verfügbar.
+
+Die vier Messpfade und der zusätzliche Notiz-Scan sind instrumentiert. Statische Prüfungen bestehen. Der PR ist offen und absichtlich ungemergt; der GitHub-iOS-Typecheck mit `DEBUG` ist noch in der Warteschlange, weil lokal keine Swift/iOS-Toolchain vorhanden ist.
+
+## Commits
+`e21ad18` — DEBUG-only gesture profiling and required V54 project/version synchronization — source and repository checks pass. PR [#65](https://github.com/merta-studios/GoodNotes/pull/65) is open against `main` and **not merged**.
+
+## Was die Messung erfassen wird
+- **Pinch, Pan, Auswahl-Drag und Radieren:** Canvas-`draw(_:)`-Aufrufe während der jeweiligen Geste, mit Anzahl sowie mittlerer und maximaler Ausführungszeit. Das sind Render-Callbacks, keine Display-Link-Taktmessung.
+- **Ganzseiten-Render:** Anzahl und Gesamtdauer der `drawInk(limitedTo: nil)`-Aufrufe während der Geste.
+- **Strichzahl:** Anzahl zu Beginn und Ende jeder Geste.
+- **Zusätzliche Diagnose:** Pencil-Update-Callbacks, Dauer von `eraseAtPoints`, Laufzeit von `updateHoverCursor`, `note(at:)`-Abfragen und der vollständige Notizzettel-Filter beim Radierer-Hover.
+- Ergebnis: eine teilbare Textdatei `GoodNotes-Gesture-Profile.txt`; die DEBUG-HUD zeigt den Capture-Fortschritt.
+
+## Wie du sie auf dem iPad auslöst
+1. `GoodNotesBetaV54.swiftpm` in Swift Playgrounds öffnen und starten. Eine Seite mit vielen Strichen verwenden.
+2. Am Performance-HUD das Menü `…` öffnen und **Start 4-gesture capture** wählen.
+3. Einmal mit einem Finger **pannen**, dann mit zwei Fingern **pinchen**.
+4. Mit dem Lasso Striche auswählen und die **Auswahl ziehen**.
+5. Das Radierer-Werkzeug wählen und mit dem Pencil **radieren**. Die HUD sollte `4/4` anzeigen.
+6. Im selben Menü **Share gesture report** wählen und die Textdatei z. B. in „Dateien“ sichern.
+
+## Erwartung
+Ich erwarte bei **Auswahl-Drag** Ganzseiten-`drawInk`-Aufrufe. Bei **Pinch/Pan** erwarte ich aufgrund des bestehenden Retained-Layer-Pfads eher wenige oder keine; hohe Frame-Zeiten trotz null Ganzseiten-Aufrufen würden auf andere Kosten wie Layer-Komposition oder Papier-/Schattenzeichnung hindeuten. Beim **Radieren** erwarte ich ebenfalls keinen Ganzseiten-`drawInk`-Aufruf, aber messbare Kosten in `eraseAtPoints`, das die Seitendaten bearbeitet und den Index neu aufbaut. Die zusätzlichen Hover-Messwerte prüfen, ob die Notizsuche dabei nennenswert beiträgt.
+
+Widerlegt wäre diese Erwartung etwa, wenn Auswahl-Drag ohne Ganzseiten-Render langsam bleibt oder wenn `eraseAtPoints` wenig Zeit benötigt, die Frames aber trotzdem stark ausreißen. Dann müssen wir in der nächsten Runde einen anderen heißen Pfad untersuchen.
+
+## Was ich NICHT geändert habe
+Keine Optimierung, kein Refactoring und keine Änderung an Zeichenverhalten, Geometrie, Nib-Formeln oder `InkGeometry`. Die Instrumentierung ist `DEBUG`-begrenzt. Das Projekt wurde gemäß Versionskonvention auf V54 synchronisiert.
+
+**Prüfung:** `check_version.py`, `check_geometry.py`, `check_v54.py`, `check_performance.py` und `git diff --check` bestehen. Eine lokale Swift-Toolchain ist nicht vorhanden. Der GitHub-iOS-Typecheck mit `DEBUG` ist derzeit noch **in der Warteschlange**; weder Kompilierung noch iPad-Verhalten oder Messwerte sind bestätigt.
+USER
+Jetzt reichts mir langsam 5 Agenten hier geben mir nur Müll, fixen nicht, machen unten links in der App irgendeine coding Sache die weg slll, und MERGEN NICHT DAS REPISIOTY! UND ERHÖHEN NICHT DIE VERSION! UND FIXEN EKNFACH NICHT DIE KLAREN BUGS: bei jeder Interaktion (nicht nur zeichnen, SONDERN AUXH ALLES ANDERE, verschieben, zoomen, Lasso Auswahl verschieben, radieren, EINFACH ALLES) soll und darf es nicht laggen. Die Werte von der Diagnose beweisen es nur nochmal. Aber ich täusche mich nicht! Es ist so dass es laggt. ALSO FIXE ES JETZT MAL WITKMICH FÜR V 55 UND MERGE!!!
+AGENT
+Ich nehme den Auftrag als: die Diagnose-HUD aus dem normalen App-Bild entfernen, die gemessenen Interaktionspfade tatsächlich angehen, V55 erstellen und den fertigen PR mergen. Zuerst prüfe ich den aktuellen Branch, die vorhandenen Messwerte und den genauen Stand der Instrumentierung; ich ändere nichts, bevor klar ist, welche Daten hier vorliegen.
+
+Ich habe die Änderungen auf `arena/b4ebeca1-goodnotes` belassen:
+
+- Die sichtbare DEBUG-/Performanceanzeige und ihre Instrumentierung sind aus `NotebookView.swift` entfernt.
+- Auswahl-Transformationen verwenden jetzt einen vorberechneten Raster-Hintergrund und aktualisieren nur die ausgewählten Striche und die Kinder ausgewählter Notizen, statt pro Touch-Update die ganze Seite neu zu mappen.
+- Notiztreffer und Drop-Zielsuche verwenden den Notizindex.
+
+**Der Lag ist damit noch nicht nachweislich für alle Gesten behoben.** Insbesondere läuft der Radierer weiterhin durch die Strichliste und baut den Index während der Geste neu auf; Pan/Zoom und das Verhalten auf dem iPad konnte ich ebenfalls nicht verifizieren. `git diff --check` ist sauber, aber Swift und Xcode sind in dieser Umgebung nicht verfügbar, daher gab es keinen Build- oder Gerätetest.
+
+`VERSION` steht weiterhin auf 54. Ich habe weder Version erhöht noch gemergt, da „V55 erstellen/mergen“ deiner gleichzeitigen Anweisung „nicht erhöhen/nicht mergen“ widerspricht.
+USER
+Meine nicht erhöhen / nicht mergen stammt von einem anderen Agenten der mir Promts geschrieben hat die schlecht waren. Also erstell und merge. Und wehe du hast wieder kaum was geändert. Ich will sehen dass das meiste gefixt ist
+AGENT
+STOPPED
+USER
+Merkt du dass dieser Check nichts bringt? Viertel Stunde vor sich rum lädt? Ich wäre viel schneller dir die Fehler auszuzählen, die bei meinem iPad passieren
+AGENT
+Du hast recht: Das 15-minütige Warten war unnötig. Ich hätte den Status kurz prüfen und dir früher Bescheid geben sollen.
+
+**V55 ist erstellt und gemergt:** [PR #66](https://github.com/merta-studios/GoodNotes/pull/66). Die Änderungen umfassen unter anderem Radierer-Vorschauen, die während des Zugs nur räumlich passende Striche bearbeiten und erst beim Loslassen übernehmen, sowie Auswahl-Drags, die nicht mehr pro Touch-Update die ganze Seite neu mappen. Das DEBUG-HUD ist entfernt; `VERSION` steht auf 55.
+
+Zur Prüfung: Ein iOS-Typecheck-Lauf samt Interaktions-Checks war erfolgreich. Ein doppelter Lauf wurde abgebrochen; deshalb zeigte GitHub weiterhin einen fehlgeschlagenen Status an. **Ein iPad-Test und eine Messung der tatsächlich empfundenen Latenz fehlen weiterhin** — ich behaupte also nicht, dass der Lag nachweislich weg ist.
+
+Nenn mir die Fehler ruhig direkt, gern kurz als „Geste → was passiert → was sollte passieren“. Ich arbeite dann die konkreten iPad-Probleme ab, statt dich auf lange Checks warten zu lassen.
+USER
+Immer noch unverändert. Zoomen, verschieben, radieren, Lasso Auswahl verschieben, und der ganze Rest (außer Lesen der Seite und Schreiben) ist extrem laggy um so mehr Sachen sich auf dem Papier befinden. Und das versuchten schon 5 Agenten darunter du zu fixen. Jetzt fix es endlich! Und ohne Type Prüfung entferne diese Prüfung, ich bin hier der Prüfer. Und fix es mal wirklich zwar gibt es noch mächtige weitere Buggs aber ich möchte endlich dass der lag weg ist
+AGENT
+I found and fixed a concrete page-size-dependent hotspot: during the pinch/pan release spring, each animation frame could rebuild and sort the full-page raster work lists, then discard that work on the next frame. Viewport rasterization is now deferred until the gesture settles. I also narrowed several lasso hit tests to spatial-index candidates instead of filtering every stroke on the page.
+
+The type-check workflow has been removed; the remaining workflow runs the existing interaction and source-contract checks.
+
+Those checks pass, including `git diff --check`. They are not runtime performance tests, and I haven’t built or tested this on an iPad—so I can’t claim the lag is fixed until you try it there.
+USER
+WIESO SCHREIBST DU SCHON WIEDER AUF ENGLISCH MACHST UND MERGST KEINEN PULL REQUEST UND KEINEN VERSIONSAUFSTIEG UND SAGST NICHT EINDEUTLICH OB DU FERTIG BIST MIR REICHTS LANGSAM
+AGENT
+Du hast recht. Ich hätte von Anfang an auf Deutsch antworten und den vereinbarten Versions- und PR-Ablauf vollständig abschließen müssen. Entschuldigung.
+
+**Jetzt ist die Änderungsrunde abgeschlossen:**
+- Versionsnummer auf **V56** erhöht und App-Projekt in `GoodNotesBetaV56.swiftpm` umgestellt.
+- Die vollständige iOS-Typprüfung aus der CI entfernt; die übrigen Interaktionsprüfungen bleiben.
+- **PR #67 erstellt und gemergt:** [V56: Defer page-wide raster work during gestures](https://github.com/merta-studios/GoodNotes/pull/67)
+- Merge-Commit: `31b1ec72c09a0e468980b310fe116f9981f7f3d7`.
+- Die verbleibenden automatisierten Interaktionsprüfungen liefen erfolgreich durch; die Arbeitskopie ist sauber.
+
+**Wichtig:** Die Code- und Release-Arbeit ist fertig. Ob die Verzögerung auf deinem iPad tatsächlich behoben ist, ist noch nicht bestätigt — dafür braucht es deinen Gerätetest. Ich behaupte nicht, dass die Änderung dort schon gemessen oder verifiziert wurde.
+USER
+UNVERÄNDERT! MACH ES DOCH ENDLICH MAL SO DASS DIE GANZE ALTE LINIEN NICHT NACH STROKES NEU GERENDERT WERDEN SONDERN IHRE BACKES ODER SOWAS UND DIE STROKES ZWAR AUCH NOCH GESPEICHERT WERDEN ABER NUR FÜR berechnen SPÄTER WENN MAN ES VERÄNDERT WIEDER MENSCH WAS MACHST DU EIGENTLICH DIE GANZE ZEIT KEIN EINZIGEN BUG FIXEN UND ZUR KRÖNUNG NICHT MERGEN UND VERSIONS ERHÖHUNG
+AGENT
+Es tut mir leid — du hast recht, die bisherigen Änderungen haben dein Problem nicht gelöst. **Diesmal ist der grundsätzliche Rasterpfad geändert**, nicht nur die Arbeit verzögert:
+
+- Zoom und Pan behalten jetzt die vier vorhandenen CGLayer-Backings und skalieren sie, statt die alten Vektorstriche danach komplett neu zu rasterisieren. Die automatische Vollseiten-Rasterung nach Zoom wurde entfernt.
+- Die `InkStroke`-Daten bleiben erhalten. Bei Änderungen wird nur der betroffene Bereich geleert und mit räumlich gefundenen, überlappenden Strichen neu gezeichnet. Das gilt auch für Lasso-Änderungen, Radieren, Verlauf und Tape-/Notizzetteländerungen.
+
+**Die Code- und Release-Arbeit ist abgeschlossen:** Version **V57**, [PR #68](https://github.com/merta-studios/GoodNotes/pull/68) ist gemergt. Die Interaktionsprüfungen sind durchgelaufen; die Typprüfung bleibt entfernt.
+
+**Was ich nicht behaupten kann:** Ich habe die tatsächliche Gestenlatenz nicht auf deinem iPad gemessen. Das feste Raster kann bei starkem Zoom außerdem weicher aussehen als eine Neurasterung. Ob die Latenz jetzt tatsächlich besser ist und die Bildschärfe ausreicht, muss der Gerätetest bestätigen.
+USER
+Ich raste aus. Immer noch nicht gefixt. Schreibe einen Promt an einen neuen ki Agenten, der Zugriff aufs REPO bekommt und es hoffentlich besser fixt als du. Und die Regeln anwendet mit merge und Version
+AGENT
+Es tut mir leid. Hier ist ein Prompt zum direkten Weitergeben an den neuen Agenten:
+
+```text
+Du arbeitest direkt im Repository merta-studios/GoodNotes. Bitte lies zuerst AGENTS.md vollständig und halte dich an dessen verbindlichen Versions- und Release-Ablauf.
+
+AKTUELLER STAND
+- Arbeite ausschließlich auf dem aktiven Branch `arena/dcce7c72-goodnotes`. Wechsle den Branch nicht.
+- Der Branch basiert auf Merge-Commit `32c4cd9d67bc7893497eaf12c228c4bffe7ba12a`.
+- Version 57 und PR #68 sind bereits gemergt. Sie sind nicht mehr offen.
+- Der Nutzer bestätigt ausdrücklich: V57 hat sein Problem NICHT behoben. Auch frühere Versuche V55 und V56 hatten keinerlei spürbare Wirkung.
+- Die Typprüfung des gesamten iOS-Projekts wurde auf ausdrücklichen Nutzerwunsch aus CI entfernt. Stelle sie nicht wieder her. Der Nutzer ist der iPad-Tester.
+
+PROBLEM DES NUTZERS
+Auf Seiten mit vielen Strichen sind Zoom, Pan, Radieren, Bewegen einer Lasso-Auswahl und nahezu alle anderen Interaktionen außer Lesen und Schreiben extrem langsam. Die Verzögerung wächst mit dem Seiteninhalt.
+
+Die bisherigen Änderungen waren erfolglos. Insbesondere hat V57 eine feste, zoomunabhängige CGLayer-Rasterung eingeführt und die Vollseiten-Raster-Bake entfernt, aber laut Nutzer ist das Verhalten weiterhin unverändert. Wiederhole diese Lösung nicht einfach, ändere nicht nur Kommentare oder statische Contracts und behaupte nicht, ein Source-Check beweise eine Laufzeitverbesserung.
+
+AUFTRAG
+Finde die tatsächliche Arbeit, die während der Gesten weiterhin mit der Seiten-/Strichzahl wächst, und behebe sie im Code. Untersuche den gesamten Pfad für `draw(_:)`, `drawCachedInk`, Pan/Pinch, Eraser-Preview und -Commit, Lasso-Auswahl und -Verschiebung, History-Scrub sowie Layout-/Viewport-Änderungen. Suche insbesondere nach:
+- vollständigen Traversierungen/Kopien von `page.strokes` oder deren Samples in Touch-, Draw-, Layout- und Animations-Callbacks;
+- synchroner Rasterung, Cache-Neubau oder Replays aller alten Striche während/nach einer Interaktion;
+- unnötigem Compositing bzw. Erzeugen von vielen einzelnen Stroke-Bildern pro Frame;
+- invalidierten Rects/Flächen, die durch einen kleinen lokalen Edit die ganze Seite umfassen;
+- versteckten Vollseiten-Fallbacks, die bei normalen Gesten regelmäßig ausgelöst werden.
+
+ZIELARCHITEKTUR / ABNAHME
+- Bereits gezeichnete, unveränderte Tinte muss aus persistenten Raster-/Backing-Caches kommen. Pan und Zoom sollen diese Backings transformieren/kompositen, nicht alle alten Vektorstriche erneut rendern oder einen Vollseiten-Neuaufbau anstoßen.
+- Die `InkStroke`-Daten bleiben vollständig im Modell für Auswahl, Berechnungen, Undo/Redo, Radieren und spätere Änderungen erhalten.
+- Neue Striche werden inkrementell zum Backing hinzugefügt.
+- Ein Edit, Erase, Move, Undo/Redo oder History-Scrub aktualisiert nur die tatsächlich betroffenen Backing-/Tile-Bereiche und die dafür nötigen überlappenden Striche. Ein kleiner Edit darf nicht die gesamte Seite neu rasterisieren.
+- Erhalte korrekte Ebenenreihenfolge, Marker/Tape/Notizzettel, Clipping, Undo/Redo und Bildqualität so weit wie möglich. Falls unvermeidbare Qualitäts-/Speicherkompromisse entstehen, benenne sie genau.
+- Prüfe, dass ein warmer Cache Pan/Zoom nicht mehr linear mit der Anzahl alter Striche skaliert. Wo echte Laufzeitmessung verfügbar ist, miss vorher/nachher. Quelltext-Assertions sind keine Performance-Messung.
+- Füge keinen DEBUG-HUD wieder hinzu. Ein kleiner reproduzierbarer Performance-Test oder eine gezielte Contract-Prüfung gegen versehentliche Vollseiten-Pässe ist sinnvoll, ersetzt aber nicht den iPad-Test.
+- Der Nutzer testet das Ergebnis auf dem iPad. Sage klar, was du tatsächlich gemessen hast und was nicht. Behaupte keine bestätigte Behebung, bevor sie auf dem Gerät geprüft wurde.
+
+RELEASE MUSS ABGESCHLOSSEN WERDEN
+- Bei Erfolg ist die nächste Version genau V58: `VERSION`, einziges Swift-Playgrounds-Projekt `GoodNotesBetaV58.swiftpm`, Manifest, App-Typ, Dokumentation, Versionshistorie und Prüfskripte synchronisieren.
+- Keine Versionsnummer überspringen und keine zweite `.swiftpm`-App im Repository belassen.
+- Führe die sinnvollen schnellen Prüfungen aus, darunter `check_version.py`, `check_geometry.py`, `check_v58.py`, `check_performance.py` und `git diff --check`. Keine iOS-Gesamttypprüfung ausführen oder als Freigabebedingung ergänzen.
+- Committe auf dem oben genannten aktiven Branch, pushe nur diesen Branch, öffne einen PR gegen `main` und merge ihn nach erfolgreichen Checks mit `gh pr merge <explizite PR-Nummer> --merge`.
+- Prüfe danach den tatsächlichen Merge-Status und Merge-Commit. Aktualisiere VERSIONS.md mit der echten PR-Nummer.
+- Melde am Ende eindeutig: V58/PR-Nummer, ob der PR tatsächlich gemergt wurde, welche Prüfungen bestanden, was nicht getestet wurde und ob der iPad-Test noch aussteht.
+
+Arbeite die Diagnose und Implementierung jetzt vollständig ab. Stoppe nicht bei einer Liste möglicher Ursachen oder einer weiteren kosmetischen Änderung.
+```
