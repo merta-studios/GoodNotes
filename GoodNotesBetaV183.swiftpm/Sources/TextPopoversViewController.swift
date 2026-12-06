@@ -5061,7 +5061,6 @@ final class SettingsModalOverlayView: UIView {
     private let pullToAddCard = UIView()
     private let pullToAddTitle = UILabel()
     private let pullToAddSwitch = PencilSwitch(frame: .zero)
-    private let pullToAddFooter = UILabel()
 
     // V182 (#9): Stiftwerkzeuge „Stifte“ Verwalten page views
     private let stylusToolsHeaderLabel = UILabel()
@@ -5106,7 +5105,7 @@ final class SettingsModalOverlayView: UIView {
                 UIView.performWithoutAnimation { view.frame = old }
             } else {
                 view.alpha = 0
-                view.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+                view.transform = .identity
             }
         }
         // Removed rows slide under the remaining ones and shrink away.
@@ -5127,11 +5126,17 @@ final class SettingsModalOverlayView: UIView {
             }
             for view in leftover {
                 view.alpha = 0
-                view.transform = CGAffineTransform(scaleX: 0.55, y: 0.55)
+                view.transform = .identity
             }
         } completion: { _ in
-            for view in leftover { view.removeFromSuperview() }
-            for view in currentViews { view.isAnimatingRowTransition = false }
+            for view in leftover {
+                view.transform = .identity
+                view.removeFromSuperview()
+            }
+            for view in currentViews {
+                view.transform = .identity
+                view.isAnimatingRowTransition = false
+            }
         }
     }
 
@@ -5510,7 +5515,7 @@ final class SettingsModalOverlayView: UIView {
         toolbarResetButton.addTarget(self, action: #selector(resetToolbarTapped), for: .touchUpInside)
         toolbarScroll.addSubview(toolbarResetButton)
 
-        // V182 (#11): „Ziehen, um Seite hinzuzufügen“ — kombinierte Option, Standard AUS
+        // V184: Pull-to-add preference appears directly below the Toolbar row.
         pullToAddTitle.text = "Ziehen, um Seite hinzuzufügen"
         pullToAddTitle.font = AppTheme.futuraDemi(15)
         pullToAddTitle.textColor = AppTheme.ink
@@ -5526,13 +5531,7 @@ final class SettingsModalOverlayView: UIView {
         pullToAddSwitch.isOn = AppSettingsStore.shared.pullToAddPageEnabled
         pullToAddSwitch.addTarget(self, action: #selector(pullToAddSwitchChanged(_:)), for: .valueChanged)
         pullToAddCard.addSubview(pullToAddSwitch)
-        toolbarScroll.addSubview(pullToAddCard)
-        pullToAddFooter.text = "Ziehe auf der letzten Seite über das Ende hinaus nach unten. Sobald der Kreis voll ist, wird eine neue Seite mit der Vorlage der letzten Seite hinzugefügt."
-        pullToAddFooter.font = AppTheme.futuraMedium(13)
-        pullToAddFooter.textColor = AppTheme.muted
-        pullToAddFooter.numberOfLines = 0
-        pullToAddFooter.isUserInteractionEnabled = false
-        toolbarScroll.addSubview(pullToAddFooter)
+        docEditScroll.addSubview(pullToAddCard)
 
         // 4. Lasso settings page (matches PenSettingsViewController toggle style)
         lassoCardContainer.backgroundColor = AppTheme.modeRest
@@ -6508,7 +6507,15 @@ final class SettingsModalOverlayView: UIView {
 
         // Dokumentbearbeitung
         toolbarRowButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
-        toolsSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH + 22, width: max(40, listW - 24), height: 18)
+        pullToAddCard.frame = CGRect(x: pad, y: toolbarRowButton.frame.maxY + 8,
+                                     width: listW, height: switchRowH)
+        pullToAddTitle.frame = CGRect(x: 17, y: 0, width: max(80, listW - 18 - switchW - 14 - 16),
+                                      height: switchRowH)
+        pullToAddSwitch.frame = CGRect(x: listW - 16 - switchW,
+                                       y: round((switchRowH - switchH) * 0.5),
+                                       width: switchW, height: switchH)
+        toolsSectionLabel.frame = CGRect(x: pad + 12, y: pullToAddCard.frame.maxY + 18,
+                                         width: max(40, listW - 24), height: 18)
         let lassoY = toolsSectionLabel.frame.maxY + 8
         lassoRowButton.setRestingFrame(CGRect(x: pad, y: lassoY, width: listW, height: rowH))
         docEditScroll.contentSize = CGSize(width: w, height: max(h + 1, lassoY + rowH + 24))
@@ -6571,16 +6578,6 @@ final class SettingsModalOverlayView: UIView {
         toolbarResetButton.setRestingFrame(CGRect(x: pad, y: ty, width: listW, height: rowH))
         ty = toolbarResetButton.frame.maxY + 22
 
-        pullToAddCard.frame = CGRect(x: pad, y: ty, width: listW, height: switchRowH)
-        let pullTextW = max(80, listW - 18 - switchW - 14 - 16)
-        pullToAddTitle.frame = CGRect(x: 17, y: 0, width: pullTextW, height: switchRowH)
-        pullToAddSwitch.frame = CGRect(x: listW - 16 - switchW,
-                                       y: round((switchRowH - switchH) * 0.5),
-                                       width: switchW, height: switchH)
-        ty = pullToAddCard.frame.maxY + 10
-        let pullFooterH = ceil(pullToAddFooter.sizeThatFits(CGSize(width: max(80, listW - 24), height: 200)).height)
-        pullToAddFooter.frame = CGRect(x: pad + 12, y: ty, width: max(80, listW - 24), height: pullFooterH)
-        ty = pullToAddFooter.frame.maxY + 24
         toolbarScroll.contentSize = CGSize(width: w, height: max(h + 1, ty))
 
         // Lasso
@@ -6795,6 +6792,18 @@ final class SettingsModalOverlayView: UIView {
 
         transitionEpoch &+= 1
         let epoch = transitionEpoch
+        // A rapid route change can interrupt the previous slide. Normalize and
+        // remove orphaned pages first so the root and customization page never
+        // remain layered together or inherit a stale transform.
+        for page in pageViewport.subviews where page !== outgoing {
+            page.layer.removeAllAnimations()
+            page.transform = .identity
+            page.alpha = 1
+            page.removeFromSuperview()
+        }
+        outgoing.layer.removeAllAnimations()
+        outgoing.transform = .identity
+        outgoing.alpha = 1
 
         if forward {
             routeStack.append(route)
