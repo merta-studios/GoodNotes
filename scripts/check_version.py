@@ -1,4 +1,4 @@
-"""Check that the iPad Playgrounds app and the integer release agree.
+"""Check that the iPadOS app source package (IPA build) and the integer release agree.
 
 Run from the repository root: python3 scripts/check_version.py
 No network, Xcode, third-party packages, or code generation required.

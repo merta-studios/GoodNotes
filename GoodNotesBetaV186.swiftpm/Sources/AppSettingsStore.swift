@@ -34,12 +34,14 @@ enum StylusSensitivity: String, CaseIterable {
         }
     }
 
-    /// Capacitive fine-tip threshold (strictly below normal fingertips).
+    /// V186 (#7): Capacitive stylus radius thresholds calibrated to real iPadOS quantized
+    /// digitizer radii (~5.09 / 10.17 / 15.26 / 20.34 pt) so affordable ~10 EUR active,
+    /// disc-tip, and rubber-tip capacitive styli are recognized when Apple Pencil is disconnected.
     var maxCapacitiveStylusRadius: CGFloat {
         switch self {
-        case .low: return 5.5
-        case .medium: return 6.8
-        case .high: return 8.0
+        case .low: return 11.5
+        case .medium: return 16.5
+        case .high: return 22.5
         }
     }
 }

@@ -62,7 +62,7 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
     private var flyoutCloseWork: DispatchWorkItem?
     private var isHoveringFlyout = false
 
-    private static let topStripHeight: CGFloat = 62
+    private static let topStripHeight: CGFloat = 76
     private static let dividerSlotHeight: CGFloat = 11
 
     init(entries: [Entry], topStripEntries: [Entry] = []) {
@@ -80,7 +80,7 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
             return item
         }
         super.init(nibName: nil, bundle: nil)
-        let width: CGFloat = self.topStripEntries.isEmpty ? 244 : 272
+        let width: CGFloat = self.topStripEntries.isEmpty ? 244 : 304
         preferredContentSize = CGSize(width: width, height: Self.computePreferredHeight(
             topStripCount: self.topStripEntries.count,
             entries: self.entries
@@ -201,7 +201,7 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
                 pair.view.backgroundColor = AppTheme.border
             }
             for tile in self.topStripButtons {
-                tile.backgroundColor = AppTheme.modeRest.withAlphaComponent(0.65)
+                tile.backgroundColor = .clear
             }
         }
     }
@@ -210,30 +210,32 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
         let button = AccessoryButton(frame: .zero)
         var style = UIButton.Configuration.plain()
         style.imagePlacement = .top
-        style.imagePadding = 5
-        style.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 2)
+        style.imagePadding = 6
+        style.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4)
         style.baseForegroundColor = AppTheme.ink
         style.titleAlignment = .center
         style.titleLineBreakMode = .byTruncatingTail
         style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
-            out.font = AppTheme.futuraDemi(11.0)
+            out.font = AppTheme.futuraDemi(11.5)
             return out
         }
         button.configuration = style
         button.tag = tag
         button.setTitle(item.title, for: .normal)
+        // V186 (#6): Larger icons & slightly bigger touch targets for the top 3 quick actions,
+        // with NO resting background fill (hover background appears strictly while hovering).
         let glyph = SelectionGlyph.image(for: item.action).map { source in
-            UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
-                source.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
+            UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { _ in
+                source.draw(in: CGRect(x: 0, y: 0, width: 30, height: 30))
             }.withRenderingMode(.alwaysOriginal)
         }
         let fallback = UIImage(named: item.icon, in: .module, compatibleWith: nil) ??
             UIImage(systemName: item.icon,
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))
         button.setImage(glyph ?? fallback, for: .normal)
-        button.backgroundColor = AppTheme.modeRest.withAlphaComponent(0.65)
-        button.layer.cornerRadius = 12
+        button.backgroundColor = .clear
+        button.layer.cornerRadius = 13
         button.layer.cornerCurve = .continuous
         button.titleLabel?.adjustsFontSizeToFitWidth = true
         button.titleLabel?.minimumScaleFactor = 0.72

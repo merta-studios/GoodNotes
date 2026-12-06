@@ -1,12 +1,21 @@
 import SwiftUI
 import UIKit
 
+extension Notification.Name {
+    static let goodNotesIncomingShareURL = Notification.Name("de.mertastudios.goodnotes.incomingShareURL")
+}
+
 @main
-struct GoodNotesBetaV185App: App {
+struct GoodNotesBetaV186App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
                 .ignoresSafeArea()
+                .onOpenURL { url in
+                    // V186 (#13): Entering via iOS Share Sheet / "In App öffnen" opens the empty
+                    // "Importieren" modal and closes any other open windows/modals.
+                    NotificationCenter.default.post(name: .goodNotesIncomingShareURL, object: url)
+                }
         }
     }
 }
@@ -21,10 +30,17 @@ private final class NotebookHostViewController: UIViewController {
     private let editorClipContainer = UIView(frame: .zero)
     private let notebookView = NotebookView(frame: .zero)
     private weak var homeSettingsOverlay: SettingsModalOverlayView?
-    private weak var homeEmptyAddPageOverlay: HomeEmptyAddPageOverlayView?
+    private weak var importModalOverlay: ImportModalOverlayView?
+    private var shareURLObserver: NSObjectProtocol?
     private var isShowingEditor = false
     private var isTransitioning = false
     private var hasPlayedInitialHomeAnimation = false
+
+    deinit {
+        if let shareURLObserver {
+            NotificationCenter.default.removeObserver(shareURLObserver)
+        }
+    }
 
     override func loadView() {
         rootView.backgroundColor = UIColor { traits in
@@ -50,11 +66,18 @@ private final class NotebookHostViewController: UIViewController {
         homeScreenView.onOpenEditor = { [weak self] sourceButton in
             self?.transitionHomeToEditor(from: sourceButton)
         }
-        homeScreenView.onTapAddPage = { [weak self] in
-            self?.presentEmptyAddPageOverlay()
-        }
         homeScreenView.onTapSettings = { [weak self] in
             self?.presentHomeSettingsOverlay()
+        }
+
+        shareURLObserver = NotificationCenter.default.addObserver(
+            forName: .goodNotesIncomingShareURL,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.presentShareImportModal()
+            }
         }
 
         // V116 (#13): temporary demo-only console output (see DevConsoleTheater.swift).
@@ -74,7 +97,7 @@ private final class NotebookHostViewController: UIViewController {
             notebookView.frame = b
         }
         homeSettingsOverlay?.frame = b
-        homeEmptyAddPageOverlay?.frame = b
+        importModalOverlay?.frame = b
 
         if !hasPlayedInitialHomeAnimation && !isShowingEditor {
             hasPlayedInitialHomeAnimation = true
@@ -82,7 +105,7 @@ private final class NotebookHostViewController: UIViewController {
         }
     }
 
-    // MARK: - V185 (#11): Home <-> Editor Zoom Transitions
+    // MARK: - V185 / V186 (#11): Slower Home <-> Editor Zoom Transitions
 
     /// Opens the Editor by revealing the entire miniature Editor directly inside the
     /// `Öffnen` button bounds and smoothly zooming it out to full screen as Home fades away.
@@ -93,8 +116,9 @@ private final class NotebookHostViewController: UIViewController {
         isTransitioning = true
         isShowingEditor = true
 
+        homeScreenView.dismissPopovers(animated: false)
         homeSettingsOverlay?.removeFromSuperview()
-        homeEmptyAddPageOverlay?.removeFromSuperview()
+        homeSettingsOverlay = nil
 
         let btnRect = sourceButton.convert(sourceButton.bounds, to: view)
         let btnCorner = max(16, min(btnRect.width, btnRect.height) * 0.5)
@@ -129,8 +153,9 @@ private final class NotebookHostViewController: UIViewController {
 
         rootView.isUserInteractionEnabled = false
 
-        UIView.animate(withDuration: 0.48, delay: 0,
-                       usingSpringWithDamping: 0.89, initialSpringVelocity: 0.15,
+        // V186 (#11): Deliberately slower, more graceful opening transition.
+        UIView.animate(withDuration: 0.78, delay: 0,
+                       usingSpringWithDamping: 0.91, initialSpringVelocity: 0.08,
                        options: [.beginFromCurrentState, .curveEaseInOut]) {
             self.editorClipContainer.frame = full
             self.editorClipContainer.layer.cornerRadius = 0
@@ -165,7 +190,7 @@ private final class NotebookHostViewController: UIViewController {
         notebookView.layer.removeAllAnimations()
 
         homeScreenView.frame = full
-        homeScreenView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        homeScreenView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
         homeScreenView.alpha = 0
         homeScreenView.isHidden = false
         homeScreenView.layoutIfNeeded()
@@ -184,8 +209,9 @@ private final class NotebookHostViewController: UIViewController {
 
         rootView.isUserInteractionEnabled = false
 
-        UIView.animate(withDuration: 0.38, delay: 0,
-                       usingSpringWithDamping: 0.92, initialSpringVelocity: 0.1,
+        // V186 (#11): Deliberately slower, unhurried closing transition back to Home.
+        UIView.animate(withDuration: 0.68, delay: 0,
+                       usingSpringWithDamping: 0.93, initialSpringVelocity: 0.06,
                        options: [.beginFromCurrentState, .curveEaseOut]) {
             self.editorClipContainer.transform = CGAffineTransform(scaleX: 0.14, y: 0.14)
             self.editorClipContainer.layer.cornerRadius = 42
@@ -204,25 +230,11 @@ private final class NotebookHostViewController: UIViewController {
         }
     }
 
-    // MARK: - Home Screen Modals
-
-    private func presentEmptyAddPageOverlay() {
-        guard homeEmptyAddPageOverlay == nil else { return }
-        let overlay = HomeEmptyAddPageOverlayView(frame: view.bounds)
-        overlay.onDismiss = { [weak self, weak overlay] in
-            overlay?.dismissAnimated {
-                if self?.homeEmptyAddPageOverlay === overlay {
-                    self?.homeEmptyAddPageOverlay = nil
-                }
-            }
-        }
-        rootView.addSubview(overlay)
-        homeEmptyAddPageOverlay = overlay
-        overlay.presentAnimated()
-    }
+    // MARK: - Home Screen & Share Sheet Modals
 
     private func presentHomeSettingsOverlay() {
         guard homeSettingsOverlay == nil else { return }
+        homeScreenView.dismissPopovers(animated: false)
         let overlay = SettingsModalOverlayView(frame: view.bounds)
         overlay.onDismiss = { [weak self, weak overlay] in
             overlay?.dismissAnimated {
@@ -237,6 +249,38 @@ private final class NotebookHostViewController: UIViewController {
         rootView.addSubview(overlay)
         homeSettingsOverlay = overlay
         overlay.presentAnimated()
+    }
+
+    /// V186 (#13): Dismisses every other open popover/sheet/modal across both Home and Editor,
+    /// then presents the empty "Importieren" modal (closable strictly via its Liquid Glass `×`).
+    private func presentShareImportModal() {
+        // 1. Dismiss Home popovers & Settings overlay.
+        homeScreenView.dismissPopovers(animated: false)
+        homeSettingsOverlay?.removeFromSuperview()
+        homeSettingsOverlay = nil
+
+        // 2. Dismiss any open Editor popovers, modals, sheets, or active text editor.
+        notebookView.dismissAllModalsForExternalImport()
+
+        // 3. Dismiss any UIKit presentedViewController (e.g. share sheet, alert, picker).
+        if let presented = presentedViewController, !presented.isBeingDismissed {
+            dismiss(animated: false)
+        }
+
+        // 4. Replace any existing import modal cleanly and bring it above everything.
+        importModalOverlay?.removeFromSuperview()
+        let modal = ImportModalOverlayView(frame: view.bounds)
+        modal.onDismiss = { [weak self, weak modal] in
+            modal?.dismissAnimated {
+                if self?.importModalOverlay === modal {
+                    self?.importModalOverlay = nil
+                }
+            }
+        }
+        rootView.addSubview(modal)
+        rootView.bringSubviewToFront(modal)
+        importModalOverlay = modal
+        modal.presentAnimated()
     }
 
     // V181 (#11): Keep side edges deferred for instant Apple Pencil delivery;
