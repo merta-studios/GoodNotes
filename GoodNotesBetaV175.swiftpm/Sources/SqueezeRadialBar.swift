@@ -40,6 +40,29 @@ enum SqueezeTool: String, CaseIterable, Equatable {
         case .timer: return "Zeitmesser"
         }
     }
+
+    /// BlattwerkArtwork base name used by the „Werkzeuge anpassen“ list rows.
+    var assetName: String {
+        switch self {
+        case .lasso: return "BWLasso"
+        case .mainPen: return "BWBallpoint"
+        case .highlighter: return "BWHighlighter"
+        case .pencil: return "BWPencil"
+        case .tape: return "BWTape"
+        case .drawShape: return "BWDrawShape"
+        case .eraser: return "BWEraser"
+        case .text: return "BWText"
+        case .stickers: return "BWSticker"
+        case .images: return "BWImages"
+        case .forms: return "BWFormsTool"
+        case .note: return "BWNote"
+        case .laser: return "BWLaser"
+        case .zoomView: return "B09ZoomView"
+        case .ruler: return "G12Ruler"
+        case .table: return "B01Table"
+        case .timer: return "G12Timer"
+        }
+    }
 }
 
 private class RadialCircleButton: UIControl {
@@ -1248,9 +1271,8 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     private let toolScrollClipView = RadialClipContainerView(frame: .zero)
     private let toolScrollMaskLayer = CAShapeLayer()
-    private let toolButtons: [(SqueezeTool, RadialCircleButton)] = SqueezeTool.allCases.map {
-        ($0, RadialCircleButton(frame: .zero))
-    }
+    private var toolButtons: [(SqueezeTool, RadialCircleButton)] = []
+    private var squeezeLayoutObserver: NSObjectProtocol?
 
     private let rightExtClipView = RadialClipContainerView(frame: .zero)
     private let rightExtMaskLayer = CAShapeLayer()
@@ -1383,12 +1405,11 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         toolScrollClipView.layer.mask = toolScrollMaskLayer
         normalChromeContainer.addSubview(toolScrollClipView)
 
-        for (index, (tool, button)) in toolButtons.enumerated() {
-            button.tag = index
-            button.iconSize = Self.toolIconSize
-            button.accessibilityLabel = tool.accessibilityTitle
-            button.addTarget(self, action: #selector(toolButtonTapped(_:)), for: .touchUpInside)
-            toolScrollClipView.addSubview(button)
+        installToolButtons(order: AppSettingsStore.shared.visibleSqueezeTools)
+        squeezeLayoutObserver = NotificationCenter.default.addObserver(
+            forName: AppSettingsStore.squeezeLayoutDidChangeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            self?.rebuildToolButtonsFromStore()
         }
 
         // Dynamic right extension clip container
@@ -3082,6 +3103,48 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    private func makeToolButton(for tool: SqueezeTool) -> RadialCircleButton {
+        let button = RadialCircleButton(frame: .zero)
+        button.iconSize = Self.toolIconSize
+        button.accessibilityLabel = tool.accessibilityTitle
+        button.addTarget(self, action: #selector(toolButtonTapped(_:)), for: .touchUpInside)
+        button.refreshArtwork()
+        return button
+    }
+
+    private func installToolButtons(order: [SqueezeTool]) {
+        var existing = Dictionary(uniqueKeysWithValues: toolButtons)
+        var next: [(SqueezeTool, RadialCircleButton)] = []
+        for (index, tool) in order.enumerated() {
+            let button = existing.removeValue(forKey: tool) ?? makeToolButton(for: tool)
+            button.tag = index
+            button.accessibilityLabel = tool.accessibilityTitle
+            next.append((tool, button))
+            toolScrollClipView.addSubview(button)
+        }
+        for (_, button) in existing {
+            button.removeFromSuperview()
+        }
+        toolButtons = next
+        syncToolButtons()
+    }
+
+    /// Rebuilds the visible Squeeze Bar tool strip from the persisted, user-customized order.
+    private func rebuildToolButtonsFromStore() {
+        let desired = AppSettingsStore.shared.visibleSqueezeTools
+        guard desired != toolButtons.map(\.0) else { return }
+        installToolButtons(order: desired)
+        let geo = arcGeometry()
+        let maxOffset = maxToolScrollOffset(for: geo)
+        toolScrollArcOffset = max(0, min(toolScrollArcOffset, maxOffset))
+        toolScrollVelocity = 0
+        layoutToolButtons(using: geo)
+        setNeedsLayout()
+        setNeedsDisplay()
+        applyArcGeometryLayout()
+        setNeedsDisplay()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         applyArcGeometryLayout()
@@ -3120,6 +3183,12 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard !isHidden, alpha > 0.01 else { return false }
         return containsArcPoint(point)
+    }
+
+    deinit {
+        if let squeezeLayoutObserver {
+            NotificationCenter.default.removeObserver(squeezeLayoutObserver)
+        }
     }
 
     // Absorb touches & swipes on the squeeze bar so it stays open and never draws below.

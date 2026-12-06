@@ -264,6 +264,7 @@ final class AppSettingsStore {
     static let shared = AppSettingsStore()
     static let didChangeNotification = Notification.Name("AppSettingsStoreDidChange")
     static let toolbarLayoutDidChangeNotification = Notification.Name("AppSettingsStoreToolbarLayoutDidChange")
+    static let squeezeLayoutDidChangeNotification = Notification.Name("AppSettingsStoreSqueezeLayoutDidChange")
     static let didResetAllSettingsNotification = Notification.Name("AppSettingsStoreDidResetAllSettings")
 
     private enum Keys {
@@ -276,6 +277,8 @@ final class AppSettingsStore {
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
         static let visibleNormalTools = "goodnotes.toolbar.visibleNormalTools"
         static let visibleAccessoryTools = "goodnotes.toolbar.visibleAccessoryTools"
+        static let visibleSqueezeTools = "goodnotes.squeeze.visibleTools"
+        static let pencilProHapticsEnabled = "goodnotes.settings.pencilProHapticsEnabled"
     }
 
     private let defaults: UserDefaults
@@ -320,6 +323,14 @@ final class AppSettingsStore {
         }
     }
 
+    var pencilProHapticsEnabled: Bool {
+        didSet {
+            guard oldValue != pencilProHapticsEnabled else { return }
+            defaults.set(pencilProHapticsEnabled, forKey: Keys.pencilProHapticsEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
     var stylusInputMode: StylusInputMode {
         didSet {
             guard oldValue != stylusInputMode else { return }
@@ -342,6 +353,7 @@ final class AppSettingsStore {
 
     private(set) var visibleNormalTools: [Bar2NormalTool]
     private(set) var visibleAccessoryTools: [Bar2AccessoryTool]
+    private(set) var visibleSqueezeTools: [SqueezeTool]
 
     var removedNormalTools: [Bar2NormalTool] {
         Bar2NormalTool.defaultOrder.filter { !visibleNormalTools.contains($0) }
@@ -351,9 +363,17 @@ final class AppSettingsStore {
         Bar2AccessoryTool.defaultOrder.filter { !visibleAccessoryTools.contains($0) }
     }
 
+    var removedSqueezeTools: [SqueezeTool] {
+        SqueezeTool.allCases.filter { !visibleSqueezeTools.contains($0) }
+    }
+
     var isToolbarDefault: Bool {
         visibleNormalTools == Bar2NormalTool.defaultOrder &&
         visibleAccessoryTools == Bar2AccessoryTool.defaultOrder
+    }
+
+    var isSqueezeDefault: Bool {
+        visibleSqueezeTools == SqueezeTool.allCases
     }
 
     private init(defaults: UserDefaults = .standard) {
@@ -383,6 +403,8 @@ final class AppSettingsStore {
         } else {
             self.pencilProSqueezeAction = .showToolPalette
         }
+        self.pencilProHapticsEnabled = defaults.object(forKey: Keys.pencilProHapticsEnabled) == nil
+            ? true : defaults.bool(forKey: Keys.pencilProHapticsEnabled)
         if let raw = defaults.string(forKey: Keys.stylusInputMode),
            let mode = StylusInputMode(rawValue: raw) {
             self.stylusInputMode = mode
@@ -407,6 +429,13 @@ final class AppSettingsStore {
             self.visibleAccessoryTools = rawAcc.compactMap { Bar2AccessoryTool(rawValue: $0) }.filter { seen.insert($0).inserted }
         } else {
             self.visibleAccessoryTools = Bar2AccessoryTool.defaultOrder
+        }
+        if let rawSqz = defaults.stringArray(forKey: Keys.visibleSqueezeTools) {
+            var seen = Set<SqueezeTool>()
+            let parsed = rawSqz.compactMap { SqueezeTool(rawValue: $0) }.filter { seen.insert($0).inserted }
+            self.visibleSqueezeTools = parsed.isEmpty ? SqueezeTool.allCases : parsed
+        } else {
+            self.visibleSqueezeTools = SqueezeTool.allCases
         }
     }
 
@@ -435,13 +464,16 @@ final class AppSettingsStore {
         pencilHoverToolPreviewEnabled = true
         pencilDoubleTapAction = .switchEraserAndLastTool
         pencilProSqueezeAction = .showToolPalette
+        pencilProHapticsEnabled = true
         stylusInputMode = .otherStylus
         selectedExportFormat = .pdf
         visibleNormalTools = Bar2NormalTool.defaultOrder
         visibleAccessoryTools = Bar2AccessoryTool.defaultOrder
+        visibleSqueezeTools = SqueezeTool.allCases
 
         NotificationCenter.default.post(name: Self.didResetAllSettingsNotification, object: self)
         NotificationCenter.default.post(name: Self.toolbarLayoutDidChangeNotification, object: self)
+        NotificationCenter.default.post(name: Self.squeezeLayoutDidChangeNotification, object: self)
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
@@ -449,6 +481,12 @@ final class AppSettingsStore {
         defaults.set(visibleNormalTools.map(\.rawValue), forKey: Keys.visibleNormalTools)
         defaults.set(visibleAccessoryTools.map(\.rawValue), forKey: Keys.visibleAccessoryTools)
         NotificationCenter.default.post(name: Self.toolbarLayoutDidChangeNotification, object: self)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    private func persistSqueezeLayout() {
+        defaults.set(visibleSqueezeTools.map(\.rawValue), forKey: Keys.visibleSqueezeTools)
+        NotificationCenter.default.post(name: Self.squeezeLayoutDidChangeNotification, object: self)
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
@@ -502,5 +540,35 @@ final class AppSettingsStore {
         visibleNormalTools = Bar2NormalTool.defaultOrder
         visibleAccessoryTools = Bar2AccessoryTool.defaultOrder
         persistToolbarLayout()
+    }
+
+    func canRemoveSqueezeTool(_ tool: SqueezeTool) -> Bool {
+        visibleSqueezeTools.count > 1 && visibleSqueezeTools.contains(tool)
+    }
+
+    func removeSqueezeTool(_ tool: SqueezeTool) {
+        guard canRemoveSqueezeTool(tool) else { return }
+        visibleSqueezeTools.removeAll { $0 == tool }
+        persistSqueezeLayout()
+    }
+
+    func addSqueezeTool(_ tool: SqueezeTool) {
+        guard !visibleSqueezeTools.contains(tool) else { return }
+        visibleSqueezeTools.append(tool)
+        persistSqueezeLayout()
+    }
+
+    func moveSqueezeTool(from sourceIndex: Int, to destinationIndex: Int) {
+        guard visibleSqueezeTools.indices.contains(sourceIndex),
+              visibleSqueezeTools.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else { return }
+        let item = visibleSqueezeTools.remove(at: sourceIndex)
+        visibleSqueezeTools.insert(item, at: destinationIndex)
+        persistSqueezeLayout()
+    }
+
+    func resetSqueezeToolsToDefault() {
+        visibleSqueezeTools = SqueezeTool.allCases
+        persistSqueezeLayout()
     }
 }

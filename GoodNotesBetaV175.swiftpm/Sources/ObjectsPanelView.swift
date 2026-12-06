@@ -49,7 +49,7 @@ final class ObjectsBrowserView: UIView {
     }
 
     private func emitReorderHaptic(at point: CGPoint, impact: Bool = false) {
-        if #available(iOS 17.5, *) {
+        if AppSettingsStore.shared.pencilProHapticsEnabled, #available(iOS 17.5, *) {
             if impact {
                 canvasFeedback.pathCompleted(at: point)
             } else {
@@ -894,7 +894,7 @@ final class ObjectsSettingsView: UIView {
     }
 
     private func emitReorderHaptic(at point: CGPoint, impact: Bool = false) {
-        if #available(iOS 17.5, *) {
+        if AppSettingsStore.shared.pencilProHapticsEnabled, #available(iOS 17.5, *) {
             if impact {
                 canvasFeedback.pathCompleted(at: point)
             } else {

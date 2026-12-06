@@ -3723,7 +3723,7 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
         let rowH: CGFloat = 52
         let y0: CGFloat = 68
         exportCurrentButton.setRestingFrame(CGRect(x: pad, y: y0, width: listW, height: rowH))
-        divider1.frame = CGRect(x: pad + 18, y: y0 + rowH - 0.5, width: max(20, listW - 36), height: 0.6)
+        divider1.frame = CGRect(x: 0, y: y0 + rowH - 0.5, width: w, height: 0.6)
         exportAllButton.setRestingFrame(CGRect(x: pad, y: y0 + rowH, width: listW, height: rowH))
     }
 
@@ -4076,9 +4076,10 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         let rowH: CGFloat = 50
         let infoH = rowH * 2
         let infoGap: CGFloat = 18
-        let cardW = min(230, floor((availW - gap) * 0.5))
-        let maxGridH = max(140, bodyH - pad * 2 - infoGap - infoH)
-        let cardH = min(168, max(96, floor((maxGridH - gap) * 0.5)))
+        // V180: keep the format cards as compact as they were in V178
+        // (V179 had stretched them to fill the square window).
+        let cardW = min(240, floor((availW - gap) * 0.5))
+        let cardH: CGFloat = 94
         let totalW = cardW * 2 + gap
         let gridH = cardH * 2 + gap
         let totalContentH = gridH + infoGap + infoH
@@ -4371,12 +4372,14 @@ private final class ToolbarCustomizeRowView: UIView {
     }
 
     var onAction: ((Bool) -> Void)?
+    var onTrailingAction: ((Bool) -> Void)?
     var onDragBegan: ((UIPanGestureRecognizer) -> Void)?
     var onDragChanged: ((UIPanGestureRecognizer) -> Void)?
     var onDragEnded: ((UIPanGestureRecognizer) -> Void)?
 
     private let backgroundPill = UIView()
     private let actionButton = UIButton(type: .system)
+    private let trailingButton = RoundedActionButton(frame: .zero)
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private let dragHandle = UIImageView()
@@ -4384,22 +4387,26 @@ private final class ToolbarCustomizeRowView: UIView {
     private var showsDragHandle = false
     private var actionKind: ActionKind = .none
     private var wasPressedByPencil = false
+    private let trailingText: String?
 
     init(title: String,
          assetName: String?,
          action: ActionKind,
          showsDragHandle: Bool,
          interactiveRow: Bool,
-         cornerMask: CACornerMask) {
+         cornerMask: CACornerMask,
+         trailingText: String? = nil) {
         self.actionKind = action
         self.showsDragHandle = showsDragHandle
+        self.trailingText = trailingText
         super.init(frame: .zero)
         isUserInteractionEnabled = interactiveRow
 
         backgroundPill.backgroundColor = AppTheme.modeRest
-        backgroundPill.layer.cornerRadius = 16
+        backgroundPill.layer.cornerRadius = 25 // V180: maximal abrunden — full stadium row
         backgroundPill.layer.cornerCurve = .continuous
-        backgroundPill.layer.maskedCorners = cornerMask
+        backgroundPill.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                              .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         addSubview(backgroundPill)
 
         switch action {
@@ -4445,6 +4452,19 @@ private final class ToolbarCustomizeRowView: UIView {
         titleLabel.textColor = interactiveRow ? AppTheme.ink : AppTheme.muted
         titleLabel.isUserInteractionEnabled = false
         backgroundPill.addSubview(titleLabel)
+
+        if let trailingText {
+            trailingButton.setLabel(trailingText)
+            trailingButton.restingColor = AppTheme.surface
+            trailingButton.showsArrow = false
+            trailingButton.arrowTintColor = AppTheme.penSelection
+            trailingButton.setDetailValue(nil)
+            trailingButton.usesFullPillCorners = true
+            trailingButton.addTarget(self, action: #selector(trailingTapped), for: .touchUpInside)
+            backgroundPill.addSubview(trailingButton)
+        } else {
+            trailingButton.isHidden = true
+        }
 
         let gripCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         dragHandle.image = UIImage(systemName: "line.3.horizontal", withConfiguration: gripCfg)
@@ -4512,6 +4532,11 @@ private final class ToolbarCustomizeRowView: UIView {
             dragHandle.frame = CGRect(x: w - 34, y: (h - 18) * 0.5, width: 18, height: 18)
             rightEdge = dragTouchArea.frame.minX - 6
         }
+        if !trailingButton.isHidden {
+            let tw: CGFloat = 92
+            trailingButton.frame = CGRect(x: rightEdge - tw, y: (h - 34) * 0.5, width: tw, height: 34)
+            rightEdge = trailingButton.frame.minX - 8
+        }
         titleLabel.frame = CGRect(x: leftX, y: 0, width: max(20, rightEdge - leftX), height: h)
     }
 
@@ -4531,6 +4556,10 @@ private final class ToolbarCustomizeRowView: UIView {
         onAction?(wasPressedByPencil)
     }
 
+    @objc private func trailingTapped() {
+        onTrailingAction?(wasPressedByPencil)
+    }
+
     @objc private func rowAddTapped() {
         onAction?(wasPressedByPencil)
     }
@@ -4541,211 +4570,6 @@ private final class ToolbarCustomizeRowView: UIView {
         case .changed: onDragChanged?(gesture)
         case .ended, .cancelled, .failed: onDragEnded?(gesture)
         default: break
-        }
-    }
-}
-
-private final class SqueezePaletteStaticPreviewView: UIView {
-    private let glassBackdrop = UIView()
-    private let shapeMaskLayer = CAShapeLayer()
-    private let borderLayer = CAShapeLayer()
-    private let contentOverlay = UIView()
-    private var slotViews: [UIView] = []
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = AppTheme.modeRest
-        layer.cornerRadius = 22
-        layer.cornerCurve = .continuous
-        clipsToBounds = true
-        isUserInteractionEnabled = false
-
-        glassBackdrop.layer.shadowColor = UIColor.black.cgColor
-        glassBackdrop.layer.shadowOpacity = 0.14
-        glassBackdrop.layer.shadowRadius = 14
-        glassBackdrop.layer.shadowOffset = CGSize(width: 0, height: 6)
-        addSubview(glassBackdrop)
-
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        blur.frame = glassBackdrop.bounds
-        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        blur.layer.mask = shapeMaskLayer
-        glassBackdrop.addSubview(blur)
-
-        borderLayer.fillColor = UIColor.clear.cgColor
-        borderLayer.lineWidth = 0.9
-        glassBackdrop.layer.addSublayer(borderLayer)
-
-        contentOverlay.backgroundColor = .clear
-        contentOverlay.isUserInteractionEnabled = false
-        addSubview(contentOverlay)
-
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: Self, _) in
-            v.backgroundColor = AppTheme.modeRest
-            v.rebuildArtwork()
-        }
-        rebuildArtwork()
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
-    private func buildRoundedArcPath(center: CGPoint,
-                                     inner: CGFloat,
-                                     outer: CGFloat,
-                                     start: CGFloat,
-                                     end: CGFloat,
-                                     corner: CGFloat) -> UIBezierPath {
-        let a0 = min(start, end)
-        let a1 = max(start, end)
-        let rIn = inner + corner
-        let rOut = outer - corner
-        let dtOut = corner / max(1, rOut)
-        let dtIn = corner / max(1, rIn)
-
-        let p = UIBezierPath()
-        p.move(to: CGPoint(x: center.x + rIn * cos(a0), y: center.y + rIn * sin(a0)))
-        p.addArc(withCenter: center, radius: inner, startAngle: a0 + dtIn, endAngle: a0 + dtIn, clockwise: true)
-        p.addArc(withCenter: CGPoint(x: center.x + rIn * cos(a0 + dtIn),
-                                     y: center.y + rIn * sin(a0 + dtIn)),
-                 radius: corner, startAngle: a0 + dtIn - .pi, endAngle: a0 + dtIn - .pi * 0.5, clockwise: true)
-        let cOut0 = CGPoint(x: center.x + rOut * cos(a0 + dtOut), y: center.y + rOut * sin(a0 + dtOut))
-        p.addLine(to: CGPoint(x: cOut0.x - corner * cos(a0 + dtOut - .pi * 0.5),
-                              y: cOut0.y - corner * sin(a0 + dtOut - .pi * 0.5)))
-        p.addArc(withCenter: cOut0, radius: corner,
-                 startAngle: a0 + dtOut - .pi * 0.5, endAngle: a0 + dtOut, clockwise: true)
-        p.addArc(withCenter: center, radius: outer,
-                 startAngle: a0 + dtOut, endAngle: a1 - dtOut, clockwise: true)
-        let cOut1 = CGPoint(x: center.x + rOut * cos(a1 - dtOut), y: center.y + rOut * sin(a1 - dtOut))
-        p.addArc(withCenter: cOut1, radius: corner,
-                 startAngle: a1 - dtOut, endAngle: a1 - dtOut + .pi * 0.5, clockwise: true)
-        let cIn1 = CGPoint(x: center.x + rIn * cos(a1 - dtIn), y: center.y + rIn * sin(a1 - dtIn))
-        p.addLine(to: CGPoint(x: cIn1.x + corner * cos(a1 - dtIn + .pi * 0.5),
-                              y: cIn1.y + corner * sin(a1 - dtIn + .pi * 0.5)))
-        p.addArc(withCenter: cIn1, radius: corner,
-                 startAngle: a1 - dtIn + .pi * 0.5, endAngle: a1 - dtIn + .pi, clockwise: true)
-        p.addArc(withCenter: center, radius: inner,
-                 startAngle: a1 - dtIn, endAngle: a0 + dtIn, clockwise: false)
-        p.close()
-        return p
-    }
-
-    private func rebuildArtwork() {
-        for v in slotViews { v.removeFromSuperview() }
-        slotViews.removeAll()
-
-        let dark = traitCollection.userInterfaceStyle == .dark
-        borderLayer.strokeColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(0.14).cgColor
-
-        func addAssetIcon(_ assetName: String, size: CGFloat) {
-            let iv = UIImageView()
-            iv.contentMode = .scaleAspectFit
-            iv.image = BlattwerkArtwork.image(assetName, selected: false, traits: traitCollection)?
-                .withRenderingMode(.alwaysOriginal)
-            iv.bounds = CGRect(x: 0, y: 0, width: size, height: size)
-            contentOverlay.addSubview(iv)
-            slotViews.append(iv)
-        }
-
-        func addDivider() {
-            let div = UIView()
-            div.backgroundColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(0.18)
-            div.bounds = CGRect(x: 0, y: 0, width: 1.2, height: 22)
-            div.layer.cornerRadius = 0.6
-            contentOverlay.addSubview(div)
-            slotViews.append(div)
-        }
-
-        func addThicknessDot() {
-            let wrap = UIView()
-            wrap.bounds = CGRect(x: 0, y: 0, width: 28, height: 28)
-            wrap.layer.cornerRadius = 14
-            wrap.backgroundColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(0.08)
-            let dot = UIView()
-            dot.bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
-            dot.center = CGPoint(x: 14, y: 14)
-            dot.layer.cornerRadius = 4
-            dot.backgroundColor = dark ? .white : .black
-            wrap.addSubview(dot)
-            contentOverlay.addSubview(wrap)
-            slotViews.append(wrap)
-        }
-
-        func addColorSwatch() {
-            let ring = UIView()
-            ring.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
-            ring.layer.cornerRadius = 12
-            ring.backgroundColor = dark ? UIColor(white: 0.92, alpha: 1) : UIColor(white: 0.12, alpha: 1)
-            ring.layer.borderWidth = 1.2
-            ring.layer.borderColor = (dark ? UIColor.black : UIColor.white).withAlphaComponent(0.45).cgColor
-            contentOverlay.addSubview(ring)
-            slotViews.append(ring)
-        }
-
-        // Exact static sequence matching SqueezeRadialBar with NO selected tool
-        addAssetIcon("B01Blitz", size: 22)
-        addAssetIcon("B01Undo", size: 22)
-        addDivider()
-        addAssetIcon("BWLasso", size: 22)
-        addAssetIcon("BWPen", size: 22)
-        addAssetIcon("BWMarker", size: 22)
-        addAssetIcon("BWPencil", size: 22)
-        addAssetIcon("BWEraser", size: 22)
-        addDivider()
-        addThicknessDot()
-        addColorSwatch()
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let w = bounds.width
-        let h = bounds.height
-        guard w > 40, h > 40 else { return }
-
-        glassBackdrop.frame = bounds
-        contentOverlay.frame = bounds
-
-        // Symmetric horizontal arc centered at -pi/2 so BOTH endpoints sit at the exact same Y!
-        let arcLength = min(w - 44, 386)
-        let halfThick: CGFloat = 24.3
-        let radius: CGFloat = max(210, arcLength * 0.92)
-        let inner = radius - halfThick
-        let outer = radius + halfThick
-        let span = arcLength / radius
-        let start = -CGFloat.pi * 0.5 - span * 0.5
-        let end = -CGFloat.pi * 0.5 + span * 0.5
-
-        let arcTop = -outer
-        let arcBottom = -inner * cos(span * 0.5)
-        let arcMidOffset = (arcTop + arcBottom) * 0.5
-        let center = CGPoint(x: w * 0.5, y: h * 0.5 - arcMidOffset)
-
-        let path = buildRoundedArcPath(center: center, inner: inner, outer: outer,
-                                       start: start, end: end, corner: 11)
-        shapeMaskLayer.path = path.cgPath
-        borderLayer.path = path.cgPath
-        glassBackdrop.layer.shadowPath = path.cgPath
-
-        // Arc offsets along the horizontal arc (11 slots: 2 left, div, 5 tools, div, 2 right)
-        let weights: [CGFloat] = [24, 34, 22, 24, 34, 34, 34, 34, 24, 22, 34]
-        let totalW = weights.reduce(0, +)
-        let usableSpan = max(0.2, span - (34.0 / radius))
-        let startContent = -CGFloat.pi * 0.5 - usableSpan * 0.5
-        var acc: CGFloat = 0
-        for (idx, view) in slotViews.enumerated() where idx < weights.count {
-            let midWeight = acc + weights[idx] * 0.5
-            acc += weights[idx]
-            let frac = midWeight / totalW
-            let theta = startContent + frac * usableSpan
-            let cx = center.x + radius * cos(theta)
-            let cy = center.y + radius * sin(theta)
-            view.center = CGPoint(x: cx, y: cy)
-            // Keep dividers perpendicular to the tangent; icons remain upright
-            if idx == 2 || idx == 8 {
-                view.transform = CGAffineTransform(rotationAngle: theta + CGFloat.pi * 0.5)
-            } else {
-                view.transform = .identity
-            }
         }
     }
 }
@@ -4765,6 +4589,7 @@ final class SettingsModalOverlayView: UIView {
         case squeezeAction
         case paletteQuickActions
         case paletteTools
+        case stylusTools
         case language
         case help
 
@@ -4780,6 +4605,7 @@ final class SettingsModalOverlayView: UIView {
             case .squeezeAction: return "Zusammendrücken des Stifts"
             case .paletteQuickActions: return "Schnellaktionen anpassen"
             case .paletteTools: return "Werkzeuge anpassen"
+            case .stylusTools: return "Stiftwerkzeuge"
             case .language: return "Sprache"
             case .help: return "Hilfe"
             }
@@ -4844,6 +4670,7 @@ final class SettingsModalOverlayView: UIView {
     private enum DragCategory {
         case normalTools
         case accessories
+        case squeezeTools
     }
     private var dragCategory: DragCategory?
     private var dragStartIndex: Int = 0
@@ -4875,7 +4702,7 @@ final class SettingsModalOverlayView: UIView {
     private let stylusHoverPreviewLabel = UILabel()
     private let stylusHoverPreviewSwitch = PencilSwitch(frame: .zero)
 
-    // Eingabestift - Apple Pencil 2
+    // Eingabestift - Apple Pencil 2 & Pro
     private let stylusDoubleTapSectionContainer = UIView()
     private let stylusDoubleTapSectionLabel = UILabel()
     private let stylusDoubleTapButton = RoundedActionButton(frame: .zero)
@@ -4887,10 +4714,17 @@ final class SettingsModalOverlayView: UIView {
 
     // Eingabestift - Werkzeugpalette (unten)
     private let stylusPaletteSectionLabel = UILabel()
-    private let stylusPalettePreview = SqueezePaletteStaticPreviewView(frame: .zero)
     private let stylusQuickActionsButton = RoundedActionButton(frame: .zero)
     private let stylusPaletteDivider = UIView()
     private let stylusPaletteToolsButton = RoundedActionButton(frame: .zero)
+
+    // Eingabestift - Apple Pencil Pro Karten (Haptisches Feedback / Barrel-Roll-Drehung)
+    private let stylusHapticsCard = UIView()
+    private let stylusHapticsTitle = UILabel()
+    private let stylusHapticsSwitch = PencilSwitch(frame: .zero)
+    private let stylusSqueezeRotationCard = UIView()
+    private let stylusSqueezeRotationTitle = UILabel()
+    private let stylusSqueezeRotationSwitch = PencilSwitch(frame: .zero)
 
     // Empfindlichkeit Subpage
     private let sensitivityScroll = BubbleScrollView()
@@ -4907,6 +4741,18 @@ final class SettingsModalOverlayView: UIView {
     // Werkzeugpalette Empty Subpages
     private let paletteQuickActionsScroll = BubbleScrollView()
     private let paletteToolsScroll = BubbleScrollView()
+
+    // Werkzeugpalette „Werkzeuge anpassen“ Page Views
+    private let squeezeHeaderLabel = UILabel()
+    private let squeezeListLabel = UILabel()
+    private var squeezeToolRows: [(tool: SqueezeTool, view: ToolbarCustomizeRowView, divider: UIView?)] = []
+    private let squeezeRestoreLabel = UILabel()
+    private let squeezeAllAddedLabel = UILabel()
+    private var squeezeRestoreRows: [(view: ToolbarCustomizeRowView, divider: UIView?)] = []
+    private let squeezeResetButton = RoundedActionButton(frame: .zero)
+
+    // Stiftwerkzeuge Empty Subpage (Dokumentbearbeitung > Werkzeugleiste > Stift → Verwalten)
+    private let stylusToolsScroll = BubbleScrollView()
 
     private var storeObserver: NSObjectProtocol?
 
@@ -4966,6 +4812,7 @@ final class SettingsModalOverlayView: UIView {
 
         buildPages()
         rebuildToolbarCustomizationRows()
+        rebuildSqueezeCustomizationRows()
         syncFromStore()
 
         storeObserver = NotificationCenter.default.addObserver(
@@ -4974,6 +4821,7 @@ final class SettingsModalOverlayView: UIView {
             queue: .main
         ) { [weak self] _ in
             self?.rebuildToolbarCustomizationRows()
+            self?.rebuildSqueezeCustomizationRows()
             self?.syncFromStore()
         }
 
@@ -4987,6 +4835,9 @@ final class SettingsModalOverlayView: UIView {
             self.stylusPaletteDivider.backgroundColor = AppTheme.border
             self.lassoCardContainer.backgroundColor = AppTheme.modeRest
             self.stylusHoverPreviewCard.backgroundColor = AppTheme.modeRest
+            self.stylusHapticsCard.backgroundColor = AppTheme.modeRest
+            self.stylusSqueezeRotationCard.backgroundColor = AppTheme.modeRest
+            self.squeezeAllAddedLabel.backgroundColor = AppTheme.modeRest
             for item in self.sensitivityButtons { item.divider?.backgroundColor = AppTheme.border }
             for item in self.doubleTapButtons { item.divider?.backgroundColor = AppTheme.border }
             for item in self.squeezeButtons { item.divider?.backgroundColor = AppTheme.border }
@@ -5010,22 +4861,21 @@ final class SettingsModalOverlayView: UIView {
         button.setLeadingIcon(nil)
         button.showsArrow = showsArrow
         button.arrowTintColor = AppTheme.muted
-        button.usesFullPillCorners = false
+        button.usesFullPillCorners = true
         button.customCornerRadius = 22
         button.titleNumberOfLines = multiLine ? 2 : 1
-        if let maskedCorners {
-            button.layer.maskedCorners = maskedCorners
-        } else {
-            button.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
-                                          .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        }
+        // V180: maximal abrunden — every row is a full stadium pill, regardless
+        // of group position. (Previously the passed corner mask clipped middle
+        // rows square, which read as "not maximally rounded".)
+        button.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                      .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
     }
 
     private func buildPages() {
         for scroll in [rootScroll, languageScroll, helpScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, doubleTapScroll, squeezeScroll,
-                       paletteQuickActionsScroll, paletteToolsScroll] {
+                       paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
             scroll.showsVerticalScrollIndicator = true
             scroll.showsHorizontalScrollIndicator = false
             scroll.alwaysBounceVertical = true
@@ -5057,7 +4907,6 @@ final class SettingsModalOverlayView: UIView {
                                title: "Sprache",
                                showsArrow: true,
                                maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
-        rootLanguageButton.setDetailValue("Deutsch")
         rootLanguageButton.addTarget(self, action: #selector(openLanguagePage), for: .touchUpInside)
         rootScroll.addSubview(rootLanguageButton)
 
@@ -5241,9 +5090,9 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverPreviewSwitch.addTarget(self, action: #selector(stylusHoverPreviewChanged(_:)), for: .valueChanged)
         stylusHoverPreviewCard.addSubview(stylusHoverPreviewSwitch)
 
-        // Section: Apple Pencil 2 (Doppeltippen -> subpage)
+        // Section: Apple Pencil 2 & Pro (Doppeltippen -> subpage)
         stylusScroll.addSubview(stylusDoubleTapSectionContainer)
-        stylusDoubleTapSectionLabel.text = "APPLE PENCIL 2"
+        stylusDoubleTapSectionLabel.text = "APPLE PENCIL 2 & PRO"
         stylusDoubleTapSectionLabel.font = AppTheme.futuraDemi(11.5)
         stylusDoubleTapSectionLabel.textColor = AppTheme.muted
         stylusDoubleTapSectionContainer.addSubview(stylusDoubleTapSectionLabel)
@@ -5255,7 +5104,7 @@ final class SettingsModalOverlayView: UIView {
         stylusDoubleTapButton.addTarget(self, action: #selector(openDoubleTapSubpage), for: .touchUpInside)
         stylusDoubleTapSectionContainer.addSubview(stylusDoubleTapButton)
 
-        // Section: Apple Pencil Pro (Zusammendrücken des Stifts -> subpage, NO switch, NO barrel roll, NO direction)
+        // Section: Apple Pencil Pro (Zusammendrücken des Stifts -> subpage, plus haptics & rotation cards)
         stylusScroll.addSubview(stylusProSectionContainer)
         stylusProSectionLabel.text = "APPLE PENCIL PRO"
         stylusProSectionLabel.font = AppTheme.futuraDemi(11.5)
@@ -5269,13 +5118,46 @@ final class SettingsModalOverlayView: UIView {
         stylusSqueezeButton.addTarget(self, action: #selector(openSqueezeSubpage), for: .touchUpInside)
         stylusProSectionContainer.addSubview(stylusSqueezeButton)
 
+        stylusHapticsCard.backgroundColor = AppTheme.modeRest
+        stylusHapticsCard.layer.cornerRadius = 22
+        stylusHapticsCard.layer.cornerCurve = .continuous
+        stylusHapticsCard.clipsToBounds = true
+        stylusProSectionContainer.addSubview(stylusHapticsCard)
+
+        stylusHapticsTitle.text = "Haptisches Feedback"
+        stylusHapticsTitle.font = AppTheme.futuraDemi(15)
+        stylusHapticsTitle.textColor = AppTheme.ink
+        stylusHapticsTitle.adjustsFontSizeToFitWidth = true
+        stylusHapticsTitle.minimumScaleFactor = 0.8
+        stylusHapticsCard.addSubview(stylusHapticsTitle)
+
+        stylusHapticsSwitch.onTintColor = .systemGreen
+        stylusHapticsSwitch.accessibilityLabel = "Haptisches Feedback"
+        stylusHapticsSwitch.addTarget(self, action: #selector(stylusHapticsSwitchChanged(_:)), for: .valueChanged)
+        stylusHapticsCard.addSubview(stylusHapticsSwitch)
+
+        stylusSqueezeRotationCard.backgroundColor = AppTheme.modeRest
+        stylusSqueezeRotationCard.layer.cornerRadius = 22
+        stylusSqueezeRotationCard.layer.cornerCurve = .continuous
+        stylusSqueezeRotationCard.clipsToBounds = true
+        stylusProSectionContainer.addSubview(stylusSqueezeRotationCard)
+
+        stylusSqueezeRotationTitle.text = "Drehung des Apple Pencils gleichzeitig zum Drehen beim Verschieben nutzen"
+        stylusSqueezeRotationTitle.font = AppTheme.futuraDemi(15)
+        stylusSqueezeRotationTitle.textColor = AppTheme.ink
+        stylusSqueezeRotationTitle.numberOfLines = 0
+        stylusSqueezeRotationCard.addSubview(stylusSqueezeRotationTitle)
+
+        stylusSqueezeRotationSwitch.onTintColor = .systemGreen
+        stylusSqueezeRotationSwitch.accessibilityLabel = "Drehung des Apple Pencils gleichzeitig zum Drehen beim Verschieben nutzen"
+        stylusSqueezeRotationSwitch.addTarget(self, action: #selector(stylusSqueezeRotationSwitchChanged(_:)), for: .valueChanged)
+        stylusSqueezeRotationCard.addSubview(stylusSqueezeRotationSwitch)
+
         // Section: Werkzeugpalette (at bottom)
         stylusPaletteSectionLabel.text = "WERKZEUGPALETTE"
         stylusPaletteSectionLabel.font = AppTheme.futuraDemi(11.5)
         stylusPaletteSectionLabel.textColor = AppTheme.muted
         stylusScroll.addSubview(stylusPaletteSectionLabel)
-
-        stylusScroll.addSubview(stylusPalettePreview)
 
         configureGroupedButton(stylusQuickActionsButton,
                                title: "Schnellaktionen anpassen",
@@ -5361,6 +5243,45 @@ final class SettingsModalOverlayView: UIView {
             squeezeButtons.append((item, btn, div))
         }
 
+        // 6. Werkzeugpalette „Werkzeuge anpassen“ page (mirrors Werkzeugleiste Einstellungen)
+        squeezeHeaderLabel.text = "Stelle hier die wichtigsten Werkzeuge für dich ein. Sortiere sie nach den wichtigsten Werkzeugen."
+        squeezeHeaderLabel.font = AppTheme.futuraDemi(14.5)
+        squeezeHeaderLabel.textColor = AppTheme.ink
+        squeezeHeaderLabel.numberOfLines = 0
+        paletteToolsScroll.addSubview(squeezeHeaderLabel)
+
+        squeezeListLabel.text = "WERKZEUGE"
+        squeezeListLabel.font = AppTheme.futuraDemi(11.5)
+        squeezeListLabel.textColor = AppTheme.muted
+        paletteToolsScroll.addSubview(squeezeListLabel)
+
+        squeezeRestoreLabel.text = "WIEDER HINZUFÜGEN"
+        squeezeRestoreLabel.font = AppTheme.futuraDemi(11.5)
+        squeezeRestoreLabel.textColor = AppTheme.muted
+        paletteToolsScroll.addSubview(squeezeRestoreLabel)
+
+        squeezeAllAddedLabel.text = "Du hast bereits alles hinzugefügt!"
+        squeezeAllAddedLabel.font = AppTheme.futuraMedium(13.5)
+        squeezeAllAddedLabel.textColor = AppTheme.muted
+        squeezeAllAddedLabel.textAlignment = .center
+        squeezeAllAddedLabel.backgroundColor = AppTheme.modeRest
+        squeezeAllAddedLabel.layer.cornerRadius = 22
+        squeezeAllAddedLabel.layer.cornerCurve = .continuous
+        squeezeAllAddedLabel.clipsToBounds = true
+        paletteToolsScroll.addSubview(squeezeAllAddedLabel)
+
+        configureGroupedButton(squeezeResetButton,
+                               title: "Anordnung zurücksetzen",
+                               showsArrow: false,
+                               maskedCorners: nil)
+        squeezeResetButton.setLabel("Anordnung zurücksetzen", destructive: true)
+        squeezeResetButton.addTarget(self, action: #selector(resetSqueezeTapped), for: .touchUpInside)
+        paletteToolsScroll.addSubview(squeezeResetButton)
+
+        // 7. Stiftwerkzeuge Empty Page (documentEditing > Werkzeugleiste > Stift → Verwalten)
+        stylusToolsScroll.backgroundColor = .clear
+        pageViewport.addSubview(stylusToolsScroll)
+
         pageViewport.addSubview(rootScroll)
         currentPageView = rootScroll
     }
@@ -5415,12 +5336,20 @@ final class SettingsModalOverlayView: UIView {
                 action: .remove(enabled: canRemoveNormal),
                 showsDragHandle: normalTools.count > 1,
                 interactiveRow: true,
-                cornerMask: cornerMaskForRow(index: idx, count: normalTools.count)
+                cornerMask: cornerMaskForRow(index: idx, count: normalTools.count),
+                trailingText: tool == .pen ? "Verwalten" : nil
             )
             row.onAction = { [weak self] wasPencil in
                 guard let self else { return }
                 self.onInteraction?(row, wasPencil)
                 AppSettingsStore.shared.removeNormalTool(tool)
+            }
+            if tool == .pen {
+                row.onTrailingAction = { [weak self] wasPencil in
+                    guard let self else { return }
+                    self.onInteraction?(row, wasPencil)
+                    self.navigate(to: .stylusTools, forward: true)
+                }
             }
             row.onDragBegan = { [weak self] g in self?.beginToolbarDrag(category: .normalTools, index: idx, gesture: g) }
             row.onDragChanged = { [weak self] g in self?.updateToolbarDrag(gesture: g) }
@@ -5522,33 +5451,129 @@ final class SettingsModalOverlayView: UIView {
         setNeedsLayout()
     }
 
+    private func rebuildSqueezeCustomizationRows() {
+        for item in squeezeToolRows {
+            item.view.removeFromSuperview()
+            item.divider?.removeFromSuperview()
+        }
+        squeezeToolRows.removeAll()
+        for item in squeezeRestoreRows {
+            item.view.removeFromSuperview()
+            item.divider?.removeFromSuperview()
+        }
+        squeezeRestoreRows.removeAll()
+
+        let store = AppSettingsStore.shared
+
+        // Werkzeuge (min 1 must stay)
+        let visible = store.visibleSqueezeTools
+        let canRemove = visible.count > 1
+        for (idx, tool) in visible.enumerated() {
+            let row = ToolbarCustomizeRowView(
+                title: tool.accessibilityTitle,
+                assetName: tool.assetName,
+                action: .remove(enabled: canRemove),
+                showsDragHandle: visible.count > 1,
+                interactiveRow: true,
+                cornerMask: cornerMaskForRow(index: idx, count: visible.count)
+            )
+            row.onAction = { [weak self] wasPencil in
+                guard let self else { return }
+                self.onInteraction?(row, wasPencil)
+                AppSettingsStore.shared.removeSqueezeTool(tool)
+            }
+            row.onDragBegan = { [weak self] g in self?.beginToolbarDrag(category: .squeezeTools, index: idx, gesture: g) }
+            row.onDragChanged = { [weak self] g in self?.updateToolbarDrag(gesture: g) }
+            row.onDragEnded = { [weak self] _ in self?.endToolbarDrag() }
+            paletteToolsScroll.addSubview(row)
+
+            var divider: UIView?
+            if idx > 0 {
+                let d = UIView()
+                d.backgroundColor = AppTheme.border
+                d.isUserInteractionEnabled = false
+                paletteToolsScroll.addSubview(d)
+                divider = d
+            }
+            squeezeToolRows.append((tool, row, divider))
+        }
+
+        // Wieder hinzufügen
+        let restoreItems = store.removedSqueezeTools
+        squeezeAllAddedLabel.isHidden = !restoreItems.isEmpty
+        for (idx, item) in restoreItems.enumerated() {
+            let row = ToolbarCustomizeRowView(
+                title: item.accessibilityTitle,
+                assetName: item.assetName,
+                action: .add,
+                showsDragHandle: false,
+                interactiveRow: true,
+                cornerMask: cornerMaskForRow(index: idx, count: restoreItems.count)
+            )
+            row.onAction = { [weak self] wasPencil in
+                guard let self else { return }
+                self.onInteraction?(row, wasPencil)
+                AppSettingsStore.shared.addSqueezeTool(item)
+            }
+            paletteToolsScroll.addSubview(row)
+
+            var divider: UIView?
+            if idx > 0 {
+                let d = UIView()
+                d.backgroundColor = AppTheme.border
+                d.isUserInteractionEnabled = false
+                paletteToolsScroll.addSubview(d)
+                divider = d
+            }
+            squeezeRestoreRows.append((row, divider))
+        }
+
+        let isDefault = store.isSqueezeDefault
+        squeezeResetButton.isEnabled = !isDefault
+        squeezeResetButton.alpha = isDefault ? 0.42 : 1.0
+        setNeedsLayout()
+    }
+
+    private func rows(for category: DragCategory) -> [ToolbarCustomizeRowView] {
+        switch category {
+        case .normalTools: return toolbarToolRows.map(\.view)
+        case .accessories: return toolbarAccessoryRows.map(\.view)
+        case .squeezeTools: return squeezeToolRows.map(\.view)
+        }
+    }
+
+    private func scroll(for category: DragCategory) -> BubbleScrollView {
+        switch category {
+        case .normalTools, .accessories: return toolbarScroll
+        case .squeezeTools: return paletteToolsScroll
+        }
+    }
+
     private func beginToolbarDrag(category: DragCategory, index: Int, gesture: UIPanGestureRecognizer) {
         dragCategory = category
         dragStartIndex = index
         dragCurrentIndex = index
-        toolbarScroll.isScrollEnabled = false
-        let rows: [ToolbarCustomizeRowView] = (category == .normalTools)
-            ? toolbarToolRows.map(\.view)
-            : toolbarAccessoryRows.map(\.view)
+        let scroll = self.scroll(for: category)
+        scroll.isScrollEnabled = false
+        let rows = self.rows(for: category)
         guard rows.indices.contains(index) else { return }
         dragRowFrames = rows.map(\.frame)
         let activeRow = rows[index]
         dragInitialCenterY = activeRow.center.y
-        toolbarScroll.bringSubviewToFront(activeRow)
+        scroll.bringSubviewToFront(activeRow)
         activeRow.setDragging(true)
-        gesture.setTranslation(.zero, in: toolbarScroll)
+        gesture.setTranslation(.zero, in: scroll)
     }
 
     private func updateToolbarDrag(gesture: UIPanGestureRecognizer) {
         guard let category = dragCategory else { return }
-        let rows: [ToolbarCustomizeRowView] = (category == .normalTools)
-            ? toolbarToolRows.map(\.view)
-            : toolbarAccessoryRows.map(\.view)
+        let scroll = self.scroll(for: category)
+        let rows = self.rows(for: category)
         guard rows.indices.contains(dragStartIndex), !dragRowFrames.isEmpty else { return }
         let activeRow = rows[dragStartIndex]
         let minY = dragRowFrames.first!.midY
         let maxY = dragRowFrames.last!.midY
-        let dy = gesture.translation(in: toolbarScroll).y
+        let dy = gesture.translation(in: scroll).y
         let clampedCenterY = min(maxY, max(minY, dragInitialCenterY + dy))
         activeRow.center.y = clampedCenterY
 
@@ -5575,9 +5600,8 @@ final class SettingsModalOverlayView: UIView {
 
     private func endToolbarDrag() {
         guard let category = dragCategory else { return }
-        let rows: [ToolbarCustomizeRowView] = (category == .normalTools)
-            ? toolbarToolRows.map(\.view)
-            : toolbarAccessoryRows.map(\.view)
+        let scroll = self.scroll(for: category)
+        let rows = self.rows(for: category)
         if rows.indices.contains(dragStartIndex) {
             rows[dragStartIndex].setDragging(false)
         }
@@ -5585,13 +5609,15 @@ final class SettingsModalOverlayView: UIView {
         let to = dragCurrentIndex
         dragCategory = nil
         dragRowFrames.removeAll()
-        toolbarScroll.isScrollEnabled = true
+        scroll.isScrollEnabled = true
         if from != to {
             switch category {
             case .normalTools:
                 AppSettingsStore.shared.moveNormalTool(from: from, to: to)
             case .accessories:
                 AppSettingsStore.shared.moveAccessoryTool(from: from, to: to)
+            case .squeezeTools:
+                AppSettingsStore.shared.moveSqueezeTool(from: from, to: to)
             }
         } else {
             UIView.animate(withDuration: 0.16) {
@@ -5613,6 +5639,7 @@ final class SettingsModalOverlayView: UIView {
         case .squeezeAction: return squeezeScroll
         case .paletteQuickActions: return paletteQuickActionsScroll
         case .paletteTools: return paletteToolsScroll
+        case .stylusTools: return stylusToolsScroll
         case .language: return languageScroll
         case .help: return helpScroll
         }
@@ -5624,7 +5651,6 @@ final class SettingsModalOverlayView: UIView {
         let connected = store.isApplePencilConnected
         let statusText = connected ? "Verbunden" : "Noch nicht erkannt"
         let statusColor: UIColor = connected ? AppTheme.penSelection : AppTheme.muted
-        rootStylusButton.setDetailValue(statusText, color: statusColor)
         stylusStatusButton.setDetailValue(statusText, color: statusColor)
         stylusFooterLabel.isHidden = connected
         stylusDisconnectButton.isHidden = !connected
@@ -5647,11 +5673,25 @@ final class SettingsModalOverlayView: UIView {
         }
 
         stylusSqueezeButton.setDetailValue(store.pencilProSqueezeAction.shortTitle)
+        stylusHapticsSwitch.isOn = store.pencilProHapticsEnabled
+        stylusSqueezeRotationSwitch.isOn = store.lassoPencilProRotationEnabled
         stylusProSectionContainer.alpha = connected ? 1.0 : 0.42
         stylusProSectionContainer.isUserInteractionEnabled = connected
         for item in squeezeButtons {
             item.button.showsCheckmark = (item.value == store.pencilProSqueezeAction)
         }
+
+        // Werkzeugpalette: only usable when a Pencil is connected AND at least
+        // one of Doppeltippen / Zusammendrücken opens the Werkzeugpalette.
+        let paletteEnabled = connected &&
+            (store.pencilDoubleTapAction == .showToolPalette ||
+             store.pencilProSqueezeAction == .showToolPalette)
+        stylusPaletteSectionLabel.alpha = paletteEnabled ? 1.0 : 0.42
+        stylusQuickActionsButton.alpha = paletteEnabled ? 1.0 : 0.42
+        stylusPaletteToolsButton.alpha = paletteEnabled ? 1.0 : 0.42
+        stylusPaletteDivider.alpha = paletteEnabled ? 1.0 : 0.42
+        stylusQuickActionsButton.isUserInteractionEnabled = paletteEnabled
+        stylusPaletteToolsButton.isUserInteractionEnabled = paletteEnabled
 
         setNeedsLayout()
     }
@@ -5696,7 +5736,7 @@ final class SettingsModalOverlayView: UIView {
         for scroll in [rootScroll, languageScroll, helpScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, doubleTapScroll, squeezeScroll,
-                       paletteQuickActionsScroll, paletteToolsScroll] {
+                       paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
             if scroll.transform == .identity {
                 scroll.frame = bounds
             }
@@ -5704,9 +5744,9 @@ final class SettingsModalOverlayView: UIView {
 
         // Root
         rootDocEditButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
-        rootDivider1.frame = CGRect(x: pad + 18, y: 20 + rowH - 0.5, width: max(20, listW - 36), height: 0.6)
+        rootDivider1.frame = CGRect(x: 0, y: 20 + rowH - 0.5, width: w, height: 0.6)
         rootStylusButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
-        rootDivider2.frame = CGRect(x: pad + 18, y: 20 + rowH * 2 - 0.5, width: max(20, listW - 36), height: 0.6)
+        rootDivider2.frame = CGRect(x: 0, y: 20 + rowH * 2 - 0.5, width: w, height: 0.6)
         rootLanguageButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 2, width: listW, height: rowH))
         rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 3 + 22, width: max(40, listW - 24), height: 18)
         let helpY = rootOtherSectionLabel.frame.maxY + 8
@@ -5748,7 +5788,7 @@ final class SettingsModalOverlayView: UIView {
             if dragCategory != .normalTools {
                 item.view.frame = CGRect(x: pad, y: ty, width: listW, height: rowH)
             }
-            item.divider?.frame = CGRect(x: pad + 18, y: ty - 0.5, width: max(20, listW - 36), height: 0.6)
+            item.divider?.frame = CGRect(x: 0, y: ty - 0.5, width: w, height: 0.6)
             ty += rowH
         }
         ty += 20
@@ -5763,7 +5803,7 @@ final class SettingsModalOverlayView: UIView {
                 if dragCategory != .accessories {
                     item.view.frame = CGRect(x: pad, y: ty, width: listW, height: rowH)
                 }
-                item.divider?.frame = CGRect(x: pad + 18, y: ty - 0.5, width: max(20, listW - 36), height: 0.6)
+                item.divider?.frame = CGRect(x: 0, y: ty - 0.5, width: w, height: 0.6)
                 ty += rowH
             }
         }
@@ -5777,7 +5817,7 @@ final class SettingsModalOverlayView: UIView {
         } else {
             for item in toolbarRestoreRows {
                 item.view.frame = CGRect(x: pad, y: ty, width: listW, height: rowH)
-                item.divider?.frame = CGRect(x: pad + 18, y: ty - 0.5, width: max(20, listW - 36), height: 0.6)
+                item.divider?.frame = CGRect(x: 0, y: ty - 0.5, width: w, height: 0.6)
                 ty += rowH
             }
         }
@@ -5843,7 +5883,7 @@ final class SettingsModalOverlayView: UIView {
                                                 width: switchW, height: switchH)
         sy += hSecH + 22
 
-        // Section 3: Apple Pencil 2 -> Doppeltippen
+        // Section 3: Apple Pencil 2 & Pro -> Doppeltippen
         let dtHdrH = headerHeight(stylusDoubleTapSectionLabel)
         let dtSecH = dtHdrH + 8 + rowH
         stylusDoubleTapSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: dtSecH)
@@ -5851,23 +5891,35 @@ final class SettingsModalOverlayView: UIView {
         stylusDoubleTapButton.setRestingFrame(CGRect(x: 0, y: dtHdrH + 8, width: listW, height: rowH))
         sy += dtSecH + 22
 
-        // Section 4: Apple Pencil Pro -> Zusammendrücken des Stifts
+        // Section 4: Apple Pencil Pro -> Zusammendrücken des Stifts + Karten
         let pHdrH = headerHeight(stylusProSectionLabel)
-        let pSecH = pHdrH + 8 + rowH
+        let hapticsCardH: CGFloat = 56
+        let rotTextMaxW = max(80, listW - 18 - switchW - 28)
+        let rotTextH = ceil(stylusSqueezeRotationTitle.sizeThatFits(CGSize(width: rotTextMaxW, height: 220)).height)
+        let rotCardH = max(62, rotTextH + 24)
+        let pSecH = pHdrH + 8 + rowH + 8 + hapticsCardH + 8 + rotCardH
         stylusProSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: pSecH)
         stylusProSectionLabel.frame = CGRect(x: 12, y: 0, width: headerMaxW, height: pHdrH)
-        stylusSqueezeButton.setRestingFrame(CGRect(x: 0, y: pHdrH + 8, width: listW, height: rowH))
+        var pRowY = pHdrH + 8
+        stylusSqueezeButton.setRestingFrame(CGRect(x: 0, y: pRowY, width: listW, height: rowH))
+        pRowY += rowH + 8
+        stylusHapticsCard.frame = CGRect(x: 0, y: pRowY, width: listW, height: hapticsCardH)
+        let hapticsTextMaxW = max(80, listW - 17 - switchW - 28)
+        let hapticsTextH = ceil(stylusHapticsTitle.sizeThatFits(CGSize(width: hapticsTextMaxW, height: 40)).height)
+        stylusHapticsTitle.frame = CGRect(x: 17, y: round((hapticsCardH - hapticsTextH) * 0.5), width: hapticsTextMaxW, height: hapticsTextH)
+        stylusHapticsSwitch.frame = CGRect(x: listW - 14 - switchW, y: round((hapticsCardH - switchH) * 0.5), width: switchW, height: switchH)
+        pRowY += hapticsCardH + 8
+        stylusSqueezeRotationCard.frame = CGRect(x: 0, y: pRowY, width: listW, height: rotCardH)
+        stylusSqueezeRotationTitle.frame = CGRect(x: 18, y: round((rotCardH - rotTextH) * 0.5), width: rotTextMaxW, height: rotTextH)
+        stylusSqueezeRotationSwitch.frame = CGRect(x: listW - 16 - switchW, y: round((rotCardH - switchH) * 0.5), width: switchW, height: switchH)
         sy += pSecH + 22
 
-        // Section 5: Werkzeugpalette (static horizontal Squeeze bar visual + 2 empty subpage rows)
+        // Section 5: Werkzeugpalette (2 subpage rows)
         let palHdrH = headerHeight(stylusPaletteSectionLabel)
         stylusPaletteSectionLabel.frame = CGRect(x: pad + 12, y: sy, width: headerMaxW, height: palHdrH)
         sy += palHdrH + 8
-        let previewH: CGFloat = 122
-        stylusPalettePreview.frame = CGRect(x: pad, y: sy, width: listW, height: previewH)
-        sy += previewH + 12
         stylusQuickActionsButton.setRestingFrame(CGRect(x: pad, y: sy, width: listW, height: rowH))
-        stylusPaletteDivider.frame = CGRect(x: pad + 18, y: sy + rowH - 0.5, width: max(20, listW - 36), height: 0.6)
+        stylusPaletteDivider.frame = CGRect(x: 0, y: sy + rowH - 0.5, width: w, height: 0.6)
         stylusPaletteToolsButton.setRestingFrame(CGRect(x: pad, y: sy + rowH, width: listW, height: rowH))
         sy += rowH * 2 + 24
         stylusScroll.contentSize = CGSize(width: w, height: max(h + 1, sy))
@@ -5876,7 +5928,7 @@ final class SettingsModalOverlayView: UIView {
         var sensY: CGFloat = 20
         for item in sensitivityButtons {
             item.button.setRestingFrame(CGRect(x: pad, y: sensY, width: listW, height: rowH))
-            item.divider?.frame = CGRect(x: pad + 18, y: sensY - 0.5, width: max(20, listW - 36), height: 0.6)
+            item.divider?.frame = CGRect(x: 0, y: sensY - 0.5, width: w, height: 0.6)
             sensY += rowH
         }
         sensitivityScroll.contentSize = CGSize(width: w, height: max(h + 1, sensY + 24))
@@ -5886,7 +5938,7 @@ final class SettingsModalOverlayView: UIView {
         var dtY: CGFloat = 20
         for item in doubleTapButtons {
             item.button.setRestingFrame(CGRect(x: pad, y: dtY, width: listW, height: actionRowH))
-            item.divider?.frame = CGRect(x: pad + 18, y: dtY - 0.5, width: max(20, listW - 36), height: 0.6)
+            item.divider?.frame = CGRect(x: 0, y: dtY - 0.5, width: w, height: 0.6)
             dtY += actionRowH
         }
         doubleTapScroll.contentSize = CGSize(width: w, height: max(h + 1, dtY + 24))
@@ -5894,13 +5946,48 @@ final class SettingsModalOverlayView: UIView {
         var sqY: CGFloat = 20
         for item in squeezeButtons {
             item.button.setRestingFrame(CGRect(x: pad, y: sqY, width: listW, height: actionRowH))
-            item.divider?.frame = CGRect(x: pad + 18, y: sqY - 0.5, width: max(20, listW - 36), height: 0.6)
+            item.divider?.frame = CGRect(x: 0, y: sqY - 0.5, width: w, height: 0.6)
             sqY += actionRowH
         }
         squeezeScroll.contentSize = CGSize(width: w, height: max(h + 1, sqY + 24))
 
+        // Werkzeugpalette „Werkzeuge anpassen“ page
+        var qy: CGFloat = 18
+        let sqHdrH = ceil(squeezeHeaderLabel.sizeThatFits(CGSize(width: listW - 8, height: 120)).height)
+        squeezeHeaderLabel.frame = CGRect(x: pad + 4, y: qy, width: listW - 8, height: sqHdrH)
+        qy = squeezeHeaderLabel.frame.maxY + 18
+
+        squeezeListLabel.frame = CGRect(x: pad + 12, y: qy, width: listW - 24, height: 16)
+        qy += 22
+        for item in squeezeToolRows {
+            if dragCategory != .squeezeTools {
+                item.view.frame = CGRect(x: pad, y: qy, width: listW, height: rowH)
+            }
+            item.divider?.frame = CGRect(x: 0, y: qy - 0.5, width: w, height: 0.6)
+            qy += rowH
+        }
+        qy += 20
+
+        squeezeRestoreLabel.frame = CGRect(x: pad + 12, y: qy, width: listW - 24, height: 16)
+        qy += 22
+        if squeezeRestoreRows.isEmpty {
+            squeezeAllAddedLabel.frame = CGRect(x: pad, y: qy, width: listW, height: rowH)
+            qy += rowH
+        } else {
+            for item in squeezeRestoreRows {
+                item.view.frame = CGRect(x: pad, y: qy, width: listW, height: rowH)
+                item.divider?.frame = CGRect(x: 0, y: qy - 0.5, width: w, height: 0.6)
+                qy += rowH
+            }
+        }
+        qy += 22
+
+        squeezeResetButton.setRestingFrame(CGRect(x: pad, y: qy, width: listW, height: rowH))
+        qy = squeezeResetButton.frame.maxY + 24
+        paletteToolsScroll.contentSize = CGSize(width: w, height: max(h + 1, qy))
+
         paletteQuickActionsScroll.contentSize = CGSize(width: w, height: h + 1)
-        paletteToolsScroll.contentSize = CGSize(width: w, height: h + 1)
+        stylusToolsScroll.contentSize = CGSize(width: w, height: h + 1)
     }
 
     private func navigate(to route: Route, forward: Bool) {
@@ -6075,6 +6162,31 @@ final class SettingsModalOverlayView: UIView {
     @objc private func lassoRotationSwitchChanged(_ sender: PencilSwitch) {
         onInteraction?(sender, sender.wasPressedByPencil)
         AppSettingsStore.shared.lassoPencilProRotationEnabled = sender.isOn
+    }
+
+    @objc private func stylusHapticsSwitchChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.pencilProHapticsEnabled = sender.isOn
+    }
+
+    @objc private func stylusSqueezeRotationSwitchChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.lassoPencilProRotationEnabled = sender.isOn
+    }
+
+    @objc private func resetSqueezeTapped() {
+        onInteraction?(squeezeResetButton, squeezeResetButton.wasPressedByPencil)
+        guard !AppSettingsStore.shared.isSqueezeDefault, let vc = hostViewController() else { return }
+        let alert = UIAlertController(
+            title: "Anordnung zurücksetzen?",
+            message: "Möchtest du alle Werkzeuge der Apple Pencil Werkzeugpalette und ihre Reihenfolge auf den Standard zurücksetzen?",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { _ in
+            AppSettingsStore.shared.resetSqueezeToolsToDefault()
+        })
+        vc.present(alert, animated: true)
     }
 
     @objc private func stylusHoverPreviewChanged(_ sender: PencilSwitch) {
