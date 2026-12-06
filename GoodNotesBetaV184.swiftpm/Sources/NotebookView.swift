@@ -12859,6 +12859,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         enforceCanvasOverlayZOrder()
 
         let currentZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let docSize = documentLayout.contentSize
         let currentDocOrigin = fingerScrollView.convert(fingerScrollContent.frame, to: self).origin
         let startSidebarW = sw * startP
         let targetSidebarW = sw * targetP
@@ -12898,11 +12899,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollContent.layer.removeAllAnimations()
         fingerScrollView.clipsToBounds = true
         if isMetalEngineActive {
+            // Restore V177/V178's exact-frame handoff for this short transition:
+            // render the destination page frame once, then let the established
+            // compositing path publish each live scroll frame atomically. The
+            // later frozen-resting-frame optimization left the sibling Metal
+            // canvas detached from the resized scroll viewport on real pages.
             metalCompositingNavigation = true
-            if metalCanvasView.pageScreenFrame.width <= 1 || metalCanvasView.pageScreenFrame.height <= 1 {
-                renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
+            let activePageRect = documentLayout.localRect(forPage: activePageIndex)
+            let targetFrame = CGRect(
+                x: targetDocOriginX + activePageRect.minX * currentZoom,
+                y: currentDocOrigin.y + activePageRect.minY * currentZoom,
+                width: pageSize.width * currentZoom,
+                height: pageSize.height * currentZoom)
+            if targetFrame.width > 1, targetFrame.height > 1 {
+                renderMetalPageRectInSelf(targetFrame, syncWithTransaction: true)
+                compositeMetalCanvas(to: livePageScreenFrame())
             }
-            updateMetalNavigationTransform()
         }
 
         let link = CADisplayLink(target: self, selector: #selector(stepSidebarTransition(_:)))
@@ -12957,9 +12969,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.canvasLayoutSidebarWidth = curW
             self.lastFingerCanvasRect = newCanvas
             self.syncingFingerScrollView = true
-            self.fingerScrollView.clipsToBounds = true
-            self.fingerScrollView.contentInset = rawT >= 1.0 ? baseInsets : liveInsets
+            self.fingerScrollView.clipsToBounds = rawT >= 1.0
             self.fingerScrollView.frame = newCanvas
+            self.fingerScrollView.contentInset = rawT >= 1.0 ? baseInsets : liveInsets
             self.fingerScrollView.contentOffset = curOffset
             self.syncingFingerScrollView = false
             self.pan = CGPoint(
@@ -12971,10 +12983,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.layoutZoomViewOverlays()
                 self.syncZoomOverviewOverlay()
             }
-            self.layoutMetalCanvasHost()
             self.syncRulerOverlayGeometry()
             self.updateLaserVisibleRegion()
-            self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: false)
+            self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
         }
         CATransaction.commit()
 
@@ -18785,8 +18796,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // bounce, inset settle, page jumps), where it is the proven mechanism.
             if metalPresTrackDisplayLink != nil {
                 // The bounce/settle follower owns this frame.
-            } else if isFingerNavigationActive || ownedGlideLink != nil ||
-                      sidebarTransitionLink != nil {
+            } else if isFingerNavigationActive || ownedGlideLink != nil {
                 metalCompositingNavigation = true
                 updateMetalNavigationTransform()
             } else if metalCompositingNavigation {
@@ -21109,7 +21119,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             renderMetalPageRectInSelf(live, syncWithTransaction: true)
         }
         compositeMetalCanvas(to: live)
-        guard ownedGlideLink == nil && sidebarTransitionLink == nil else { return }
+        guard ownedGlideLink == nil else { return }
         guard metalCanvasView.pageScreenFrame.width > 1,
               metalCanvasView.pageScreenFrame.height > 1 else { return }
         let base = metalCanvasView.pageScreenFrame
@@ -21140,12 +21150,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func syncMetalCanvasGeometry(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
         if paperMotionOwnsConsumers { return }
-        // V182 (#2): Die Seitenleiste bewegt das Blatt 1:1 ohne Zoom — der affine
-        // Follow ist exakt und kostet null GPU. Per-Frame-Neuzeichnen ist dafür
-        // nicht nötig (und war der Grund für Ruckler); einmalig re-seated am Ende
-        // der Transition via `renderMetalPageRectInSelf` am rawT == 1.0-Punkt.
-        if isFingerNavigationActive || sidebarTransitionLink != nil,
-           metalPresTrackDisplayLink == nil {
+        if isFingerNavigationActive, metalPresTrackDisplayLink == nil {
             metalCompositingNavigation = true
             updateMetalNavigationTransform()
             return
