@@ -5527,6 +5527,12 @@ final class SettingsModalOverlayView: UIView {
         pullToAddSwitch.addTarget(self, action: #selector(pullToAddSwitchChanged(_:)), for: .valueChanged)
         pullToAddCard.addSubview(pullToAddSwitch)
         toolbarScroll.addSubview(pullToAddCard)
+        pullToAddFooter.text = "Ziehe auf der letzten Seite über das Ende hinaus nach unten. Sobald der Kreis voll ist, wird eine neue Seite mit der Vorlage der letzten Seite hinzugefügt."
+        pullToAddFooter.font = AppTheme.futuraMedium(13)
+        pullToAddFooter.textColor = AppTheme.muted
+        pullToAddFooter.numberOfLines = 0
+        pullToAddFooter.isUserInteractionEnabled = false
+        toolbarScroll.addSubview(pullToAddFooter)
 
         // 4. Lasso settings page (matches PenSettingsViewController toggle style)
         lassoCardContainer.backgroundColor = AppTheme.modeRest
@@ -6571,7 +6577,10 @@ final class SettingsModalOverlayView: UIView {
         pullToAddSwitch.frame = CGRect(x: listW - 16 - switchW,
                                        y: round((switchRowH - switchH) * 0.5),
                                        width: switchW, height: switchH)
-        ty = pullToAddCard.frame.maxY + 24
+        ty = pullToAddCard.frame.maxY + 10
+        let pullFooterH = ceil(pullToAddFooter.sizeThatFits(CGSize(width: max(80, listW - 24), height: 200)).height)
+        pullToAddFooter.frame = CGRect(x: pad + 12, y: ty, width: max(80, listW - 24), height: pullFooterH)
+        ty = pullToAddFooter.frame.maxY + 24
         toolbarScroll.contentSize = CGSize(width: w, height: max(h + 1, ty))
 
         // Lasso

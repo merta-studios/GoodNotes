@@ -1453,7 +1453,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var ownedRawOffset = CGPoint.zero
     private var pullToAddOverlay: PullToAddPageCircleView?
     /// V182 (#11): Raw overscroll (pt) beyond the bottom limit needed to fill the circle.
-    private let pullToAddActivationDistance: CGFloat = 96
+    private let pullToAddActivationDistance: CGFloat = 150
     private var ownedVelocity = CGPoint.zero
     private var ownedZoomVelocity: CGFloat = 0
     private var ownedTargetZoom: CGFloat = 1
@@ -15880,9 +15880,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if gestureRecognizer.view === fingerScrollView {
             // V107 (#2 & #4): Allow Apple Pencil touches in Read-Only mode (single tap toggles
             // Top Bars + Pencil pans/scrolls) AND in Zoom View Mode's upper overview (Pencil pans)!
-            // Keep direct-touch navigation independent from the active stylus type:
-            // capacitive-stylus input must not disable the user's two-finger gestures.
+            // V182 (#3): Zoom-/Pan-Gates wieder auf dem V178-Stand — kapazitive Stifte
+            // werden hier wieder ausgeschlossen (kein Durchreichen an die Scroll-Erkenner).
             let allowPencil = (isReadOnlyMode || isZoomViewActive)
+            if isCapacitiveStylus && !allowPencil { return false }
             let validType = touch.type == .direct || (touch.type == .pencil && allowPencil)
             guard validType, activePencil == nil, scrubOriginal == nil else {
                 return false
@@ -15909,7 +15910,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let canvasPinch, gestureRecognizer === canvasPinch {
             let point = touch.location(in: self)
-            return touch.type == .direct && canvasRect.contains(point) &&
+            return touch.type == .direct && !isCapacitiveStylus && canvasRect.contains(point) &&
                 !floatingBar.frame.contains(point) &&
                 !historyBar.frame.contains(point) &&
                 !(penPanel != nil && penBubble.frame.contains(point))
@@ -19200,7 +19201,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let existing = pullToAddOverlay {
             overlay = existing
         } else {
-            let size: CGFloat = 128
+            let size: CGFloat = 72
             overlay = PullToAddPageCircleView(frame: CGRect(x: 0, y: 0, width: size, height: size))
             overlay.alpha = 0
             overlay.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
@@ -19212,8 +19213,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 overlay.transform = .identity
             }
         }
-        let size: CGFloat = 128
-        let insetBottom: CGFloat = 88
+        let size: CGFloat = 72
+        let insetBottom: CGFloat = 110
         overlay.frame = CGRect(x: round((bounds.width - size) * 0.5),
                                y: round(bounds.height - insetBottom - size),
                                width: size, height: size)
@@ -34959,14 +34960,13 @@ private final class PullToAddPageCircleView: UIView {
     private let ringTrack = CAShapeLayer()
     private let ringProgress = CAShapeLayer()
     private let plusView = UIImageView()
-    private let hintLabel = UILabel()
     private let fillView = UIView()
     private(set) var progress: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        accessibilityLabel = "Ziehen, um Seite hinzuzufügen"
+        accessibilityLabel = "Seite hinzufügen"
         fillView.backgroundColor = UIColor(white: 0.12, alpha: 0.72)
         fillView.layer.cornerCurve = .continuous
         addSubview(fillView)
@@ -34982,17 +34982,11 @@ private final class PullToAddPageCircleView: UIView {
         ringProgress.strokeEnd = 0
 
         let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)
-        plusView.image = UIImage(systemName: "arrow.up", withConfiguration: cfg)
+        plusView.image = UIImage(systemName: "plus", withConfiguration: cfg)
         plusView.tintColor = .white
         plusView.contentMode = .scaleAspectFit
         plusView.isUserInteractionEnabled = false
         addSubview(plusView)
-        hintLabel.text = "Ziehen, um Seite hinzuzufügen"
-        hintLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        hintLabel.textColor = .white
-        hintLabel.textAlignment = .center
-        hintLabel.numberOfLines = 1
-        addSubview(hintLabel)
         setProgress(0)
     }
 
@@ -35000,30 +34994,23 @@ private final class PullToAddPageCircleView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        fillView.frame = CGRect(x: 28, y: 26, width: 72, height: 72)
-        fillView.layer.cornerRadius = 36
-        let inset: CGFloat = 29
-        let rect = CGRect(x: inset, y: inset - 3, width: 70, height: 70)
-        let center = CGPoint(x: bounds.midX, y: 62)
+        fillView.frame = bounds
+        fillView.layer.cornerRadius = bounds.height / 2
+        let inset: CGFloat = 5
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let radius = min(rect.width, rect.height) / 2
         let path = UIBezierPath(arcCenter: center, radius: radius,
                                 startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
         ringTrack.path = path.cgPath
         ringProgress.path = path.cgPath
-        plusView.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
-        plusView.center = CGPoint(x: center.x, y: 13)
-        hintLabel.frame = CGRect(x: 0, y: 102, width: bounds.width, height: 20)
+        plusView.bounds = CGRect(x: 0, y: 0, width: 28, height: 28)
+        plusView.center = center
     }
 
     func setProgress(_ value: CGFloat) {
         progress = min(1, max(0, value))
-        ringProgress.strokeEnd = 0
-        fillView.layer.mask = {
-            let mask = CALayer()
-            let h = fillView.bounds.height * progress
-            mask.frame = CGRect(x: 0, y: fillView.bounds.height - h, width: fillView.bounds.width, height: h)
-            return mask
-        }()
+        ringProgress.strokeEnd = max(0.0001, progress)
         plusView.tintColor = progress >= 1 ? UIColor.systemGreen : .white
         fillView.backgroundColor = progress >= 1
             ? UIColor.systemGreen.withAlphaComponent(0.22)
