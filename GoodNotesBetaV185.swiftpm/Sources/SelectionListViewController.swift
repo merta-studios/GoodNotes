@@ -1,9 +1,9 @@
 import UIKit
 
-// A scrollable vertical list of ALL possible Lasso Bar actions hosted inside
-// the shared selection bubble so it shares mutual exclusion and screen-edge
-// above/below placement with Color and Stroke Settings. Unavailable actions
-// remain visible in the list, grayed out and disabled.
+// V185 (#9): Clean scrollable Lasso Bar `…` ("Mehr") menu hosted inside the shared
+// selection bubble. Unavailable actions are omitted completely (never grayed out).
+// Supports an optional top horizontal strip of up to 3 compact side-by-side action tiles
+// (Nach vorne, Nach hinten, Ausschneiden) and crisp full-width section dividers.
 final class SelectionListViewController: UIViewController, BubbleHostedPanel {
     struct Entry {
         let action: SelectionAction
@@ -11,22 +11,26 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
         let icon: String
         let enabled: Bool
         let destructive: Bool
-        /// V103 (#15): Optional submenu items shown beside this row on hover or tap
-        /// (e.g. "Umwandeln" -> "In Text umwandeln" & "In Mathe umwandeln").
+        /// Draws a crisp horizontal divider line directly below this row.
+        let dividerAfter: Bool
+        /// V103 (#15): Optional submenu items shown beside this row on hover or tap.
         let submenu: [Entry]?
 
         init(action: SelectionAction, title: String, icon: String,
              enabled: Bool = true, destructive: Bool = false,
+             dividerAfter: Bool = false,
              submenu: [Entry]? = nil) {
             self.action = action
             self.title = title
             self.icon = icon
             self.enabled = enabled
             self.destructive = destructive
+            self.dividerAfter = dividerAfter
             self.submenu = submenu
         }
     }
 
+    let topStripEntries: [Entry]
     let entries: [Entry]
     var onChoice: ((SelectionAction) -> Void)?
     var onActivation: ((UIView, Bool) -> Void)?
@@ -41,7 +45,10 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
 
     private let mainPageView = UIView()
     private let scroll = BubbleScrollView()
+    private var topStripButtons: [AccessoryButton] = []
+    private let topStripDivider = UIView()
     private var rowButtons: [AccessoryButton] = []
+    private var rowDividers: [(afterIndex: Int, view: UIView)] = []
     private let subPageView = UIView()
     private let subPageBackButton = GlassBackButton(frame: .zero)
     private let subPageTitleLabel = UILabel()
@@ -55,12 +62,46 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
     private var flyoutCloseWork: DispatchWorkItem?
     private var isHoveringFlyout = false
 
-    init(entries: [Entry]) {
-        self.entries = entries
+    private static let topStripHeight: CGFloat = 62
+    private static let dividerSlotHeight: CGFloat = 11
+
+    init(entries: [Entry], topStripEntries: [Entry] = []) {
+        // V185 (#9): Never display grayed-out disabled items.
+        self.topStripEntries = topStripEntries.filter(\.enabled)
+        self.entries = entries.compactMap { item -> Entry? in
+            guard item.enabled else { return nil }
+            if let sub = item.submenu {
+                let enabledSub = sub.filter(\.enabled)
+                guard !enabledSub.isEmpty else { return nil }
+                return Entry(action: item.action, title: item.title, icon: item.icon,
+                             enabled: true, destructive: item.destructive,
+                             dividerAfter: item.dividerAfter, submenu: enabledSub)
+            }
+            return item
+        }
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 244, height: CGFloat(entries.count) * 43 + 16)
+        let width: CGFloat = self.topStripEntries.isEmpty ? 244 : 272
+        preferredContentSize = CGSize(width: width, height: Self.computePreferredHeight(
+            topStripCount: self.topStripEntries.count,
+            entries: self.entries
+        ))
     }
-    required init?(coder: NSCoder) { fatalError("Use init(entries:)") }
+
+    private static func computePreferredHeight(topStripCount: Int, entries: [Entry]) -> CGFloat {
+        var h: CGFloat = 16 // top + bottom 8pt scroll inset
+        if topStripCount > 0 {
+            h += topStripHeight
+            if !entries.isEmpty { h += dividerSlotHeight }
+        }
+        for (idx, item) in entries.enumerated() {
+            h += 41
+            if idx < entries.count - 1 {
+                h += item.dividerAfter ? dividerSlotHeight : 2
+            }
+        }
+        return max(58, h)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(entries:topStripEntries:)") }
 
     deinit {
         flyoutCloseWork?.cancel()
@@ -106,6 +147,23 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
         subPageScroll.contentInsetAdjustmentBehavior = .never
         subPageView.addSubview(subPageScroll)
 
+        // V185 (#9): Compact horizontal top strip (Nach vorne / Nach hinten / Ausschneiden).
+        if !topStripEntries.isEmpty {
+            for (idx, item) in topStripEntries.enumerated() {
+                let tile = makeTopStripButton(for: item, tag: idx)
+                let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleNormalRowHover(_:)))
+                tile.addGestureRecognizer(hover)
+                tile.addTarget(self, action: #selector(chooseTopStrip(_:)), for: .touchUpInside)
+                topStripButtons.append(tile)
+                scroll.addSubview(tile)
+            }
+            if !entries.isEmpty {
+                topStripDivider.backgroundColor = AppTheme.border
+                topStripDivider.isUserInteractionEnabled = false
+                scroll.addSubview(topStripDivider)
+            }
+        }
+
         for (index, item) in entries.enumerated() {
             let button = makeRowButton(for: item, tag: index, isSubItem: false)
             if item.submenu != nil && item.enabled {
@@ -126,7 +184,62 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
             button.addTarget(self, action: #selector(choose(_:)), for: .touchUpInside)
             rowButtons.append(button)
             scroll.addSubview(button)
+
+            if item.dividerAfter && index < entries.count - 1 {
+                let div = UIView()
+                div.backgroundColor = AppTheme.border
+                div.isUserInteractionEnabled = false
+                scroll.addSubview(div)
+                rowDividers.append((afterIndex: index, view: div))
+            }
         }
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.topStripDivider.backgroundColor = AppTheme.border
+            self.subPageDivider.backgroundColor = AppTheme.border
+            for pair in self.rowDividers {
+                pair.view.backgroundColor = AppTheme.border
+            }
+            for tile in self.topStripButtons {
+                tile.backgroundColor = AppTheme.modeRest.withAlphaComponent(0.65)
+            }
+        }
+    }
+
+    private func makeTopStripButton(for item: Entry, tag: Int) -> AccessoryButton {
+        let button = AccessoryButton(frame: .zero)
+        var style = UIButton.Configuration.plain()
+        style.imagePlacement = .top
+        style.imagePadding = 5
+        style.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 2)
+        style.baseForegroundColor = AppTheme.ink
+        style.titleAlignment = .center
+        style.titleLineBreakMode = .byTruncatingTail
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = AppTheme.futuraDemi(11.0)
+            return out
+        }
+        button.configuration = style
+        button.tag = tag
+        button.setTitle(item.title, for: .normal)
+        let glyph = SelectionGlyph.image(for: item.action).map { source in
+            UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
+                source.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
+            }.withRenderingMode(.alwaysOriginal)
+        }
+        let fallback = UIImage(named: item.icon, in: .module, compatibleWith: nil) ??
+            UIImage(systemName: item.icon,
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+        button.setImage(glyph ?? fallback, for: .normal)
+        button.backgroundColor = AppTheme.modeRest.withAlphaComponent(0.65)
+        button.layer.cornerRadius = 12
+        button.layer.cornerCurve = .continuous
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.72
+        button.titleLabel?.numberOfLines = 1
+        button.accessibilityLabel = item.title
+        return button
     }
 
     private func makeRowButton(for item: Entry, tag: Int, isSubItem: Bool) -> AccessoryButton {
@@ -189,14 +302,43 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
 
         scroll.frame = b.insetBy(dx: 8, dy: 8)
         let rowWidth = max(120, scroll.bounds.width - 8)
+        let divMap = Dictionary(uniqueKeysWithValues: rowDividers.map { ($0.afterIndex, $0.view) })
         var y: CGFloat = 0
-        for button in rowButtons {
+        if !topStripButtons.isEmpty {
+            let gap: CGFloat = 6
+            let count = CGFloat(topStripButtons.count)
+            let tileW = floor((rowWidth - gap * max(0, count - 1)) / max(1, count))
+            let totalStripW = tileW * count + gap * max(0, count - 1)
+            let startX = 4 + floor((rowWidth - totalStripW) * 0.5)
+            for (idx, tile) in topStripButtons.enumerated() {
+                tile.frame = CGRect(
+                    x: startX + CGFloat(idx) * (tileW + gap),
+                    y: y,
+                    width: tileW,
+                    height: Self.topStripHeight
+                )
+            }
+            y += Self.topStripHeight
+            if !rowButtons.isEmpty {
+                topStripDivider.frame = CGRect(x: 0, y: y + 5, width: scroll.bounds.width, height: 1)
+                y += Self.dividerSlotHeight
+            }
+        }
+        for (idx, button) in rowButtons.enumerated() {
             button.frame = CGRect(x: 4, y: y, width: rowWidth, height: 41)
             if let chev = button.viewWithTag(909) {
                 chev.frame = CGRect(x: rowWidth - 20, y: (41 - 14) * 0.5, width: 10, height: 14)
                 chev.transform = .identity
             }
-            y += 43
+            y += 41
+            if idx < rowButtons.count - 1 {
+                if let div = divMap[idx] {
+                    div.frame = CGRect(x: 0, y: y + 5, width: scroll.bounds.width, height: 1)
+                    y += Self.dividerSlotHeight
+                } else {
+                    y += 2
+                }
+            }
         }
         let totalHeight = y
         scroll.contentSize = CGSize(width: scroll.bounds.width, height: totalHeight)
@@ -426,6 +568,14 @@ final class SelectionListViewController: UIViewController, BubbleHostedPanel {
         } else {
             fv.removeFromSuperview()
         }
+    }
+
+    @objc private func chooseTopStrip(_ button: AccessoryButton) {
+        guard topStripEntries.indices.contains(button.tag), topStripEntries[button.tag].enabled else { return }
+        let entry = topStripEntries[button.tag]
+        onActivation?(button, button.wasPressedByPencil)
+        dismissFlyout(animated: false)
+        onChoice?(entry.action)
     }
 
     @objc private func choose(_ button: AccessoryButton) {

@@ -551,6 +551,108 @@ enum PassivePageRenderer {
         }
     }
 
+    /// V185 (#5): High-precision vector export renderer used by BOTH PDF and 600 DPI PNG export.
+    /// Draws true infinite-resolution vector templates, CoreGraphics `VectorStrokeCache` ink paths,
+    /// vector shapes/arrowheads, vector tables, CoreText text boxes, sticky notes, and full-res
+    /// embedded images directly into `ctx`. Only contiguous `.pencil` (crayon/Wachsmalstift)
+    /// batches are rasterized via the Metal GPU at `crayonPixelSize` (up to 6144 px) for exact
+    /// grain parity with the live canvas.
+    static func drawVectorExportPage(
+        strokes: [InkStroke],
+        template: PageTemplateDescriptor,
+        in ctx: CGContext,
+        frame: CGRect,
+        includeTemplate: Bool,
+        opaqueBackgroundWhenNoTemplate: Bool,
+        crayonPixelSize: CGSize
+    ) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.interpolationQuality = .high
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+
+        if includeTemplate {
+            let refW: CGFloat = 720.0
+            let refH = refW * (frame.height / max(0.001, frame.width))
+            ctx.saveGState()
+            ctx.translateBy(x: frame.minX, y: frame.minY)
+            ctx.scaleBy(x: frame.width / refW, y: frame.height / refH)
+            PageTemplateRenderer.draw(template: template, in: ctx,
+                                      frame: CGRect(x: 0, y: 0, width: refW, height: refH))
+            ctx.restoreGState()
+        } else if opaqueBackgroundWhenNoTemplate {
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fill(frame)
+        } else {
+            ctx.clear(frame)
+        }
+
+        guard !strokes.isEmpty else { return }
+
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        var collapsedNoteIDs: Set<UUID> = []
+        for s in strokes where s.isNote && s.noteCollapsed {
+            collapsedNoteIDs.insert(s.id)
+        }
+
+        var buckets: [[InkStroke]] = [[], [], [], []]
+        for stroke in strokes {
+            if let parent = stroke.noteParent, collapsedNoteIDs.contains(parent) {
+                continue
+            }
+            buckets[visualLayer(for: stroke)].append(stroke)
+        }
+
+        let widthMM = template.physicalSizeMM.width
+        let aspect = max(0.05, template.aspectRatio)
+        let hasMetal = MetalInkContext.shared != nil
+
+        for bucket in buckets {
+            guard !bucket.isEmpty else { continue }
+            var pendingCrayon: [InkStroke] = []
+            func flushCrayon() {
+                guard !pendingCrayon.isEmpty else { return }
+                let batch = pendingCrayon
+                pendingCrayon.removeAll(keepingCapacity: true)
+                autoreleasepool {
+                    if hasMetal,
+                       let crayonImg = MetalVectorCanvasView.renderOffscreenSnapshot(
+                           strokes: batch,
+                           aspect: aspect,
+                           pixelSize: crayonPixelSize,
+                           widthMM: widthMM,
+                           template: template,
+                           maxEdge: 6144
+                       ) {
+                        crayonImg.draw(in: frame)
+                    } else {
+                        PencilKitProjectionView.renderCrayonStrokesBatch(
+                            batch, in: ctx, pageFrame: frame, scale: 4.0, widthMM: widthMM)
+                    }
+                }
+            }
+            for stroke in bucket {
+                let isBatchableCrayon = stroke.tool == .pencil &&
+                    !stroke.isClosedFragment &&
+                    !stroke.isNote && !stroke.isImage && !stroke.isText && !stroke.isTable &&
+                    stroke.noteParent == nil && !stroke.samples.isEmpty &&
+                    !(stroke.appearance.hideOutline && stroke.isClosedGeometricShape) &&
+                    !(stroke.appearance.fillOpacity > 0 && (stroke.isClosedFragment || stroke.shape != nil)) &&
+                    stroke.shape?.hasArrowheads != true
+                if isBatchableCrayon {
+                    pendingCrayon.append(stroke)
+                } else {
+                    flushCrayon()
+                    drawStroke(stroke, in: ctx, frame: frame, widthMM: widthMM)
+                }
+            }
+            flushCrayon()
+        }
+    }
+
     /// V111: Coalesces contiguous paper Buntstift (`.pencil`) strokes into a single GPU
     /// `PKDrawing` batch pass instead of N separate per-stroke Metal renders (20x-50x faster!).
     private static func drawStrokeList(_ list: [InkStroke], in ctx: CGContext,

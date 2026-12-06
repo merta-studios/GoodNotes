@@ -1072,8 +1072,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         guard !sorted.isEmpty else { return }
         switch sender.tag {
         case 0:
+            // V185 (#4): Keep multi-select mode and selected pages active after copying.
             onCopySelectedPages?(sorted)
-            setMultiSelectMode(false, animated: true)
         case 1:
             onRotateSelectedPages?(sorted)
         case 2:
