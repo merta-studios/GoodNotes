@@ -1655,13 +1655,10 @@ final class ZoomViewPanelView: UIView, UIGestureRecognizerDelegate {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
-            let isStylus = (touch.type == .pencil) ||
-                CapacitiveTouchClassifier.isStylusOrPencil(
-                    touch, allTouches: event?.allTouches, activeStylusTouch: activePencilTouch)
-            guard isStylus else { continue }
-            if touch.type == .pencil {
-                AppSettingsStore.shared.recordApplePencilInputIfNeeded()
-            }
+            // V184 (#2): Match pre-V177 Apple Pencil-only drawing gate so finger pan/zoom
+            // gestures inside the Zoom View are never hijacked by capacitive touch classification.
+            guard touch.type == .pencil else { continue }
+            AppSettingsStore.shared.recordApplePencilInputIfNeeded()
             let locInZoom = touch.location(in: zoomArea)
             guard !showsDrawShapeNotice, zoomArea.bounds.contains(locInZoom) else { continue }
             // Do not intercept taps on the blue preview's own close button.

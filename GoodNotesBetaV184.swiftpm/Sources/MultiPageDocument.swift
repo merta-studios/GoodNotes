@@ -655,7 +655,8 @@ enum PassivePageRenderer {
                                     scale: CGFloat,
                                     darkCanvas: Bool,
                                     hiddenStrokeIDs: Set<UUID> = [],
-                                    pageDocRects: [CGRect]? = nil) -> UIImage? {
+                                    pageDocRects: [CGRect]? = nil,
+                                    onlyPageIndex: Int? = nil) -> UIImage? {
         guard outputSize.width >= 4, outputSize.height >= 4,
               docRect.width > 0.0001, docRect.height > 0.0001, !pages.isEmpty else { return nil }
         let format = UIGraphicsImageRendererFormat()
@@ -686,6 +687,7 @@ enum PassivePageRenderer {
             let pageRange: ClosedRange<Int> = 0...(pages.count - 1)
 
             for pIdx in pageRange {
+                if let only = onlyPageIndex, pIdx != only { continue }
                 let pDocRect: CGRect
                 if let explicit = pageDocRects, explicit.indices.contains(pIdx) {
                     pDocRect = explicit[pIdx]

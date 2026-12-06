@@ -246,8 +246,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         for row in extraLassoRows { items.append(row) }
         items += [noteLassoLabel, noteLassoIcon, noteLassoSwitch, noteLassoRow,
                   imageLassoLabel, imageLassoIcon, imageLassoSwitch, imageLassoRow,
-                  textLassoLabel, textLassoIcon, textLassoSwitch, textLassoRow,
-                  lassoResetButton]
+                  textLassoLabel, textLassoIcon, textLassoSwitch, textLassoRow]
         return items
     }
     private var settingsItems: [UIView] {
@@ -351,6 +350,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V152 (P2 #4): Width (doc-normalized) of the page the return lines currently
     /// belong to. Same width on navigation -> the lines stay; different width -> reset.
     private var lastReturnLineTemplateKey: String = ""
+    /// V184 (#14): Tracks the focused primary page rendered inside Zoom View so switching
+    /// focus between two pages smoothly cross-fades out the old page and fades in the new one.
+    private var lastZoomFocusedPageIndex: Int?
+    private weak var zoomPageFadeSnapshot: UIView?
     private var zoomAreaSettleLink: CADisplayLink?
     /// V116 (#7): Unrestricted (un-rubber-banded) box origin during an active finger gesture,
     /// so the softened display value is never fed back into the gesture (same as the canvas).
@@ -1615,15 +1618,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
     // Compact eraser dock: contiguous size rings instead of three huge cells.
     private var dockSize: CGSize { dockSize(for: floatingDock) }
-    /// V182 (#9): Pen dock width after „Hinzugefügte Stiftwerkzeuge“ removals —
-    /// 43 pt per hidden inactive family, plus 30 pt for the „Stifte“ overflow chevron.
+    /// V182 (#9) / V184 (#6): Pen dock width after „Hinzugefügte Stiftwerkzeuge“ removals —
+    /// 43 pt per hidden inactive family, plus 42 pt for the spaced „Stifte“ overflow chevron.
     private func penDockWidth(colorCount: Int) -> CGFloat {
         let store = AppSettingsStore.shared
         var shown = store.visiblePenTools.count
         if !store.visiblePenTools.contains(activePenFamily) { shown += 1 } // active never disappears
         var width = PenDockView.preferredWidth(colorCount: colorCount)
         width -= 43 * CGFloat(PenFamily.allCases.count - shown)
-        if !store.removedPenTools.isEmpty { width += 30 }
+        if !store.removedPenTools.isEmpty { width += 42 }
         return max(200, width)
     }
 
@@ -2591,16 +2594,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.pinchGestureRecognizer?.allowedTouchTypes =
             [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerScrollView.pinchGestureRecognizer?.cancelsTouchesInView = false
-        fingerScrollView.shouldTreatDirectTouchAsStylus = { [weak self] touch, event in
-            guard let self else { return false }
-            return CapacitiveTouchClassifier.isStylusOrPencil(
-                touch, allTouches: event?.allTouches, activeStylusTouch: self.activeCapacitiveStylusTouch)
-        }
-        fingerScrollView.shouldIgnorePalmTouch = { [weak self] touch, event in
-            guard let self else { return false }
-            return CapacitiveTouchClassifier.isPalm(
-                touch, allTouches: event?.allTouches, activeStylusTouch: self.activeCapacitiveStylusTouch)
-        }
+        // V184 (#2): Restore pre-V177 (V175/V176) finger navigation policy — direct touches
+        // are NEVER hijacked as capacitive stylus strokes or rejected as palms.
+        fingerScrollView.shouldTreatDirectTouchAsStylus = nil
+        fingerScrollView.shouldIgnorePalmTouch = nil
         fingerScrollView.shouldClaimDirectTouchAtPoint = { [weak self] scrollPoint in
             guard let self else { return false }
             let location = self.fingerScrollView.convert(scrollPoint, to: self)
@@ -4780,9 +4777,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         lassoFilterSwitch.isOn = lassoIncludePen
         lassoFilterSwitch.accessibilityLabel = "Stift in Auswahl inbegriffen"
         lassoFilterSwitch.addTarget(self, action: #selector(changeLassoFilter(_:)), for: .valueChanged)
-        lassoResetButton.setLabel("Lassoeinstellungen zurücksetzen", destructive: true)
-        lassoResetButton.addTarget(self, action: #selector(confirmResetLasso(_:)), for: .touchUpInside)
-        popover.contentView.addSubview(lassoResetButton)
+        // V184 (#17): Removed „Lassoeinstellungen zurücksetzen“ from Lasso popover.
+        lassoResetButton.isHidden = true
     }
     @objc private func selectLassoMode(_ sender: LassoModeChoice) {
         buttonFeedback(sender, wasPencil: sender.wasPressedByPencil)
@@ -4946,7 +4942,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : kind == .modes ? modeButton : controlsButton
         let anchor = source.convert(source.bounds, to: self)
         let naturalWidth: CGFloat = kind == .laser ? 290 : kind == .modes ? 410 : kind == .controls ? 358 : 390
-        let desiredHeight: CGFloat = kind == .laser ? 210 : kind == .modes ? 258 : kind == .controls ? 490 : 588
+        let desiredHeight: CGFloat = kind == .laser ? 210 : kind == .modes ? 258 : kind == .controls ? 490 : 518
         let target: CGRect
         let width: CGFloat
         let contentTop: CGFloat
@@ -5107,8 +5103,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 width: 180, height: 29)
             textLassoSwitch.frame = CGRect(x: width - 76 - contentRight,
                 y: contentTop + 460, width: 58, height: 34)
-            lassoResetButton.frame = CGRect(x: left, y: contentTop + 514,
-                width: width - 2 * left - contentRight, height: 42)
         }
         if animated {
             UIView.animate(withDuration: 0.52, delay: 0,
@@ -11533,13 +11527,45 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return views
     }
 
-    private func captureToolRow(presentation: Bool = true) -> [CGRect] {
-        toolRowViews.map { view in
-            presentation ? (view.layer.presentation()?.frame ?? view.frame) : view.frame
+    private static func bar2RestingFrame(of view: UIView) -> CGRect {
+        let s = view.bounds.size
+        return CGRect(x: view.center.x - s.width * 0.5,
+                      y: view.center.y - s.height * 0.5,
+                      width: s.width, height: s.height)
+    }
+
+    private static func setBar2RestingFrame(_ rect: CGRect, on view: UIView) {
+        if view.bounds.size != rect.size {
+            view.bounds = CGRect(origin: .zero, size: rect.size)
+        }
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        if view.center != c {
+            view.center = c
         }
     }
 
-    private func animateToolRow(from old: [CGRect], to target: [CGRect]) {
+    private func captureToolRow(presentation: Bool = true) -> [(frame: CGRect, wasHidden: Bool)] {
+        toolRowViews.map { view in
+            // V184 (#9/#10): Capture untransformed resting geometry (`bounds` + `center`)
+            // plus hidden status so scaled temp tools (`0.08×` / `0.55×` / hover) never leak
+            // inflated or stale coordinates into `animateToolRow`.
+            let rect: CGRect
+            if presentation, let pres = view.layer.presentation() {
+                let s = pres.bounds.size
+                rect = CGRect(x: pres.position.x - s.width * 0.5,
+                              y: pres.position.y - s.height * 0.5,
+                              width: s.width, height: s.height)
+            } else {
+                rect = Self.bar2RestingFrame(of: view)
+            }
+            return (rect, view.isHidden || view.alpha < 0.05)
+        }
+    }
+
+    private func animateToolRow(from old: [(frame: CGRect, wasHidden: Bool)],
+                                to target: [(frame: CGRect, wasHidden: Bool)],
+                                snapInPlace: Set<ObjectIdentifier> = [],
+                                holdAtOld: Set<ObjectIdentifier> = []) {
         let views = toolRowViews
         guard views.count == old.count && old.count == target.count else { return }
         toolRowEpoch += 1
@@ -11547,24 +11573,40 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         animatingToolRow = true
         var emergingViews: [UIView] = []
         UIView.performWithoutAnimation {
-            for ((view, oldFrame), targetFrame) in zip(zip(views, old), target) {
+            for ((view, oldEntry), targetEntry) in zip(zip(views, old), target) {
+                let id = ObjectIdentifier(view)
+                let oldFrame = oldEntry.frame
+                let targetFrame = targetEntry.frame
+                if holdAtOld.contains(id) {
+                    // Disappearing temporary tool shrinks in place at its old slot without sliding.
+                    if oldFrame.width >= 1 && oldFrame.height >= 1 {
+                        Self.setBar2RestingFrame(oldFrame, on: view)
+                    }
+                    continue
+                }
                 view.layer.removeAllAnimations()
-                if oldFrame.width < 1 || oldFrame.height < 1 {
-                    view.frame = targetFrame
+                if snapInPlace.contains(id) {
+                    // Appearing temporary tool (e.g. removed Zoom View / Ruler / Timer) snaps
+                    // straight to its target slot so it never slides from a stale hidden position.
+                    Self.setBar2RestingFrame(targetFrame, on: view)
+                } else if oldEntry.wasHidden || oldFrame.width < 1 || oldFrame.height < 1 {
+                    Self.setBar2RestingFrame(targetFrame, on: view)
                     if targetFrame.width >= 1 && targetFrame.height >= 1 && !view.isHidden {
                         view.alpha = 0
                         view.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
                         emergingViews.append(view)
                     }
                 } else {
-                    view.frame = oldFrame
+                    Self.setBar2RestingFrame(oldFrame, on: view)
                 }
             }
         }
         UIView.animate(withDuration: 0.28, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
-            for (view, frame) in zip(views, target) {
-                view.frame = frame
+            for (view, targetEntry) in zip(views, target) {
+                let id = ObjectIdentifier(view)
+                if holdAtOld.contains(id) || snapInPlace.contains(id) { continue }
+                Self.setBar2RestingFrame(targetEntry.frame, on: view)
             }
             for view in emergingViews {
                 view.alpha = 1
@@ -11903,6 +11945,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
+        // V184 (#15): Snapshot the active page's current screen frame & zoom before mutating
+        // `template` so changing a template NEVER shifts or re-centers the page or its contents!
+        let oldZoom = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom)
+        let oldPageScreenFrame = livePageScreenFrame()
+        let oldLayout = documentLayout
+        let oldLocalRect = oldLayout.localRect(forPage: activePageIndex)
+
         pages[activePageIndex].template = descriptor
         pageRevisions[activePageIndex] &+= 1
         documentTemplateVersion &+= 1
@@ -11915,7 +11964,41 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             pageSize = newActiveSize
         }
         activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-        recomputePanForActivePage()
+        // Preserve exact screen position of the active page (top-center when same width,
+        // viewport center when size changes) instead of calling `recomputePanForActivePage()`
+        // which forcibly re-centered the vertical scroll offset on every template change.
+        let newLayout = documentLayout
+        let newDocSize = newLayout.contentSize
+        let newLocalRect = newLayout.localRect(forPage: activePageIndex)
+        if oldPageScreenFrame.width > 1 && newDocSize.width > 1 && newDocSize.height > 1 {
+            let sameSize = abs(newLocalRect.width - oldLocalRect.width) < 0.5 &&
+                           abs(newLocalRect.height - oldLocalRect.height) < 0.5
+            let desiredOffset: CGPoint
+            if sameSize {
+                // Keep exact screen pixel origin (0.0 pt shift!).
+                desiredOffset = fingerScrollView.contentOffset
+            } else {
+                // Keep the currently viewed normalized point of the active page anchored under the viewport center.
+                let viewCenterX = canvasRect.midX
+                let viewCenterY = canvasRect.midY
+                let normX = (viewCenterX - oldPageScreenFrame.minX) / max(1, oldPageScreenFrame.width)
+                let normY = (viewCenterY - oldPageScreenFrame.minY) / max(1, oldPageScreenFrame.height)
+                let newTargetDocX = (newLocalRect.minX + normX * newLocalRect.width) * oldZoom
+                let newTargetDocY = (newLocalRect.minY + normY * newLocalRect.height) * oldZoom
+                desiredOffset = CGPoint(x: newTargetDocX - canvasRect.width * 0.5,
+                                        y: newTargetDocY - canvasRect.height * 0.5)
+            }
+            let insets = restingFingerScrollViewInsets(for: oldZoom, verticalOffset: desiredOffset.y)
+            let clamped = clampedFingerOffset(desiredOffset, for: insets, zoomScale: oldZoom)
+            zoom = oldZoom
+            gestureZoom = oldZoom
+            pan = CGPoint(
+                x: newDocSize.width * oldZoom * 0.5 - (canvasRect.width * 0.5 + clamped.x),
+                y: newDocSize.height * oldZoom * 0.5 - (canvasRect.height * 0.5 + clamped.y))
+            gesturePan = pan
+        }
+        lastDocumentScreenOriginBeforeLayout = nil
+        pendingViewportShiftKind = .none
         syncFingerScrollViewGeometry()
         if contentScaled {
             pencilKitModelRevision &+= 1
@@ -11931,8 +12014,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         if isMetalEngineActive {
+            metalPageScene.pageTemplate = descriptor
             metalPageScene.setCommittedStrokes(page.strokes, aspect: descriptor.aspectRatio)
-            renderMetalCanvases(syncWithTransaction: true)
+            metalCompositingNavigation = false
+            layoutMetalCanvasHost()
+            renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
         }
         updatePencilKitSurfaceGeometry()
         updateVisiblePassivePages(forceRefresh: true)
@@ -12875,8 +12961,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let desiredTargetOffset = CGPoint(
             x: targetCanvasRect.minX - desiredTargetDocOriginX,
             y: targetCanvasRect.minY - currentDocOrigin.y)
+        // V184 (#1): Evaluate target insets & clamped offset against `targetCanvasRect`
+        // (not the stale pre-transition `canvasRect`), otherwise `targetDocOriginX` is
+        // off by up to ~180 pt and snaps violently on completion.
+        let savedCanvasRectForTarget = canvasRect
+        canvasRect = targetCanvasRect
         let targetInsets = restingFingerScrollViewInsets(for: currentZoom, verticalOffset: desiredTargetOffset.y)
         let clampedTargetOffset = clampedFingerOffset(desiredTargetOffset, for: targetInsets, zoomScale: currentZoom)
+        canvasRect = savedCanvasRectForTarget
         let targetDocOriginX = targetCanvasRect.minX - clampedTargetOffset.x
 
         sidebarTransitionProgress = startP
@@ -12901,10 +12993,42 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollContent.layer.removeAllAnimations()
         fingerScrollView.clipsToBounds = true
         if isMetalEngineActive {
-            metalCompositingNavigation = true
-            if metalCanvasView.pageScreenFrame.width <= 1 || metalCanvasView.pageScreenFrame.height <= 1 {
-                renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
+            // V184 (#1): When closing the sidebar while zoomed in, the old narrower
+            // Metal overscan can be narrower than `sidebarWidth` (up to 360 pt),
+            // clipping left-side ink as the sidebar reveals it. Pre-render once at
+            // full viewport overscan before freezing the drawable for affine compositing
+            // (`pagesSidebar` sits above `metalClipView` in Z-order and masks it cleanly).
+            let liveNow = livePageScreenFrame()
+            let curCovered = metalCanvasView.convert(metalCanvasView.bounds, to: self)
+            let unionRect = CGRect(x: 0, y: paperTop, width: bounds.width, height: max(0, bounds.height - paperTop))
+            let needsBaseRender = metalCanvasView.pageScreenFrame.width <= 1 ||
+                metalCanvasView.pageScreenFrame.height <= 1
+            let needsWiderCoverage = !open && (curCovered.minX > unionRect.minX + 2 || curCovered.maxX < unionRect.maxX - 2)
+            if needsWiderCoverage {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                metalClipView.frame = unionRect
+                let mx = unionRect.width * metalOverscanFraction
+                let my = unionRect.height * metalOverscanFraction
+                let wideTarget = CGRect(x: -mx, y: -my,
+                                        width: unionRect.width + 2 * mx,
+                                        height: unionRect.height + 2 * my)
+                metalCanvasRestingFrame = wideTarget
+                metalCanvasView.transform = .identity
+                metalCanvasView.bounds = CGRect(origin: .zero, size: wideTarget.size)
+                metalCanvasView.center = CGPoint(x: wideTarget.midX, y: wideTarget.midY)
+                metalCanvasView.layoutIfNeeded()
+                let localWide = liveNow.offsetBy(dx: -(wideTarget.minX + unionRect.minX),
+                                                 dy: -(wideTarget.minY + unionRect.minY))
+                if localWide.width > 1, localWide.height > 1 {
+                    _ = metalCanvasView.updatePageScreenFrame(localWide, syncWithTransaction: true)
+                }
+                metalClipView.frame = canvasRect
+                CATransaction.commit()
+            } else if needsBaseRender {
+                renderMetalPageRectInSelf(liveNow, syncWithTransaction: true)
             }
+            metalCompositingNavigation = true
             updateMetalNavigationTransform()
         }
 
@@ -12991,10 +13115,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIView.performWithoutAnimation {
                 self.settleFingerScrollViewInsets(animated: false)
                 self.metalCompositingNavigation = false
-                if self.metalCanvasView.transform != .identity { self.setMetalCanvasTransform(.identity) }
-                self.layoutMetalCanvasHost()
                 if self.isMetalEngineActive {
-                    self.renderMetalPageRectInSelf(self.livePageScreenFrame(), syncWithTransaction: true)
+                    // V184 (#1): Re-seat host bounds and present the replacement Metal
+                    // drawable atomically inside the SAME CATransaction so ink never
+                    // stretches or flashes at a stale transform when sidebar finishes.
+                    let clip = self.fingerScrollView.clipsToBounds
+                        ? self.canvasRect
+                        : CGRect(x: 0, y: self.canvasRect.minY, width: self.bounds.width, height: self.canvasRect.height)
+                    self.metalClipView.frame = clip
+                    let mx = clip.width * self.metalOverscanFraction
+                    let my = clip.height * self.metalOverscanFraction
+                    let target = CGRect(x: -mx, y: -my,
+                                        width: clip.width + 2 * mx,
+                                        height: clip.height + 2 * my)
+                    let live = self.livePageScreenFrame()
+                    let local = live.offsetBy(dx: -(target.minX + clip.minX),
+                                              dy: -(target.minY + clip.minY))
+                    self.metalCanvasRestingFrame = target
+                    self.metalCanvasView.transform = .identity
+                    self.metalCanvasView.bounds = CGRect(origin: .zero, size: target.size)
+                    self.metalCanvasView.center = CGPoint(x: target.midX, y: target.midY)
+                    self.metalCanvasView.layoutIfNeeded()
+                    if local.width > 1, local.height > 1,
+                       local.minX.isFinite, local.minY.isFinite {
+                        _ = self.metalCanvasView.updatePageScreenFrame(local, syncWithTransaction: true)
+                    }
                 }
                 self.adoptFingerScrollViewState(self.fingerScrollView, allowsHighResolutionRefresh: true)
             }
@@ -13615,9 +13760,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let removed = AppSettingsStore.shared.removedPenTools
             guard !removed.isEmpty else { return }
             let anchor = self.penDock.overflowButtonForSettings
-            let vc = Bar2OverflowPopoverViewController(mode: .penTools(items: removed) { [weak self] family, _ in
-                AppSettingsStore.shared.addPenTool(family)
-                self?.syncPenDockLayout()
+            // V184 (#6): Selecting a removed pen family temporarily equips it (matching Bar 2
+            // Werkzeuge & Zubehör overflow) instead of permanently re-adding it to visiblePenTools.
+            let vc = Bar2OverflowPopoverViewController(mode: .penTools(
+                items: removed,
+                active: self.activePenFamily
+            ) { [weak self] family, pickedByPencil in
+                guard let self else { return }
+                self.select(family.drawingTool, pencilGesture: pickedByPencil)
+                self.syncPenDockLayout()
             })
             vc.onFeedback = { [weak self] view, pencil in
                 self?.interactionFeedback(view, pencil: pencil)
@@ -14392,31 +14543,62 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let epoch = tempOverflowAnimEpoch
         if !animated {
             for v in appearing {
+                if let tb = v as? ToolButton { tb.isTransitioningVisibility = false }
                 v.transform = .identity
                 v.alpha = 1
                 v.isHidden = false
             }
             for v in disappearing {
+                if let tb = v as? ToolButton {
+                    tb.isTransitioningVisibility = false
+                    tb.isPencilHovered = false
+                }
                 v.transform = .identity
                 v.alpha = 1
                 v.isHidden = true
             }
             return
         }
+        // V184 (#9/#10): Include companion selected tiles for appearing temporary accessories
+        // (Zoom View / Ruler / Timer) so tile + icon pop in cleanly together without sliding,
+        // and block Apple Pencil hover from hijacking `transform` mid-transition!
+        var appearAll: [UIView] = []
         for v in appearing {
-            // V180: never overshoot past full size during the appear — the
-            // previous spring (damping 0.80) grew temp accessory tools
-            // (Zoom View / Lineal / Zeitmesser) visibly beyond 100%.
-            v.transform = CGAffineTransform(scaleX: 0.55, y: 0.55)
+            if let tb = v as? ToolButton {
+                tb.isTransitioningVisibility = true
+                tb.isPencilHovered = false
+            }
+            v.layer.removeAllAnimations()
+            v.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
             v.alpha = 0
             v.isHidden = false
+            appearAll.append(v)
+            if let acc = Bar2AccessoryTool.allCases.first(where: { accessoryViewPair($0).button === v }),
+               let tile = accessoryViewPair(acc).tile, !tile.isHidden {
+                tile.layer.removeAllAnimations()
+                tile.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+                tile.alpha = 0
+                appearAll.append(tile)
+            }
         }
-        if !appearing.isEmpty {
+        for v in disappearing {
+            if let tb = v as? ToolButton {
+                tb.isTransitioningVisibility = true
+                tb.isPencilHovered = false
+            }
+            v.layer.removeAllAnimations()
+        }
+        if !appearAll.isEmpty {
             UIView.animate(withDuration: 0.22, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-                for v in appearing {
+                for v in appearAll {
                     v.transform = .identity
                     v.alpha = 1
+                }
+            } completion: { _ in
+                guard self.tempOverflowAnimEpoch == epoch else { return }
+                for v in appearing {
+                    if let tb = v as? ToolButton { tb.isTransitioningVisibility = false }
                 }
             }
         }
@@ -14424,13 +14606,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             UIView.animate(withDuration: 0.20, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction]) {
                 for v in disappearing {
-                    v.transform = CGAffineTransform(scaleX: 0.08, y: 0.08)
+                    v.transform = CGAffineTransform(scaleX: 0.20, y: 0.20)
                     v.alpha = 0
                 }
             } completion: { _ in
                 guard self.tempOverflowAnimEpoch == epoch else { return }
                 let store = AppSettingsStore.shared
                 for v in disappearing {
+                    if let tb = v as? ToolButton { tb.isTransitioningVisibility = false }
                     let stillVisible: Bool = {
                         if let t = Bar2NormalTool.allCases.first(where: { self.normalToolViewPair($0).button === v }) {
                             return store.visibleNormalTools.contains(t) || self.activeTempNormalTool == t
@@ -14454,8 +14637,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         setNeedsLayout()
         layoutIfNeeded()
         if animated {
+            var snapSet = Set(delta.appearing.map { ObjectIdentifier($0) })
+            for v in delta.appearing {
+                if let acc = Bar2AccessoryTool.allCases.first(where: { accessoryViewPair($0).button === v }) {
+                    let pair = accessoryViewPair(acc)
+                    snapSet.insert(ObjectIdentifier(pair.hover))
+                    if let tile = pair.tile { snapSet.insert(ObjectIdentifier(tile)) }
+                } else if let n = Bar2NormalTool.allCases.first(where: { normalToolViewPair($0).button === v }) {
+                    snapSet.insert(ObjectIdentifier(normalToolViewPair(n).hover))
+                }
+            }
+            let holdSet = Set(delta.disappearing.map { ObjectIdentifier($0) })
             let rowTarget = captureToolRow(presentation: false)
-            animateToolRow(from: rowStart, to: rowTarget)
+            animateToolRow(from: rowStart, to: rowTarget, snapInPlace: snapSet, holdAtOld: holdSet)
         }
         animateBar2TempTools(appearing: delta.appearing, disappearing: delta.disappearing, animated: animated)
         if let overflowVC = penPanel as? Bar2OverflowPopoverViewController {
@@ -14723,8 +14917,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let p = pages[pageIndex]
-        let image = renderExportPageImage(at: pageIndex, scaleFactor: 2.0,
-                                          includeTemplate: request.keepTemplate)
+        let image: UIImage? = autoreleasepool {
+            renderExportPageImage(
+                at: pageIndex,
+                includeTemplate: request.format == .image ? request.keepTemplate : false
+            )
+        }
         box.results.append(ExportPageResult(image: image, template: p.template))
         progress.setProgress(completed: position + 1, total: indices.count)
         DispatchQueue.main.async { [weak self] in
@@ -14758,6 +14956,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let url = dir.appendingPathComponent("\(name).pdf")
             if !writeExportPDF(images: box.results.map { $0.image },
                                templates: box.results.map { $0.template },
+                               includeTemplate: request.keepTemplate,
                                to: url) {
                 showNotice("PDF konnte nicht erstellt werden")
                 cleanupExport(dir: dir, progress: progress)
@@ -14879,32 +15078,58 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func writeExportPDF(images: [UIImage?],
                                 templates: [PageTemplateDescriptor],
+                                includeTemplate: Bool,
                                 to url: URL) -> Bool {
         guard !images.isEmpty else { return false }
 
-        guard let consumer = CGDataConsumer(url: url as CFURL) else { return false }
-        let firstSize = displaySize(for: templates.first ?? .defaultBlankA5)
-        var initialBox = CGRect(origin: .zero, size: firstSize.width > 1 ? firstSize : CGSize(width: 595, height: 842))
-        guard let context = CGContext(consumer: consumer, mediaBox: &initialBox, nil) else { return false }
-
-        for (idx, image) in images.enumerated() {
-            let tpl = templates.indices.contains(idx) ? templates[idx] : .defaultBlankA5
-            let size = displaySize(for: tpl)
-            let pageBox = CGRect(origin: .zero, size: size.width > 1 ? size : CGSize(width: 595, height: 842))
-            let pageInfo: NSDictionary = [kCGPDFContextMediaBox as String: NSValue(cgRect: pageBox)]
-            context.beginPDFPage(pageInfo as CFDictionary)
-            if let image, let cgImage = image.cgImage {
-                context.saveGState()
-                // CGPDFContext draws with a flipped (bottom-left) origin — flip upright.
-                context.translateBy(x: 0, y: pageBox.height)
-                context.scaleBy(x: 1, y: -1)
-                context.draw(cgImage, in: pageBox)
-                context.restoreGState()
-            }
-            context.endPDFPage()
+        // V184 (#7): Use UIGraphicsPDFRenderer (native top-left UIKit coordinates — fixes
+        // upside-down mirrored PDF pages from the previous double-flipped CGPDFContext CTM),
+        // size pages in exact physical PDF points (72 pt/in), draw crisp vector templates
+        // directly into the PDF context, and overlay 300+ DPI Metal ink with high interpolation.
+        func pdfPageSize(for template: PageTemplateDescriptor) -> CGSize {
+            let mm = template.physicalSizeMM
+            let ptsPerMM: CGFloat = 72.0 / 25.4
+            let w = mm.width * ptsPerMM
+            let h = mm.height * ptsPerMM
+            if w > 10 && h > 10 { return CGSize(width: w, height: h) }
+            let fallback = displaySize(for: template)
+            return fallback.width > 1 ? fallback : CGSize(width: 595.28, height: 841.89)
         }
-        context.closePDF()
-        return FileManager.default.fileExists(atPath: url.path)
+
+        let firstBox = CGRect(origin: .zero, size: pdfPageSize(for: templates.first ?? .defaultBlankA5))
+        let renderer = UIGraphicsPDFRenderer(bounds: firstBox)
+        do {
+            try renderer.writePDF(to: url) { pdfCtx in
+                for (idx, image) in images.enumerated() {
+                    autoreleasepool {
+                        let tpl = templates.indices.contains(idx) ? templates[idx] : .defaultBlankA5
+                        let pageBox = CGRect(origin: .zero, size: pdfPageSize(for: tpl))
+                        pdfCtx.beginPage(withBounds: pageBox, pageInfo: [:])
+                        let ctx = pdfCtx.cgContext
+                        ctx.interpolationQuality = .high
+                        if includeTemplate {
+                            // True infinite-resolution vector template at 720pt reference scaling.
+                            let refW: CGFloat = 720.0
+                            let refH = refW * (pageBox.height / max(0.001, pageBox.width))
+                            ctx.saveGState()
+                            ctx.scaleBy(x: pageBox.width / refW, y: pageBox.height / refH)
+                            PageTemplateRenderer.draw(template: tpl, in: ctx,
+                                                      frame: CGRect(x: 0, y: 0, width: refW, height: refH))
+                            ctx.restoreGState()
+                        } else {
+                            ctx.setFillColor(UIColor.white.cgColor)
+                            ctx.fill(pageBox)
+                        }
+                        if let image {
+                            image.draw(in: pageBox)
+                        }
+                    }
+                }
+            }
+            return FileManager.default.fileExists(atPath: url.path)
+        } catch {
+            return false
+        }
     }
 
     /// V108 (#11): Atomically & undoably rotates the active page (template orientation/dimensions,
@@ -15283,20 +15508,50 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    private func renderExportPageImage(at index: Int, scaleFactor: CGFloat = 2.0, includeTemplate: Bool = true) -> UIImage? {
+    private func renderExportPageImage(at index: Int, includeTemplate: Bool = true) -> UIImage? {
         guard pages.indices.contains(index) else { return nil }
         let p = pages[index]
-        let baseSize = displaySize(for: p.template)
+        // V184 (#7): Print-grade 300+ DPI export (minimum 2600 px on long edge for small formats,
+        // scaled proportionally up to Metal's 4096 px offscreen limit) so both PDF and PNG exports
+        // stay razor sharp when zoomed in or printed.
+        let mm = p.template.physicalSizeMM
+        let aspect = max(0.05, p.template.aspectRatio)
+        let pxPerMM: CGFloat = 300.0 / 25.4
+        var w = mm.width > 10 ? mm.width * pxPerMM : 2480.0
+        var h = w * aspect
+        let minLongEdge: CGFloat = 2600.0
+        let maxEdge: CGFloat = 4096.0
+        let longEdge = max(w, h)
+        if longEdge < minLongEdge {
+            let up = minLongEdge / max(1, longEdge)
+            w *= up
+            h *= up
+        }
+        let clampedLong = max(w, h)
+        if clampedLong > maxEdge {
+            let down = maxEdge / clampedLong
+            w *= down
+            h *= down
+        }
         let pixelSize = CGSize(
-            width: max(64, round(baseSize.width * scaleFactor)),
-            height: max(64, round(baseSize.height * scaleFactor))
+            width: max(64, round(w)),
+            height: max(64, round(h))
         )
-        return PassivePageRenderer.render(
+        if let rendered = PassivePageRenderer.render(
             strokes: p.strokes,
             template: p.template,
             pixelSize: pixelSize,
             includeTemplate: includeTemplate
-        )
+        ) {
+            return rendered
+        }
+        // Blank page with `includeTemplate == false` returns nil from PassivePageRenderer;
+        // provide an empty transparent image so PNG export succeeds cleanly on blank pages.
+        guard !includeTemplate && p.strokes.isEmpty else { return nil }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.opaque = false
+        fmt.scale = 1
+        return UIGraphicsImageRenderer(size: pixelSize, format: fmt).image { _ in }
     }
 
     /// V105 (#24): Smoothly hides or restores Bar 1, Bar 2, and Bar 3 off-screen.
@@ -15856,14 +16111,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
-        if CapacitiveTouchClassifier.isPalm(touch, allTouches: nil, activeStylusTouch: activeCapacitiveStylusTouch) {
-            return false
-        }
-        let isCapacitiveStylus = touch.type == .direct &&
-            CapacitiveTouchClassifier.isStylusOrPencil(touch, allTouches: nil, activeStylusTouch: activeCapacitiveStylusTouch)
+        // V184 (#2): Pre-V177 (V175/V176) gesture gating — never drop direct finger touches
+        // via capacitive stylus / palm heuristics so 1- & 2-finger pan/zoom always work smoothly.
         if gestureRecognizer === fingerTapRecognizer {
             let p = touch.location(in: self)
-            if isCapacitiveStylus && !(isReadOnlyMode || isZoomViewActive) { return false }
             guard touch.type == .direct || (touch.type == .pencil && (isReadOnlyMode || isZoomViewActive)),
                   canvasRect.contains(p), !hasActiveModalWindow else { return false }
             if let v = touch.view, v !== self && !v.isDescendant(of: fingerScrollView) { return false }
@@ -16293,24 +16544,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 for nTool in orderedNormalTools {
                     let pair = normalToolViewPair(nTool)
                     let width = nTool == .laser ? laserWidth : toolSide
+                    let slot = CGRect(x: cx, y: y, width: width, height: toolSide)
                     if nTool == .laser {
                         pair.button.iconTrailingSpace = preparedTool == .laser ? 17 : 0
                         if !animatingLaserWidth {
-                            pair.button.frame = CGRect(x: cx, y: y, width: width, height: toolSide)
-                            pair.hover.frame = pair.button.frame.insetBy(dx: 1, dy: 1)
+                            Self.setBar2RestingFrame(slot, on: pair.button)
+                            Self.setBar2RestingFrame(slot.insetBy(dx: 1, dy: 1), on: pair.hover)
                             laserChevron.frame = CGRect(x: width - 20, y: (toolSide - 12) / 2,
                                                         width: 12, height: 12)
                         }
                     } else {
-                        pair.button.frame = CGRect(x: cx, y: y, width: width, height: toolSide)
-                        pair.hover.frame = pair.button.frame.insetBy(dx: 1, dy: 1)
+                        Self.setBar2RestingFrame(slot, on: pair.button)
+                        Self.setBar2RestingFrame(slot.insetBy(dx: 1, dy: 1), on: pair.hover)
                     }
                     cx += width + gap
                 }
                 if showNormalOverflow {
-                    normalOverflowButton.frame = CGRect(
+                    Self.setBar2RestingFrame(CGRect(
                         x: cx + overflowMargin, y: (secondBarHeight - overflowSide) * 0.5,
-                        width: overflowSide, height: overflowSide)
+                        width: overflowSide, height: overflowSide), on: normalOverflowButton)
                     cx += overflowSide + 2 * overflowMargin + gap
                 }
                 let hasRightSection = !orderedAccessories.isEmpty || showAccessoryOverflow
@@ -16321,10 +16573,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 for acc in orderedAccessories {
                     let pair = accessoryViewPair(acc)
-                    pair.button.frame = CGRect(x: cx, y: y, width: toolSide, height: toolSide)
-                    pair.hover.frame = pair.button.frame.insetBy(dx: 1, dy: 1)
+                    let slot = CGRect(x: cx, y: y, width: toolSide, height: toolSide)
+                    Self.setBar2RestingFrame(slot, on: pair.button)
+                    Self.setBar2RestingFrame(slot.insetBy(dx: 1, dy: 1), on: pair.hover)
                     if let tile = pair.tile {
-                        let tileRect = pair.button.frame.insetBy(dx: 1, dy: 1)
+                        let tileRect = slot.insetBy(dx: 1, dy: 1)
                         tile.bounds = CGRect(origin: .zero, size: tileRect.size)
                         tile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
                         tile.layer.cornerRadius = min(13, tileRect.height * 0.32)
@@ -16332,9 +16585,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     cx += toolSide + gap
                 }
                 if showAccessoryOverflow {
-                    accessoryOverflowButton.frame = CGRect(
+                    Self.setBar2RestingFrame(CGRect(
                         x: cx + overflowMargin, y: (secondBarHeight - overflowSide) * 0.5,
-                        width: overflowSide, height: overflowSide)
+                        width: overflowSide, height: overflowSide), on: accessoryOverflowButton)
                     cx += overflowSide + 2 * overflowMargin + gap
                 }
                 cx += 4
@@ -16365,17 +16618,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                                 y: 9, width: 1, height: 28)
                 }
                 if !animatingLassoWidth {
-                    lassoHoverFrame.frame = lassoButton.frame.insetBy(dx: 1, dy: 1)
+                    Self.setBar2RestingFrame(Self.bar2RestingFrame(of: lassoButton).insetBy(dx: 1, dy: 1), on: lassoHoverFrame)
                 }
-                penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)
-                eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: 1, dy: 1)
+                Self.setBar2RestingFrame(Self.bar2RestingFrame(of: penButton).insetBy(dx: 1, dy: 1), on: penHoverFrame)
+                Self.setBar2RestingFrame(Self.bar2RestingFrame(of: eraserButton).insetBy(dx: 1, dy: 1), on: eraserHoverFrame)
                 let selectedButton = preparedTool.flatMap { kind in
                     preparedButtons.first(where: { $0.0 == kind })?.1
                 } ?? (tool == .lasso ? lassoButton : tool == .eraser ? eraserButton : penButton)
                 if !animatingSelectedTile && !animatingReadOnlyMode {
                     selectedTile.frame = isReadOnlyMode
                         ? bar2Left[3].frame
-                        : selectedButton.frame.insetBy(dx: 1, dy: 1)
+                        : Self.bar2RestingFrame(of: selectedButton).insetBy(dx: 1, dy: 1)
                     syncToolChevrons()
                 }
                 selectedTile.isHidden = false
@@ -16453,21 +16706,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if nTool == .laser {
                     pair.button.iconTrailingSpace = preparedTool == .laser ? 17 : 0
                     if !animatingLaserWidth {
-                        pair.button.frame = CGRect(x: x, y: y, width: width, height: toolSide)
-                        pair.hover.frame = pair.button.frame.insetBy(dx: 1, dy: 1)
+                        let slot = CGRect(x: x, y: y, width: width, height: toolSide)
+                        Self.setBar2RestingFrame(slot, on: pair.button)
+                        Self.setBar2RestingFrame(slot.insetBy(dx: 1, dy: 1), on: pair.hover)
                         laserChevron.frame = CGRect(x: width - 20, y: (toolSide - 12) / 2,
                                                     width: 12, height: 12)
                     }
                 } else {
-                    pair.button.frame = CGRect(x: x, y: y, width: width, height: toolSide)
-                    pair.hover.frame = pair.button.frame.insetBy(dx: 1, dy: 1)
+                    let slot = CGRect(x: x, y: y, width: width, height: toolSide)
+                    Self.setBar2RestingFrame(slot, on: pair.button)
+                    Self.setBar2RestingFrame(slot.insetBy(dx: 1, dy: 1), on: pair.hover)
                 }
                 x += width + gap
             }
             if showNormalOverflow {
-                normalOverflowButton.frame = CGRect(
+                Self.setBar2RestingFrame(CGRect(
                     x: x + overflowMargin, y: (secondBarHeight - overflowSide) * 0.5,
-                    width: overflowSide, height: overflowSide)
+                    width: overflowSide, height: overflowSide), on: normalOverflowButton)
                 x += overflowSide + 2 * overflowMargin + gap
             }
             rightToolsDivider.isHidden = !hasRightSection
@@ -16477,10 +16732,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             for acc in orderedAccessories {
                 let pair = accessoryViewPair(acc)
-                pair.button.frame = CGRect(x: x, y: y, width: toolSide, height: toolSide)
-                pair.hover.frame = pair.button.frame.insetBy(dx: 1, dy: 1)
+                let slot = CGRect(x: x, y: y, width: toolSide, height: toolSide)
+                Self.setBar2RestingFrame(slot, on: pair.button)
+                Self.setBar2RestingFrame(slot.insetBy(dx: 1, dy: 1), on: pair.hover)
                 if let tile = pair.tile {
-                    let tileRect = pair.button.frame.insetBy(dx: 1, dy: 1)
+                    let tileRect = slot.insetBy(dx: 1, dy: 1)
                     tile.bounds = CGRect(origin: .zero, size: tileRect.size)
                     tile.center = CGPoint(x: tileRect.midX, y: tileRect.midY)
                     tile.layer.cornerRadius = min(13, tileRect.height * 0.32)
@@ -16488,9 +16744,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 x += toolSide + gap
             }
             if showAccessoryOverflow {
-                accessoryOverflowButton.frame = CGRect(
+                Self.setBar2RestingFrame(CGRect(
                     x: x + overflowMargin, y: (secondBarHeight - overflowSide) * 0.5,
-                    width: overflowSide, height: overflowSide)
+                    width: overflowSide, height: overflowSide), on: accessoryOverflowButton)
                 x += overflowSide + 2 * overflowMargin + gap
             }
             if !animatingLassoWidth {
@@ -16504,17 +16760,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                            y: 9, width: 1, height: 28)
             }
             if !animatingLassoWidth {
-                lassoHoverFrame.frame = lassoButton.frame.insetBy(dx: 1, dy: 1)
+                Self.setBar2RestingFrame(Self.bar2RestingFrame(of: lassoButton).insetBy(dx: 1, dy: 1), on: lassoHoverFrame)
             }
-            penHoverFrame.frame = penButton.frame.insetBy(dx: 1, dy: 1)
-            eraserHoverFrame.frame = eraserButton.frame.insetBy(dx: 1, dy: 1)
+            Self.setBar2RestingFrame(Self.bar2RestingFrame(of: penButton).insetBy(dx: 1, dy: 1), on: penHoverFrame)
+            Self.setBar2RestingFrame(Self.bar2RestingFrame(of: eraserButton).insetBy(dx: 1, dy: 1), on: eraserHoverFrame)
             let selectedButton = preparedTool.flatMap { kind in
                 preparedButtons.first(where: { $0.0 == kind })?.1
             } ?? (tool == .lasso ? lassoButton : tool == .eraser ? eraserButton : penButton)
             if !animatingSelectedTile && !animatingReadOnlyMode {
                 selectedTile.frame = isReadOnlyMode
                     ? expandedReadOnlyButtonFrame()
-                    : selectedButton.frame.insetBy(dx: 1, dy: 1)
+                    : Self.bar2RestingFrame(of: selectedButton).insetBy(dx: 1, dy: 1)
                 syncToolChevrons()
             }
             selectedTile.isHidden = false
@@ -18266,15 +18522,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             UIView.performWithoutAnimation {
-                if shouldGlide {
-                    startOwnedGlide(toOffset: targetOffset, zoom: currentZoom, duration: 0.28)
-                }
+                // V184 (#1): Seat Metal host BEFORE starting glide so `ownedGlideLink != nil`
+                // cleanly freezes the drawable once established.
                 layoutMetalCanvasHost()
-                if shouldGlide, isMetalEngineActive {
+                if shouldGlide {
                     let targetFrame = pageFrame(forScrollOffset: targetOffset, zoomScale: currentZoom)
                     let startFrame = pageFrame(forScrollOffset: preservedOffset, zoomScale: currentZoom)
-                    if targetFrame.width > 1, targetFrame.height > 1 {
+                    if isMetalEngineActive, targetFrame.width > 1, targetFrame.height > 1 {
                         renderMetalPageRectInSelf(targetFrame, syncWithTransaction: true)
+                    }
+                    startOwnedGlide(toOffset: targetOffset, zoom: currentZoom, duration: 0.28)
+                    if isMetalEngineActive, startFrame.width > 1, startFrame.height > 1 {
                         compositeMetalCanvas(to: startFrame)
                     }
                 }
@@ -18525,13 +18783,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let rightInset = max(0, hRange.maxX + canvasRect.width - scaledWidth)
         let firstH = layout.localRect(forPage: 0).height
         let lastH = layout.localRect(forPage: max(0, pages.count - 1)).height
-        let minTopY: CGFloat = pages.count > 1 ? max(24, (canvasRect.height - firstH) / 2) : 0
-        let minBotY: CGFloat = pages.count > 1 ? max(24, (canvasRect.height - lastH) / 2) : 0
+        let minTopY: CGFloat = pages.count > 1 ? max(20, (canvasRect.height - firstH) * 0.32) : 0
+        let minBotY: CGFloat = pages.count > 1 ? max(20, (canvasRect.height - lastH) * 0.32) : 0
+        // V184 (#12): Lower vertical extra-height overscroll limit above document start and below document end.
         let edgeY = edgeOverscrollInset(scaled: scaledHeight, viewport: canvasRect.height,
-                                        zoomScale: zoomScale, fraction: 0.38)
+                                        zoomScale: zoomScale, fraction: 0.16)
         let lowZoomProgress = min(1, max(0, (zoomScale - 1) / 0.65))
         let lowZoomFade = 1 - lowZoomProgress * lowZoomProgress * (3 - 2 * lowZoomProgress)
-        let extra = canvasRect.height * 0.20 * lowZoomFade
+        let extra = canvasRect.height * 0.05 * lowZoomFade
         let topY = max(minTopY, edgeY + extra)
         // V152 (P2 #3): While the Zoom View is active the panel covers the bottom of
         // the canvas, so the visible overview is only as tall as the area ABOVE the
@@ -19036,6 +19295,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            (isSidebarOpen && sidebarPresentedAsSheet) {
             dismissAllOpenPopovers(animated: true, restorePreparedTool: true)
         }
+        if sidebarTransitionLink != nil {
+            stopSidebarTransition()
+            let targetP: CGFloat = isSidebarOpen ? 1 : 0
+            sidebarTransitionProgress = targetP
+            let statusInset = resolvedStatusInset()
+            let paperTop: CGFloat = isTopBarsHidden ? 0 : (upperGreenBaseHeight + secondBarHeight + statusInset)
+            let sw = sidebarWidth
+            let curW = sw * targetP
+            let finalCanvas = CGRect(x: curW, y: paperTop,
+                                     width: max(1, bounds.width - curW),
+                                     height: max(0, bounds.height - paperTop))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pagesSidebar.frame = CGRect(x: curW - sw, y: paperTop, width: sw, height: max(0, bounds.height - paperTop))
+            pagesSidebar.isHidden = !isSidebarOpen
+            sidebarSelectedTile.alpha = targetP
+            canvasRect = finalCanvas
+            canvasLayoutSidebarWidth = curW
+            lastFingerCanvasRect = finalCanvas
+            syncingFingerScrollView = true
+            fingerScrollView.frame = finalCanvas
+            syncingFingerScrollView = false
+            settleFingerScrollViewInsets(animated: false)
+            metalCompositingNavigation = false
+            if isMetalEngineActive {
+                metalCanvasView.transform = .identity
+                layoutMetalCanvasHost()
+                renderMetalPageRectInSelf(livePageScreenFrame(), syncWithTransaction: true)
+            }
+            CATransaction.commit()
+        }
         stopOwnedGlide()
         ownedMotionLink?.invalidate()
         ownedMotionLink = nil
@@ -19196,14 +19486,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hidePullToAddOverlay(animated: true)
             return
         }
+        let overlayW: CGFloat = 248
+        let overlayH: CGFloat = 138
         let overlay: PullToAddPageCircleView
         if let existing = pullToAddOverlay {
             overlay = existing
         } else {
-            let size: CGFloat = 128
-            overlay = PullToAddPageCircleView(frame: CGRect(x: 0, y: 0, width: size, height: size))
+            overlay = PullToAddPageCircleView(frame: CGRect(x: 0, y: 0, width: overlayW, height: overlayH))
             overlay.alpha = 0
-            overlay.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+            overlay.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
             addSubview(overlay)
             pullToAddOverlay = overlay
             UIView.animate(withDuration: 0.18, delay: 0,
@@ -19212,11 +19503,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 overlay.transform = .identity
             }
         }
-        let size: CGFloat = 128
-        let insetBottom: CGFloat = 88
-        overlay.frame = CGRect(x: round((bounds.width - size) * 0.5),
-                               y: round(bounds.height - insetBottom - size),
-                               width: size, height: size)
+        let insetBottom: CGFloat = 72
+        // V184 (#12): Transform-safe positioning (`bounds` + `center`) so the appear scale never distorts it.
+        overlay.bounds = CGRect(origin: .zero, size: CGSize(width: overlayW, height: overlayH))
+        overlay.center = CGPoint(x: round(bounds.width * 0.5),
+                                 y: round(bounds.height - insetBottom - overlayH * 0.5))
+        overlay.layoutIfNeeded()
         overlay.setProgress(progress)
     }
 
@@ -19869,8 +20161,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func updatePencilKitSurfaceGeometry() {
         if isMetalEngineActive {
-            if metalCompositingNavigation || paperMotionOwnsConsumers || paperMotion.isAnimating || isFingerNavigationActive {
-                if isFingerNavigationActive, metalPresTrackDisplayLink == nil, !paperMotionOwnsConsumers {
+            if metalCompositingNavigation || paperMotionOwnsConsumers || paperMotion.isAnimating ||
+                isFingerNavigationActive || sidebarTransitionLink != nil {
+                if (isFingerNavigationActive || sidebarTransitionLink != nil),
+                   metalPresTrackDisplayLink == nil, !paperMotionOwnsConsumers {
                     updateMetalNavigationTransform()
                 }
             } else {
@@ -20994,18 +21288,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let target = CGRect(x: -mx, y: -my,
                             width: clip.width + 2 * mx,
                             height: clip.height + 2 * my)
-        if metalCanvasView.transform == .identity {
-            // Only re-seat the resting frame while the canvas is at rest. A sidebar
-            // transition shrinks `canvasRect` every frame; recomputing the resting
-            // frame while the canvas is still affine-composited (frozen frame, live
-            // transform) desynchronizes `metalCanvasRestingFrame` from the view's
-            // actual frame and parks the ink next to the sheet — perceivable as
-            // "das Blatt verrutscht richtig, die Inhalte falsch".
+        // V184 (#1): Never resize `metalCanvasView` or overwrite `metalCanvasRestingFrame`
+        // while affine navigation/sidebar/glide compositing is active — even on Tick 1 when
+        // `transform` happens to still be `.identity`! Otherwise `layoutIfNeeded()` reallocates/
+        // stretches the drawable without re-rendering and permanently desyncs ink from the sheet.
+        let frozenForCompositing = metalCompositingNavigation ||
+            sidebarTransitionLink != nil ||
+            ownedGlideLink != nil ||
+            metalCanvasView.transform != .identity
+        if !frozenForCompositing {
             metalCanvasRestingFrame = target
         } else if metalCanvasRestingFrame == .zero {
             metalCanvasRestingFrame = target
         }
-        guard metalCanvasView.transform == .identity else { return }
+        guard !frozenForCompositing else { return }
         if metalCanvasView.frame != target {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -21079,7 +21375,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               live.width > 1, live.height > 1,
               base.minX.isFinite, base.minY.isFinite,
               live.minX.isFinite, live.minY.isFinite else { return }
-        let f = metalCanvasRestingFrame
+        // V184 (#1): Derive the untransformed resting rect directly from `metalCanvasView`'s
+        // live `center` and `bounds` (invariant under `transform`) so affine compositing can
+        // never drift against a cached `metalCanvasRestingFrame`.
+        let bw = metalCanvasView.bounds.width
+        let bh = metalCanvasView.bounds.height
+        let f: CGRect = (bw > 1 && bh > 1)
+            ? CGRect(x: metalCanvasView.center.x - bw * 0.5,
+                     y: metalCanvasView.center.y - bh * 0.5,
+                     width: bw, height: bh)
+            : metalCanvasRestingFrame
         let origin = metalClipView.frame.origin
         let target = live.offsetBy(dx: -(origin.x + f.minX),
                                    dy: -(origin.y + f.minY))
@@ -21428,7 +21733,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V133: a scene-driven redraw must not drop the compositing transform
         // while the finger still owns the canvas — that would make the ink jump
         // back to its last rendered position for one frame.
-        if !(metalCompositingNavigation && (isFingerNavigationActive || ownedGlideLink != nil)) {
+        if !(metalCompositingNavigation && (isFingerNavigationActive || ownedGlideLink != nil || sidebarTransitionLink != nil)) {
             metalCompositingNavigation = false
         }
         layoutMetalCanvasHost()
@@ -25256,43 +25561,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V99 (#7): Completely block all background canvas & tool touches while any large modal window is open.
         if hasActiveModalWindow { return }
-        let totalNonPalmDirect = event?.allTouches?.filter {
-            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled &&
-            !CapacitiveTouchClassifier.isPalm($0, allTouches: event?.allTouches, activeStylusTouch: nil)
-        }.count ?? touches.filter { $0.type == .direct }.count
-        if totalNonPalmDirect >= 2,
-           let capTouch = activeCapacitiveStylusTouch,
-           (CACurrentMediaTime() - activeCapacitiveStylusTouchStartTime) < 0.14 {
-            // Finger 1 arrived slightly before Finger 2 in `.otherStylus` mode;
-            // promote both touches to 2-finger navigation instead of drawing a stray dot.
-            finishTouches([capTouch], event: event, cancelled: true)
-            activeCapacitiveStylusTouch = nil
-            updateGlobalPencilLock()
-            if !fingers.isEmpty {
-                gestureHadMultipleFingers = true
-            }
-            if let downPt = Optional(capTouch.location(in: self)) {
-                fingerDown[capTouch] = downPt
-                fingers[capTouch] = downPt
-            }
-        }
-        for touch in touches.sorted(by: {
-            let lhsStylus = ($0.type == .pencil) || CapacitiveTouchClassifier.isStylusOrPencil(
-                $0, allTouches: event?.allTouches, activeStylusTouch: activeCapacitiveStylusTouch)
-            let rhsStylus = ($1.type == .pencil) || CapacitiveTouchClassifier.isStylusOrPencil(
-                $1, allTouches: event?.allTouches, activeStylusTouch: activeCapacitiveStylusTouch)
-            return lhsStylus && !rhsStylus
-        }) {
+        // V184 (#2): Restore pre-V177 (V175/V176) `.pencil`-only stylus routing so direct finger
+        // touches always route cleanly to pan/zoom/selection gestures without heuristic interference.
+        for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if draggingFloating { continue }
-            let treatedAsStylus = (touch.type == .pencil) || CapacitiveTouchClassifier.isStylusOrPencil(
-                touch, allTouches: event?.allTouches, activeStylusTouch: activeCapacitiveStylusTouch)
-            if treatedAsStylus {
-                if touch.type == .pencil {
-                    AppSettingsStore.shared.recordApplePencilInputIfNeeded()
-                } else {
-                    activeCapacitiveStylusTouch = touch
-                    activeCapacitiveStylusTouchStartTime = CACurrentMediaTime()
-                }
+            if touch.type == .pencil {
+                AppSettingsStore.shared.recordApplePencilInputIfNeeded()
                 if consumedWindowTouches.contains(touch) { continue }
                 let location = touch.location(in: self)
                 if (containsPage(location) || pageIndex(atScreenPoint: location) != nil) &&
@@ -25577,10 +25851,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 drawPencil(touch, event: event)
                 updateHoverCursor()
             } else if touch.type == .direct {
-                guard !CapacitiveTouchClassifier.isPalm(
-                    touch, allTouches: event?.allTouches, activeStylusTouch: activeCapacitiveStylusTouch) else {
-                    continue
-                }
                 guard activePencil == nil, activeCapacitiveStylusTouch == nil,
                       !isPencilCanvasLocked, scrubOriginal == nil else { continue }
                 // A second finger cancels a direct shape drag and takes over
@@ -26189,20 +26459,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     previewOverlay.layer.removeAllAnimations()
                     previewOverlay.alpha = 0
                     previewTargetVisible = false
+                    hoverFadeInInFlight = false
                 }
-                // Hover recognition may pause briefly during contact. Only keep the brief
-                // post-touch pose for the eraser circle; pen/marker hover preview waits for
-                // genuine airborne UIHoverGestureRecognizer events so rapid strokes never flash.
-                if tool == .eraser && hasSeenPencilHover && !suppressHoverUntilLift {
+                // V184 (#8): UIHoverGestureRecognizer pauses briefly after contact lifts.
+                // Prime `hoverActive` immediately at the lift point (for pen/marker/eraser alike)
+                // so the hover preview opacity fade-in starts on the VERY FIRST frame after
+                // finishing a stroke instead of waiting for iPadOS hover resume (~150–300 ms).
+                // If the Pencil leaves hover range completely, `hoverExpiry` cleanly hides it.
+                if hasSeenPencilHover && !suppressHoverUntilLift {
                     hoverActive = true
                     hoverOverlay.location = touch.location(in: self)
                     hoverExpiry?.invalidate()
-                    hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: false) { [weak self] _ in
+                    hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
                         self?.hoverActive = false
                         self?.updateHoverCursor()
                     }
                 }
-                updateHoverCursor() // Never fade the shadow between touch and hover.
+                updateHoverCursor() // Start immediate fade-in / keep shadow between touch and hover.
                 if let queued = queuedTool {
                     queuedTool = nil
                     select(queued.tool, pencilGesture: queued.pencil)
@@ -26752,38 +27025,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let allowedPreviewSurface = isZoomViewActive
             ? (inZoomArea && !formsHoverDot)
             : containsPage(previewPosition)
-        let nowHover = CACurrentMediaTime()
-        let fastStrokeElapsed = nowHover - lastNonEraserPencilEndTime
-        // V182 (#7): Wie früher — Hysterese über die Hover-Geschwindigkeit statt ein
-        // starres Fenster; schneller Nib-Shift blendet nicht dauernd neu ein.
-        // Der feste Anteil ist kurz (0.12 s); sobald der Stift wahrscheinlich zum
-        // nächsten Strich ansetzt, hält die Geschwindigkeits-Hysterese die Vorschau zurück.
-        let fastAirborneMove = fastStrokeElapsed < 0.85 && airborneHoverSpeedPtPerSec > 90
-        let inFastStrokeCooldown = preparedTool == nil && tool != .lasso && tool != .eraser &&
-            (fastStrokeElapsed < 0.12 || fastAirborneMove)
+        // V184 (#8): Begin hover preview opacity fade-in IMMEDIATELY after finishing a stroke
+        // (zero cooldown or airborne speed delay).
+        hoverRevealWorkItem?.cancel()
+        hoverRevealWorkItem = nil
+        let inFastStrokeCooldown = false
         let anyCanvasDrawTouch = activePencil != nil || activeCapacitiveStylusTouch != nil ||
             activeFormsTouch != nil ||
             activeTableDrawTouch != nil || activeStickyNoteDrawTouch != nil ||
             lassoTouch != nil || transformTouch != nil
+        let inFocusedZoomPage: Bool = {
+            guard inZoomArea else { return false }
+            let primaryIdx = zoomPrimaryPageIndex()
+            let pRects = zoomPageDocRects
+            guard pRects.indices.contains(primaryIdx) else { return true }
+            let local = zoomViewPanel.zoomArea.convert(previewPosition, from: self)
+            let area = zoomViewPanel.zoomArea.bounds
+            guard area.width > 1, area.height > 1 else { return false }
+            let r = zoomViewState.zoomRectDoc
+            let docPt = CGPoint(x: r.minX + (local.x / area.width) * r.width,
+                                y: r.minY + (local.y / area.height) * r.height)
+            return pRects[primaryIdx].contains(docPt)
+        }()
+        let effectiveAllowedSurface = isZoomViewActive
+            ? (inFocusedZoomPage && !formsHoverDot)
+            : allowedPreviewSurface
         let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
-            !suppressPreview && !inFastStrokeCooldown && allowedPreviewSurface &&
+            !suppressPreview && effectiveAllowedSurface &&
             ((activePencil != nil && tool == .eraser) ||
              (hoverPreviewEnabled && hoverActive && !anyCanvasDrawTouch))
-        if inFastStrokeCooldown && hoverPreviewEnabled && hoverActive && !suppressPreview && !anyCanvasDrawTouch && allowedPreviewSurface {
-            if hoverRevealWorkItem == nil {
-                let delay = max(0.05, 0.14 - fastStrokeElapsed + 0.02)
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    self.hoverRevealWorkItem = nil
-                    self.updateHoverCursor()
-                }
-                hoverRevealWorkItem = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-            }
-        } else {
-            hoverRevealWorkItem?.cancel()
-            hoverRevealWorkItem = nil
-        }
         if showPreview {
             previewOverlay.location = previewPosition
             // V119: the hover ring belongs to the sheet, so it uses the same presentation rect as
@@ -26854,7 +27124,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // Keep the last drawn preview in place while fading OUT, EXCEPT when actively
         // drawing/suppressing or during rapid consecutive strokes where any fade-out leaks!
-        if ((suppressPreview || inFastStrokeCooldown || (isZoomViewActive && !inZoomArea) || anyCanvasDrawTouch) && !showPreview) {
+        if ((suppressPreview || inFastStrokeCooldown || (isZoomViewActive && !inFocusedZoomPage) || anyCanvasDrawTouch) && !showPreview) {
             // V180: Snap to zero — never a lingering fade while drawing or fast-moving.
             previewOverlay.layer.removeAllAnimations()
             previewOverlay.alpha = 0
@@ -26863,11 +27133,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else if showPreview {
             previewTargetVisible = true
             if previewOverlay.alpha < 0.999 && !hoverFadeInInFlight {
-                // V182 (#7): Sanftes, ausreichend weiches Einblenden nach dem Loslassen —
-                // länger und easeInOut statt hartem „Schnip“.
+                // V184 (#8): Immediate smooth ease-out opacity fade-in right on stroke lift.
                 hoverFadeInInFlight = true
-                UIView.animate(withDuration: 0.5, delay: 0,
-                               options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
+                UIView.animate(withDuration: 0.28, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
                     self.previewOverlay.alpha = 1
                 } completion: { _ in
                     self.hoverFadeInInFlight = false
@@ -26886,24 +27155,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let toolbarPoint = bar2ScrollView.convert(position, from: self)
         let inBar2Viewport = !isBar2CompactScroll || bar2ScrollView.bounds.contains(toolbarPoint)
         let allowBarHover = hoverActive && activePencil == nil && !modalOpen && inBar2Viewport
-        let lassoHovered = allowBarHover && lassoButton.frame.contains(toolbarPoint)
-        let penHovered = allowBarHover && penButton.frame.contains(toolbarPoint)
-        let eraserHovered = allowBarHover && eraserButton.frame.contains(toolbarPoint)
+        let lassoHovered = allowBarHover && !lassoButton.isHidden && !lassoButton.isTransitioningVisibility &&
+            lassoButton.frame.contains(toolbarPoint)
+        let penHovered = allowBarHover && !penButton.isHidden && !penButton.isTransitioningVisibility &&
+            penButton.frame.contains(toolbarPoint)
+        let eraserHovered = allowBarHover && !eraserButton.isHidden && !eraserButton.isTransitioningVisibility &&
+            eraserButton.frame.contains(toolbarPoint)
         let enteringTool = lassoHovered && !lassoButton.isPencilHovered ||
                            penHovered && !penButton.isPencilHovered ||
                            eraserHovered && !eraserButton.isPencilHovered
         lassoButton.isPencilHovered = lassoHovered
         for (_, button) in preparedButtons {
-            button.isPencilHovered = allowBarHover &&
+            let canHover = allowBarHover && !button.isHidden && button.alpha > 0.05 && !button.isTransitioningVisibility
+            button.isPencilHovered = canHover &&
                 button.convert(button.bounds, to: self).contains(position)
         }
         for (kind, button) in bar2UtilityButtons {
             let isActiveWhiteTile = (kind == .timer && isTimerBarVisible) ||
                 (kind == .ruler && isRulerVisible) ||
                 (kind == .zoomView && isZoomViewActive)
-            // V101 (#8 & #13) & V105 (#4): Suppress gray hover highlight on active white Bar 2
-            // utility tiles, and NEVER emit hover haptics on Bar 2 buttons!
-            let nowHovered = allowBarHover && !isActiveWhiteTile &&
+            // V101 (#8 & #13) & V105 (#4) & V184 (#10): Ignore hidden/transitioning buttons so
+            // Apple Pencil hover never reveals or inflates removed Bar 2 utility tools!
+            let canHover = allowBarHover && !isActiveWhiteTile && !button.isHidden &&
+                button.alpha > 0.05 && !button.isTransitioningVisibility
+            let nowHovered = canHover &&
                 button.convert(button.bounds, to: self).contains(position)
             button.isPencilHovered = nowHovered
         }
@@ -26953,8 +27228,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         for (button, kind) in [(clearPageButton, PopoverKind.controls),
-                               (resetEraserButton, .controls),
-                               (lassoResetButton, .lasso)] {
+                               (resetEraserButton, .controls)] {
             let point = button.convert(position, from: self)
             button.isPencilHovered = openPopover == kind && hoverActive && !shadowContact &&
                 button.bounds.contains(point)
@@ -27937,6 +28211,9 @@ private final class ToolButton: UIButton {
     weak var hoverFrame: UIView?
     var onPressedChange: (() -> Void)?
     var wasPressedByPencil = false
+    /// V184 (#10): True while appearing/disappearing in Bar 2 overflow transition;
+    /// prevents Apple Pencil hover from overwriting the shrink/grow `transform`.
+    var isTransitioningVisibility = false
     var isSelectedTool = false { didSet {
         if isSelectedTool != oldValue { updateAppearance() }
     } }
@@ -27954,6 +28231,7 @@ private final class ToolButton: UIButton {
     }
 
     private func updateAppearance() {
+        guard !isTransitioningVisibility else { return }
         let pressed = isHighlighted
         let visible = pressed || isPencilHovered
         let scale = pressed ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
@@ -28081,17 +28359,13 @@ private final class FingerCanvasScrollView: UIScrollView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if shouldPassThroughAllTouches || shouldBlockFingerNavigation { return nil }
+        // V184 (#2): Exact pre-V177 (V175/V176) `.pencil`-only pass-through.
         if !allowsPencilScrolling, let touches = event?.allTouches,
-           touches.contains(where: {
-               $0.type == .pencil ||
-               (shouldTreatDirectTouchAsStylus?($0, event) ?? false) ||
-               (shouldIgnorePalmTouch?($0, event) ?? false)
-           }) { return nil }
+           touches.contains(where: { $0.type == .pencil }) { return nil }
         // V91 (#40): Never swallow a 2-finger pinch inside a Lasso selection —
         // let UIScrollView handle native 2-finger zoom directly!
         let activeDirectCount = event?.allTouches?.filter {
-            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled &&
-            !(shouldIgnorePalmTouch?($0, event) ?? false)
+            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
         }.count ?? 0
         if activeDirectCount < 2,
            let shouldClaim = shouldClaimDirectTouchAtPoint, shouldClaim(point) { return nil }
@@ -28099,17 +28373,14 @@ private final class FingerCanvasScrollView: UIScrollView {
     }
 
     /// `hitTest` cannot always see the touch that is currently being routed.
-    /// Forwarding Pencil / capacitive-stylus touches explicitly guarantees that writing
-    /// never dies just because this transparent navigation layer owns the finger gestures.
+    /// Forwarding Pencil touches explicitly guarantees that writing never dies
+    /// just because this transparent navigation layer owns the finger gestures.
     private func splitTouches(_ touches: Set<UITouch>, event: UIEvent?) -> (stylus: Set<UITouch>, fingers: Set<UITouch>) {
         var stylus: Set<UITouch> = []
         var fingers: Set<UITouch> = []
         for t in touches {
-            if t.type == .pencil || (!allowsPencilScrolling && (shouldTreatDirectTouchAsStylus?(t, event) ?? false)) {
+            if t.type == .pencil {
                 stylus.insert(t)
-            } else if shouldIgnorePalmTouch?(t, event) ?? false {
-                // Drop resting palm contacts completely so they never pan/zoom.
-                continue
             } else {
                 fingers.insert(t)
             }
@@ -31025,7 +31296,12 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func syncRulerOverlayGeometry() {
+        // V184 (#2): Never trigger ruler layout/bitmap rebuilds while hidden — previously
+        // `pointsPerCm.didSet` rasterized a ~7200×200 Retina bitmap on every single pinch frame!
+        guard isRulerVisible || !rulerOverlay.isHidden else { return }
         let paperRect = presentationAwarePageFrame()
+        rulerOverlay.deferStripRebuild = isFingerNavigationActive || ownedGlideLink != nil ||
+            sidebarTransitionLink != nil || paperMotion.isAnimating
         rulerOverlay.frame = bounds
         rulerOverlay.visibleCanvasRect = canvasRect
         if paperRect.width > 1 {
@@ -31541,6 +31817,12 @@ extension NotebookView: UITextViewDelegate {
         }
         isZoomViewActive = active
         isZoomAreaDrawing = false
+        if !active {
+            lastZoomFocusedPageIndex = nil
+            zoomPageFadeSnapshot?.removeFromSuperview()
+            zoomPageFadeSnapshot = nil
+            zoomViewPanel.zoomCanvasStage.alpha = 1
+        }
         squeezeRing.isZoomViewActive = active
         refreshBar2UtilityActiveIcons()
         syncBar2CustomToolbarState(animated: animated)
@@ -32022,21 +32304,18 @@ extension NotebookView: UITextViewDelegate {
         // - A page with a DIFFERENT width (or the first display): reset — own templates
         //   switched to "Mit Rand" automatically get the standard position at their
         //   margin; every other template falls back to the page edge.
+        // V184 (#13): Preserve return-line offsets whenever navigating between pages
+        // that share the SAME physical page width (regardless of template pattern or height).
+        // Only initialize/reset on first display or when switching to a different page width.
         let linePageIndex = zoomReturnLinePageIndex()
-        // V153 (P2 #2 fix): The reset key is the FULL template signature
-        // (pattern + physical size + standard margin), not just the page width.
-        // Switching between "Mit Rand" and "ohne Rand" templates at the SAME
-        // width now resets the return lines too, and the policy is re-checked
-        // on every sync instead of only when the width changes.
         let lineTemplate = pages.indices.contains(linePageIndex)
             ? pages[linePageIndex].template : nil
-        let templateKey: String = {
+        let widthKey: String = {
             guard let t = lineTemplate else { return "-" }
-            let margin = t.standardWritingMarginMM.map { String(format: "%.2f", $0) } ?? "none"
-            return "\(t.pattern)|\(t.physicalSizeMM.width)x\(t.physicalSizeMM.height)|\(margin)"
+            return String(format: "%.1f", t.physicalSizeMM.width)
         }()
-        if templateKey != lastReturnLineTemplateKey {
-            lastReturnLineTemplateKey = templateKey
+        if widthKey != lastReturnLineTemplateKey {
+            lastReturnLineTemplateKey = widthKey
             var marginOffset: CGFloat = 0
             if let t = lineTemplate, let marginMM = t.standardWritingMarginMM {
                 let templateWidthMM = max(1.0, CGFloat(t.physicalSizeMM.width))
@@ -32059,15 +32338,12 @@ extension NotebookView: UITextViewDelegate {
         // The union span drives grips/hit-range, the per-page spans drive the
         // line paths (each line stops at its page edge, never floating over
         // the grey gap between pages).
-        let boxPageIdxs = zoomIntersectingPageIdxs(docRect: r)
-        let lineSpansY: [(minY: CGFloat, maxY: CGFloat)] = boxPageIdxs.isEmpty
-            ? [(minY: doc.minY + linePage.minY * doc.width,
-                maxY: doc.minY + linePage.maxY * doc.width)]
-            : boxPageIdxs.map { idx in
-                let pRect = zoomPageDocRects[idx]
-                return (minY: doc.minY + pRect.minY * doc.width,
-                        maxY: doc.minY + pRect.maxY * doc.width)
-              }
+        // V184 (#14): Return lines show solely on the focused page (`linePage`),
+        // matching the single focused page rendered inside the Zoom View area.
+        let lineSpansY: [(minY: CGFloat, maxY: CGFloat)] = [
+            (minY: doc.minY + linePage.minY * doc.width,
+             maxY: doc.minY + linePage.maxY * doc.width)
+        ]
         let unionMinY = lineSpansY.map { $0.minY }.min() ?? (doc.minY + linePage.minY * doc.width)
         let unionMaxY = lineSpansY.map { $0.maxY }.max() ?? (doc.minY + linePage.maxY * doc.width)
         zoomOverviewOverlay.updateGeometry(
@@ -32441,7 +32717,13 @@ extension NotebookView: UITextViewDelegate {
         let r = zoomViewState.zoomRectDoc
         guard r.width > 0.0001, r.height > 0.0001,
               areaSize.width >= 4, areaSize.height >= 4 else { return }
-        let pageIdxs = zoomIntersectingPageIdxs(docRect: r)
+        // V184 (#14): Only show the focused primary page inside Zoom View — never leak
+        // an unfocused neighboring page's paper/template/ink when spanning two pages.
+        let primaryIdx = zoomPrimaryPageIndex()
+        let pageIdxs: [Int] = {
+            let intersecting = zoomIntersectingPageIdxs(docRect: r)
+            return intersecting.contains(primaryIdx) ? [primaryIdx] : []
+        }()
         // V154 (P2): NO early return for the gap case! When the box sits over
         // pure gap / outside the paper, the OLD slice (rendered for an older
         // box position) used to stay on screen and leak a page's content into
@@ -32641,6 +32923,34 @@ extension NotebookView: UITextViewDelegate {
         let primaryIdx = zoomPrimaryPageIndex()
         guard pages.indices.contains(primaryIdx) else { return }
 
+        // V184 (#14): Smoothly cross-fade between pages in Zoom View when focus switches
+        // from one page to another (only the focused page is ever visible).
+        if let prevIdx = lastZoomFocusedPageIndex, prevIdx != primaryIdx,
+           areaBounds.width > 12, window != nil, !zoomViewPanel.isHidden {
+            zoomPageFadeSnapshot?.removeFromSuperview()
+            zoomViewPanel.zoomCanvasStage.layer.removeAllAnimations()
+            if let snap = zoomViewPanel.zoomCanvasStage.snapshotView(afterScreenUpdates: false) {
+                snap.frame = zoomViewPanel.zoomCanvasStage.frame
+                snap.isUserInteractionEnabled = false
+                snap.alpha = 1
+                zoomViewPanel.zoomArea.insertSubview(snap, aboveSubview: zoomViewPanel.zoomCanvasStage)
+                zoomPageFadeSnapshot = snap
+                zoomViewPanel.zoomCanvasStage.alpha = 0
+                UIView.animate(withDuration: 0.22, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
+                    snap.alpha = 0
+                    self.zoomViewPanel.zoomCanvasStage.alpha = 1
+                } completion: { [weak self, weak snap] _ in
+                    snap?.removeFromSuperview()
+                    if let self, self.zoomPageFadeSnapshot === snap {
+                        self.zoomPageFadeSnapshot = nil
+                    }
+                    self?.zoomViewPanel.zoomCanvasStage.alpha = 1
+                }
+            }
+        }
+        lastZoomFocusedPageIndex = primaryIdx
+
         let pageScreenRect = zoomPageScreenRect(forPage: primaryIdx, in: areaBounds.size)
         let template = pages[primaryIdx].template
         let dark = traitCollection.userInterfaceStyle == .dark
@@ -32668,32 +32978,9 @@ extension NotebookView: UITextViewDelegate {
         let sy = pageScreenRect.height / max(1, baseTplSize.height)
         tplView.transform = CGAffineTransform(scaleX: sx, y: sy)
 
-        // V163: Also keep a secondary vector template view synced when the Zoom Box spans
-        // two pages so non-focused neighboring pages stay razor-sharp at any zoom level.
-        let secTplView = zoomViewPanel.secondaryZoomPageTemplateView
-        let visiblePages = zoomIntersectingPageIdxs(docRect: zoomViewState.zoomRectDoc)
-        if let secondaryIdx = visiblePages.first(where: { $0 != primaryIdx }),
-           pages.indices.contains(secondaryIdx) {
-            let secScreenRect = zoomPageScreenRect(forPage: secondaryIdx, in: areaBounds.size)
-            let secTemplate = pages[secondaryIdx].template
-            if secTplView.template != secTemplate {
-                secTplView.template = secTemplate
-            }
-            let secBaseSize = CGSize(
-                width: PencilKitProjectionView.referenceWidth,
-                height: PencilKitProjectionView.referenceWidth * max(0.05, secTemplate.aspectRatio))
-            if abs(secTplView.bounds.width - secBaseSize.width) > 0.5 ||
-               abs(secTplView.bounds.height - secBaseSize.height) > 0.5 {
-                secTplView.bounds = CGRect(origin: .zero, size: secBaseSize)
-            }
-            secTplView.center = CGPoint(x: secScreenRect.midX, y: secScreenRect.midY)
-            secTplView.transform = CGAffineTransform(
-                scaleX: secScreenRect.width / max(1, secBaseSize.width),
-                y: secScreenRect.height / max(1, secBaseSize.height))
-            secTplView.isHidden = false
-        } else {
-            secTplView.isHidden = true
-        }
+        // V184 (#14): Never show the unfocused secondary page in Zoom View when spanning
+        // between two pages; only the focused primary page is visible.
+        zoomViewPanel.secondaryZoomPageTemplateView.isHidden = true
         CATransaction.commit()
 
         ensureZoomCommittedSlice(areaSize: areaBounds.size)
@@ -32873,7 +33160,9 @@ extension NotebookView: UITextViewDelegate {
         // so its state key includes the PRIMARY page's revision too — a stroke
         // committed to any page inside the box refreshes the slice, and an
         // identical state is never rebuilt while the box stays put.
-        let pageIdxs = zoomIntersectingPageIdxs(docRect: docRect)
+        let primaryIdx = zoomPrimaryPageIndex()
+        let intersecting = zoomIntersectingPageIdxs(docRect: docRect)
+        let pageIdxs = intersecting.contains(primaryIdx) ? [primaryIdx] : []
         let stateKey = pageIdxs.isEmpty
             ? nil
             : zoomSliceStateKey(docRect: docRect, pageIdxs: pageIdxs)
@@ -32888,7 +33177,8 @@ extension NotebookView: UITextViewDelegate {
                 scale: scale,
                 darkCanvas: dark,
                 hiddenStrokeIDs: hidden,
-                pageDocRects: pDocRects)
+                pageDocRects: pDocRects,
+                onlyPageIndex: primaryIdx)
             DispatchQueue.main.async {
                 guard let self, self.isZoomViewActive, self.zoomSliceRequestToken == token else { return }
                 // V154 (P2): The box may have MOVED while this slice was in
@@ -33006,7 +33296,8 @@ extension NotebookView: UITextViewDelegate {
             scale: retinaScale,
             darkCanvas: traitCollection.userInterfaceStyle == .dark,
             hiddenStrokeIDs: precisionEraserHiddenIDs,
-            pageDocRects: zoomPageDocRects)
+            pageDocRects: zoomPageDocRects,
+            onlyPageIndex: zoomPrimaryPageIndex())
         zoomViewPanel.setBluePreview(visible: true, image: img,
                                      animated: animated, slideDirection: slideDirection,
                                      panDeltaPoints: panDeltaPoints)
@@ -33089,6 +33380,7 @@ extension NotebookView: UITextViewDelegate {
         let docX = zoomViewState.zoomRectDoc.minX + fx * zoomViewState.zoomRectDoc.width
         let docY = zoomViewState.zoomRectDoc.minY + fy * zoomViewState.zoomRectDoc.height
         let docPt = CGPoint(x: docX, y: docY)
+        let focusedPage = zoomPrimaryPageIndex()
         let pRects = zoomPageDocRects
         var targetPage: Int?
         for (idx, r) in pRects.enumerated() {
@@ -33097,9 +33389,10 @@ extension NotebookView: UITextViewDelegate {
                 break
             }
         }
-        // V163: Do not allow writing outside any page's boundaries (gray margins/inter-page gap)
+        // V163 / V184 (#14): Do not allow writing outside the FOCUSED page (gray margins,
+        // inter-page gap, or hidden unfocused neighboring page when spanning two pages),
         // except for laser pointer or dragging an existing lasso selection.
-        guard let resolvedPage = targetPage else {
+        guard let resolvedPage = targetPage, resolvedPage == focusedPage else {
             if preparedTool == .laser || (tool == .lasso && !selectedIDs.isEmpty) {
                 isZoomAreaDrawing = true
                 if needsOverviewVisibilityCheck {
@@ -33656,11 +33949,15 @@ extension NotebookView: UITextViewDelegate {
         }
 
         let previousRange = textEditorView.selectedRange
-        let attr = data.attributedString(scale: scale)
+        let refBoxNow = TextBoxGeometry.referenceBox(of: stroke)
+        let insetRefNow = TextBoxGeometry.uniformInsetRef(for: fmt)
+        let innerWRefNow = max(2, refBoxNow.widthRef - insetRefNow * 2)
+        let editorMultiLine = TextBoxGeometry.isMultiLine(data: data, innerWidthRef: innerWRefNow)
+        let attr = data.attributedString(scale: scale, applyLineSpacing: editorMultiLine)
         textEditorLastAppliedScale = scale
         textEditorView.attributedText = attr
         textEditorView.typingAttributes = TextToolPreferences.attributes(
-            for: activeTypingFormatting, scale: scale)
+            for: activeTypingFormatting, scale: scale, applyLineSpacing: editorMultiLine)
         textEditorView.textAlignment = fmt.alignment.nsAlignment
         let len = (textEditorView.text as NSString).length
         if preserveRange {
@@ -33700,27 +33997,43 @@ extension NotebookView: UITextViewDelegate {
         let box = TextBoxGeometry.boxTransform(of: page.strokes[idx], in: pf)
 
         textEditorContainer.transform = .identity
+        // V184 (#16): Low minimum floors so live text box auto-sizing shrinks cleanly below font size 10.
         textEditorContainer.bounds = CGRect(
             origin: .zero,
-            size: CGSize(width: max(36, box.width), height: max(28, box.height)))
+            size: CGSize(width: max(8, box.width), height: max(6, box.height)))
         textEditorContainer.center = box.center
         textEditorContainer.transform = CGAffineTransform(rotationAngle: box.angle)
 
         // Uniform 4-side padding matching Core Graphics TextBoxGeometry.draw pixel-for-pixel!
-        let inset = TextBoxGeometry.uniformInsetRef(for: data.formatting) * scale
+        let insetRef = TextBoxGeometry.uniformInsetRef(for: data.formatting)
+        let inset = insetRef * scale
         textEditorView.frame = CGRect(
             x: inset, y: inset,
-            width: max(16, textEditorContainer.bounds.width - inset * 2),
-            height: max(16, textEditorContainer.bounds.height - inset * 2))
+            width: max(2, textEditorContainer.bounds.width - inset * 2),
+            height: max(2, textEditorContainer.bounds.height - inset * 2))
 
-        // Refresh font scale cleanly ONLY when canvas zoom actually changed and
-        // never mid-IME/autocorrect composition (protects umlauts/Scribble!).
-        if abs(scale - textEditorLastAppliedScale) > 0.01 && textEditorView.markedTextRange == nil {
+        // Refresh font scale (or single<->multi-line spacing mode) cleanly without
+        // disturbing active IME/autocorrect composition (protects umlauts/Scribble!).
+        let refBox = TextBoxGeometry.referenceBox(of: page.strokes[idx])
+        let innerWRef = max(2, refBox.widthRef - insetRef * 2)
+        let editorMultiLine = TextBoxGeometry.isMultiLine(data: data, innerWidthRef: innerWRef)
+        let currentPara: NSParagraphStyle? = {
+            if let attrText = textEditorView.attributedText, attrText.length > 0 {
+                return attrText.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            }
+            return textEditorView.typingAttributes[.paragraphStyle] as? NSParagraphStyle
+        }()
+        let mult = TextToolPreferences.lineHeightMultiple(for: data.formatting.lineSpacing)
+        let hasActiveSpacing = ((currentPara?.lineSpacing ?? 0) > 0.01) ||
+            ((currentPara?.lineHeightMultiple ?? 0) > 0.01 && abs((currentPara?.lineHeightMultiple ?? 1) - 1) > 0.005)
+        let wantsActiveSpacing = editorMultiLine && abs(mult - 1.0) > 0.005
+        if (abs(scale - textEditorLastAppliedScale) > 0.01 || hasActiveSpacing != wantsActiveSpacing),
+           textEditorView.markedTextRange == nil {
             let prevRange = textEditorView.selectedRange
             textEditorLastAppliedScale = scale
-            textEditorView.attributedText = data.attributedString(scale: scale)
+            textEditorView.attributedText = data.attributedString(scale: scale, applyLineSpacing: editorMultiLine)
             textEditorView.typingAttributes = TextToolPreferences.attributes(
-                for: activeTypingFormatting, scale: scale)
+                for: activeTypingFormatting, scale: scale, applyLineSpacing: editorMultiLine)
             let len = (textEditorView.text as NSString).length
             let loc = max(0, min(prevRange.location, len))
             let rLen = max(0, min(prevRange.length, len - loc))
@@ -34953,46 +35266,79 @@ private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewControll
 /// renderer. It is never converted to PencilKit until Pencil lift.
 
 
-/// V182 (#11): „Ziehen, um Seite hinzuzufügen“ — Kreis, der sich beim Ziehen
-/// über das Ende der letzten Seite hinaus füllt. Voller Kreis = Seite hinzufügen.
+/// V182 (#11) / V184 (#12): „Ziehen, um Seite hinzuzufügen“ — Pfeil nach oben über dem Kreis,
+/// Bar-2-Seite-hinzufügen-Icon in der Mitte, grüner Kreisrand füllt sich wie eine Flasche von oben,
+/// Hinweistext „Ziehen, um Seite hinzuzufügen“ unter dem Kreis.
 private final class PullToAddPageCircleView: UIView {
     private let ringTrack = CAShapeLayer()
     private let ringProgress = CAShapeLayer()
-    private let plusView = UIImageView()
+    private let ringFillMask = CALayer()
+    private let arrowView = UIImageView()
+    private let addPageIconView = UIImageView()
+    private let hintPill = UIView()
     private let hintLabel = UILabel()
     private let fillView = UIView()
+    private let circleDiameter: CGFloat = 72
+    private let ringLineWidth: CGFloat = 5
+    private var ringTopY: CGFloat = 28
     private(set) var progress: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         accessibilityLabel = "Ziehen, um Seite hinzuzufügen"
-        fillView.backgroundColor = UIColor(white: 0.12, alpha: 0.72)
+
+        fillView.backgroundColor = UIColor(white: 0.12, alpha: 0.74)
         fillView.layer.cornerCurve = .continuous
         addSubview(fillView)
 
         for layer in [ringTrack, ringProgress] {
             layer.fillColor = UIColor.clear.cgColor
-            layer.lineCap = .round
-            layer.lineWidth = 5
+            layer.lineCap = .butt
+            layer.lineWidth = ringLineWidth
             self.layer.addSublayer(layer)
         }
         ringTrack.strokeColor = UIColor.white.withAlphaComponent(0.28).cgColor
         ringProgress.strokeColor = UIColor.systemGreen.cgColor
-        ringProgress.strokeEnd = 0
+        ringProgress.strokeEnd = 1.0
+        ringFillMask.backgroundColor = UIColor.white.cgColor
+        ringProgress.mask = ringFillMask
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)
-        plusView.image = UIImage(systemName: "arrow.up", withConfiguration: cfg)
-        plusView.tintColor = .white
-        plusView.contentMode = .scaleAspectFit
-        plusView.isUserInteractionEnabled = false
-        addSubview(plusView)
+        let arrowCfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .bold)
+        arrowView.image = UIImage(systemName: "arrow.up", withConfiguration: arrowCfg)
+        arrowView.tintColor = .white
+        arrowView.contentMode = .scaleAspectFit
+        arrowView.isUserInteractionEnabled = false
+        arrowView.layer.shadowColor = UIColor.black.cgColor
+        arrowView.layer.shadowOpacity = 0.35
+        arrowView.layer.shadowRadius = 2.5
+        arrowView.layer.shadowOffset = CGSize(width: 0, height: 1)
+        addSubview(arrowView)
+
+        // Same icon artwork as Bar 2's Add Page button (`B01AddPageBlack`), tinted crisp white/green.
+        let bar2Icon = UIImage(named: "B01AddPageBlack", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysTemplate)
+        addPageIconView.image = bar2Icon
+        addPageIconView.tintColor = .white
+        addPageIconView.contentMode = .scaleAspectFit
+        addPageIconView.isUserInteractionEnabled = false
+        addSubview(addPageIconView)
+
+        hintPill.backgroundColor = UIColor(white: 0.10, alpha: 0.72)
+        hintPill.layer.cornerRadius = 11
+        hintPill.layer.cornerCurve = .continuous
+        hintPill.isUserInteractionEnabled = false
+        addSubview(hintPill)
+
         hintLabel.text = "Ziehen, um Seite hinzuzufügen"
-        hintLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        hintLabel.font = AppTheme.futuraDemi(12.5)
         hintLabel.textColor = .white
         hintLabel.textAlignment = .center
         hintLabel.numberOfLines = 1
-        addSubview(hintLabel)
+        hintLabel.adjustsFontSizeToFitWidth = true
+        hintLabel.minimumScaleFactor = 0.85
+        hintPill.addSubview(hintLabel)
+
         setProgress(0)
     }
 
@@ -35000,33 +35346,58 @@ private final class PullToAddPageCircleView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        fillView.frame = CGRect(x: 28, y: 26, width: 72, height: 72)
-        fillView.layer.cornerRadius = 36
-        let inset: CGFloat = 29
-        let rect = CGRect(x: inset, y: inset - 3, width: 70, height: 70)
-        let center = CGPoint(x: bounds.midX, y: 62)
-        let radius = min(rect.width, rect.height) / 2
-        let path = UIBezierPath(arcCenter: center, radius: radius,
+        let cx = bounds.midX
+        arrowView.bounds = CGRect(x: 0, y: 0, width: 22, height: 22)
+        arrowView.center = CGPoint(x: cx, y: 12)
+
+        let circleY: CGFloat = 29
+        let circleX = cx - circleDiameter * 0.5
+        fillView.frame = CGRect(x: circleX, y: circleY, width: circleDiameter, height: circleDiameter)
+        fillView.layer.cornerRadius = circleDiameter * 0.5
+
+        let ringCenter = CGPoint(x: cx, y: circleY + circleDiameter * 0.5)
+        let radius = circleDiameter * 0.5
+        let path = UIBezierPath(arcCenter: ringCenter, radius: radius,
                                 startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
+        ringTrack.frame = bounds
+        ringProgress.frame = bounds
         ringTrack.path = path.cgPath
         ringProgress.path = path.cgPath
-        plusView.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
-        plusView.center = CGPoint(x: center.x, y: 13)
-        hintLabel.frame = CGRect(x: 0, y: 102, width: bounds.width, height: 20)
+        ringTopY = circleY - ringLineWidth * 0.5
+
+        let iconSide: CGFloat = 31
+        addPageIconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
+        addPageIconView.center = ringCenter
+
+        let labelFit = hintLabel.sizeThatFits(CGSize(width: bounds.width - 20, height: 22))
+        let pillW = min(bounds.width, ceil(labelFit.width) + 20)
+        let pillH: CGFloat = 23
+        hintPill.frame = CGRect(x: round(cx - pillW * 0.5),
+                                y: circleY + circleDiameter + 11,
+                                width: pillW, height: pillH)
+        hintLabel.frame = hintPill.bounds.insetBy(dx: 8, dy: 0)
+
+        updateRingMask()
+    }
+
+    private func updateRingMask() {
+        let totalH = circleDiameter + ringLineWidth
+        let filledH = totalH * progress
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Bottle-style top-to-bottom fill on the green circular border (NOT clockwise).
+        ringFillMask.frame = CGRect(x: 0, y: ringTopY, width: max(bounds.width, circleDiameter + 20), height: filledH)
+        CATransaction.commit()
     }
 
     func setProgress(_ value: CGFloat) {
         progress = min(1, max(0, value))
-        ringProgress.strokeEnd = 0
-        fillView.layer.mask = {
-            let mask = CALayer()
-            let h = fillView.bounds.height * progress
-            mask.frame = CGRect(x: 0, y: fillView.bounds.height - h, width: fillView.bounds.width, height: h)
-            return mask
-        }()
-        plusView.tintColor = progress >= 1 ? UIColor.systemGreen : .white
-        fillView.backgroundColor = progress >= 1
-            ? UIColor.systemGreen.withAlphaComponent(0.22)
-            : UIColor(white: 0.12, alpha: 0.72)
+        updateRingMask()
+        let ready = progress >= 1
+        arrowView.tintColor = ready ? UIColor.systemGreen : .white
+        addPageIconView.tintColor = ready ? UIColor.systemGreen : .white
+        fillView.backgroundColor = ready
+            ? UIColor(red: 0.08, green: 0.24, blue: 0.12, alpha: 0.84)
+            : UIColor(white: 0.12, alpha: 0.74)
     }
 }
