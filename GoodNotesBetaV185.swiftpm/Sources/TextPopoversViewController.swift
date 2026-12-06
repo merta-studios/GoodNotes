@@ -3848,12 +3848,20 @@ final class ExportProgressOverlayView: UIView {
     /// Updates the progress bar (animated) and the "x von n Seiten" label.
     func setProgress(completed: Int, total: Int) {
         let clamped = max(0, min(total, completed))
-        progress = total > 0 ? CGFloat(clamped) / CGFloat(total) : 1
-        if totalPages > 1 {
-            pageLabel.text = "\(clamped) von \(total) Seiten"
+        let frac: CGFloat = total > 0 ? CGFloat(clamped) / CGFloat(total) : 1
+        let text: String? = totalPages > 1 ? "\(clamped) von \(total) Seiten" : nil
+        setProgress(fraction: frac, statusText: text)
+    }
+
+    /// V185 (#5): Genuine phase-weighted progress update (`0...1`) with optional live status label.
+    func setProgress(fraction: CGFloat, statusText: String? = nil) {
+        progress = max(0, min(1, fraction))
+        if let statusText {
+            pageLabel.text = statusText
+            pageLabel.isHidden = false
         }
         let trackW = track.bounds.width
-        UIView.animate(withDuration: 0.25, delay: 0,
+        UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseOut]) {
             self.fill.frame.size.width = trackW * self.progress
         }
@@ -4196,7 +4204,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         infoGroupContainer.addSubview(keepTemplateRow)
 
         keepTemplateTitleLabel.text = "Seitenhintergrund behalten"
-        keepTemplateTitleLabel.font = AppTheme.futuraDemi(15.5)
+        keepTemplateTitleLabel.font = AppTheme.futuraDemi(16)
         keepTemplateTitleLabel.textColor = AppTheme.ink
         keepTemplateTitleLabel.adjustsFontSizeToFitWidth = true
         keepTemplateTitleLabel.minimumScaleFactor = 0.78
@@ -4218,7 +4226,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         infoGroupContainer.addSubview(asZipRow)
 
         asZipTitleLabel.text = "Als Zip-Datei"
-        asZipTitleLabel.font = AppTheme.futuraDemi(15.5)
+        asZipTitleLabel.font = AppTheme.futuraDemi(16)
         asZipTitleLabel.textColor = AppTheme.ink
         asZipTitleLabel.isUserInteractionEnabled = false
         asZipRow.addSubview(asZipTitleLabel)
@@ -4297,26 +4305,29 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         panel.layer.shadowPath = UIBezierPath(roundedRect: panel.bounds, cornerRadius: 24).cgPath
 
         let headerH: CGFloat = 58
+        let divH: CGFloat = 1.0
         headerBar.frame = CGRect(x: 0, y: 0, width: clampedSide, height: headerH)
         let btnSide: CGFloat = 38
         closeButton.frame = CGRect(x: 14, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
         confirmButton.frame = CGRect(x: clampedSide - 14 - btnSide, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
         titleLabel.frame = CGRect(x: 62, y: 0, width: max(100, clampedSide - 124), height: headerH)
-        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: clampedSide, height: 0.6)
+        headerDivider.frame = CGRect(x: 0, y: headerH - divH, width: clampedSide, height: divH)
 
         let pad: CGFloat = 24
         let availW = max(120, clampedSide - pad * 2)
         let gap: CGFloat = 16
+        // V185 (#5): Uniform height across every row & crisp edge-to-edge 1pt dividers
+        // at exact integer Y coordinates so no row or hairline varies in thickness.
         let rowH: CGFloat = 50
-        let optionRowH: CGFloat = 44
+        let unavailableRowH: CGFloat = 56
         let showKeep = (selectedFormat == .pdf || selectedFormat == .image)
         let showZip = (selectedFormat == .image)
         let showUnavailable = (selectedFormat == .goodnotes || selectedFormat == .goodnotesAdvanced)
         var optionH: CGFloat = 0
-        if showKeep { optionH += 0.6 + optionRowH }
-        if showZip { optionH += 0.6 + optionRowH }
-        if showUnavailable { optionH += 0.6 + optionRowH + 10 }
-        let infoH = rowH * 2 + optionH
+        if showKeep { optionH += divH + rowH }
+        if showZip { optionH += divH + rowH }
+        if showUnavailable { optionH += divH + unavailableRowH }
+        let infoH = rowH + divH + rowH + optionH
         let infoGap: CGFloat = 18
         // V180: keep the format cards as compact as they were in V178
         // (V179 had stretched them to fill the square window).
@@ -4341,70 +4352,71 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         let countW: CGFloat = 64
         selectedPagesTitleLabel.frame = CGRect(x: 17, y: 0, width: max(60, totalW - 34 - countW - 8), height: rowH)
         selectedPagesCountLabel.frame = CGRect(x: totalW - 17 - countW, y: 0, width: countW, height: rowH)
-        infoDivider.frame = CGRect(x: 18, y: rowH - 0.5, width: max(20, totalW - 36), height: 0.6)
-        fileNameRow.frame = CGRect(x: 0, y: rowH, width: totalW, height: rowH)
+        infoDivider.frame = CGRect(x: 0, y: rowH, width: totalW, height: divH)
+        let fileNameY = rowH + divH
+        fileNameRow.frame = CGRect(x: 0, y: fileNameY, width: totalW, height: rowH)
         let fieldW = max(110, round(totalW * 0.52))
         fileNameTitleLabel.frame = CGRect(x: 17, y: 0, width: max(60, totalW - 34 - fieldW - 8), height: rowH)
         fileNameField.frame = CGRect(x: totalW - 17 - fieldW, y: 0, width: fieldW, height: rowH)
 
-        // V181 (#9): Option rows under "Dateiname" — PDF/Bild: Hintergrund behalten
-        // (Bild zusätzlich: Als Zip-Datei); GoodNotes/Advanced: Hinweis "nicht verfügbar".
-        var optY: CGFloat = rowH * 2
+        // V181 (#9) / V185 (#5): Option rows under "Dateiname" — identical height (`rowH`)
+        // and uniform full-width `1 pt` dividers reaching both container edges cleanly.
+        var optY: CGFloat = fileNameY + rowH
+        let switchW: CGFloat = 58
+        let switchH: CGFloat = 34
         if showKeep {
-            keepTemplateDivider.frame = CGRect(x: 18, y: optY - 0.3, width: max(20, totalW - 36), height: 0.6)
-            keepTemplateRow.frame = CGRect(x: 0, y: optY, width: totalW, height: optionRowH)
-            let switchW: CGFloat = 58
-            let switchH: CGFloat = 34
-            keepTemplateTitleLabel.frame = CGRect(x: 17, y: 0, width: max(60, totalW - 34 - switchW - 16), height: optionRowH)
-            keepTemplateSwitch.frame = CGRect(x: totalW - 14 - switchW, y: round((optionRowH - switchH) * 0.5), width: switchW, height: switchH)
+            keepTemplateDivider.frame = CGRect(x: 0, y: optY, width: totalW, height: divH)
+            optY += divH
+            keepTemplateRow.frame = CGRect(x: 0, y: optY, width: totalW, height: rowH)
+            keepTemplateTitleLabel.frame = CGRect(x: 17, y: 0, width: max(60, totalW - 34 - switchW - 16), height: rowH)
+            keepTemplateSwitch.frame = CGRect(x: totalW - 14 - switchW, y: round((rowH - switchH) * 0.5), width: switchW, height: switchH)
             keepTemplateDivider.alpha = 1
             keepTemplateRow.alpha = 1
             keepTemplateSwitch.isEnabled = true
             keepTemplateRow.isUserInteractionEnabled = true
-            optY += 0.6 + optionRowH
+            optY += rowH
         } else {
             keepTemplateDivider.alpha = 0
             keepTemplateRow.alpha = 0
             keepTemplateSwitch.isEnabled = false
             keepTemplateRow.isUserInteractionEnabled = false
+            keepTemplateDivider.frame = CGRect(x: 0, y: optY, width: totalW, height: 0)
             keepTemplateRow.frame = CGRect(x: 0, y: optY, width: totalW, height: 0)
-            keepTemplateDivider.frame = CGRect(x: 18, y: optY - 0.3, width: max(20, totalW - 36), height: 0.6)
         }
         if showZip {
-            asZipDivider.frame = CGRect(x: 18, y: optY - 0.3, width: max(20, totalW - 36), height: 0.6)
-            asZipRow.frame = CGRect(x: 0, y: optY, width: totalW, height: optionRowH)
-            let switchW: CGFloat = 58
-            let switchH: CGFloat = 34
-            asZipTitleLabel.frame = CGRect(x: 17, y: 0, width: max(60, totalW - 34 - switchW - 16), height: optionRowH)
-            asZipSwitch.frame = CGRect(x: totalW - 14 - switchW, y: round((optionRowH - switchH) * 0.5), width: switchW, height: switchH)
+            asZipDivider.frame = CGRect(x: 0, y: optY, width: totalW, height: divH)
+            optY += divH
+            asZipRow.frame = CGRect(x: 0, y: optY, width: totalW, height: rowH)
+            asZipTitleLabel.frame = CGRect(x: 17, y: 0, width: max(60, totalW - 34 - switchW - 16), height: rowH)
+            asZipSwitch.frame = CGRect(x: totalW - 14 - switchW, y: round((rowH - switchH) * 0.5), width: switchW, height: switchH)
             asZipDivider.alpha = 1
             asZipRow.alpha = 1
             asZipSwitch.isEnabled = true
             asZipRow.isUserInteractionEnabled = true
-            optY += 0.6 + optionRowH
+            optY += rowH
         } else {
             asZipDivider.alpha = 0
             asZipRow.alpha = 0
             asZipSwitch.isEnabled = false
             asZipRow.isUserInteractionEnabled = false
             asZipRow.frame = CGRect(x: 0, y: optY, width: totalW, height: 0)
-            asZipDivider.frame = CGRect(x: 18, y: optY - 0.3, width: max(20, totalW - 36), height: 0.6)
+            asZipDivider.frame = CGRect(x: 0, y: optY, width: totalW, height: 0)
         }
         if showUnavailable {
-            let hintH: CGFloat = optionRowH + 10
-            unavailableDivider.frame = CGRect(x: 18, y: optY - 0.3, width: max(20, totalW - 36), height: 0.6)
-            unavailableRow.frame = CGRect(x: 0, y: optY, width: totalW, height: hintH)
+            unavailableDivider.frame = CGRect(x: 0, y: optY, width: totalW, height: divH)
+            optY += divH
+            unavailableRow.frame = CGRect(x: 0, y: optY, width: totalW, height: unavailableRowH)
             let iconSize: CGFloat = 20
-            unavailableIconView.frame = CGRect(x: 17, y: round((hintH - iconSize) * 0.5), width: iconSize, height: iconSize)
-            unavailableTitleLabel.frame = CGRect(x: 47, y: 4, width: max(60, totalW - 64), height: 20)
-            unavailableDetailLabel.frame = CGRect(x: 47, y: 23, width: max(60, totalW - 64), height: 17)
+            unavailableIconView.frame = CGRect(x: 17, y: round((unavailableRowH - iconSize) * 0.5), width: iconSize, height: iconSize)
+            unavailableTitleLabel.frame = CGRect(x: 47, y: 9, width: max(60, totalW - 64), height: 20)
+            unavailableDetailLabel.frame = CGRect(x: 47, y: 29, width: max(60, totalW - 64), height: 18)
             unavailableDivider.alpha = 1
             unavailableRow.alpha = 1
         } else {
             unavailableDivider.alpha = 0
             unavailableRow.alpha = 0
             unavailableRow.frame = CGRect(x: 0, y: optY, width: totalW, height: 0)
-            unavailableDivider.frame = CGRect(x: 18, y: optY - 0.3, width: max(20, totalW - 36), height: 0.6)
+            unavailableDivider.frame = CGRect(x: 0, y: optY, width: totalW, height: 0)
         }
     }
 

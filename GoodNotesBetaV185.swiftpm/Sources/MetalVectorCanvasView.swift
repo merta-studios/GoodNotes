@@ -132,6 +132,8 @@ final class MetalVectorCanvasView: UIView {
                       abs(frameInSelf.minY - pageScreenFrame.minY) > 0.01 ||
                       abs(frameInSelf.width - pageScreenFrame.width) > 0.01 ||
                       abs(frameInSelf.height - pageScreenFrame.height) > 0.01
+        let previousFrame = pageScreenFrame
+        let previousBackdropValid = backdropValid
         pageScreenFrame = frameInSelf
         if changed {
             backdropValid = false
@@ -139,6 +141,12 @@ final class MetalVectorCanvasView: UIView {
         if syncWithTransaction {
             let rendered = renderNow(syncWithTransaction: true)
             if !rendered {
+                // V185 (#1): Keep `pageScreenFrame` aligned with the texture actually
+                // presented in `metalLayer` when the drawable pool / semaphore rejects
+                // a synchronous render, so affine compositing (`compositeMetalCanvas`)
+                // never computes a wildly shifted offset against an unrendered frame.
+                pageScreenFrame = previousFrame
+                backdropValid = previousBackdropValid
                 requestRender(syncWithTransaction: false)
             }
             return rendered
@@ -562,13 +570,15 @@ final class MetalVectorCanvasView: UIView {
         pixelSize: CGSize,
         widthMM: CGFloat = InkGeometry.pageWidthMM,
         editingTextBoxID: UUID? = nil,
-        template: PageTemplateDescriptor? = nil
+        template: PageTemplateDescriptor? = nil,
+        maxEdge: Int = 4096
     ) -> UIImage? {
         guard !strokes.isEmpty else { return nil }
         guard let ctx = MetalInkContext.shared else { return nil }
 
-        let w = max(1, min(4096, Int(round(pixelSize.width))))
-        let h = max(1, min(4096, Int(round(pixelSize.height))))
+        let limit = max(64, min(8192, maxEdge))
+        let w = max(1, min(limit, Int(round(pixelSize.width))))
+        let h = max(1, min(limit, Int(round(pixelSize.height))))
 
         let scene = MetalPageScene()
         scene.editingTextBoxID = editingTextBoxID

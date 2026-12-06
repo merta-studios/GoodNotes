@@ -1,0 +1,254 @@
+import SwiftUI
+import UIKit
+
+@main
+struct GoodNotesBetaV185App: App {
+    var body: some Scene {
+        WindowGroup {
+            NotebookSurface()
+                .ignoresSafeArea()
+        }
+    }
+}
+
+/// Hosts `HomeScreenView` and `NotebookView` inside a single UIViewController.
+/// App starts on the Home Screen ("GoodNotes Advanced"); the live `NotebookView`
+/// stays resident in memory when navigating back Home so all open tabs remain untouched.
+/// Defers horizontal screen-edge gestures so iPadOS delivers Apple Pencil contact immediately (V88 #9).
+private final class NotebookHostViewController: UIViewController {
+    private let rootView = UIView(frame: .zero)
+    private let homeScreenView = HomeScreenView(frame: .zero)
+    private let editorClipContainer = UIView(frame: .zero)
+    private let notebookView = NotebookView(frame: .zero)
+    private weak var homeSettingsOverlay: SettingsModalOverlayView?
+    private weak var homeEmptyAddPageOverlay: HomeEmptyAddPageOverlayView?
+    private var isShowingEditor = false
+    private var isTransitioning = false
+    private var hasPlayedInitialHomeAnimation = false
+
+    override func loadView() {
+        rootView.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .black : .white
+        }
+        view = rootView
+
+        // Keep Home Screen visible at launch.
+        rootView.addSubview(homeScreenView)
+
+        // Editor lives inside a dedicated clip container for the button-emerge zoom transition.
+        editorClipContainer.backgroundColor = .clear
+        editorClipContainer.clipsToBounds = false
+        editorClipContainer.isHidden = true
+        rootView.addSubview(editorClipContainer)
+
+        notebookView.hostViewController = self
+        notebookView.onTapHome = { [weak self] in
+            self?.transitionEditorToHome()
+        }
+        editorClipContainer.addSubview(notebookView)
+
+        homeScreenView.onOpenEditor = { [weak self] sourceButton in
+            self?.transitionHomeToEditor(from: sourceButton)
+        }
+        homeScreenView.onTapAddPage = { [weak self] in
+            self?.presentEmptyAddPageOverlay()
+        }
+        homeScreenView.onTapSettings = { [weak self] in
+            self?.presentHomeSettingsOverlay()
+        }
+
+        // V116 (#13): temporary demo-only console output (see DevConsoleTheater.swift).
+        DevConsoleTheater.startSession()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let b = view.bounds
+        guard b.width > 1, b.height > 1 else { return }
+
+        if !isTransitioning {
+            homeScreenView.frame = b
+            editorClipContainer.transform = .identity
+            editorClipContainer.frame = b
+            notebookView.transform = .identity
+            notebookView.frame = b
+        }
+        homeSettingsOverlay?.frame = b
+        homeEmptyAddPageOverlay?.frame = b
+
+        if !hasPlayedInitialHomeAnimation && !isShowingEditor {
+            hasPlayedInitialHomeAnimation = true
+            homeScreenView.replayTitleWriteAnimation()
+        }
+    }
+
+    // MARK: - V185 (#11): Home <-> Editor Zoom Transitions
+
+    /// Opens the Editor by revealing the entire miniature Editor directly inside the
+    /// `Öffnen` button bounds and smoothly zooming it out to full screen as Home fades away.
+    private func transitionHomeToEditor(from sourceButton: UIView) {
+        guard !isTransitioning, !isShowingEditor else { return }
+        let full = view.bounds
+        guard full.width > 1, full.height > 1 else { return }
+        isTransitioning = true
+        isShowingEditor = true
+
+        homeSettingsOverlay?.removeFromSuperview()
+        homeEmptyAddPageOverlay?.removeFromSuperview()
+
+        let btnRect = sourceButton.convert(sourceButton.bounds, to: view)
+        let btnCorner = max(16, min(btnRect.width, btnRect.height) * 0.5)
+
+        // Ensure the Editor lays out at full screen resolution before scaling down into the button.
+        editorClipContainer.layer.removeAllAnimations()
+        notebookView.layer.removeAllAnimations()
+        homeScreenView.layer.removeAllAnimations()
+
+        editorClipContainer.isHidden = false
+        editorClipContainer.alpha = 1
+        editorClipContainer.clipsToBounds = true
+        editorClipContainer.layer.cornerCurve = .continuous
+        editorClipContainer.layer.cornerRadius = btnCorner
+        editorClipContainer.transform = .identity
+        editorClipContainer.frame = full
+
+        notebookView.transform = .identity
+        notebookView.bounds = CGRect(origin: .zero, size: full.size)
+        notebookView.center = CGPoint(x: full.midX, y: full.midY)
+        notebookView.setNeedsLayout()
+        notebookView.layoutIfNeeded()
+
+        // Scale the entire live Editor right inside the `Öffnen` button bounds.
+        let scaleX = max(0.05, btnRect.width / full.width)
+        let scaleY = max(0.05, btnRect.height / full.height)
+        let startScale = max(scaleX, scaleY)
+
+        editorClipContainer.frame = btnRect
+        notebookView.center = CGPoint(x: btnRect.width * 0.5, y: btnRect.height * 0.5)
+        notebookView.transform = CGAffineTransform(scaleX: startScale, y: startScale)
+
+        rootView.isUserInteractionEnabled = false
+
+        UIView.animate(withDuration: 0.48, delay: 0,
+                       usingSpringWithDamping: 0.89, initialSpringVelocity: 0.15,
+                       options: [.beginFromCurrentState, .curveEaseInOut]) {
+            self.editorClipContainer.frame = full
+            self.editorClipContainer.layer.cornerRadius = 0
+            self.notebookView.center = CGPoint(x: full.midX, y: full.midY)
+            self.notebookView.transform = .identity
+            self.homeScreenView.alpha = 0
+            self.homeScreenView.transform = CGAffineTransform(scaleX: 1.06, y: 1.06)
+        } completion: { _ in
+            self.editorClipContainer.clipsToBounds = false
+            self.editorClipContainer.layer.cornerRadius = 0
+            self.homeScreenView.isHidden = true
+            self.homeScreenView.transform = .identity
+            self.homeScreenView.alpha = 1
+            self.isTransitioning = false
+            self.rootView.isUserInteractionEnabled = true
+            self.view.setNeedsLayout()
+        }
+    }
+
+    /// Returns to the Home Screen by shrinking the entire Editor smoothly down toward screen center
+    /// while revealing the Home Screen and replaying the cursive "GoodNotes Advanced" write animation.
+    /// All open tabs remain completely untouched in memory inside `notebookView`.
+    private func transitionEditorToHome() {
+        guard !isTransitioning, isShowingEditor else { return }
+        let full = view.bounds
+        guard full.width > 1, full.height > 1 else { return }
+        isTransitioning = true
+        isShowingEditor = false
+
+        homeScreenView.layer.removeAllAnimations()
+        editorClipContainer.layer.removeAllAnimations()
+        notebookView.layer.removeAllAnimations()
+
+        homeScreenView.frame = full
+        homeScreenView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        homeScreenView.alpha = 0
+        homeScreenView.isHidden = false
+        homeScreenView.layoutIfNeeded()
+        homeScreenView.prepareForTitleWriteAnimation()
+
+        editorClipContainer.frame = full
+        editorClipContainer.transform = .identity
+        editorClipContainer.alpha = 1
+        editorClipContainer.clipsToBounds = true
+        editorClipContainer.layer.cornerCurve = .continuous
+        editorClipContainer.layer.cornerRadius = 0
+
+        notebookView.transform = .identity
+        notebookView.bounds = CGRect(origin: .zero, size: full.size)
+        notebookView.center = CGPoint(x: full.midX, y: full.midY)
+
+        rootView.isUserInteractionEnabled = false
+
+        UIView.animate(withDuration: 0.38, delay: 0,
+                       usingSpringWithDamping: 0.92, initialSpringVelocity: 0.1,
+                       options: [.beginFromCurrentState, .curveEaseOut]) {
+            self.editorClipContainer.transform = CGAffineTransform(scaleX: 0.14, y: 0.14)
+            self.editorClipContainer.layer.cornerRadius = 42
+            self.editorClipContainer.alpha = 0
+            self.homeScreenView.alpha = 1
+            self.homeScreenView.transform = .identity
+        } completion: { _ in
+            self.editorClipContainer.isHidden = true
+            self.editorClipContainer.clipsToBounds = false
+            self.editorClipContainer.layer.cornerRadius = 0
+            self.editorClipContainer.transform = .identity
+            self.editorClipContainer.alpha = 1
+            self.isTransitioning = false
+            self.rootView.isUserInteractionEnabled = true
+            self.homeScreenView.replayTitleWriteAnimation()
+        }
+    }
+
+    // MARK: - Home Screen Modals
+
+    private func presentEmptyAddPageOverlay() {
+        guard homeEmptyAddPageOverlay == nil else { return }
+        let overlay = HomeEmptyAddPageOverlayView(frame: view.bounds)
+        overlay.onDismiss = { [weak self, weak overlay] in
+            overlay?.dismissAnimated {
+                if self?.homeEmptyAddPageOverlay === overlay {
+                    self?.homeEmptyAddPageOverlay = nil
+                }
+            }
+        }
+        rootView.addSubview(overlay)
+        homeEmptyAddPageOverlay = overlay
+        overlay.presentAnimated()
+    }
+
+    private func presentHomeSettingsOverlay() {
+        guard homeSettingsOverlay == nil else { return }
+        let overlay = SettingsModalOverlayView(frame: view.bounds)
+        overlay.onDismiss = { [weak self, weak overlay] in
+            overlay?.dismissAnimated {
+                if self?.homeSettingsOverlay === overlay {
+                    self?.homeSettingsOverlay = nil
+                }
+            }
+        }
+        overlay.onInteraction = { _, _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        rootView.addSubview(overlay)
+        homeSettingsOverlay = overlay
+        overlay.presentAnimated()
+    }
+
+    // V181 (#11): Keep side edges deferred for instant Apple Pencil delivery;
+    // bottom edge closes on a single pull.
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { [.left, .right] }
+    override var prefersStatusBarHidden: Bool { false }
+}
+
+private struct NotebookSurface: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> NotebookHostViewController {
+        NotebookHostViewController()
+    }
+
+    func updateUIViewController(_ uiViewController: NotebookHostViewController, context: Context) {}
+}
