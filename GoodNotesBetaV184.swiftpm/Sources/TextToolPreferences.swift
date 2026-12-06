@@ -366,11 +366,13 @@ struct TextBoxData: Codable, Equatable {
 
     /// Builds the full attributed string applying base `formatting` plus any
     /// per-range inline `styleRuns` (Color / B / I / U / S).
-    func attributedString(scale: CGFloat, textOverride: String? = nil) -> NSAttributedString {
+    func attributedString(scale: CGFloat, textOverride: String? = nil,
+                          applyLineSpacing: Bool = true) -> NSAttributedString {
         let source = textOverride ?? text
         let result = NSMutableAttributedString(
             string: source,
-            attributes: TextToolPreferences.attributes(for: formatting, scale: scale)
+            attributes: TextToolPreferences.attributes(
+                for: formatting, scale: scale, applyLineSpacing: applyLineSpacing)
         )
         let totalLen = (source as NSString).length
         guard totalLen > 0, !styleRuns.isEmpty else { return result }
@@ -895,7 +897,8 @@ final class TextToolPreferences {
         return 1.00 + (CGFloat(clamped - 50) / 50.0) * 0.75
     }
 
-    static func attributes(for formatting: TextFormatting, scale: CGFloat) -> [NSAttributedString.Key: Any] {
+    static func attributes(for formatting: TextFormatting, scale: CGFloat,
+                           applyLineSpacing: Bool = true) -> [NSAttributedString.Key: Any] {
         let font = resolveFont(family: formatting.fontFamily,
                                size: CGFloat(formatting.fontSize) * scale,
                                bold: formatting.isBold,
@@ -903,7 +906,17 @@ final class TextToolPreferences {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = formatting.alignment.nsAlignment
         paragraph.lineBreakMode = .byWordWrapping
-        paragraph.lineHeightMultiple = lineHeightMultiple(for: formatting.lineSpacing)
+        // V184 (#16): Never shift, inflate, or clip a single-line text box when adjusting line spacing.
+        // For widened spacing (> 50), use inter-line `paragraph.lineSpacing` (never added after the last line).
+        // For tightened spacing (< 50), apply `lineHeightMultiple` only when 2+ lines exist.
+        if applyLineSpacing {
+            let mult = lineHeightMultiple(for: formatting.lineSpacing)
+            if mult >= 1.0 {
+                paragraph.lineSpacing = (mult - 1.0) * font.lineHeight
+            } else {
+                paragraph.lineHeightMultiple = mult
+            }
+        }
 
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -920,8 +933,11 @@ final class TextToolPreferences {
     }
 
     static func attributedString(for text: String, formatting: TextFormatting,
-                                 scale: CGFloat) -> NSAttributedString {
-        NSAttributedString(string: text, attributes: attributes(for: formatting, scale: scale))
+                                 scale: CGFloat,
+                                 applyLineSpacing: Bool = true) -> NSAttributedString {
+        NSAttributedString(string: text,
+                           attributes: attributes(for: formatting, scale: scale,
+                                                  applyLineSpacing: applyLineSpacing))
     }
 }
 
@@ -938,8 +954,9 @@ enum TextBoxGeometry {
     /// Active page's corrected reference width (creation, editing, hit geometry).
     static var referenceWidth: CGFloat { referenceWidth(forPageWidthMM: InkGeometry.pageWidthMM) }
     static let defaultInitialWidthRef: CGFloat = 240
-    static let minimumWidthRef: CGFloat = 54
-    static let minimumHeightRef: CGFloat = 28
+    // V184 (#16): Low reference floors so auto-sizing scales accurately below font size 10 (down to 1 pt).
+    static let minimumWidthRef: CGFloat = 12
+    static let minimumHeightRef: CGFloat = 6
     /// V151 (#4): computed so the normalized minimum tracks the corrected
     /// reference width — the same physical minimum box width on every format.
     static var minWidthRatio: CGFloat { minimumWidthRef / referenceWidth }
@@ -948,15 +965,43 @@ enum TextBoxGeometry {
     /// in 720-pt reference coordinates so text spacing is symmetric on every edge.
     /// V93: When a border color is active, `paddingPt` (0...20 pt) controls the true
     /// distance between the text and the border (`Rahmenabstand`), down to tight 1 pt!
+    /// V184 (#16): Below font size 10, unstyled default padding scales down proportionally
+    /// (identical 8.0 pt for all font sizes >= 10).
     static func uniformInsetRef(for formatting: TextFormatting) -> CGFloat {
+        let defaultPad: CGFloat = formatting.fontSize < 10
+            ? max(2.0, CGFloat(formatting.fontSize) * 0.8)
+            : 8.0
         let style = formatting.boxStyle
-        if style.isNone { return 8.0 }
+        if style.isNone { return defaultPad }
         let hasBorder = style.borderColorHex != nil && style.borderWidthPt > 0 && style.borderTransparencyPct < 100
         let pad: CGFloat = hasBorder
             ? max(1.0, min(20.0, style.paddingPt))
-            : 8.0
+            : defaultPad
         let border: CGFloat = hasBorder ? max(0.0, min(20.0, style.borderWidthPt)) : 0.0
         return pad + border
+    }
+
+    /// Returns true when `data` actually lays out into 2 or more visual lines at `innerWidthRef`
+    /// (or contains an explicit newline).
+    static func isMultiLine(data: TextBoxData, innerWidthRef: CGFloat) -> Bool {
+        if data.text.isEmpty { return false }
+        if data.text.contains("\n") { return true }
+        let safeW = max(2, innerWidthRef)
+        let attr = data.attributedString(scale: 1.0, applyLineSpacing: false)
+        let storage = NSTextStorage(attributedString: attr)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: safeW, height: 10_000))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        let glyphRange = manager.glyphRange(for: container)
+        var lineCount = 0
+        manager.enumerateLineFragments(forGlyphRange: glyphRange) { _, _, _, _, stop in
+            lineCount += 1
+            if lineCount >= 2 { stop.pointee = true }
+        }
+        return lineCount >= 2
     }
 
     /// V93: Gradual ease-in corner radius curve so corner rounding increases smoothly
@@ -973,7 +1018,10 @@ enum TextBoxGeometry {
     /// with uniform 4-side padding for `formatting`.
     static func singleLineBoxHeightRef(for formatting: TextFormatting) -> CGFloat {
         let inset = uniformInsetRef(for: formatting)
-        let attr = TextToolPreferences.attributedString(for: "Ag", formatting: formatting, scale: 1.0)
+        // V184 (#16): Single-line height ignores inter-line spacing so 1-line boxes
+        // never grow, shrink, or shift when adjusting Zeilenabstand.
+        let attr = TextToolPreferences.attributedString(
+            for: "Ag", formatting: formatting, scale: 1.0, applyLineSpacing: false)
         let bounds = attr.boundingRect(
             with: CGSize(width: 10_000, height: 10_000),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -1025,9 +1073,10 @@ enum TextBoxGeometry {
         }
         let refBox = referenceBox(of: stroke)
         let inset = uniformInsetRef(for: data.formatting)
-        let innerW = max(16, refBox.widthRef - inset * 2)
+        let innerW = max(2, refBox.widthRef - inset * 2)
         let sampleText = data.text.hasSuffix("\n") ? data.text + " " : data.text
-        let attr = data.attributedString(scale: 1.0, textOverride: sampleText)
+        let multi = isMultiLine(data: data, innerWidthRef: innerW)
+        let attr = data.attributedString(scale: 1.0, textOverride: sampleText, applyLineSpacing: multi)
 
         let storage = NSTextStorage(attributedString: attr)
         let manager = NSLayoutManager()
@@ -1059,7 +1108,7 @@ enum TextBoxGeometry {
         let lx0 = -refBox.widthRef * 0.5 + inset + max(0, usedMinX - pad)
         let lx1 = -refBox.widthRef * 0.5 + inset + min(innerW, usedMaxX + pad)
         let ly0 = -refBox.heightRef * 0.5 + inset + max(0, usedMinY - pad)
-        let ly1 = -refBox.heightRef * 0.5 + inset + min(max(16, refBox.heightRef - inset * 2), usedMaxY + pad)
+        let ly1 = -refBox.heightRef * 0.5 + inset + min(max(2, refBox.heightRef - inset * 2), usedMaxY + pad)
 
         let aspect = InkGeometry.pageAspect
         let refH = referenceWidth * aspect
@@ -1097,7 +1146,8 @@ enum TextBoxGeometry {
         var maxLineW: CGFloat = 0
         for line in lines {
             let sample = line.isEmpty ? " " : line
-            let attr = TextToolPreferences.attributedString(for: sample, formatting: data.formatting, scale: 1.0)
+            let attr = TextToolPreferences.attributedString(
+                for: sample, formatting: data.formatting, scale: 1.0, applyLineSpacing: false)
             let b = attr.boundingRect(
                 with: CGSize(width: 10_000, height: 10_000),
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -1105,7 +1155,8 @@ enum TextBoxGeometry {
             )
             maxLineW = max(maxLineW, ceil(b.width))
         }
-        return max(minimumWidthRef(for: data.formatting), maxLineW + inset * 2 + 8)
+        let trailingPad: CGFloat = max(2, min(8, CGFloat(data.formatting.fontSize) * 0.6))
+        return max(minimumWidthRef(for: data.formatting), maxLineW + inset * 2 + trailingPad)
     }
 
     /// Returns the axis-aligned normalized bounding rect of a text box stroke.
@@ -1121,7 +1172,7 @@ enum TextBoxGeometry {
         }
         let minW = stroke.textData.map { singleLineBoxHeightRef(for: $0.formatting) / referenceWidth } ?? minWidthRatio
         return CGRect(x: minX, y: minY, width: max(minW, maxX - minX),
-                      height: max(0.02, maxY - minY))
+                      height: max(0.004, maxY - minY))
     }
 
     /// Computes a clamped normalized rect sized cleanly to fit `data` at `widthRatio`.
@@ -1306,9 +1357,10 @@ enum TextBoxGeometry {
     /// Measures required box height in 720-pt reference coordinates with uniform 4-side padding.
     static func measureHeightRef(data: TextBoxData, widthRef: CGFloat) -> CGFloat {
         let inset = uniformInsetRef(for: data.formatting)
-        let innerW = max(16, widthRef - inset * 2)
+        let innerW = max(2, widthRef - inset * 2)
         let sampleText = data.text.isEmpty ? "Ag" : (data.text.hasSuffix("\n") ? data.text + " " : data.text)
-        let attr = data.attributedString(scale: 1.0, textOverride: sampleText)
+        let multi = !data.text.isEmpty && isMultiLine(data: data, innerWidthRef: innerW)
+        let attr = data.attributedString(scale: 1.0, textOverride: sampleText, applyLineSpacing: multi)
         let bounds = attr.boundingRect(
             with: CGSize(width: innerW, height: 10_000),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -1492,11 +1544,14 @@ enum TextBoxGeometry {
             }
         }
 
-        let inset = uniformInsetRef(for: data.formatting) * scale
+        let insetRef = uniformInsetRef(for: data.formatting)
+        let inset = insetRef * scale
         let textRect = localRect.insetBy(dx: inset, dy: inset)
         guard textRect.width > 1, textRect.height > 1, !data.text.isEmpty else { return }
 
-        let attr = data.attributedString(scale: scale)
+        let innerWRef = max(2, width / scale - insetRef * 2)
+        let multi = isMultiLine(data: data, innerWidthRef: innerWRef)
+        let attr = data.attributedString(scale: scale, applyLineSpacing: multi)
         UIGraphicsPushContext(ctx)
         attr.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         UIGraphicsPopContext()

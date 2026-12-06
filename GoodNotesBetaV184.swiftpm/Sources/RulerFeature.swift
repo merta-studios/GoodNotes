@@ -57,11 +57,50 @@ final class RulerOverlayView: UIView {
         }
     }
 
+    /// True while a cache rebuild was skipped because the ruler was hidden or zooming.
+    private var stripCacheDirty: Bool = true
+
+    /// True while the host canvas is actively zooming/pinching/gliding so we GPU-scale
+    /// the cached ruler strip at 120 FPS instead of rasterizing a ~7200×200 Retina bitmap per frame.
+    var deferStripRebuild: Bool = false {
+        didSet {
+            if oldValue && !deferStripRebuild && stripCacheDirty && !isHidden {
+                rebuildStripCacheIfNeeded(force: false)
+                updateRulerLayerTransforms()
+            }
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if oldValue && !isHidden && stripCacheDirty {
+                rebuildStripCacheIfNeeded(force: false)
+                updateRulerLayerTransforms()
+            }
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && !isHidden && stripCacheDirty {
+            rebuildStripCacheIfNeeded(force: false)
+            updateRulerLayerTransforms()
+        }
+    }
+
     /// Live physical scale in screen points per centimeter (`pageFrame.width / 14.8` for A5 paper).
     var pointsPerCm: CGFloat = 40.0 {
         didSet {
             if abs(pointsPerCm - oldValue) > 0.05 {
-                rebuildStripCacheIfNeeded(force: false)
+                if isHidden || alpha < 0.01 || window == nil {
+                    stripCacheDirty = true
+                } else if deferStripRebuild && cachedStripPointsPerCm > 0.5 && stripImageView.image != nil {
+                    stripCacheDirty = true
+                    updateRulerLayerTransforms()
+                } else {
+                    rebuildStripCacheIfNeeded(force: false)
+                    updateRulerLayerTransforms()
+                }
             }
         }
     }
@@ -310,10 +349,17 @@ final class RulerOverlayView: UIView {
 
     private func updateRulerLayerTransforms() {
         let theta = (angleDegrees - 90.0) * .pi / 180.0
+        var transform = CGAffineTransform(rotationAngle: theta)
+        if deferStripRebuild && cachedStripPointsPerCm > 0.5 {
+            let liveScaleX = max(0.2, min(5.0, max(4.0, pointsPerCm) / cachedStripPointsPerCm))
+            if abs(liveScaleX - 1.0) > 0.001 {
+                transform = transform.scaledBy(x: liveScaleX, y: 1.0)
+            }
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         stripImageView.center = originInHost
-        stripImageView.transform = CGAffineTransform(rotationAngle: theta)
+        stripImageView.transform = transform
         if isRotating {
             dialView.center = originInHost
             dialView.angleDegrees = angleDegrees
@@ -324,6 +370,10 @@ final class RulerOverlayView: UIView {
 
     private func rebuildStripCacheIfNeeded(force: Bool) {
         guard bounds.width > 1, bounds.height > 1 else { return }
+        if !force && (isHidden || alpha < 0.01 || window == nil) {
+            stripCacheDirty = true
+            return
+        }
         let halfLen = max(1400, ceil(hypot(bounds.width, bounds.height) + 260))
         let dark = traitCollection.userInterfaceStyle == .dark
         let ptPerCm = max(4.0, pointsPerCm)
@@ -331,8 +381,10 @@ final class RulerOverlayView: UIView {
            cachedStripDarkStyle == dark,
            abs(cachedStripHalfLength - halfLen) < 24,
            abs(cachedStripPointsPerCm - ptPerCm) <= 0.15 {
+            stripCacheDirty = false
             return
         }
+        stripCacheDirty = false
         cachedStripDarkStyle = dark
         cachedStripHalfLength = halfLen
         cachedStripPointsPerCm = ptPerCm

@@ -12,26 +12,30 @@ final class ColorScrollView: UIScrollView {
 /// zwischen den entfernten (verwalteten) Stift-Werkzeugen.
 private final class PenToolsOverflowChevronButton: UIButton {
     var wasPressedByPencil = false
+    var restingTransform: CGAffineTransform = .identity {
+        didSet { if restingTransform != oldValue { updateVisual(animated: false) } }
+    }
     private var isHovering = false
     private let chevronView = UIImageView()
 
     init() {
         super.init(frame: .zero)
         accessibilityLabel = "Stifte öffnen"
-        backgroundColor = UIColor.black.withAlphaComponent(0.30)
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.5
-        layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
 
         let cfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
         chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: cfg)
-        chevronView.tintColor = .white
         chevronView.contentMode = .scaleAspectFit
         chevronView.isUserInteractionEnabled = false
         addSubview(chevronView)
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         addGestureRecognizer(hover)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PenToolsOverflowChevronButton, _) in
+            self.updateVisual(animated: false)
+        }
+        updateVisual(animated: false)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init()") }
@@ -69,8 +73,32 @@ private final class PenToolsOverflowChevronButton: UIButton {
     }
 
     private func updateVisual(animated: Bool) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let targetBg: UIColor
+        let targetBorder: UIColor
+        let targetTint: UIColor
+        if dark {
+            // V184 (#6): Inverted contrast in iPad Dark Mode (light circular fill + dark chevron).
+            targetBg = isHighlighted
+                ? UIColor.white.withAlphaComponent(0.92)
+                : (isHovering ? UIColor.white.withAlphaComponent(0.84) : UIColor.white.withAlphaComponent(0.76))
+            targetBorder = UIColor.black.withAlphaComponent(0.18)
+            targetTint = UIColor.black.withAlphaComponent(0.92)
+        } else {
+            targetBg = isHighlighted
+                ? UIColor.black.withAlphaComponent(0.45)
+                : (isHovering ? UIColor.black.withAlphaComponent(0.38) : UIColor.black.withAlphaComponent(0.30))
+            targetBorder = UIColor.white.withAlphaComponent(0.18)
+            targetTint = .white
+        }
         let targetScale: CGFloat = isHighlighted ? 0.94 : (isHovering ? 1.06 : 1.0)
-        let apply = { self.transform = CGAffineTransform(scaleX: targetScale, y: targetScale) }
+        let targetTransform = restingTransform.scaledBy(x: targetScale, y: targetScale)
+        let apply = {
+            self.backgroundColor = targetBg
+            self.layer.borderColor = targetBorder.cgColor
+            self.chevronView.tintColor = targetTint
+            self.transform = targetTransform
+        }
         if animated {
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction],
@@ -185,7 +213,7 @@ final class PenDockView: UIView {
         let changingFamily = familyChanged && window != nil && bounds.width > 0
         if changingFamily { layoutIfNeeded() }
         let previousPill = selectionPill.layer.presentation()?.frame ?? selectionPill.frame
-        let oldSlots = Dictionary(uniqueKeysWithValues: familyButtons.map { ($0.0, ($0.1.bounds, $0.1.center)) })
+        let oldSlots = Dictionary(uniqueKeysWithValues: familyButtons.map { ($0.0, ($0.1.bounds, $0.1.center, $0.1.isHidden)) })
         let addedColor = !familyChanged && options.colors.count == state.colors.count + 1
         outgoingRight?.removeFromSuperview()
         outgoingRight = nil
@@ -211,6 +239,18 @@ final class PenDockView: UIView {
             state.activeSize != options.activeSize || sizes.first?.image(for: .normal) == nil
         family = newFamily
         state = options
+        if familyChanged {
+            // V184 (#6): Keep persisted visiblePenTools untouched while temporarily
+            // showing an active removed pen family (matching Bar 2 Werkzeuge/Zubehör).
+            let store = AppSettingsStore.shared
+            var order = store.visiblePenTools
+            if !order.contains(newFamily) { order.append(newFamily) }
+            familyOrder = order
+            overflowButton.isHidden = store.removedPenTools.isEmpty
+            for (kind, button) in familyButtons {
+                button.isHidden = !order.contains(kind)
+            }
+        }
         for (kind, button) in familyButtons {
             let isActive = kind == newFamily
             button.iconSize = 30
@@ -251,18 +291,33 @@ final class PenDockView: UIView {
         if changingFamily {
             let targetPill = selectionPill.frame
             let targetSlots = Dictionary(uniqueKeysWithValues: familyButtons.map { ($0.0, ($0.1.bounds, $0.1.center)) })
+            var newlyShownButtons: [FittedIconButton] = []
             selectionPill.frame = previousPill
             for (kind, button) in familyButtons {
-                if let original = oldSlots[kind] { button.bounds = original.0; button.center = original.1 }
+                if let original = oldSlots[kind], !original.2, !button.isHidden {
+                    button.bounds = original.0
+                    button.center = original.1
+                } else if !button.isHidden, let slot = targetSlots[kind] {
+                    // Newly shown temporary pen tool fades/grows cleanly in place without sliding.
+                    button.bounds = slot.0
+                    button.center = slot.1
+                    button.alpha = 0
+                    button.transform = button.restingTransform.scaledBy(x: 0.65, y: 0.65)
+                    newlyShownButtons.append(button)
+                }
             }
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
                 self.selectionPill.frame = targetPill
                 for (kind, button) in self.familyButtons {
-                    if let slot = targetSlots[kind] {
+                    if let slot = targetSlots[kind], !button.isHidden {
                         button.bounds = slot.0; button.center = slot.1
                         button.layoutIfNeeded()
                     }
+                }
+                for button in newlyShownButtons {
+                    button.alpha = 1
+                    button.transform = button.restingTransform
                 }
                 self.outgoingRight?.alpha = 0
             } completion: { _ in
@@ -380,10 +435,14 @@ final class PenDockView: UIView {
             }
         }
         if !overflowButton.isHidden {
+            // V184 (#6): Generous symmetrical horizontal spacing on left and right of chevron.
             let sideLen: CGFloat = 24
+            let leftExtra: CGFloat = 6   // +5 after previous pen button = 11 pt left margin
+            let rightGap: CGFloat = 12   // +1 before divider = 13 pt right margin
+            x += leftExtra
             overflowButton.bounds = CGRect(x: 0, y: 0, width: sideLen, height: sideLen)
-            overflowButton.center = CGPoint(x: x + sideLen / 2 + 1, y: bounds.height * 0.5)
-            x += sideLen + 6
+            overflowButton.center = CGPoint(x: x + sideLen / 2, y: bounds.height * 0.5)
+            x += sideLen + rightGap
         }
         divider.frame = CGRect(x: x + 1, y: 7, width: 1, height: bounds.height - 14)
         x += 11
@@ -415,6 +474,7 @@ final class PenDockView: UIView {
         orientation = angle
         let transform = CGAffineTransform(rotationAngle: angle)
         for button in interactiveButtons { button.restingTransform = transform }
+        overflowButton.restingTransform = transform
     }
 
     func hover(at point: CGPoint, active: Bool) {
