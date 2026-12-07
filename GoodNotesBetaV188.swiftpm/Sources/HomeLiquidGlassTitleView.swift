@@ -455,37 +455,37 @@ final class HomeLiquidGlassTitleView: UIView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        // 1. Soft grounded drop shadow
+        // 1. Soft grounded neutral drop shadow (zero color tint)
         ctx.saveGState()
-        ctx.translateBy(x: 0.025 * fitScale, y: 0.095 * fitScale)
+        ctx.translateBy(x: 0.022 * fitScale, y: 0.088 * fitScale)
         ctx.setStrokeColor((isDarkMode
-            ? UIColor.black.withAlphaComponent(0.45)
-            : UIColor(red: 0.16, green: 0.24, blue: 0.22, alpha: 0.18)).cgColor)
-        ctx.setLineWidth(baseW * 1.18)
+            ? UIColor.black.withAlphaComponent(0.42)
+            : UIColor.black.withAlphaComponent(0.11)).cgColor)
+        ctx.setLineWidth(baseW * 1.14)
         ctx.addPath(path)
         ctx.strokePath()
         ctx.restoreGState()
 
-        // 2. Refractive bevel outer contour
+        // 2. Neutral refractive bevel outer contour (pure monochrome liquid glass)
         ctx.setStrokeColor((isDarkMode
-            ? UIColor(red: 0.72, green: 0.94, blue: 0.88, alpha: 0.60)
-            : UIColor(red: 0.30, green: 0.44, blue: 0.41, alpha: 0.36)).cgColor)
+            ? UIColor.white.withAlphaComponent(0.54)
+            : UIColor.black.withAlphaComponent(0.24)).cgColor)
         ctx.setLineWidth(baseW)
         ctx.addPath(path)
         ctx.strokePath()
 
-        // 3. Translucent blown-glass core
+        // 3. Crystal-clear translucent glass body
         ctx.setStrokeColor((isDarkMode
-            ? UIColor(red: 0.48, green: 0.74, blue: 0.68, alpha: 0.46)
-            : UIColor(red: 0.93, green: 0.98, blue: 0.97, alpha: 0.82)).cgColor)
-        ctx.setLineWidth(baseW * 0.78)
+            ? UIColor.white.withAlphaComponent(0.16)
+            : UIColor.white.withAlphaComponent(0.62)).cgColor)
+        ctx.setLineWidth(baseW * 0.80)
         ctx.addPath(path)
         ctx.strokePath()
 
-        // 4. Crisp upper-left white specular highlight ribbon
+        // 4. Crisp upper-left pure-white specular highlight ribbon
         ctx.saveGState()
-        ctx.translateBy(x: -0.026 * fitScale, y: -0.032 * fitScale)
-        ctx.setStrokeColor(UIColor.white.withAlphaComponent(isDarkMode ? 0.76 : 0.92).cgColor)
+        ctx.translateBy(x: -0.024 * fitScale, y: -0.028 * fitScale)
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(isDarkMode ? 0.78 : 0.94).cgColor)
         ctx.setLineWidth(baseW * 0.24)
         ctx.addPath(path)
         ctx.strokePath()
@@ -575,42 +575,12 @@ final class HomeLiquidGlassTitleView: UIView {
         return out
     }
 
-    private static func applyCalligraphicWeight(_ dense: [CtrlPt],
-                                                baseR: Double = 0.114,
-                                                downBoost: Double = 1.22,
-                                                upThin: Double = 0.78) -> [CtrlPt] {
-        let n = dense.count
-        guard n >= 2 else { return dense }
-        var arc = [Double](repeating: 0, count: n)
-        for i in 1..<n {
-            arc[i] = arc[i - 1] + hypot(dense[i].0 - dense[i - 1].0, dense[i].1 - dense[i - 1].1)
-        }
-        let total = max(1e-4, arc[n - 1])
-        var raw = [Double](repeating: baseR, count: n)
-        for i in 0..<n {
-            let im = max(0, i - 2), ip = min(n - 1, i + 2)
-            let dx = dense[ip].0 - dense[im].0
-            let dy = dense[ip].1 - dense[im].1
-            let ln = max(1e-4, hypot(dx, dy))
-            let down = -dy / ln
-            let dirW = upThin + (downBoost - upThin) * (0.5 + 0.5 * down)
-            let s0 = min(1.0, arc[i] / min(0.42, total * 0.20))
-            let s1 = min(1.0, (total - arc[i]) / min(0.42, total * 0.20))
-            let st0 = 0.58 + 0.42 * (s0 * s0 * (3 - 2 * s0))
-            let st1 = 0.54 + 0.46 * (s1 * s1 * (3 - 2 * s1))
-            raw[i] = baseR * dense[i].2 * dirW * st0 * st1
-        }
-        // Smooth radius to preserve mirror-smooth 3D optical normals along every stroke.
-        var out: [CtrlPt] = []
-        out.reserveCapacity(n)
-        for i in 0..<n {
-            var acc = 0.0
-            for d in -2...2 {
-                acc += raw[max(0, min(n - 1, i + d))]
-            }
-            out.append((dense[i].0, dense[i].1, acc / 5.0))
-        }
-        return out
+    /// V188 (#2): Apple iPhone first-setup "Hello" script style — completely uniform
+    /// rounded monoline stroke thickness everywhere (no thick-thin calligraphy modulation
+    /// and no pointed tapering at stroke caps; every endpoint terminates as a clean dome).
+    private static func applyMonolineHelloWeight(_ dense: [CtrlPt],
+                                                 radius: Double = 0.118) -> [CtrlPt] {
+        dense.map { ($0.0, $0.1, radius) }
     }
 
     private static func letterO(_ ox: Double, leadIn: Bool = true, highExit: Bool = true) -> [CtrlPt] {
@@ -841,7 +811,7 @@ final class HomeLiquidGlassTitleView: UIView {
                 + letterD(20.00 + ad, fromHigh: false, tailFlourish: true), 0.28),
         ]
 
-        let shear = 0.19
+        let shear = 0.16
         var segments: [GlassSegmentGPU] = []
         var rawTimes: [Double] = []
         var polylines: [[(CGPoint, CGFloat)]] = []
@@ -854,9 +824,9 @@ final class HomeLiquidGlassTitleView: UIView {
         for (sid, entry) in strokesWithPause.enumerated() {
             clock += entry.1
             let slanted = entry.0.map { ($0.0 + $0.1 * shear, $0.1, $0.2) }
-            let dense = applyCalligraphicWeight(
-                resampleUniform(evalCatmullRom(slanted, samplesPerSeg: 8), step: 0.145),
-                baseR: 0.114
+            let dense = applyMonolineHelloWeight(
+                resampleUniform(evalCatmullRom(slanted, samplesPerSeg: 8), step: 0.140),
+                radius: 0.118
             )
             var poly: [(CGPoint, CGFloat)] = []
             poly.reserveCapacity(dense.count)
@@ -897,7 +867,9 @@ final class HomeLiquidGlassTitleView: UIView {
         )
     }
 
-    // MARK: - Embedded Metal Shading Language (3D smin SDF Liquid Glass + Snell RGB Dispersion)
+    // MARK: - Embedded Metal Shading Language (V188 #2: Pure Transparent Monochrome Liquid Glass)
+    // Strictly neutral R == G == B optics: ZERO rainbow iridescence, ZERO blue/green tint,
+    // crystal-clear see-through core with crisp sculpted refractive bevel rim & studio speculars.
 
     private static let metalShaderSource = """
     #include <metal_stdlib>
@@ -963,7 +935,7 @@ final class HomeLiquidGlassTitleView: UIView {
         float dBest = 10.0;
         int bestSid = -1;
         int bestIdx = -999;
-        const float kBlend = 0.058;
+        const float kBlend = 0.052;
 
         for (uint i = 0; i < bin.count; i++) {
             GlassSegment g = segs[indices[bin.start + i]];
@@ -992,24 +964,18 @@ final class HomeLiquidGlassTitleView: UIView {
         return dBest;
     }
 
-    static inline float3 sampleAmbientEnv(float2 uv, bool dark) {
-        float ux = clamp(uv.x, 0.0, 1.0);
+    static inline float sampleNeutralStudio(float2 uv, float3 N, bool dark) {
+        // Pure monochrome studio dome (soft overhead light strip + subtle neutral horizon).
         float uy = clamp(uv.y, 0.0, 1.0);
-        float g1 = exp(-((ux - 0.23) * (ux - 0.23) / 0.052 + (uy - 0.48) * (uy - 0.48) / 0.26));
-        float g2 = exp(-((ux - 0.52) * (ux - 0.52) / 0.062 + (uy - 0.52) * (uy - 0.52) / 0.28));
-        float g3 = exp(-((ux - 0.79) * (ux - 0.79) / 0.052 + (uy - 0.44) * (uy - 0.44) / 0.25));
+        float skyBand = smoothstep(-0.35, 0.72, N.y);
+        float softWindow = exp(-pow(N.x * 1.4 + 0.35, 2.0) * 2.2) * smoothstep(0.05, 0.85, N.y);
         if (dark) {
-            float3 base = float3(0.118, 0.140, 0.132) + float3(0.028, 0.032, 0.024) * (1.0 - ux);
-            return clamp(base
-                + g1 * float3(0.16, 0.36, 0.24)
-                + g2 * float3(0.20, 0.32, 0.38)
-                + g3 * float3(0.25, 0.37, 0.28), 0.0, 1.0);
+            float base = mix(0.09, 0.14, 1.0 - uy);
+            return clamp(base + skyBand * 0.24 + softWindow * 0.28, 0.0, 1.0);
         } else {
-            float3 col = float3(0.992 - 0.012 * uy, 0.996 - 0.008 * uy, 0.994 - 0.010 * uy);
-            col = mix(col, float3(0.30, 0.72, 0.50), 0.24 * g1);
-            col = mix(col, float3(0.34, 0.66, 0.88), 0.22 * g2);
-            col = mix(col, float3(0.40, 0.76, 0.56), 0.22 * g3);
-            return clamp(col, 0.0, 1.0);
+            float base = mix(0.985, 0.945, uy);
+            float floorBand = smoothstep(0.15, -0.82, N.y);
+            return clamp(base + skyBand * 0.05 + softWindow * 0.06 - floorBand * 0.26, 0.0, 1.0);
         }
     }
 
@@ -1024,105 +990,99 @@ final class HomeLiquidGlassTitleView: UIView {
         bool dark = (u.isDark != 0);
 
         float d = evalSDF(wPos, u, segs, bins, indices);
-        // Fast reject pixels completely outside both glass stroke and drop shadow reach.
         if (d > 0.42) {
             return float4(0.0);
         }
 
-        // Soft grounded drop shadow + translucent caustic gleam right below tube
-        float2 shadowPos = float2(wPos.x - 0.025, wPos.y + 0.095);
+        // Grounded neutral drop shadow + subtle pure-white focused caustic under the glass tube.
+        float2 shadowPos = float2(wPos.x - 0.020, wPos.y + 0.088);
         float ds = evalSDF(shadowPos, u, segs, bins, indices);
-        float shDist = max(0.0, ds + 0.025);
-        float shAlpha = exp(-(shDist * shDist) / (0.125 * 0.125)) * (dark ? 0.46 : 0.19);
-        float caustic = exp(-((ds + 0.048) * (ds + 0.048)) / (0.036 * 0.036)) * (dark ? 0.07 : 0.09);
+        float shDist = max(0.0, ds + 0.024);
+        float shAlpha = exp(-(shDist * shDist) / (0.118 * 0.118)) * (dark ? 0.44 : 0.14);
+        float caustic = exp(-((ds + 0.046) * (ds + 0.046)) / (0.032 * 0.032)) * (dark ? 0.08 : 0.14);
 
-        float3 shColor = dark
-            ? float3(0.02, 0.04, 0.035) * shAlpha + float3(0.38, 0.74, 0.62) * caustic
-            : float3(0.11, 0.19, 0.17) * shAlpha;
-        float outAlpha = clamp(shAlpha + caustic * 0.35, 0.0, 1.0);
-        float3 outPremul = shColor;
+        float shLuma = dark ? 0.0 : 0.06;
+        float outAlpha = clamp(shAlpha + caustic * 0.25, 0.0, 1.0);
+        float3 outPremul = float3(shLuma * shAlpha + (dark ? 0.85 : 1.0) * caustic * 0.25);
 
-        float aa = clamp(0.5 - d / (u.pxSize * 1.30), 0.0, 1.0);
+        float aa = clamp(0.5 - d / (u.pxSize * 1.25), 0.0, 1.0);
         if (aa > 0.001) {
-            // Exact symmetric 4-tap analytical SDF gradient -> mirror-smooth normals!
-            float eps = max(0.0025, u.pxSize * 0.85);
+            float eps = max(0.0022, u.pxSize * 0.85);
             float gx = (evalSDF(wPos + float2(eps, 0.0), u, segs, bins, indices)
                       - evalSDF(wPos - float2(eps, 0.0), u, segs, bins, indices));
             float gy = (evalSDF(wPos + float2(0.0, eps), u, segs, bins, indices)
                       - evalSDF(wPos - float2(0.0, eps), u, segs, bins, indices));
             float2 n2 = float2(gx, gy) / max(1e-5, length(float2(gx, gy)));
 
-            // Smooth optical dome curvature (crystal-clear flatter center, steep refractive bevel rim)
+            // Uniform-radius cylindrical glass dome: crystal-clear flat crown, steep refractive rim.
             float depth = clamp(-d / 0.118, 0.0, 1.0);
             float uRad = 1.0 - depth;
-            float uBevel = pow(uRad, 1.35);
-            float nz = sqrt(max(0.015, 1.0 - uBevel * uBevel * 0.95));
-            float3 N = normalize(float3(n2.x * uBevel * 0.975, n2.y * uBevel * 0.975, nz));
+            float uBevel = pow(uRad, 1.48);
+            float nz = sqrt(max(0.012, 1.0 - uBevel * uBevel * 0.96));
+            float3 N = normalize(float3(n2.x * uBevel * 0.98, n2.y * uBevel * 0.98, nz));
 
-            // Snell RGB chromatic dispersion refraction
             float2 uv = px / max(float2(1.0), u.viewportSize);
-            float disp = 0.068;
-            float rCh = sampleAmbientEnv(uv + float2(-N.x, N.y) * (disp * 0.82), dark).r;
-            float gCh = sampleAmbientEnv(uv + float2(-N.x, N.y) * (disp * 1.00), dark).g;
-            float bCh = sampleAmbientEnv(uv + float2(-N.x, N.y) * (disp * 1.22), dark).b;
-            float3 refr = float3(rCh, gCh, bCh);
+            float env = sampleNeutralStudio(uv + float2(-N.x, N.y) * 0.045, N, dark);
 
-            // Schlick Fresnel + delicate iridescent spectral prism along grazing rim
-            float fres = 0.05 + 0.95 * pow(clamp(1.0 - N.z, 0.0, 1.0), 2.2);
-            float ang = atan2(N.y, N.x);
-            float3 prism = float3(
-                0.62 + 0.38 * cos(ang),
-                0.66 + 0.34 * cos(ang - 2.05),
-                0.68 + 0.32 * cos(ang + 2.05)
-            );
+            // Schlick Fresnel (pure neutral silver-white, zero spectral rainbow)
+            float fres = 0.04 + 0.96 * pow(clamp(1.0 - N.z, 0.0, 1.0), 2.15);
 
-            // Dual studio specular highlights + subtle traveling write-on light sweep
-            float3 l1 = normalize(float3(-0.34, 0.80, 0.49));
+            // Crisp dual neutral studio speculars + traveling pure-white write-on sheen
+            float3 l1 = normalize(float3(-0.32, 0.82, 0.47));
             float3 h1 = normalize(l1 + float3(0.0, 0.0, 1.0));
-            float s1 = pow(max(0.0, dot(N, h1)), 64.0);
-            float s1Soft = pow(max(0.0, dot(N, h1)), 12.0);
+            float s1 = pow(max(0.0, dot(N, h1)), 72.0);
+            float s1Soft = pow(max(0.0, dot(N, h1)), 13.0);
 
-            float3 l2 = normalize(float3(0.44, -0.68, 0.58));
+            float3 l2 = normalize(float3(0.38, -0.74, 0.55));
             float3 h2 = normalize(l2 + float3(0.0, 0.0, 1.0));
-            float s2 = pow(max(0.0, dot(N, h2)), 18.0);
+            float s2 = pow(max(0.0, dot(N, h2)), 20.0);
 
             float sweepX = mix(-0.18, 1.22, u.shimmerPhase);
             float sweepEnv = (u.shimmerPhase > 0.001 && u.shimmerPhase < 0.999)
-                ? exp(-((uv.x - sweepX) * (uv.x - sweepX)) / 0.014) * sin(u.shimmerPhase * 3.14159265) * 0.22
+                ? exp(-((uv.x - sweepX) * (uv.x - sweepX)) / 0.014) * sin(u.shimmerPhase * 3.14159265) * 0.24
                 : 0.0;
 
-            float eg = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-            float3 glass;
-            if (dark) {
-                glass = refr * float3(0.84, 0.92, 0.90)
-                      + (1.0 - eg) * float3(0.03, 0.07, 0.08)
-                      + eg * float3(0.18, 0.21, 0.22)
-                      + fres * (float3(0.58, 0.62, 0.64) + 0.24 * prism)
-                      + (s1 * 1.25 + sweepEnv * (0.45 + fres))
-                      + s1Soft * float3(0.14, 0.16, 0.16)
-                      + s2 * float3(0.26, 0.36, 0.34);
-            } else {
-                float lowerRefract = pow(uRad, 1.85) * clamp(-N.y * 0.55 + 0.65, 0.16, 1.0);
-                float darkLens = 1.0 - 0.34 * lowerRefract;
-                glass = refr * float3(0.93, 0.97, 0.96) * darkLens
-                      + eg * float3(0.15, 0.15, 0.16)
-                      - (1.0 - eg) * float3(0.11, 0.08, 0.07);
-                float pf = 0.20 * fres;
-                glass = mix(glass, float3(0.55, 0.58, 0.60) + float3(0.45, 0.42, 0.40) * prism, pf);
-                glass += (s1 * 0.98 + sweepEnv * (0.38 + s1Soft))
-                       + s1Soft * float3(0.14, 0.15, 0.15)
-                       + s2 * float3(0.16, 0.22, 0.24);
-                float erDist = (d + u.pxSize * 0.85) / (u.pxSize * 1.60);
-                float er = exp(-(erDist * erDist));
-                float rimT = clamp(N.y * 0.55 + 0.45, 0.0, 1.0);
-                float3 rimCol = mix(float3(0.26, 0.36, 0.35), float3(1.0), rimT);
-                glass = mix(glass, rimCol, 0.42 * er);
-            }
-            glass = clamp(glass, 0.0, 1.0);
+            // Hairline bevel edge contour right on the outer perimeter of the glass tube.
+            float erDist = (d + u.pxSize * 0.90) / (u.pxSize * 1.65);
+            float er = exp(-(erDist * erDist));
 
-            // Standard premultiplied Porter-Duff source-over: glass over grounded drop shadow.
-            outPremul = glass * aa + outPremul * (1.0 - aa);
-            outAlpha = aa + outAlpha * (1.0 - aa);
+            float luma;
+            float glassOpacity;
+            if (dark) {
+                float topRim = smoothstep(-0.20, 0.78, N.y);
+                float botRim = smoothstep(0.15, -0.82, N.y);
+                luma = env * 0.72
+                     + fres * mix(0.42, 0.96, topRim)
+                     + s1 * 1.15
+                     + s1Soft * 0.22
+                     + s2 * 0.30
+                     + sweepEnv * (0.48 + fres * 0.6)
+                     + er * mix(0.28, 0.88, topRim)
+                     - botRim * 0.06;
+                // Truly transparent center (~0.34), bright dense glass rim (~0.94)
+                glassOpacity = clamp(0.30 + 0.56 * fres + 0.42 * s1 + 0.16 * s2 + 0.36 * er, 0.0, 0.98);
+            } else {
+                float topRim = smoothstep(-0.15, 0.78, N.y);
+                float lowerRefract = pow(uRad, 1.65) * clamp(-N.y * 0.68 + 0.52, 0.10, 1.0);
+                // Cool-neutral dark internal refraction at bottom rim, luminous pure white crown & top edge
+                float rimShade = mix(0.28, 1.0, topRim);
+                luma = env * (1.0 - 0.40 * lowerRefract)
+                     + topRim * 0.08 * fres
+                     + s1 * 0.95
+                     + s1Soft * 0.16
+                     + s2 * 0.18
+                     + sweepEnv * (0.36 + s1Soft);
+                luma = mix(luma, rimShade, 0.48 * er + 0.18 * fres * (1.0 - topRim));
+                // Genuinely transparent crystal interior (~0.36) so the background breathes through,
+                // crisp refractive bevel edges (~0.92) for effortless high-legibility Liquid Glass!
+                glassOpacity = clamp(0.34 + 0.48 * pow(uRad, 1.45) + 0.38 * lowerRefract
+                                   + 0.40 * s1 + 0.38 * er, 0.0, 0.96);
+            }
+            luma = clamp(luma, 0.0, 1.0);
+            float cov = aa * glassOpacity;
+            // Pure monochrome R == G == B premultiplied Porter-Duff source-over drop shadow.
+            outPremul = float3(luma) * cov + outPremul * (1.0 - cov);
+            outAlpha = cov + outAlpha * (1.0 - cov);
         }
 
         outPremul *= u.tipFadeAlpha;

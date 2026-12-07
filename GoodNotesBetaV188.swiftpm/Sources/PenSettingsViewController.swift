@@ -791,12 +791,8 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
                 self?.edit { $0.setHold(on) }
             }
-            // V187 (#8): Highlighter supports all Draw & Hold shapes + simple Ausfüllen On/Off switch
-            // (snapping/merging strictly only with other highlighter strokes).
-            toggle("An anderen Textmarkern ausrichten", enabled: options.drawAndHold,
-                   value: options.alignShapes) { [weak self] on in
-                self?.edit { $0.alignShapes = on }
-            }
+            // V188 (#4): Highlighter never aligns/snaps to other highlighters or shapes;
+            // expose only Draw & Hold and the simple Ausfüllen On/Off switch.
             toggle("Ausfüllen", enabled: options.drawAndHold,
                    value: options.fill) { [weak self] on in
                 self?.edit {

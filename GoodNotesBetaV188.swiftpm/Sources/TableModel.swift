@@ -892,6 +892,9 @@ enum TableGeometry {
     /// Sticky Notes and note children are excluded; OTHER tables ARE obstacles!
     static func isTableCompatible(_ stroke: InkStroke, excludingTableID: UUID) -> Bool {
         if stroke.id == excludingTableID { return false }
+        // V188 (#19): Locked objects (e.g. locked images / text boxes) are completely invisible
+        // to table collision ("kein Platz mehr") AND never moved/shifted with columns or rows.
+        if stroke.isLocked { return false }
         if stroke.isNote || stroke.noteParent != nil { return false }
         return true
     }
@@ -1008,7 +1011,8 @@ enum TableGeometry {
         var result: [CGRect] = []
         for s in strokes {
             if let tid = tableID, !isTableCompatible(s, excludingTableID: tid) { continue }
-            if tableID == nil && (s.isNote || s.noteParent != nil) { continue }
+            // V188 (#19): Locked objects never act as obstacles even when placing/pasting a new table.
+            if tableID == nil && (s.isNote || s.noteParent != nil || s.isLocked) { continue }
             if let table, ownedCell(of: s, in: table) != nil { continue }
             if let b = strokeBounds(s) { result.append(b) }
         }

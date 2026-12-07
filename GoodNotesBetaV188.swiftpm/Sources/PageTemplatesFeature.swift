@@ -194,20 +194,17 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         case .linedWide: return 9.0
         case .cornell: return 7.0
         case .twoColumn: return 7.0
-        case .threeColumn: return 7.0
+        // V188 (#7): Exact match to `PageTemplateRenderer.draw` (`7.5 * ptsPerMMY` for
+        // threeColumn & meetingNotes, `5.0 mm` major grid for millimeter, `4.5 * sqrt(3)`
+        // for hexagonal, `2.1 * 9.5 = 19.95 mm` for music).
+        case .threeColumn: return 7.5
         case .todo: return 9.0
-        case .meetingNotes: return 9.0
-        case .millimeter: return 1.5
+        case .meetingNotes: return 7.5
+        case .millimeter: return 5.0
         case .storyboard: return 9.0
-        // V158 (P2d): these three DO have a real automatic vertical period —
-        // the blind 10 mm fallback made the default zoom box show ~4 rows
-        // instead of 2 ("zu riesig … keine zwei zeilen sondern vier").
-        // Isometric: diagonal period = sideMM (7 mm). Hexagonal: hexagon
-        // row period = radiusMM * sqrt(3) ≈ 7.8 mm. Music: one stave system
-        // = lineGap * 9.5 ≈ 20 mm.
         case .isometric: return 7.0
-        case .hexagonal: return 7.8
-        case .music: return 20.0
+        case .hexagonal: return 4.5 * sqrt(3.0)
+        case .music: return 2.1 * 9.5
         case .blank, .importedImage: return nil
         }
     }
@@ -1620,6 +1617,9 @@ final class PageTemplateBackgroundView: UIView {
     private var lockedTemplate: PageTemplateDescriptor = .defaultBlankA5
     private var lockedBounds: CGRect = .zero
     private var lastLayoutSize: CGSize = .zero
+    /// V188 (#22): Synchronous backing for imported PDF / image templates so switching active
+    /// page focus NEVER flashes a stale async `CATiledLayer` tile from a previously visited page!
+    private let importedImageView = UIImageView()
 
     var template: PageTemplateDescriptor = .defaultBlankA5 {
         didSet {
@@ -1628,17 +1628,20 @@ final class PageTemplateBackgroundView: UIView {
                 lockedTemplate = template
                 stateLock.unlock()
                 backgroundColor = template.resolvedPaperUIColor
-                // V160: the view is REUSED across focus switches (V159 P5 —
-                // replacing the tiled layer caused the blank-frame flicker),
-                // so a template change must invalidate the tiles in place.
-                // `setNeedsDisplay()` is this codebase's proven mechanism
-                // (the same call drives the bounds/layoutSubviews paths since
-                // V110): the display cycle re-runs `draw(_:)`, which redraws
-                // the new template's tiles over the solid paper-coloured
-                // backing — a seamless swap, no flash. (V159 wrongly called
-                // `CATiledLayer.clearContents()`, a member that does not
-                // exist — that broke the build.)
-                setNeedsDisplay()
+                if template.pattern == .importedImage,
+                   let img = PageTemplateImageCache.shared.image(for: template.importedImageID) {
+                    importedImageView.image = img
+                    importedImageView.frame = bounds
+                    importedImageView.isHidden = false
+                    layer.contents = nil
+                } else {
+                    importedImageView.image = nil
+                    importedImageView.isHidden = true
+                    // Drop any cached tiles belonging to the previously visited page
+                    // immediately so the old page's image/grid never flashes during async redraw.
+                    layer.contents = nil
+                    setNeedsDisplay()
+                }
             }
         }
     }
@@ -1676,6 +1679,11 @@ final class PageTemplateBackgroundView: UIView {
             tiled.levelsOfDetailBias = 5
             tiled.tileSize = CGSize(width: 512, height: 512)
         }
+        importedImageView.contentMode = .scaleToFill
+        importedImageView.isUserInteractionEnabled = false
+        importedImageView.isHidden = true
+        importedImageView.isOpaque = true
+        addSubview(importedImageView)
         stateLock.lock()
         lockedBounds = bounds
         stateLock.unlock()
@@ -1693,11 +1701,14 @@ final class PageTemplateBackgroundView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if !importedImageView.isHidden {
+            importedImageView.frame = bounds
+        }
         stateLock.lock()
         lockedBounds = bounds
         stateLock.unlock()
-        if abs(bounds.width - lastLayoutSize.width) > 0.5 ||
-           abs(bounds.height - lastLayoutSize.height) > 0.5 {
+        if importedImageView.isHidden && (abs(bounds.width - lastLayoutSize.width) > 0.5 ||
+           abs(bounds.height - lastLayoutSize.height) > 0.5) {
             lastLayoutSize = bounds.size
             setNeedsDisplay()
         }
@@ -1710,6 +1721,12 @@ final class PageTemplateBackgroundView: UIView {
         let pageBounds = lockedBounds
         stateLock.unlock()
         guard pageBounds.width > 0.5, pageBounds.height > 0.5 else { return }
+        if tpl.pattern == .importedImage,
+           PageTemplateImageCache.shared.image(for: tpl.importedImageID) != nil {
+            ctx.setFillColor(tpl.resolvedPaperUIColor.cgColor)
+            ctx.fill(rect)
+            return
+        }
         PageTemplateRenderer.draw(template: tpl, in: ctx, frame: pageBounds)
     }
 }

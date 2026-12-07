@@ -1303,6 +1303,11 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     private var scrubMaxUndoReachable: Int = 0
     private var scrubMaxRedoReachable: Int = 0
     private var scrubSignedStep: Int = 0
+    /// V188 (#11): Track brief zero-step undo scrubs so an accidental micro-drag during
+    /// a quick Undo tap still performs a normal 1-step Undo instead of doing nothing.
+    private var scrubEverMovedStep: Bool = false
+    private var scrubBeganTimestamp: CFTimeInterval = 0
+    private var scrubBeganWithPencil: Bool = false
     private var scrubRawSignedAngle: CGFloat = 0
     private var scrubSignedAngle: CGFloat = 0
     private var scrubLastTouchAngle: CGFloat = 0
@@ -1458,8 +1463,8 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             guard let self, self.canUndo else { return }
             self.onUndo?(wasPencil)
         }
-        undoScrubButton.onScrubMove = { [weak self] startPt, currentPt, _ in
-            self?.handleUndoScrubMove(start: startPt, current: currentPt)
+        undoScrubButton.onScrubMove = { [weak self] startPt, currentPt, wasPencil in
+            self?.handleUndoScrubMove(start: startPt, current: currentPt, wasPencil: wasPencil)
         }
         undoScrubButton.onScrubEnd = { [weak self] cancelled in
             self?.handleUndoScrubEnd(cancelled: cancelled)
@@ -2858,10 +2863,13 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - V97 (#12): Bidirectional 1:1 Circular Undo/Redo History Scrubbing
 
-    private func handleUndoScrubMove(start: CGPoint, current: CGPoint) {
+    private func handleUndoScrubMove(start: CGPoint, current: CGPoint, wasPencil: Bool = false) {
         let geo = arcGeometry()
         if !isHistoryScrubbing {
             if scrubDidIgnoreZeroDrag { return }
+            scrubEverMovedStep = false
+            scrubBeganTimestamp = CACurrentMediaTime()
+            scrubBeganWithPencil = wasPencil
             guard undoCount > 0 || redoCount > 0 else {
                 scrubDidIgnoreZeroDrag = true
                 undoScrubButton.isHighlighted = false
@@ -2995,6 +3003,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
                 min(scrubMaxRedoReachable, Int((scrubSignedAngle / anglePerStep).rounded())))
             if initialSignedStep != scrubSignedStep {
                 scrubSignedStep = initialSignedStep
+                if initialSignedStep != 0 { scrubEverMovedStep = true }
                 updateHistoryScrubVisuals(using: geo)
                 onHistoryScrubChanged?(abs(initialSignedStep), initialSignedStep > 0)
             }
@@ -3022,6 +3031,7 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         let didStepChange = (targetSignedStep != scrubSignedStep)
         if didStepChange {
             scrubSignedStep = targetSignedStep
+            if targetSignedStep != 0 { scrubEverMovedStep = true }
             onHistoryScrubChanged?(abs(targetSignedStep), targetSignedStep > 0)
         }
         updateHistoryScrubVisuals(using: geo, elasticSnap: didStepChange)
@@ -3074,7 +3084,12 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     private func handleUndoScrubEnd(cancelled: Bool) {
         let wasScrubbing = isHistoryScrubbing
+        let everStepped = scrubEverMovedStep
+        let finalStep = scrubSignedStep
+        let elapsed = CACurrentMediaTime() - scrubBeganTimestamp
+        let wasPencil = scrubBeganWithPencil
         scrubDidIgnoreZeroDrag = false
+        scrubEverMovedStep = false
         guard wasScrubbing else { return }
 
         isHistoryScrubbing = false
@@ -3082,6 +3097,13 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         scrubRawSignedAngle = 0
         scrubSignedAngle = 0
         onHistoryScrubEnded?(cancelled)
+
+        // V188 (#11): If the user only briefly touched & nudged Undo without ever crossing
+        // into a single scrub step (`< 0.36 s`, `0` steps dragged), treat the release as a
+        // normal 1-step Undo tap so slight jitter while clicking never drops the Undo!
+        if !cancelled && !everStepped && finalStep == 0 && elapsed < 0.36 && canUndo {
+            onUndo?(wasPencil)
+        }
 
         let geo = arcGeometry()
         let theta0 = geo.buttonAngles[0]

@@ -1211,7 +1211,10 @@ enum DynamicCurveGeometry {
                                     endStyle: FormsArrowheadStyle) -> [CGPoint] {
         guard points.count >= 2,
               startStyle == .filled || endStyle == .filled else { return points }
-        let trim = max(4.0, lineWidth * 2.0)
+        // V188 (#12): Scale shaft trim strictly with `headLen` (no 4.0 pt floor!) so dynamic
+        // curves & corner elbows below 0.2 mm ALWAYS stay seamlessly connected to filled arrowheads.
+        let headLen = max(1.6, lineWidth * 3.15)
+        let trim = headLen * 0.58
         var pts = points
         if startStyle == .filled {
             pts = trimLeading(pts, by: trim)

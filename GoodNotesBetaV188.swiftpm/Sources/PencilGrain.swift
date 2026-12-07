@@ -52,11 +52,11 @@ enum PencilGrain {
     /// strong; only a real press now reaches full pigment. Preview and pressed
     /// output stay identical because every surface shares this one gate.
     static func pressureVisibilityGate(_ strength: CGFloat) -> CGFloat {
-        let t = max(0, min(1, (strength - 0.02) / 0.56))
+        let t = max(0, min(1, (strength - 0.01) / 0.50))
         let smooth = t * t * (3 - 2 * t)
-        // V187 (#9): Lift unpressed baseline slightly so more graphite/wax particles
-        // are visibly deposited during normal light strokes while preserving firm-press peak.
-        return 0.49 + 0.51 * smooth
+        // V187 (#9) / V188 (#6): Higher baseline so noticeably more crisp graphite/wax
+        // particles are deposited across light and medium strokes while preserving pressure range.
+        return 0.64 + 0.36 * smooth
     }
 
     struct StampMetrics {
@@ -94,25 +94,14 @@ enum PencilGrain {
         // when tilted.
         let heavyT = max(0, min(1, (strength - 0.45) / 0.55))
         let heavyPress = heavyT * heavyT * (3 - 2 * heavyT)
-        let uprightAlpha = 0.45 + (0.51 + 0.04 * heavyPress) * pow(strength, 0.62)
-        let tiltAttenuation = 0.28 * (1.0 - 0.78 * heavyPress)
-        let maxAlpha: CGFloat = 0.96 + 0.04 * heavyPress
-        let alpha = min(maxAlpha, max(0.24, uprightAlpha * (1.0 - tiltAttenuation * tilt)))
+        let uprightAlpha = 0.54 + (0.42 + 0.04 * heavyPress) * pow(strength, 0.56)
+        let tiltAttenuation = 0.24 * (1.0 - 0.80 * heavyPress)
+        let maxAlpha: CGFloat = 0.97 + 0.03 * heavyPress
+        let alpha = min(maxAlpha, max(0.32, uprightAlpha * (1.0 - tiltAttenuation * tilt)))
             * pressureVisibilityGate(strength)
-        // V159 (P7): thin leads show MORE open paper between the wax
-        // particles — the same direction as the Metal shader's thin-lead
-        // wax floor. The hover preview (and every CG grain surface) reads
-        // like a dense Vertigo line on thin Buntstifts otherwise, which is
-        // exactly the reported "Hover-Vorschau weicht vom Zeichnen ab" /
-        // "zu wenig Freiraum zwischen den Partikeln bei dünnen Stiften".
-        // `densityLevel` only feeds the CG tooth masks — the Metal path uses
-        // the shader's own lead-width floor, so this cannot double-apply.
-        // Same reference scale as the Metal shader: the Buntstift range is
-        // 0.1-2.0 mm (0.49-9.73 canonical units); thin leads open up, leads
-        // >= ~1.5 mm are untouched.
         let thinLead = max(0, min(1, (7.0 - diameter) / 5.5))
-        let thinBoost = 1.0 - 0.14 * thinLead
-        let toothFill = max(0, min(1, (0.61 + 0.39 * pow(strength, 0.72)) * (1.0 - 0.11 * tilt) * thinBoost))
+        let thinBoost = 1.0 - 0.07 * thinLead
+        let toothFill = max(0, min(1, (0.74 + 0.26 * pow(strength, 0.66)) * (1.0 - 0.08 * tilt) * thinBoost))
         let level = min(densityLevelCount - 1,
                         max(0, Int((toothFill * CGFloat(densityLevelCount - 1)).rounded())))
         return StampMetrics(majorRadius: majorRadius, minorRadius: minorRadius,
@@ -218,17 +207,18 @@ enum PencilGrain {
 
         for level in 0..<densityLevelCount {
             let t = Double(level) / Double(max(1, densityLevelCount - 1))
-            // Crisp stippled wax grain that stays granular with visible white paper pores
-            // even at maximum pressure (never turns into a solid Fineliner fill).
-            let threshold = 0.56 - 0.30 * pow(t, 0.85)
-            let softness = 0.24 - 0.08 * t
+            // V188 (#6): Lower tooth threshold slightly so noticeably more fine crisp
+            // graphite/wax particles appear across every density level while keeping
+            // distinct white paper pores (never turning into a solid Fineliner fill).
+            let threshold = 0.47 - 0.29 * pow(t, 0.85)
+            let softness = 0.21 - 0.07 * t
             var bytes = [UInt8](repeating: 255, count: size * size)
             for idx in 0..<(size * size) {
                 let tooth = field[idx]
-                let ramp = max(0.0, min(1.0, (tooth - threshold) / max(0.06, softness)))
-                let tonal = pow(ramp, 0.88)
-                let fiberMod = 0.72 + 0.28 * fiber[idx]
-                let coverage = max(0.0, min(0.92, tonal * (0.56 + 0.40 * t) * fiberMod))
+                let ramp = max(0.0, min(1.0, (tooth - threshold) / max(0.055, softness)))
+                let tonal = pow(ramp, 0.82)
+                let fiberMod = 0.76 + 0.24 * fiber[idx]
+                let coverage = max(0.0, min(0.94, tonal * (0.66 + 0.32 * t) * fiberMod))
                 bytes[idx] = UInt8(255 - Int((coverage * 255.0).rounded()))
             }
             if let image = makeImageMask(width: size, height: size, bytes: bytes, interpolate: true) {
