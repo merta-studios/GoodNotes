@@ -968,13 +968,29 @@ enum PassivePageRenderer {
             for pt in allPoints.dropFirst() { outlinePath.addLine(to: pt) }
             outlinePath.closeSubpath()
             if appearance.fillOpacity > 0.001 {
-                let effFill: CGFloat = stroke.tool == .highlighter
-                    ? min(0.42, max(0.24, CGFloat(appearance.markerOpacity) * 0.48))
-                    : CGFloat(appearance.fillOpacity)
                 ctx.saveGState()
-                ctx.addPath(outlinePath)
-                ctx.setFillColor(color.withAlphaComponent(effFill).cgColor)
-                ctx.fillPath()
+                if stroke.tool == .highlighter {
+                    let outlineAlpha = CGFloat(max(0.05, 0.35 * appearance.markerOpacity))
+                    let effFill = min(0.32, max(0.14, outlineAlpha * 0.62))
+                    if !appearance.hideOutline, width > 0.2 {
+                        let clipOuter = outlinePath.boundingBoxOfPath.insetBy(dx: -width * 2 - 4, dy: -width * 2 - 4)
+                        let strokedOutline = outlinePath.copy(
+                            strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 2)
+                        let mask = CGMutablePath()
+                        mask.addRect(clipOuter)
+                        mask.addPath(strokedOutline)
+                        ctx.addPath(mask)
+                        ctx.clip(using: .evenOdd)
+                    }
+                    ctx.setBlendMode(.multiply)
+                    ctx.addPath(outlinePath)
+                    ctx.setFillColor(color.withAlphaComponent(effFill).cgColor)
+                    ctx.fillPath()
+                } else {
+                    ctx.addPath(outlinePath)
+                    ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                    ctx.fillPath()
+                }
                 ctx.restoreGState()
             }
             if !appearance.hideOutline {
@@ -1108,13 +1124,31 @@ enum PassivePageRenderer {
         // Optional closed shape fill
         if let shape = stroke.shape, shape.isClosed, appearance.fillOpacity > 0.001,
            let fillPath = shape.fillCGPath(in: frame) {
-            let effFill: CGFloat = stroke.tool == .highlighter
-                ? min(0.42, max(0.24, CGFloat(appearance.markerOpacity) * 0.48))
-                : CGFloat(appearance.fillOpacity)
             ctx.saveGState()
-            ctx.addPath(fillPath)
-            ctx.setFillColor(color.withAlphaComponent(effFill).cgColor)
-            ctx.fillPath()
+            if stroke.tool == .highlighter {
+                // V188 (#4): Uniform translucent Multiply fill clipped OUTSIDE the outline stroke
+                // so the inner half of the border never doubles in opacity.
+                let outlineAlpha = CGFloat(max(0.05, 0.35 * appearance.markerOpacity))
+                let effFill = min(0.32, max(0.14, outlineAlpha * 0.62))
+                if !(appearance.hideOutline && stroke.isClosedGeometricShape), width > 0.2 {
+                    let clipOuter = fillPath.boundingBoxOfPath.insetBy(dx: -width * 2 - 4, dy: -width * 2 - 4)
+                    let strokedOutline = fillPath.copy(
+                        strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 2)
+                    let mask = CGMutablePath()
+                    mask.addRect(clipOuter)
+                    mask.addPath(strokedOutline)
+                    ctx.addPath(mask)
+                    ctx.clip(using: .evenOdd)
+                }
+                ctx.setBlendMode(.multiply)
+                ctx.addPath(fillPath)
+                ctx.setFillColor(color.withAlphaComponent(effFill).cgColor)
+                ctx.fillPath()
+            } else {
+                ctx.addPath(fillPath)
+                ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                ctx.fillPath()
+            }
             ctx.restoreGState()
         }
 

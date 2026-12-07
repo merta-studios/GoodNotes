@@ -6,7 +6,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV187App: App {
+struct GoodNotesBetaV188App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
@@ -50,6 +50,7 @@ private final class NotebookHostViewController: UIViewController {
         view = rootView
 
         // Keep Home Screen visible at launch.
+        homeScreenView.hostViewController = self
         rootView.addSubview(homeScreenView)
 
         // Editor lives inside a dedicated clip container for the button-emerge zoom transition.

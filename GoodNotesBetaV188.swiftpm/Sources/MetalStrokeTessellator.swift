@@ -1290,8 +1290,12 @@ enum MetalStrokeTessellator {
             let rgba = MetalColorPack.packRGBA8(color, alphaMultiplier: alpha)
             var stencilTris: [MetalSolidVertex] = []
             for poly in polygons { appendConvexFan(poly, rgba8: rgba, to: &stencilTris) }
-            let (fillFan, fillBounds, fillRGBA) = buildOptionalShapeFillFan(
-                stroke: stroke, points: points, color: color
+            // V188 (#4): Route highlighter closed-shape fill through the SAME stencil-protected
+            // True Multiply pass AFTER the outline so border pixels (already stamped with `ref`)
+            // NEVER double-blend with the interior fill and every interior pixel is 100% uniform!
+            let fillBounds = appendHighlighterShapeFillTriangles(
+                stroke: stroke, points: points, color: color,
+                outlineAlpha: alpha, to: &stencilTris
             )
             var bounds = polygonsBounds(polygons).insetBy(dx: -3, dy: -3)
             if !fillBounds.isNull { bounds = bounds.union(fillBounds) }
@@ -1300,7 +1304,6 @@ enum MetalStrokeTessellator {
                 isHighlighter: true,
                 isPredictedTail: isPredictedTail,
                 bounds: bounds,
-                fillFanPositions: fillFan, fillBounds: fillBounds, fillRGBA8: fillRGBA,
                 stencilTriangles: stencilTris
             )
         }
@@ -1432,9 +1435,10 @@ enum MetalStrokeTessellator {
             densePoints = subdivideCatmullRom(curvePoints)
         }
 
-        let (fillFan, fillBounds, fillRGBA) = buildOptionalShapeFillFan(
-            stroke: stroke, points: curvePoints, color: color
-        )
+        let (fillFan, baseFillBounds, fillRGBA): ([SIMD2<Float>], CGRect, UInt32) = isHighlighter
+            ? ([], .null, 0)
+            : buildOptionalShapeFillFan(stroke: stroke, points: curvePoints, color: color)
+        var fillBounds = baseFillBounds
 
         var capsules: [MetalCapsuleInstance] = []
         var stencilTris: [MetalSolidVertex] = []
@@ -1473,6 +1477,17 @@ enum MetalStrokeTessellator {
                     rgba8: rgba,
                     to: &capsules
                 )
+            }
+        }
+        // V188 (#4): Append ear-clipped interior fill AFTER the round highlighter outline inside
+        // the SAME stencil-protected True Multiply pass so outline + interior never double-blend!
+        if isHighlighter {
+            let hlFillBounds = appendHighlighterShapeFillTriangles(
+                stroke: stroke, points: curvePoints, color: color,
+                outlineAlpha: alpha, to: &stencilTris
+            )
+            if !hlFillBounds.isNull {
+                fillBounds = fillBounds.isNull ? hlFillBounds : fillBounds.union(hlFillBounds)
             }
         }
 
@@ -1557,8 +1572,8 @@ enum MetalStrokeTessellator {
             let s = stroke.samples[min(max(0, srcIdx), stroke.samples.count - 1)]
             let rawForce = CGFloat(s.force)
             let effForce = appearance.pencilPressure
-                ? (rawForce > 0.0001 ? rawForce : 0.24)
-                : 0.60
+                ? (rawForce > 0.0001 ? rawForce : 0.30)
+                : 0.68
             let metrics = PencilGrain.stampMetrics(
                 diameter: baseWidth,
                 altitude: max(0.18, min(.pi / 2, CGFloat(s.altitude))),
@@ -1566,8 +1581,11 @@ enum MetalStrokeTessellator {
                 pressureEnabled: appearance.pencilPressure,
                 tiltEnabled: appearance.pencilTilt)
             let gate = PencilGrain.pressureVisibilityGate(metrics.strength)
-            let gatedStrength = metrics.strength * (0.55 + 0.45 * gate)
-            let alphaScale = 0.65 + 0.35 * gate
+            // V188 (#6): Lift effective wax/graphite strength slightly so noticeably more
+            // crisp grain particles appear across all pressures on the Metal canvas too.
+            let boostedStrength = min(1.0, metrics.strength * 0.88 + 0.16)
+            let gatedStrength = boostedStrength * (0.64 + 0.36 * gate)
+            let alphaScale = min(1.0, 0.74 + 0.26 * gate)
             return CrayonSample(
                 major: max(0.75, metrics.majorRadius),
                 minor: max(0.75, metrics.minorRadius),
@@ -2288,6 +2306,117 @@ enum MetalStrokeTessellator {
                 out.append(a1); out.append(b0); out.append(b1)
             }
         }
+    }
+
+    /// V188 (#4): Uniform ear-clipped interior fill for closed Highlighter shapes appended
+    /// directly into the stroke's stencil-protected True Multiply pass AFTER the outline.
+    /// Guarantees zero double-alpha border seams, zero concave fan overlap, and 100% uniform
+    /// color density across the entire filled region.
+    private static func appendHighlighterShapeFillTriangles(
+        stroke: InkStroke,
+        points: [CGPoint],
+        color: UIColor,
+        outlineAlpha: CGFloat,
+        to out: inout [MetalSolidVertex]
+    ) -> CGRect {
+        guard stroke.tool == .highlighter,
+              let shape = stroke.shape,
+              stroke.appearance.fillOpacity > 0.001,
+              [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
+              let first = points.first, let last = points.last,
+              shape.kind != .polyline || hypot(first.x - last.x, first.y - last.y) < 12 else {
+            return .null
+        }
+        // Build deduplicated simple ring (drop closing duplicate & collinear micro-steps).
+        var ring: [CGPoint] = []
+        ring.reserveCapacity(points.count)
+        for p in points {
+            if let prev = ring.last, hypot(p.x - prev.x, p.y - prev.y) < 0.08 { continue }
+            ring.append(p)
+        }
+        if ring.count >= 2, hypot(ring[0].x - ring[ring.count - 1].x, ring[0].y - ring[ring.count - 1].y) < 0.15 {
+            ring.removeLast()
+        }
+        guard ring.count >= 3 else { return .null }
+
+        // Ensure counter-clockwise orientation (`area > 0` in Y-down space).
+        var twiceArea: CGFloat = 0
+        for i in 0..<ring.count {
+            let a = ring[i], b = ring[(i + 1) % ring.count]
+            twiceArea += (a.x * b.y - b.x * a.y)
+        }
+        if abs(twiceArea) < 1e-4 { return .null }
+        if twiceArea < 0 { ring.reverse() }
+
+        let fillAlpha = min(0.56, max(0.30, outlineAlpha * 0.62))
+        let fillRGBA = MetalColorPack.packRGBA8(color, alphaMultiplier: fillAlpha)
+
+        var minX = ring[0].x, maxX = ring[0].x, minY = ring[0].y, maxY = ring[0].y
+        for p in ring {
+            if p.x < minX { minX = p.x }; if p.x > maxX { maxX = p.x }
+            if p.y < minY { minY = p.y }; if p.y > maxY { maxY = p.y }
+        }
+        let bounds = CGRect(x: minX - 2, y: minY - 2, width: (maxX - minX) + 4, height: (maxY - minY) + 4)
+
+        @inline(__always)
+        func cross(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> CGFloat {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        }
+        @inline(__always)
+        func pointInTri(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> Bool {
+            let c1 = cross(a, b, p), c2 = cross(b, c, p), c3 = cross(c, a, p)
+            return c1 >= -1e-5 && c2 >= -1e-5 && c3 >= -1e-5
+        }
+        @inline(__always)
+        func emit(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) {
+            out.append(MetalSolidVertex(position: SIMD2<Float>(Float(a.x), Float(a.y)), rgba8: fillRGBA))
+            out.append(MetalSolidVertex(position: SIMD2<Float>(Float(b.x), Float(b.y)), rgba8: fillRGBA))
+            out.append(MetalSolidVertex(position: SIMD2<Float>(Float(c.x), Float(c.y)), rgba8: fillRGBA))
+        }
+
+        // Fast path for circles/ellipses/rectangles/convex polygons.
+        var isConvex = true
+        for i in 0..<ring.count {
+            let a = ring[i], b = ring[(i + 1) % ring.count], c = ring[(i + 2) % ring.count]
+            if cross(a, b, c) < -1e-4 { isConvex = false; break }
+        }
+        if isConvex {
+            let p0 = ring[0]
+            for i in 1..<(ring.count - 1) { emit(p0, ring[i], ring[i + 1]) }
+            return bounds
+        }
+
+        // Ear-clipping triangulation for arbitrary concave closed highlighter shapes.
+        var idx = Array(0..<ring.count)
+        var guardBudget = idx.count * idx.count + 8
+        var cursor = 0
+        while idx.count > 3 && guardBudget > 0 {
+            guardBudget -= 1
+            let n = idx.count
+            let prev = ring[idx[(cursor + n - 1) % n]]
+            let curr = ring[idx[cursor % n]]
+            let next = ring[idx[(cursor + 1) % n]]
+            if cross(prev, curr, next) > 1e-5 {
+                var containsOther = false
+                for k in 0..<n {
+                    let ki = idx[k]
+                    if ki == idx[(cursor + n - 1) % n] || ki == idx[cursor % n] || ki == idx[(cursor + 1) % n] { continue }
+                    if pointInTri(ring[ki], prev, curr, next) { containsOther = true; break }
+                }
+                if !containsOther {
+                    emit(prev, curr, next)
+                    idx.remove(at: cursor % n)
+                    cursor = cursor % max(1, idx.count)
+                    continue
+                }
+            }
+            cursor = (cursor + 1) % n
+        }
+        if idx.count >= 3 {
+            let p0 = ring[idx[0]]
+            for i in 1..<(idx.count - 1) { emit(p0, ring[idx[i]], ring[idx[i + 1]]) }
+        }
+        return bounds
     }
 
     private static func buildOptionalShapeFillFan(

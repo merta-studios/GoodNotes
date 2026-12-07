@@ -40,9 +40,20 @@ enum StylusSensitivity: String, CaseIterable {
     /// (sometimes 25.4 pt on firm tilt), while resting palms exceed 30+ pt.
     var maxCapacitiveStylusRadius: CGFloat {
         switch self {
-        case .low: return 16.5
-        case .medium: return 23.0
-        case .high: return 29.0
+        case .low: return 32.0
+        case .medium: return 40.0
+        case .high: return 48.0
+        }
+    }
+
+    /// V188 (#1): Palm rejection radius threshold paired with sensitivity so wide
+    /// soft-rubber ~10€ capacitive styli (20–38 pt on iPad digitizers) are NEVER
+    /// misclassified as palms (real palms report ~50–95+ pt).
+    var minCapacitivePalmRadius: CGFloat {
+        switch self {
+        case .low: return 42.0
+        case .medium: return 48.0
+        case .high: return 56.0
         }
     }
 }
@@ -206,7 +217,9 @@ enum CapacitiveTouchClassifier {
     }
     /// Touch radius threshold (in pt) at or above which a `.direct` contact is
     /// treated as a palm / heel of hand and rejected from both drawing and panning.
-    static let minPalmRadius: CGFloat = 32.0
+    static var minPalmRadius: CGFloat {
+        AppSettingsStore.shared.stylusSensitivity.minCapacitivePalmRadius
+    }
 
     static func classify(_ touch: UITouch,
                          allTouches: Set<UITouch>? = nil,
@@ -218,31 +231,31 @@ enum CapacitiveTouchClassifier {
         if let activeStylusTouch, activeStylusTouch === touch {
             return .stylus
         }
+        let palmR = minPalmRadius
         let radius = touch.majorRadius
         let effectiveLowerBound = max(0, radius - touch.majorRadiusTolerance)
-        if radius >= minPalmRadius || effectiveLowerBound >= 28.0 {
+        if radius >= palmR || effectiveLowerBound >= palmR - 5.0 {
             return .palm
         }
-        // If a capacitive stylus stroke is already underway, any secondary `.direct`
-        // touch (such as a resting palm or accidental knuckle) is rejected as palm.
+        let activeNonPalmCount = (allTouches ?? [touch]).filter { t in
+            t.type == .direct &&
+            t.phase != .ended && t.phase != .cancelled &&
+            t.majorRadius < palmR &&
+            max(0, t.majorRadius - t.majorRadiusTolerance) < palmR - 5.0
+        }.count
+        if activeNonPalmCount >= 2 {
+            // V188 (#1): Two or more finger-sized touches are ALWAYS a 2-finger pinch/pan gesture!
+            return .finger
+        }
+        // If a capacitive stylus stroke is already underway and a palm/knuckle arrives without
+        // forming a 2-finger nav pair, reject it as palm.
         if activeStylusTouch != nil {
             return .palm
         }
-        let nonPalmDirectCount = (allTouches ?? [touch]).filter { t in
-            t.type == .direct &&
-            t.phase != .ended && t.phase != .cancelled &&
-            t.majorRadius < minPalmRadius &&
-            max(0, t.majorRadius - t.majorRadiusTolerance) < 28.0
-        }.count
-        if nonPalmDirectCount >= 2 {
-            // Two or more finger-sized touches are a pinch/pan gesture.
-            return .finger
-        }
-        // V187 (#5): When `stylusInputMode == .otherStylus` (Apple Pencil explicitly disconnected),
-        // also accept `radius == 0` (initial touch packets / active EMR-like cheap styli before
-        // UIKit populates majorRadius) or `effectiveLowerBound <= maxStylusRadius` so a single
-        // ~10 EUR cheap stylus is ALWAYS recognized as a stylus rather than panning as a finger!
-        if radius <= maxStylusRadius || effectiveLowerBound <= maxStylusRadius * 0.88 {
+        // V188 (#1): When Apple Pencil is explicitly disconnected (`stylusInputMode == .otherStylus`),
+        // treat any solitary non-palm contact up to `maxStylusRadius` (including ~10 EUR rubber/mesh/disc
+        // styli that flatten to 25–38 pt on iPad digitizers, plus `radius == 0` initial packets) as `.stylus`.
+        if radius <= maxStylusRadius || effectiveLowerBound <= maxStylusRadius {
             return .stylus
         }
         return .finger

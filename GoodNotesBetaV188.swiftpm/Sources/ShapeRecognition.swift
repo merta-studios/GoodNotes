@@ -561,8 +561,14 @@ enum ShapeRecognition {
     /// Snaps recognized Draw & Hold lines, rectangles, ovals, and individual
     /// polyline segments to exact 90° horizontal/vertical angles when close.
     static func snapRightAngles(_ shape: InkShape,
-                                thresholdDegrees: CGFloat = 8) -> InkShape {
-        let threshold = thresholdDegrees * .pi / 180
+                                thresholdDegrees: CGFloat = 8,
+                                pageWidth: CGFloat = 720,
+                                maxEndpointSnapPoints: CGFloat = 11.5) -> InkShape {
+        // V188 (#10): Snap based on physical endpoint distance to the snapped axis/ray
+        // rather than a raw angle alone so long lines don't snap far more aggressively
+        // than short lines! Cap angular fallback at `thresholdDegrees` for tiny strokes.
+        let maxAngle = thresholdDegrees * .pi / 180
+        let safePageW = max(120, pageWidth)
         let quarter = CGFloat.pi / 2
         var result = shape
         switch shape.kind {
@@ -574,7 +580,9 @@ enum ShapeRecognition {
             let angle = atan2(dy, dx)
             let step = Int((angle / quarter).rounded())
             let snapped = CGFloat(step) * quarter
-            if abs(atan2(sin(angle - snapped), cos(angle - snapped))) <= threshold {
+            let delta = abs(atan2(sin(angle - snapped), cos(angle - snapped)))
+            let perpDistPt = length * sin(delta) * safePageW
+            if perpDistPt <= maxEndpointSnapPoints && delta <= maxAngle {
                 if abs(step) % 2 == 0 {
                     result.end = CGPoint(x: shape.end.x, y: shape.start.y)
                 } else {
@@ -587,11 +595,13 @@ enum ShapeRecognition {
             guard corners.count == 4 else { return shape }
             let dx = corners[1].x - corners[0].x
             let dy = (corners[1].y - corners[0].y) * aspect
-            guard hypot(dx, dy) > 0.0005 else { return shape }
+            let edgeLen = hypot(dx, dy)
+            guard edgeLen > 0.0005 else { return shape }
             let angle = atan2(dy, dx)
             let snapped = (angle / quarter).rounded() * quarter
             let delta = atan2(sin(snapped - angle), cos(snapped - angle))
-            guard abs(delta) <= threshold * 1.15 else { return shape }
+            let perpDistPt = edgeLen * sin(abs(delta)) * safePageW
+            guard perpDistPt <= maxEndpointSnapPoints * 1.25 && abs(delta) <= maxAngle * 1.15 else { return shape }
             let cx = corners.reduce(CGFloat(0)) { $0 + $1.x } / 4
             let cy = corners.reduce(CGFloat(0)) { $0 + $1.y } / 4
             let c = cos(delta), s = sin(delta)
@@ -608,7 +618,10 @@ enum ShapeRecognition {
         case .ellipse:
             let snapped = (shape.rotation / quarter).rounded() * quarter
             let delta = abs(atan2(sin(shape.rotation - snapped), cos(shape.rotation - snapped)))
-            if delta <= threshold * 1.15 {
+            let radius = max(0.01, max(abs(shape.end.x - shape.start.x),
+                                       abs(shape.end.y - shape.start.y) * aspect) * 0.5)
+            let arcDistPt = radius * sin(delta) * safePageW
+            if arcDistPt <= maxEndpointSnapPoints * 1.25 && delta <= maxAngle * 1.15 {
                 result.rotation = snapped
             }
             return result
@@ -623,11 +636,14 @@ enum ShapeRecognition {
                 let a = verts[i], b = verts[i + 1]
                 let dx = b.x - a.x
                 let dy = (b.y - a.y) * aspect
-                guard hypot(dx, dy) > 0.008 else { continue }
+                let segLen = hypot(dx, dy)
+                guard segLen > 0.008 else { continue }
                 let angle = atan2(dy, dx)
                 let step = Int((angle / quarter).rounded())
                 let snapped = CGFloat(step) * quarter
-                if abs(atan2(sin(angle - snapped), cos(angle - snapped))) <= threshold {
+                let delta = abs(atan2(sin(angle - snapped), cos(angle - snapped)))
+                let perpDistPt = segLen * sin(delta) * safePageW
+                if perpDistPt <= maxEndpointSnapPoints && delta <= maxAngle {
                     if abs(step) % 2 == 0 {
                         verts[i + 1] = CGPoint(x: b.x, y: a.y)
                     } else {
@@ -700,11 +716,18 @@ enum ShapeRecognition {
         let start = pagePoint(points[0]), end = pagePoint(points[points.count - 1])
         var pathLength: CGFloat = 0
         for i in 1..<points.count { pathLength += distance(points[i], points[i - 1]) }
-        let trimmed = trimClosedOvershoot(points, size: size)
+        let rawEndDist = distance(points[0], points[points.count - 1])
+        // V188 (#5): Only recognize a closed shape when the user actually meets / snaps right
+        // at the starting point (tight physical radius ~18 pt, capped relative to shape size),
+        // never when ending noticeably beside the start point!
+        let maxCloseDist = min(size * 0.20, max(12.0, min(20.0, size * pageWidth * 0.16)) / pageWidth)
+        let trimmed = rawEndDist <= maxCloseDist * 1.45
+            ? trimClosedOvershoot(points, size: size)
+            : points
         let closureDist = distance(trimmed[0], trimmed[trimmed.count - 1])
         let closed = trimmed.count >= 8 && min(maxX - minX, maxY - minY) * pageWidth > 14 &&
                      pathLength > size * 1.65 &&
-                     closureDist < size * 0.44
+                     closureDist <= maxCloseDist
         let tolerance = max(2.5 / pageWidth, size * 0.018)
         if closed {
             // V100 (#2): Scale-invariant physical geometry classifier:

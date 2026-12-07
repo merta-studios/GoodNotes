@@ -4209,6 +4209,15 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
     private let headerDivider = UIView()
     private var formatCards: [ExportFormatOptionCard] = []
     private var selectedFormat: ExportFormatOption = AppSettingsStore.shared.selectedExportFormat
+    /// V188 (#20): Re-entrancy guard preventing checkmark spam from spawning parallel exports.
+    private var isExportInProgress = false
+
+    func setExportInProgress(_ running: Bool) {
+        isExportInProgress = running
+        confirmButton.isEnabled = !running
+        confirmButton.alpha = running ? 0.55 : 1.0
+        closeButton.isEnabled = !running
+    }
 
     private let infoGroupContainer = UIView()
     private let selectedPagesRow = UIView()
@@ -4649,6 +4658,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
     }
 
     @objc private func confirmButtonTapped() {
+        guard !isExportInProgress else { return }
         onInteraction?(confirmButton, confirmButton.wasPressedByPencil)
         let rawName = fileNameField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let request = ExportJobRequest(
@@ -4657,6 +4667,9 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
             keepTemplate: keepTemplateSwitch.isOn,
             asZip: asZipSwitch.isOn,
             pageCount: selectedPageCount)
+        if selectedFormat == .pdf || selectedFormat == .image {
+            setExportInProgress(true)
+        }
         onConfirm?(request)
     }
 }
