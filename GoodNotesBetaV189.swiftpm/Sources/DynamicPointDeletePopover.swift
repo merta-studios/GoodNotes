@@ -561,7 +561,7 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
 
         newWindowButton.setLabel("In neuem Fenster öffnen")
         newWindowButton.setLeadingIcon(scaledBlattwerkIcon(
-            "B03OpenInNewWindowGreen", fallbackSymbol: "macwindow.badge.plus", color: AppTheme.penSelection))
+            "B01OpenInNewWindowGreen", fallbackSymbol: "macwindow.badge.plus", color: AppTheme.penSelection))
         newWindowButton.usesFullPillCorners = false
         newWindowButton.customCornerRadius = 20
         newWindowButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]

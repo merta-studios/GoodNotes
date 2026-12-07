@@ -52,11 +52,11 @@ enum PencilGrain {
     /// strong; only a real press now reaches full pigment. Preview and pressed
     /// output stay identical because every surface shares this one gate.
     static func pressureVisibilityGate(_ strength: CGFloat) -> CGFloat {
-        let t = max(0, min(1, (strength - 0.01) / 0.50))
+        let t = max(0, min(1, (strength - 0.01) / 0.46))
         let smooth = t * t * (3 - 2 * t)
-        // V187 (#9) / V188 (#6): Higher baseline so noticeably more crisp graphite/wax
-        // particles are deposited across light and medium strokes while preserving pressure range.
-        return 0.64 + 0.36 * smooth
+        // V189 (#5): Keep light touches crisp and granular while letting firm pressing
+        // smoothly unlock noticeably richer pigment visibility (without looking overdone).
+        return 0.62 + 0.38 * smooth
     }
 
     struct StampMetrics {
@@ -92,16 +92,18 @@ enum PencilGrain {
         // V167: Keep light/zero-pressure baseline untouched (`heavyPress == 0` for
         // strength <= 0.45) while letting firm pressure build full opaque wax even
         // when tilted.
-        let heavyT = max(0, min(1, (strength - 0.45) / 0.55))
+        let heavyT = max(0, min(1, (strength - 0.34) / 0.56))
         let heavyPress = heavyT * heavyT * (3 - 2 * heavyT)
-        let uprightAlpha = 0.54 + (0.42 + 0.04 * heavyPress) * pow(strength, 0.56)
-        let tiltAttenuation = 0.24 * (1.0 - 0.80 * heavyPress)
+        let uprightAlpha = 0.52 + (0.42 + 0.06 * heavyPress) * pow(strength, 0.52)
+        let tiltAttenuation = 0.24 * (1.0 - 0.85 * heavyPress)
         let maxAlpha: CGFloat = 0.97 + 0.03 * heavyPress
-        let alpha = min(maxAlpha, max(0.32, uprightAlpha * (1.0 - tiltAttenuation * tilt)))
+        let alpha = min(maxAlpha, max(0.30, uprightAlpha * (1.0 - tiltAttenuation * tilt)))
             * pressureVisibilityGate(strength)
         let thinLead = max(0, min(1, (7.0 - diameter) / 5.5))
-        let thinBoost = 1.0 - 0.07 * thinLead
-        let toothFill = max(0, min(1, (0.74 + 0.26 * pow(strength, 0.66)) * (1.0 - 0.08 * tilt) * thinBoost))
+        let thinBoost = 1.0 - 0.06 * thinLead
+        // V189 (#5): Pressing harder reveals moderately more tooth particles.
+        let toothFill = max(0, min(1, (0.72 + 0.28 * pow(strength, 0.55) + 0.09 * heavyPress)
+            * (1.0 - 0.06 * tilt * (1.0 - 0.55 * heavyPress)) * thinBoost))
         let level = min(densityLevelCount - 1,
                         max(0, Int((toothFill * CGFloat(densityLevelCount - 1)).rounded())))
         return StampMetrics(majorRadius: majorRadius, minorRadius: minorRadius,

@@ -46,14 +46,14 @@ enum StylusSensitivity: String, CaseIterable {
         }
     }
 
-    /// V188 (#1): Palm rejection radius threshold paired with sensitivity so wide
-    /// soft-rubber ~10€ capacitive styli (20–38 pt on iPad digitizers) are NEVER
-    /// misclassified as palms (real palms report ~50–95+ pt).
+    /// V189 (#1): Palm rejection radius threshold paired with sensitivity so normal fingers
+    /// and capacitive styli (14–34 pt) draw freely on paper while resting palms/heels of hand
+    /// (~38–95+ pt) are reliably rejected.
     var minCapacitivePalmRadius: CGFloat {
         switch self {
-        case .low: return 42.0
-        case .medium: return 48.0
-        case .high: return 56.0
+        case .low: return 36.0
+        case .medium: return 41.0
+        case .high: return 48.0
         }
     }
 }
@@ -223,42 +223,46 @@ enum CapacitiveTouchClassifier {
 
     static func classify(_ touch: UITouch,
                          allTouches: Set<UITouch>? = nil,
-                         activeStylusTouch: UITouch? = nil) -> DirectTouchRole {
+                         activeStylusTouch: UITouch? = nil,
+                         isOnPaper: Bool = true) -> DirectTouchRole {
         if touch.type == .pencil { return .stylus }
         guard AppSettingsStore.shared.stylusInputMode == .otherStylus else {
             return .finger
         }
-        if let activeStylusTouch, activeStylusTouch === touch {
-            return .stylus
-        }
         let palmR = minPalmRadius
         let radius = touch.majorRadius
         let effectiveLowerBound = max(0, radius - touch.majorRadiusTolerance)
-        if radius >= palmR || effectiveLowerBound >= palmR - 5.0 {
+        let isClearlyPalm = radius >= palmR || effectiveLowerBound >= palmR - 4.0
+        if let activeStylusTouch, activeStylusTouch === touch {
+            return isClearlyPalm ? .palm : .stylus
+        }
+        if isClearlyPalm {
             return .palm
+        }
+        // If a solitary stylus/finger stroke is already active on paper, treat broad
+        // secondary resting contacts (side of hand / pinky / knuckle) strictly as palm.
+        if activeStylusTouch != nil {
+            if radius >= palmR * 0.74 || effectiveLowerBound >= palmR * 0.68 {
+                return .palm
+            }
         }
         let activeNonPalmCount = (allTouches ?? [touch]).filter { t in
             t.type == .direct &&
             t.phase != .ended && t.phase != .cancelled &&
             t.majorRadius < palmR &&
-            max(0, t.majorRadius - t.majorRadiusTolerance) < palmR - 5.0
+            max(0, t.majorRadius - t.majorRadiusTolerance) < palmR - 4.0
         }.count
         if activeNonPalmCount >= 2 {
-            // V188 (#1): Two or more finger-sized touches are ALWAYS a 2-finger pinch/pan gesture!
+            // V189 (#1): Two or more non-palm fingers ALWAYS behave as normal fingers (pan/zoom).
             return .finger
         }
-        // If a capacitive stylus stroke is already underway and a palm/knuckle arrives without
-        // forming a 2-finger nav pair, reject it as palm.
         if activeStylusTouch != nil {
             return .palm
         }
-        // V188 (#1): When Apple Pencil is explicitly disconnected (`stylusInputMode == .otherStylus`),
-        // treat any solitary non-palm contact up to `maxStylusRadius` (including ~10 EUR rubber/mesh/disc
-        // styli that flatten to 25–38 pt on iPad digitizers, plus `radius == 0` initial packets) as `.stylus`.
-        if radius <= maxStylusRadius || effectiveLowerBound <= maxStylusRadius {
-            return .stylus
-        }
-        return .finger
+        // V189 (#1): When NO Apple Pencil is paired (`.otherStylus`), a single non-palm finger
+        // ON THE PAPER behaves like Apple Pencil (stylus input), and OUTSIDE the paper behaves
+        // like a normal finger!
+        return isOnPaper ? .stylus : .finger
     }
 
     static func isStylusOrPencil(_ touch: UITouch,
@@ -297,7 +301,8 @@ final class AppSettingsStore {
         static let pencilProSqueezeAction = "goodnotes.settings.pencilProSqueezeAction"
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
         static let exportKeepTemplate = "goodnotes.export.keepTemplate"
-        static let exportImageAsZip = "goodnotes.export.imageAsZip"
+        // V189 (#15): Reset persisted default to `false` ("Als Zip-Datei" off by default).
+        static let exportImageAsZip = "goodnotes.export.imageAsZip.v189"
         static let visibleNormalTools = "goodnotes.toolbar.visibleNormalTools"
         static let visibleAccessoryTools = "goodnotes.toolbar.visibleAccessoryTools"
         static let visibleSqueezeTools = "goodnotes.squeeze.visibleTools"

@@ -8,6 +8,85 @@ enum MarkerNib {
     static func length(for inkWidth: CGFloat) -> CGFloat { max(5, inkWidth) }
     static func height(for inkWidth: CGFloat) -> CGFloat { length(for: inkWidth) * 0.18 }
 
+    /// V189 (#3): Rounded rectangular marker nib is used for freehand highlighter strokes
+    /// and straight `.line` shapes; all other geometric shapes (circle, ellipse, rectangle,
+    /// polyline, curve, etc.) automatically use a smooth round highlighter tip.
+    static func usesRoundedNib(for stroke: InkStroke) -> Bool {
+        guard stroke.tool == .highlighter && stroke.appearance.kind == "rounded" else {
+            return false
+        }
+        guard let shape = stroke.shape else { return true }
+        return shape.kind == .line
+    }
+
+    /// V189 (#3): Aligns a straight rounded-marker line cleanly to `direction + π/2`
+    /// (classic broad chisel stroke), OR snaps to `direction` (90° rotated = crisp thin edge)
+    /// when `reactToRotation` is enabled and the user intentionally rotated the Pencil Pro
+    /// so the thin side runs along the line.
+    static func straightLineRoll(direction: CGFloat,
+                                 samples: [StrokeSample],
+                                 reactToRotation: Bool) -> CGFloat {
+        let broadRoll = direction + .pi / 2
+        guard reactToRotation else { return broadRoll }
+        var sumCos: CGFloat = 0
+        var sumSin: CGFloat = 0
+        var count = 0
+        for s in samples where abs(s.roll) > 0.001 {
+            let r = -CGFloat(s.roll) + .pi / 2
+            sumCos += cos(2 * r)
+            sumSin += sin(2 * r)
+            count += 1
+        }
+        guard count > 0, hypot(sumCos, sumSin) > 1e-4 else { return broadRoll }
+        let meanRoll = 0.5 * atan2(sumSin, sumCos)
+        // Minimal angular distance modulo π (a rounded rectangle is π-symmetric).
+        func modPiDiff(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+            var d = (a - b).truncatingRemainder(dividingBy: .pi)
+            if d > .pi / 2 { d -= .pi }
+            if d < -.pi / 2 { d += .pi }
+            return abs(d)
+        }
+        let distToThin = modPiDiff(meanRoll, direction)
+        let distToBroad = modPiDiff(meanRoll, broadRoll)
+        // Require deliberate rotation toward the thin orientation (<= 36° from parallel).
+        return (distToThin < distToBroad && distToThin <= (36.0 * .pi / 180.0)) ? direction : broadRoll
+    }
+
+    /// V189 (#3): Checks whether a hand-drawn highlighter stroke is at least roughly
+    /// straight so "Gerade Linie zeichnen" does not flatten curved loops/circles.
+    static func isRoughlyStraightLine(samples: [StrokeSample],
+                                      pageWidth: CGFloat,
+                                      pageHeight: CGFloat) -> Bool {
+        guard samples.count >= 2,
+              let first = samples.first,
+              let last = samples.last else { return false }
+        let w = max(1, pageWidth)
+        let h = max(1, pageHeight)
+        let x0 = CGFloat(first.x) * w, y0 = CGFloat(first.y) * h
+        let x1 = CGFloat(last.x) * w, y1 = CGFloat(last.y) * h
+        let dx = x1 - x0, dy = y1 - y0
+        let chord = hypot(dx, dy)
+        guard chord > 10 else { return false }
+        var arcLen: CGFloat = 0
+        var maxDev: CGFloat = 0
+        var sumDev: CGFloat = 0
+        var prevX = x0, prevY = y0
+        for i in 1..<samples.count {
+            let px = CGFloat(samples[i].x) * w
+            let py = CGFloat(samples[i].y) * h
+            arcLen += hypot(px - prevX, py - prevY)
+            prevX = px; prevY = py
+            let dev = abs((px - x0) * dy - (py - y0) * dx) / chord
+            if dev > maxDev { maxDev = dev }
+            sumDev += dev
+        }
+        let meanDev = sumDev / CGFloat(max(1, samples.count - 1))
+        let maxArcRatio: CGFloat = 1.16
+        let maxDevLimit = max(13.0, chord * 0.13)
+        let meanDevLimit = max(6.0, chord * 0.06)
+        return arcLen <= chord * maxArcRatio && maxDev <= maxDevLimit && meanDev <= meanDevLimit
+    }
+
     static func outline(at center: CGPoint, inkWidth: CGFloat, roll: CGFloat) -> [CGPoint] {
         let halfLength = length(for: inkWidth) / 2
         let halfHeight = height(for: inkWidth) / 2

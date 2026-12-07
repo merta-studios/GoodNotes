@@ -1276,11 +1276,17 @@ enum MetalStrokeTessellator {
         }
 
         // E. Rounded Highlighter (`MarkerNib` swept convex hulls -> 4x MSAA Stencil-Protected!)
-        if isHighlighter && appearance.kind == "rounded" {
+        // V189 (#3): Geometric shapes other than straight `.line` automatically switch to the
+        // smooth round highlighter tip.
+        if MarkerNib.usesRoundedNib(for: stroke) {
             let rolls: [CGFloat]
             if stroke.shape?.kind == .line, let last = points.last {
                 let direction = atan2(last.y - first.y, last.x - first.x)
-                rolls = Array(repeating: direction + .pi / 2, count: points.count)
+                let snappedRoll = MarkerNib.straightLineRoll(
+                    direction: direction,
+                    samples: stroke.samples,
+                    reactToRotation: appearance.reactToRotation)
+                rolls = Array(repeating: snappedRoll, count: points.count)
             } else {
                 rolls = sourceIndices.map { index in
                     (appearance.reactToRotation ? -CGFloat(stroke.samples[index].roll) : 0) + .pi / 2
@@ -1567,13 +1573,25 @@ enum MetalStrokeTessellator {
             var alpha8: UInt32
         }
 
+        // V189 (#5): Only substitute a 0.30 fallback force when the ENTIRE stroke lacks pressure
+        // data (e.g. finger/capacitive stylus). On Apple Pencil strokes that DO carry pressure,
+        // a trailing `force == 0` sample on lift MUST stay light instead of spiking UP to 0.30
+        // and darkening the end of the line!
+        let strokeHasPressure = stroke.samples.contains { $0.force > 0.0001 }
+
         func sampleAt(_ idx: Int) -> CrayonSample {
             let srcIdx = sourceIndices.indices.contains(idx) ? sourceIndices[idx] : 0
-            let s = stroke.samples[min(max(0, srcIdx), stroke.samples.count - 1)]
+            let clampedSrc = min(max(0, srcIdx), stroke.samples.count - 1)
+            let s = stroke.samples[clampedSrc]
             let rawForce = CGFloat(s.force)
-            let effForce = appearance.pencilPressure
-                ? (rawForce > 0.0001 ? rawForce : 0.30)
-                : 0.68
+            let effForce: CGFloat
+            if !appearance.pencilPressure {
+                effForce = 0.68
+            } else if strokeHasPressure {
+                effForce = max(0, min(1, rawForce))
+            } else {
+                effForce = 0.30
+            }
             let metrics = PencilGrain.stampMetrics(
                 diameter: baseWidth,
                 altitude: max(0.18, min(.pi / 2, CGFloat(s.altitude))),
@@ -1581,11 +1599,12 @@ enum MetalStrokeTessellator {
                 pressureEnabled: appearance.pencilPressure,
                 tiltEnabled: appearance.pencilTilt)
             let gate = PencilGrain.pressureVisibilityGate(metrics.strength)
-            // V188 (#6): Lift effective wax/graphite strength slightly so noticeably more
-            // crisp grain particles appear across all pressures on the Metal canvas too.
-            let boostedStrength = min(1.0, metrics.strength * 0.88 + 0.16)
-            let gatedStrength = boostedStrength * (0.64 + 0.36 * gate)
-            let alphaScale = min(1.0, 0.74 + 0.26 * gate)
+            // V189 (#5): Pressing harder adds moderately more wax visibility & grain particles
+            // without overdoing light/resting strokes.
+            let firmPress = pow(max(0, min(1, (metrics.strength - 0.30) / 0.70)), 1.25)
+            let boostedStrength = min(1.0, metrics.strength * 0.86 + 0.14 + firmPress * 0.14)
+            let gatedStrength = min(1.0, boostedStrength * (0.62 + 0.38 * gate) + firmPress * 0.06)
+            let alphaScale = min(1.0, 0.70 + 0.30 * gate + firmPress * 0.06)
             return CrayonSample(
                 major: max(0.75, metrics.majorRadius),
                 minor: max(0.75, metrics.minorRadius),
@@ -1709,10 +1728,20 @@ enum MetalStrokeTessellator {
         for i in 1..<n {
             let prev = cleanPts[cleanPts.count - 1]
             let d = hypot(points[i].x - prev.x, points[i].y - prev.y)
-            let isFinalEndpoint = (i == n - 1 && d > 0.08)
+            // V189 (#5): Reject sub-pixel terminal lift jitter (< 0.45 * mergeDist) so the
+            // end segment never whips backwards and double-blends its end-cap over the tail!
+            let isFinalEndpoint = (i == n - 1 && d > max(0.38, mergeDist * 0.48))
             if d > mergeDist || isFinalEndpoint {
+                var smp = crayonSamples[i]
+                // Prevent a transient lift spike on the very last short segment from darkening the end.
+                if i == n - 1 && cleanSamples.count >= 1 && d < max(2.0, mergeDist * 1.8) {
+                    let prevSmp = cleanSamples[cleanSamples.count - 1]
+                    smp.strength = min(smp.strength, prevSmp.strength)
+                    smp.alphaScale = min(smp.alphaScale, prevSmp.alphaScale)
+                    smp.alpha8 = MetalColorPack.packRGBA8(color, alphaMultiplier: smp.alphaScale)
+                }
                 cleanPts.append(points[i])
-                cleanSamples.append(crayonSamples[i])
+                cleanSamples.append(smp)
             } else if i == n - 1 && cleanPts.count == 1 {
                 appendOvalDot(at: SIMD2<Float>(Float(points[0].x), Float(points[0].y)), sample: crayonSamples[0])
                 let pad = maxR + 2
@@ -2348,7 +2377,9 @@ enum MetalStrokeTessellator {
         if abs(twiceArea) < 1e-4 { return .null }
         if twiceArea < 0 { ring.reverse() }
 
-        let fillAlpha = min(0.56, max(0.30, outlineAlpha * 0.62))
+        // V189 (#3): Match interior fill alpha 1:1 with the highlighter outline alpha inside
+        // the same stencil-protected True Multiply pass so fill and border have identical density!
+        let fillAlpha = outlineAlpha
         let fillRGBA = MetalColorPack.packRGBA8(color, alphaMultiplier: fillAlpha)
 
         var minX = ring[0].x, maxX = ring[0].x, minY = ring[0].y, maxY = ring[0].y
@@ -2434,7 +2465,7 @@ enum MetalStrokeTessellator {
         // V187 (#8): Highlighter closed-shape fill always uses subtle translucent marker alpha
         // rather than opaque ink so underlying notes stay crisply readable.
         let effectiveFillOpacity: Double = stroke.tool == .highlighter
-            ? Double(min(0.42, max(0.24, CGFloat(stroke.appearance.markerOpacity) * 0.48)))
+            ? Double(min(0.78, max(0.58, CGFloat(stroke.appearance.markerOpacity) * 1.28)))
             : stroke.appearance.fillOpacity
         return buildPolygonFillFan(points: points, color: color, fillOpacity: effectiveFillOpacity)
     }

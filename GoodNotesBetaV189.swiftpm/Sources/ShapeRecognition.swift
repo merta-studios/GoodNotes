@@ -717,16 +717,17 @@ enum ShapeRecognition {
         var pathLength: CGFloat = 0
         for i in 1..<points.count { pathLength += distance(points[i], points[i - 1]) }
         let rawEndDist = distance(points[0], points[points.count - 1])
-        // V188 (#5): Only recognize a closed shape when the user actually meets / snaps right
-        // at the starting point (tight physical radius ~18 pt, capped relative to shape size),
-        // never when ending noticeably beside the start point!
-        let maxCloseDist = min(size * 0.20, max(12.0, min(20.0, size * pageWidth * 0.16)) / pageWidth)
-        let trimmed = rawEndDist <= maxCloseDist * 1.45
+        // V189 (#4): ONLY recognize a closed shape when the user actually meets / snaps
+        // directly at the starting point (<= 8 pt, capped at 11% of shape size), NEVER when
+        // stopping beside the start point! Require raw endpoint proximity before any overshoot trim.
+        let maxCloseDist = min(size * 0.11, 8.0 / pageWidth)
+        let trimmed = rawEndDist <= maxCloseDist * 1.15
             ? trimClosedOvershoot(points, size: size)
             : points
         let closureDist = distance(trimmed[0], trimmed[trimmed.count - 1])
         let closed = trimmed.count >= 8 && min(maxX - minX, maxY - minY) * pageWidth > 14 &&
                      pathLength > size * 1.65 &&
+                     rawEndDist <= maxCloseDist * 1.15 &&
                      closureDist <= maxCloseDist
         let tolerance = max(2.5 / pageWidth, size * 0.018)
         if closed {

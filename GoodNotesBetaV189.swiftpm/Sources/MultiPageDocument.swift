@@ -970,8 +970,9 @@ enum PassivePageRenderer {
             if appearance.fillOpacity > 0.001 {
                 ctx.saveGState()
                 if stroke.tool == .highlighter {
+                    // V189 (#3): Exact 1:1 fill opacity matching the highlighter outline.
                     let outlineAlpha = CGFloat(max(0.05, 0.35 * appearance.markerOpacity))
-                    let effFill = min(0.32, max(0.14, outlineAlpha * 0.62))
+                    let effFill = outlineAlpha
                     if !appearance.hideOutline, width > 0.2 {
                         let clipOuter = outlinePath.boundingBoxOfPath.insetBy(dx: -width * 2 - 4, dy: -width * 2 - 4)
                         let strokedOutline = outlinePath.copy(
@@ -1041,15 +1042,20 @@ enum PassivePageRenderer {
             return
         }
 
-        // V109 (#2, #3): Full-fidelity Rounded Highlighter (`MarkerNib`) with single uniform opacity.
-        if stroke.tool == .highlighter && appearance.kind == "rounded" {
+        // V109 (#2, #3) / V189 (#3): Full-fidelity Rounded Highlighter (`MarkerNib`) for freehand
+        // & straight `.line` strokes (other geometric shapes automatically become round).
+        if MarkerNib.usesRoundedNib(for: stroke) {
             let markerAlpha = CGFloat(max(0.05, min(0.72, 0.48 * appearance.markerOpacity)))
             let kept = StrokePointDecimator.indices(allPoints, minDistance: max(0.5, width * 0.12))
             let positions = kept.map { allPoints[$0] }
             let rolls: [CGFloat]
             if stroke.shape?.kind == .line, let first = positions.first, let last = positions.last {
                 let dir = atan2(last.y - first.y, last.x - first.x)
-                rolls = Array(repeating: dir + .pi / 2, count: positions.count)
+                let snappedRoll = MarkerNib.straightLineRoll(
+                    direction: dir,
+                    samples: samples,
+                    reactToRotation: appearance.reactToRotation)
+                rolls = Array(repeating: snappedRoll, count: positions.count)
             } else {
                 rolls = kept.map { i in
                     (appearance.reactToRotation ? -CGFloat(samples[i].roll) : 0) + .pi / 2
@@ -1126,10 +1132,10 @@ enum PassivePageRenderer {
            let fillPath = shape.fillCGPath(in: frame) {
             ctx.saveGState()
             if stroke.tool == .highlighter {
-                // V188 (#4): Uniform translucent Multiply fill clipped OUTSIDE the outline stroke
-                // so the inner half of the border never doubles in opacity.
+                // V188 (#4) / V189 (#3): Uniform Multiply fill matching outline opacity 1:1,
+                // clipped OUTSIDE the outline stroke so borders never double in opacity.
                 let outlineAlpha = CGFloat(max(0.05, 0.35 * appearance.markerOpacity))
-                let effFill = min(0.32, max(0.14, outlineAlpha * 0.62))
+                let effFill = outlineAlpha
                 if !(appearance.hideOutline && stroke.isClosedGeometricShape), width > 0.2 {
                     let clipOuter = fillPath.boundingBoxOfPath.insetBy(dx: -width * 2 - 4, dy: -width * 2 - 4)
                     let strokedOutline = fillPath.copy(

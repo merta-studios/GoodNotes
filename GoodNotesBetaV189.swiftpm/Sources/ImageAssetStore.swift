@@ -239,30 +239,52 @@ enum ImageGeometry {
     /// shifting minimally inward if it would extend past the page margin.
     static func make(assetID: UUID, pixelSize: CGSize, anchorNormalized: CGPoint,
                      pageFrame: CGRect, canvasRect: CGRect) -> InkStroke {
-        let aspect = max(0.15, min(6.5, pixelSize.width / max(1, pixelSize.height)))
-        let screenTarget = min(280, max(165, min(canvasRect.width, canvasRect.height) * 0.34))
+        // V189 (#13): Never clamp image aspect ratio to an arbitrary [0.15, 6.5] band —
+        // ultra-wide or ultra-tall images must keep their exact pixel aspect ratio.
+        let safeW = max(1.0, pixelSize.width)
+        let safeH = max(1.0, pixelSize.height)
+        let aspect = safeW / safeH
+        let baseTarget = min(280, max(165, min(canvasRect.width, canvasRect.height) * 0.34))
         let pageW = max(1, pageFrame.width)
         let pageH = max(1, pageFrame.height)
+        let marginX = max(0.018, min(0.05, 14 / pageW))
+        let marginY = max(0.014, min(0.04, 14 / pageH))
+        let maxScreenW = max(24, (1 - 2 * marginX) * pageW)
+        let maxScreenH = max(24, (1 - 2 * marginY) * pageH)
         var screenW: CGFloat
         var screenH: CGFloat
         if aspect >= 1 {
-            screenW = screenTarget
-            screenH = screenTarget / aspect
+            screenW = baseTarget
+            screenH = screenW / aspect
+            // Give panoramic / long thin banners more initial width so they remain legible,
+            // strictly preserving exact `aspect`.
+            let comfortableMinH: CGFloat = 56
+            if screenH < comfortableMinH {
+                let expandedW = min(maxScreenW, min(canvasRect.width * 0.76, comfortableMinH * aspect))
+                if expandedW > screenW {
+                    screenW = expandedW
+                    screenH = screenW / aspect
+                }
+            }
         } else {
-            screenH = screenTarget
-            screenW = screenTarget * aspect
+            screenH = baseTarget
+            screenW = screenH * aspect
+            let comfortableMinW: CGFloat = 56
+            if screenW < comfortableMinW {
+                let expandedH = min(maxScreenH, min(canvasRect.height * 0.72, comfortableMinW / aspect))
+                if expandedH > screenH {
+                    screenH = expandedH
+                    screenW = screenH * aspect
+                }
+            }
         }
-        var normW = screenW / pageW
-        var normH = screenH / pageH
-        let marginX = max(0.018, min(0.05, 14 / pageW))
-        let marginY = max(0.014, min(0.04, 14 / pageH))
-        let maxW = max(0.1, 1 - 2 * marginX)
-        let maxH = max(0.1, 1 - 2 * marginY)
-        if normW > maxW || normH > maxH {
-            let fit = min(maxW / max(1e-4, normW), maxH / max(1e-4, normH))
-            normW *= fit
-            normH *= fit
+        if screenW > maxScreenW || screenH > maxScreenH {
+            let fit = min(maxScreenW / max(1e-4, screenW), maxScreenH / max(1e-4, screenH))
+            screenW *= fit
+            screenH *= fit
         }
+        let normW = screenW / pageW
+        let normH = screenH / pageH
         var minX = anchorNormalized.x - normW / 2
         var minY = anchorNormalized.y - normH / 2
         if minX < marginX { minX = marginX }
@@ -388,7 +410,7 @@ enum ImageGeometry {
         let oldH = max(0.02, hypot(vX, vY))
         let ux = uX / oldW, uy = uY / oldW
         let vx = vX / oldH, vy = vY / oldH
-        let newRatio = max(0.1, min(10.0, pixelSize.width / max(1, pixelSize.height)))
+        let newRatio = max(1e-4, pixelSize.width / max(1, pixelSize.height))
         let area = oldW * oldH
         var newW = sqrt(area * newRatio)
         var newH = newW / newRatio

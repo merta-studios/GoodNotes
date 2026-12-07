@@ -3575,10 +3575,14 @@ final class PencilKitProjectionView: UIView {
                 rotation = straightTapeAngle
             } else if stroke.tool == .fineliner && appearance.kind == "fountain" {
                 rotation = appearance.fountainRotation ? -CGFloat(sample.roll) : 0
-            } else if stroke.tool == .highlighter && appearance.kind == "rounded" {
+            } else if MarkerNib.usesRoundedNib(for: stroke) {
                 if stroke.shape?.kind == .line,
                    let startPoint = samplePoints.first, let endPoint = samplePoints.last {
-                    rotation = atan2(endPoint.y - startPoint.y, endPoint.x - startPoint.x) + .pi / 2
+                    let dir = atan2(endPoint.y - startPoint.y, endPoint.x - startPoint.x)
+                    rotation = MarkerNib.straightLineRoll(
+                        direction: dir,
+                        samples: stroke.samples,
+                        reactToRotation: appearance.reactToRotation)
                 } else {
                     rotation = appearance.reactToRotation ? -CGFloat(sample.roll) : 0
                 }
@@ -3638,12 +3642,16 @@ final class PencilKitProjectionView: UIView {
         // but its visible edge is the same hull the live renderer sweeps.
         let primaryMaskPath: CGPath?
         let tapeShadowMaskPath: CGPath?
-        if stroke.tool == .highlighter, appearance.kind == "rounded" {
+        if MarkerNib.usesRoundedNib(for: stroke) {
             let rolls: [CGFloat]
             if stroke.shape?.kind == .line,
                let firstPoint = samplePoints.first, let lastPoint = samplePoints.last {
                 let direction = atan2(lastPoint.y - firstPoint.y, lastPoint.x - firstPoint.x)
-                rolls = Array(repeating: direction + .pi / 2, count: samplePoints.count)
+                let snappedRoll = MarkerNib.straightLineRoll(
+                    direction: direction,
+                    samples: samples,
+                    reactToRotation: appearance.reactToRotation)
+                rolls = Array(repeating: snappedRoll, count: samplePoints.count)
             } else {
                 // Default upright ("tower") nib orientation (+π/2) when Pencil
                 // rotation is off or unavailable; Pencil Pro roll rotates around it.
