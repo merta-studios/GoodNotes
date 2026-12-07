@@ -506,15 +506,15 @@ final class HomeLiquidGlassTitleView: UIView {
         let maxY: Float
     }
 
-    private typealias CtrlPt = (x: Double, y: Double, w: Double)
+    private typealias CtrlPt = (Double, Double, Double)
 
     private static func evalCatmullRom(_ pts: [CtrlPt], samplesPerSeg: Int = 8) -> [CtrlPt] {
         guard pts.count >= 2 else { return pts }
-        let p0: CtrlPt = (2 * pts[0].x - pts[1].x, 2 * pts[0].y - pts[1].y, pts[0].w)
+        let p0: CtrlPt = (2 * pts[0].0 - pts[1].0, 2 * pts[0].1 - pts[1].1, pts[0].2)
         let pn: CtrlPt = (
-            2 * pts[pts.count - 1].x - pts[pts.count - 2].x,
-            2 * pts[pts.count - 1].y - pts[pts.count - 2].y,
-            pts[pts.count - 1].w
+            2 * pts[pts.count - 1].0 - pts[pts.count - 2].0,
+            2 * pts[pts.count - 1].1 - pts[pts.count - 2].1,
+            pts[pts.count - 1].2
         )
         var ext: [CtrlPt] = []
         ext.reserveCapacity(pts.count + 2)
@@ -526,10 +526,10 @@ final class HomeLiquidGlassTitleView: UIView {
         out.reserveCapacity((ext.count - 3) * samplesPerSeg + 1)
 
         func tj(_ ti: Double, _ u: CtrlPt, _ v: CtrlPt) -> Double {
-            ti + pow(max(1e-4, hypot(v.x - u.x, v.y - u.y)), 0.5)
+            ti + pow(max(1e-4, hypot(v.0 - u.0, v.1 - u.1)), 0.5)
         }
         func lerp3(_ p: CtrlPt, _ q: CtrlPt, _ s: Double) -> CtrlPt {
-            (p.x + (q.x - p.x) * s, p.y + (q.y - p.y) * s, p.w + (q.w - p.w) * s)
+            (p.0 + (q.0 - p.0) * s, p.1 + (q.1 - p.1) * s, p.2 + (q.2 - p.2) * s)
         }
 
         for i in 1..<(ext.count - 2) {
@@ -556,7 +556,7 @@ final class HomeLiquidGlassTitleView: UIView {
         guard pts.count >= 2 else { return pts }
         var arc = [Double](repeating: 0, count: pts.count)
         for i in 1..<pts.count {
-            arc[i] = arc[i - 1] + hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+            arc[i] = arc[i - 1] + hypot(pts[i].0 - pts[i - 1].0, pts[i].1 - pts[i - 1].1)
         }
         let total = arc[pts.count - 1]
         guard total > 1e-4 else { return pts }
@@ -570,7 +570,7 @@ final class HomeLiquidGlassTitleView: UIView {
             let span = max(1e-6, arc[j + 1] - arc[j])
             let u = (target - arc[j]) / span
             let a = pts[j], b = pts[j + 1]
-            out.append((a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.w + (b.w - a.w) * u))
+            out.append((a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u, a.2 + (b.2 - a.2) * u))
         }
         return out
     }
@@ -583,14 +583,14 @@ final class HomeLiquidGlassTitleView: UIView {
         guard n >= 2 else { return dense }
         var arc = [Double](repeating: 0, count: n)
         for i in 1..<n {
-            arc[i] = arc[i - 1] + hypot(dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y)
+            arc[i] = arc[i - 1] + hypot(dense[i].0 - dense[i - 1].0, dense[i].1 - dense[i - 1].1)
         }
         let total = max(1e-4, arc[n - 1])
         var raw = [Double](repeating: baseR, count: n)
         for i in 0..<n {
             let im = max(0, i - 2), ip = min(n - 1, i + 2)
-            let dx = dense[ip].x - dense[im].x
-            let dy = dense[ip].y - dense[im].y
+            let dx = dense[ip].0 - dense[im].0
+            let dy = dense[ip].1 - dense[im].1
             let ln = max(1e-4, hypot(dx, dy))
             let down = -dy / ln
             let dirW = upThin + (downBoost - upThin) * (0.5 + 0.5 * down)
@@ -598,7 +598,7 @@ final class HomeLiquidGlassTitleView: UIView {
             let s1 = min(1.0, (total - arc[i]) / min(0.42, total * 0.20))
             let st0 = 0.58 + 0.42 * (s0 * s0 * (3 - 2 * s0))
             let st1 = 0.54 + 0.46 * (s1 * s1 * (3 - 2 * s1))
-            raw[i] = baseR * dense[i].w * dirW * st0 * st1
+            raw[i] = baseR * dense[i].2 * dirW * st0 * st1
         }
         // Smooth radius to preserve mirror-smooth 3D optical normals along every stroke.
         var out: [CtrlPt] = []
@@ -608,7 +608,7 @@ final class HomeLiquidGlassTitleView: UIView {
             for d in -2...2 {
                 acc += raw[max(0, min(n - 1, i + d))]
             }
-            out.append((dense[i].x, dense[i].y, acc / 5.0))
+            out.append((dense[i].0, dense[i].1, acc / 5.0))
         }
         return out
     }
@@ -853,7 +853,7 @@ final class HomeLiquidGlassTitleView: UIView {
 
         for (sid, entry) in strokesWithPause.enumerated() {
             clock += entry.1
-            let slanted = entry.0.map { ($0.x + $0.y * shear, $0.y, $0.w) }
+            let slanted = entry.0.map { ($0.0 + $0.1 * shear, $0.1, $0.2) }
             let dense = applyCalligraphicWeight(
                 resampleUniform(evalCatmullRom(slanted, samplesPerSeg: 8), step: 0.145),
                 baseR: 0.114
@@ -861,22 +861,22 @@ final class HomeLiquidGlassTitleView: UIView {
             var poly: [(CGPoint, CGFloat)] = []
             poly.reserveCapacity(dense.count)
             for p in dense {
-                poly.append((CGPoint(x: p.x, y: p.y), CGFloat(p.w)))
-                minX = min(minX, Float(p.x))
-                maxX = max(maxX, Float(p.x))
-                minY = min(minY, Float(p.y))
-                maxY = max(maxY, Float(p.y))
+                poly.append((CGPoint(x: p.0, y: p.1), CGFloat(p.2)))
+                minX = min(minX, Float(p.0))
+                maxX = max(maxX, Float(p.0))
+                minY = min(minY, Float(p.1))
+                maxY = max(maxY, Float(p.1))
             }
             polylines.append(poly)
 
             for i in 0..<(dense.count - 1) {
                 let a = dense[i], b = dense[i + 1]
-                let len = hypot(b.x - a.x, b.y - a.y)
+                let len = hypot(b.0 - a.0, b.1 - a.1)
                 guard len > 1e-4 else { continue }
                 clock += len
                 segments.append(GlassSegmentGPU(
-                    ax: Float(a.x), ay: Float(a.y), ar: Float(a.w),
-                    bx: Float(b.x), by: Float(b.y), br: Float(b.w),
+                    ax: Float(a.0), ay: Float(a.1), ar: Float(a.2),
+                    bx: Float(b.0), by: Float(b.1), br: Float(b.2),
                     strokeID: Int32(sid), segIndex: Int32(i)
                 ))
                 rawTimes.append(clock)

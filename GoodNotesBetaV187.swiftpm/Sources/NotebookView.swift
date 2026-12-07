@@ -2677,23 +2677,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V187 (#5): Wire capacitive touch hooks strictly when `stylusInputMode == .otherStylus`
         // (Apple Pencil explicitly disconnected in Settings -> Eingabestift). When Apple Pencil IS
         // connected (`.applePencil`), both closures immediately return `false` (exact V184 path).
-        fingerScrollView.shouldTreatDirectTouchAsStylus = { [weak self] touch, allTouches in
+        fingerScrollView.shouldTreatDirectTouchAsStylus = { [weak self] touch, event in
             guard let self,
                   AppSettingsStore.shared.stylusInputMode == .otherStylus,
                   !self.isReadOnlyMode, !self.isZoomViewActive else { return false }
             let role = CapacitiveTouchClassifier.classify(
                 touch,
-                allTouches: allTouches,
+                allTouches: event?.allTouches,
                 activeStylusTouch: self.activeCapacitiveStylusTouch
             )
             return role == .stylus
         }
-        fingerScrollView.shouldIgnorePalmTouch = { [weak self] touch, allTouches in
+        fingerScrollView.shouldIgnorePalmTouch = { [weak self] touch, event in
             guard let self,
                   AppSettingsStore.shared.stylusInputMode == .otherStylus else { return false }
             let role = CapacitiveTouchClassifier.classify(
                 touch,
-                allTouches: allTouches,
+                allTouches: event?.allTouches,
                 activeStylusTouch: self.activeCapacitiveStylusTouch
             )
             return role == .palm
@@ -30299,8 +30299,9 @@ extension NotebookView: UITextViewDelegate {
                     if let editID = editingTextStrokeID,
                        let idx = page.strokes.firstIndex(where: { $0.id == editID }),
                        let d = page.strokes[idx].textData {
+                        let refBox = TextBoxGeometry.referenceBox(of: page.strokes[idx])
                         let insetRef = TextBoxGeometry.uniformInsetRef(for: d.formatting)
-                        let innerW = max(2, d.widthRatio * TextBoxGeometry.referenceWidth - insetRef * 2)
+                        let innerW = max(2, refBox.widthRef - insetRef * 2)
                         return !d.text.isEmpty && TextBoxGeometry.isMultiLine(data: d, innerWidthRef: innerW)
                     }
                     return false
@@ -32111,7 +32112,7 @@ extension NotebookView: UITextViewDelegate {
             ? pages[activePageIndex].template : page.template
         guard let stepMM = activeTemplate.pattern.automaticLineStepMillimeters else { return nil }
         let pRect = activeZoomPageDocRect
-        let heightMM = max(10, activeTemplate.effectiveHeightMM)
+        let heightMM: CGFloat = max(10, CGFloat(activeTemplate.effectiveHeightMM))
         if pRect.height > 1e-4 {
             return stepMM * (pRect.height / heightMM)
         }
@@ -35176,8 +35177,9 @@ extension NotebookView: UITextViewDelegate {
             activeTypingFormatting = nextTyping
             activeTextFormatting.colorHex = nextTyping.colorHex
             let scale = max(0.25, pageFrame.width / TextBoxGeometry.referenceWidth)
+            let refBox = TextBoxGeometry.referenceBox(of: page.strokes[idx])
             let insetRef = TextBoxGeometry.uniformInsetRef(for: data.formatting)
-            let innerW = max(2, data.widthRatio * TextBoxGeometry.referenceWidth - insetRef * 2)
+            let innerW = max(2, refBox.widthRef - insetRef * 2)
             let multi = !data.text.isEmpty && TextBoxGeometry.isMultiLine(data: data, innerWidthRef: innerW)
             textEditorView.typingAttributes = TextToolPreferences.attributes(
                 for: activeTypingFormatting, scale: scale, applyLineSpacing: multi)

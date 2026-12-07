@@ -3166,7 +3166,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     @objc private func exitEditModeTapped() {
         if closesOverlayOnExitEditMode {
-            dismiss(animated: true)
+            dismissSettingsWindow(animated: false)
+            dismissAnimated { [weak self] in
+                self?.onDismiss?()
+            }
             return
         }
         transitionMode(to: .browse, animated: true)
