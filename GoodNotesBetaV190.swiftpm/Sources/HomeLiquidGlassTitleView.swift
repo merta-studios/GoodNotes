@@ -592,6 +592,29 @@ final class HomeLiquidGlassTitleView: UIView {
         return out
     }
 
+    /// V190 (#2): Gentle endpoint-anchored Laplacian smoothing that turns slightly tight
+    /// script transitions into effortlessly fluid, evenly rounded "Hello" arcs.
+    private static func smoothHelloPolyline(_ pts: [CtrlPt], passes: Int) -> [CtrlPt] {
+        guard pts.count >= 4, passes > 0 else { return pts }
+        var cur = pts
+        var next = pts
+        for _ in 0..<passes {
+            next[0] = cur[0]
+            next[cur.count - 1] = cur[cur.count - 1]
+            for i in 1..<(cur.count - 1) {
+                let a = cur[i - 1], b = cur[i], c = cur[i + 1]
+                // Weight 0.24 / 0.52 / 0.24 keeps letter proportions crisp while rounding turns.
+                next[i] = (
+                    a.0 * 0.24 + b.0 * 0.52 + c.0 * 0.24,
+                    a.1 * 0.24 + b.1 * 0.52 + c.1 * 0.24,
+                    b.2
+                )
+            }
+            cur = next
+        }
+        return cur
+    }
+
     /// V188 (#2): Apple iPhone first-setup "Hello" script style — completely uniform
     /// rounded monoline stroke thickness everywhere (no thick-thin calligraphy modulation
     /// and no pointed tapering at stroke caps; every endpoint terminates as a clean dome).
@@ -841,9 +864,13 @@ final class HomeLiquidGlassTitleView: UIView {
         for (sid, entry) in strokesWithPause.enumerated() {
             clock += entry.1
             let slanted = entry.0.map { ($0.0 + $0.1 * shear, $0.1, $0.2) }
+            // V190 (#2): Extra-smooth, softly rounded Apple "Hello" curves — dense Catmull-Rom
+            // followed by endpoint-anchored corner smoothing passes to remove any tight kinks.
+            let catmull = resampleUniform(evalCatmullRom(slanted, samplesPerSeg: 10), step: 0.105)
+            let smoothed = smoothHelloPolyline(catmull, passes: 3)
             let dense = applyMonolineHelloWeight(
-                resampleUniform(evalCatmullRom(slanted, samplesPerSeg: 8), step: 0.140),
-                radius: 0.118
+                resampleUniform(smoothed, step: 0.108),
+                radius: 0.123
             )
             var poly: [(CGPoint, CGFloat)] = []
             poly.reserveCapacity(dense.count)
@@ -920,62 +947,31 @@ final class HomeLiquidGlassTitleView: UIView {
         return v;
     }
 
-    // Aerial white-and-gray ocean waves viewed directly from above (in UIKit point coordinates).
+    // V190 (#2): Heavily blurred, non-realistic subtle gray-and-white rolling wave tones.
+    // Smooth low-frequency undulations only (no sharp crests, wind ripples, or sea-foam noise),
+    // keeping just enough gentle luminance contrast for real Liquid Glass Snell refraction.
     static inline float evalOceanWavePt(float2 pt, bool dark) {
         const float ca = 0.9855848; // cos(-0.17)
         const float sa = -0.1691823; // sin(-0.17)
-        float u = (pt.x * ca - pt.y * sa) * 0.0085;
-        float v = (pt.x * sa + pt.y * ca) * 0.0085;
+        float u = (pt.x * ca - pt.y * sa) * 0.0046;
+        float v = (pt.x * sa + pt.y * ca) * 0.0046;
 
-        float bend = sin(u * 0.72 + 0.6) * 0.34
-                   + sin(u * 1.48 - 1.2) * 0.14
-                   + (oceanFBM(float2(u * 0.55 + 1.4, v * 0.55 + 3.2), 3) - 0.5) * 0.62;
-        float fineWarp = (oceanFBM(float2(u * 2.4 - 2.1, v * 2.1 + 4.7), 4) - 0.5) * 0.24;
-        float vw = v + bend + fineWarp;
+        float warp = sin(u * 0.85 + 0.4) * 0.42
+                   + sin(u * 1.62 - 1.1) * 0.16
+                   + (oceanFBM(float2(u * 0.65 + 1.4, v * 0.65 + 3.2), 2) - 0.5) * 0.72;
+        float vw = v + warp;
 
-        // Primary long rolling ocean swells (broad dark-silver troughs, sharp bright crests)
-        float p1 = vw * 6.8;
-        float wave1 = 0.5 + 0.5 * sin(p1);
-        float crest1 = pow(wave1, 4.2);
-        float sunFace1 = smoothstep(-0.35, 0.85, cos(p1 - 0.55));
-        float shadowTrough1 = smoothstep(-0.10, 0.95, -sin(p1 + 0.35));
-
-        // Secondary slightly crossed swell packet
-        float p2 = (vw * 0.94 + u * 0.18) * 11.4 + sin(u * 2.1) * 0.45;
-        float wave2 = 0.5 + 0.5 * sin(p2);
-        float crest2 = pow(wave2, 3.8);
-
-        // Fine directional wind ripples across wave troughs
-        float rip1 = 0.5 + 0.5 * sin((vw * 26.0 + u * 4.5) + oceanFBM(float2(u * 6.5, vw * 5.0), 3) * 3.1);
-        float rip2 = 0.5 + 0.5 * sin((vw * 42.0 - u * 7.2) + oceanFBM(float2(u * 9.0 + 5.0, vw * 8.0), 2) * 2.4);
-        float ripples = rip1 * 0.62 + rip2 * 0.38;
-
-        // Crisp lacy white sea-foam ribbons breaking along crests & trailing webbing
-        float ridgeN = oceanFBM(float2(u * 9.5 + 2.0, vw * 12.0 - 1.5), 4);
-        float foamLace = pow(clamp(1.0 - abs(ridgeN * 2.0 - 1.0), 0.0, 1.0), 2.8);
-        float rowID = floor((p1 + 1.5707963) / 6.2831853);
-        float breakMod = smoothstep(0.28, 0.78, oceanFBM(float2(u * 1.45 + 4.2, rowID * 1.73), 3));
-
-        float crestLine = smoothstep(0.54, 0.88, crest1 * (0.72 + 0.58 * ridgeN)) * (0.45 + 0.55 * breakMod);
-        float trailZone = pow(clamp(0.5 + 0.5 * sin(p1 + 0.72), 0.0, 1.0), 2.1) * (1.0 - crest1 * 0.5);
-        float trailLace = trailZone * (foamLace * 0.68 + smoothstep(0.55, 0.86, ridgeN) * 0.30) * (0.35 + 0.65 * breakMod);
-        float subCap = smoothstep(0.72, 0.96, crest2 * (0.68 + 0.55 * ridgeN)) * 0.42;
-        float foam = clamp(crestLine + trailLace * 0.72 + subCap, 0.0, 1.0);
-
-        float water = 0.34
-            + 0.24 * crest1
-            + 0.14 * sunFace1 * (0.35 + 0.65 * wave1)
-            - 0.22 * shadowTrough1
-            + 0.10 * crest2
-            + 0.09 * (ripples - 0.5);
-        water = clamp(water, 0.0, 1.0);
+        float w1 = 0.5 + 0.5 * sin(vw * 4.4);
+        float s1 = smoothstep(0.10, 0.92, w1);
+        float w2 = 0.5 + 0.5 * sin((vw * 0.78 + u * 0.24) * 6.4 + 1.3);
+        float s2 = smoothstep(0.14, 0.88, w2);
+        float cloud = oceanFBM(float2(u * 0.95 + 5.1, vw * 1.10 - 2.3), 2);
+        float val = clamp(0.50 * s1 + 0.30 * s2 + 0.20 * smoothstep(0.20, 0.80, cloud), 0.0, 1.0);
 
         if (dark) {
-            float base = mix(0.085, 0.255, water);
-            return clamp(mix(base, 0.54, foam * 0.82), 0.0, 1.0);
+            return mix(0.115, 0.245, val);
         } else {
-            float base = mix(0.60, 0.855, water);
-            return clamp(mix(base, 0.995, foam * 0.94), 0.0, 1.0);
+            return mix(0.790, 0.968, val);
         }
     }
     """
@@ -1355,54 +1351,17 @@ final class HomeOceanWavesBackdropView: UIView {
 // MARK: - V189 (#2): Murky Sage-Green to Gray Organic Slime-Drip Lower Backdrop
 
 final class HomeSlimeBackdropView: UIView {
-    private struct DripSpec {
-        let uCenter: Float
-        let lengthPt: Float
-        let bulbRadiusPt: Float
-        let neckRadiusPt: Float
-        let hasDetachedDrop: Bool
-        let dropGapPt: Float
-        let dropRadiusPt: Float
-    }
-
     private let imageView = UIImageView()
-    private let drips: [DripSpec]
     private let wavePhaseA: Float
     private let wavePhaseB: Float
     private var isDarkMode = false
     private var cachedKey: String = ""
 
-    /// Height (pt) of the top region where the murky green slime drips fade softly into gray.
+    /// Height (pt) of the top region where the extremely blurred murky green wave fades into gray.
     static let transitionHeightPt: CGFloat = 390
 
     override init(frame: CGRect) {
-        // Generate fresh irregular random-position slime drips per launch (well-spaced, varied sizes).
         var rng = SystemRandomNumberGenerator()
-        let count = Int.random(in: 9...12, using: &rng)
-        var specs: [DripSpec] = []
-        let slot = 1.0 / Float(count)
-        for i in 0..<count {
-            let jitter = Float.random(in: -0.34...0.34, using: &rng) * slot
-            let u = max(0.035, min(0.965, (Float(i) + 0.5) * slot + jitter))
-            // Alternate loosely with random variance so tall drips sit near shorter ones.
-            let tallBias: Bool = Bool.random(using: &rng)
-            let length = tallBias
-                ? Float.random(in: 162...262, using: &rng)
-                : Float.random(in: 84...168, using: &rng)
-            let bulb = Float.random(in: 13.0...25.5, using: &rng)
-            let neck = bulb * Float.random(in: 0.68...0.80, using: &rng)
-            let detached = length > 175 && Float.random(in: 0...1, using: &rng) < 0.62
-            specs.append(DripSpec(
-                uCenter: u,
-                lengthPt: length,
-                bulbRadiusPt: bulb,
-                neckRadiusPt: neck,
-                hasDetachedDrop: detached,
-                dropGapPt: Float.random(in: 30...54, using: &rng),
-                dropRadiusPt: bulb * Float.random(in: 0.42...0.54, using: &rng)
-            ))
-        }
-        self.drips = specs
         self.wavePhaseA = Float.random(in: 0...(2 * .pi), using: &rng)
         self.wavePhaseB = Float.random(in: 0...(2 * .pi), using: &rng)
 
@@ -1434,22 +1393,23 @@ final class HomeSlimeBackdropView: UIView {
         let wPt = bounds.width
         let hPt = min(bounds.height, Self.transitionHeightPt)
         guard wPt > 8, hPt > 8 else { return }
-        // Quantize width to avoid redundant re-renders during minor layout ticks; render at half-res (soft gradient!).
-        let bmpW = max(120, min(640, Int(round(wPt * 0.55))))
-        let bmpH = max(80, min(280, Int(round(hPt * 0.55))))
+        // V190 (#2): Non-realistic, extremely blurred murky sage-green band with softly
+        // varying depth across X (replaces bulbous drips / detached drops).
+        let bmpW = max(96, min(320, Int(round(wPt * 0.28))))
+        let bmpH = max(72, min(160, Int(round(hPt * 0.34))))
         let key = "\(bmpW)x\(bmpH)_\(isDarkMode ? 1 : 0)"
         guard key != cachedKey else { return }
         cachedKey = key
 
-        var pixels = [UInt8](repeating: 0, count: bmpW * bmpH * 4)
-        let fW = Float(wPt)
+        var alphaField = [Float](repeating: 0, count: bmpW * bmpH)
         let fH = Float(hPt)
         let invBmpW = 1.0 / Float(max(1, bmpW - 1))
         let invBmpH = 1.0 / Float(max(1, bmpH - 1))
         let dark = isDarkMode
-        let specs = drips
         let pA = wavePhaseA
         let pB = wavePhaseB
+        let pC = wavePhaseA * 1.73 + wavePhaseB * 0.61
+        let pD = wavePhaseB * 1.41 - wavePhaseA * 0.83
 
         @inline(__always) func clampF(_ x: Float, _ lo: Float, _ hi: Float) -> Float {
             x < lo ? lo : (x > hi ? hi : x)
@@ -1458,63 +1418,83 @@ final class HomeSlimeBackdropView: UIView {
             let t = clampF((x - e0) / (e1 - e0), 0, 1)
             return t * t * (3 - 2 * t)
         }
-        @inline(__always) func sminF(_ a: Float, _ b: Float, _ k: Float) -> Float {
-            let h = max(k - abs(a - b), 0) / k
-            return min(a, b) - h * h * k * 0.25
-        }
-        @inline(__always) func evalD(_ x: Float, _ dy: Float) -> Float {
-            let u = x / fW
-            let baseY: Float = 58.0 + 13.0 * sin(u * 9.4 + pA) + 8.0 * sin(u * 18.7 + pB)
-            var d = dy - baseY
-            for s in specs {
-                let cx = s.uCenter * fW
-                let dx = x - cx
-                if abs(dx) > s.bulbRadiusPt + 44.0 { continue }
-                let topY = baseY - 12.0
-                let tipY = s.lengthPt
-                let stemEndY = max(topY, tipY - s.bulbRadiusPt * 0.42)
-                let segY = clampF(dy, topY, stemEndY)
-                let stem = hypot(dx, dy - segY) - s.neckRadiusPt
-                let bulb = hypot(dx, dy - tipY) - s.bulbRadiusPt
-                let drip = sminF(stem, bulb, s.bulbRadiusPt * 0.95)
-                d = sminF(d, drip, 34.0)
-                if s.hasDetachedDrop {
-                    let dropY = tipY + s.bulbRadiusPt + s.dropGapPt
-                    let drop = hypot(dx * 1.06, (dy - dropY) * 0.88) - s.dropRadiusPt
-                    d = sminF(d, drop, 9.0)
-                }
-            }
-            return d
-        }
 
-        // Murky, dusty, super appealing sage-moss green (premultiplied alpha fading smoothly to clear over gray!).
-        let baseR: Float = dark ? 0.168 : 0.525
-        let baseG: Float = dark ? 0.242 : 0.618
-        let baseB: Float = dark ? 0.174 : 0.518
+        // Smoothly uneven height profile along X (no realistic drip bulbs or detached drops)
+        var depths = [Float](repeating: 112.0, count: bmpW)
+        for x in 0..<bmpW {
+            let u = Float(x) * invBmpW
+            let h = 110.0
+                + 44.0 * sin(u * 6.28318 * 1.05 + pA)
+                + 38.0 * sin(u * 6.28318 * 2.15 + pB)
+                + 26.0 * sin(u * 6.28318 * 3.35 + pC)
+                + 14.0 * cos(u * 6.28318 * 4.70 + pD)
+            depths[x] = clampF(h, 42.0, fH * 0.64)
+        }
 
         for y in 0..<bmpH {
             let dy = Float(y) * invBmpH * fH
-            let rowOff = y * bmpW * 4
-            let vertFade = 1.0 - smoothF(26.0, 340.0, dy) * 0.62
-            let edgeOutFade = 1.0 - smoothF(fH - 52.0, fH, dy)
+            let edgeOut = 1.0 - smoothF(fH * 0.68, fH, dy)
+            let row = y * bmpW
             for x in 0..<bmpW {
-                let px = Float(x) * invBmpW * fW
-                let dMain = evalD(px, dy)
-                let mask = 1.0 - smoothF(-11.0, 20.0, dMain)
-                let dHalo = evalD(px - 12.0, dy - 16.0)
-                let halo = (1.0 - smoothF(-6.0, 36.0, dHalo)) * 0.18 * (1.0 - smoothF(140.0, 355.0, dy))
-                let alpha = clampF(max(mask * vertFade, halo) * edgeOutFade, 0, 1)
-                if alpha < 0.002 { continue }
+                let d = dy - depths[x]
+                let m1 = 1.0 - smoothF(-92.0, 132.0, d)
+                let m2 = 1.0 - smoothF(-56.0, 190.0, d + depths[x] * 0.14)
+                alphaField[row + x] = clampF((m1 * 0.68 + m2 * 0.32) * edgeOut, 0, 0.86)
+            }
+        }
 
-                // Gentle organic murky tone variation inside the green
-                let mottle = (sin(px * 0.014 + dy * 0.011) * cos(px * 0.009 - dy * 0.017)) * 0.018
-                let r = clampF(baseR + mottle, 0, 1)
-                let g = clampF(baseG + mottle * 1.1, 0, 1)
-                let b = clampF(baseB + mottle, 0, 1)
+        // Two separable box-blur passes approximate a very wide soft Gaussian blur in both X & Y.
+        var scratch = [Float](repeating: 0, count: bmpW * bmpH)
+        let rx = max(6, bmpW / 22)
+        let ry = max(5, bmpH / 16)
+        for _ in 0..<2 {
+            // Horizontal pass (clamp edges)
+            let invKX = 1.0 / Float(rx * 2 + 1)
+            for y in 0..<bmpH {
+                let row = y * bmpW
+                var sum: Float = alphaField[row] * Float(rx + 1)
+                for k in 1...rx { sum += alphaField[row + min(bmpW - 1, k)] }
+                for x in 0..<bmpW {
+                    scratch[row + x] = sum * invKX
+                    let rem = max(0, x - rx)
+                    let add = min(bmpW - 1, x + rx + 1)
+                    sum += alphaField[row + add] - alphaField[row + rem]
+                }
+            }
+            // Vertical pass (pin top edge opaque-ish, bottom edge zero)
+            let invKY = 1.0 / Float(ry * 2 + 1)
+            for x in 0..<bmpW {
+                var sum: Float = scratch[x] * Float(ry + 1)
+                for k in 1...ry { sum += scratch[min(bmpH - 1, k) * bmpW + x] }
+                for y in 0..<bmpH {
+                    let topFade = y == 0 ? scratch[x] : sum * invKY
+                    alphaField[y * bmpW + x] = topFade
+                    let rem = max(0, y - ry)
+                    let add = min(bmpH - 1, y + ry + 1)
+                    let addVal: Float = (y + ry + 1 >= bmpH) ? 0.0 : scratch[add * bmpW + x]
+                    sum += addVal - scratch[rem * bmpW + x]
+                }
+            }
+        }
+
+        // Murky, dusty, super appealing sage-moss green fading invisibly into gray.
+        let baseR: Float = dark ? 0.172 : 0.532
+        let baseG: Float = dark ? 0.246 : 0.624
+        let baseB: Float = dark ? 0.178 : 0.522
+
+        var pixels = [UInt8](repeating: 0, count: bmpW * bmpH * 4)
+        for y in 0..<bmpH {
+            let dy = Float(y) * invBmpH * fH
+            let tailFade = 1.0 - smoothF(fH - 28.0, fH, dy)
+            let row = y * bmpW
+            let rowOff = row * 4
+            for x in 0..<bmpW {
+                let alpha = clampF(alphaField[row + x] * tailFade, 0, 0.88)
+                if alpha < 0.002 { continue }
                 let o = rowOff + x * 4
-                pixels[o + 0] = UInt8(r * alpha * 255.0 + 0.5)
-                pixels[o + 1] = UInt8(g * alpha * 255.0 + 0.5)
-                pixels[o + 2] = UInt8(b * alpha * 255.0 + 0.5)
+                pixels[o + 0] = UInt8(baseR * alpha * 255.0 + 0.5)
+                pixels[o + 1] = UInt8(baseG * alpha * 255.0 + 0.5)
+                pixels[o + 2] = UInt8(baseB * alpha * 255.0 + 0.5)
                 pixels[o + 3] = UInt8(alpha * 255.0 + 0.5)
             }
         }

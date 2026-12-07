@@ -1285,7 +1285,8 @@ enum MetalStrokeTessellator {
                 let snappedRoll = MarkerNib.straightLineRoll(
                     direction: direction,
                     samples: stroke.samples,
-                    reactToRotation: appearance.reactToRotation)
+                    reactToRotation: appearance.reactToRotation,
+                    lockedThinEdge: stroke.shape?.markerThinEdge)
                 rolls = Array(repeating: snappedRoll, count: points.count)
             } else {
                 rolls = sourceIndices.map { index in

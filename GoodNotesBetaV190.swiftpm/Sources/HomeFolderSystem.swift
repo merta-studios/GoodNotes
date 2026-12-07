@@ -393,7 +393,12 @@ final class HomeFolderStore {
             allFolders[i].updatedAt = now
             movedIDs.append(allFolders[i].id)
         }
-        if !movedIDs.isEmpty {
+        // V190 (#13): Also move any notebooks inside this folder up to `destinationParent`!
+        let docsInFolder = DocumentLibraryStore.shared.activeDocuments(in: id)
+        for doc in docsInFolder {
+            DocumentLibraryStore.shared.moveDocument(id: doc.id, toParent: destinationParent)
+        }
+        if !movedIDs.isEmpty || !docsInFolder.isEmpty {
             if let selfIdx = allFolders.firstIndex(where: { $0.id == id }) {
                 allFolders[selfIdx].updatedAt = now
             }
@@ -403,7 +408,7 @@ final class HomeFolderStore {
         return movedIDs
     }
 
-    /// Deletes a folder and all nested descendant folders (no real trash bin yet in V189).
+    /// Deletes a folder and all nested descendant folders, moving contained notebooks to Trash.
     func deleteFolderRecursively(id: UUID) {
         let parentOfDeleted = folder(withID: id)?.parentID
         var toRemove: Set<UUID> = [id]
@@ -418,6 +423,7 @@ final class HomeFolderStore {
             }
         }
         allFolders.removeAll { toRemove.contains($0.id) }
+        DocumentLibraryStore.shared.moveDocumentsToTrash(inFolderIDs: toRemove)
         touchParent(parentOfDeleted, at: Date())
         save()
     }
@@ -611,8 +617,23 @@ final class HomeFolderGraphicView: UIView {
         shadowLayer.shadowOpacity = dark ? 0.36 : (lum > 0.88 ? 0.12 : 0.17)
         CATransaction.commit()
 
-        // V189 (#17): Black icon at ~25% opacity centered on the folder front.
-        iconView.tintColor = UIColor.black.withAlphaComponent(0.25)
+        // V190 (#9): Light folder -> translucent black icon; dark folder -> translucent white icon!
+        iconView.tintColor = resolvedIconTintColor(forLuminance: lum)
+    }
+
+    private func resolvedIconTintColor(forLuminance lum: CGFloat? = nil) -> UIColor {
+        let luminance: CGFloat
+        if let lum {
+            luminance = lum
+        } else {
+            let base = PenPalette.color(colorHex)
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+            base.getRed(&r, green: &g, blue: &b, alpha: &a)
+            luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        return luminance < 0.36
+            ? UIColor.white.withAlphaComponent(0.32)
+            : UIColor.black.withAlphaComponent(0.25)
     }
 
     private func updateIcon() {
@@ -624,7 +645,7 @@ final class HomeFolderGraphicView: UIView {
         let cfg = UIImage.SymbolConfiguration(pointSize: 32, weight: .semibold)
         iconView.image = UIImage(systemName: name, withConfiguration: cfg)?.withRenderingMode(.alwaysTemplate)
         iconView.isHidden = false
-        iconView.tintColor = UIColor.black.withAlphaComponent(0.25)
+        iconView.tintColor = resolvedIconTintColor()
         setNeedsLayout()
     }
 
@@ -1028,15 +1049,16 @@ final class HomeFolderEditorModalOverlay: UIView, UITextFieldDelegate, UIColorPi
 
         let fieldH: CGFloat = 44
         let fieldW = min(innerW, 380)
-        let fieldY = previewFolder.frame.maxY + (compact ? 12 : 20)
+        // V190 (#8): Position title input and segment control slightly further down.
+        let fieldY = previewFolder.frame.maxY + (compact ? 22 : 34)
         nameField.frame = CGRect(x: round((panelW - fieldW) * 0.5), y: fieldY, width: fieldW, height: fieldH)
 
         let segH: CGFloat = 34
         let segW = min(innerW, 380)
-        let segY = nameField.frame.maxY + (compact ? 14 : 22)
+        let segY = nameField.frame.maxY + (compact ? 18 : 28)
         segmentControl.frame = CGRect(x: round((panelW - segW) * 0.5), y: segY, width: segW, height: segH)
 
-        let pageTop = segmentControl.frame.maxY + (compact ? 12 : 20)
+        let pageTop = segmentControl.frame.maxY + (compact ? 12 : 18)
         let pageH = max(140, panelH - pageTop - 22)
         pageWindow.frame = CGRect(x: 0, y: pageTop, width: panelW, height: pageH)
 
@@ -1152,8 +1174,9 @@ final class HomeFolderEditorModalOverlay: UIView, UITextFieldDelegate, UIColorPi
     @objc private func segmentChanged() {
         HomePencilHaptics.tap(in: segmentControl)
         let targetX: CGFloat = segmentControl.selectedSegmentIndex == 0 ? 0 : -panel.bounds.width
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.88, initialSpringVelocity: 0.12,
+        // V190 (#8): Slower, calmer slide transition between Farbe and Icon.
+        UIView.animate(withDuration: 0.48, delay: 0,
+                       usingSpringWithDamping: 0.92, initialSpringVelocity: 0.04,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.contentHolder.frame.origin.x = targetX
         }
@@ -1253,15 +1276,44 @@ final class HomeFolderEditorModalOverlay: UIView, UITextFieldDelegate, UIColorPi
     }
 }
 
-/// 37×37 custom color wheel button with exact 23×23 dot matching `PenSwatchButton`.
+/// 37×37 custom color wheel button with exact 23×23 conical rainbow dot matching
+/// the Lasso multi-color selection bar (`SelectionControls.swift`, 72-step hue sweep).
 private final class HomeMiniRainbowSwatchButton: UIControl {
     var customColor: UIColor? { didSet { refresh() } }
     var isSelectedSwatch: Bool = false { didSet { refresh() } }
     private var isHovered = false
 
     private let ringLayer = CAShapeLayer()
-    private let wheelLayer = CAGradientLayer()
+    private let wheelImageView = UIImageView()
     private let dotOverlay = UIView()
+
+    private static let conicalRainbowImage: UIImage = {
+        let size = CGSize(width: 24, height: 24)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = UIScreen.main.scale
+        fmt.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { renderer in
+            let ctx = renderer.cgContext
+            let center = CGPoint(x: 12, y: 12)
+            let radius: CGFloat = 11.2
+            // Identical 72-step conical rainbow sweep to Lasso bar multi-color recolor button.
+            for step in 0..<72 {
+                let a = CGFloat(step) * .pi / 36
+                let b = CGFloat(step + 1) * .pi / 36
+                ctx.setFillColor(UIColor(hue: CGFloat(step) / 72,
+                                         saturation: 0.88,
+                                         brightness: 0.95,
+                                         alpha: 1).cgColor)
+                ctx.move(to: center)
+                ctx.addArc(center: center, radius: radius,
+                           startAngle: a, endAngle: b + 0.015, clockwise: false)
+                ctx.fillPath()
+            }
+            ctx.setStrokeColor(UIColor.systemGray.withAlphaComponent(0.65).cgColor)
+            ctx.setLineWidth(0.9)
+            ctx.strokeEllipse(in: CGRect(x: 0.8, y: 0.8, width: 22.4, height: 22.4))
+        }.withRenderingMode(.alwaysOriginal)
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1274,23 +1326,10 @@ private final class HomeMiniRainbowSwatchButton: UIControl {
         ringLayer.isHidden = true
         layer.addSublayer(ringLayer)
 
-        wheelLayer.type = .conic
-        wheelLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-        wheelLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
-        wheelLayer.colors = [
-            UIColor.systemRed.cgColor,
-            UIColor.systemOrange.cgColor,
-            UIColor.systemYellow.cgColor,
-            UIColor.systemGreen.cgColor,
-            UIColor.systemTeal.cgColor,
-            UIColor.systemBlue.cgColor,
-            UIColor.systemPurple.cgColor,
-            UIColor.systemPink.cgColor,
-            UIColor.systemRed.cgColor,
-        ]
-        wheelLayer.borderWidth = 0.7
-        wheelLayer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
-        layer.addSublayer(wheelLayer)
+        wheelImageView.image = Self.conicalRainbowImage
+        wheelImageView.contentMode = .scaleAspectFit
+        wheelImageView.isUserInteractionEnabled = false
+        addSubview(wheelImageView)
 
         dotOverlay.isUserInteractionEnabled = false
         dotOverlay.layer.borderWidth = 2.0
@@ -1308,10 +1347,11 @@ private final class HomeMiniRainbowSwatchButton: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         let dotRect = CGRect(x: (bounds.width - 23) * 0.5, y: (bounds.height - 23) * 0.5, width: 23, height: 23)
-        wheelLayer.frame = dotRect
-        wheelLayer.cornerRadius = 11.5
-        dotOverlay.frame = dotRect.insetBy(dx: 4, dy: 4)
-        dotOverlay.layer.cornerRadius = dotOverlay.bounds.width * 0.5
+        wheelImageView.bounds = CGRect(origin: .zero, size: dotRect.size)
+        wheelImageView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        dotOverlay.bounds = CGRect(x: 0, y: 0, width: 15, height: 15)
+        dotOverlay.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        dotOverlay.layer.cornerRadius = 7.5
         ringLayer.path = UIBezierPath(roundedRect: dotRect.insetBy(dx: -3, dy: -3), cornerRadius: 14.5).cgPath
     }
 
@@ -1333,7 +1373,7 @@ private final class HomeMiniRainbowSwatchButton: UIControl {
         backgroundColor = isHovered ? AppTheme.hover.withAlphaComponent(0.16) : .clear
         let sc: CGFloat = isHighlighted ? 1.25 : 1.0
         UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.wheelLayer.setAffineTransform(CGAffineTransform(scaleX: sc, y: sc))
+            self.wheelImageView.transform = CGAffineTransform(scaleX: sc, y: sc)
             self.dotOverlay.transform = CGAffineTransform(scaleX: sc, y: sc)
         }
     }
@@ -1345,6 +1385,37 @@ private final class HomeSquareIconChoiceButton: UIControl {
     private let iconView = UIImageView()
     private var isHovered = false
     var isSelectedChoice: Bool = false { didSet { refreshTheme() } }
+
+    /// V190 (#8): Custom red prohibition sign ("Kein Icon").
+    private static let redProhibitionImage: UIImage = {
+        let size = CGSize(width: 28, height: 28)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = UIScreen.main.scale
+        fmt.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { renderer in
+            let cg = renderer.cgContext
+            let red = UIColor(red: 0.89, green: 0.18, blue: 0.18, alpha: 1.0)
+            let center = CGPoint(x: 14, y: 14)
+            let r: CGFloat = 9.6
+            let lw: CGFloat = 2.5
+
+            // Subtle warm red disc tint inside the prohibition ring
+            cg.setFillColor(red.withAlphaComponent(0.10).cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+
+            // Outer ring
+            cg.setStrokeColor(red.cgColor)
+            cg.setLineWidth(lw)
+            cg.setLineCap(.round)
+            cg.strokeEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+
+            // Crisp diagonal prohibition bar (top-left -> bottom-right)
+            let d = r * 0.7071
+            cg.move(to: CGPoint(x: center.x - d, y: center.y - d))
+            cg.addLine(to: CGPoint(x: center.x + d, y: center.y + d))
+            cg.strokePath()
+        }.withRenderingMode(.alwaysOriginal)
+    }()
 
     init(symbolName: String?) {
         self.symbolName = symbolName
@@ -1358,7 +1429,7 @@ private final class HomeSquareIconChoiceButton: UIControl {
         if let name = symbolName {
             iconView.image = UIImage(systemName: name, withConfiguration: cfg)?.withRenderingMode(.alwaysTemplate)
         } else {
-            iconView.image = UIImage(systemName: "slash.circle", withConfiguration: cfg)?.withRenderingMode(.alwaysTemplate)
+            iconView.image = Self.redProhibitionImage
         }
         addSubview(iconView)
 
@@ -1420,125 +1491,6 @@ private final class HomeSquareIconChoiceButton: UIControl {
     }
 }
 
-// MARK: - V189 (#18): Empty "Notizbuch erstellen" Modal (Matches `MoreTemplatesOverlayView` Size & Style)
-
-final class HomeCreateNotebookModalOverlay: UIView {
-    var onClose: (() -> Void)?
-
-    private let backdropView = UIView()
-    private let panel = UIView()
-    private let panelClip = UIView()
-    private let headerBar = UIView()
-    private let headerDivider = UIView()
-    private let closeButton = GlassCloseButton(frame: .zero)
-    private let titleLabel = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        backgroundColor = .clear
-
-        // No backdrop-tap dismiss (consistent with all standard app modals).
-        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.32)
-        addSubview(backdropView)
-
-        panel.layer.cornerRadius = 26
-        panel.layer.cornerCurve = .continuous
-        panel.layer.shadowColor = UIColor.black.cgColor
-        panel.layer.shadowOpacity = 0.24
-        panel.layer.shadowRadius = 28
-        panel.layer.shadowOffset = CGSize(width: 0, height: 12)
-        addSubview(panel)
-
-        panelClip.layer.cornerRadius = 26
-        panelClip.layer.cornerCurve = .continuous
-        panelClip.clipsToBounds = true
-        panel.addSubview(panelClip)
-
-        panelClip.addSubview(headerBar)
-        headerDivider.isUserInteractionEnabled = false
-        headerBar.addSubview(headerDivider)
-
-        closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
-        closeButton.accessibilityLabel = "Schließen"
-        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-        headerBar.addSubview(closeButton)
-
-        titleLabel.text = "Notizbuch erstellen"
-        titleLabel.font = AppTheme.futuraDemi(18)
-        titleLabel.textAlignment = .center
-        headerBar.addSubview(titleLabel)
-
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.refreshTheme()
-        }
-        refreshTheme()
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
-    private func refreshTheme() {
-        let dark = traitCollection.userInterfaceStyle == .dark
-        backdropView.backgroundColor = UIColor.black.withAlphaComponent(dark ? 0.52 : 0.30)
-        panelClip.backgroundColor = AppTheme.surface.resolvedColor(with: traitCollection)
-        panel.layer.shadowOpacity = dark ? 0.45 : 0.22
-        headerDivider.backgroundColor = AppTheme.border.resolvedColor(with: traitCollection)
-        titleLabel.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        backdropView.frame = bounds
-
-        // Exact `MoreTemplatesOverlayView` dimensions (`min(w - 36, 760) × min(h - 40, 740)`).
-        let panelW = min(bounds.width - 36, 760)
-        let panelH = min(bounds.height - 40, 740)
-        panel.frame = CGRect(
-            x: round((bounds.width - panelW) * 0.5),
-            y: round((bounds.height - panelH) * 0.5),
-            width: panelW,
-            height: panelH
-        )
-        panelClip.frame = panel.bounds
-
-        let headerH: CGFloat = 58
-        headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
-        headerDivider.frame = CGRect(x: 0, y: headerH - 0.5, width: panelW, height: 0.5)
-        let btnSide: CGFloat = 38
-        closeButton.frame = CGRect(x: 14, y: round((headerH - btnSide) * 0.5), width: btnSide, height: btnSide)
-        titleLabel.frame = CGRect(x: 64, y: 0, width: panelW - 128, height: headerH)
-    }
-
-    func presentAnimated() {
-        setNeedsLayout()
-        layoutIfNeeded()
-        backdropView.alpha = 0
-        panel.alpha = 0
-        panel.transform = .identity
-        UIView.animate(withDuration: 0.22, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-            self.backdropView.alpha = 1
-            self.panel.alpha = 1
-        }
-    }
-
-    func dismissAnimated(completion: (() -> Void)? = nil) {
-        UIView.animate(withDuration: 0.16, delay: 0,
-                       options: [.beginFromCurrentState, .curveEaseIn]) {
-            self.backdropView.alpha = 0
-            self.panel.alpha = 0
-        } completion: { _ in
-            self.removeFromSuperview()
-            completion?()
-        }
-    }
-
-    @objc private func closeTapped() {
-        HomePencilHaptics.tap(in: closeButton)
-        onClose?()
-    }
-}
-
 // MARK: - V189 (#10, #18, #22): Interactive Folder Grid Cell
 // • Instant darken on touch-down (no lag).
 // • Drag & Drop attaches ONLY to `graphicView` (folder icon only!).
@@ -1555,6 +1507,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     var onToggleFavorite: ((HomeFolderItem) -> Void)?
     var canAcceptDrop: ((UUID, UUID) -> Bool)?
     var onDropFolder: ((UUID, UUID) -> Void)?
+    var canAcceptDocumentDrop: ((UUID, UUID) -> Bool)?
+    var onDropDocument: ((UUID, UUID) -> Void)?
 
     private let iconHighlightView = UIView()
     private let iconTapControl = UIControl()
@@ -1756,9 +1710,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         } else {
             bg = .clear
         }
-        let chevronTint: UIColor = (isMetaHovered || isMetaPressed)
-            ? AppTheme.penSelection
-            : AppTheme.muted.resolvedColor(with: traitCollection)
+        // V190 (#9): Down-chevron MUST NEVER change color on hover or press!
+        let chevronTint = AppTheme.muted.resolvedColor(with: traitCollection)
         let apply = {
             self.metaControl.backgroundColor = bg
             self.chevronImageView.tintColor = chevronTint
@@ -1788,7 +1741,6 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         iconTapControl.frame = CGRect(x: 4, y: 2, width: w - 8, height: padTop + iconAreaH + 2)
         iconHighlightView.frame = CGRect(x: max(2, iconX - 10), y: max(2, iconY - 8),
                                          width: min(w - 4, iconW + 20), height: iconH + 16)
-        // Use bounds + center so press/hover scale transforms stay cleanly centered.
         let localGraphicCenter = CGPoint(
             x: iconX - iconTapControl.frame.minX + iconW * 0.5,
             y: iconY - iconTapControl.frame.minY + iconH * 0.5
@@ -1796,35 +1748,42 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         graphicView.bounds = CGRect(x: 0, y: 0, width: iconW, height: iconH)
         graphicView.center = localGraphicCenter
 
-        // Top-right favorite star nestled cleanly in the top-right corner above/beside the folder.
-        let starBtnSide: CGFloat = 28
-        let starIconSide: CGFloat = 17.5
-        let starX = min(w - starBtnSide - 1, iconHighlightView.frame.maxX - starBtnSide + 4)
-        let starY = max(0, iconHighlightView.frame.minY - 2)
+        // V190 (#9): Favorite star shifted further DOWN & LEFT, ~2× larger, ZERO animation!
+        let starBtnSide: CGFloat = 38
+        let starIconSide: CGFloat = 31
+        let starX = max(2, min(w - starBtnSide - 2, iconX + iconW - starBtnSide - 4))
+        let starY = max(2, iconY + 14)
         favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
-        favoriteIconView.bounds = CGRect(x: 0, y: 0, width: starIconSide, height: starIconSide)
-        favoriteIconView.center = CGPoint(x: starBtnSide * 0.5, y: starBtnSide * 0.5)
+        favoriteIconView.transform = .identity
+        favoriteIconView.frame = CGRect(
+            x: round((starBtnSide - starIconSide) * 0.5),
+            y: round((starBtnSide - starIconSide) * 0.5),
+            width: starIconSide,
+            height: starIconSide
+        )
 
-        // V189 (#18): Combined name + exact sidebar down-chevron slightly lower under the icon.
-        let metaTop = iconY + iconH + 13
-        let maxMetaW = w - 6
+        // V190 (#9): Entire lower region across the FULL folder width is tappable regardless of
+        // name length; text wraps up to 2 lines cleanly with static-color downward chevron.
+        let metaTop = iconY + iconH + 11
+        let fullMetaW = max(48, w - 4)
         let chevronW: CGFloat = 12
         let chevronGap: CGFloat = 4
-        let padMetaX: CGFloat = 6
-        let maxTextW = max(32, maxMetaW - padMetaX * 2 - chevronW - chevronGap)
-        let fit = nameLabel.sizeThatFits(CGSize(width: maxTextW, height: 36))
+        let padMetaX: CGFloat = 8
+        let maxTextW = max(32, fullMetaW - padMetaX * 2 - chevronW - chevronGap)
+        let fit = nameLabel.sizeThatFits(CGSize(width: maxTextW, height: 39))
         let textW = min(maxTextW, ceil(fit.width))
-        let textH = min(35, max(17, ceil(fit.height)))
-        let metaW = min(maxMetaW, textW + chevronGap + chevronW + padMetaX * 2)
-        let metaH = max(26, textH + 6)
+        let textH = min(38, max(17, ceil(fit.height)))
+        let metaH = max(30, min(h - metaTop - 1, textH + 8))
         metaControl.frame = CGRect(
-            x: round((w - metaW) * 0.5),
-            y: min(h - metaH - 2, metaTop),
-            width: metaW,
+            x: round((w - fullMetaW) * 0.5),
+            y: min(h - metaH - 1, metaTop),
+            width: fullMetaW,
             height: metaH
         )
+        let groupW = textW + chevronGap + chevronW
+        let groupStartX = round((fullMetaW - groupW) * 0.5)
         nameLabel.frame = CGRect(
-            x: padMetaX,
+            x: groupStartX,
             y: round((metaH - textH) * 0.5),
             width: textW,
             height: textH
@@ -1890,7 +1849,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         isMetaPressed = false
         updateMetaAppearance(animated: true)
         HomePencilHaptics.tap(in: metaControl)
-        onTapMenu?(folder, metaControl)
+        // V190 (#15): Anchor action menu to the ENTIRE card (`self`) so it appears cleanly
+        // ABOVE or BELOW the whole item — never overlapping the folder's name!
+        onTapMenu?(folder, self)
     }
 
     @objc private func handleMetaHover(_ g: UIHoverGestureRecognizer) {
@@ -1904,39 +1865,27 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         let now = (g.state == .began || g.state == .changed)
         if now && !isFavoriteHovered { HomePencilHaptics.hoverEntered(in: favoriteButton) }
         isFavoriteHovered = now
-        refreshFavoriteArtwork()
-        UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.favoriteIconView.transform = now ? CGAffineTransform(scaleX: 1.14, y: 1.14) : .identity
+        // V190 (#9): Zero animation on favorite star!
+        UIView.performWithoutAnimation {
+            self.favoriteIconView.transform = .identity
+            self.refreshFavoriteArtwork()
         }
     }
 
     @objc private func favoritePressChanged() {
-        let down = favoriteButton.isHighlighted
-        UIView.animate(withDuration: down ? 0.06 : 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.favoriteIconView.transform = down
-                ? CGAffineTransform(scaleX: 0.82, y: 0.82)
-                : (self.isFavoriteHovered ? CGAffineTransform(scaleX: 1.14, y: 1.14) : .identity)
-        }
+        // V190 (#9): Zero animation on favorite star press/release.
+        favoriteIconView.transform = .identity
     }
 
     @objc private func favoriteTapped() {
         HomePencilHaptics.tap(in: favoriteButton, strong: !folder.isFavorite)
-        // Quick playful star pop
-        UIView.animate(withDuration: 0.11, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
-            self.favoriteIconView.transform = CGAffineTransform(scaleX: 1.32, y: 1.32)
-        } completion: { _ in
-            UIView.animate(withDuration: 0.28, delay: 0,
-                           usingSpringWithDamping: 0.52, initialSpringVelocity: 0.6,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.favoriteIconView.transform = self.isFavoriteHovered
-                    ? CGAffineTransform(scaleX: 1.14, y: 1.14)
-                    : .identity
-            }
-        }
+        // V190 (#9): Instant toggle with ZERO animation.
+        favoriteIconView.layer.removeAllAnimations()
+        favoriteIconView.transform = .identity
         onToggleFavorite?(folder)
     }
 
-    // MARK: - UIDragInteractionDelegate (Attached ONLY to `graphicView`)
+    // MARK: - UIDragInteractionDelegate (Initiated on `graphicView`, lifts ENTIRE cell!)
 
     func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
         isIconPressed = false
@@ -1954,30 +1903,37 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession) -> UITargetedDragPreview? {
+        // V190 (#9): Dragging a folder lifts icon + text + chevron TOGETHER as one unit!
         let params = UIDragPreviewParameters()
         params.backgroundColor = .clear
-        return UITargetedDragPreview(view: graphicView, parameters: params)
+        return UITargetedDragPreview(view: self, parameters: params)
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
         UIView.animate(withDuration: 0.14) {
-            self.graphicView.alpha = 0.35
+            self.alpha = 0.28
         }
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) {
         UIView.animate(withDuration: 0.18) {
-            self.graphicView.alpha = 1.0
+            self.alpha = 1.0
         }
     }
 
     // MARK: - UIDropInteractionDelegate
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-        session.localDragSession != nil && session.hasItemsConforming(toTypeIdentifiers: [Self.dragTypeIdentifier])
+        session.localDragSession != nil &&
+            session.hasItemsConforming(toTypeIdentifiers: [Self.dragTypeIdentifier, HomeNotebookCellView.dragTypeIdentifier])
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        if let docDrag = session.items.first?.localObject as? HomeDraggedDocumentID {
+            let ok = canAcceptDocumentDrop?(docDrag.id, folder.id) ?? true
+            setDropTargetActive(ok)
+            return UIDropProposal(operation: ok ? .move : .forbidden)
+        }
         guard let draggedID = session.items.first?.localObject as? UUID,
               canAcceptDrop?(draggedID, folder.id) == true else {
             setDropTargetActive(false)
@@ -1997,6 +1953,11 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         setDropTargetActive(false)
+        if let docDrag = session.items.first?.localObject as? HomeDraggedDocumentID {
+            HomePencilHaptics.confirmImpact(in: self)
+            onDropDocument?(docDrag.id, folder.id)
+            return
+        }
         guard let draggedID = session.items.first?.localObject as? UUID else { return }
         HomePencilHaptics.confirmImpact(in: self)
         onDropFolder?(draggedID, folder.id)
@@ -2267,6 +2228,734 @@ final class HomeFolderActionMenuOverlay: UIView, UITextFieldDelegate {
 
     @objc private func editTapped() { HomePencilHaptics.tap(in: editButton); onEdit?() }
     @objc private func unpackTapped() { HomePencilHaptics.tap(in: unpackButton); onUnpack?() }
+    @objc private func copyTapped() { HomePencilHaptics.tap(in: copyButton, strong: true); onCopy?() }
+    @objc private func pasteTapped() { HomePencilHaptics.tap(in: pasteButton, strong: true); onPaste?() }
+    @objc private func deleteTapped() { HomePencilHaptics.tap(in: deleteButton, strong: true); onDelete?() }
+    @objc private func dismissTapped() { onDismiss?() }
+}
+
+// MARK: - V190 (#13): Notebook Drag Token, Home Notebook Card & Notebook Action Menu
+
+final class HomeDraggedDocumentID {
+    let id: UUID
+    init(_ id: UUID) { self.id = id }
+}
+
+/// Interactive Home-screen notebook card visually aligned with `HomeFolderCellView`:
+/// • Displays custom cover (if set) OR lazy cached page-1 thumbnail, ALWAYS with a crisp rightward shadow.
+/// • Tapping the preview opens the notebook in the editor (with zoom transition from `previewHost`).
+/// • Top-right favorite star shifted down & left, ~2× larger (`31 pt`), ZERO animation on toggle.
+/// • Full-width lower tap region wrapping long names onto 2 lines + static-color downward chevron.
+/// • Drag lifts the ENTIRE cell (preview + name + chevron together) into any folder or breadcrumb.
+final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
+    static let dragTypeIdentifier = "de.mertastudios.goodnotes.homenotebook.id"
+
+    private(set) var document: HomeDocumentItem
+    var onOpen: ((HomeDocumentItem, UIView) -> Void)?
+    var onTapMenu: ((HomeDocumentItem, UIView) -> Void)?
+    var onToggleFavorite: ((HomeDocumentItem) -> Void)?
+
+    private let previewHighlightView = UIView()
+    private let previewTapControl = UIControl()
+    let previewShadowHost = UIView()
+    private let pageEdgeDepthLayer = CALayer()
+    private let previewClipView = UIView()
+    private let previewImageView = UIImageView()
+    private let placeholderSpinner = UIActivityIndicatorView(style: .medium)
+
+    private let favoriteButton = UIButton(type: .custom)
+    private let favoriteIconView = UIImageView()
+
+    private let metaControl = UIControl()
+    private let nameLabel = UILabel()
+    private let chevronImageView = UIImageView()
+
+    private var isPreviewHovered = false
+    private var isPreviewPressed = false
+    private var isMetaHovered = false
+    private var isMetaPressed = false
+    private var isFavoriteHovered = false
+    private var loadedRevision: UInt64 = 0
+    private var loadedHasCover: Bool = false
+
+    init(document: HomeDocumentItem) {
+        self.document = document
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        clipsToBounds = false
+
+        previewHighlightView.layer.cornerRadius = 18
+        previewHighlightView.layer.cornerCurve = .continuous
+        previewHighlightView.isUserInteractionEnabled = false
+        previewHighlightView.backgroundColor = .clear
+        addSubview(previewHighlightView)
+
+        previewTapControl.backgroundColor = .clear
+        previewTapControl.addTarget(self, action: #selector(previewTouchDown), for: [.touchDown, .touchDragEnter])
+        previewTapControl.addTarget(self, action: #selector(previewTouchUp), for: [.touchUpOutside, .touchCancel, .touchDragExit])
+        previewTapControl.addTarget(self, action: #selector(previewTapped), for: .touchUpInside)
+        previewTapControl.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handlePreviewHover(_:))))
+        previewTapControl.accessibilityLabel = "Notizbuch \(document.name)"
+        addSubview(previewTapControl)
+
+        // Subtle stacked page thickness peek along the right edge
+        pageEdgeDepthLayer.cornerCurve = .continuous
+        pageEdgeDepthLayer.cornerRadius = 7
+        previewShadowHost.layer.addSublayer(pageEdgeDepthLayer)
+
+        previewShadowHost.backgroundColor = .clear
+        previewShadowHost.clipsToBounds = false
+        previewShadowHost.isUserInteractionEnabled = true
+        previewShadowHost.layer.shadowColor = UIColor.black.cgColor
+        // V190 (#13): Every notebook card always casts a refined shadow toward the RIGHT.
+        previewShadowHost.layer.shadowOffset = CGSize(width: 7.5, height: 3.5)
+        previewShadowHost.layer.shadowRadius = 8.5
+        previewShadowHost.layer.shadowOpacity = 0.24
+
+        let tapPrev = UITapGestureRecognizer(target: self, action: #selector(previewTapped))
+        let pressPrev = UILongPressGestureRecognizer(target: self, action: #selector(handlePreviewPress(_:)))
+        pressPrev.minimumPressDuration = 0.0
+        pressPrev.cancelsTouchesInView = false
+        pressPrev.delegate = self
+        previewShadowHost.addGestureRecognizer(tapPrev)
+        previewShadowHost.addGestureRecognizer(pressPrev)
+        previewShadowHost.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handlePreviewHover(_:))))
+        let drag = UIDragInteraction(delegate: self)
+        drag.isEnabled = true
+        previewShadowHost.addInteraction(drag)
+        previewTapControl.addSubview(previewShadowHost)
+
+        previewClipView.backgroundColor = .white
+        previewClipView.layer.cornerRadius = 8.5
+        previewClipView.layer.cornerCurve = .continuous
+        previewClipView.clipsToBounds = true
+        previewClipView.layer.borderWidth = 0.65
+        previewClipView.isUserInteractionEnabled = false
+        previewShadowHost.addSubview(previewClipView)
+
+        previewImageView.contentMode = .scaleAspectFill
+        previewImageView.clipsToBounds = true
+        previewImageView.isUserInteractionEnabled = false
+        previewClipView.addSubview(previewImageView)
+
+        placeholderSpinner.hidesWhenStopped = true
+        placeholderSpinner.isUserInteractionEnabled = false
+        previewClipView.addSubview(placeholderSpinner)
+
+        // Favorite star — ~2× larger, shifted down & left, ZERO animation!
+        favoriteButton.backgroundColor = .clear
+        favoriteButton.accessibilityLabel = document.isFavorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen"
+        favoriteButton.addTarget(self, action: #selector(favoriteTapped), for: .touchUpInside)
+        favoriteButton.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleFavoriteHover(_:))))
+        favoriteIconView.contentMode = .scaleAspectFit
+        favoriteIconView.isUserInteractionEnabled = false
+        favoriteButton.addSubview(favoriteIconView)
+        addSubview(favoriteButton)
+
+        // Full-width lower tap region (name + static-color downward chevron)
+        metaControl.layer.cornerRadius = 10
+        metaControl.layer.cornerCurve = .continuous
+        metaControl.backgroundColor = .clear
+        metaControl.addTarget(self, action: #selector(metaTouchDown), for: [.touchDown, .touchDragEnter])
+        metaControl.addTarget(self, action: #selector(metaTouchUp), for: [.touchUpOutside, .touchCancel, .touchDragExit])
+        metaControl.addTarget(self, action: #selector(metaTapped), for: .touchUpInside)
+        metaControl.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleMetaHover(_:))))
+        metaControl.accessibilityLabel = "Optionen für \(document.name)"
+        addSubview(metaControl)
+
+        nameLabel.text = document.name
+        nameLabel.font = AppTheme.futuraDemi(13.5)
+        nameLabel.textAlignment = .center
+        nameLabel.numberOfLines = 2
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.isUserInteractionEnabled = false
+        metaControl.addSubview(nameLabel)
+
+        let chevCfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .light)
+        chevronImageView.image = UIImage(systemName: "chevron.down", withConfiguration: chevCfg)?.withRenderingMode(.alwaysTemplate)
+        chevronImageView.contentMode = .scaleAspectFit
+        chevronImageView.isUserInteractionEnabled = false
+        metaControl.addSubview(chevronImageView)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshTheme()
+        }
+        refreshTheme()
+        requestThumbnailIfNeeded(force: true)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(document:)") }
+
+    func configure(with updated: HomeDocumentItem) {
+        let needsThumb = (updated.id != document.id) ||
+            (updated.contentRevision != loadedRevision) ||
+            (updated.hasCover != loadedHasCover) ||
+            (previewImageView.image == nil)
+        let aspectChanged = abs(updated.previewAspectRatio - document.previewAspectRatio) > 0.01
+        self.document = updated
+        nameLabel.text = updated.name
+        previewTapControl.accessibilityLabel = "Notizbuch \(updated.name)"
+        metaControl.accessibilityLabel = "Optionen für \(updated.name)"
+        favoriteButton.accessibilityLabel = updated.isFavorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen"
+        UIView.performWithoutAnimation {
+            self.favoriteIconView.transform = .identity
+            self.refreshFavoriteArtwork()
+        }
+        if aspectChanged {
+            setNeedsLayout()
+        }
+        if needsThumb {
+            requestThumbnailIfNeeded(force: false)
+        }
+        setNeedsLayout()
+    }
+
+    func requestThumbnailIfNeeded(force: Bool) {
+        let rev = document.contentRevision
+        let hasCover = document.hasCover
+        if let cached = DocumentLibraryStore.shared.cachedThumbnail(for: document) {
+            previewImageView.image = cached
+            loadedRevision = rev
+            loadedHasCover = hasCover
+            placeholderSpinner.stopAnimating()
+            return
+        }
+        if !force && loadedRevision == rev && loadedHasCover == hasCover && previewImageView.image != nil {
+            return
+        }
+        if previewImageView.image == nil {
+            placeholderSpinner.startAnimating()
+        }
+        DocumentLibraryStore.shared.loadThumbnail(for: document) { [weak self] docID, image in
+            guard let self, self.document.id == docID else { return }
+            self.placeholderSpinner.stopAnimating()
+            if let image {
+                self.previewImageView.image = image
+                self.loadedRevision = rev
+                self.loadedHasCover = hasCover
+            }
+        }
+    }
+
+    func refreshTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        nameLabel.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
+        chevronImageView.tintColor = AppTheme.muted.resolvedColor(with: traitCollection)
+        previewClipView.layer.borderColor = (dark ? UIColor.white : UIColor.black)
+            .withAlphaComponent(dark ? 0.16 : 0.12).cgColor
+        pageEdgeDepthLayer.backgroundColor = (dark
+            ? UIColor(white: 0.28, alpha: 0.90)
+            : UIColor(white: 0.90, alpha: 0.95)).cgColor
+        previewShadowHost.layer.shadowOpacity = dark ? 0.48 : 0.25
+        placeholderSpinner.color = UIColor.systemGray
+        refreshFavoriteArtwork()
+        updatePreviewAppearance(animated: false)
+        updateMetaAppearance(animated: false)
+    }
+
+    private func refreshFavoriteArtwork() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        if document.isFavorite {
+            favoriteIconView.image = BlattwerkArtwork.fixed("B02FavoriteStarYellow", traits: traitCollection)
+                ?? UIImage(systemName: "star.fill")?.withTintColor(.systemYellow, renderingMode: .alwaysOriginal)
+            favoriteIconView.alpha = 1.0
+        } else {
+            let name = dark ? "B02FavoriteStarOpenWhite" : "B02FavoriteStarOpenBlack"
+            favoriteIconView.image = BlattwerkArtwork.fixed(name, traits: traitCollection)
+                ?? UIImage(systemName: "star")?.withTintColor(dark ? .white : .black, renderingMode: .alwaysOriginal)
+            favoriteIconView.alpha = isFavoriteHovered ? 0.92 : 0.56
+        }
+    }
+
+    private func updatePreviewAppearance(animated: Bool) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let bg: UIColor
+        let scale: CGFloat
+        if isPreviewPressed {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.16 : 0.10)
+            scale = 0.955
+        } else if isPreviewHovered {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.08 : 0.045)
+            scale = 1.025
+        } else {
+            bg = .clear
+            scale = 1.0
+        }
+        let apply = {
+            self.previewHighlightView.backgroundColor = bg
+            self.previewShadowHost.transform = CGAffineTransform(scaleX: scale, y: scale)
+        }
+        if animated {
+            UIView.animate(withDuration: isPreviewPressed ? 0.07 : 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    private func updateMetaAppearance(animated: Bool) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let bg: UIColor
+        if isMetaPressed {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
+        } else if isMetaHovered {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.09 : 0.055)
+        } else {
+            bg = .clear
+        }
+        // V190 (#9): Chevron MUST NEVER change color on hover/press!
+        let chevronTint = AppTheme.muted.resolvedColor(with: traitCollection)
+        let apply = {
+            self.metaControl.backgroundColor = bg
+            self.chevronImageView.tintColor = chevronTint
+        }
+        if animated {
+            UIView.animate(withDuration: 0.12, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 16, h > 16 else { return }
+
+        let padTop: CGFloat = 6
+        let previewAreaH = max(62, floor(h * 0.60))
+        let maxW = max(44, w - 26)
+        let maxH = previewAreaH
+        let aspect = document.previewAspectRatio // H / W
+        var cardW = maxW
+        var cardH = cardW * aspect
+        if cardH > maxH {
+            cardH = maxH
+            cardW = cardH / aspect
+        }
+        cardW = max(40, round(cardW))
+        cardH = max(40, round(cardH))
+        let cardX = round((w - cardW) * 0.5) - 1.5
+        let cardY = padTop + (previewAreaH - cardH) // align bottom edges cleanly with sibling cards!
+
+        previewTapControl.frame = CGRect(x: 4, y: 2, width: w - 8, height: padTop + previewAreaH + 2)
+        previewHighlightView.frame = CGRect(
+            x: max(2, cardX - 10),
+            y: max(2, cardY - 6),
+            width: min(w - 4, cardW + 22),
+            height: cardH + 12
+        )
+        let localCenter = CGPoint(
+            x: cardX - previewTapControl.frame.minX + cardW * 0.5,
+            y: cardY - previewTapControl.frame.minY + cardH * 0.5
+        )
+        previewShadowHost.bounds = CGRect(x: 0, y: 0, width: cardW, height: cardH)
+        previewShadowHost.center = localCenter
+        previewShadowHost.layer.shadowPath = UIBezierPath(
+            roundedRect: CGRect(x: 2, y: 1, width: cardW + 2.5, height: cardH - 1),
+            cornerRadius: 8.5
+        ).cgPath
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pageEdgeDepthLayer.frame = CGRect(x: cardW - 5, y: 3, width: 7.5, height: max(12, cardH - 6))
+        CATransaction.commit()
+        previewClipView.frame = previewShadowHost.bounds
+        previewImageView.frame = previewClipView.bounds
+        placeholderSpinner.center = CGPoint(x: cardW * 0.5, y: cardH * 0.5)
+
+        // V190 (#9/#13): ~2× larger favorite star shifted further DOWN & LEFT, ZERO animation!
+        let starBtnSide: CGFloat = 38
+        let starIconSide: CGFloat = 31
+        let starX = max(2, min(w - starBtnSide - 2, cardX + cardW - starBtnSide - 4))
+        let starY = max(2, cardY + 10)
+        favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
+        favoriteIconView.transform = .identity
+        favoriteIconView.frame = CGRect(
+            x: round((starBtnSide - starIconSide) * 0.5),
+            y: round((starBtnSide - starIconSide) * 0.5),
+            width: starIconSide,
+            height: starIconSide
+        )
+
+        // Full-width lower tap region across the entire card width
+        let metaTop = padTop + previewAreaH + 8
+        let fullMetaW = max(48, w - 4)
+        let chevronW: CGFloat = 12
+        let chevronGap: CGFloat = 4
+        let padMetaX: CGFloat = 8
+        let maxTextW = max(32, fullMetaW - padMetaX * 2 - chevronW - chevronGap)
+        let fit = nameLabel.sizeThatFits(CGSize(width: maxTextW, height: 39))
+        let textW = min(maxTextW, ceil(fit.width))
+        let textH = min(38, max(17, ceil(fit.height)))
+        let metaH = max(30, min(h - metaTop - 1, textH + 8))
+        metaControl.frame = CGRect(
+            x: round((w - fullMetaW) * 0.5),
+            y: min(h - metaH - 1, metaTop),
+            width: fullMetaW,
+            height: metaH
+        )
+        let groupW = textW + chevronGap + chevronW
+        let groupStartX = round((fullMetaW - groupW) * 0.5)
+        nameLabel.frame = CGRect(
+            x: groupStartX,
+            y: round((metaH - textH) * 0.5),
+            width: textW,
+            height: textH
+        )
+        chevronImageView.frame = CGRect(
+            x: nameLabel.frame.maxX + chevronGap,
+            y: round((metaH - 11) * 0.5) + 0.5,
+            width: chevronW,
+            height: 11
+        )
+    }
+
+    @objc private func previewTouchDown() {
+        isPreviewPressed = true
+        updatePreviewAppearance(animated: false)
+    }
+    @objc private func previewTouchUp() {
+        isPreviewPressed = false
+        updatePreviewAppearance(animated: true)
+    }
+    @objc private func handlePreviewPress(_ g: UILongPressGestureRecognizer) {
+        switch g.state {
+        case .began:
+            isPreviewPressed = true
+            updatePreviewAppearance(animated: false)
+        case .ended, .cancelled, .failed:
+            isPreviewPressed = false
+            updatePreviewAppearance(animated: true)
+        default:
+            break
+        }
+    }
+    @objc private func previewTapped() {
+        isPreviewPressed = false
+        updatePreviewAppearance(animated: true)
+        HomePencilHaptics.tap(in: previewShadowHost)
+        onOpen?(document, previewShadowHost)
+    }
+    @objc private func handlePreviewHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isPreviewHovered { HomePencilHaptics.hoverEntered(in: previewShadowHost) }
+        isPreviewHovered = now
+        updatePreviewAppearance(animated: true)
+    }
+    @objc private func metaTouchDown() {
+        isMetaPressed = true
+        updateMetaAppearance(animated: false)
+    }
+    @objc private func metaTouchUp() {
+        isMetaPressed = false
+        updateMetaAppearance(animated: true)
+    }
+    @objc private func metaTapped() {
+        isMetaPressed = false
+        updateMetaAppearance(animated: true)
+        HomePencilHaptics.tap(in: metaControl)
+        // V190 (#15): Anchor to ENTIRE cell so menu sits ABOVE or BELOW, never over the name!
+        onTapMenu?(document, self)
+    }
+    @objc private func handleMetaHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isMetaHovered { HomePencilHaptics.hoverEntered(in: metaControl) }
+        isMetaHovered = now
+        updateMetaAppearance(animated: true)
+    }
+    @objc private func handleFavoriteHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isFavoriteHovered { HomePencilHaptics.hoverEntered(in: favoriteButton) }
+        isFavoriteHovered = now
+        UIView.performWithoutAnimation {
+            self.favoriteIconView.transform = .identity
+            self.refreshFavoriteArtwork()
+        }
+    }
+    @objc private func favoriteTapped() {
+        HomePencilHaptics.tap(in: favoriteButton, strong: !document.isFavorite)
+        favoriteIconView.layer.removeAllAnimations()
+        favoriteIconView.transform = .identity
+        onToggleFavorite?(document)
+    }
+
+    // MARK: - UIDragInteractionDelegate (Lifts ENTIRE cell: preview + name + chevron!)
+
+    func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+        isPreviewPressed = false
+        updatePreviewAppearance(animated: false)
+        HomePencilHaptics.tap(in: previewShadowHost, strong: true)
+        let provider = NSItemProvider()
+        let idData = Data(document.id.uuidString.utf8)
+        provider.registerDataRepresentation(forTypeIdentifier: Self.dragTypeIdentifier, visibility: .ownProcess) { completion in
+            completion(idData, nil)
+            return nil
+        }
+        let item = UIDragItem(itemProvider: provider)
+        item.localObject = HomeDraggedDocumentID(document.id)
+        return [item]
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession) -> UITargetedDragPreview? {
+        let params = UIDragPreviewParameters()
+        params.backgroundColor = .clear
+        return UITargetedDragPreview(view: self, parameters: params)
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+        UIView.animate(withDuration: 0.14) { self.alpha = 0.28 }
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) {
+        UIView.animate(withDuration: 0.18) { self.alpha = 1.0 }
+    }
+}
+
+extension HomeNotebookCellView: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
+/// V190 (#13/#15): Popover action menu for Home notebooks positioned ABOVE or BELOW the entire card
+/// (never over the name): Inline Name, Dokument anpassen, Exportieren, Kopieren, Einfügen, In den Papierkorb.
+final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
+    var onLiveRename: ((String) -> Void)?
+    var onCustomizeDocument: (() -> Void)?
+    var onExport: (() -> Void)?
+    var onCopy: (() -> Void)?
+    var onPaste: (() -> Void)?
+    var onDelete: (() -> Void)?
+    var onDismiss: (() -> Void)?
+
+    var anchorRect: CGRect
+    private let backdropButton = UIControl()
+    private let bubble = AccessoryBubble(frame: .zero)
+    private let titleField = UITextField()
+    private let customizeButton = RoundedActionButton(frame: .zero)
+    private let exportButton = RoundedActionButton(frame: .zero)
+    private let g1Divider = UIView()
+    private let copyButton = RoundedActionButton(frame: .zero)
+    private let pasteButton = RoundedActionButton(frame: .zero)
+    private let g2Divider = UIView()
+    private let deleteButton = RoundedActionButton(frame: .zero)
+    private let canPaste: Bool
+
+    init(frame: CGRect, document: HomeDocumentItem, anchorRect: CGRect, canPaste: Bool) {
+        self.anchorRect = anchorRect
+        self.canPaste = canPaste
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        backdropButton.backgroundColor = .clear
+        backdropButton.addTarget(self, action: #selector(dismissTapped), for: .touchUpInside)
+        addSubview(backdropButton)
+
+        bubble.clipsToBounds = false
+        bubble.contentView.isScrollEnabled = false
+        addSubview(bubble)
+
+        titleField.text = document.name
+        titleField.placeholder = "Name"
+        titleField.font = AppTheme.futuraDemi(15)
+        titleField.textAlignment = .left
+        titleField.borderStyle = .none
+        titleField.layer.cornerRadius = 11
+        titleField.layer.cornerCurve = .continuous
+        titleField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+        titleField.leftViewMode = .always
+        titleField.clearButtonMode = .whileEditing
+        titleField.returnKeyType = .done
+        titleField.delegate = self
+        titleField.addTarget(self, action: #selector(titleEditingChanged), for: .editingChanged)
+        bubble.contentView.addSubview(titleField)
+
+        let symCfg = UIImage.SymbolConfiguration(pointSize: 16.5, weight: .medium)
+        let green = AppTheme.penSelection
+
+        let nbIcon = UIImage(systemName: "book.closed", withConfiguration: symCfg)?
+            .withTintColor(green, renderingMode: .alwaysOriginal)
+        configureRow(customizeButton, title: "Dokument anpassen", icon: nbIcon,
+                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner], radius: 13)
+        customizeButton.addTarget(self, action: #selector(customizeTapped), for: .touchUpInside)
+        bubble.contentView.addSubview(customizeButton)
+
+        let expIcon = UIImage(systemName: "square.and.arrow.up", withConfiguration: symCfg)?
+            .withTintColor(green, renderingMode: .alwaysOriginal)
+        configureRow(exportButton, title: "Exportieren", icon: expIcon,
+                     corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)
+        exportButton.addTarget(self, action: #selector(exportTapped), for: .touchUpInside)
+        bubble.contentView.addSubview(exportButton)
+        bubble.contentView.addSubview(g1Divider)
+
+        let copyIcon = BlattwerkArtwork.fixed("B01Copy", traits: traitCollection)
+            ?? UIImage(systemName: "doc.on.doc", withConfiguration: symCfg)?.withTintColor(green, renderingMode: .alwaysOriginal)
+        configureRow(copyButton, title: "Kopieren", icon: copyIcon,
+                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner], radius: 13)
+        copyButton.addTarget(self, action: #selector(copyTapped), for: .touchUpInside)
+        bubble.contentView.addSubview(copyButton)
+
+        let pasteIcon = BlattwerkArtwork.fixed("B01Paste", traits: traitCollection)
+            ?? UIImage(systemName: "doc.on.clipboard", withConfiguration: symCfg)?.withTintColor(green, renderingMode: .alwaysOriginal)
+        configureRow(pasteButton, title: "Einfügen", icon: pasteIcon,
+                     corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)
+        pasteButton.isEnabled = canPaste
+        pasteButton.alpha = canPaste ? 1.0 : 0.42
+        pasteButton.addTarget(self, action: #selector(pasteTapped), for: .touchUpInside)
+        bubble.contentView.addSubview(pasteButton)
+        bubble.contentView.addSubview(g2Divider)
+
+        let trashIcon = UIImage(systemName: "trash", withConfiguration: symCfg)?
+            .withTintColor(.systemRed, renderingMode: .alwaysOriginal)
+        configureRow(deleteButton, title: "In den Papierkorb", icon: trashIcon,
+                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                               .layerMinXMaxYCorner, .layerMaxXMaxYCorner],
+                     radius: 13, destructive: true)
+        deleteButton.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
+        bubble.contentView.addSubview(deleteButton)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshTheme()
+        }
+        refreshTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:document:anchorRect:canPaste:)") }
+
+    private func configureRow(_ btn: RoundedActionButton,
+                              title: String,
+                              icon: UIImage?,
+                              corners: CACornerMask,
+                              radius: CGFloat,
+                              destructive: Bool = false) {
+        btn.setLabel(title, destructive: destructive)
+        if let icon {
+            let scaled = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+                let sz = icon.size
+                let scale = min(20 / max(1, sz.width), 20 / max(1, sz.height))
+                let w = sz.width * scale, h = sz.height * scale
+                icon.draw(in: CGRect(x: (20 - w) * 0.5, y: (20 - h) * 0.5, width: w, height: h))
+            }.withRenderingMode(.alwaysOriginal)
+            btn.setLeadingIcon(scaled)
+        }
+        btn.usesFullPillCorners = false
+        btn.customCornerRadius = radius
+        btn.layer.maskedCorners = corners
+        btn.showsArrow = false
+    }
+
+    private func refreshTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let rowBg = dark ? UIColor(white: 0.19, alpha: 0.96) : UIColor(white: 1.0, alpha: 0.96)
+        titleField.backgroundColor = rowBg
+        titleField.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
+        titleField.tintColor = AppTheme.penSelection
+        for btn in [customizeButton, exportButton, copyButton, pasteButton, deleteButton] {
+            btn.restingColor = rowBg
+            btn.backgroundColor = rowBg
+        }
+        let divColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.10 : 0.08)
+        g1Divider.backgroundColor = divColor
+        g2Divider.backgroundColor = divColor
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdropButton.frame = bounds
+        let popW: CGFloat = 246
+        let pad: CGFloat = 12
+        let listW = popW - pad * 2
+        let rowH: CGFloat = 44
+        let groupGap: CGFloat = 10
+        let fieldH: CGFloat = 38
+        let g1Y: CGFloat = 12 + fieldH + 10
+        let g2Y: CGFloat = g1Y + rowH * 2 + groupGap
+        let g3Y: CGFloat = g2Y + rowH * 2 + groupGap
+        let bodyH: CGFloat = g3Y + rowH + 12
+        let arrowH: CGFloat = 12
+        let popH: CGFloat = bodyH + arrowH
+
+        // V190 (#15): Place strictly BELOW or ABOVE the entire card rect (`anchorRect`),
+        // NEVER overlapping the notebook's title!
+        let spaceBelow = bounds.height - anchorRect.maxY - 16
+        let showAbove = spaceBelow < popH && anchorRect.minY > popH + 16
+        bubble.pointerEdge = showAbove ? .bottom : .top
+
+        let x = max(14, min(bounds.width - popW - 14, round(anchorRect.midX - popW * 0.5)))
+        let y: CGFloat = showAbove
+            ? max(16, round(anchorRect.minY - popH - 6))
+            : min(bounds.height - popH - 16, round(anchorRect.maxY + 6))
+        bubble.pointerX = anchorRect.midX - x
+        bubble.setAnchorSafeFrame(CGRect(x: x, y: y, width: popW, height: popH))
+        bubble.layoutIfNeeded()
+        bubble.contentView.contentSize = CGSize(width: popW, height: bodyH)
+
+        titleField.frame = CGRect(x: pad, y: 12, width: listW, height: fieldH)
+        customizeButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
+        exportButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH, width: listW, height: rowH))
+        g1Divider.frame = CGRect(x: pad + 46, y: g1Y + rowH - 0.3, width: listW - 58, height: 0.6)
+
+        copyButton.setRestingFrame(CGRect(x: pad, y: g2Y, width: listW, height: rowH))
+        pasteButton.setRestingFrame(CGRect(x: pad, y: g2Y + rowH, width: listW, height: rowH))
+        g2Divider.frame = CGRect(x: pad + 46, y: g2Y + rowH - 0.3, width: listW - 58, height: 0.6)
+
+        deleteButton.setRestingFrame(CGRect(x: pad, y: g3Y, width: listW, height: rowH))
+    }
+
+    func presentAnimated() {
+        setNeedsLayout()
+        layoutIfNeeded()
+        bubble.pinAnimationToPointer()
+        bubble.alpha = 0
+        bubble.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       usingSpringWithDamping: 0.88, initialSpringVelocity: 0.08,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.bubble.alpha = 1
+            self.bubble.transform = .identity
+        }
+    }
+
+    func dismissAnimated(completion: (() -> Void)? = nil) {
+        endEditing(true)
+        UIView.animate(withDuration: 0.15, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.bubble.alpha = 0
+            self.bubble.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+        } completion: { _ in
+            self.removeFromSuperview()
+            completion?()
+        }
+    }
+
+    @objc private func titleEditingChanged() {
+        if let txt = titleField.text, txt.count > HomeDocumentItem.maxNameLength {
+            titleField.text = String(txt.prefix(HomeDocumentItem.maxNameLength))
+        }
+        let clean = (titleField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty {
+            onLiveRename?(String(clean.prefix(HomeDocumentItem.maxNameLength)))
+        }
+    }
+
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+        let current = textField.text ?? ""
+        guard let swiftRange = Range(range, in: current) else { return true }
+        return current.replacingCharacters(in: swiftRange, with: string).count <= HomeDocumentItem.maxNameLength
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        onDismiss?()
+        return true
+    }
+
+    @objc private func customizeTapped() { HomePencilHaptics.tap(in: customizeButton); onCustomizeDocument?() }
+    @objc private func exportTapped() { HomePencilHaptics.tap(in: exportButton); onExport?() }
     @objc private func copyTapped() { HomePencilHaptics.tap(in: copyButton, strong: true); onCopy?() }
     @objc private func pasteTapped() { HomePencilHaptics.tap(in: pasteButton, strong: true); onPaste?() }
     @objc private func deleteTapped() { HomePencilHaptics.tap(in: deleteButton, strong: true); onDelete?() }

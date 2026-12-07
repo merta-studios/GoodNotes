@@ -545,6 +545,10 @@ final class PageTemplateImageCache {
     private let lock = NSLock()
     private var images: [UUID: UIImage] = [:]
 
+    /// V190 (#13): Optional lazy disk loader provided by `DocumentLibraryStore` so imported
+    /// PDF / photo page backgrounds survive restarts without preloading at app startup.
+    var externalDiskLoader: ((UUID) -> UIImage?)?
+
     private var customDirURL: URL? {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             return nil
@@ -578,10 +582,21 @@ final class PageTemplateImageCache {
             let url = dir.appendingPathComponent("\(id.uuidString).png")
             if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
                 lock.lock()
+                if images.count > 96 { images.removeAll(keepingCapacity: true) }
                 images[id] = img
                 lock.unlock()
                 return img
             }
+        }
+        lock.lock()
+        let loader = externalDiskLoader
+        lock.unlock()
+        if let loaded = loader?(id) {
+            lock.lock()
+            if images.count > 96 { images.removeAll(keepingCapacity: true) }
+            images[id] = loaded
+            lock.unlock()
+            return loaded
         }
         return nil
     }

@@ -31,6 +31,10 @@ final class ImageAssetStore: @unchecked Sendable {
     private let maxCroppedCacheEntries = 64
     private let maxScaledCacheEntries = 96
 
+    /// V190 (#13): Optional lazy disk loader provided by `DocumentLibraryStore` so canvas
+    /// images inside saved notebooks decode on-demand without preloading all docs at launch.
+    var externalDiskLoader: ((UUID) -> UIImage?)?
+
     private init() {}
 
     /// Normalizes orientation and downsamples oversized images to keep memory
@@ -66,9 +70,26 @@ final class ImageAssetStore: @unchecked Sendable {
 
     func fullImage(for id: UUID) -> UIImage? {
         lock.lock()
-        let img = originals[id]
+        let cached = originals[id]
+        let loader = externalDiskLoader
         lock.unlock()
-        return img
+        if let cached { return cached }
+        if let loaded = loader?(id) {
+            lock.lock()
+            if originals[id] == nil {
+                // Keep memory bounded when browsing many heavy multi-page documents.
+                if originals.count > 160 {
+                    originals.removeAll(keepingCapacity: true)
+                    croppedCache.removeAll(keepingCapacity: true)
+                    scaledCache.removeAll(keepingCapacity: true)
+                }
+                originals[id] = loaded
+            }
+            let result = originals[id] ?? loaded
+            lock.unlock()
+            return result
+        }
+        return nil
     }
 
     func displayImage(for id: UUID, cropRect: CGRect?) -> UIImage? {

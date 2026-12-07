@@ -3582,7 +3582,8 @@ final class PencilKitProjectionView: UIView {
                     rotation = MarkerNib.straightLineRoll(
                         direction: dir,
                         samples: stroke.samples,
-                        reactToRotation: appearance.reactToRotation)
+                        reactToRotation: appearance.reactToRotation,
+                        lockedThinEdge: stroke.shape?.markerThinEdge)
                 } else {
                     rotation = appearance.reactToRotation ? -CGFloat(sample.roll) : 0
                 }
@@ -3650,7 +3651,8 @@ final class PencilKitProjectionView: UIView {
                 let snappedRoll = MarkerNib.straightLineRoll(
                     direction: direction,
                     samples: samples,
-                    reactToRotation: appearance.reactToRotation)
+                    reactToRotation: appearance.reactToRotation,
+                    lockedThinEdge: stroke.shape?.markerThinEdge)
                 rolls = Array(repeating: snappedRoll, count: samplePoints.count)
             } else {
                 // Default upright ("tower") nib orientation (+π/2) when Pencil

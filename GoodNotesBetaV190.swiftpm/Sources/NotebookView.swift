@@ -17,6 +17,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V185 (#11): Invoked when the user taps the Home (`haus`) button in Bar 1.
     /// Keeps the Editor and all open tabs resident in memory while returning to the Home Screen.
     var onTapHome: (() -> Void)?
+    /// V190 (#13): Invoked when the user closes the very last open Bar-1 tab so the app returns to Home.
+    var onAllTabsClosed: (() -> Void)?
+    /// V190 (#13): Stable per-window identity so cross-window live sync ignores self-originated events.
+    let windowInstanceID = UUID()
 
     /// V99 (#7) / V103 (#15) / V105 (#22) / V109 (#11, #12): Active in-view full-screen modal overlay.
     private var activeModalOverlay: UIView? {
@@ -96,6 +100,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private var hasActiveModalWindow: Bool {
+        if exportProgressOverlay != nil || isExportJobStarting { return true }
+        if isSwitchingBar1Tab || isGlobalLoadingOverlayActive { return true }
         if activeModalOverlay != nil { return true }
         if activeBottomSheetView != nil { return true }
         let host = hostViewController ?? window?.rootViewController
@@ -108,8 +114,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // The opener wins the hit test while its window is open. A bubble can
     // overlap the same button (especially in the first layout after launch).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        // V185 (#10): Block ALL interaction across the entire Editor while switching Bar 1 tabs.
-        if isSwitchingBar1Tab, let blocker = tabSwitchBlockerView, !blocker.isHidden {
+        // V190 (#7): Block ALL background interaction while an export is in progress.
+        if let progress = exportProgressOverlay, !progress.isHidden {
+            if progress.superview === self {
+                let local = progress.convert(point, from: self)
+                return progress.hitTest(local, with: event) ?? progress
+            }
+            return nil
+        }
+        if isExportJobStarting {
+            return self
+        }
+        // V185 (#10) / V190 (#12/#13): Block ALL interaction across the entire Editor while
+        // switching Bar 1 tabs, importing/adding pages, or loading a document.
+        if (isSwitchingBar1Tab || isGlobalLoadingOverlayActive),
+           let blocker = tabSwitchBlockerView, !blocker.isHidden {
             return blocker
         }
         // V154 (P6): An arrow bubble hosted ABOVE a modal overlay (the
@@ -315,8 +334,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V170 (#16): Horizontally scrollable & drag-reorderable Bar 1 document/placeholder tabs.
     private struct Bar1TabItem {
         let id: UUID
+        /// V190 (#13): Backing document ID in `DocumentLibraryStore`.
+        var documentID: UUID
         var title: String
         var pages: [NotebookPage]
+        /// False when restored lazily from `open_tabs_v1.json` (or sibling window) — loaded on demand.
+        var hasLoadedPages: Bool = true
+        /// True once the user has an active open-tab viewport (`pan`/`zoom`) to restore verbatim.
+        /// False when opening a previously-closed document (must open fully zoomed out!).
+        var hasCustomViewport: Bool = true
+        var contentRevision: UInt64 = 0
         var activePageIndex: Int
         var undoStack: [HistoryEntry]
         var redoStack: [HistoryEntry]
@@ -336,13 +363,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var rulerOriginInHost: CGPoint? = nil
         var rulerAngleDegrees: CGFloat = 90.0
     }
-    /// V185 (#10): Full-app blocking dimmed loading overlay shown while switching Bar 1 tabs.
+    /// V185 (#10) / V190 (#12): Full-app blocking dimmed loading overlay shown while switching
+    /// Bar 1 tabs, opening documents, adding pages, or importing PDFs/images.
     private var tabSwitchBlockerView: UIView?
     private var tabSwitchBar1TintView: UIView?
     private var tabSwitchDimView: UIView?
     private var tabSwitchSpinner: UIActivityIndicatorView?
     private var isSwitchingBar1Tab = false
+    private var isGlobalLoadingOverlayActive = false
+    private var globalLoadingOverlayCount = 0
     private var tabSwitchToken: UInt64 = 0
+    /// V190 (#1): Blocks capacitive single-finger stylus drawing in `.otherStylus` mode once
+    /// a 2-finger zoom/pan begins until EVERY `.direct` finger has lifted off the screen.
+    private var suppressCapacitiveStylusUntilAllLifted = false
+    /// V190 (#13): Coalesced background auto-save & cross-window live sync state.
+    private var pendingAutoSaveWork: DispatchWorkItem?
+    private var pendingAutoSaveDirtyPageIDs: Set<UUID> = []
+    private var pendingAutoSaveStructural = false
+    private var pendingRemoteSyncPayload: DocumentRemoteSyncPayload?
+    private var isApplyingRemoteSync = false
+    private var isApplyingTabRestore = false
+    private var externalExportPages: [NotebookPage]?
+    /// V190 (#14): Pinned viewport saved right before backgrounding so snapshot/trait cycles
+    /// never shift scroll position or zoom when returning to the app.
+    private struct SavedViewportSnapshot {
+        let pan: CGPoint
+        let zoom: CGFloat
+        let activePageIndex: Int
+        let boundsSize: CGSize
+    }
+    private var isAppInBackground = false
+    private var savedBackgroundViewport: SavedViewportSnapshot?
     /// V185 (#3): Guards `floatingBar.bounds` in `layoutSubviews` during Bar 3 width animations.
     private var animatingPenDockWidth = false
     private var penDockWidthAnimEpoch: UInt64 = 0
@@ -2527,6 +2578,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selector: #selector(handleNotebookMemoryWarning),
             name: UIApplication.didReceiveMemoryWarningNotification,
             object: nil)
+        setupLibraryAndLifecycleObservers()
         let restoredTimerVisible = UserDefaults.standard.bool(forKey: "goodnotes.timerBarVisible")
         if TimerEngine.shared.consumeAutoShowOnLaunch() || restoredTimerVisible {
             isTimerBarVisible = true
@@ -2708,6 +2760,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.shouldTreatDirectTouchAsStylus = { [weak self] touch, event in
             guard let self,
                   AppSettingsStore.shared.stylusInputMode == .otherStylus,
+                  !self.suppressCapacitiveStylusUntilAllLifted,
                   !self.isReadOnlyMode, !self.isZoomViewActive else { return false }
             let loc = touch.location(in: self)
             let onPaper = self.containsPage(loc) || self.pageIndex(atScreenPoint: loc) != nil
@@ -2718,6 +2771,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 isOnPaper: onPaper
             )
             return role == .stylus
+        }
+        fingerScrollView.onMultiTouchNavigationDetected = { [weak self] in
+            guard let self,
+                  AppSettingsStore.shared.stylusInputMode == .otherStylus else { return }
+            self.suppressCapacitiveStylusUntilAllLifted = true
+            self.cancelActiveCapacitiveStylusForNavigation()
+        }
+        fingerScrollView.onAllDirectTouchesLifted = { [weak self] in
+            self?.suppressCapacitiveStylusUntilAllLifted = false
         }
         fingerScrollView.shouldIgnorePalmTouch = { [weak self] touch, event in
             guard let self,
@@ -4430,6 +4492,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.pages[index].outlineTitle = newTitle
             self.pageRevisions[index] &+= 1
             self.refreshPagesSidebar(scrollToActive: false)
+            self.scheduleAutoSave(dirtyPageIDs: [self.pages[index].id], structural: false)
         }
         pagesSidebar.onDeleteOutline = { [weak self] index in
             self?.confirmAndDeleteOutline(at: index)
@@ -4699,6 +4762,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateHistoryButtons()
         updateHoverCursor()
         refreshPagesSidebar(scrollToActive: false)
+        scheduleAutoSave(dirtyPageIDs: [pages[index].id], structural: false)
     }
 
     private func deleteObjects(in categories: Set<PageObjectCategory>, onPageAt index: Int) {
@@ -5468,6 +5532,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             redoButton.showsUnavailable = redoStack.isEmpty
             squeezeRing.canUndo = !undoStack.isEmpty
             squeezeRing.undoCount = undoStack.count
+            // V190 (#13): Trigger debounced per-page auto-save after any finished history/canvas mutation.
+            if !isApplyingRemoteSync && !isApplyingTabRestore && pages.indices.contains(activePageIndex) {
+                scheduleAutoSave(dirtyPageIDs: [pages[activePageIndex].id], structural: false)
+            }
             squeezeRing.redoCount = redoStack.count
         }
         undoButton.isEnabled = !undoStack.isEmpty && idle
@@ -5635,8 +5703,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pendingHistoryBefore = nil
         if tool == .drawShape, let index = page.strokes.indices.last {
             let samples = page.strokes[index].samples
+            let rawStartEndPt: CGFloat = {
+                guard let s0 = samples.first, let s1 = samples.last else { return .greatestFiniteMagnitude }
+                return hypot(CGFloat(s1.x - s0.x) * pageFrame.width,
+                             CGFloat(s1.y - s0.y) * pageFrame.height)
+            }()
             let recognized = ShapeRecognition.recognize(samples, pageWidth: pageFrame.width)
-            let polygon = ShapeChains.contour(samples.map(\.point), pageWidth: pageFrame.width)
+            let rawPolygon = ShapeChains.contour(samples.map(\.point), pageWidth: pageFrame.width)
+            // V190 (#4): Only accept a closed contour when the stroke ends directly on the start point.
+            let polygon = (rawStartEndPt <= 5.0) ? rawPolygon : nil
             let alignEnabled = penSettings.options(.shape).alignShapes
             let existingAnchors: [CGPoint] = alignEnabled ? page.strokes.dropLast().flatMap { stroke -> [CGPoint] in
                 guard stroke.tool == .drawShape || stroke.tool == .fineliner,
@@ -12166,7 +12241,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
         panel.onExportCurrentPage = { [weak self] _ in
             guard let self else { return }
-            self.presentExportModalOverlay(pageIndices: [self.activePageIndex])
+            let vis = self.mostVisiblePageIndex()
+            let target = self.pages.indices.contains(vis) ? vis : self.activePageIndex
+            self.presentExportModalOverlay(pageIndices: [target])
         }
         panel.onExportAllPages = { [weak self] _ in
             guard let self else { return }
@@ -12223,7 +12300,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onInsertTemplate = { [weak self] descriptor, position in
             guard let self else { return }
             PageTemplateStore.shared.recordUsed(descriptor)
-            self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: position)
+            self.beginGlobalLoadingOverlay()
+            DispatchQueue.main.async {
+                self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: position)
+                DispatchQueue.main.async { self.endGlobalLoadingOverlay() }
+            }
         }
         panel.onOpenMoreTemplates = { [weak self] position in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: false, insertPosition: position)
@@ -12250,7 +12331,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onInsertTemplate = { [weak self] descriptor, _ in
             guard let self else { return }
             PageTemplateStore.shared.recordUsed(descriptor)
-            self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: .lastPage)
+            self.beginGlobalLoadingOverlay()
+            DispatchQueue.main.async {
+                self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: .lastPage)
+                DispatchQueue.main.async { self.endGlobalLoadingOverlay() }
+            }
         }
         panel.onOpenMoreTemplates = { [weak self] _ in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: false, insertPosition: .lastPage)
@@ -12459,6 +12544,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             refreshZoomViewSlice(immediate: true)
         }
         refreshPagesSidebar()
+        if pages.indices.contains(activePageIndex) {
+            scheduleAutoSave(dirtyPageIDs: [pages[activePageIndex].id], structural: false)
+        }
     }
 
     /// V108 (#12) / V109 (#12): Syncs live page thumbnails & active-page highlight inside `PagesSidebarView`.
@@ -12533,6 +12621,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard pages.indices.contains(index) else { return false }
         pages[index].isBookmarked.toggle()
         refreshPagesSidebar(scrollToActive: false)
+        scheduleAutoSave(dirtyPageIDs: [pages[index].id], structural: false)
         return pages[index].isBookmarked
     }
 
@@ -12607,6 +12696,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // prune entries for the deleted page, and remap indices of surviving pages.
         remapHistoryForPageDeletion(deletedIndices: [index], deletedIDs: [removedPage.id])
         updateHistoryButtons()
+        scheduleAutoSave(dirtyPageIDs: nil, structural: true)
 
         pageRenderCache.invalidateAll()
         zoomBakedPageCache.removeAll()
@@ -12742,6 +12832,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let movedRev = pageRevisions.remove(at: sourceIndex)
         pages.insert(movedPage, at: destinationIndex)
         pageRevisions.insert(movedRev, at: destinationIndex)
+        scheduleAutoSave(dirtyPageIDs: nil, structural: true)
 
         func remap(_ idx: Int) -> Int {
             if idx == sourceIndex { return destinationIndex }
@@ -12896,62 +12987,74 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func loadImportedPDFPages(fromData data: Data) -> [NotebookPage] {
+        Self.renderAllPDFPages(fromData: data)
+    }
+
+    /// Renders every page of a PDF URL into exact-aspect imported page descriptors.
+    private func loadImportedPDFPages(from url: URL) -> [NotebookPage] {
+        if let data = try? Data(contentsOf: url), !data.isEmpty {
+            let fromData = Self.renderAllPDFPages(fromData: data)
+            if !fromData.isEmpty { return fromData }
+        }
+        guard let doc = CGPDFDocument(url as CFURL), doc.numberOfPages > 0 else { return [] }
+        return Self.renderPDFDocumentPages(doc)
+    }
+
+    /// V190 (#12/#13): Thread-safe PDF multi-page rasterizer shared by editor page import
+    /// and Home document import. Persists every rendered page asset lazily to disk.
+    static func renderAllPDFPages(fromData data: Data) -> [NotebookPage] {
         guard let provider = CGDataProvider(data: data as CFData),
               let doc = CGPDFDocument(provider), doc.numberOfPages > 0 else { return [] }
         return renderPDFDocumentPages(doc)
     }
 
-    /// Renders every page of a PDF URL into exact-aspect imported page descriptors.
-    private func loadImportedPDFPages(from url: URL) -> [NotebookPage] {
-        guard let doc = CGPDFDocument(url as CFURL), doc.numberOfPages > 0 else { return [] }
-        return renderPDFDocumentPages(doc)
-    }
-
-    private func renderPDFDocumentPages(_ doc: CGPDFDocument) -> [NotebookPage] {
+    static func renderPDFDocumentPages(_ doc: CGPDFDocument) -> [NotebookPage] {
         var result: [NotebookPage] = []
-        result.reserveCapacity(doc.numberOfPages)
-        for p in 1...doc.numberOfPages {
-            guard let pdfPage = doc.page(at: p) else { continue }
-            var box = pdfPage.getBoxRect(.mediaBox)
-            let rot = ((pdfPage.rotationAngle % 360) + 360) % 360
-            if rot == 90 || rot == 270 {
-                box = CGRect(x: 0, y: 0, width: box.height, height: box.width)
-            }
-            guard box.width > 1, box.height > 1 else { continue }
-            let maxSide: CGFloat = 2048
-            let scale = min(2.4, maxSide / max(box.width, box.height))
-            let pxSize = CGSize(width: max(64, ceil(box.width * scale)),
-                                height: max(64, ceil(box.height * scale)))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            format.opaque = true
-            let rendered = UIGraphicsImageRenderer(size: pxSize, format: format).image { ctx in
-                let cg = ctx.cgContext
-                cg.setFillColor(UIColor.white.cgColor)
-                cg.fill(CGRect(origin: .zero, size: pxSize))
-                // V188 (#22): `CGPDFPage.getDrawingTransform` NEVER scales UP beyond 1.0,
-                // which caused imported PDF pages to render as tiny ~1/9 centered miniatures
-                // inside `pxSize` (up to 2048px)! Compute an explicit aspect-fit scale,
-                // rotation, and centering transform that scales UP and DOWN cleanly.
-                let rawCrop = pdfPage.getBoxRect(.cropBox)
-                let srcBox = (rawCrop.width > 1 && rawCrop.height > 1)
-                    ? rawCrop : pdfPage.getBoxRect(.mediaBox)
-                let rotW = max(1, (rot == 90 || rot == 270) ? srcBox.height : srcBox.width)
-                let rotH = max(1, (rot == 90 || rot == 270) ? srcBox.width : srcBox.height)
-                let drawScale = min(pxSize.width / rotW, pxSize.height / rotH)
-                cg.saveGState()
-                cg.translateBy(x: pxSize.width * 0.5, y: pxSize.height * 0.5)
-                cg.scaleBy(x: drawScale, y: -drawScale)
-                if rot != 0 {
-                    cg.rotate(by: -CGFloat(rot) * .pi / 180.0)
+        let pageTotal = doc.numberOfPages
+        result.reserveCapacity(pageTotal)
+        for p in 1...pageTotal {
+            autoreleasepool {
+                guard let pdfPage = doc.page(at: p) else { return }
+                var box = pdfPage.getBoxRect(.mediaBox)
+                let rot = ((pdfPage.rotationAngle % 360) + 360) % 360
+                if rot == 90 || rot == 270 {
+                    box = CGRect(x: 0, y: 0, width: box.height, height: box.width)
                 }
-                cg.translateBy(x: -srcBox.midX, y: -srcBox.midY)
-                cg.interpolationQuality = .high
-                cg.drawPDFPage(pdfPage)
-                cg.restoreGState()
+                guard box.width > 1, box.height > 1 else { return }
+                let maxSide: CGFloat = pageTotal > 40 ? 1600 : 2048
+                let scale = min(2.4, maxSide / max(box.width, box.height))
+                let pxSize = CGSize(width: max(64, ceil(box.width * scale)),
+                                    height: max(64, ceil(box.height * scale)))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                let rendered = UIGraphicsImageRenderer(size: pxSize, format: format).image { ctx in
+                    let cg = ctx.cgContext
+                    cg.setFillColor(UIColor.white.cgColor)
+                    cg.fill(CGRect(origin: .zero, size: pxSize))
+                    let rawCrop = pdfPage.getBoxRect(.cropBox)
+                    let srcBox = (rawCrop.width > 1 && rawCrop.height > 1)
+                        ? rawCrop : pdfPage.getBoxRect(.mediaBox)
+                    let rotW = max(1, (rot == 90 || rot == 270) ? srcBox.height : srcBox.width)
+                    let rotH = max(1, (rot == 90 || rot == 270) ? srcBox.width : srcBox.height)
+                    let drawScale = min(pxSize.width / rotW, pxSize.height / rotH)
+                    cg.saveGState()
+                    cg.translateBy(x: pxSize.width * 0.5, y: pxSize.height * 0.5)
+                    cg.scaleBy(x: drawScale, y: -drawScale)
+                    if rot != 0 {
+                        cg.rotate(by: -CGFloat(rot) * .pi / 180.0)
+                    }
+                    cg.translateBy(x: -srcBox.midX, y: -srcBox.midY)
+                    cg.interpolationQuality = .high
+                    cg.drawPDFPage(pdfPage)
+                    cg.restoreGState()
+                }
+                let descriptor = PageTemplateDescriptor.importedPDFPage(mediaBoxPoints: box.size, image: rendered)
+                if let aid = descriptor.importedImageID {
+                    DocumentLibraryStore.shared.persistAssetAsync(rendered, id: aid)
+                }
+                result.append(NotebookPage(strokes: [], template: descriptor))
             }
-            let descriptor = PageTemplateDescriptor.importedPDFPage(mediaBoxPoints: box.size, image: rendered)
-            result.append(NotebookPage(strokes: [], template: descriptor))
         }
         return result
     }
@@ -14654,6 +14757,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
+        // V190 (#10): Always target the exact page currently most visible in the viewport
+        // (respecting the area occluded by an open Zoom View panel).
+        let visIdx = mostVisiblePageIndex()
+        if pages.indices.contains(visIdx) && visIdx != activePageIndex {
+            switchActivePage(to: visIdx, scrollToVisible: false)
+        }
         let anchor = bar2Right[2].convert(bar2Right[2].bounds, to: self)
         let bottomLimit = bounds.height - safeAreaInsets.bottom - 12
         let availHeight = max(260, bottomLimit - (anchor.maxY + 9) - 16)
@@ -15335,14 +15444,89 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V175: Opens the centered `"Ausgewählte Seiten exportieren"` modal window
     /// with Liquid Glass `×` and `✓` buttons.
-    private func presentExportModalOverlay(pageIndices: [Int]? = nil) {
+    private var exportSourcePages: [NotebookPage] {
+        externalExportPages ?? pages
+    }
+
+    private func activeDocumentTitleForExport() -> String {
+        if let active = bar1Tabs.first(where: { $0.id == activeBar1TabID }),
+           !active.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return active.title
+        }
+        return "Dokument"
+    }
+
+    /// V190 (#13): Exports an entire saved notebook directly from the Home screen menu
+    /// (loads pages lazily on a background thread with centered Apple spinner, then opens
+    /// the standard reset-to-defaults `ExportPagesModalOverlayView`).
+    func presentExportForHomeDocument(_ item: HomeDocumentItem, in hostView: UIView) {
+        if exportModalOverlay != nil || exportProgressOverlay != nil || isExportJobStarting { return }
+        let spinnerOverlay = UIView(frame: hostView.bounds)
+        spinnerOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        spinnerOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        spinnerOverlay.isUserInteractionEnabled = true
+        let indicator = UIActivityIndicatorView(style: .large)
+        indicator.color = .white
+        indicator.center = CGPoint(x: hostView.bounds.midX, y: hostView.bounds.midY)
+        indicator.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin,
+                                      .flexibleTopMargin, .flexibleBottomMargin]
+        indicator.startAnimating()
+        spinnerOverlay.addSubview(indicator)
+        hostView.addSubview(spinnerOverlay)
+
+        // If this document is currently open and loaded in our active editor tab, use its fresh pages!
+        if let openTab = bar1Tabs.first(where: { $0.documentID == item.id }) {
+            let freshPages: [NotebookPage]
+            if openTab.id == activeBar1TabID {
+                freshPages = pages
+            } else if openTab.hasLoadedPages && !openTab.pages.isEmpty {
+                freshPages = openTab.pages
+            } else {
+                freshPages = []
+            }
+            if !freshPages.isEmpty {
+                spinnerOverlay.removeFromSuperview()
+                presentExportModalOverlay(
+                    pageIndices: Array(freshPages.indices),
+                    overridePages: freshPages,
+                    overrideFileName: item.name,
+                    presentationHost: hostView
+                )
+                return
+            }
+        }
+
+        DocumentLibraryStore.shared.loadDocumentPages(for: item.id) { [weak self] loaded in
+            spinnerOverlay.removeFromSuperview()
+            guard let self, !loaded.isEmpty else { return }
+            self.presentExportModalOverlay(
+                pageIndices: Array(loaded.indices),
+                overridePages: loaded,
+                overrideFileName: item.name,
+                presentationHost: hostView
+            )
+        }
+    }
+
+    private func presentExportModalOverlay(pageIndices: [Int]? = nil,
+                                           overridePages: [NotebookPage]? = nil,
+                                           overrideFileName: String? = nil,
+                                           presentationHost: UIView? = nil) {
         if exportModalOverlay != nil { return }
-        let resolved = (pageIndices ?? [activePageIndex]).filter { pages.indices.contains($0) }
-        let pageCount = max(1, resolved.isEmpty ? (pages.indices.contains(activePageIndex) ? 1 : 0) : resolved.count)
+        externalExportPages = overridePages
+        let source = overridePages ?? pages
+        let resolved = (pageIndices ?? [activePageIndex]).filter { source.indices.contains($0) }
+        let pageCount = max(1, resolved.isEmpty ? (source.isEmpty ? 0 : 1) : resolved.count)
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
-        let overlay = ExportPagesModalOverlayView(frame: bounds, selectedPageCount: pageCount)
-        exportModalPageIndices = resolved
+        let targetHost = presentationHost ?? self
+        let overlay = ExportPagesModalOverlayView(
+            frame: targetHost.bounds,
+            selectedPageCount: pageCount,
+            defaultFileName: overrideFileName ?? activeDocumentTitleForExport()
+        )
+        exportModalPageIndices = resolved.isEmpty ? [0] : resolved
         overlay.onDismiss = { [weak self] in
+            self?.externalExportPages = nil
             self?.dismissExportModalOverlay()
         }
         overlay.onConfirm = { [weak self] request in
@@ -15360,9 +15544,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onInteraction = { [weak self] view, pencil in
             self?.interactionFeedback(view, pencil: pencil)
         }
-        addSubview(overlay)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        targetHost.addSubview(overlay)
         exportModalOverlay = overlay
-        enforceCanvasOverlayZOrder()
+        if targetHost === self {
+            enforceCanvasOverlayZOrder()
+        } else {
+            targetHost.bringSubviewToFront(overlay)
+        }
         overlay.presentAnimated()
         updateFingerScrollViewTouchPolicy()
     }
@@ -15418,7 +15607,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func startExport(request: ExportJobRequest) {
         // V188 (#20): Single-flight export guard — block parallel exports from checkmark spam!
         guard exportProgressOverlay == nil, !isExportJobStarting else { return }
-        let indices = exportModalPageIndices.isEmpty ? [activePageIndex] : exportModalPageIndices
+        let pagePool = exportSourcePages
+        let rawIndices = exportModalPageIndices.isEmpty ? [activePageIndex] : exportModalPageIndices
+        let indices = rawIndices.filter { pagePool.indices.contains($0) }
         guard !indices.isEmpty else { return }
 
         guard request.format == .pdf || request.format == .image else { return }
@@ -15436,14 +15627,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
 
-        let progress = ExportProgressOverlayView(frame: bounds, pageCount: indices.count)
+        let progressHost: UIView = window ?? self
+        let progress = ExportProgressOverlayView(frame: progressHost.bounds, pageCount: indices.count)
         progress.translatesAutoresizingMaskIntoConstraints = true
+        progress.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        progress.layer.zPosition = 9999
+        progress.isUserInteractionEnabled = true
         progress.onCancel = { [weak self] in
             self?.exportSessionCancelled = true
         }
         progress.alpha = 1
-        addSubview(progress)
-        bringSubviewToFront(progress)
+        exportModalOverlay?.isUserInteractionEnabled = false
+        progressHost.addSubview(progress)
+        progressHost.bringSubviewToFront(progress)
         exportProgressOverlay = progress
         exportSessionCancelled = false
         exportSessionStartTime = CACurrentMediaTime()
@@ -15457,9 +15653,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         let box = ExportSessionBox()
         let baseName = sanitizedExportFileName(request.fileName)
-        // V186 (#2): Yield one real display frame (~45 ms) so CoreAnimation presents the
-        // visible export progress overlay BEFORE synchronous page rendering begins.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+        // V190 (#7): Wait two real display frames (~90 ms) so UIKit/CoreAnimation reliably
+        // presents the fullscreen blocking export progress overlay BEFORE rendering starts.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
             guard let self else { return }
             if self.exportSessionCancelled || progress.isCancelled {
                 self.cleanupExport(dir: dir, progress: progress)
@@ -15531,12 +15727,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         let pageIndex = indices[position]
-        guard pages.indices.contains(pageIndex) else {
+        let source = exportSourcePages
+        guard source.indices.contains(pageIndex) else {
             showNotice("Seite konnte nicht exportiert werden")
             cleanupExport(dir: dir, progress: progress)
             return
         }
-        let p = pages[pageIndex]
+        let p = source[pageIndex]
         let startFrac = total == 1 ? 0.12 : (CGFloat(position) / CGFloat(total)) * 0.84
         let label = total > 1
             ? "Seite \(position + 1) von \(total) · Vektor-PDF…"
@@ -15704,7 +15901,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
 
         let pageIndex = indices[position]
-        guard pages.indices.contains(pageIndex) else {
+        let source = exportSourcePages
+        guard source.indices.contains(pageIndex) else {
             box.failedPageCount += 1
             DispatchQueue.main.async { [weak self] in
                 self?.exportImageStep(at: position + 1, indices: indices, box: box, baseName: baseName,
@@ -15773,17 +15971,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func completeExport(urls: [URL], dir: URL, progress: ExportProgressOverlayView) {
         pendingExportTempDir = dir
-        exportProgressOverlay = nil
-        // V186 (#2): Show real 100% completion briefly before fading out so fast single-page
-        // vector exports cleanly display the export progress screen instead of vanishing unseen.
+        // V190 (#7): Keep blocking touches until the overlay fades out and guarantee a minimum
+        // visible presentation time (>= 0.42 s) so fast exports never hide the loading screen.
         progress.setProgress(fraction: 1.0, statusText: "Fertig")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
+        let elapsed = CACurrentMediaTime() - exportSessionStartTime
+        let holdDelay = max(0.24, 0.44 - elapsed)
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay) { [weak self] in
             guard let self else {
                 progress.removeFromSuperview()
                 return
             }
             progress.finish {
+                self.exportProgressOverlay = nil
                 self.isExportJobStarting = false
+                self.externalExportPages = nil
+                self.exportModalOverlay?.isUserInteractionEnabled = true
                 self.dismissExportModalOverlay()
                 self.presentExportShareSheet(urls: urls)
             }
@@ -15794,12 +15996,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>").union(.controlCharacters)
         let cleaned = raw.components(separatedBy: invalid).joined(separator: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "Betadokument" : cleaned
+        return cleaned.isEmpty ? "Dokument" : cleaned
     }
 
     private func cleanupExport(dir: URL, progress: ExportProgressOverlayView?) {
         exportProgressOverlay = nil
         isExportJobStarting = false
+        externalExportPages = nil
+        exportModalOverlay?.isUserInteractionEnabled = true
         exportModalOverlay?.setExportInProgress(false)
         try? FileManager.default.removeItem(at: dir)
         progress?.removeFromSuperview()
@@ -16205,6 +16409,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateVisiblePassivePages(forceRefresh: true)
         updateHistoryButtons()
         updateHoverCursor()
+        scheduleAutoSave(dirtyPageIDs: nil, structural: true)
         if isZoomViewActive {
             if let zId = preDeleteZoomPageID, pages.contains(where: { $0.id == zId }) {
                 // Keep zoom rect on its surviving page.
@@ -16223,8 +16428,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func renderExportPageImage(at index: Int, includeTemplate: Bool = true) -> UIImage? {
-        guard pages.indices.contains(index) else { return nil }
-        let p = pages[index]
+        let source = exportSourcePages
+        guard source.indices.contains(index) else { return nil }
+        let p = source[index]
         // V185 (#5): 600 DPI rasterization through our vector export pipeline (crisp vector
         // templates, CoreGraphics ink paths, native CoreText text boxes, full-res embedded
         // images, tables, sticky notes, and matching 600 DPI Metal GPU crayon).
@@ -16920,6 +17126,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         // V99 (#7): Never begin any canvas gesture (pan/pinch/dock/tap) while a large modal is open.
         if hasActiveModalWindow { return false }
+        // V190 (#1): Never block 2-finger pinch/pan when a capacitive 1-finger touch landed just
+        // milliseconds before the second finger — immediately abort the nascent stylus touch instead.
+        if (gestureRecognizer === ownedPinch ||
+            (gestureRecognizer === ownedPan && gestureRecognizer.numberOfTouches >= 2)) &&
+           AppSettingsStore.shared.stylusInputMode == .otherStylus {
+            suppressCapacitiveStylusUntilAllLifted = true
+            if activeCapacitiveStylusTouch != nil {
+                cancelActiveCapacitiveStylusForNavigation()
+            }
+        }
         if gestureRecognizer === ownedPan || gestureRecognizer === ownedPinch {
             guard zoomAreaGestureRect == nil && !fingerScrollView.shouldBlockFingerNavigation &&
                 !externalDropActive else { return false }
@@ -17726,14 +17942,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             // V107 (#2 & #5): Do NOT run `pan = constrained(pan)` on sidebar / top-bar toggles —
             // `syncFingerScrollViewGeometry()` preserves exact screen-space origin without jumping!
-            if let anchor = resizeAnchor {
+            if let anchor = resizeAnchor, !isAppInBackground {
                 let layout = documentLayout
                 let page = layout.localRect(forPage: activePageIndex)
                 let z = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
                 pan = viewportPanForResize(anchor: anchor, page: page,
                                            docSize: layout.contentSize, zoom: z)
                 gesturePan = pan
-            } else if !chromeOnlyChanged && fingers.isEmpty && !ownedNavigationActive {
+            } else if !isAppInBackground && !chromeOnlyChanged && fingers.isEmpty && !ownedNavigationActive {
                 pan = constrained(pan)
                 gesturePan = pan
             }
@@ -18768,21 +18984,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
         }
         refreshPagesSidebar(scrollToActive: true)
+        scheduleAutoSave(dirtyPageIDs: nil, structural: true)
     }
 
     private func appendNewPage() {
         insertNewPages([NotebookPage(strokes: [], template: page.template)], at: .lastPage)
     }
 
-    /// V104 (#14): Returns the page index occupying the LARGEST visible area in the viewport.
-    private func mostVisiblePageIndex() -> Int {
+    /// V104 (#14) / V190 (#10): Returns the page index occupying the LARGEST visible area in the
+    /// unobscured viewport (excluding the area covered by an open Zoom View panel).
+    private func mostVisiblePageIndex(ignoreZoomPanel: Bool = false) -> Int {
         guard pages.count > 1, pageSize.height > 0, canvasRect.height > 0 else { return activePageIndex }
         let doc = visibleDocumentScreenFrame
         let docWidth = max(1, documentLayout.contentSize.width)
         let visibleZoom = max(0.01, doc.width / docWidth)
         let invZoom = 1 / visibleZoom
+        let effectiveMaxY: CGFloat
+        if !ignoreZoomPanel && isZoomViewActive && !zoomViewPanel.isHidden &&
+           zoomViewPanel.frame.minY > canvasRect.minY + 24 {
+            effectiveMaxY = min(canvasRect.maxY, zoomViewPanel.frame.minY)
+        } else {
+            effectiveMaxY = canvasRect.maxY
+        }
         let visMinY = (canvasRect.minY - doc.minY) * invZoom
-        let visMaxY = (canvasRect.maxY - doc.minY) * invZoom
+        let visMaxY = (effectiveMaxY - doc.minY) * invZoom
         return documentLayout.mostVisiblePageIndex(minY: visMinY, maxY: visMaxY)
     }
 
@@ -24940,7 +25165,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let snappedRoll = MarkerNib.straightLineRoll(
                     direction: direction,
                     samples: stroke.samples,
-                    reactToRotation: appearance.reactToRotation)
+                    reactToRotation: appearance.reactToRotation,
+                    lockedThinEdge: stroke.shape?.markerThinEdge)
                 rolls = Array(repeating: snappedRoll, count: points.count)
             } else {
                 // Default upright ("tower") nib orientation (+π/2) when Pencil
@@ -26037,7 +26263,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             let drawH = drawW * InkGeometry.pageAspect
                             let close = last >= 2 &&
                                 hypot((point.x - ownStart.x) * drawW,
-                                      (point.y - ownStart.y) * drawH) < 20
+                                      (point.y - ownStart.y) * drawH) < 6.5
                             if close {
                                 shape.vertices[last] = ownStart
                                 angleSnapDirection = nil
@@ -26404,7 +26630,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }()
             let rawPolygon = ShapeChains.contour(samples.map(\.point),
                                                  pageWidth: activeDrawW)
-            let polygon = (rawStartEndPt <= 8.0) ? rawPolygon : nil
+            // V190 (#4): Only close a shape when snapped directly onto the starting point (<= 5 pt).
+            let polygon = (rawStartEndPt <= 5.0) ? rawPolygon : nil
             let fitted = ShapeRecognition.recognize(samples, pageWidth: activeDrawW)
             let rawShape: InkShape?
             if let polygon, polygon.vertices.count == 4,
@@ -26583,27 +26810,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // classify single fine/medium capacitive touches via `CapacitiveTouchClassifier` so
         // affordable ~10 EUR capacitive styli draw/erase cleanly with palm rejection.
         let otherStylusMode = AppSettingsStore.shared.stylusInputMode == .otherStylus
-        // V189 (#1): In `.otherStylus` mode (no Apple Pencil paired), if a 2nd non-palm finger
-        // lands shortly after a single-finger paper stroke began (< 0.42 s), cancel the tentative
-        // dot immediately so 2-finger pinch zoom & pan start cleanly without leaving stray dots!
-        if otherStylusMode, activeCapacitiveStylusTouch != nil,
-           !isReadOnlyMode, !isZoomViewActive {
+        // V190 (#1): In `.otherStylus` mode, if 2+ non-palm fingers are down at any time,
+        // immediately cancel any active capacitive stylus touch and hold suppression until lift.
+        if otherStylusMode, !isReadOnlyMode, !isZoomViewActive {
             let palmR = CapacitiveTouchClassifier.minPalmRadius
             let activeDirectNonPalm = (event?.allTouches ?? touches).filter {
                 $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled &&
                 $0.majorRadius < palmR &&
                 max(0, $0.majorRadius - $0.majorRadiusTolerance) < palmR - 4.0
             }
-            if activeDirectNonPalm.count >= 2,
-               (touches.first?.timestamp ?? CACurrentMediaTime()) - activeCapacitiveStylusTouchStartTime < 0.42 {
-                cancelActiveCapacitiveStylusForNavigation()
+            if activeDirectNonPalm.count >= 2 {
+                suppressCapacitiveStylusUntilAllLifted = true
+                if activeCapacitiveStylusTouch != nil {
+                    cancelActiveCapacitiveStylusForNavigation()
+                }
             }
         }
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if draggingFloating { continue }
             let loc = touch.location(in: self)
             let onPaper = containsPage(loc) || pageIndex(atScreenPoint: loc) != nil
-            let directRole: DirectTouchRole = (otherStylusMode && touch.type == .direct)
+            let directRole: DirectTouchRole = (otherStylusMode && touch.type == .direct && !suppressCapacitiveStylusUntilAllLifted)
                 ? CapacitiveTouchClassifier.classify(
                     touch,
                     allTouches: event?.allTouches,
@@ -27424,7 +27651,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             for touch in touches where touch === activeCapacitiveStylusTouch {
                 activeCapacitiveStylusTouch = nil
             }
+            if let all = event?.allTouches {
+                let anyDirectActive = all.contains {
+                    $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled && !touches.contains($0)
+                }
+                if !anyDirectActive {
+                    suppressCapacitiveStylusUntilAllLifted = false
+                }
+            }
             updateGlobalPencilLock()
+            flushDeferredAutoSaveAndRemoteSyncIfIdle()
         }
         for touch in touches {
             if consumedWindowTouches.remove(touch) != nil {
@@ -29421,8 +29657,12 @@ private final class FingerCanvasScrollView: UIScrollView {
     var shouldBlockFingerNavigation = false
     var allowsPencilScrolling = false
     var shouldClaimDirectTouchAtPoint: ((CGPoint) -> Bool)?
+    /// V188 (#1) / V190 (#1): In `.otherStylus` mode, immediately suppress stylus routing whenever
+    /// 2+ non-palm fingers are down so 2-finger pinch zoom & pan feel effortless and never draw.
     var shouldTreatDirectTouchAsStylus: ((UITouch, UIEvent?) -> Bool)?
     var shouldIgnorePalmTouch: ((UITouch, UIEvent?) -> Bool)?
+    var onMultiTouchNavigationDetected: (() -> Void)?
+    var onAllDirectTouchesLifted: (() -> Void)?
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -29467,6 +29707,36 @@ private final class FingerCanvasScrollView: UIScrollView {
         let allTouches = event?.allTouches ?? touches
         var stylus: Set<UITouch> = []
         var fingers: Set<UITouch> = []
+
+        if otherStylus {
+            let activeDirectNonPalmCount = allTouches.filter { t in
+                guard t.type == .direct, t.phase != .ended, t.phase != .cancelled else { return false }
+                if let ignorePalm = shouldIgnorePalmTouch, ignorePalm(t, event) { return false }
+                return true
+            }.count
+            if activeDirectNonPalmCount >= 2 {
+                // V190 (#1): 2+ fingers active -> cancel any tracked single-finger stylus stroke
+                // immediately and forward ALL direct touches purely as navigation fingers!
+                trackedStylusTouch = nil
+                onMultiTouchNavigationDetected?()
+                for t in touches {
+                    if t.type == .pencil {
+                        stylus.insert(t)
+                    } else if t.type == .direct {
+                        if let ignorePalm = shouldIgnorePalmTouch, ignorePalm(t, event) { continue }
+                        fingers.insert(t)
+                    } else {
+                        fingers.insert(t)
+                    }
+                }
+                return (stylus, fingers)
+            }
+            if activeDirectNonPalmCount == 0 {
+                trackedStylusTouch = nil
+                onAllDirectTouchesLifted?()
+            }
+        }
+
         for t in touches {
             if t.type == .pencil {
                 stylus.insert(t)
@@ -30061,11 +30331,25 @@ extension NotebookView: PHPickerViewControllerDelegate,
                 return
             }
             if let pageImport {
-                // V107 (#10): Enforce maximum 1 scanned page added via Add Page!
-                let img = scan.imageOfPage(at: 0)
-                let scanned = NotebookPage(strokes: [],
-                                           template: PageTemplateDescriptor.importedImage(from: img))
-                self.insertNewPages([scanned], at: pageImport.position)
+                // V190 (#12): Import ALL scanned pages cleanly under the dimmed Apple spinner.
+                self.beginGlobalLoadingOverlay()
+                let total = scan.pageCount
+                var scannedPages: [NotebookPage] = []
+                scannedPages.reserveCapacity(total)
+                for idx in 0..<total {
+                    let img = scan.imageOfPage(at: idx)
+                    let desc = PageTemplateDescriptor.importedImage(from: img)
+                    if let aid = desc.importedImageID {
+                        DocumentLibraryStore.shared.persistAssetAsync(img, id: aid)
+                    }
+                    scannedPages.append(NotebookPage(strokes: [], template: desc))
+                }
+                DispatchQueue.main.async {
+                    self.insertNewPages(scannedPages, at: pageImport.position)
+                    DispatchQueue.main.async {
+                        self.endGlobalLoadingOverlay()
+                    }
+                }
                 return
             }
             for pageIdx in 0..<scan.pageCount {
@@ -30126,24 +30410,54 @@ extension NotebookView: PHPickerViewControllerDelegate,
             return
         }
         if let pageImport {
-            // V189 (#21): Import ALL pages of a PDF (not just the first page).
-            var importedPages: [NotebookPage] = []
+            // V190 (#12): Show dimmed full-screen Apple spinner and decode ALL pages of any PDF
+            // (matching extension, UTType, OR %PDF- magic header; loading via Data fallback too)
+            // off the main thread so large PDFs never stall UI or silently import only 1 page!
+            var copiedInputs: [(data: Data, isPDF: Bool, isGIF: Bool)] = []
             for url in urls {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 let ext = url.pathExtension.lowercased()
-                if ext == "pdf" {
-                    importedPages.append(contentsOf: loadImportedPDFPages(from: url))
-                } else if ext != "gif", let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-                    importedPages.append(NotebookPage(
-                        strokes: [],
-                        template: PageTemplateDescriptor.importedImage(from: img)))
-                }
+                let isGIF = (ext == "gif")
+                guard !isGIF else { continue }
+                guard let data = try? Data(contentsOf: url), !data.isEmpty else { continue }
+                let hasPDFHeader = data.count >= 5 &&
+                    String(data: data.prefix(5), encoding: .ascii) == "%PDF-"
+                let isPDFType = (ext == "pdf") ||
+                    (UTType(filenameExtension: ext)?.conforms(to: .pdf) == true) ||
+                    hasPDFHeader
+                copiedInputs.append((data: data, isPDF: isPDFType, isGIF: false))
             }
-            if !importedPages.isEmpty {
-                insertNewPages(importedPages, at: pageImport.position)
-            } else {
+            guard !copiedInputs.isEmpty else {
                 showNotice("Datei konnte nicht importiert werden")
+                return
+            }
+            beginGlobalLoadingOverlay()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var importedPages: [NotebookPage] = []
+                for entry in copiedInputs {
+                    if entry.isPDF {
+                        let pdfPages = Self.renderAllPDFPages(fromData: entry.data)
+                        importedPages.append(contentsOf: pdfPages)
+                    } else if let img = UIImage(data: entry.data) {
+                        let desc = PageTemplateDescriptor.importedImage(from: img)
+                        if let aid = desc.importedImageID {
+                            DocumentLibraryStore.shared.persistAssetAsync(img, id: aid)
+                        }
+                        importedPages.append(NotebookPage(strokes: [], template: desc))
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if !importedPages.isEmpty {
+                        self.insertNewPages(importedPages, at: pageImport.position)
+                    } else {
+                        self.showNotice("Datei konnte nicht importiert werden")
+                    }
+                    DispatchQueue.main.async {
+                        self.endGlobalLoadingOverlay()
+                    }
+                }
             }
             return
         }
@@ -32535,14 +32849,29 @@ extension NotebookView: UITextViewDelegate {
         return documentLayout.pageGap / docW
     }
 
-    /// V116 (#7) / V187 (#16) / V188 (#7): Template-owned automatic line spacing normalized to
-    /// document width for the page actually under the Zoom View box (`zoomRectDoc.midY`),
-    /// matching `PageTemplateRenderer.draw(template:in:frame:)` 1:1.
+    /// V116 (#7) / V187 (#16) / V188 (#7) / V190 (#6): Template-owned automatic line spacing normalized
+    /// to document width for the exact page under the Zoom View box (`zoomRectDoc.midY`),
+    /// matching `PageTemplateRenderer.draw(template:in:frame:)` 1:1 (including dynamic `.storyboard`
+    /// caption spacing and respecting `supportsAutomaticLineHeight`).
     private func zoomAutomaticLineStepNorm(forPageIndex pageIndex: Int) -> CGFloat? {
         let tpl = pages.indices.contains(pageIndex) ? pages[pageIndex].template : page.template
-        guard let stepMM = tpl.pattern.automaticLineStepMillimeters, stepMM > 0.01 else { return nil }
+        guard tpl.pattern.supportsAutomaticLineHeight else { return nil }
         let rects = zoomPageDocRects
         let pRect = rects.indices.contains(pageIndex) ? rects[pageIndex] : activeZoomPageDocRect
+        if tpl.pattern == .storyboard && pRect.width > 1e-4 && pRect.height > 1e-4 {
+            let padX = pRect.width * 0.075
+            let padY = pRect.height * 0.08
+            let cols: CGFloat = tpl.orientation == .landscape ? 3 : 2
+            let rows: CGFloat = tpl.orientation == .landscape ? 2 : 3
+            let gapX = pRect.width * 0.045
+            let gapY = pRect.height * 0.05
+            let cellW = (pRect.width - padX * 2 - gapX * (cols - 1)) / cols
+            let cellH = (pRect.height - padY * 2 - gapY * (rows - 1)) / rows
+            let boxH = min(cellH * 0.66, cellW * (9.0 / 16.0))
+            let captionGap = (cellH - boxH) * 0.42
+            if captionGap > 1e-4 { return captionGap }
+        }
+        guard let stepMM = tpl.pattern.automaticLineStepMillimeters, stepMM > 0.01 else { return nil }
         let heightMM: CGFloat = max(10, CGFloat(tpl.effectiveHeightMM))
         if pRect.height > 1e-4 {
             return stepMM * (pRect.height / heightMM)
@@ -33039,10 +33368,9 @@ extension NotebookView: UITextViewDelegate {
         updateFingerScrollViewTouchPolicy()
 
         if active {
-            // V189 (#6): Always sync `activePageIndex` to the page currently occupying the
-            // viewport BEFORE checking session zoom memory, so scrolling onto a new page
-            // and activating Zoom View opens on that new page instead of the old one!
-            let visibleIdx = mostVisiblePageIndex()
+            // V189 (#6) / V190 (#6): Compute the most-visible page BEFORE the Zoom Panel appears
+            // (so opening Zoom View ignores any stale panel frame from a previous page!).
+            let visibleIdx = mostVisiblePageIndex(ignoreZoomPanel: true)
             if pages.indices.contains(visibleIdx) && visibleIdx != activePageIndex {
                 switchActivePage(to: visibleIdx, scrollToVisible: false)
             }
@@ -33094,7 +33422,7 @@ extension NotebookView: UITextViewDelegate {
             } else {
                 lastZoomViewPageID = nil
                 lastZoomViewRectDoc = nil
-                centerZoomRectOnCurrentOverview(twoLineDerived: true)
+                centerZoomRectOnCurrentOverview(twoLineDerived: true, targetPageIndex: targetIdx)
                 hasZoomViewBeenActivated = true
             }
             syncZoomOverviewOverlay()
@@ -33263,9 +33591,17 @@ extension NotebookView: UITextViewDelegate {
 
     private func centerZoomRectOnCurrentOverview(preferMaximumZoom: Bool = false,
                                                  keepWidth: Bool = false,
-                                                 twoLineDerived: Bool = false) {
+                                                 twoLineDerived: Bool = false,
+                                                 targetPageIndex: Int? = nil) {
         let aspect = zoomAreaAspect
-        let activeRect = activeZoomPageDocRect
+        let rects = zoomPageDocRects
+        // V190 (#6): Resolve the requested / active page rect explicitly instead of reading
+        // `activeZoomPageDocRect` (which derives from the OLD `zoomViewState.zoomRectDoc.midY`
+        // and previously snapped fresh Zoom View openings right back onto the previous page!).
+        let resolvedIdx = targetPageIndex ?? activePageIndex
+        let activeRect: CGRect = rects.indices.contains(resolvedIdx)
+            ? rects[resolvedIdx]
+            : activeZoomPageDocRect
         // V116 (#7): 0.32 ≈ the deepest allowed magnification (30 % of the sheet).
         // V152 (P2 #7): `twoLineDerived` replaces the fixed fractions — the first
         // activation after launch frames exactly 2 lines between the bars.
@@ -35706,34 +36042,633 @@ extension NotebookView: UITextViewDelegate {
 
     private func initializeBar1TabsIfNeeded() {
         guard bar1Tabs.isEmpty else { return }
-        let firstID = UUID()
-        activeBar1TabID = firstID
-        // V181 (#10): Platzhalter-Tabs bleiben bis zum ersten Aktivieren leichtgewichtig
-        // (leere Seite wird erst beim Wechsel erzeugt) — viele geöffnete Tabs laggen so nicht.
-        var items: [Bar1TabItem] = [
-            Bar1TabItem(id: firstID, title: "Betadokument", pages: pages,
-                        activePageIndex: activePageIndex, undoStack: undoStack,
-                        redoStack: redoStack, pan: pan, zoom: zoom,
-                        sidebarVisible: isSidebarOpen)
-        ]
-        for idx in 1...10 {
-            items.append(Bar1TabItem(
-                id: UUID(),
-                title: "Platzhalter \(idx)",
-                pages: [],
-                activePageIndex: 0,
-                undoStack: [],
-                redoStack: [],
-                pan: .zero,
-                zoom: 1,
-                sidebarVisible: false))
+        // V190 (#13): Replace "Betadokument" & "Platzhalter 1-10" with real persisted open tabs
+        // loaded lazily from `DocumentLibraryStore` (zero page preloading at startup!).
+        let session = DocumentLibraryStore.shared.currentTabSession()
+        guard !session.tabs.isEmpty else {
+            bar1Tabs = []
+            return
         }
-        bar1Tabs = items
+        var restored: [Bar1TabItem] = []
+        restored.reserveCapacity(session.tabs.count)
+        for pt in session.tabs {
+            restored.append(makeBar1TabItem(from: pt))
+        }
+        bar1Tabs = restored
+        if let activeID = session.activeTabID,
+           restored.contains(where: { $0.id == activeID }) {
+            activeBar1TabID = activeID
+        } else if let first = restored.first {
+            activeBar1TabID = first.id
+        }
+    }
+
+    var hasOpenBar1Tabs: Bool {
+        !bar1Tabs.isEmpty
+    }
+
+    var activeDocumentID: UUID? {
+        bar1Tabs.first(where: { $0.id == activeBar1TabID })?.documentID
+    }
+
+    private func makeBar1TabItem(from pt: PersistedBar1Tab) -> Bar1TabItem {
+        let docMeta = DocumentLibraryStore.shared.document(withID: pt.documentID)
+        var zState = ZoomViewState()
+        if let zr = pt.zoomRectDoc, zr.width > 0.001, zr.height > 0.001 {
+            zState.zoomRectDoc = zr
+        }
+        return Bar1TabItem(
+            id: pt.id,
+            documentID: pt.documentID,
+            title: docMeta?.name ?? pt.title,
+            pages: [],
+            hasLoadedPages: false,
+            hasCustomViewport: pt.hasCustomViewport,
+            contentRevision: docMeta?.contentRevision ?? 0,
+            activePageIndex: pt.activePageIndex,
+            undoStack: [],
+            redoStack: [],
+            pan: CGPoint(x: pt.contentOffsetX, y: pt.contentOffsetY),
+            zoom: pt.zoomScale,
+            sidebarVisible: pt.sidebarVisible,
+            isZoomViewActive: pt.zoomViewActive,
+            zoomViewState: zState,
+            hasZoomViewBeenActivated: pt.zoomRectDoc != nil,
+            isRulerVisible: pt.rulerVisible,
+            rulerOriginInHost: pt.rulerVisible
+                ? CGPoint(x: pt.rulerCenterNormX, y: pt.rulerCenterNormY) : nil,
+            rulerAngleDegrees: pt.rulerAngle
+        )
+    }
+
+    private func makePersistedTab(from item: Bar1TabItem) -> PersistedBar1Tab {
+        PersistedBar1Tab(
+            id: item.id,
+            documentID: item.documentID,
+            title: item.title,
+            activePageIndex: item.activePageIndex,
+            zoomScale: item.zoom,
+            contentOffsetX: item.pan.x,
+            contentOffsetY: item.pan.y,
+            hasCustomViewport: item.hasCustomViewport,
+            sidebarVisible: item.sidebarVisible,
+            rulerVisible: item.isRulerVisible,
+            rulerCenterNormX: item.rulerOriginInHost?.x ?? 0.5,
+            rulerCenterNormY: item.rulerOriginInHost?.y ?? 0.5,
+            rulerAngle: item.rulerAngleDegrees,
+            zoomViewActive: item.isZoomViewActive,
+            zoomRectDoc: item.hasZoomViewBeenActivated ? item.zoomViewState.zoomRectDoc : nil
+        )
+    }
+
+    /// Loads the active restored tab from disk if it was restored lazily on app launch.
+    func ensureActiveRestoredTabLoaded(completion: (() -> Void)? = nil) {
+        initializeBar1TabsIfNeeded()
+        guard let idx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) else {
+            completion?()
+            return
+        }
+        if bar1Tabs[idx].hasLoadedPages && !bar1Tabs[idx].pages.isEmpty {
+            rebuildBar1TabViews()
+            completion?()
+            return
+        }
+        let targetID = bar1Tabs[idx].id
+        let docID = bar1Tabs[idx].documentID
+        beginGlobalLoadingOverlay()
+        DocumentLibraryStore.shared.loadDocumentPages(for: docID) { [weak self] loaded in
+            guard let self else { return }
+            if let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == targetID }) {
+                let docRev = DocumentLibraryStore.shared.document(withID: docID)?.contentRevision ?? 1
+                self.bar1Tabs[curIdx].pages = loaded
+                self.bar1Tabs[curIdx].hasLoadedPages = true
+                self.bar1Tabs[curIdx].contentRevision = docRev
+                let snapshot = self.bar1Tabs[curIdx]
+                UIView.performWithoutAnimation {
+                    self.isApplyingTabRestore = true
+                    self.rebuildBar1TabViews()
+                    self.restoreBar1TabSidebarState(snapshot.sidebarVisible)
+                    self.applyBar1TabState(snapshot)
+                    self.restoreBar1TabToolOverlays(from: snapshot)
+                    self.isApplyingTabRestore = false
+                    self.setNeedsLayout()
+                    self.layoutIfNeeded()
+                    if self.isMetalEngineActive {
+                        self.renderMetalCanvases(syncWithTransaction: true)
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self.endGlobalLoadingOverlay()
+                completion?()
+            }
+        }
+    }
+
+    /// V190 (#13): Opens a notebook from the Home screen.
+    /// - If already open in Bar 1, switches straight to its existing tab (preserving exact zoom/pan/overlays).
+    /// - Otherwise appends a new tab at the END of Bar 1, jumps to `lastClosedPageIndex`, and opens fully zoomed out!
+    func openDocument(id documentID: UUID,
+                      preloadedPages: [NotebookPage]? = nil,
+                      onReady: (() -> Void)? = nil) {
+        guard let docMeta = DocumentLibraryStore.shared.document(withID: documentID),
+              !docMeta.isTrashed else {
+            onReady?()
+            return
+        }
+        flushAutoSaveNow()
+        if !bar1Tabs.isEmpty {
+            saveActiveBar1TabState()
+        }
+
+        // Already open in Bar 1 -> jump directly to existing tab!
+        if let existingIdx = bar1Tabs.firstIndex(where: { $0.documentID == documentID }) {
+            let existingID = bar1Tabs[existingIdx].id
+            if existingID == activeBar1TabID && bar1Tabs[existingIdx].hasLoadedPages {
+                rebuildBar1TabViews()
+                onReady?()
+                return
+            }
+            let targetDocID = documentID
+            let finishActivate = { [weak self] (loadedPages: [NotebookPage]) in
+                guard let self,
+                      let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == existingID }) else {
+                    onReady?()
+                    return
+                }
+                self.bar1Tabs[curIdx].pages = loadedPages
+                self.bar1Tabs[curIdx].hasLoadedPages = true
+                self.bar1Tabs[curIdx].title = docMeta.name
+                self.bar1Tabs[curIdx].contentRevision = docMeta.contentRevision
+                let snap = self.bar1Tabs[curIdx]
+                self.activeBar1TabID = snap.id
+                UIView.performWithoutAnimation {
+                    self.isApplyingTabRestore = true
+                    self.rebuildBar1TabViews()
+                    self.restoreBar1TabSidebarState(snap.sidebarVisible)
+                    self.applyBar1TabState(snap)
+                    self.restoreBar1TabToolOverlays(from: snap)
+                    self.isApplyingTabRestore = false
+                    self.setNeedsLayout()
+                    self.layoutIfNeeded()
+                    if let av = self.bar1TabViews.first(where: { $0.itemID == snap.id }) {
+                        self.bar1TabsScrollView.scrollRectToVisible(av.frame.insetBy(dx: -16, dy: 0), animated: false)
+                    }
+                    if self.isMetalEngineActive {
+                        self.renderMetalCanvases(syncWithTransaction: true)
+                    }
+                }
+                self.persistTabSessionToStore(broadcast: true, immediate: true)
+                DispatchQueue.main.async {
+                    self.endGlobalLoadingOverlay()
+                    onReady?()
+                }
+            }
+            beginGlobalLoadingOverlay()
+            if bar1Tabs[existingIdx].hasLoadedPages && !bar1Tabs[existingIdx].pages.isEmpty {
+                let cached = bar1Tabs[existingIdx].pages
+                DispatchQueue.main.async { finishActivate(cached) }
+            } else {
+                DocumentLibraryStore.shared.loadDocumentPages(for: targetDocID) { loaded in
+                    finishActivate(loaded)
+                }
+            }
+            return
+        }
+
+        // Previously closed document -> append new tab to the END of Bar 1,
+        // restore ONLY `lastClosedPageIndex`, and open FULLY ZOOMED OUT!
+        let newTabID = UUID()
+        let startPage = max(0, min(max(0, docMeta.pageCount - 1), docMeta.lastClosedPageIndex))
+        let newItem = Bar1TabItem(
+            id: newTabID,
+            documentID: documentID,
+            title: docMeta.name,
+            pages: preloadedPages ?? [],
+            hasLoadedPages: preloadedPages != nil && !(preloadedPages?.isEmpty ?? true),
+            hasCustomViewport: false,
+            contentRevision: docMeta.contentRevision,
+            activePageIndex: startPage,
+            undoStack: [],
+            redoStack: [],
+            pan: .zero,
+            zoom: 1.0,
+            sidebarVisible: false,
+            isZoomViewActive: false,
+            zoomViewState: ZoomViewState(),
+            hasZoomViewBeenActivated: false,
+            isRulerVisible: false
+        )
+        bar1Tabs.append(newItem)
+        activeBar1TabID = newTabID
+        persistTabSessionToStore(broadcast: true, immediate: true)
+
+        let presentLoaded = { [weak self] (loadedPages: [NotebookPage]) in
+            guard let self,
+                  let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == newTabID }) else {
+                onReady?()
+                return
+            }
+            self.bar1Tabs[curIdx].pages = loadedPages
+            self.bar1Tabs[curIdx].hasLoadedPages = true
+            self.bar1Tabs[curIdx].activePageIndex = max(0, min(loadedPages.count - 1, startPage))
+            let snap = self.bar1Tabs[curIdx]
+            UIView.performWithoutAnimation {
+                self.isApplyingTabRestore = true
+                self.rebuildBar1TabViews()
+                self.restoreBar1TabSidebarState(false)
+                self.applyBar1TabState(snap)
+                self.restoreBar1TabToolOverlays(from: snap)
+                // Open closed documents fully zoomed out on `lastClosedPageIndex`!
+                self.snapToFullyZoomedOutPage(snap.activePageIndex)
+                self.isApplyingTabRestore = false
+                if let ci = self.bar1Tabs.firstIndex(where: { $0.id == newTabID }) {
+                    self.bar1Tabs[ci].hasCustomViewport = true
+                    self.bar1Tabs[ci].zoom = self.zoom
+                    self.bar1Tabs[ci].pan = self.pan
+                }
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+                if let av = self.bar1TabViews.first(where: { $0.itemID == newTabID }) {
+                    self.bar1TabsScrollView.scrollRectToVisible(av.frame.insetBy(dx: -16, dy: 0), animated: false)
+                }
+                if self.isMetalEngineActive {
+                    self.renderMetalCanvases(syncWithTransaction: true)
+                }
+            }
+            self.persistTabSessionToStore(broadcast: false, immediate: true)
+            DispatchQueue.main.async {
+                self.endGlobalLoadingOverlay()
+                onReady?()
+            }
+        }
+
+        beginGlobalLoadingOverlay()
+        if let preloadedPages, !preloadedPages.isEmpty {
+            DispatchQueue.main.async { presentLoaded(preloadedPages) }
+        } else {
+            DocumentLibraryStore.shared.loadDocumentPages(for: documentID) { loaded in
+                presentLoaded(loaded)
+            }
+        }
+    }
+
+    private func snapToFullyZoomedOutPage(_ pageIndex: Int) {
+        let idx = max(0, min(max(0, pages.count - 1), pageIndex))
+        activePageIndex = idx
+        let fitZoom = effectiveMinimumZoom
+        zoom = fitZoom
+        let layout = documentLayout
+        let local = layout.localRect(forPage: idx)
+        let targetPanY = (layout.contentSize.height * 0.5 - local.midY) * fitZoom
+        pan = constrained(CGPoint(x: 0, y: targetPanY))
+        gesturePan = pan
+        syncFingerScrollViewGeometry()
     }
 
     @objc private func homeButtonTapped() {
         interactionFeedback(homeButton, pencil: homeButton.wasPressedByPencil)
+        prepareForReturningHome()
         onTapHome?()
+    }
+
+    /// Saves active tab viewport + flushes any pending page auto-save before switching to Home.
+    func prepareForReturningHome() {
+        if !bar1Tabs.isEmpty {
+            saveActiveBar1TabState()
+            persistTabSessionToStore(broadcast: false, immediate: true)
+        }
+        flushAutoSaveNow()
+    }
+
+    // MARK: - V190 (#12) Shared Centered Apple Loading Overlay
+
+    func beginGlobalLoadingOverlay() {
+        globalLoadingOverlayCount += 1
+        isGlobalLoadingOverlayActive = true
+        UIView.performWithoutAnimation {
+            showTabSwitchBlocker()
+            if let blocker = tabSwitchBlockerView {
+                bringSubviewToFront(blocker)
+            }
+        }
+        CATransaction.flush()
+    }
+
+    func endGlobalLoadingOverlay() {
+        globalLoadingOverlayCount = max(0, globalLoadingOverlayCount - 1)
+        if globalLoadingOverlayCount == 0 {
+            isGlobalLoadingOverlayActive = false
+            if !isSwitchingBar1Tab {
+                UIView.performWithoutAnimation {
+                    hideTabSwitchBlocker()
+                }
+            }
+        }
+    }
+
+    // MARK: - V190 (#13/#14) Auto-Save, Multi-Window Live Sync & Background Viewport Pinning
+
+    private func setupLibraryAndLifecycleObservers() {
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handleRemoteLibraryDidChange(_:)),
+                       name: DocumentLibraryStore.libraryDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleRemoteTabsDidChange(_:)),
+                       name: DocumentLibraryStore.tabsDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleRemoteDocumentContentDidChange(_:)),
+                       name: DocumentLibraryStore.documentContentDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleAppWillResignActive),
+                       name: UIApplication.willResignActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleAppDidEnterBackground),
+                       name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleAppDidBecomeActive),
+                       name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    private var isCanvasGestureBusyForSync: Bool {
+        activePencil != nil || activeCapacitiveStylusTouch != nil ||
+        scrubOriginal != nil || transformTouch != nil ||
+        isZoomAreaDrawing || activeFormsTouch != nil ||
+        activeTableDrawTouch != nil || activeStickyNoteDrawTouch != nil
+    }
+
+    /// V190 (#13): Never writes mid-stroke! Debounces dirty per-page saves on a serial background queue.
+    private func scheduleAutoSave(dirtyPageIDs: Set<UUID>?, structural: Bool) {
+        guard !isApplyingRemoteSync, !isApplyingTabRestore,
+              let activeIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }),
+              bar1Tabs[activeIdx].hasLoadedPages else { return }
+        if structural || dirtyPageIDs == nil {
+            pendingAutoSaveStructural = true
+        } else if let ids = dirtyPageIDs {
+            pendingAutoSaveDirtyPageIDs.formUnion(ids)
+        }
+        if isCanvasGestureBusyForSync { return }
+        pendingAutoSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.flushAutoSaveNow()
+        }
+        pendingAutoSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
+    }
+
+    func flushAutoSaveNow() {
+        pendingAutoSaveWork?.cancel()
+        pendingAutoSaveWork = nil
+        guard pendingAutoSaveStructural || !pendingAutoSaveDirtyPageIDs.isEmpty else { return }
+        guard let activeIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }),
+              bar1Tabs[activeIdx].hasLoadedPages else {
+            pendingAutoSaveStructural = false
+            pendingAutoSaveDirtyPageIDs.removeAll()
+            return
+        }
+        let docID = bar1Tabs[activeIdx].documentID
+        let dirty: Set<UUID>? = pendingAutoSaveStructural ? nil : pendingAutoSaveDirtyPageIDs
+        let refreshThumb = pendingAutoSaveStructural ||
+            (pages.first.map { pendingAutoSaveDirtyPageIDs.contains($0.id) } ?? false)
+        pendingAutoSaveStructural = false
+        pendingAutoSaveDirtyPageIDs.removeAll()
+        bar1Tabs[activeIdx].pages = pages
+        DocumentLibraryStore.shared.saveDocumentContent(
+            documentID: docID,
+            pages: pages,
+            dirtyPageIDs: dirty,
+            refreshPage0Thumbnail: refreshThumb,
+            sourceWindowID: windowInstanceID
+        )
+        if let meta = DocumentLibraryStore.shared.document(withID: docID),
+           let ci = bar1Tabs.firstIndex(where: { $0.documentID == docID }) {
+            bar1Tabs[ci].contentRevision = meta.contentRevision
+        }
+    }
+
+    private func flushDeferredAutoSaveAndRemoteSyncIfIdle() {
+        guard !isCanvasGestureBusyForSync else { return }
+        if pendingAutoSaveStructural || !pendingAutoSaveDirtyPageIDs.isEmpty {
+            scheduleAutoSave(dirtyPageIDs: pendingAutoSaveStructural ? nil : pendingAutoSaveDirtyPageIDs,
+                             structural: pendingAutoSaveStructural)
+        }
+        if let deferred = pendingRemoteSyncPayload {
+            pendingRemoteSyncPayload = nil
+            applyRemoteDocumentSync(deferred)
+        }
+    }
+
+    private func persistTabSessionToStore(broadcast: Bool, immediate: Bool) {
+        let persisted = bar1Tabs.map { makePersistedTab(from: $0) }
+        let activeID = bar1Tabs.contains(where: { $0.id == activeBar1TabID })
+            ? activeBar1TabID : bar1Tabs.first?.id
+        DocumentLibraryStore.shared.replaceTabSession(
+            PersistedTabSession(tabs: persisted, activeTabID: activeID),
+            sourceWindowID: windowInstanceID,
+            broadcast: broadcast,
+            immediateDiskWrite: immediate
+        )
+    }
+
+    @objc private func handleRemoteLibraryDidChange(_ note: Notification) {
+        if let src = note.userInfo?[DocumentLibraryStore.sourceWindowIDKey] as? UUID,
+           src == windowInstanceID { return }
+        var titlesChanged = false
+        for i in bar1Tabs.indices {
+            if let meta = DocumentLibraryStore.shared.document(withID: bar1Tabs[i].documentID),
+               !meta.isTrashed, bar1Tabs[i].title != meta.name {
+                bar1Tabs[i].title = meta.name
+                if bar1TabViews.indices.contains(i) {
+                    bar1TabViews[i].setTitle(meta.name)
+                }
+                titlesChanged = true
+            }
+        }
+        if titlesChanged {
+            setNeedsLayout()
+        }
+    }
+
+    /// V190 (#13): Keeps Bar-1 tab list live-identical across all parallel iPadOS app windows.
+    @objc private func handleRemoteTabsDidChange(_ note: Notification) {
+        if let src = note.userInfo?[DocumentLibraryStore.sourceWindowIDKey] as? UUID,
+           src == windowInstanceID { return }
+        let remoteSession = DocumentLibraryStore.shared.currentTabSession()
+        let prevActiveDocID = bar1Tabs.first(where: { $0.id == activeBar1TabID })?.documentID
+        var existingByDoc: [UUID: Bar1TabItem] = [:]
+        for item in bar1Tabs {
+            if item.id == activeBar1TabID && item.hasLoadedPages {
+                var snap = item
+                snap.pages = pages
+                snap.activePageIndex = activePageIndex
+                snap.pan = pan
+                snap.zoom = zoom
+                snap.sidebarVisible = isSidebarOpen
+                snap.isRulerVisible = isRulerVisible
+                snap.isZoomViewActive = isZoomViewActive
+                existingByDoc[item.documentID] = snap
+            } else {
+                existingByDoc[item.documentID] = item
+            }
+        }
+        var merged: [Bar1TabItem] = []
+        merged.reserveCapacity(remoteSession.tabs.count)
+        for pt in remoteSession.tabs {
+            if var local = existingByDoc[pt.documentID] {
+                local.title = DocumentLibraryStore.shared.document(withID: pt.documentID)?.name ?? pt.title
+                merged.append(local)
+            } else {
+                merged.append(makeBar1TabItem(from: pt))
+            }
+        }
+        bar1Tabs = merged
+        if merged.isEmpty {
+            rebuildBar1TabViews()
+            onAllTabsClosed?()
+            return
+        }
+        // Keep this window focused on its own document if still present in the shared tab bar!
+        if let prevDoc = prevActiveDocID,
+           let stay = merged.first(where: { $0.documentID == prevDoc }) {
+            activeBar1TabID = stay.id
+            rebuildBar1TabViews()
+            let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
+            layoutBar1Tabs(tabHeight: min(34, max(26, upperHeight - 4)))
+        } else {
+            let fallback = merged.first(where: { $0.id == remoteSession.activeTabID }) ?? merged[0]
+            activeBar1TabID = fallback.id
+            rebuildBar1TabViews()
+            ensureActiveRestoredTabLoaded()
+        }
+    }
+
+    /// V190 (#13): Live-syncs page edits when TWO parallel windows open the SAME document.
+    @objc private func handleRemoteDocumentContentDidChange(_ note: Notification) {
+        guard let payload = note.userInfo?[DocumentLibraryStore.syncPayloadKey] as? DocumentRemoteSyncPayload,
+              payload.sourceWindowID != windowInstanceID else { return }
+        guard let idx = bar1Tabs.firstIndex(where: { $0.documentID == payload.documentID }) else { return }
+        if bar1Tabs[idx].id != activeBar1TabID {
+            if bar1Tabs[idx].hasLoadedPages {
+                bar1Tabs[idx].pages = payload.pages
+                bar1Tabs[idx].contentRevision = payload.revision
+                bar1Tabs[idx].activePageIndex = min(max(0, payload.pages.count - 1), bar1Tabs[idx].activePageIndex)
+            }
+            return
+        }
+        if isCanvasGestureBusyForSync {
+            pendingRemoteSyncPayload = payload
+            return
+        }
+        applyRemoteDocumentSync(payload)
+    }
+
+    private func applyRemoteDocumentSync(_ payload: DocumentRemoteSyncPayload) {
+        guard let activeIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }),
+              bar1Tabs[activeIdx].documentID == payload.documentID else { return }
+        guard payload.revision >= bar1Tabs[activeIdx].contentRevision else { return }
+        isApplyingRemoteSync = true
+        defer { isApplyingRemoteSync = false }
+
+        let oldPan = pan
+        let oldZoom = zoom
+        let oldPageID = pages.indices.contains(activePageIndex) ? pages[activePageIndex].id : nil
+        pages = payload.pages.isEmpty ? [NotebookPage(strokes: [], template: .defaultBlankA5)] : payload.pages
+        if let oldPageID, let mapped = pages.firstIndex(where: { $0.id == oldPageID }) {
+            activePageIndex = mapped
+        } else {
+            activePageIndex = max(0, min(pages.count - 1, activePageIndex))
+        }
+        pageRevisions = pages.indices.map { i in
+            (i < pageRevisions.count ? pageRevisions[i] : 0) &+ 1
+        }
+        lastDocumentPageCount = pages.count
+        bar1Tabs[activeIdx].pages = pages
+        bar1Tabs[activeIdx].contentRevision = payload.revision
+        bar1Tabs[activeIdx].hasLoadedPages = true
+        documentTemplateVersion &+= 1
+        pageRenderCache.invalidateAll()
+
+        let tpl = pages[activePageIndex].template
+        InkGeometry.setPage(tpl)
+        activePaperTemplateView.template = tpl
+        let newActiveSize = displaySize(for: tpl)
+        if newActiveSize.width > 1 { pageSize = newActiveSize }
+        activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
+        pan = oldPan
+        zoom = oldZoom
+        gesturePan = oldPan
+        syncFingerScrollViewGeometry()
+
+        pencilKitModelRevision &+= 1
+        rebuildStrokeIndex()
+        inkLayerCount = page.strokes.count
+        pencilKitProjection.setCommitted(
+            displayedPencilKitStrokes(),
+            revision: pencilKitModelRevision,
+            force: true,
+            allowsHighResolutionRefresh: true)
+        pencilKitProjectionRevision = pencilKitModelRevision
+        if isMetalEngineActive {
+            metalPageScene.setCommittedStrokes(page.strokes, aspect: tpl.aspectRatio)
+            renderMetalCanvases(syncWithTransaction: true)
+        }
+        updateVisiblePassivePages(forceRefresh: true)
+        if isZoomViewActive {
+            syncZoomOverviewOverlay()
+            refreshZoomViewSlice(immediate: true)
+        }
+        refreshPagesSidebar(scrollToActive: false)
+    }
+
+    @objc private func handleAppWillResignActive() {
+        captureBackgroundViewportSnapshot()
+        if !bar1Tabs.isEmpty {
+            saveActiveBar1TabState()
+            persistTabSessionToStore(broadcast: false, immediate: true)
+        }
+        flushAutoSaveNow()
+    }
+
+    @objc private func handleAppDidEnterBackground() {
+        isAppInBackground = true
+        captureBackgroundViewportSnapshot()
+        if !bar1Tabs.isEmpty {
+            saveActiveBar1TabState()
+            persistTabSessionToStore(broadcast: false, immediate: true)
+        }
+        flushAutoSaveNow()
+        DocumentLibraryStore.shared.flushSynchronously()
+    }
+
+    @objc private func handleAppDidBecomeActive() {
+        let snap = savedBackgroundViewport
+        isAppInBackground = false
+        guard let snap else { return }
+        savedBackgroundViewport = nil
+        // V190 (#14): Restore exact pre-background pan & zoom whenever bounds remained the same
+        // (eliminates subtle iPadOS app-switcher snapshot shift/zoom drift).
+        guard abs(bounds.width - snap.boundsSize.width) < 1.5,
+              abs(bounds.height - snap.boundsSize.height) < 1.5,
+              pages.indices.contains(snap.activePageIndex) else { return }
+        UIView.performWithoutAnimation {
+            self.activePageIndex = snap.activePageIndex
+            self.zoom = min(max(self.effectiveMinimumZoom, snap.zoom), self.effectiveMaximumZoom)
+            self.pan = snap.pan
+            self.gesturePan = snap.pan
+            self.syncFingerScrollViewGeometry()
+            self.layoutMetalCanvasHost()
+            self.updatePencilKitSurfaceGeometry()
+            if self.isMetalEngineActive {
+                self.renderMetalCanvases(syncWithTransaction: true)
+            }
+        }
+    }
+
+    private func captureBackgroundViewportSnapshot() {
+        guard bounds.width > 10, bounds.height > 10, !bar1Tabs.isEmpty else { return }
+        if savedBackgroundViewport == nil {
+            savedBackgroundViewport = SavedViewportSnapshot(
+                pan: pan,
+                zoom: zoom,
+                activePageIndex: activePageIndex,
+                boundsSize: bounds.size
+            )
+        }
     }
 
     private func saveActiveBar1TabState() {
@@ -35755,6 +36690,9 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[idx].isRulerVisible = isRulerVisible
         bar1Tabs[idx].rulerOriginInHost = isRulerVisible ? rulerOverlay.originInHost : bar1Tabs[idx].rulerOriginInHost
         bar1Tabs[idx].rulerAngleDegrees = rulerOverlay.angleDegrees
+        bar1Tabs[idx].hasCustomViewport = true
+        bar1Tabs[idx].hasLoadedPages = true
+        DocumentLibraryStore.shared.updateOpenTabState(makePersistedTab(from: bar1Tabs[idx]))
     }
 
     /// V181 (#10) / V185 (#10): Snap sidebar instantaneously to the target tab's saved state (zero animation).
@@ -35947,20 +36885,24 @@ extension NotebookView: UITextViewDelegate {
         tabSwitchToken &+= 1
         let token = tabSwitchToken
 
+        flushAutoSaveNow()
         saveActiveBar1TabState()
-        let target = bar1Tabs[targetIndex]
+        let targetID = bar1Tabs[targetIndex].id
+        let targetDocID = bar1Tabs[targetIndex].documentID
+        let alreadyLoaded = bar1Tabs[targetIndex].hasLoadedPages && !bar1Tabs[targetIndex].pages.isEmpty
+        let cachedPages = bar1Tabs[targetIndex].pages
 
         UIView.performWithoutAnimation {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             for v in bar1TabViews {
-                v.isActive = (v.itemID == target.id)
-                v.showsCloseButton = bar1Tabs.count > 1
+                v.isActive = (v.itemID == targetID)
+                v.showsCloseButton = true
             }
             let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
             let tabH: CGFloat = min(34, max(26, upperHeight - 4))
             layoutBar1Tabs(tabHeight: tabH)
-            if let activeView = bar1TabViews.first(where: { $0.itemID == target.id }) {
+            if let activeView = bar1TabViews.first(where: { $0.itemID == targetID }) {
                 bar1TabsScrollView.scrollRectToVisible(activeView.frame.insetBy(dx: -16, dy: 0), animated: false)
             }
             showTabSwitchBlocker()
@@ -35968,14 +36910,36 @@ extension NotebookView: UITextViewDelegate {
         }
         CATransaction.flush()
 
-        DispatchQueue.main.async { [weak self] in
+        let applyLoaded: ([NotebookPage]) -> Void = { [weak self] loadedPages in
             guard let self, self.tabSwitchToken == token else { return }
+            guard let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == targetID }) else {
+                UIView.performWithoutAnimation { self.hideTabSwitchBlocker() }
+                self.isSwitchingBar1Tab = false
+                return
+            }
+            self.bar1Tabs[curIdx].pages = loadedPages
+            self.bar1Tabs[curIdx].hasLoadedPages = true
+            if let meta = DocumentLibraryStore.shared.document(withID: targetDocID) {
+                self.bar1Tabs[curIdx].title = meta.name
+                self.bar1Tabs[curIdx].contentRevision = meta.contentRevision
+            }
+            let target = self.bar1Tabs[curIdx]
             UIView.performWithoutAnimation {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
+                self.isApplyingTabRestore = true
                 self.restoreBar1TabSidebarState(target.sidebarVisible)
                 self.applyBar1TabState(target)
                 self.restoreBar1TabToolOverlays(from: target)
+                if !target.hasCustomViewport {
+                    self.snapToFullyZoomedOutPage(target.activePageIndex)
+                    if let ci = self.bar1Tabs.firstIndex(where: { $0.id == targetID }) {
+                        self.bar1Tabs[ci].hasCustomViewport = true
+                        self.bar1Tabs[ci].zoom = self.zoom
+                        self.bar1Tabs[ci].pan = self.pan
+                    }
+                }
+                self.isApplyingTabRestore = false
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
                 if self.isMetalEngineActive {
@@ -35986,6 +36950,7 @@ extension NotebookView: UITextViewDelegate {
                 }
                 CATransaction.commit()
             }
+            self.persistTabSessionToStore(broadcast: false, immediate: false)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.tabSwitchToken == token else { return }
                 UIView.performWithoutAnimation {
@@ -35994,16 +36959,33 @@ extension NotebookView: UITextViewDelegate {
                 self.isSwitchingBar1Tab = false
             }
         }
+
+        if alreadyLoaded {
+            DispatchQueue.main.async { applyLoaded(cachedPages) }
+        } else {
+            DocumentLibraryStore.shared.loadDocumentPages(for: targetDocID) { loaded in
+                applyLoaded(loaded)
+            }
+        }
     }
 
-    /// V180 (#12): Close a Bar 1 tab — the tab fades out via transparency and
-    /// the remaining tabs slide from right to left into their new positions.
-    /// At least one tab always remains. If the closed tab was active, the
-    /// neighbor to the right (or to the left at the end) becomes active.
+    /// V180 (#12) / V190 (#11, #13): Smoothly animates closing ANY Bar 1 tab — including the
+    /// currently active tab (`bar1TabLayoutHold` set BEFORE restoring the neighbor!) AND the
+    /// very last open tab (returning cleanly to the Home screen).
+    /// Closed tabs persist ONLY `lastClosedPageIndex` so re-opening starts fully zoomed out.
     private func closeBar1Tab(_ tabID: UUID) {
-        guard bar1Tabs.count > 1,
-              let idx = bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        guard let idx = bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
         let wasActive = (tabID == activeBar1TabID)
+        if wasActive {
+            flushAutoSaveNow()
+            saveActiveBar1TabState()
+        }
+        let closedItem = bar1Tabs[idx]
+        DocumentLibraryStore.shared.updateLastClosedPageIndex(
+            documentID: closedItem.documentID,
+            pageIndex: wasActive ? activePageIndex : closedItem.activePageIndex
+        )
+
         bar1Tabs.remove(at: idx)
         let closing = bar1TabViews[idx]
         bar1TabViews.remove(at: idx)
@@ -36011,39 +36993,84 @@ extension NotebookView: UITextViewDelegate {
         if bar1TabDividers.indices.contains(dividerIdx) {
             bar1TabDividers.remove(at: dividerIdx).removeFromSuperview()
         }
-        if wasActive {
+
+        // V190 (#11): Lock Bar-1 tab layout BEFORE activating the neighbor tab so `setNeedsLayout`
+        // inside `applyBar1TabState` never jumps the remaining tabs before the close fade!
+        bar1TabLayoutHold = true
+        closing.isUserInteractionEnabled = false
+
+        let isClosingLastTab = bar1Tabs.isEmpty
+        var lazyTargetID: UUID? = nil
+        var lazyTargetDocID: UUID? = nil
+
+        if !isClosingLastTab && wasActive {
             let newIdx = min(idx, bar1Tabs.count - 1)
             let target = bar1Tabs[newIdx]
             activeBar1TabID = target.id
-            UIView.performWithoutAnimation {
-                restoreBar1TabSidebarState(target.sidebarVisible)
-                applyBar1TabState(target)
-                restoreBar1TabToolOverlays(from: target)
+            if target.hasLoadedPages && !target.pages.isEmpty {
+                UIView.performWithoutAnimation {
+                    isApplyingTabRestore = true
+                    restoreBar1TabSidebarState(target.sidebarVisible)
+                    applyBar1TabState(target)
+                    restoreBar1TabToolOverlays(from: target)
+                    isApplyingTabRestore = false
+                }
+            } else {
+                lazyTargetID = target.id
+                lazyTargetDocID = target.documentID
             }
         }
-        closing.isUserInteractionEnabled = false
-        let showClose = bar1Tabs.count > 1
+
+        persistTabSessionToStore(broadcast: true, immediate: true)
+
         for v in bar1TabViews {
             v.isActive = (v.itemID == activeBar1TabID)
-            v.showsCloseButton = showClose
+            v.showsCloseButton = true
         }
         let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
         let tabH: CGFloat = min(34, max(26, upperHeight - 4))
-        bar1TabLayoutHold = true
-        // V181 (#10): Der geschlossene Tab blendet sich zuerst aus —
-        // erst DANACH rutscht der Rest weich nach links.
-        UIView.animate(withDuration: 0.18, delay: 0,
-                       options: [.curveEaseIn, .allowUserInteraction]) {
+
+        // Fade + subtle horizontal collapse of the closed tab, then spring-slide remaining tabs!
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.curveEaseInOut, .allowUserInteraction]) {
             closing.alpha = 0
+            closing.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
         } completion: { _ in
             closing.removeFromSuperview()
             self.bar1TabLayoutHold = false
-            UIView.animate(withDuration: 0.28, delay: 0,
+            if isClosingLastTab {
+                self.onAllTabsClosed?()
+                return
+            }
+            UIView.animate(withDuration: 0.30, delay: 0,
                            usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
                            options: [.allowUserInteraction]) {
                 self.layoutBar1Tabs(tabHeight: tabH)
                 if let activeView = self.bar1TabViews.first(where: { $0.itemID == self.activeBar1TabID }) {
                     self.bar1TabsScrollView.scrollRectToVisible(activeView.frame.insetBy(dx: -16, dy: 0), animated: false)
+                }
+            }
+            if let tID = lazyTargetID, let dID = lazyTargetDocID {
+                self.beginGlobalLoadingOverlay()
+                DocumentLibraryStore.shared.loadDocumentPages(for: dID) { [weak self] loaded in
+                    guard let self else { return }
+                    if let ci = self.bar1Tabs.firstIndex(where: { $0.id == tID }) {
+                        self.bar1Tabs[ci].pages = loaded
+                        self.bar1Tabs[ci].hasLoadedPages = true
+                        let snap = self.bar1Tabs[ci]
+                        if self.activeBar1TabID == tID {
+                            UIView.performWithoutAnimation {
+                                self.isApplyingTabRestore = true
+                                self.restoreBar1TabSidebarState(snap.sidebarVisible)
+                                self.applyBar1TabState(snap)
+                                self.restoreBar1TabToolOverlays(from: snap)
+                                self.isApplyingTabRestore = false
+                            }
+                        }
+                    }
+                    DispatchQueue.main.async {
+                        self.endGlobalLoadingOverlay()
+                    }
                 }
             }
         }
@@ -36062,6 +37089,10 @@ extension NotebookView: UITextViewDelegate {
         for (i, v) in bar1TabViews.enumerated() where i != keepIdx {
             removedViews.append(v)
         }
+        for (i, item) in bar1Tabs.enumerated() where i != keepIdx {
+            let pIdx = (item.id == activeBar1TabID) ? activePageIndex : item.activePageIndex
+            DocumentLibraryStore.shared.updateLastClosedPageIndex(documentID: item.documentID, pageIndex: pIdx)
+        }
         let keptView = bar1TabViews[keepIdx]
         for d in bar1TabDividers { d.removeFromSuperview() }
         bar1TabDividers.removeAll()
@@ -36077,10 +37108,11 @@ extension NotebookView: UITextViewDelegate {
             }
         }
         keptView.isActive = true
-        keptView.showsCloseButton = false
+        keptView.showsCloseButton = true
         for v in removedViews {
             v.isUserInteractionEnabled = false
         }
+        persistTabSessionToStore(broadcast: true, immediate: true)
         let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
         let tabH: CGFloat = min(34, max(26, upperHeight - 4))
         bar1TabLayoutHold = true
@@ -36104,7 +37136,8 @@ extension NotebookView: UITextViewDelegate {
         bar1TabViews.removeAll()
         for d in bar1TabDividers { d.removeFromSuperview() }
         bar1TabDividers.removeAll()
-        let showClose = bar1Tabs.count > 1
+        // V190 (#13): Even the last remaining tab may be closed (returns cleanly to Home).
+        let showClose = true
         for (idx, item) in bar1Tabs.enumerated() {
             let isActive = (item.id == activeBar1TabID)
             let tab = Bar1TabControl(itemID: item.id, title: item.title,
@@ -36165,10 +37198,16 @@ extension NotebookView: UITextViewDelegate {
         panel.onLiveTitleChange = { [weak self] newTitle in
             guard let self,
                   let targetIdx = self.bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
-            self.bar1Tabs[targetIdx].title = newTitle
+            let clean = DocumentLibraryStore.shared.sanitizeName(newTitle)
+            self.bar1Tabs[targetIdx].title = clean
             if self.bar1TabViews.indices.contains(targetIdx) {
-                self.bar1TabViews[targetIdx].setTitle(newTitle)
+                self.bar1TabViews[targetIdx].setTitle(clean)
             }
+            DocumentLibraryStore.shared.renameDocument(
+                id: self.bar1Tabs[targetIdx].documentID,
+                to: clean,
+                sourceWindowID: self.windowInstanceID
+            )
         }
         panel.onEditDocument = { [weak self] in
             self?.presentDocumentEditModal()
@@ -36312,6 +37351,7 @@ extension NotebookView: UITextViewDelegate {
             }
             let dragged = bar1TabViews[dragIdx]
             bar1DraggingTabIndex = nil
+            persistTabSessionToStore(broadcast: true, immediate: true)
             UIView.animate(withDuration: 0.22, delay: 0,
                            usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -36560,9 +37600,9 @@ private final class Bar1TabControl: UIControl {
     }
 }
 
-/// V173: Empty modal window opened by "Dokument bearbeiten" in the Bar 1 tab menu,
-/// matching `MoreTemplatesOverlayView`'s exact chrome, shadow, and close button.
-private final class DocumentEditModalOverlayView: UIView {
+/// V173 / V190 (#13): Empty modal window shared by "Dokument bearbeiten" (Bar 1 tab menu)
+/// and "Dokument anpassen" (Home screen notebook menu).
+final class DocumentEditModalOverlayView: UIView {
     var onDismiss: (() -> Void)?
 
     private let backdropView = UIView()

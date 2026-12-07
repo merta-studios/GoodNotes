@@ -15,13 +15,50 @@ enum HomeDocumentFilter: String, CaseIterable {
 /// Keeps the Editor and all open tabs resident in memory while Home is visible.
 /// V189: Persists folders (including favorite state) only; `"Notizbuch"` opens an empty placeholder modal.
 final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDelegate {
-    var onOpenEditor: ((UIView) -> Void)?
+    var onOpenDocument: ((UUID, UIView?) -> Void)?
+    var onExportDocument: ((HomeDocumentItem) -> Void)?
     var onTapSettings: (() -> Void)?
     weak var hostViewController: UIViewController?
 
-    /// Exposed so the host VC can zoom the Editor directly out of this button's frame.
-    let openButton = UIButton(type: .custom)
-    private var isOpenButtonHovered = false
+    private enum HomeGridEntry {
+        case folder(HomeFolderItem)
+        case document(HomeDocumentItem)
+
+        var id: UUID {
+            switch self {
+            case .folder(let f): return f.id
+            case .document(let d): return d.id
+            }
+        }
+        var name: String {
+            switch self {
+            case .folder(let f): return f.name
+            case .document(let d): return d.name
+            }
+        }
+        var isFavorite: Bool {
+            switch self {
+            case .folder(let f): return f.isFavorite
+            case .document(let d): return d.isFavorite
+            }
+        }
+        var createdAt: Date {
+            switch self {
+            case .folder(let f): return f.createdAt
+            case .document(let d): return d.createdAt
+            }
+        }
+        var updatedAt: Date {
+            switch self {
+            case .folder(let f): return f.updatedAt
+            case .document(let d): return d.updatedAt
+            }
+        }
+        var isFolder: Bool {
+            if case .folder = self { return true }
+            return false
+        }
+    }
 
     private let scrollView = UIScrollView()
     private let contentView = UIView()
@@ -63,8 +100,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
     private var isNavigatingFolder = false
 
     private let emptyStateLabel = UILabel()
-    private var folderCells: [HomeFolderCellView] = []
+    private var gridCells: [UIView] = []
     private var cellByID: [UUID: HomeFolderCellView] = [:]
+    private var docCellByID: [UUID: HomeNotebookCellView] = [:]
 
     /// Subtle transient feedback toast (e.g. copy/paste confirmation).
     private let toastLabel = UILabel()
@@ -74,7 +112,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
     private var selectedFilter: HomeDocumentFilter = .all
     private var selectedSort: HomeDocumentSort = HomeDocumentSort.persisted
 
-    /// V189 (#22): Session-frozen ordering per folder level (`nil` key = root via sentinel UUID).
+    /// V189–V190 (#22/#13): Session-frozen ordering per folder level (`nil` key = root via sentinel UUID).
     /// Populated lazily from `selectedSort` ONLY when opening the Home Screen — edits never re-sort live!
     private static let rootOrderKey = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
     private var displayedOrderByParent: [UUID: [UUID]] = [:]
@@ -83,8 +121,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
     private weak var activeNewPopover: HomeNewItemPopoverOverlay?
     private weak var activeFolderMenu: HomeFolderActionMenuOverlay?
     private weak var activeFolderMenuAnchor: UIView?
+    private weak var activeNotebookMenu: HomeNotebookActionMenuOverlay?
+    private weak var activeNotebookMenuAnchor: UIView?
     private weak var activeFolderModal: HomeFolderEditorModalOverlay?
     private weak var activeNotebookModal: HomeCreateNotebookModalOverlay?
+    private weak var activeDocumentEditModal: DocumentEditModalOverlayView?
 
     private var isHeadingHovered = false
 
@@ -116,7 +157,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         headerBandView.addSubview(headerOceanView)
         headerBandView.addSubview(titleHost)
 
-        subtitleLabel.text = "Notizbücher, Skizzen & PDFs"
+        subtitleLabel.text = "Alles kostenlos. Erweiterte Funktionen."
         subtitleLabel.font = AppTheme.futuraMedium(14.5)
         subtitleLabel.textAlignment = .center
         subtitleLabel.isUserInteractionEnabled = false
@@ -126,22 +167,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
 
         headerDivider.isUserInteractionEnabled = false
         contentView.addSubview(headerDivider)
-
-        // Improvised `Öffnen` button kept tidily centered at bottom of the upper header area.
-        openButton.setTitle("Öffnen", for: .normal)
-        openButton.titleLabel?.font = AppTheme.futuraDemi(15.0)
-        openButton.layer.cornerRadius = 18
-        openButton.layer.cornerCurve = .continuous
-        openButton.layer.shadowColor = UIColor.black.cgColor
-        openButton.layer.shadowOpacity = 0.16
-        openButton.layer.shadowRadius = 10
-        openButton.layer.shadowOffset = CGSize(width: 0, height: 4)
-        openButton.addTarget(self, action: #selector(openTapped), for: .touchUpInside)
-        openButton.addTarget(self, action: #selector(openPressChanged),
-                             for: [.touchDown, .touchDragEnter, .touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
-        openButton.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleOpenHover(_:))))
-        openButton.accessibilityLabel = "Editor öffnen"
-        headerBandView.addSubview(openButton)
 
         // Lower area toolbar: "Dokumente" heading + Filter pill + [Neu | Einstellungen] pill.
         documentsHeadingLabel.text = "Dokumente"
@@ -216,11 +241,60 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.refreshTheme()
         }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleLibraryDidChange(_:)),
+            name: DocumentLibraryStore.libraryDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleThumbnailDidUpdate(_:)),
+            name: DocumentLibraryStore.thumbnailDidUpdateNotification,
+            object: nil
+        )
         refreshTheme()
         applySortOnHomeOpen()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleLibraryDidChange(_ note: Notification) {
+        if Thread.isMainThread {
+            syncFolderCells(animated: true)
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.syncFolderCells(animated: true) }
+        }
+    }
+
+    @objc private func handleThumbnailDidUpdate(_ note: Notification) {
+        guard let docID = note.userInfo?[DocumentLibraryStore.documentIDKey] as? UUID else { return }
+        let refresh = { [weak self] in
+            guard let self,
+                  let cell = self.docCellByID[docID],
+                  let fresh = DocumentLibraryStore.shared.document(withID: docID) else { return }
+            cell.configure(with: fresh)
+            cell.requestThumbnailIfNeeded(force: true)
+        }
+        if Thread.isMainThread { refresh() } else { DispatchQueue.main.async(execute: refresh) }
+    }
+
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    private func makeAdaptiveGlassEffect() -> UIVisualEffect {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect()
+            glass.isInteractive = true
+            return glass
+        }
+        #endif
+        return UIBlurEffect(style: traitCollection.userInterfaceStyle == .dark
+            ? .systemThinMaterialDark
+            : .systemChromeMaterialLight)
+    }
 
     private func configureGlassPill(container: UIView, storage: inout UIVisualEffectView?) {
         container.backgroundColor = .clear
@@ -231,23 +305,12 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         container.layer.shadowRadius = 10
         container.layer.shadowOffset = CGSize(width: 0, height: 3)
 
-        let effect: UIVisualEffect
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            let glass = UIGlassEffect()
-            glass.isInteractive = true
-            effect = glass
-        } else {
-            effect = UIBlurEffect(style: .systemChromeMaterial)
-        }
-        #else
-        effect = UIBlurEffect(style: .systemChromeMaterial)
-        #endif
-        let glassView = UIVisualEffectView(effect: effect)
+        let glassView = UIVisualEffectView(effect: makeAdaptiveGlassEffect())
         glassView.layer.cornerRadius = 21
         glassView.layer.cornerCurve = .continuous
         glassView.clipsToBounds = true
         glassView.isUserInteractionEnabled = false
+        glassView.layer.borderWidth = 0.6
         container.addSubview(glassView)
         storage = glassView
     }
@@ -273,22 +336,33 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         subtitleLabel.layer.shadowColor = (dark ? UIColor.black : UIColor.white).cgColor
         subtitleLabel.layer.shadowOpacity = dark ? 0.65 : 0.85
 
-        updateOpenButtonColors()
-
         // High-contrast crisp heading over the murky sage-green slime top band.
         documentsHeadingLabel.textColor = dark
             ? UIColor(white: 0.97, alpha: 1.0)
             : UIColor(white: 0.10, alpha: 1.0)
-        actionsDivider.backgroundColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.16 : 0.11)
+        actionsDivider.backgroundColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.11)
 
-        if #available(iOS 26.0, *) {
-            filterGlassView?.backgroundColor = .clear
-            actionsGlassView?.backgroundColor = .clear
-        } else {
-            let tint = (dark ? UIColor.white : UIColor.white).withAlphaComponent(dark ? 0.08 : 0.55)
-            filterGlassView?.backgroundColor = tint
-            actionsGlassView?.backgroundColor = tint
+        // V190 (#9): Immediately adapt Filter / Neu / Einstellungen Liquid Glass pills to iPad Dark Mode!
+        let style: UIUserInterfaceStyle = dark ? .dark : .light
+        let pillBg = dark
+            ? UIColor(red: 0.14, green: 0.145, blue: 0.155, alpha: 0.62)
+            : UIColor(white: 1.0, alpha: 0.56)
+        let pillBorder = (dark ? UIColor.white : UIColor.black)
+            .withAlphaComponent(dark ? 0.18 : 0.08).cgColor
+        for gv in [filterGlassView, actionsGlassView].compactMap({ $0 }) {
+            gv.overrideUserInterfaceStyle = style
+            gv.effect = makeAdaptiveGlassEffect()
+            if #available(iOS 26.0, *) {
+                gv.backgroundColor = dark
+                    ? UIColor(white: 0.10, alpha: 0.42)
+                    : UIColor(white: 1.0, alpha: 0.22)
+            } else {
+                gv.backgroundColor = pillBg
+            }
+            gv.layer.borderColor = pillBorder
         }
+        filterPillContainer.layer.shadowOpacity = dark ? 0.34 : 0.12
+        actionsPillContainer.layer.shadowOpacity = dark ? 0.34 : 0.12
 
         emptyStateLabel.textColor = dark
             ? UIColor.white.withAlphaComponent(0.48)
@@ -300,21 +374,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         toastLabel.textColor = .white
 
         rebuildBreadcrumbs()
-        for cell in folderCells { cell.refreshTheme() }
+        for cell in cellByID.values { cell.refreshTheme() }
+        for cell in docCellByID.values { cell.refreshTheme() }
         filterButton.refreshTheme()
         newButton.refreshTheme()
         settingsButton.refreshTheme()
-    }
-
-    private func updateOpenButtonColors() {
-        let dark = traitCollection.userInterfaceStyle == .dark
-        let base = AppTheme.penSelection
-        openButton.backgroundColor = openButton.isHighlighted
-            ? base.withAlphaComponent(0.80)
-            : (isOpenButtonHovered ? base.withAlphaComponent(0.92) : base)
-        openButton.setTitleColor(.white, for: .normal)
-        openButton.layer.borderWidth = 0.75
-        openButton.layer.borderColor = UIColor.white.withAlphaComponent(dark ? 0.28 : 0.45).cgColor
     }
 
     // MARK: - V189 (#22): Open-Only Sorting Snapshot + Functional Filter
@@ -325,18 +389,50 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
 
     /// Ensures `displayedOrderByParent[key]` exists (seeded once from `selectedSort`)
     /// and reconciles added/deleted IDs WITHOUT re-sorting existing items live!
-    private func orderedFolders(in parentID: UUID?, appendNewIDs: [UUID] = []) -> [HomeFolderItem] {
-        let store = HomeFolderStore.shared
-        let allInParent = store.allFolders.filter { $0.parentID == parentID }
+    /// V190 (#13): Combines BOTH folders AND notebooks in one unified grid snapshot.
+    private func sortEntries(_ entries: [HomeGridEntry], by sort: HomeDocumentSort) -> [HomeGridEntry] {
+        switch sort {
+        case .lastModified:
+            return entries.sorted {
+                if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        case .oldest:
+            return entries.sorted {
+                if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        case .alphabet:
+            return entries.sorted {
+                let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return $0.createdAt < $1.createdAt
+            }
+        case .kind:
+            // V190 (#9/#13): Folders first (alphabetical), then notebooks (alphabetical).
+            return entries.sorted {
+                if $0.isFolder != $1.isFolder { return $0.isFolder }
+                let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return $0.updatedAt > $1.updatedAt
+            }
+        }
+    }
+
+    private func orderedEntries(in parentID: UUID?, appendNewIDs: [UUID] = []) -> [HomeGridEntry] {
+        let foldersInParent = HomeFolderStore.shared.allFolders
+            .filter { $0.parentID == parentID }
+            .map { HomeGridEntry.folder($0) }
+        let docsInParent = DocumentLibraryStore.shared.activeDocuments(in: parentID)
+            .map { HomeGridEntry.document($0) }
+        let allInParent = foldersInParent + docsInParent
         let byID = Dictionary(uniqueKeysWithValues: allInParent.map { ($0.id, $0) })
         let key = orderKey(for: parentID)
 
         if displayedOrderByParent[key] == nil {
-            // Fresh snapshot taken using the persisted sort order when opening Home (or first visiting folder).
-            let sorted = HomeFolderStore.sortItems(allInParent, by: selectedSort)
+            let sorted = sortEntries(allInParent, by: selectedSort)
             displayedOrderByParent[key] = sorted.map(\.id)
         } else {
-            // Keep existing items at their exact positions; drop removed IDs; append any brand-new IDs.
             var order = displayedOrderByParent[key]!.filter { byID[$0] != nil }
             var seen = Set(order)
             for id in appendNewIDs where byID[id] != nil && !seen.contains(id) {
@@ -352,13 +448,14 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
 
         let ordered = (displayedOrderByParent[key] ?? []).compactMap { byID[$0] }
         switch selectedFilter {
-        case .all, .folders:
+        case .all:
             return ordered
+        case .folders:
+            return ordered.filter(\.isFolder)
+        case .documents:
+            return ordered.filter { !$0.isFolder }
         case .favorites:
             return ordered.filter(\.isFavorite)
-        case .documents:
-            // No standalone notebooks/documents persisted yet in V189.
-            return []
         }
     }
 
@@ -414,18 +511,17 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         setNeedsLayout()
         layoutIfNeeded()
 
-        // Calm, composed horizontal shift (no jarring full-width spring fling!).
-        let shift: CGFloat = min(stageW * 0.24, 180) * (direction == .push ? 1.0 : -1.0)
+        // V190 (#9): Full-width horizontal slide all the way across when opening/closing folders.
+        let shift: CGFloat = stageW * (direction == .push ? 1.0 : -1.0)
         folderStageView.layer.removeAllAnimations()
         folderStageView.transform = CGAffineTransform(translationX: shift, y: 0)
-        folderStageView.alpha = 0.0
+        folderStageView.alpha = 1.0
 
-        UIView.animate(withDuration: 0.28, delay: 0,
+        UIView.animate(withDuration: 0.38, delay: 0,
+                       usingSpringWithDamping: 0.96, initialSpringVelocity: 0.04,
                        options: [.beginFromCurrentState, .curveEaseInOut]) {
             self.folderStageView.transform = .identity
-            self.folderStageView.alpha = 1.0
-            outgoingSnapshot?.transform = CGAffineTransform(translationX: -shift * 0.65, y: 0)
-            outgoingSnapshot?.alpha = 0.0
+            outgoingSnapshot?.transform = CGAffineTransform(translationX: -shift, y: 0)
         } completion: { _ in
             outgoingSnapshot?.removeFromSuperview()
             self.folderStageView.transform = .identity
@@ -435,7 +531,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         }
     }
 
-    /// V189 (#18): Smoothly updates & repositions folder cells without tearing down surviving cells!
+    /// V189–V190 (#9/#13/#18): Smoothly updates & repositions folder + notebook cells with unhurried spring motion.
     private func syncFolderCells(animated: Bool, forceRecreate: Bool = false, insertAfterID: UUID? = nil, newlyAddedIDs: [UUID] = []) {
         if let cid = currentFolderID, HomeFolderStore.shared.folder(withID: cid) == nil {
             currentFolderID = nil
@@ -460,49 +556,70 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         }
 
         if forceRecreate {
-            for cell in folderCells { cell.removeFromSuperview() }
-            folderCells.removeAll()
+            for cell in gridCells { cell.removeFromSuperview() }
+            gridCells.removeAll()
             cellByID.removeAll()
+            docCellByID.removeAll()
         }
 
-        let items = orderedFolders(in: currentFolderID, appendNewIDs: newlyAddedIDs)
+        let items = orderedEntries(in: currentFolderID, appendNewIDs: newlyAddedIDs)
         let nextIDs = Set(items.map(\.id))
 
         // Capture outgoing cells so they fade/scale out smoothly while neighbors slide closed.
-        var outgoing: [HomeFolderCellView] = []
+        var outgoing: [UIView] = []
         for (id, cell) in cellByID where !nextIDs.contains(id) {
             outgoing.append(cell)
         }
+        for (id, cell) in docCellByID where !nextIDs.contains(id) {
+            outgoing.append(cell)
+        }
         for cell in outgoing {
-            cellByID.removeValue(forKey: cell.folder.id)
+            if let fc = cell as? HomeFolderCellView {
+                cellByID.removeValue(forKey: fc.folder.id)
+            } else if let dc = cell as? HomeNotebookCellView {
+                docCellByID.removeValue(forKey: dc.document.id)
+            }
             cell.isUserInteractionEnabled = false
             if !animated { cell.removeFromSuperview() }
         }
 
-        var newlyCreated: [HomeFolderCellView] = []
-        var nextCells: [HomeFolderCellView] = []
-        for item in items {
-            if let existing = cellByID[item.id] {
-                existing.update(with: item)
-                nextCells.append(existing)
-            } else {
-                let cell = makeFolderCell(for: item)
-                folderStageView.addSubview(cell)
-                cellByID[item.id] = cell
-                nextCells.append(cell)
-                newlyCreated.append(cell)
+        var newlyCreated: [UIView] = []
+        var nextCells: [UIView] = []
+        for entry in items {
+            switch entry {
+            case .folder(let folder):
+                if let existing = cellByID[folder.id] {
+                    existing.update(with: folder)
+                    nextCells.append(existing)
+                } else {
+                    let cell = makeFolderCell(for: folder)
+                    folderStageView.addSubview(cell)
+                    cellByID[folder.id] = cell
+                    nextCells.append(cell)
+                    newlyCreated.append(cell)
+                }
+            case .document(let doc):
+                if let existing = docCellByID[doc.id] {
+                    existing.configure(with: doc)
+                    nextCells.append(existing)
+                } else {
+                    let cell = makeNotebookCell(for: doc)
+                    folderStageView.addSubview(cell)
+                    docCellByID[doc.id] = cell
+                    nextCells.append(cell)
+                    newlyCreated.append(cell)
+                }
             }
         }
-        folderCells = nextCells
+        gridCells = nextCells
 
         emptyStateLabel.text = emptyMessageForCurrentState()
         let showEmpty = items.isEmpty
 
         if animated {
-            let targetFrames = computeCellFrames(count: folderCells.count, stageWidth: max(1, folderClipView.bounds.width))
-            // Place brand-new cells directly at their destination slots before fading them in.
+            let targetFrames = computeCellFrames(count: gridCells.count, stageWidth: max(1, folderClipView.bounds.width))
             UIView.performWithoutAnimation {
-                for (i, cell) in folderCells.enumerated() where newlyCreated.contains(where: { $0 === cell }) {
+                for (i, cell) in gridCells.enumerated() where newlyCreated.contains(where: { $0 === cell }) {
                     if targetFrames.indices.contains(i) {
                         cell.frame = targetFrames[i]
                         cell.layoutIfNeeded()
@@ -516,8 +633,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
                 }
             }
             setNeedsLayout()
-            UIView.animate(withDuration: 0.32, delay: 0,
-                           usingSpringWithDamping: 0.88, initialSpringVelocity: 0.06,
+            // V190 (#9): Deliberately slower, calmer layout animation when reordering/moving/trashing.
+            UIView.animate(withDuration: 0.48, delay: 0,
+                           usingSpringWithDamping: 0.90, initialSpringVelocity: 0.04,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.layoutIfNeeded()
                 for cell in newlyCreated {
@@ -552,7 +670,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
             guard let self else { return }
             _ = HomeFolderStore.shared.toggleFavorite(id: folder.id)
             // Keep order frozen unless filtered by `.favorites` (where un-favoriting slides it out smoothly).
-            self.syncFolderCells(animated: true)
+            self.syncFolderCells(animated: self.selectedFilter == .favorites)
         }
         cell.canAcceptDrop = { draggedID, targetID in
             HomeFolderStore.shared.canMoveFolder(id: draggedID, into: targetID)
@@ -560,7 +678,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         cell.onDropFolder = { [weak self] draggedID, targetID in
             guard let self else { return }
             if HomeFolderStore.shared.moveFolder(id: draggedID, into: targetID) {
-                // Append dropped item to the end of target folder's frozen snapshot (if cached).
                 let targetKey = self.orderKey(for: targetID)
                 if var list = self.displayedOrderByParent[targetKey], !list.contains(draggedID) {
                     list.append(draggedID)
@@ -568,6 +685,37 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
                 }
                 self.syncFolderCells(animated: true)
             }
+        }
+        cell.canAcceptDocumentDrop = { docID, targetID in
+            DocumentLibraryStore.shared.document(withID: docID)?.parentID != targetID
+        }
+        cell.onDropDocument = { [weak self] docID, targetID in
+            guard let self else { return }
+            DocumentLibraryStore.shared.moveDocument(id: docID, toParent: targetID)
+            let targetKey = self.orderKey(for: targetID)
+            if var list = self.displayedOrderByParent[targetKey], !list.contains(docID) {
+                list.append(docID)
+                self.displayedOrderByParent[targetKey] = list
+            }
+            self.syncFolderCells(animated: true)
+        }
+        return cell
+    }
+
+    private func makeNotebookCell(for item: HomeDocumentItem) -> HomeNotebookCellView {
+        let cell = HomeNotebookCellView(document: item)
+        cell.onOpen = { [weak self] doc, sourcePreview in
+            guard let self else { return }
+            self.dismissPopovers(animated: false)
+            self.onOpenDocument?(doc.id, sourcePreview)
+        }
+        cell.onTapMenu = { [weak self] doc, anchorView in
+            self?.presentNotebookActionMenu(for: doc, anchorView: anchorView)
+        }
+        cell.onToggleFavorite = { [weak self] doc in
+            guard let self else { return }
+            _ = DocumentLibraryStore.shared.toggleFavorite(id: doc.id)
+            self.syncFolderCells(animated: self.selectedFilter == .favorites)
         }
         return cell
     }
@@ -606,6 +754,19 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
                     }
                     self.syncFolderCells(animated: true)
                 }
+            }
+            crumb.canAcceptDocumentDrop = { docID, targetID in
+                DocumentLibraryStore.shared.document(withID: docID)?.parentID != targetID
+            }
+            crumb.onDropDocument = { [weak self] docID, targetID in
+                guard let self else { return }
+                DocumentLibraryStore.shared.moveDocument(id: docID, toParent: targetID)
+                let targetKey = self.orderKey(for: targetID)
+                if var list = self.displayedOrderByParent[targetKey], !list.contains(docID) {
+                    list.append(docID)
+                    self.displayedOrderByParent[targetKey] = list
+                }
+                self.syncFolderCells(animated: true)
             }
             breadcrumbScrollView.addSubview(crumb)
             breadcrumbViews.append(crumb)
@@ -698,25 +859,166 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         modal.presentAnimated()
     }
 
-    /// V189 (#18): Opens the empty `"Notizbuch erstellen"` modal matching `MoreTemplatesOverlayView` size.
+    /// V190 (#13): Opens the full `"Notizbuch erstellen"` modal matching `MoreTemplatesOverlayView` chrome.
     private func presentCreateNotebookModal() {
         dismissPopovers(animated: false)
         activeNotebookModal?.removeFromSuperview()
-        let modal = HomeCreateNotebookModalOverlay(frame: bounds)
+        let modal = HomeCreateNotebookModalOverlay(
+            initialTemplate: DocumentLibraryStore.shared.lastUsedNotebookTemplate
+        )
+        modal.hostViewController = hostViewController ?? findNearestViewController()
         modal.onClose = { [weak self, weak modal] in
             if self?.activeNotebookModal === modal { self?.activeNotebookModal = nil }
             modal?.dismissAnimated()
         }
-        addSubview(modal)
+        modal.onCreate = { [weak self, weak modal] name, template, cover in
+            guard let self else { return }
+            if self.activeNotebookModal === modal { self.activeNotebookModal = nil }
+            let targetParent = self.currentFolderID
+            let created = DocumentLibraryStore.shared.createNotebook(
+                name: name,
+                template: template,
+                coverImage: cover,
+                parentID: targetParent
+            )
+            self.syncFolderCells(animated: false, newlyAddedIDs: [created.id])
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+            let sourceCard = self.docCellByID[created.id]?.previewShadowHost
+            modal?.dismissAnimated { [weak self] in
+                self?.onOpenDocument?(created.id, sourceCard)
+            }
+        }
         activeNotebookModal = modal
-        modal.presentAnimated()
+        modal.presentAnimated(in: self)
+    }
+
+    private func presentNotebookActionMenu(for doc: HomeDocumentItem, anchorView: UIView) {
+        dismissPopovers(animated: false)
+        let anchor = anchorView.convert(anchorView.bounds, to: self)
+        let canPaste = (DocumentLibraryStore.shared.copiedDocumentID != nil) &&
+            (DocumentLibraryStore.shared.document(withID: DocumentLibraryStore.shared.copiedDocumentID!) != nil)
+        let menu = HomeNotebookActionMenuOverlay(
+            frame: bounds,
+            document: doc,
+            anchorRect: anchor,
+            canPaste: canPaste
+        )
+        menu.onLiveRename = { [weak self] newName in
+            guard let self else { return }
+            DocumentLibraryStore.shared.renameDocument(id: doc.id, to: newName)
+            if let fresh = DocumentLibraryStore.shared.document(withID: doc.id),
+               let cell = self.docCellByID[doc.id] {
+                cell.configure(with: fresh)
+            }
+        }
+        menu.onCustomizeDocument = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                self?.presentEmptyDocumentCustomizeModal()
+            }
+        }
+        menu.onExport = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                guard let latest = DocumentLibraryStore.shared.document(withID: doc.id) else { return }
+                self?.onExportDocument?(latest)
+            }
+        }
+        menu.onCopy = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            let latestName = DocumentLibraryStore.shared.document(withID: doc.id)?.name ?? doc.name
+            DocumentLibraryStore.shared.copiedDocumentID = doc.id
+            menu?.dismissAnimated { [weak self] in
+                self?.showToast("„\(latestName)“ kopiert")
+            }
+        }
+        menu.onPaste = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            let copiedID = DocumentLibraryStore.shared.copiedDocumentID
+            let targetParent = self.currentFolderID
+            menu?.dismissAnimated { [weak self] in
+                guard let self, let copiedID else { return }
+                DocumentLibraryStore.shared.duplicateDocument(id: copiedID, into: targetParent) { [weak self] pasted in
+                    guard let self, let pasted else { return }
+                    self.syncFolderCells(animated: true, insertAfterID: doc.id, newlyAddedIDs: [pasted.id])
+                    self.showToast("„\(pasted.name)“ eingefügt")
+                }
+            }
+        }
+        menu.onDelete = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                self?.confirmDeleteDocument(id: doc.id)
+            }
+        }
+        menu.onDismiss = { [weak self, weak menu] in
+            if self?.activeNotebookMenu === menu {
+                self?.activeNotebookMenu = nil
+                self?.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated()
+        }
+        addSubview(menu)
+        activeNotebookMenu = menu
+        activeNotebookMenuAnchor = anchorView
+        menu.presentAnimated()
+    }
+
+    private func presentEmptyDocumentCustomizeModal() {
+        activeDocumentEditModal?.removeFromSuperview()
+        let modal = DocumentEditModalOverlayView(frame: bounds)
+        modal.onDismiss = { [weak self, weak modal] in
+            if self?.activeDocumentEditModal === modal { self?.activeDocumentEditModal = nil }
+        }
+        activeDocumentEditModal = modal
+        modal.presentAnimated(in: self)
+    }
+
+    private func confirmDeleteDocument(id: UUID) {
+        guard let item = DocumentLibraryStore.shared.document(withID: id) else { return }
+        let alert = UIAlertController(
+            title: "In den Papierkorb",
+            message: "Möchtest du das Notizbuch „\(item.name)“ wirklich in den Papierkorb verschieben?",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "In den Papierkorb", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            DocumentLibraryStore.shared.moveDocumentToTrash(id: id)
+            self.syncFolderCells(animated: true)
+        })
+        (hostViewController ?? findNearestViewController())?.present(alert, animated: true)
     }
 
     private func presentFolderActionMenu(for folder: HomeFolderItem, anchorView: UIView) {
         dismissPopovers(animated: false)
         let anchor = anchorView.convert(anchorView.bounds, to: self)
-        let hasChildren = HomeFolderStore.shared.childCount(of: folder.id) > 0
-        let canPaste = HomeFolderStore.shared.hasCopiedFolder
+        let docsInside = DocumentLibraryStore.shared.activeDocuments(in: folder.id)
+        let hasChildren = HomeFolderStore.shared.childCount(of: folder.id) > 0 || !docsInside.isEmpty
+        let hasCopiedDoc = DocumentLibraryStore.shared.copiedDocumentID
+            .flatMap { DocumentLibraryStore.shared.document(withID: $0) } != nil
+        let canPaste = HomeFolderStore.shared.hasCopiedFolder || hasCopiedDoc
         let menu = HomeFolderActionMenuOverlay(
             frame: bounds,
             folder: folder,
@@ -751,9 +1053,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
             }
             menu?.dismissAnimated { [weak self] in
                 guard let self else { return }
-                let movedIDs = HomeFolderStore.shared.unpackFolderContents(id: folder.id)
-                if !movedIDs.isEmpty {
-                    self.syncFolderCells(animated: true, insertAfterID: folder.id, newlyAddedIDs: movedIDs)
+                let docIDsBefore = DocumentLibraryStore.shared.activeDocuments(in: folder.id).map(\.id)
+                let movedFolderIDs = HomeFolderStore.shared.unpackFolderContents(id: folder.id)
+                let allMoved = movedFolderIDs + docIDsBefore
+                if !allMoved.isEmpty {
+                    self.syncFolderCells(animated: true, insertAfterID: folder.id, newlyAddedIDs: allMoved)
                 }
             }
         }
@@ -778,7 +1082,19 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
             let targetName = HomeFolderStore.shared.folder(withID: folder.id)?.name ?? folder.name
             menu?.dismissAnimated { [weak self] in
                 guard let self else { return }
-                if let pasted = HomeFolderStore.shared.pasteCopiedFolder(into: folder.id) {
+                if let copiedDocID = DocumentLibraryStore.shared.copiedDocumentID,
+                   DocumentLibraryStore.shared.document(withID: copiedDocID) != nil,
+                   !HomeFolderStore.shared.hasCopiedFolder {
+                    DocumentLibraryStore.shared.duplicateDocument(id: copiedDocID, into: folder.id) { [weak self] pasted in
+                        guard let self, let pasted else { return }
+                        let targetKey = self.orderKey(for: folder.id)
+                        if var list = self.displayedOrderByParent[targetKey], !list.contains(pasted.id) {
+                            list.append(pasted.id)
+                            self.displayedOrderByParent[targetKey] = list
+                        }
+                        self.showToast("In „\(targetName)“ eingefügt")
+                    }
+                } else if let pasted = HomeFolderStore.shared.pasteCopiedFolder(into: folder.id) {
                     let targetKey = self.orderKey(for: folder.id)
                     if var list = self.displayedOrderByParent[targetKey], !list.contains(pasted.id) {
                         list.append(pasted.id)
@@ -814,13 +1130,31 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
     private func confirmDeleteFolder(id: UUID) {
         guard let item = HomeFolderStore.shared.folder(withID: id) else { return }
         let descendants = HomeFolderStore.shared.totalDescendantCount(of: id)
+        var subtree: Set<UUID> = [id]
+        var growing = true
+        while growing {
+            growing = false
+            for f in HomeFolderStore.shared.allFolders {
+                if let p = f.parentID, subtree.contains(p), !subtree.contains(f.id) {
+                    subtree.insert(f.id)
+                    growing = true
+                }
+            }
+        }
+        let docCount = DocumentLibraryStore.shared.allActiveDocuments()
+            .filter { $0.parentID.map { subtree.contains($0) } ?? false }.count
         let message: String
-        if descendants == 0 {
+        if descendants == 0 && docCount == 0 {
             message = "Möchtest du den Ordner „\(item.name)“ wirklich löschen?"
-        } else if descendants == 1 {
-            message = "„\(item.name)“ enthält 1 Unterordner, der ebenfalls gelöscht wird."
         } else {
-            message = "„\(item.name)“ enthält \(descendants) Unterordner, die ebenfalls gelöscht werden."
+            var parts: [String] = []
+            if descendants > 0 {
+                parts.append(descendants == 1 ? "1 Unterordner" : "\(descendants) Unterordner")
+            }
+            if docCount > 0 {
+                parts.append(docCount == 1 ? "1 Notizbuch" : "\(docCount) Notizbücher")
+            }
+            message = "„\(item.name)“ enthält \(parts.joined(separator: " und ")). Alles wird in den Papierkorb verschoben."
         }
         let alert = UIAlertController(title: "In den Papierkorb", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
@@ -879,8 +1213,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         let cellW = floor((innerW - CGFloat(cols - 1) * colGap) / CGFloat(cols))
         let clampedW = max(108, min(176, cellW))
         let cellH = round(clampedW * 0.98 + 20)
-        // V189 (#18): Extra top breathing room inside `subfolderHeaderView` so `GlassBackButton` is NEVER clipped!
-        let gridTop: CGFloat = subfolderHeaderView.isHidden ? 10 : 66
+        // V190 (#9): Generous top padding inside `subfolderHeaderView` so `GlassBackButton` is NEVER clipped at the top!
+        let gridTop: CGFloat = subfolderHeaderView.isHidden ? 16 : 78
         return (cols, sidePad, colGap, rowGap, clampedW, cellH, gridTop)
     }
 
@@ -928,7 +1262,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         // Title spans cleanly across header width; align its wave refraction coordinates pixel-exact!
         let titleMaxW = min(w - 40, 860)
         let titleH = round(max(96, min(176, titleMaxW * 0.21)))
-        let bodyCenterY = topSafe + (headerH - topSafe) * 0.42
+        let bodyCenterY = topSafe + (headerH - topSafe) * 0.46
         titleHost.frame = CGRect(
             x: round((w - titleMaxW) * 0.5),
             y: round(bodyCenterY - titleH * 0.5),
@@ -937,17 +1271,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         )
         titleHost.waveOriginInHeader = titleHost.frame.origin
 
-        subtitleLabel.frame = CGRect(x: 24, y: titleHost.frame.maxY + 2, width: w - 48, height: 22)
-
-        // Tidy centered improvised "Öffnen" button at the lower edge of the ocean wave header.
-        let openW: CGFloat = 114
-        let openH: CGFloat = 36
-        openButton.frame = CGRect(
-            x: round((w - openW) * 0.5),
-            y: min(headerH - openH - 16, subtitleLabel.frame.maxY + 14),
-            width: openW,
-            height: openH
-        )
+        subtitleLabel.frame = CGRect(x: 24, y: titleHost.frame.maxY + 4, width: w - 48, height: 22)
 
         let px = 1.0 / max(1, traitCollection.displayScale)
         headerDivider.frame = CGRect(x: 0, y: headerH - px, width: w, height: px)
@@ -984,9 +1308,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         let headingMaxW = max(80, filterPillContainer.frame.minX - sidePad - 12)
         documentsHeadingLabel.frame = CGRect(x: sidePad, y: toolbarY, width: headingMaxW, height: pillH)
 
-        // Folder clip & stage below toolbar (extra top offset avoids touching pills).
-        let stageTop = toolbarY + pillH + 10
-        let cellFrames = computeCellFrames(count: folderCells.count, stageWidth: w)
+        // Folder clip & stage below toolbar (extra top buffer keeps `GlassBackButton` & its shadow 100% unclipped!).
+        let stageTop = toolbarY + pillH + 2
+        let cellFrames = computeCellFrames(count: gridCells.count, stageWidth: w)
         let m = computeGridMetrics(for: w)
 
         let gridBottom = cellFrames.last?.maxY ?? (m.gridTop + 140)
@@ -998,21 +1322,21 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
             folderStageView.frame = folderClipView.bounds
         }
 
-        // Subfolder header: generous 56 pt height + 8 pt top inset so `GlassBackButton` (38×38) is NEVER clipped!
-        let subHeaderH: CGFloat = 56
-        subfolderHeaderView.frame = CGRect(x: sidePad, y: 0, width: max(120, w - sidePad * 2), height: subHeaderH)
+        // V190 (#9): 62 pt height starting at y = 10 gives `GlassBackButton` (38×38) a full 22 pt unclipped top margin!
+        let subHeaderH: CGFloat = 62
+        subfolderHeaderView.frame = CGRect(x: sidePad, y: 10, width: max(120, w - sidePad * 2), height: subHeaderH)
         let backSide: CGFloat = 38
         backButton.frame = CGRect(x: 0, y: round((subHeaderH - backSide) * 0.5), width: backSide, height: backSide)
-        let crumbX = backButton.frame.maxX + 12
+        let crumbX = backButton.frame.maxX + 14
         breadcrumbScrollView.frame = CGRect(
             x: crumbX,
-            y: round((subHeaderH - 36) * 0.5),
+            y: round((subHeaderH - 40) * 0.5),
             width: max(40, subfolderHeaderView.bounds.width - crumbX),
-            height: 36
+            height: 40
         )
         layoutBreadcrumbs()
 
-        for (i, cell) in folderCells.enumerated() where cellFrames.indices.contains(i) {
+        for (i, cell) in gridCells.enumerated() where cellFrames.indices.contains(i) {
             cell.frame = cellFrames[i]
         }
 
@@ -1038,8 +1362,14 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
             menu.anchorRect = anchor.convert(anchor.bounds, to: self)
             menu.setNeedsLayout()
         }
+        if let menu = activeNotebookMenu, let anchor = activeNotebookMenuAnchor, anchor.window != nil {
+            menu.frame = bounds
+            menu.anchorRect = anchor.convert(anchor.bounds, to: self)
+            menu.setNeedsLayout()
+        }
         activeFolderModal?.frame = bounds
         activeNotebookModal?.frame = bounds
+        activeDocumentEditModal?.frame = bounds
 
         // Toast badge bottom-center
         let toastFit = toastLabel.sizeThatFits(CGSize(width: w - 64, height: 34))
@@ -1061,24 +1391,36 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
             menu.anchorRect = anchor.convert(anchor.bounds, to: self)
             menu.setNeedsLayout()
         }
+        if let menu = activeNotebookMenu, let anchor = activeNotebookMenuAnchor, anchor.window != nil {
+            menu.anchorRect = anchor.convert(anchor.bounds, to: self)
+            menu.setNeedsLayout()
+        }
     }
 
-    // MARK: - UIDropInteractionDelegate (Drop onto Back Button -> Move to Parent Folder)
+    // MARK: - UIDropInteractionDelegate (Drop Folder or Notebook onto Back Button -> Move to Parent)
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         currentFolderID != nil &&
         session.localDragSession != nil &&
-        session.hasItemsConforming(toTypeIdentifiers: [HomeFolderCellView.dragTypeIdentifier])
+        session.hasItemsConforming(toTypeIdentifiers: [
+            HomeFolderCellView.dragTypeIdentifier,
+            HomeNotebookCellView.dragTypeIdentifier
+        ])
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
-        guard let cid = currentFolderID,
-              let draggedID = session.items.first?.localObject as? UUID else {
+        guard let cid = currentFolderID else {
             setBackDropActive(false)
             return UIDropProposal(operation: .forbidden)
         }
         let targetParent = HomeFolderStore.shared.folder(withID: cid)?.parentID
-        guard HomeFolderStore.shared.canMoveFolder(id: draggedID, into: targetParent) else {
+        if let docDrag = session.items.first?.localObject as? HomeDraggedDocumentID {
+            let ok = DocumentLibraryStore.shared.document(withID: docDrag.id)?.parentID != targetParent
+            setBackDropActive(ok)
+            return UIDropProposal(operation: ok ? .move : .forbidden)
+        }
+        guard let draggedID = session.items.first?.localObject as? UUID,
+              HomeFolderStore.shared.canMoveFolder(id: draggedID, into: targetParent) else {
             setBackDropActive(false)
             return UIDropProposal(operation: .forbidden)
         }
@@ -1096,9 +1438,20 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         setBackDropActive(false)
-        guard let cid = currentFolderID,
-              let draggedID = session.items.first?.localObject as? UUID else { return }
+        guard let cid = currentFolderID else { return }
         let targetParent = HomeFolderStore.shared.folder(withID: cid)?.parentID
+        if let docDrag = session.items.first?.localObject as? HomeDraggedDocumentID {
+            DocumentLibraryStore.shared.moveDocument(id: docDrag.id, toParent: targetParent)
+            HomePencilHaptics.confirmImpact(in: backButton)
+            let targetKey = orderKey(for: targetParent)
+            if var list = displayedOrderByParent[targetKey], !list.contains(docDrag.id) {
+                list.append(docDrag.id)
+                displayedOrderByParent[targetKey] = list
+            }
+            syncFolderCells(animated: true)
+            return
+        }
+        guard let draggedID = session.items.first?.localObject as? UUID else { return }
         if HomeFolderStore.shared.moveFolder(id: draggedID, into: targetParent) {
             HomePencilHaptics.confirmImpact(in: backButton)
             let targetKey = orderKey(for: targetParent)
@@ -1162,6 +1515,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
             activeFolderMenuAnchor = nil
             if animated { m.dismissAnimated() } else { m.removeFromSuperview() }
         }
+        if let m = activeNotebookMenu {
+            activeNotebookMenu = nil
+            activeNotebookMenuAnchor = nil
+            if animated { m.dismissAnimated() } else { m.removeFromSuperview() }
+        }
     }
 
     // MARK: - Actions
@@ -1193,34 +1551,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         HomePencilHaptics.tap(in: backButton)
         let parent = HomeFolderStore.shared.folder(withID: cid)?.parentID
         navigateToFolder(parent, direction: .pop)
-    }
-
-    @objc private func handleOpenHover(_ g: UIHoverGestureRecognizer) {
-        let now = (g.state == .began || g.state == .changed)
-        if now && !isOpenButtonHovered { HomePencilHaptics.hoverEntered(in: openButton) }
-        isOpenButtonHovered = now
-        UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.updateOpenButtonColors()
-            if !self.openButton.isHighlighted {
-                self.openButton.transform = now ? CGAffineTransform(scaleX: 1.04, y: 1.04) : .identity
-            }
-        }
-    }
-
-    @objc private func openPressChanged() {
-        let down = openButton.isHighlighted
-        UIView.animate(withDuration: down ? 0.06 : 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.updateOpenButtonColors()
-            self.openButton.transform = down
-                ? CGAffineTransform(scaleX: 0.94, y: 0.94)
-                : (self.isOpenButtonHovered ? CGAffineTransform(scaleX: 1.04, y: 1.04) : .identity)
-        }
-    }
-
-    @objc private func openTapped() {
-        dismissPopovers(animated: false)
-        HomePencilHaptics.confirmImpact(in: openButton)
-        onOpenEditor?(openButton)
     }
 
     @objc private func filterTapped() {
@@ -1319,10 +1649,12 @@ private final class HomeBreadcrumbButton: UIControl, UIDropInteractionDelegate {
     var onTap: ((UUID) -> Void)?
     var canAcceptDrop: ((UUID, UUID) -> Bool)?
     var onDropFolder: ((UUID, UUID) -> Void)?
+    var canAcceptDocumentDrop: ((UUID, UUID) -> Bool)?
+    var onDropDocument: ((UUID, UUID) -> Void)?
 
     var intrinsicContentWidth: CGFloat {
-        let fit = label.sizeThatFits(CGSize(width: 240, height: 28))
-        return min(220, ceil(fit.width) + 12)
+        let fit = label.sizeThatFits(CGSize(width: 280, height: 34))
+        return min(260, ceil(fit.width) + 14)
     }
 
     init(folderID: UUID, title: String, isCurrent: Bool, isDark: Bool) {
@@ -1332,8 +1664,9 @@ private final class HomeBreadcrumbButton: UIControl, UIDropInteractionDelegate {
         layer.cornerRadius = 8
         layer.cornerCurve = .continuous
 
+        // V190 (#9): Slightly larger folder name beside the back arrow.
         label.text = title
-        label.font = isCurrent ? AppTheme.futuraDemi(17.5) : AppTheme.futuraMedium(16.5)
+        label.font = isCurrent ? AppTheme.futuraDemi(21.0) : AppTheme.futuraMedium(18.5)
         label.lineBreakMode = .byTruncatingTail
         label.textAlignment = .center
         label.isUserInteractionEnabled = false
@@ -1398,10 +1731,20 @@ private final class HomeBreadcrumbButton: UIControl, UIDropInteractionDelegate {
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         !isCurrent && session.localDragSession != nil &&
-        session.hasItemsConforming(toTypeIdentifiers: [HomeFolderCellView.dragTypeIdentifier])
+        session.hasItemsConforming(toTypeIdentifiers: [
+            HomeFolderCellView.dragTypeIdentifier,
+            HomeNotebookCellView.dragTypeIdentifier
+        ])
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        if let docDrag = session.items.first?.localObject as? HomeDraggedDocumentID {
+            let ok = canAcceptDocumentDrop?(docDrag.id, folderID) ?? true
+            if ok && !isDropActive { HomePencilHaptics.hoverEntered(in: self) }
+            isDropActive = ok
+            updateHighlight(animated: true)
+            return UIDropProposal(operation: ok ? .move : .forbidden)
+        }
         guard let draggedID = session.items.first?.localObject as? UUID,
               canAcceptDrop?(draggedID, folderID) == true else {
             isDropActive = false
@@ -1427,6 +1770,11 @@ private final class HomeBreadcrumbButton: UIControl, UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         isDropActive = false
         updateHighlight(animated: true)
+        if let docDrag = session.items.first?.localObject as? HomeDraggedDocumentID {
+            HomePencilHaptics.confirmImpact(in: self)
+            onDropDocument?(docDrag.id, folderID)
+            return
+        }
         guard let draggedID = session.items.first?.localObject as? UUID else { return }
         HomePencilHaptics.confirmImpact(in: self)
         onDropFolder?(draggedID, folderID)
@@ -1471,6 +1819,9 @@ private final class HomeLabeledIconButton: UIControl {
         addSubview(titleLabel)
 
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshTheme()
+        }
         refreshTheme()
     }
 
@@ -1493,7 +1844,8 @@ private final class HomeLabeledIconButton: UIControl {
     }
 
     func refreshTheme() {
-        titleLabel.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
+        let dark = traitCollection.userInterfaceStyle == .dark
+        titleLabel.textColor = (dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0))
         iconView.image = UIImage(named: assetName, in: .module, compatibleWith: traitCollection)?
             .withRenderingMode(.alwaysOriginal)
         updateState(animated: false)
@@ -1503,19 +1855,24 @@ private final class HomeLabeledIconButton: UIControl {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
         if isHighlighted {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.11)
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.22 : 0.12)
         } else if isHovered {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.10 : 0.055)
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.11 : 0.06)
         } else {
             bg = .clear
         }
-        let sc: CGFloat = isHighlighted ? 0.95 : (isHovered ? 1.03 : 1.0)
+        let sc: CGFloat = isHighlighted ? 0.96 : (isHovered ? 1.02 : 1.0)
+        let alpha: CGFloat = isHighlighted ? 0.80 : 1.0
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.iconView.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.iconView.alpha = alpha
+            self.titleLabel.alpha = alpha
         }
         if animated {
-            UIView.animate(withDuration: 0.13, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+            UIView.animate(withDuration: isHighlighted ? 0.08 : 0.18, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.08,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
         } else {
             apply()
         }
@@ -1558,6 +1915,9 @@ private final class HomeSquareIconButton: UIControl {
         addSubview(iconView)
 
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshTheme()
+        }
         refreshTheme()
     }
 
@@ -1575,11 +1935,12 @@ private final class HomeSquareIconButton: UIControl {
     }
 
     func refreshTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
         let mode: UIImage.RenderingMode = tintWithInk ? .alwaysTemplate : .alwaysOriginal
         iconView.image = UIImage(named: assetName, in: .module, compatibleWith: traitCollection)?
             .withRenderingMode(mode)
         if tintWithInk {
-            iconView.tintColor = AppTheme.ink.resolvedColor(with: traitCollection)
+            iconView.tintColor = dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0)
         }
         updateState(animated: false)
     }
@@ -1588,19 +1949,23 @@ private final class HomeSquareIconButton: UIControl {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
         if isHighlighted {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.11)
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.22 : 0.12)
         } else if isHovered {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.10 : 0.055)
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.11 : 0.06)
         } else {
             bg = .clear
         }
-        let sc: CGFloat = isHighlighted ? 0.90 : (isHovered ? 1.08 : 1.0)
+        let sc: CGFloat = isHighlighted ? 0.92 : (isHovered ? 1.06 : 1.0)
+        let alpha: CGFloat = isHighlighted ? 0.78 : 1.0
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.iconView.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.iconView.alpha = alpha
         }
         if animated {
-            UIView.animate(withDuration: 0.13, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+            UIView.animate(withDuration: isHighlighted ? 0.08 : 0.18, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.08,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
         } else {
             apply()
         }

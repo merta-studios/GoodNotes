@@ -1,0 +1,1203 @@
+import CoreGraphics
+import Foundation
+import UIKit
+
+// MARK: - V190 (#13): Scalable Persistent Document Library & Multi-Window Live Sync
+
+/// Lightweight catalog entry persisted in `library_index_v1.json`.
+/// Never embeds strokes, pages, or images so libraries with 1,000+ documents × 1,000+ pages
+/// open instantaneously with minimal memory usage.
+struct HomeDocumentItem: Codable, Equatable, Identifiable {
+    let id: UUID
+    var name: String
+    var parentID: UUID?
+    var isFavorite: Bool
+    var isTrashed: Bool
+    var trashedAt: Date?
+    let createdAt: Date
+    var updatedAt: Date
+    var pageCount: Int
+    var hasCover: Bool
+    /// Height / Width ratio of the custom cover image (when `hasCover == true`).
+    var coverAspectRatio: CGFloat
+    /// Height / Width ratio of page 0 (used for shadow/frame layout before thumbnail decodes).
+    var firstPageAspectRatio: CGFloat
+    /// Remembered ONLY for closed tabs so re-opening jumps to the last page fully zoomed out.
+    var lastClosedPageIndex: Int
+    /// Last-known revision counter bumped on every saved content mutation.
+    var contentRevision: UInt64
+
+    static let maxNameLength = 50
+
+    var previewAspectRatio: CGFloat {
+        let raw = hasCover ? coverAspectRatio : firstPageAspectRatio
+        return min(2.2, max(0.45, raw.isFinite && raw > 0.1 ? raw : 1.414))
+    }
+
+    init(id: UUID = UUID(),
+         name: String,
+         parentID: UUID? = nil,
+         isFavorite: Bool = false,
+         isTrashed: Bool = false,
+         trashedAt: Date? = nil,
+         createdAt: Date = Date(),
+         updatedAt: Date = Date(),
+         pageCount: Int = 1,
+         hasCover: Bool = false,
+         coverAspectRatio: CGFloat = 1.414,
+         firstPageAspectRatio: CGFloat = 1.414,
+         lastClosedPageIndex: Int = 0,
+         contentRevision: UInt64 = 1) {
+        self.id = id
+        self.name = name
+        self.parentID = parentID
+        self.isFavorite = isFavorite
+        self.isTrashed = isTrashed
+        self.trashedAt = trashedAt
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.pageCount = max(1, pageCount)
+        self.hasCover = hasCover
+        self.coverAspectRatio = coverAspectRatio
+        self.firstPageAspectRatio = firstPageAspectRatio
+        self.lastClosedPageIndex = max(0, lastClosedPageIndex)
+        self.contentRevision = contentRevision
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, parentID, isFavorite, isTrashed, trashedAt, createdAt, updatedAt,
+             pageCount, hasCover, coverAspectRatio, firstPageAspectRatio,
+             lastClosedPageIndex, contentRevision
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        isTrashed = try c.decodeIfPresent(Bool.self, forKey: .isTrashed) ?? false
+        trashedAt = try c.decodeIfPresent(Date.self, forKey: .trashedAt)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+        pageCount = max(1, try c.decodeIfPresent(Int.self, forKey: .pageCount) ?? 1)
+        hasCover = try c.decodeIfPresent(Bool.self, forKey: .hasCover) ?? false
+        coverAspectRatio = try c.decodeIfPresent(CGFloat.self, forKey: .coverAspectRatio) ?? 1.414
+        firstPageAspectRatio = try c.decodeIfPresent(CGFloat.self, forKey: .firstPageAspectRatio) ?? 1.414
+        lastClosedPageIndex = max(0, try c.decodeIfPresent(Int.self, forKey: .lastClosedPageIndex) ?? 0)
+        contentRevision = try c.decodeIfPresent(UInt64.self, forKey: .contentRevision) ?? 1
+    }
+}
+
+/// Ordered page manifest stored per document at `Documents/<docID>/manifest.json`.
+struct DocumentPageManifest: Codable {
+    var version: Int = 1
+    var documentID: UUID
+    var pageIDs: [UUID]
+    var contentRevision: UInt64
+    var updatedAt: Date
+}
+
+/// Persisted full live state for an OPEN Bar-1 tab.
+/// When a tab is CLOSED, this record is removed and ONLY `HomeDocumentItem.lastClosedPageIndex`
+/// is retained (so re-opening returns to that page fully zoomed out).
+struct PersistedBar1Tab: Codable, Equatable {
+    var id: UUID
+    var documentID: UUID
+    var title: String
+    var activePageIndex: Int
+    var zoomScale: CGFloat
+    var contentOffsetX: CGFloat
+    var contentOffsetY: CGFloat
+    var hasCustomViewport: Bool
+    var sidebarVisible: Bool
+    var rulerVisible: Bool
+    var rulerCenterNormX: CGFloat
+    var rulerCenterNormY: CGFloat
+    var rulerAngle: CGFloat
+    var zoomViewActive: Bool
+    var zoomRectDoc: CGRect?
+
+    init(id: UUID = UUID(),
+         documentID: UUID,
+         title: String,
+         activePageIndex: Int = 0,
+         zoomScale: CGFloat = 1.0,
+         contentOffsetX: CGFloat = 0,
+         contentOffsetY: CGFloat = 0,
+         hasCustomViewport: Bool = false,
+         sidebarVisible: Bool = false,
+         rulerVisible: Bool = false,
+         rulerCenterNormX: CGFloat = 0.5,
+         rulerCenterNormY: CGFloat = 0.5,
+         rulerAngle: CGFloat = 0,
+         zoomViewActive: Bool = false,
+         zoomRectDoc: CGRect? = nil) {
+        self.id = id
+        self.documentID = documentID
+        self.title = title
+        self.activePageIndex = max(0, activePageIndex)
+        self.zoomScale = zoomScale
+        self.contentOffsetX = contentOffsetX
+        self.contentOffsetY = contentOffsetY
+        self.hasCustomViewport = hasCustomViewport
+        self.sidebarVisible = sidebarVisible
+        self.rulerVisible = rulerVisible
+        self.rulerCenterNormX = rulerCenterNormX
+        self.rulerCenterNormY = rulerCenterNormY
+        self.rulerAngle = rulerAngle
+        self.zoomViewActive = zoomViewActive
+        self.zoomRectDoc = zoomRectDoc
+    }
+}
+
+struct PersistedTabSession: Codable, Equatable {
+    var tabs: [PersistedBar1Tab]
+    var activeTabID: UUID?
+}
+
+/// Payload broadcast across `UIWindowScene`s whenever another window modifies a document's pages.
+final class DocumentRemoteSyncPayload {
+    let sourceWindowID: UUID
+    let documentID: UUID
+    let revision: UInt64
+    let pages: [NotebookPage]
+    let dirtyPageIDs: Set<UUID>?
+
+    init(sourceWindowID: UUID,
+         documentID: UUID,
+         revision: UInt64,
+         pages: [NotebookPage],
+         dirtyPageIDs: Set<UUID>?) {
+        self.sourceWindowID = sourceWindowID
+        self.documentID = documentID
+        self.revision = revision
+        self.pages = pages
+        self.dirtyPageIDs = dirtyPageIDs
+    }
+}
+
+/// Singleton high-performance document catalog, per-page persistence engine, thumbnail cache,
+/// persistent Bar-1 tab session store, and cross-window live sync coordinator.
+final class DocumentLibraryStore: @unchecked Sendable {
+    static let shared = DocumentLibraryStore()
+
+    static let libraryDidChangeNotification = Notification.Name("GoodNotes.DocumentLibraryStore.libraryDidChange")
+    static let tabsDidChangeNotification = Notification.Name("GoodNotes.DocumentLibraryStore.tabsDidChange")
+    static let documentContentDidChangeNotification = Notification.Name("GoodNotes.DocumentLibraryStore.documentContentDidChange")
+    static let thumbnailDidUpdateNotification = Notification.Name("GoodNotes.DocumentLibraryStore.thumbnailDidUpdate")
+
+    static let sourceWindowIDKey = "sourceWindowID"
+    static let documentIDKey = "documentID"
+    static let syncPayloadKey = "syncPayload"
+
+    private static let lastTemplateDefaultsKey = "goodnotes.notebook.lastUsedTemplate.v190"
+
+    private let stateLock = NSLock()
+    /// Serial background queue guaranteeing ordered, non-blocking, atomic file writes.
+    private let ioQueue = DispatchQueue(label: "de.mertastudios.goodnotes.library.io", qos: .utility)
+    private let thumbQueue = DispatchQueue(label: "de.mertastudios.goodnotes.library.thumb", qos: .userInitiated)
+
+    private(set) var documents: [HomeDocumentItem] = []
+    private(set) var tabSession: PersistedTabSession = PersistedTabSession(tabs: [], activeTabID: nil)
+    /// In-app clipboard for "Kopieren" -> "Einfügen" of notebooks from Home.
+    var copiedDocumentID: UUID?
+
+    /// Bounded in-memory thumbnail cache so 1,000+ Home cards scroll smoothly without RAM blowup.
+    private let thumbnailCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 140
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+
+    private var inFlightThumbnailKeys = Set<String>()
+    private var pendingTabSaveWork: DispatchWorkItem?
+
+    private let rootURL: URL
+    private let documentsDirURL: URL
+    private let assetsDirURL: URL
+    private let indexFileURL: URL
+    private let tabsFileURL: URL
+
+    private init() {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        rootURL = docs.appendingPathComponent("GoodNotesLibrary", isDirectory: true)
+        documentsDirURL = rootURL.appendingPathComponent("Documents", isDirectory: true)
+        assetsDirURL = rootURL.appendingPathComponent("Assets", isDirectory: true)
+        indexFileURL = rootURL.appendingPathComponent("library_index_v1.json")
+        tabsFileURL = rootURL.appendingPathComponent("open_tabs_v1.json")
+
+        try? fm.createDirectory(at: documentsDirURL, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: assetsDirURL, withIntermediateDirectories: true)
+
+        loadIndexAndTabsFromDisk()
+        wireLazyAssetResolvers()
+    }
+
+    private func wireLazyAssetResolvers() {
+        let assetsDir = self.assetsDirURL
+        let loader: (UUID) -> UIImage? = { id in
+            let png = assetsDir.appendingPathComponent("\(id.uuidString).png")
+            if FileManager.default.fileExists(atPath: png.path),
+               let data = try? Data(contentsOf: png),
+               let img = UIImage(data: data) {
+                return img
+            }
+            let jpg = assetsDir.appendingPathComponent("\(id.uuidString).jpg")
+            if FileManager.default.fileExists(atPath: jpg.path),
+               let data = try? Data(contentsOf: jpg),
+               let img = UIImage(data: data) {
+                return img
+            }
+            return nil
+        }
+        ImageAssetStore.shared.externalDiskLoader = loader
+        PageTemplateImageCache.shared.externalDiskLoader = loader
+    }
+
+    // MARK: - Last-Used Paper Template (for "Notizbuch erstellen")
+
+    var lastUsedNotebookTemplate: PageTemplateDescriptor {
+        get {
+            if let data = UserDefaults.standard.data(forKey: Self.lastTemplateDefaultsKey),
+               let decoded = try? JSONDecoder().decode(PageTemplateDescriptor.self, from: data) {
+                return decoded
+            }
+            if let recent = PageTemplateStore.shared.recentTemplates.first {
+                return recent
+            }
+            return .defaultBlankA5
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: Self.lastTemplateDefaultsKey)
+            }
+        }
+    }
+
+    // MARK: - Paths
+
+    private func documentFolderURL(for id: UUID) -> URL {
+        documentsDirURL.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    private func pagesFolderURL(for id: UUID) -> URL {
+        documentFolderURL(for: id).appendingPathComponent("pages", isDirectory: true)
+    }
+
+    private func manifestURL(for id: UUID) -> URL {
+        documentFolderURL(for: id).appendingPathComponent("manifest.json")
+    }
+
+    private func pageFileURL(documentID: UUID, pageID: UUID) -> URL {
+        pagesFolderURL(for: documentID).appendingPathComponent("\(pageID.uuidString).json")
+    }
+
+    private func coverFileURL(for id: UUID) -> URL {
+        documentFolderURL(for: id).appendingPathComponent("cover.jpg")
+    }
+
+    private func coverThumbURL(for id: UUID) -> URL {
+        documentFolderURL(for: id).appendingPathComponent("cover_thumb.jpg")
+    }
+
+    private func page0ThumbURL(for id: UUID) -> URL {
+        documentFolderURL(for: id).appendingPathComponent("thumb_page0.jpg")
+    }
+
+    // MARK: - Index & Session Load/Save (Lightweight — NEVER loads document pages!)
+
+    private func makeEncoder() -> JSONEncoder {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        return enc
+    }
+
+    private func makeDecoder() -> JSONDecoder {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return dec
+    }
+
+    private func loadIndexAndTabsFromDisk() {
+        let dec = makeDecoder()
+        if let data = try? Data(contentsOf: indexFileURL),
+           let items = try? dec.decode([HomeDocumentItem].self, from: data) {
+            documents = items
+        } else {
+            documents = []
+        }
+        if let data = try? Data(contentsOf: tabsFileURL),
+           let session = try? dec.decode(PersistedTabSession.self, from: data) {
+            let validIDs = Set(documents.filter { !$0.isTrashed }.map(\.id))
+            let filtered = session.tabs.filter { validIDs.contains($0.documentID) }
+            let active = filtered.contains(where: { $0.id == session.activeTabID })
+                ? session.activeTabID : filtered.first?.id
+            tabSession = PersistedTabSession(tabs: filtered, activeTabID: active)
+        } else {
+            tabSession = PersistedTabSession(tabs: [], activeTabID: nil)
+        }
+    }
+
+    private func scheduleSaveIndex() {
+        stateLock.lock()
+        let snapshot = documents
+        stateLock.unlock()
+        ioQueue.async { [indexFileURL] in
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            if let data = try? enc.encode(snapshot) {
+                try? data.write(to: indexFileURL, options: .atomic)
+            }
+        }
+    }
+
+    private func scheduleSaveTabs(immediate: Bool = false) {
+        stateLock.lock()
+        let snapshot = tabSession
+        stateLock.unlock()
+        if immediate {
+            ioQueue.async { [tabsFileURL] in
+                let enc = JSONEncoder()
+                enc.dateEncodingStrategy = .iso8601
+                if let data = try? enc.encode(snapshot) {
+                    try? data.write(to: tabsFileURL, options: .atomic)
+                }
+            }
+            return
+        }
+        pendingTabSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self, tabsFileURL] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let latest = self.tabSession
+            self.stateLock.unlock()
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            if let data = try? enc.encode(latest) {
+                try? data.write(to: tabsFileURL, options: .atomic)
+            }
+        }
+        pendingTabSaveWork = work
+        ioQueue.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    /// Blocks briefly until all queued background writes finish (called when entering background).
+    func flushSynchronously() {
+        stateLock.lock()
+        let idxSnap = documents
+        let tabSnap = tabSession
+        stateLock.unlock()
+        pendingTabSaveWork?.cancel()
+        pendingTabSaveWork = nil
+        ioQueue.sync {
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            if let d = try? enc.encode(idxSnap) {
+                try? d.write(to: self.indexFileURL, options: .atomic)
+            }
+            if let t = try? enc.encode(tabSnap) {
+                try? t.write(to: self.tabsFileURL, options: .atomic)
+            }
+        }
+    }
+
+    // MARK: - Queries
+
+    func activeDocuments(in parentID: UUID?) -> [HomeDocumentItem] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return documents.filter { !$0.isTrashed && $0.parentID == parentID }
+    }
+
+    func allActiveDocuments() -> [HomeDocumentItem] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return documents.filter { !$0.isTrashed }
+    }
+
+    func trashedDocuments() -> [HomeDocumentItem] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return documents.filter { $0.isTrashed }
+    }
+
+    func document(withID id: UUID) -> HomeDocumentItem? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return documents.first(where: { $0.id == id })
+    }
+
+    func currentTabSession() -> PersistedTabSession {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return tabSession
+    }
+
+    func sanitizeName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Unbenannt" }
+        return String(trimmed.prefix(HomeDocumentItem.maxNameLength))
+    }
+
+    // MARK: - Create / Import Notebook
+
+    @discardableResult
+    func createNotebook(name: String,
+                        template: PageTemplateDescriptor,
+                        coverImage: UIImage? = nil,
+                        parentID: UUID? = nil,
+                        initialPages: [NotebookPage]? = nil,
+                        sourceWindowID: UUID? = nil) -> HomeDocumentItem {
+        let cleanName = sanitizeName(name)
+        let now = Date()
+        let docID = UUID()
+        let pagesToSave: [NotebookPage]
+        if let initialPages, !initialPages.isEmpty {
+            pagesToSave = initialPages
+        } else {
+            pagesToSave = [NotebookPage(strokes: [], template: template)]
+        }
+        lastUsedNotebookTemplate = template
+        PageTemplateStore.shared.recordUsed(template)
+
+        let firstAspect = max(0.45, min(2.2, pagesToSave[0].template.aspectRatio))
+        let coverAspect: CGFloat
+        if let cover = coverImage, cover.size.width > 1, cover.size.height > 1 {
+            coverAspect = max(0.45, min(2.2, cover.size.height / cover.size.width))
+        } else {
+            coverAspect = firstAspect
+        }
+
+        let item = HomeDocumentItem(
+            id: docID,
+            name: cleanName,
+            parentID: parentID,
+            isFavorite: false,
+            isTrashed: false,
+            trashedAt: nil,
+            createdAt: now,
+            updatedAt: now,
+            pageCount: pagesToSave.count,
+            hasCover: coverImage != nil,
+            coverAspectRatio: coverAspect,
+            firstPageAspectRatio: firstAspect,
+            lastClosedPageIndex: 0,
+            contentRevision: 1
+        )
+
+        stateLock.lock()
+        documents.insert(item, at: 0)
+        stateLock.unlock()
+
+        // Generate instant thumbnail for the Home grid right away.
+        if let coverImage {
+            let thumb = Self.makeScaledThumbnail(from: coverImage, maxLongEdge: 440)
+            let key = self.thumbCacheKey(for: docID, hasCover: true, rev: 1)
+            thumbnailCache.setObject(thumb, forKey: key as NSString, cost: Self.imageMemoryCost(thumb))
+            ioQueue.async {
+                self.writeCoverFiles(coverImage, thumb: thumb, for: docID)
+            }
+        } else if let p0 = pagesToSave.first {
+            let aspect = firstAspect
+            let tw: CGFloat = aspect >= 1 ? 300 : 380
+            let th = max(80, round(tw * aspect))
+            if let rendered = PassivePageRenderer.render(
+                strokes: p0.strokes,
+                template: p0.template,
+                pixelSize: CGSize(width: tw, height: th),
+                includeTemplate: true) {
+                let key = self.thumbCacheKey(for: docID, hasCover: false, rev: 1)
+                thumbnailCache.setObject(rendered, forKey: key as NSString, cost: Self.imageMemoryCost(rendered))
+                let url = self.page0ThumbURL(for: docID)
+                let docDir = self.documentFolderURL(for: docID)
+                ioQueue.async {
+                    try? FileManager.default.createDirectory(at: docDir, withIntermediateDirectories: true)
+                    if let jpg = rendered.jpegData(compressionQuality: 0.84) {
+                        try? jpg.write(to: url, options: .atomic)
+                    }
+                }
+            }
+        }
+
+        // Write manifest + all initial pages + any imported image/PDF assets synchronously
+        // on the background serial queue (before any subsequent load for `docID` can run!).
+        ioQueue.async {
+            self.writePagesToDisk(pagesToSave,
+                                  dirtyPageIDs: nil,
+                                  documentID: docID,
+                                  revision: 1,
+                                  updatedAt: now)
+        }
+        scheduleSaveIndex()
+        postLibraryChanged(sourceWindowID: sourceWindowID, documentID: docID)
+        return item
+    }
+
+    // MARK: - Async Lazy Document Loading (Never blocks Main Thread or preloads all docs)
+
+    func loadDocumentPages(for documentID: UUID,
+                           completion: @escaping ([NotebookPage]) -> Void) {
+        ioQueue.async {
+            let loaded = self.readPagesFromDisk(for: documentID)
+            DispatchQueue.main.async {
+                completion(loaded)
+            }
+        }
+    }
+
+    private func readPagesFromDisk(for documentID: UUID) -> [NotebookPage] {
+        let dec = makeDecoder()
+        let mURL = manifestURL(for: documentID)
+        guard let mData = try? Data(contentsOf: mURL),
+              let manifest = try? dec.decode(DocumentPageManifest.self, from: mData),
+              !manifest.pageIDs.isEmpty else {
+            return [NotebookPage(strokes: [], template: .defaultBlankA5)]
+        }
+        var pages: [NotebookPage] = []
+        pages.reserveCapacity(manifest.pageIDs.count)
+        for pid in manifest.pageIDs {
+            let pURL = pageFileURL(documentID: documentID, pageID: pid)
+            if let pData = try? Data(contentsOf: pURL),
+               let page = try? dec.decode(NotebookPage.self, from: pData) {
+                pages.append(page)
+            }
+        }
+        if pages.isEmpty {
+            return [NotebookPage(strokes: [], template: .defaultBlankA5)]
+        }
+        return pages
+    }
+
+    // MARK: - Incremental Per-Page Auto-Save & Cross-Window Live Sync
+
+    /// Persists ONLY modified pages (plus updated manifest & referenced image assets)
+    /// on the serial background queue, then notifies sibling windows live.
+    /// Pass `dirtyPageIDs == nil` when inserting/reordering/deleting pages or saving all.
+    func saveDocumentContent(documentID: UUID,
+                             pages: [NotebookPage],
+                             dirtyPageIDs: Set<UUID>?,
+                             refreshPage0Thumbnail: Bool = false,
+                             sourceWindowID: UUID) {
+        guard !pages.isEmpty else { return }
+        let now = Date()
+        let firstAspect = max(0.45, min(2.2, pages[0].template.aspectRatio))
+        var newRevision: UInt64 = 1
+        var hasCover = false
+        var shouldNotifyLibrary = false
+
+        stateLock.lock()
+        if let idx = documents.firstIndex(where: { $0.id == documentID }) {
+            documents[idx].updatedAt = now
+            let oldCount = documents[idx].pageCount
+            let oldAspect = documents[idx].firstPageAspectRatio
+            documents[idx].pageCount = pages.count
+            documents[idx].firstPageAspectRatio = firstAspect
+            documents[idx].contentRevision &+= 1
+            if documents[idx].contentRevision == 0 { documents[idx].contentRevision = 1 }
+            newRevision = documents[idx].contentRevision
+            hasCover = documents[idx].hasCover
+            shouldNotifyLibrary = (oldCount != pages.count) || abs(oldAspect - firstAspect) > 0.01
+        } else {
+            stateLock.unlock()
+            return
+        }
+        stateLock.unlock()
+
+        let page0Snapshot = pages[0]
+        let page0IsDirty = refreshPage0Thumbnail || dirtyPageIDs == nil ||
+            (dirtyPageIDs?.contains(page0Snapshot.id) ?? false)
+
+        // Capture snapshot of referenced images that are currently in memory so the background
+        // queue can flush any newly-added assets to disk without touching UIKit off-thread.
+        let pagesToInspect: [NotebookPage]
+        if let dirty = dirtyPageIDs {
+            pagesToInspect = pages.filter { dirty.contains($0.id) }
+        } else {
+            pagesToInspect = pages
+        }
+        var newAssetsToPersist: [(UUID, UIImage)] = []
+        var seenAssets = Set<UUID>()
+        for pg in pagesToInspect {
+            if let tplID = pg.template.importedImageID,
+               seenAssets.insert(tplID).inserted,
+               !assetExistsOnDisk(tplID),
+               let img = PageTemplateImageCache.shared.image(for: tplID) {
+                newAssetsToPersist.append((tplID, img))
+            }
+            for stroke in pg.strokes {
+                if let imgID = stroke.imageAssetID,
+                   seenAssets.insert(imgID).inserted,
+                   !assetExistsOnDisk(imgID),
+                   let img = ImageAssetStore.shared.fullImage(for: imgID) {
+                    newAssetsToPersist.append((imgID, img))
+                }
+            }
+        }
+
+        let revCopy = newRevision
+        ioQueue.async {
+            for (assetID, image) in newAssetsToPersist {
+                self.writeAssetIfMissing(image, id: assetID)
+            }
+            self.writePagesToDisk(pages,
+                                  dirtyPageIDs: dirtyPageIDs,
+                                  documentID: documentID,
+                                  revision: revCopy,
+                                  updatedAt: now)
+        }
+        scheduleSaveIndex()
+
+        if !hasCover && page0IsDirty {
+            regeneratePage0Thumbnail(documentID: documentID, page0: page0Snapshot, revision: newRevision)
+        }
+
+        // Broadcast live document update to other windows displaying the SAME document!
+        let payload = DocumentRemoteSyncPayload(
+            sourceWindowID: sourceWindowID,
+            documentID: documentID,
+            revision: newRevision,
+            pages: pages,
+            dirtyPageIDs: dirtyPageIDs
+        )
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(
+                name: Self.documentContentDidChangeNotification,
+                object: self,
+                userInfo: [
+                    Self.sourceWindowIDKey: sourceWindowID,
+                    Self.documentIDKey: documentID,
+                    Self.syncPayloadKey: payload
+                ]
+            )
+            if shouldNotifyLibrary {
+                NotificationCenter.default.post(
+                    name: Self.libraryDidChangeNotification,
+                    object: self,
+                    userInfo: [
+                        Self.sourceWindowIDKey: sourceWindowID,
+                        Self.documentIDKey: documentID
+                    ]
+                )
+            }
+        }
+    }
+
+    private func writePagesToDisk(_ pages: [NotebookPage],
+                                  dirtyPageIDs: Set<UUID>?,
+                                  documentID: UUID,
+                                  revision: UInt64,
+                                  updatedAt: Date) {
+        let fm = FileManager.default
+        let pDir = pagesFolderURL(for: documentID)
+        try? fm.createDirectory(at: pDir, withIntermediateDirectories: true)
+        let enc = makeEncoder()
+
+        let keepIDs = Set(pages.map(\.id))
+        for page in pages {
+            let fileURL = pDir.appendingPathComponent("\(page.id.uuidString).json")
+            let mustWrite: Bool
+            if let dirty = dirtyPageIDs {
+                mustWrite = dirty.contains(page.id) || !fm.fileExists(atPath: fileURL.path)
+            } else {
+                mustWrite = true
+            }
+            if mustWrite {
+                // Ensure any imported template/canvas assets referenced by this page are persisted.
+                if let tplID = page.template.importedImageID,
+                   !assetExistsOnDisk(tplID),
+                   let img = PageTemplateImageCache.shared.image(for: tplID) {
+                    writeAssetIfMissing(img, id: tplID)
+                }
+                for s in page.strokes {
+                    if let aid = s.imageAssetID,
+                       !assetExistsOnDisk(aid),
+                       let img = ImageAssetStore.shared.fullImage(for: aid) {
+                        writeAssetIfMissing(img, id: aid)
+                    }
+                }
+                autoreleasepool {
+                    if let data = try? enc.encode(page) {
+                        try? data.write(to: fileURL, options: .atomic)
+                    }
+                }
+            }
+        }
+
+        // Remove orphaned page files when pages were deleted.
+        if dirtyPageIDs == nil,
+           let contents = try? fm.contentsOfDirectory(at: pDir, includingPropertiesForKeys: nil) {
+            for url in contents where url.pathExtension == "json" {
+                let stem = url.deletingPathExtension().lastPathComponent
+                if let uuid = UUID(uuidString: stem), !keepIDs.contains(uuid) {
+                    try? fm.removeItem(at: url)
+                }
+            }
+        }
+
+        let manifest = DocumentPageManifest(
+            version: 1,
+            documentID: documentID,
+            pageIDs: pages.map(\.id),
+            contentRevision: revision,
+            updatedAt: updatedAt
+        )
+        if let mData = try? enc.encode(manifest) {
+            try? mData.write(to: manifestURL(for: documentID), options: .atomic)
+        }
+    }
+
+    // MARK: - Asset Persistence (Lazy Global Pool)
+
+    private func assetExistsOnDisk(_ id: UUID) -> Bool {
+        let fm = FileManager.default
+        let jpg = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg").path
+        if fm.fileExists(atPath: jpg) { return true }
+        let png = assetsDirURL.appendingPathComponent("\(id.uuidString).png").path
+        return fm.fileExists(atPath: png)
+    }
+
+    func persistAssetAsync(_ image: UIImage, id: UUID) {
+        guard !assetExistsOnDisk(id) else { return }
+        ioQueue.async {
+            self.writeAssetIfMissing(image, id: id)
+        }
+    }
+
+    private func writeAssetIfMissing(_ image: UIImage, id: UUID) {
+        guard !assetExistsOnDisk(id) else { return }
+        autoreleasepool {
+            let hasAlpha: Bool = {
+                guard let alpha = image.cgImage?.alphaInfo else { return false }
+                switch alpha {
+                case .first, .last, .premultipliedFirst, .premultipliedLast:
+                    return true
+                default:
+                    return false
+                }
+            }()
+            if hasAlpha, let pngData = image.pngData() {
+                let url = assetsDirURL.appendingPathComponent("\(id.uuidString).png")
+                try? pngData.write(to: url, options: .atomic)
+            } else if let jpgData = image.jpegData(compressionQuality: 0.90) {
+                let url = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
+                try? jpgData.write(to: url, options: .atomic)
+            } else if let pngData = image.pngData() {
+                let url = assetsDirURL.appendingPathComponent("\(id.uuidString).png")
+                try? pngData.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    private func writeCoverFiles(_ cover: UIImage, thumb: UIImage, for docID: UUID) {
+        let fm = FileManager.default
+        let dir = documentFolderURL(for: docID)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        autoreleasepool {
+            let normalized = Self.makeScaledThumbnail(from: cover, maxLongEdge: 1600)
+            if let full = normalized.jpegData(compressionQuality: 0.88) {
+                try? full.write(to: coverFileURL(for: docID), options: .atomic)
+            }
+            if let small = thumb.jpegData(compressionQuality: 0.84) {
+                try? small.write(to: coverThumbURL(for: docID), options: .atomic)
+            }
+        }
+    }
+
+    // MARK: - Metadata Mutations
+
+    func renameDocument(id: UUID, to newName: String, sourceWindowID: UUID? = nil) {
+        let clean = sanitizeName(newName)
+        var changed = false
+        var tabChanged = false
+        stateLock.lock()
+        if let idx = documents.firstIndex(where: { $0.id == id }),
+           documents[idx].name != clean {
+            documents[idx].name = clean
+            documents[idx].updatedAt = Date()
+            changed = true
+        }
+        for i in tabSession.tabs.indices where tabSession.tabs[i].documentID == id {
+            if tabSession.tabs[i].title != clean {
+                tabSession.tabs[i].title = clean
+                tabChanged = true
+            }
+        }
+        stateLock.unlock()
+        if changed {
+            scheduleSaveIndex()
+            postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
+        }
+        if tabChanged {
+            scheduleSaveTabs(immediate: true)
+            postTabsChanged(sourceWindowID: sourceWindowID)
+        }
+    }
+
+    @discardableResult
+    func toggleFavorite(id: UUID, sourceWindowID: UUID? = nil) -> Bool {
+        var newState = false
+        var changed = false
+        stateLock.lock()
+        if let idx = documents.firstIndex(where: { $0.id == id }) {
+            documents[idx].isFavorite.toggle()
+            newState = documents[idx].isFavorite
+            changed = true
+        }
+        stateLock.unlock()
+        if changed {
+            scheduleSaveIndex()
+            postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
+        }
+        return newState
+    }
+
+    func moveDocument(id: UUID, toParent parentID: UUID?, sourceWindowID: UUID? = nil) {
+        var changed = false
+        stateLock.lock()
+        if let idx = documents.firstIndex(where: { $0.id == id }),
+           documents[idx].parentID != parentID {
+            documents[idx].parentID = parentID
+            documents[idx].updatedAt = Date()
+            changed = true
+        }
+        stateLock.unlock()
+        if changed {
+            scheduleSaveIndex()
+            postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
+        }
+    }
+
+    func moveDocumentToTrash(id: UUID, sourceWindowID: UUID? = nil) {
+        var changed = false
+        var tabRemoved = false
+        stateLock.lock()
+        if let idx = documents.firstIndex(where: { $0.id == id }), !documents[idx].isTrashed {
+            documents[idx].isTrashed = true
+            documents[idx].trashedAt = Date()
+            documents[idx].updatedAt = Date()
+            changed = true
+        }
+        let beforeCount = tabSession.tabs.count
+        tabSession.tabs.removeAll { $0.documentID == id }
+        if tabSession.tabs.count != beforeCount {
+            tabRemoved = true
+            if let active = tabSession.activeTabID,
+               !tabSession.tabs.contains(where: { $0.id == active }) {
+                tabSession.activeTabID = tabSession.tabs.first?.id
+            }
+        }
+        stateLock.unlock()
+        if copiedDocumentID == id { copiedDocumentID = nil }
+        if changed {
+            scheduleSaveIndex()
+            postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
+        }
+        if tabRemoved {
+            scheduleSaveTabs(immediate: true)
+            postTabsChanged(sourceWindowID: sourceWindowID)
+        }
+    }
+
+    /// Moves all notebooks located inside the specified folder subtree to Trash (e.g. when a folder is trashed).
+    func moveDocumentsToTrash(inFolderIDs folderIDs: Set<UUID>, sourceWindowID: UUID? = nil) {
+        guard !folderIDs.isEmpty else { return }
+        var trashedIDs = Set<UUID>()
+        var tabRemoved = false
+        let now = Date()
+        stateLock.lock()
+        for i in documents.indices where !documents[i].isTrashed {
+            if let pid = documents[i].parentID, folderIDs.contains(pid) {
+                documents[i].isTrashed = true
+                documents[i].trashedAt = now
+                documents[i].updatedAt = now
+                trashedIDs.insert(documents[i].id)
+            }
+        }
+        if !trashedIDs.isEmpty {
+            let before = tabSession.tabs.count
+            tabSession.tabs.removeAll { trashedIDs.contains($0.documentID) }
+            if tabSession.tabs.count != before {
+                tabRemoved = true
+                if let active = tabSession.activeTabID,
+                   !tabSession.tabs.contains(where: { $0.id == active }) {
+                    tabSession.activeTabID = tabSession.tabs.first?.id
+                }
+            }
+        }
+        stateLock.unlock()
+        if let cid = copiedDocumentID, trashedIDs.contains(cid) { copiedDocumentID = nil }
+        if !trashedIDs.isEmpty {
+            scheduleSaveIndex()
+            postLibraryChanged(sourceWindowID: sourceWindowID, documentID: nil)
+        }
+        if tabRemoved {
+            scheduleSaveTabs(immediate: true)
+            postTabsChanged(sourceWindowID: sourceWindowID)
+        }
+    }
+
+    func updateLastClosedPageIndex(documentID: UUID, pageIndex: Int) {
+        let clamped = max(0, pageIndex)
+        var changed = false
+        stateLock.lock()
+        if let idx = documents.firstIndex(where: { $0.id == documentID }),
+           documents[idx].lastClosedPageIndex != clamped {
+            documents[idx].lastClosedPageIndex = clamped
+            changed = true
+        }
+        stateLock.unlock()
+        if changed { scheduleSaveIndex() }
+    }
+
+    /// Duplicates a notebook (all pages, manifest, optional cover & thumbnail) into `targetParentID`.
+    func duplicateDocument(id sourceID: UUID,
+                           into targetParentID: UUID?,
+                           sourceWindowID: UUID? = nil,
+                           completion: ((HomeDocumentItem?) -> Void)? = nil) {
+        guard let src = document(withID: sourceID), !src.isTrashed else {
+            completion?(nil)
+            return
+        }
+        let newID = UUID()
+        let now = Date()
+        let copyName = sanitizeName("\(src.name) Kopie")
+        let newItem = HomeDocumentItem(
+            id: newID,
+            name: copyName,
+            parentID: targetParentID,
+            isFavorite: false,
+            isTrashed: false,
+            trashedAt: nil,
+            createdAt: now,
+            updatedAt: now,
+            pageCount: src.pageCount,
+            hasCover: src.hasCover,
+            coverAspectRatio: src.coverAspectRatio,
+            firstPageAspectRatio: src.firstPageAspectRatio,
+            lastClosedPageIndex: 0,
+            contentRevision: 1
+        )
+        let srcDir = documentFolderURL(for: sourceID)
+        let dstDir = documentFolderURL(for: newID)
+
+        ioQueue.async {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: srcDir.path) {
+                try? fm.copyItem(at: srcDir, to: dstDir)
+                // Patch `documentID` inside copied manifest.
+                let mURL = self.manifestURL(for: newID)
+                let dec = self.makeDecoder()
+                let enc = self.makeEncoder()
+                if let mData = try? Data(contentsOf: mURL),
+                   var manifest = try? dec.decode(DocumentPageManifest.self, from: mData) {
+                    manifest.documentID = newID
+                    manifest.contentRevision = 1
+                    manifest.updatedAt = now
+                    if let patched = try? enc.encode(manifest) {
+                        try? patched.write(to: mURL, options: .atomic)
+                    }
+                }
+            }
+            self.stateLock.lock()
+            self.documents.insert(newItem, at: 0)
+            self.stateLock.unlock()
+            self.scheduleSaveIndex()
+            self.postLibraryChanged(sourceWindowID: sourceWindowID, documentID: newID)
+            DispatchQueue.main.async {
+                completion?(newItem)
+            }
+        }
+    }
+
+    // MARK: - Open Bar-1 Tab Session & Multi-Window Live Tab Sync
+
+    func replaceTabSession(_ session: PersistedTabSession,
+                           sourceWindowID: UUID,
+                           broadcast: Bool,
+                           immediateDiskWrite: Bool = false) {
+        stateLock.lock()
+        let changed = (tabSession != session)
+        tabSession = session
+        stateLock.unlock()
+        guard changed else { return }
+        scheduleSaveTabs(immediate: immediateDiskWrite)
+        if broadcast {
+            postTabsChanged(sourceWindowID: sourceWindowID)
+        }
+    }
+
+    /// Updates viewport / UI flags of a single open tab without causing heavy tab-strip broadcasts.
+    func updateOpenTabState(_ updated: PersistedBar1Tab) {
+        stateLock.lock()
+        guard let idx = tabSession.tabs.firstIndex(where: { $0.id == updated.id }) else {
+            stateLock.unlock()
+            return
+        }
+        tabSession.tabs[idx] = updated
+        stateLock.unlock()
+        scheduleSaveTabs(immediate: false)
+    }
+
+    // MARK: - Lazy Cached Thumbnails (Cover OR Page 0)
+
+    private func thumbCacheKey(for id: UUID, hasCover: Bool, rev: UInt64) -> String {
+        hasCover ? "\(id.uuidString)_cover" : "\(id.uuidString)_p0_\(rev)"
+    }
+
+    func cachedThumbnail(for item: HomeDocumentItem) -> UIImage? {
+        let key = thumbCacheKey(for: item.id, hasCover: item.hasCover, rev: item.contentRevision)
+        return thumbnailCache.object(forKey: key as NSString)
+    }
+
+    func loadThumbnail(for item: HomeDocumentItem, completion: @escaping (UUID, UIImage?) -> Void) {
+        let key = thumbCacheKey(for: item.id, hasCover: item.hasCover, rev: item.contentRevision)
+        if let hit = thumbnailCache.object(forKey: key as NSString) {
+            completion(item.id, hit)
+            return
+        }
+        stateLock.lock()
+        let alreadyRunning = inFlightThumbnailKeys.contains(key)
+        if !alreadyRunning { inFlightThumbnailKeys.insert(key) }
+        stateLock.unlock()
+        if alreadyRunning { return }
+
+        thumbQueue.async {
+            var result: UIImage?
+            if item.hasCover {
+                let tURL = self.coverThumbURL(for: item.id)
+                if let d = try? Data(contentsOf: tURL), let img = UIImage(data: d) {
+                    result = img
+                } else {
+                    let fURL = self.coverFileURL(for: item.id)
+                    if let d = try? Data(contentsOf: fURL), let full = UIImage(data: d) {
+                        let scaled = Self.makeScaledThumbnail(from: full, maxLongEdge: 440)
+                        if let jpg = scaled.jpegData(compressionQuality: 0.84) {
+                            try? jpg.write(to: tURL, options: .atomic)
+                        }
+                        result = scaled
+                    }
+                }
+            } else {
+                let p0URL = self.page0ThumbURL(for: item.id)
+                if let d = try? Data(contentsOf: p0URL), let img = UIImage(data: d) {
+                    result = img
+                } else {
+                    // Decode ONLY page 0 (never the other 999 pages!) to generate its cached thumbnail.
+                    if let page0 = self.readSingleFirstPageFromDisk(for: item.id) {
+                        let aspect = max(0.45, min(2.2, page0.template.aspectRatio))
+                        let tw: CGFloat = aspect >= 1 ? 300 : 380
+                        let th = max(80, round(tw * aspect))
+                        if let rendered = PassivePageRenderer.render(
+                            strokes: page0.strokes,
+                            template: page0.template,
+                            pixelSize: CGSize(width: tw, height: th),
+                            includeTemplate: true) {
+                            let dir = self.documentFolderURL(for: item.id)
+                            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                            if let jpg = rendered.jpegData(compressionQuality: 0.84) {
+                                try? jpg.write(to: p0URL, options: .atomic)
+                            }
+                            result = rendered
+                        }
+                    }
+                }
+            }
+
+            if let result {
+                self.thumbnailCache.setObject(result, forKey: key as NSString, cost: Self.imageMemoryCost(result))
+            }
+            self.stateLock.lock()
+            self.inFlightThumbnailKeys.remove(key)
+            self.stateLock.unlock()
+
+            DispatchQueue.main.async {
+                completion(item.id, result)
+            }
+        }
+    }
+
+    private func readSingleFirstPageFromDisk(for documentID: UUID) -> NotebookPage? {
+        let dec = makeDecoder()
+        let mURL = manifestURL(for: documentID)
+        guard let mData = try? Data(contentsOf: mURL),
+              let manifest = try? dec.decode(DocumentPageManifest.self, from: mData),
+              let firstID = manifest.pageIDs.first else { return nil }
+        let pURL = pageFileURL(documentID: documentID, pageID: firstID)
+        guard let pData = try? Data(contentsOf: pURL) else { return nil }
+        return try? dec.decode(NotebookPage.self, from: pData)
+    }
+
+    private func regeneratePage0Thumbnail(documentID: UUID, page0: NotebookPage, revision: UInt64) {
+        thumbQueue.async {
+            let aspect = max(0.45, min(2.2, page0.template.aspectRatio))
+            let tw: CGFloat = aspect >= 1 ? 300 : 380
+            let th = max(80, round(tw * aspect))
+            guard let rendered = PassivePageRenderer.render(
+                strokes: page0.strokes,
+                template: page0.template,
+                pixelSize: CGSize(width: tw, height: th),
+                includeTemplate: true) else { return }
+            let key = self.thumbCacheKey(for: documentID, hasCover: false, rev: revision)
+            self.thumbnailCache.setObject(rendered, forKey: key as NSString, cost: Self.imageMemoryCost(rendered))
+            let url = self.page0ThumbURL(for: documentID)
+            let dir = self.documentFolderURL(for: documentID)
+            self.ioQueue.async {
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                if let jpg = rendered.jpegData(compressionQuality: 0.84) {
+                    try? jpg.write(to: url, options: .atomic)
+                }
+            }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: Self.thumbnailDidUpdateNotification,
+                    object: self,
+                    userInfo: [Self.documentIDKey: documentID]
+                )
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static func makeScaledThumbnail(from image: UIImage, maxLongEdge: CGFloat) -> UIImage {
+        let w = max(1, image.size.width)
+        let h = max(1, image.size.height)
+        let longEdge = max(w, h)
+        let scale = min(1.0, maxLongEdge / longEdge)
+        let target = CGSize(width: max(1, round(w * scale)), height: max(1, round(h * scale)))
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: target, format: fmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: target))
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+
+    private static func imageMemoryCost(_ image: UIImage) -> Int {
+        guard let cg = image.cgImage else { return 256 * 1024 }
+        return cg.bytesPerRow * cg.height
+    }
+
+    private func postLibraryChanged(sourceWindowID: UUID?, documentID: UUID?) {
+        DispatchQueue.main.async {
+            var info: [AnyHashable: Any] = [:]
+            if let sourceWindowID { info[Self.sourceWindowIDKey] = sourceWindowID }
+            if let documentID { info[Self.documentIDKey] = documentID }
+            NotificationCenter.default.post(name: Self.libraryDidChangeNotification, object: self, userInfo: info)
+        }
+    }
+
+    private func postTabsChanged(sourceWindowID: UUID?) {
+        DispatchQueue.main.async {
+            var info: [AnyHashable: Any] = [:]
+            if let sourceWindowID { info[Self.sourceWindowIDKey] = sourceWindowID }
+            NotificationCenter.default.post(name: Self.tabsDidChangeNotification, object: self, userInfo: info)
+        }
+    }
+}

@@ -19,27 +19,40 @@ enum MarkerNib {
         return shape.kind == .line
     }
 
-    /// V189 (#3): Aligns a straight rounded-marker line cleanly to `direction + π/2`
+    /// V189 (#3) / V190 (#3): Aligns a straight rounded-marker line cleanly to `direction + π/2`
     /// (classic broad chisel stroke), OR snaps to `direction` (90° rotated = crisp thin edge)
     /// when `reactToRotation` is enabled and the user intentionally rotated the Pencil Pro
     /// so the thin side runs along the line.
+    /// When `lockedThinEdge` is provided (captured when the straight line was first created),
+    /// moving/rotating either endpoint NEVER alters or resets the 90° rotation lock!
     static func straightLineRoll(direction: CGFloat,
                                  samples: [StrokeSample],
-                                 reactToRotation: Bool) -> CGFloat {
+                                 reactToRotation: Bool,
+                                 lockedThinEdge: Bool? = nil) -> CGFloat {
         let broadRoll = direction + .pi / 2
+        if let lockedThinEdge {
+            guard reactToRotation || lockedThinEdge else { return broadRoll }
+            return lockedThinEdge ? direction : broadRoll
+        }
         guard reactToRotation else { return broadRoll }
+        return detectThinEdge(direction: direction, samples: samples) ? direction : broadRoll
+    }
+
+    /// Detects whether the captured Pencil Pro roll samples are deliberately rotated
+    /// onto the thin (parallel) edge of a straight line running along `direction`.
+    static func detectThinEdge(direction: CGFloat, samples: [StrokeSample]) -> Bool {
+        let broadRoll = direction + .pi / 2
         var sumCos: CGFloat = 0
         var sumSin: CGFloat = 0
         var count = 0
-        for s in samples where abs(s.roll) > 0.001 {
+        for s in samples where abs(s.roll) > 0.0005 {
             let r = -CGFloat(s.roll) + .pi / 2
             sumCos += cos(2 * r)
             sumSin += sin(2 * r)
             count += 1
         }
-        guard count > 0, hypot(sumCos, sumSin) > 1e-4 else { return broadRoll }
+        guard count > 0, hypot(sumCos, sumSin) > 1e-4 else { return false }
         let meanRoll = 0.5 * atan2(sumSin, sumCos)
-        // Minimal angular distance modulo π (a rounded rectangle is π-symmetric).
         func modPiDiff(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
             var d = (a - b).truncatingRemainder(dividingBy: .pi)
             if d > .pi / 2 { d -= .pi }
@@ -48,8 +61,8 @@ enum MarkerNib {
         }
         let distToThin = modPiDiff(meanRoll, direction)
         let distToBroad = modPiDiff(meanRoll, broadRoll)
-        // Require deliberate rotation toward the thin orientation (<= 36° from parallel).
-        return (distToThin < distToBroad && distToThin <= (36.0 * .pi / 180.0)) ? direction : broadRoll
+        // Require deliberate rotation toward the thin orientation (<= 38° from parallel).
+        return distToThin < distToBroad && distToThin <= (38.0 * .pi / 180.0)
     }
 
     /// V189 (#3): Checks whether a hand-drawn highlighter stroke is at least roughly
