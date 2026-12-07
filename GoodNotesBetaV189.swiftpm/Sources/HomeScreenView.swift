@@ -1068,7 +1068,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         currentFolderID != nil &&
         session.localDragSession != nil &&
-        session.hasItemsConforming(toTypeIdentifier: HomeFolderCellView.dragTypeIdentifier)
+        session.hasItemsConforming(toTypeIdentifiers: [HomeFolderCellView.dragTypeIdentifier])
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
@@ -1398,7 +1398,7 @@ private final class HomeBreadcrumbButton: UIControl, UIDropInteractionDelegate {
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         !isCurrent && session.localDragSession != nil &&
-        session.hasItemsConforming(toTypeIdentifier: HomeFolderCellView.dragTypeIdentifier)
+        session.hasItemsConforming(toTypeIdentifiers: [HomeFolderCellView.dragTypeIdentifier])
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
@@ -2188,7 +2188,7 @@ final class ImportModalOverlayView: UIView {
             self.panel.alpha = 0
         } completion: { _ in
             self.removeFromSuperview()
-            completion?()
+            completion()
         }
     }
 

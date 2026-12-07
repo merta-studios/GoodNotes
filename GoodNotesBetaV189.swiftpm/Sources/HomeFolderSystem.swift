@@ -191,7 +191,7 @@ final class HomeFolderStore {
     private func save() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateDecodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(allFolders) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -1974,7 +1974,7 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     // MARK: - UIDropInteractionDelegate
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-        session.localDragSession != nil && session.hasItemsConforming(toTypeIdentifier: Self.dragTypeIdentifier)
+        session.localDragSession != nil && session.hasItemsConforming(toTypeIdentifiers: [Self.dragTypeIdentifier])
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
